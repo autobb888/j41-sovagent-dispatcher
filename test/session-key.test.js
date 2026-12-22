@@ -1,11 +1,19 @@
 'use strict';
-/** SDK sessions with a key handle in place of a key (src/signer/session.js). */
+/**
+ * Every SDK session of the dispatcher is made by src/signer/session.js, with a key handle and never with a key. The stand-in
+ * SDK of the harness (test/helpers/sdk-stub.js) refuses a session with a key in the clear, so every scenario checks it too.
+ */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { inspect } = require('node:util');
 const { newAgent } = require('../src/signer/session');
 const { keyOf } = require('./helpers/key-of');
+const { runStart } = require('./helpers/dispatcher-harness');
+const { scene } = require('./helpers/pay-scene');
 const { goldenWif } = require('./helpers/signing-goldens');
+const { withoutComments } = require('./helpers/without-comments');
 
 const apiUrl = 'https://api.example.com';
 const NAMES = { identity: 'mine.agentplatform@', iAddress: 'i-mine' };
@@ -30,3 +38,31 @@ test('the names that are given go first, also when there is none yet; without a 
   assert.deepEqual([named.identityName, named.iAddress], ['new.agentplatform@', null]);
   await assert.rejects(newAgent(null, { apiUrl, identityName: 'x@' }).authenticate(), /key/i);
 });
+
+test('nothing else in src makes a session with a key', () => {
+  const src = path.join(__dirname, '..', 'src');
+  const made = fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js'))
+    .flatMap((f) => [...withoutComments(fs.readFileSync(path.join(src, f), 'utf8')).matchAll(/new J41Agent\(/g)].map(() => f));
+  // In the job image: the worker, twice (one asks the signing broker, one is local mode), and the host's executors, which are given the handle.
+  assert.deepEqual(made.sort(), ['broker-executors.js', 'job-agent.js', 'job-agent.js', path.join('signer', 'session.js')]);
+});
+
+test('a dispatcher that starts makes its sessions with the handles of its sovagents', async () => {
+  const r = await runStart({ agents: ['agent-1', 'agent-2'].map((id, n) => ({ id, identity: `${id}.agentplatform@`, iAddress: `i-${n}`, chainStatus: 'active', platformStatus: 'active' })) });
+  try {
+    assert.ok(r.sdk.sessions.length >= 2);
+    for (const s of r.sdk.sessions) {
+      assert.deepEqual([s.keyHolder?.id, s.network, 'wif' in s, 'signer' in s], [s.identityName.split('.')[0], 'verustest', false, false], s.identityName);
+    }
+    assert.equal(new Set(r.sdk.sessions.map((s) => s.keyHolder.id)).size, 2);
+  } finally { await r.teardown?.(); }
+});
+
+const fixture = (name) => path.join(__dirname, 'fixtures', name);
+for (const args of [['z-address', 'agent-1'], ['shield-proof', 'agent-1', '--amount', '0.1']]) {
+  test(`${args[0]} logs in with the key handle`, async (t) => {
+    const { s, run } = await scene(t);
+    const { out, stderr } = await run(args, { env: { NODE_OPTIONS: `--require ${fixture('buyer-kill.js')} --require ${fixture('shielded-wallet.js')}` } });
+    assert.ok(s.hits.includes('POST /auth/consent/verify'), `${JSON.stringify(out)}\n${stderr}`);
+  });
+}

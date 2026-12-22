@@ -19,7 +19,7 @@ const ROOT = path.join(__dirname, '..');
 
 test('every client says that it is the dispatcher, and which version', () => {
   assert.deepEqual(APP, { name: 'dispatcher', version: require('../package.json').version });
-  const files = [...fs.readdirSync(path.join(ROOT, 'src')).filter((name) => name.endsWith('.js')).map((name) => `src/${name}`), 'scripts/pay-jobs.js'];
+  const files = [...fs.readdirSync(path.join(ROOT, 'src'), { recursive: true }).filter((name) => name.endsWith('.js')).map((name) => `src/${name}`), 'scripts/pay-jobs.js'];
   let found = 0;
   for (const file of files) {
     // It runs in the job's container, which has no package.json of ours. What it asks for doesn't count for this.
@@ -29,7 +29,8 @@ test('every client says that it is the dispatcher, and which version', () => {
       assert.match(options, /^\{\s*app: APP,/, `${file}: ${options}`);
     }
   }
-  assert.ok(found > 50, String(found));
+  // The sessions are made in one place (src/signer/session.js), whose own test says so.
+  assert.ok(found > 10, String(found));
 });
 
 /** What the client of this SDK sends about itself with a request. */

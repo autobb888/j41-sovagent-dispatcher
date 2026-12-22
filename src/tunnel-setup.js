@@ -9,7 +9,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { assertPublicSshHost } = require('./ssh-host');
-const { APP } = require('./app-id');
 
 const DEFAULT_WEBHOOK_PORT = 9841;
 const DEFAULT_SSH_PORT = 2222;
@@ -131,15 +130,8 @@ async function applyProfileWebsite({ agentId, publicUrl, keys, updateProfile, ap
   if (!keys || !keys.identity || !keys.iAddress || !keys.wif) {
     return { skipped: 'not-registered' };
   }
-  const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
   const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-  const agent = new J41Agent({
-    app: APP,
-    apiUrl,
-    wif: keys.wif,
-    identityName: keys.identity,
-    iAddress: keys.iAddress,
-  });
+  const agent = require('./signer/session').newAgent(keys.key, { apiUrl, identityName: keys.identity, iAddress: keys.iAddress });
   try {
     await agent.authenticate();
     const result = await removeAndRewriteVdxfFields({

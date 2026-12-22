@@ -1,5 +1,5 @@
 'use strict';
-// Preloaded into `pay-shielded` by its tests: a shielded account with one note, a prover that takes no minute, and a
+// Preloaded into `pay-shielded` and `shield-proof` by their tests: a shielded account with one note, a prover that takes no minute, and a
 // lightwalletd that is the fake Junction41 (POST /lwd). What is planned, checked, noted and reported is the command's own.
 const Module = require('node:module');
 const real = Module._load;
@@ -26,6 +26,7 @@ const fakes = {
     // NOTES: their numbers. The wallet takes the smallest that is enough, and that is the first.
     scanNotes: async () => ({ notes: [...(process.env.NOTES || '1')].map((n, i) => ({ txid: n.repeat(64), outputIndex: 1, valueSats: 900_000_000 + i, height: 4 })) }),
     loadLibrary: async () => ({ sapling, LightwalletdClient }),
+    liveShieldProof: async () => ({ ok: false, code: 'NOTHING_PROVED' }), // the real one would fetch its parameters from the internet
   }),
   './z-address-run': (m) => ({ ...m, readLocalZAddress: async () => ({ ok: true, addressHex: HEX, changeAddress: 'zs1testchange', birthdayHeight: 1 }) }),
 };

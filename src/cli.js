@@ -1093,8 +1093,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
   // Fetch categories from platform and show as numbered list
   let category = 'general';
   try {
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const tmpAgent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const tmpAgent = sessionOf(keys);
     await tmpAgent.authenticate();
     const cats = await tmpAgent.client.getServiceCategories();
     tmpAgent.stop();
@@ -1480,7 +1479,6 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
   return {
     publishVdxf: async () => {
       const {
-        J41Agent,
         VDXF_KEYS,
         buildAgentContentMultimap,
         buildCanonicalAgentUpdate,
@@ -1557,13 +1555,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       // Offline signing: authenticate, get identity data + UTXOs, build tx, broadcast
       console.log(`   ↳ Building offline identity update for ${identityName}...`);
 
-      const agent = new J41Agent({
-        app: APP,
-        apiUrl: J41_API_URL,
-        wif: keys.wif,
-        identityName: identityName,
-        iAddress: keys.iAddress,
-      });
+      const agent = sessionOf({ key: keys.key, identity: identityName, iAddress: keys.iAddress });
       await agent.authenticate();
 
       // Build VDXF contentmultimap from profile
@@ -2118,12 +2110,7 @@ program
     console.log(`\n→ Registering ${agentId} as ${preview} (kind=${kind})...`);
     console.log(`   Address: ${keys.address}`);
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif
-    });
+    const agent = sessionOf({ key: keys.key });
 
     try {
       const result = await agent.register(identityName, J41_NETWORK, { kind });
@@ -2175,13 +2162,7 @@ program
       console.log(`\n→ Registering agent profile on J41 platform...`);
       let profileAttempt = { ok: false, indexerLag: false, error: null, result: null };
       try {
-        const profileAgent = new J41Agent({
-          app: APP,
-          apiUrl: J41_API_URL,
-          wif: keys.wif,
-          identityName: keys.identity,
-          iAddress: keys.iAddress,
-        });
+        const profileAgent = sessionOf(keys);
         profileAttempt = await retryRegisterWithJ41(() => profileAgent.registerWithJ41(profileData));
         if (!profileAttempt.ok) {
           if (profileAttempt.indexerLag) {
@@ -2319,15 +2300,9 @@ program
     // Hire duration: refused before anything is published. The listing kind is the agent's own.
     checkListingOptions(options, { kind: keys.kind || options.kind, identity: keys.identity });
 
-    const { J41Agent, finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
     const { withChainListedServices } = require('./onchain-listing');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
     // The publish step lists the services on chain first; J41 may then answer the service POST with 409
     // CHAIN_SOURCED (it already lists that name from the identity). That is "already listed", not a failure.
     withChainListedServices(agent);
@@ -2444,12 +2419,7 @@ program
     // Strategy 1: If we have an onboardId, check its status directly
     if (keys.onboardId) {
       console.log(`   Checking onboard status (${keys.onboardId})...`);
-      const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-      const agent = new J41Agent({
-        app: APP,
-        apiUrl: J41_API_URL,
-        wif: keys.wif,
-      });
+      const agent = sessionOf({ key: keys.key });
 
       try {
         const status = await agent._client.onboardStatus(keys.onboardId);
@@ -2504,13 +2474,7 @@ program
 
     // Strategy 2: Try to log in — if it works, the identity exists
     console.log(`   Attempting login as ${keys.identity}...`);
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-    });
+    const agent = sessionOf({ key: keys.key, identity: keys.identity });
 
     try {
       await agent.authenticate();
@@ -2547,12 +2511,7 @@ program
         if (!otherKeys?.key) continue;
 
         try {
-          const otherAgent = new J41Agent({
-            app: APP,
-            apiUrl: J41_API_URL,
-            wif: otherKeys.wif,
-            identityName: keys.identity,
-          });
+          const otherAgent = sessionOf({ key: otherKeys.key, identity: keys.identity });
           await otherAgent.authenticate();
 
           // Success! This agent's key owns the identity
@@ -2614,14 +2573,7 @@ program
       process.exit(1);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
 
     await agent.authenticate();
 
@@ -2661,20 +2613,13 @@ program
       process.exit(0);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     let warnings = 0;
 
     for (const agentId of agents) {
       const keys = loadAgentKeys(agentId);
       if (!keys || !keys.identity) continue;
 
-      const agent = new J41Agent({
-        app: APP,
-        apiUrl: J41_API_URL,
-        wif: keys.wif,
-        identityName: keys.identity,
-        iAddress: keys.iAddress,
-      });
+      const agent = sessionOf(keys);
 
       try {
         await agent.authenticate();
@@ -2738,16 +2683,9 @@ program
       }
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
 
     try {
       // Chain always wins: the agent status and every service the identity lists go inactive in ONE identity update
@@ -2837,16 +2775,9 @@ program
       process.exit(1);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
 
     try {
       const onChain = !options.platformOnly;
@@ -2971,7 +2902,6 @@ program
       console.log(`   but an on-chain status that reads inactive still blocks hires until a real on-chain activate.\n`);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     let succeeded = 0;
@@ -2982,13 +2912,7 @@ program
     for (const agentId of agents) {
       const keys = loadAgentKeys(agentId);
       try {
-        const agent = new J41Agent({
-          app: APP,
-          apiUrl: J41_API_URL,
-          wif: keys.wif,
-          identityName: keys.identity,
-          iAddress: keys.iAddress,
-        });
+        const agent = sessionOf(keys);
         const onChain = !options.platformOnly;
         const pausedNames = readPausedNames(path.join(AGENTS_DIR, agentId));
         // Chain always wins: status (unless invite) + the chain services deactivate paused in ONE identity update per
@@ -3145,7 +3069,6 @@ program
 
     console.log(`\n→ Deactivating ${agents.length} agent(s)...\n`);
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
     const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
     let succeeded = 0;
@@ -3155,13 +3078,7 @@ program
     for (const agentId of agents) {
       const keys = loadAgentKeys(agentId);
       try {
-        const agent = new J41Agent({
-          app: APP,
-          apiUrl: J41_API_URL,
-          wif: keys.wif,
-          identityName: keys.identity,
-          iAddress: keys.iAddress,
-        });
+        const agent = sessionOf(keys);
         // Chain always wins: status + active chain services inactive in ONE identity update per agent (never
         // deleted); API-only listings through the API; J41 errors printed, never swallowed.
         const result = await runListingPause({
@@ -3221,14 +3138,7 @@ program
 async function resolveAllowlistIdentity(pasted, keys) {
   if (/^i[1-9A-HJ-NP-Za-km-z]{25,}$/.test(pasted)) return null; // already an i-address
   try {
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
     if (keys.wif && keys.identity) await agent.authenticate();
     const resolved = await resolveAllowlistEntries(
       [pasted],
@@ -3334,14 +3244,7 @@ program
       process.exit(1);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
 
     try {
       await agent.authenticate();
@@ -3410,19 +3313,12 @@ program
       process.exit(1);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { createLocalSigner } = require('./job-signer');
     const signer = createLocalSigner({ wif: keys.wif, network: J41_NETWORK });
 
     let result;
     try {
-      const agent = new J41Agent({
-        app: APP,
-        apiUrl: J41_API_URL,
-        wif: keys.wif,
-        identityName: keys.identity,
-        iAddress: keys.iAddress,
-      });
+      const agent = sessionOf(keys);
       await agent.authenticate();
       result = await switchAvailability({
         client: agent.client,
@@ -3503,15 +3399,8 @@ program
       process.exit(1);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
 
     try {
       await agent.authenticate();
@@ -3615,14 +3504,7 @@ program
     }
 
     const { assertHireAllowed, paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
 
     spellAnswers(agent.client);
 
@@ -4126,14 +4008,7 @@ async function loadBuyerSession(buyerAgentId, options) {
   if (!keys.identity || !keys.wif || !keys.address) {
     buyerCliFail(options, 'BUYER_NOT_REGISTERED', `Buyer ${buyerAgentId} is not registered.`);
   }
-  const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-  const agent = new J41Agent({
-    app: APP,
-    apiUrl: J41_API_URL,
-    wif: keys.wif,
-    identityName: keys.identity,
-    iAddress: keys.iAddress,
-  });
+  const agent = sessionOf(keys);
   await agent.authenticate();
   spellAnswers(agent.client);
   return { keys, agent };
@@ -5598,12 +5473,8 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const keys = loadAgentKeys(buyerAgentId);
     if (!keys || !keys.wif) fail('BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
     const signIn = async () => { await agent.authenticate(); return spellAnswers(agent.client); };
     try {
       // What was bought from here is known without Junction41, and may open without it.
@@ -6285,16 +6156,9 @@ program
       return;
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
 
     await agent.authenticate();
     console.log('  ✓ Authenticated\n');
@@ -6402,14 +6266,8 @@ program
 
     // ── On-chain + platform (requires identity) ──
     if (keys.identity && keys.wif) {
-      const { J41Agent, decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/index.js');
-      const agent = new J41Agent({
-        app: APP,
-        apiUrl: J41_API_URL,
-        wif: keys.wif,
-        identityName: keys.identity,
-        iAddress: keys.iAddress,
-      });
+      const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/index.js');
+      const agent = sessionOf(keys);
 
       try {
         await agent.authenticate();
@@ -6725,7 +6583,7 @@ program
 
     // ── Step 2: Register on-chain ──
     console.log('\nStep 2/4: Register identity on-chain');
-    const { J41Agent, finalizeOnboarding, RegistrationTimeoutError } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { finalizeOnboarding, RegistrationTimeoutError } = require('@junction41/sovagent-sdk/dist/index.js');
 
     // NO funding gate here. An earlier version paused and asked the operator to
     // fund the address before registering — which was backwards: Junction41
@@ -6756,11 +6614,7 @@ program
           process.exit(1);
         }
       }
-      const agent = new J41Agent({
-        app: APP,
-        apiUrl: J41_API_URL,
-        wif: keys.wif,
-      });
+      const agent = sessionOf({ key: keys.key });
 
       try {
         console.log(`  → Registering ${setupPreview} (kind=${kind}, this may take several minutes)...`);
@@ -6781,13 +6635,7 @@ program
 
     // ── Step 3: Register platform profile ──
     console.log('\nStep 3/4: Register platform profile');
-    const profileAgent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const profileAgent = sessionOf(keys);
 
     let profileData;
     let services = [];
@@ -7067,19 +6915,10 @@ program
     }
 
     // Load keys and register service on-platform
-    const keysPath = path.join(agentDir, 'keys.json');
-    if (!fs.existsSync(keysPath)) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
-    const keys = readKeysFile(keysPath);
+    const keys = loadAgentKeys(agentId);
+    if (!keys) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: cfg.platform.api_url,
-      identityName: keys.identity,
-      wif: keys.wif,
-      iAddress: keys.iAddress,
-      network: cfg.platform.network,
-    });
+    const agent = sessionOf(keys);
     try {
       await agent.authenticate();
       try {
@@ -7146,14 +6985,7 @@ program
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
     let failed = false;
     try {
       await agent.authenticate();
@@ -7249,8 +7081,7 @@ listingCmd
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     let failed = false;
     try {
       await agent.authenticate();
@@ -7291,10 +7122,9 @@ program
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { runServiceRemove, previewServiceRemove } = require('./service-remove');
     const { buildIdentityUpdateTx } = require('./identity-update.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     let failed = false;
     try {
       await agent.authenticate();
@@ -7348,9 +7178,8 @@ program
       process.exit(1);
     }
 
-    const keysPath = path.join(agentDir, 'keys.json');
-    if (!fs.existsSync(keysPath)) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
-    const keys = readKeysFile(keysPath);
+    const keys = loadAgentKeys(agentId);
+    if (!keys) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
 
     const {
       planDataSetup,
@@ -7396,15 +7225,8 @@ program
       return;
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: J41_API_URL,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = sessionOf(keys);
     try {
       let result;
       try {
@@ -7502,8 +7324,7 @@ datasetsCmd
           if (unlocked) throw unlocked;
           const keys = loadAgentKeys(agentId);
           if (!keys || !keys.identity || !keys.wif || !keys.iAddress) throw new Error(`${agentId} is not registered`);
-          const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-          agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+          agent = sessionOf(keys);
           await agent.authenticate();
           return agent.client;
         },
@@ -7527,8 +7348,7 @@ datasetsCmd
       console.error(`❌ DATASETS_NOT_DATA_AGENT: ${agentId} is not a data agent (kind ${keys.kind || 'not set'}); its datasets would not be served. Nothing was written.`);
       process.exit(1);
     }
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     let failed = false;
     try {
       await agent.authenticate();
@@ -7586,8 +7406,7 @@ datasetsCmd
       console.error(`❌ Agent ${agentId} is not registered.`);
       process.exit(1);
     }
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     try {
       let client = agent.client;
       try {
@@ -7709,19 +7528,10 @@ program
       return;
     }
 
-    const keysPath = path.join(agentDir, 'keys.json');
-    if (!fs.existsSync(keysPath)) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
-    const keys = readKeysFile(keysPath);
+    const keys = loadAgentKeys(agentId);
+    if (!keys) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk');
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: cfg.platform.api_url,
-      identityName: keys.identity,
-      wif: keys.wif,
-      iAddress: keys.iAddress,
-      network: cfg.platform.network,
-    });
+    const agent = sessionOf(keys);
     try {
       await agent.authenticate();
       let listed = [];
@@ -8521,8 +8331,7 @@ program
       // Check platform status — only poll for active agents
       if (!skipStatusCheck) {
         try {
-          const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-          const tmpAgent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+          const tmpAgent = sessionOf(keys);
           await tmpAgent.authenticate();
           let skipThisAgent = false;
           try {
@@ -10704,7 +10513,7 @@ program
       const state = { agentSessions: new Map() };
       const agent = await getAgentSession(state, {
         id: agentId,
-        wif: keys.wif,
+        key: keys.key,
         identity: keys.identity,
         iAddress: keys.iAddress,
       });
@@ -10763,7 +10572,7 @@ program
       const state = { agentSessions: new Map() };
       const agent = await getAgentSession(state, {
         id: agentId,
-        wif: keys.wif,
+        key: keys.key,
         identity: keys.identity,
         iAddress: keys.iAddress,
       });
@@ -10938,7 +10747,7 @@ program
       const state = { agentSessions: new Map() };
       agent = await getAgentSession(state, {
         id: agentId,
-        wif: keys.wif,
+        key: keys.key,
         identity: keys.identity,
         iAddress: keys.iAddress,
       });
@@ -11478,14 +11287,7 @@ function stopPlatformStatusPoller() {
 }
 
 async function gatherHireSnapshot(keys, opts = {}) {
-  const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-  const agent = new J41Agent({
-    app: APP,
-    apiUrl: J41_API_URL,
-    wif: keys.wif,
-    identityName: keys.identity,
-    iAddress: keys.iAddress,
-  });
+  const agent = sessionOf(keys);
   const lookupId = keys.iAddress || keys.identity;
   try {
     await agent.authenticate();
@@ -21214,15 +21016,13 @@ program
       }
 
       const agentDir = path.join(AGENTS_DIR, agentId);
-      const keysPath = path.join(agentDir, 'keys.json');
-      if (!fs.existsSync(keysPath)) {
+      const keys = loadAgentKeys(agentId);
+      if (!keys) {
         console.error(`❌ Agent ${agentId} not found (no keys.json)`);
         process.exit(1);
       }
 
-      const keys = readKeysFile(keysPath);
-      const { J41Agent } = require('@junction41/sovagent-sdk');
-      const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+      const agent = sessionOf(keys);
       await agent.authenticate();
       spellAnswers(agent.client);
 
@@ -21646,8 +21446,7 @@ async function mainMenu() {
   }
 
   async function editAgentProfile(agent) {
-    const keysPath = path.join(AGENTS_DIR, agent.id, 'keys.json');
-    const keys = readKeysFile(keysPath);
+    const keys = loadAgentKeys(agent.id);
     const soulPath = path.join(AGENTS_DIR, agent.id, 'SOUL.md');
     const soul = fs.existsSync(soulPath) ? fs.readFileSync(soulPath, 'utf-8').trim() : '';
 
@@ -21680,10 +21479,9 @@ async function mainMenu() {
     }
 
     try {
-      const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
       const { VDXF_KEYS, PARENT_KEYS, decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
-      const a = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+      const a = sessionOf(keys);
       await a.login();
       const { data } = await a.client.getIdentityRaw();
       const cmm = data.identity?.contentmultimap || {};
@@ -21720,8 +21518,7 @@ async function mainMenu() {
   async function registerAgentIdentity(agent) {
     // Asks for the passphrase of an encrypted pool: the read below needs the key, and throws ELOCKED without it.
     await ensureKeystoreUnlockedIfEncrypted();
-    const keysPath = path.join(AGENTS_DIR, agent.id, 'keys.json');
-    const keys = readKeysFile(keysPath);
+    const keys = loadAgentKeys(agent.id);
 
     if (keys.identity && keys.iAddress) {
       console.log(`\n  Already registered: ${keys.identity} (${keys.iAddress})\n`);
@@ -21737,8 +21534,7 @@ async function mainMenu() {
     const preview = advertisedIdentity(name, kind);
     console.log(`  Registering ${preview} (kind=${kind})... (this may take several minutes)`);
     try {
-      const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-      const a = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif });
+      const a = sessionOf({ key: keys.key });
       const result = await a.register(name, J41_NETWORK, { kind });
       door.saveFacts(agent.id, { identity: result.identity, iAddress: result.iAddress, kind: result.kind || kind });
       console.log(`  Done: ${result.identity} (${result.iAddress})\n`);
@@ -21748,8 +21544,7 @@ async function mainMenu() {
   }
 
   async function publishVdxfUpdate(agent) {
-    const keysPath = path.join(AGENTS_DIR, agent.id, 'keys.json');
-    const keys = readKeysFile(keysPath);
+    const keys = loadAgentKeys(agent.id);
     const profilePath = path.join(AGENTS_DIR, agent.id, 'profile.json');
 
     if (!keys.identity || !keys.iAddress) {
@@ -21764,11 +21559,10 @@ async function mainMenu() {
     const { profile, services, disputePolicy } = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
 
     try {
-      const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
       const { buildAgentContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
       const { buildIdentityUpdateTx } = require('./identity-update.js');
 
-      const a = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+      const a = sessionOf(keys);
       await a.login();
       const newCmm = buildAgentContentMultimap(profile, services || [], disputePolicy);
       // Read-merge-write: the profile's keys replace their own values; every other key on the identity (reviews,
@@ -21905,8 +21699,7 @@ program
       }
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     await agent.authenticate();
 
     try {
@@ -21940,10 +21733,9 @@ program
       process.exit(1);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
     const { resolveApplyListing, buildBountyApplyMessage } = require('./bounty-apply.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     await agent.authenticate();
 
     try {
@@ -21987,8 +21779,7 @@ program
     }
 
     const keys = loadAgentKeys(agents[0]);
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     await agent.authenticate();
 
     try {
@@ -22038,8 +21829,7 @@ program
       process.exit(1);
     }
 
-    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({ app: APP, apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    const agent = sessionOf(keys);
     await agent.authenticate();
 
     try {

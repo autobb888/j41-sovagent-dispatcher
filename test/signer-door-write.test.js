@@ -202,3 +202,24 @@ for (const pool of POOLS) {
     }
   });
 }
+
+for (const pool of POOLS) {
+  test(`a session of the dashboard gets the key handle, and says nothing (${pool})`, async (t) => {
+    const { loadKeys, createAgent } = require('../src/dashboard');
+    const id = sovagent(t, pool, { address: g.GOLDEN_ADDRESS, network: 'verustest', identity: 'mine.agentplatform@', iAddress: 'i-mine' });
+    const at = require.resolve('@junction41/sovagent-sdk/dist/index.js');
+    const real = require(at);
+    const made = [];
+    class J41Agent { constructor(o) { made.push(o); console.log('noise'); } async authenticate() { console.log('noise'); } stop() { console.log('noise'); } }
+    require.cache[at].exports = { ...real, J41Agent };
+    t.after(() => { require.cache[at].exports = real; });
+    const said = t.mock.method(console, 'log', () => {}).mock;
+    if (pool === 'locked') return assert.throws(() => loadKeys(id), { code: 'ELOCKED' });
+    (await createAgent(loadKeys(id))).stop();
+    assert.equal(said.callCount(), 0);
+    assert.equal(made.length, 1);
+    const { keyHolder, identityName, iAddress, network } = made[0];
+    assert.deepEqual(['wif' in made[0], keyHolder.id, identityName, iAddress, network], [false, id, 'mine.agentplatform@', 'i-mine', 'verustest']);
+    return assert.equal(keyHolder.address, g.GOLDEN_ADDRESS);
+  });
+}

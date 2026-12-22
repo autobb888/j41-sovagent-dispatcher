@@ -48,6 +48,7 @@ function createSdkStub(scenario = {}) {
   const chain = new FakeChain(agents, { blockTimeMs: scenario.blockTimeMs });
   const audit = [];
   const faultCursor = new Map();
+  const sessions = [];
 
   function record(entry) {
     audit.push({ n: audit.length + 1, at: Date.now(), ...entry });
@@ -162,8 +163,11 @@ function createSdkStub(scenario = {}) {
 
   class J41Agent {
     constructor(cfg = {}) {
+      // No session of the dispatcher is made with a key in the clear, in no scenario. A worker on the host itself (--dev-unsafe) has its key.
+      if ('wif' in cfg && process.env.J41_STANDIN_ROLE !== 'worker') throw new Error('a session was made with a key in the clear');
+      sessions.push(cfg);
       this.apiUrl = cfg.apiUrl;
-      this.wif = cfg.wif;
+      this.keyHolder = cfg.keyHolder;
       this.identityName = cfg.identityName;
       this.iAddress = cfg.iAddress;
       this._rec = chain.get(cfg.iAddress || cfg.identityName);
@@ -266,6 +270,8 @@ function createSdkStub(scenario = {}) {
   return {
     chain,
     audit,
+    /** What each session was made with. */
+    sessions,
     /** Every audit entry whose call name contains `needle`. */
     /**
      * Select audit entries for a method.

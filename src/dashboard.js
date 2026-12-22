@@ -58,7 +58,6 @@ const { renderActiveJobs, runLiveScreen } = require('./tui/live-screen.js');
 const ownerScreens = require('./tui/owner-screens.js');
 const { formatUpstreamHealthTag } = require('./tui/health-tag.js');
 const { seekLogEnd, waitForDispatcherReady } = require('./tui/start-ready.js');
-const { APP } = require('./app-id');
 const {
   classifyIdentities,
   formatIdentitySummary,
@@ -152,18 +151,18 @@ function extractVdxfValue(entry) {
 
 // ── Agent factory (suppress SDK logs) ──
 
+/** A sovagent with what its keys.json has, and its key handle as `key`. ELOCKED if the pool is encrypted and locked. */
+function loadKeys(id) {
+  const key = door.key(id); // first: its errors never have a part of the file
+  return { id, ...readKeysFile(path.join(AGENTS_DIR, id, 'keys.json')), key };
+}
+
 async function createAgent(keys) {
-  const { J41Agent } = require('@junction41/sovagent-sdk');
+  const { newAgent } = require('./signer/session');
   const origLog = console.log;
   console.log = () => {};
   try {
-    const agent = new J41Agent({
-      app: APP,
-      apiUrl: loadCfg().platform.api_url,
-      wif: keys.wif,
-      identityName: keys.identity,
-      iAddress: keys.iAddress,
-    });
+    const agent = newAgent(keys.key, { apiUrl: loadCfg().platform.api_url, identityName: keys.identity, iAddress: keys.iAddress });
     await agent.authenticate();
     console.log = origLog;
     // Patch stop() to suppress [J41] Stopped. log
@@ -516,7 +515,7 @@ async function agentDetailScreen(inquirer, agentId) {
     case 'services':
     case 'jobs':
     case 'update_profile': {
-      const secretKeys = { id: agentId, ...readKeysFile(path.join(agentDir, 'keys.json')) };
+      const secretKeys = loadKeys(agentId);
       if (action === 'vdxf') await vdxfScreen(inquirer, secretKeys);
       else if (action === 'platform') await platformScreen(inquirer, secretKeys);
       else if (action === 'services') await servicesScreen(inquirer, secretKeys);
@@ -1193,7 +1192,7 @@ async function fetchCategories() {
   try {
     const agents = getAgents().filter(a => a.identity);
     if (agents.length === 0) return [];
-    const keys = readKeysFile(path.join(AGENTS_DIR, agents[0].id, 'keys.json'));
+    const keys = loadKeys(agents[0].id);
     const agent = await createAgent(keys);
     try {
       const result = await agent.client.getServiceCategories();
@@ -1613,7 +1612,7 @@ async function configureServicesScreen(inquirer) {
 
   const { agentId } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'agentId', message: 'Select agent to manage services:', choices: agents.map(a => ({ name: `  ${a.id.padEnd(10)} ${a.identity}`, value: a.id })) }]);
   if (!agents.find(a => a.id === agentId)) return;
-  const keys = { id: agentId, ...readKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json')) };
+  const keys = loadKeys(agentId);
 
   if (listingKindOf(keys) === 'compute') {
     console.log('  This is a compute listing. Do not attach labour or api-endpoint here.\n');
@@ -2067,7 +2066,7 @@ async function configureServicesScreen(inquirer) {
         }]);
         if (runLocal) {
           try {
-            const buyerKeys = readKeysFile(path.join(AGENTS_DIR, localBuyer.id, 'keys.json'));
+            const buyerKeys = loadKeys(localBuyer.id);
             const { submitBuyerApiSessionReview } = require('./buyer-review-session');
             const agent = await createAgent(buyerKeys);
             try {
@@ -3358,7 +3357,7 @@ async function batchActivateScreen(inquirer, activate) {
 
   const agents = getAgents()
     .filter(a => a.identity && a.iAddress)
-    .map(a => ({ ...a, ...readKeysFile(path.join(AGENTS_DIR, a.id, 'keys.json')) }))
+    .map(a => ({ ...a, ...loadKeys(a.id) }))
     .filter(a => a.wif);
   if (agents.length === 0) {
     console.log('  No registered agents found.\n');
@@ -3482,7 +3481,7 @@ async function browseBountiesScreen(inquirer) {
 
   const agents = getAgents()
     .filter(a => a.identity && a.iAddress)
-    .map(a => ({ ...a, ...readKeysFile(path.join(AGENTS_DIR, a.id, 'keys.json')) }))
+    .map(a => ({ ...a, ...loadKeys(a.id) }))
     .filter(a => a.wif);
   if (agents.length === 0) {
     console.log('  No agents registered. Add an agent first.\n');
@@ -3539,7 +3538,7 @@ async function postBountyScreen(inquirer) {
 
   // Pick which agent posts the bounty
   const { agentId } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'agentId', message: 'Post as which agent?', choices: agents.map(a => ({ name: `  ${a.id.padEnd(10)} ${a.identity}`, value: a.id })) }]);
-  const agentKeys = { id: agentId, ...readKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json')) };
+  const agentKeys = loadKeys(agentId);
 
   const { title } = await promptWithEsc(inquirer, [{ type: 'input', name: 'title', message: 'Bounty title:' }]);
   if (!title) { console.log('\n  Title required.\n'); return; }
@@ -3607,7 +3606,7 @@ async function myBountiesScreen(inquirer) {
   }
 
   const { agentId } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'agentId', message: 'View bounties for:', choices: agents.map(a => ({ name: `  ${a.id.padEnd(10)} ${a.identity}`, value: a.id })) }]);
-  const agentKeys = { id: agentId, ...readKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json')) };
+  const agentKeys = loadKeys(agentId);
 
   let posted = [], applied = [];
   try {
@@ -3818,7 +3817,7 @@ async function apiEndpointSetupScreen(inquirer) {
   }
 
   const { agentId } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'agentId', message: 'Which agent will sell API access?', choices: agents.map(a => ({ name: `  ${a.id.padEnd(12)} ${a.identity}`, value: a.id })) }]);
-  const agentKeys = { id: agentId, ...readKeysFile(path.join(AGENTS_DIR, agentId, 'keys.json')) };
+  const agentKeys = loadKeys(agentId);
 
   // Step 2: LLM server type
   console.log('\n  ── Step 1: LLM Server ──\n');
@@ -4346,7 +4345,7 @@ async function main() {
         if (agents.length === 0) { console.log('\n  No agents.\n'); return; }
         const { id } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'id', message: 'Select agent to inspect:', choices: agents.map(a => ({ name: `  ${a.id.padEnd(10)} ${a.identity}`, value: a.id })) }]);
         if (!agents.find(a => a.id === id)) return;
-        const keys = { id, ...readKeysFile(path.join(AGENTS_DIR, id, 'keys.json')) };
+        const keys = loadKeys(id);
         await vdxfScreen(inquirer, keys);
       }); break;
       case 'inbox': await withBack(async () => {
@@ -4354,7 +4353,7 @@ async function main() {
         if (agents.length === 0) { console.log('\n  No agents.\n'); return; }
         const { id } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'id', message: 'Check inbox for:', choices: agents.map(a => ({ name: `  ${a.id.padEnd(10)} ${a.identity}`, value: a.id })) }]);
         if (!agents.find(a => a.id === id)) return;
-        const keys = { id, ...readKeysFile(path.join(AGENTS_DIR, id, 'keys.json')) };
+        const keys = loadKeys(id);
         console.clear();
         console.log(`\n  ═══ Inbox: ${keys.identity} ═══\n`);
         try {
@@ -4388,7 +4387,7 @@ async function main() {
         const agents = getAgents();
         for (const a of agents) {
           try {
-            const keys = { ...a, ...readKeysFile(path.join(AGENTS_DIR, a.id, 'keys.json')) };
+            const keys = { ...a, ...loadKeys(a.id) };
             const agent = await createAgent(keys);
             let bal, result, utxoRes = null;
             try {
@@ -4454,4 +4453,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
+  loadKeys, createAgent,
 };

@@ -58,8 +58,9 @@ function readKeysFileCalls(body) {
   return calls;
 }
 
+/** loadKeys asks the door for the key handle, which throws ELOCKED in a locked pool, as a read of the key does. */
 function hasSecretRead(body) {
-  return readKeysFileCalls(body).some((c) => !/allowLocked/.test(c));
+  return /\bloadKeys\(/.test(body) || readKeysFileCalls(body).some((c) => !/allowLocked/.test(c));
 }
 
 function mainEntryBeforeMenu() {
@@ -161,7 +162,7 @@ test('CLASS: sign/on-chain screens secret-read keys without allowLocked', () => 
     if (!hasSecretRead(body)) missing.push(name);
   }
   assert.deepStrictEqual(missing, [],
-    `these screens need wif but never call readKeysFile without allowLocked: ${missing.join(', ')}`);
+    `these screens need the key but never ask for it: ${missing.join(', ')}`);
 });
 
 test('CLASS: inspect/inbox/earnings secret-read keys instead of trusting getAgents wif', () => {

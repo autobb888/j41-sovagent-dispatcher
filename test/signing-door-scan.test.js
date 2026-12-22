@@ -54,8 +54,8 @@ const OPEN = {
   'src/buyer-job-chat.js': 3,
   'src/buyer-review-session.js': 3,
   'src/buyer-review.js': 3,
-  'src/cli.js': 130,
-  'src/dashboard.js': 23,
+  'src/cli.js': 76,
+  'src/dashboard.js': 11,
   'src/dataset-fetch.js': 2,
   'src/dataset-hire.js': 3,
   'src/dataset-sale-buyer.js': 2,
@@ -71,7 +71,7 @@ const OPEN = {
   'src/service-remove.js': 2,
   'src/shield-live.js': 1,
   'src/shield-run.js': 1,
-  'src/tunnel-setup.js': 3,
+  'src/tunnel-setup.js': 2,
   'src/wallet.js': 3,
 };
 

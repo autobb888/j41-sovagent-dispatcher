@@ -25,7 +25,7 @@ const real = require(at);
 const say = JSON.parse(process.env.STANDIN);
 class J41Agent {
   constructor(o) {
-    this.address = real.wifToAddress(o.wif, 'verustest');
+    this.address = o.keyHolder.address;
     this.client = this._client = { onboardStatus: async () => say.onboard, getIdentityRaw: async () => ({ iAddress: say.iAddress }) };
   }
   async register() {

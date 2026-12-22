@@ -14,6 +14,15 @@ const {
   runTunnelSetup,
   cloudflaredCommands,
 } = require('../src/tunnel-setup');
+const { keyOf } = require('./helpers/key-of');
+
+/** The SDK's file, with something of the test in it. */
+function put(t, file, over) {
+  const at = require.resolve(file);
+  const real = require(at);
+  require.cache[at].exports = { ...real, ...over };
+  t.after(() => { require.cache[at].exports = real; });
+}
 
 function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'j41-tunnel-'));
@@ -131,6 +140,24 @@ test('runTunnelSetup sets publicUrl and dispatcher ssh_hostname / ssh_tunnel_por
   const provider = Object.values(saved[0].compute.providers)[0];
   assert.equal(provider.ssh_hostname, 'gpu.example.com');
   assert.equal(provider.ssh_tunnel_port, 2222);
+});
+
+test('the website goes on-chain in a session with the sovagent\'s key handle, never with its key', async (t) => {
+  const keys = { wif: 'made-up', identity: 'gpu-1.agentplatform@', iAddress: 'i-gpu' };
+  keys.key = keyOf({ ...keys, id: 'gpu-1', network: 'verus' });
+  const [made, written] = [[], []];
+  class J41Agent { constructor(o) { this.o = o; made.push(o); } async authenticate() {} }
+  put(t, '@junction41/sovagent-sdk/dist/index.js', { J41Agent });
+  put(t, '@junction41/sovagent-sdk/dist/onboarding/vdxf.js', { removeAndRewriteVdxfFields: async (o) => { written.push(o); return { writeTxid: 'tx-1' }; } });
+  const env = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'as-it-is-run'; // with "test" nothing is written
+  t.after(() => { if (env === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = env; });
+  const { profile } = await runTunnelSetup({
+    agentId: 'gpu-1', httpHost: 'proxy.example.com', sshHost: 'gpu.example.com', homedir: tmpHome(), saveDispatcherConfig: () => {}, keys, apiUrl: 'http://127.0.0.1:1', network: 'verus',
+  });
+  assert.deepEqual(profile, { writeTxid: 'tx-1' });
+  assert.deepEqual(made.map(({ keyHolder, ...o }) => [keyHolder === keys.key, o]), [[true, { app: require('../src/app-id').APP, apiUrl: 'http://127.0.0.1:1', identityName: keys.identity, iAddress: keys.iAddress, network: 'verus' }]]);
+  assert.deepEqual([written.length, written[0].agent.o, written[0].fieldsToUpdate.profileWebsite], [1, made[0], 'https://proxy.example.com']);
 });
 
 test('default is print-only: does not spawn cloudflared', async () => {
