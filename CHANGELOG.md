@@ -25,7 +25,9 @@
 
 - `data-open` fetches what was bought, goes on where the line broke, checks it against the order and the published edition,
   and saves it as JSON Lines, JSON or CSV, or as the file that it is (`--out`, `--format`). Data that isn't what was ordered
-  is never saved, and the message says what is wrong and how to open a dispute. `hire --pay` ends with the data.
+  is never saved, and the message says what is wrong and how to open a dispute, also if the seller's signature can't be checked
+  just then. `hire --pay` ends with the data, and looks at `--out` before it orders.
+- A part that the disk gives back wrong is read again before anything is fetched, and never deleted until a new one is here.
 - New: `data-purchases <buyer>` lists what was ordered, and how to go on with it. `doctor` names what is paid and not opened.
   `start` goes on with a purchase whose command was stopped after the payment.
 - A seller's program gives out no rows of a catalog dataset at `/j41/datasets/<i-address>/<id>` any more, and no price for a

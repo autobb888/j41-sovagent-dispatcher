@@ -3688,6 +3688,10 @@ program
 
       const opensHere = options.pay && datasetPlan && datasetPlan.version === 2;
       if (options.out != null && !opensHere) fail('OUT_NOT_USED', '--out is for data that is bought and paid for with one command: pass --pay too. This run ordered nothing.');
+      if (options.out != null) {
+        const trouble = require('./dataset-sale-open').whyNotSaved(path.join(AGENTS_DIR, buyerAgentId), options.out);
+        if (trouble) fail(trouble.code, trouble.message);
+      }
       if (datasetPlan && datasetPlan.version === 2) {
         let agreed = false;
         const { buyData } = require('./dataset-sale-buyer');
@@ -5537,7 +5541,7 @@ program
   .option('--format <name>', 'Rows as jsonl (as they came), json or csv. A file is saved as it is.')
   .option('--offset <n>', 'Legacy dataset (default): later page of rows already paid for')
   .option('--all', 'Legacy dataset (default): every page from --offset (default 0) to the end, with one open. Finish inside the job\'s 60-minute window.')
-  .option('--rating <n>', '1-5. Submits the review after the data. --yes and --json do not ask.')
+  .option('--rating <n>', '1-5. Submits the review after the data. Without it, only the legacy dataset (default) asks for one, and not with --yes or --json.')
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .option('--yes', 'Required with --json')

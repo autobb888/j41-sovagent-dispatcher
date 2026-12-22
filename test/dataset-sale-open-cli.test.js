@@ -7,6 +7,7 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { checkPurchases, createPurchases, listPurchases } = require('../src/data-purchases');
@@ -141,6 +142,58 @@ test('killed while the data is checked: the program that does it doesn\'t outliv
   }
 });
 
+/** Everything that is running below this program: what each was started with, and its surroundings. */
+function family(pid) {
+  const read = (file) => { try { return fs.readFileSync(file, 'latin1'); } catch { return ''; } }; // it ended just now
+  const children = read(`/proc/${pid}/task/${pid}/children`).split(' ').filter(Boolean);
+  return [{ pid, args: read(`/proc/${pid}/cmdline`), env: read(`/proc/${pid}/environ`) }, ...children.flatMap(family)];
+}
+/** Every file below a folder. */
+const filesBelow = (folder) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath || e.path, e.name));
+
+test('the key of a sale is in no list of programs, in nothing that is printed, and in no file afterwards', async (t) => {
+  const { saleKey } = require('../src/sale-key');
+  const { world, id, folder } = await bought(t, { dataset: 'guide', whole: true }, { datasets: [{ id: 'guide', kind: 'file', wholePrice: '0.5', content: Buffer.alloc(6_000_000, 'abc') }] });
+  const { ivk } = await saleKey(world.buyerDir, { buyer: world.buyer.iAddress, seller: world.agent.iAddress, sale: 1 });
+  const key = Buffer.from(ivk);
+  const { seedHex } = JSON.parse(fs.readFileSync(path.join(world.buyerDir, 'seal-seed.json'), 'utf8'));
+  const forms = [key.toString('latin1'), key.toString('hex'), key.toString('hex').toUpperCase(), key.toString('base64').replace(/=+$/, ''), Buffer.from(key).reverse().toString('hex'), seedHex];
+  const seen = new Map();
+  let child;
+  const watch = setInterval(() => { for (const p of child ? family(child.pid) : []) if (p.args) seen.set(p.pid, p); }, 3);
+  const out = await run(world, json(id), { hasStarted: (c) => { child = c; } });
+  clearInterval(watch);
+  assert.equal(said(out, 'open').code, 'DATA_OPENED');
+  assert.ok([...seen.values()].some(({ args }) => args.includes('dataset-open-child.js')), 'the program that opens was seen');
+  const texts = [['printed', out.stdout + out.stderr], ...[...seen.values()].flatMap(({ args, env }) => [['its arguments', args], ['its surroundings', env]]),
+    ...filesBelow(world.home).filter((file) => !file.endsWith('seal-seed.json')).map((file) => [file, fs.readFileSync(file, 'latin1')])];
+  for (const [where, text] of texts) assert.ok(!forms.some((form) => text.includes(form)), `the key is in ${where}`);
+  assert.ok(texts.length > 6 && fs.existsSync(folder));
+});
+
+test('a disk that takes no more, for the program as it is run: nothing half is left under a name, and it opens once there is room', async (t) => {
+  const { world, id, folder, parts } = await bought(t, { dataset: 'guide', whole: true }, { datasets: [{ id: 'guide', kind: 'file', wholePrice: '0.5', content: Buffer.alloc(3_000_000, 'abc') }] });
+  // No file may be larger than this, for the program and its child: the system itself refuses the write.
+  const [{ bytes }] = JSON.parse(JSON.stringify([...world.j41.jobs.values()][0].manifest.parts));
+  for (const kilobytes of [1000, Math.floor(bytes / 1024)]) {
+    const limited = await new Promise((resolve) => {
+      const child = spawn('/bin/bash', ['-c', `trap '' XFSZ; ulimit -f ${kilobytes}; exec "$0" "$@"`, process.execPath, path.join(__dirname, '..', 'src', 'cli.js'), ...json(id)], {
+        env: { ...process.env, NODE_ENV: '', HOME: world.home, J41_API_URL: world.j41.url, J41_CHAIN_RPC_URL: world.chain.url, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const all = { stdout: '', stderr: '' };
+      for (const name of ['stdout', 'stderr']) child[name].on('data', (c) => { all[name] += c; });
+      child.on('close', (code) => resolve({ code, ...all }));
+    });
+    const end = said(limited, `${kilobytes}`);
+    assert.deepEqual([limited.code, end.ok, end.code], [1, false, 'EFBIG'], end.message);
+    assert.match(end.message, /This computer can't use .* \(EFBIG.*Your order stays as it is/);
+    assert.deepEqual(inFolder(folder), []);
+  }
+  assert.ok(inFolder(parts).includes('1'));
+  const { file } = said(await run(world, json(id)), 'room');
+  assert.equal(fs.statSync(file).size, 3_000_000);
+});
+
 test('artifacts: for data it names data-open', async (t) => {
   const { world, id } = await bought(t);
   const out = await run(world, ['artifacts', 'buyer-1', id, '--out', path.join(world.home, 'a'), '--json', '--yes']);
@@ -187,6 +240,24 @@ test('data-purchases: each with its step, its time, its file and the command tha
   };
   assert.deepEqual([list2('2000-01-01T00:00:00.000Z'), list2('2999-01-01T00:00:00.000Z')], [[id, 'another'], ['another', id]], 'the newest first');
   fs.rmSync(path.join(path.dirname(file), `${world.agent.iAddress}-2.json`));
+
+  // A file that lacks a time, or more, doesn't hide the others.
+  const me = [{ id: 'buyer-1', agentDir: world.buyerDir, iAddress: world.buyer.iAddress }];
+  const asOpened = fs.readFileSync(file);
+  for (const partsExpireAt of [undefined, null, 'soon']) {
+    const how = async (over) => (await as({ step: 'released', partsExpireAt, ...over })).how;
+    assert.equal(await how({ wrong: ['ORDER'] }), 'Paid, and it isn\'t what was ordered. You can open a dispute for 7 days after the payment.');
+    assert.equal(await how({ step: 'opened' }), 'Opened. You can open a dispute for 7 days after the payment.');
+    assert.equal(await how({}), 'Paid, and not opened. Open it within 7 days after the payment: after that Junction41 deletes its copy, and you can\'t open a dispute any more.');
+    assert.match((await checkPurchases(me)).detail, /apples for buyer-1 \(within 7 days after the payment\)/);
+  }
+  const half = path.join(path.dirname(file), `${world.agent.iAddress}-3.json`);
+  fs.writeFileSync(half, JSON.stringify({ v: 1, step: 'released', jobId: 'x', terms: {} }));
+  const both = listPurchases({ agentDir: world.buyerDir, buyerId: 'buyer-1' });
+  assert.deepEqual([both.purchases.map((p) => p.jobId), both.damaged], [[id], [half]]);
+  assert.ok((await checkPurchases(me)).detail.includes(id));
+  fs.rmSync(half);
+  fs.writeFileSync(file, asOpened);
 
   const other = `${world.agent.iAddress}-9.json`;
   fs.writeFileSync(path.join(world.buyerDir, 'data-purchases', other), '{');
@@ -287,6 +358,15 @@ test('`start` goes on with a purchase that a command began: after a pause, one a
   const all = [];
   while (waits.length > 0) { all.push(...minutes()); await pass(); }
   assert.deepEqual([all, opened.length, log], [[2, 4, 8, 16, 32, 64], 6, ['[Data] buyer-1: The line broke.']]);
+
+  // Wrong data is said at once, also if whether the seller signed is still to be asked: there is a last day for the dispute.
+  fs.writeFileSync(file, JSON.stringify({ ...state, step: 'released' }));
+  log.length = 0;
+  ends = [{ get ok() { fs.writeFileSync(file, JSON.stringify({ ...state, step: 'released', wrong: ['ORDER'] })); return false; }, code: 'DATA_WRONG', message: 'Wrong, and a dispute is possible.', retryable: true }];
+  purchases.heard(me, 'job.delivered', id);
+  await pass();
+  assert.deepEqual([waits.length, log], [0, ['[Data] buyer-1: Wrong, and a dispute is possible.']]);
+  fs.writeFileSync(file, JSON.stringify({ ...state, step: 'paid' }));
 
   // Something that stays as it is isn't tried again, one that isn't confirmed is nothing to say, and one that is open by then is left alone.
   for (const [end, lines] of [[{ ok: false, code: 'DATA_WRONG', message: 'Wrong.' }, ['[Data] buyer-1: Wrong.']], [{ ok: false, code: 'DATA_NOT_PAID', message: 'Not yet.' }, []]]) {

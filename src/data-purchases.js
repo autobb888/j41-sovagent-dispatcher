@@ -17,14 +17,16 @@ const ENDS = { declined: 'the seller declined it', unanswered: 'the seller didn\
 function rowOf(state, { agentDir, buyerId, now }) {
   const { step, jobId, over, wrong, partsExpireAt, files = [], record } = state;
   const isOver = Date.parse(partsExpireAt) <= now;
+  const isDated = Date.parse(partsExpireAt) > 0; // a file may lack it: then nothing is said of a time
+  const canDispute = isOver ? '' : isDated ? ` You can open a dispute until ${minute(partsExpireAt)}.` : ' You can open a dispute for 7 days after the payment.';
   const run = (name) => `j41-dispatcher ${name} ${buyerId} ${jobId}`;
   const at = over ? { how: `It ended without data: ${ENDS[over.stage] || 'it was cancelled'}.` }
     : step === 'keyed' ? { how: 'Nobody knows yet whether the order arrived. Run the same `hire` command again: it looks for it first.' }
       : ['hired', 'sealed'].includes(step) ? { how: 'Ordered, and not paid.', next: run('pay') }
         : ['paying', 'paid'].includes(step) ? { how: 'A payment is on its way.', next: run('pay') }
-          : wrong ? { how: `Paid, and it isn't what was ordered.${isOver ? '' : ` You can open a dispute until ${minute(partsExpireAt)}.`}`, next: isOver ? undefined : `${run('dispute')} --reason "The data isn't what I ordered: ${wrong.join(', ')}"` }
-            : step === 'opened' ? { how: `Opened.${isOver ? '' : ` You can open a dispute until ${minute(partsExpireAt)}.`}`, next: run('data-open') }
-              : { how: `Paid, and not opened. ${isOver ? 'Junction41 has deleted its copy: it opens only if all of it was fetched before.' : `Open it by ${minute(partsExpireAt)}: then Junction41 deletes its copy, and you can't open a dispute any more.`}`, next: run('data-open') };
+          : wrong ? { how: `Paid, and it isn't what was ordered.${canDispute}`, next: isOver ? undefined : `${run('dispute')} --reason "The data isn't what I ordered: ${wrong.join(', ')}"` }
+            : step === 'opened' ? { how: `Opened.${canDispute}`, next: run('data-open') }
+              : { how: `Paid, and not opened. ${isOver ? 'Junction41 has deleted its copy: it opens only if all of it was fetched before.' : `Open it ${isDated ? `by ${minute(partsExpireAt)}: then` : 'within 7 days after the payment: after that'} Junction41 deletes its copy, and you can't open a dispute any more.`}`, next: run('data-open') };
   return {
     ...factsOf(state), title: printableText(record.title, 120), openBy: partsExpireAt, files, storedIn: fs.existsSync(partsDir(agentDir, state)) ? partsDir(agentDir, state) : undefined, ended: over, wrong, ...at,
   };
@@ -33,12 +35,15 @@ function rowOf(state, { agentDir, buyerId, now }) {
 /** Every purchase of this buyer, the newest first, and the files that say nothing any more. */
 function listPurchases({ agentDir, buyerId, now = Date.now() }) {
   const names = fs.existsSync(purchasesDir(agentDir)) ? fs.readdirSync(purchasesDir(agentDir)).filter((name) => name.endsWith('.json')) : [];
-  const files = names.map((name) => path.join(purchasesDir(agentDir), name));
-  const states = files.map(readPurchase);
-  return {
-    purchases: states.filter((s) => s?.terms).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).map((state) => rowOf(state, { agentDir, buyerId, now })),
-    damaged: files.filter((_, i) => !states[i]),
-  };
+  const purchases = [];
+  const damaged = [];
+  for (const name of names) {
+    const file = path.join(purchasesDir(agentDir), name);
+    const state = readPurchase(file);
+    if (state && !state.terms) continue; // it has only a number
+    try { purchases.push([Date.parse(state.at), rowOf(state, { agentDir, buyerId, now })]); } catch { damaged.push(file); } // one that says too little doesn't hide the others
+  }
+  return { purchases: purchases.sort(([a], [b]) => b - a).map(([, row]) => row), damaged };
 }
 
 /** The same for a person. */
@@ -68,8 +73,9 @@ async function checkPurchases(buyers, now = Date.now()) {
   for (const { id, agentDir, iAddress } of buyers) {
     for (const state of readPurchases(agentDir).filter(isPaid)) {
       const days = Math.floor((Date.parse(state.partsExpireAt) - now) / DAY_MS);
-      const row = rowOf(state, { agentDir, buyerId: id, now });
-      const when = row.openBy === undefined ? 'its payment isn\'t confirmed yet' : days < 0 ? 'Junction41 has deleted its copy' : days === 0 ? 'less than a day left' : `${days} ${days === 1 ? 'day' : 'days'} left`;
+      let row;
+      try { row = rowOf(state, { agentDir, buyerId: id, now }); } catch { continue; } // `data-purchases` names a file that says too little
+      const when = state.step !== 'released' ? 'its payment isn\'t confirmed yet' : Number.isNaN(days) ? 'within 7 days after the payment' : days < 0 ? 'Junction41 has deleted its copy' : days === 0 ? 'less than a day left' : `${days} ${days === 1 ? 'day' : 'days'} left`;
       lines.push(`${row.datasetId} for ${id} (${when}): ${row.next}`);
       next ??= row.next;
       try { await purchaseKey(agentDir, iAddress, state); } catch (e) {
@@ -107,7 +113,8 @@ function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout
   async function goOn(agentInfo, jobId, tries) {
     if (!isUnopened(stateOf(agentInfo, jobId))) { going.delete(jobId); return; }
     const { ok, code, message, retryable } = await open(agentInfo, jobId);
-    if (!ok && retryable && tries < TRIES) { look(agentInfo, jobId, tries + 1); return; }
+    // Data that is wrong is said at once, also if the seller's signature is still to be checked.
+    if (!ok && retryable && tries < TRIES && isUnopened(stateOf(agentInfo, jobId))) { look(agentInfo, jobId, tries + 1); return; }
     going.delete(jobId);
     // Not confirmed yet: Junction41 says when it is.
     if (code !== 'DATA_NOT_PAID') log(`[Data] ${agentInfo.id}: ${message}`);

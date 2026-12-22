@@ -37,10 +37,20 @@ function flushFolder(folder) {
   }
 }
 
-/** A folder, only for its owner, with those above it. */
+/**
+ * A folder, only for its owner, with those above it. One after the other: where none can be made (below /proc), Node's own
+ * `recursive` never returns.
+ */
 function makeFolder(folder) {
-  const made = fs.mkdirSync(folder, { recursive: true, mode: 0o700 }); // the first of those that were missing
-  for (let at = path.resolve(folder); made && at.startsWith(path.resolve(made)); at = path.dirname(at)) flushFolder(path.dirname(at));
+  const missing = [];
+  for (let at = path.resolve(folder); !fs.existsSync(at); at = path.dirname(at)) missing.unshift(at);
+  for (const at of missing) {
+    try { fs.mkdirSync(at, { mode: 0o700 }); } catch (e) {
+      if (e.code !== 'EEXIST') throw e; // another program made it just now
+    }
+    flushFolder(path.dirname(at));
+  }
+  if (!fs.statSync(folder).isDirectory()) throw Object.assign(new Error(`EEXIST: file already exists, mkdir '${folder}'`), { code: 'EEXIST', syscall: 'mkdir', path: folder });
 }
 
 /** A whole file, on the disk itself. */

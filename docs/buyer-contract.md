@@ -24,7 +24,7 @@ j41-dispatcher artifacts <buyer> <job-id> --out <dir> --yes --json
 
 Labour writes the delivery zip, its entries, and the full delivery message as `notice.txt`. Each file has `sha256` and `bytes`. A sealed zip is `README.txt` plus `seal.bin`. `sealed: true` means `seal.bin` was not decrypted.
 
-The legacy `default` dataset writes every page of the paid rows to `dataset.json` (`items`, `count`, `units`, `unitPrice`, `amount`, `offset`, `nextOffset`, which is `null`), with one open and its one bearer, waiting when the door asks (`Retry-After`). `--offset` starts at a later row. If a page fails, nothing is written and the failure carries that page's code, `fetched` (rows read before it) and `nextOffset` (where it stopped). Pull the rows inside the job's review window: 60 minutes for a dataset job (a catalog hire buys at most 20,000 rows, 200 pages). The bearer token is not in that file and not in the JSON. `complete` ends the bearer. `data-open --json` still prints the token for a human (`--all` for every page); integrators use `artifacts`.
+The legacy `default` dataset writes every page of the paid rows to `dataset.json` (`items`, `count`, `units`, `unitPrice`, `amount`, `offset`, `nextOffset`, which is `null`), with one open and its one bearer, waiting when the door asks (`Retry-After`). `--offset` starts at a later row. If a page fails, nothing is written and the failure carries that page's code, `fetched` (rows read before it) and `nextOffset` (where it stopped). Pull the rows inside the job's review window: 60 minutes for a dataset job. The bearer token is not in that file and not in the JSON. `complete` ends the bearer. `data-open --json` still prints the token for a human (`--all` for every page); integrators use `artifacts`.
 
 A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bundle. `rental-access` is a different command and is the only one that writes the SSH private key.
 
@@ -131,13 +131,13 @@ j41-dispatcher data-purchases <buyer> --json
 |---|---|
 | `DATA_OPENED` | the data was checked and is in `file` |
 | `DATA_NOT_PAID` | the payment isn't confirmed yet, or there is none; `next` goes on with it |
-| `DATA_WRONG` | it isn't what was ordered. Nothing was saved. `failures` has the reasons, the message says them in words, and `next` is the dispute. With `retryable` the seller's signature couldn't be checked yet: run it again. Without `next` nobody can say that it is the seller's fault, or the time is over |
-| `DATA_DELETED` | Junction41 has deleted its copy, and not all of it is here |
+| `DATA_WRONG` | it isn't what was ordered. Nothing was saved. `failures` has the reasons, the message says them in words, and `next` is the dispute. With `retryable` the seller's signature couldn't be checked now: run it again, and if that stays so, open the dispute that the message names, before its last day. Without `next` the signature isn't the seller's, or the time is over |
+| `DATA_DELETED` | Junction41 has deleted its copy, and not all of it is here. A part that this computer's disk gives back wrong is kept as `<number>.old` and looked at again by each run |
 | `DOWNLOAD_BROKE` | nothing came for ten minutes; what came is kept |
 | `PART_DAMAGED`, `PART_UNREADABLE` | it arrives damaged, or Junction41 can't read it: not the seller's fault |
 | `PART_CHANGED`, `DISK_FULL`, `TOO_LITTLE_MEMORY`, `CHECK_TOO_SLOW`, `SAVE_TOO_SLOW` | this computer; the message says what to do |
 | `DELIVERY_DIFFERS`, `RECORD_UNUSABLE` | what Junction41 has doesn't fit the order; tell support |
-| `OUT_NOT_EMPTY`, `OUT_NOT_A_FOLDER`, `FILE_EXISTS` | name another folder with `--out` |
+| `OUT_NOT_EMPTY`, `OUT_NOT_A_FOLDER`, `OUT_NOT_USABLE`, `FILE_EXISTS` | name another folder with `--out`. `hire --pay --out` looks at the folder before it orders |
 | `FORMAT_NOT_POSSIBLE` | this data can't be saved like that |
 | `ORDERED_ELSEWHERE` | this computer has no file of the order; one from a phone opens on the website, with that phone |
 | `ORDER_UNFINISHED`, `ORDER_IN_PROGRESS`, `PURCHASE_FILE_DAMAGED`, `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | as for `hire` and `pay`. Without the right `seal-seed.json` the data is fetched all the same, and opens once that file is back |

@@ -10,7 +10,7 @@
  * ever taken from an answer of Junction41. The payment is payJobOnce's (hire-payment.js): both parts in one transaction.
  * The purchase's file gets these steps:
  *
- *   paying     a payment may have gone out
+ *   paying     a payment may have gone out. `signedFor` is the hash of the list that the seller had signed for by then
  *   paid       Junction41 has it on record
  *   released   it is confirmed, and the data can be fetched
  */
@@ -82,6 +82,7 @@ async function checkDelivery(o) {
   // When they signed is only their own word, so a key that they don't have any more could be anybody's by now.
   if (!who.ok) throw no('PAY_SELLER_CHANGED', 'The seller has revoked their identity since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
   if (was !== who.state) throw no('PAY_SELLER_CHANGED', 'The seller\'s identity has changed since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}, and you can order again after that.`);
+  o.signedFor = manifestHash(checked.manifest, hashes); // whose doing the data is, can be told by it later, whatever the chain says then
   return who.state;
 }
 
@@ -170,7 +171,7 @@ function payNow(o, job) {
           const gate = o.gate?.({ jobId: job.id, toAddress: address, amount, jobPrice: amount * (1 + attemptsOf(parts.dir, job.id)), kind: 'payment', expectedRecipients: found.recipients });
           if (gate && !gate.allowed) throw no('SPEND_DENIED', gate.reason, 'Nothing was paid.');
           // First the payment's own note, so that there is one for every purchase that says `paying`.
-          return o.send(found.outputs, (...built) => { onBuilt(...built); save(o, { ...o.state, step: 'paying' }); });
+          return o.send(found.outputs, (...built) => { onBuilt(...built); save(o, { ...o.state, step: 'paying', signedFor: o.signedFor }); });
         },
       });
     } catch (e) {
@@ -332,8 +333,8 @@ const waitsUntil = ({ state, payBy, start }) => Date.parse(payBy) + (start < Dat
  */
 async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), lockWaitMs = 120_000, ...options }) {
   const o = { ...options, now, sleep, lockWaitMs, start: now() };
-  const end = ({ ok, code, message, txid, next }) => ({
-    ok, code, message: printableText(message, 1500), ...factsOf(o.state), ...(txid && { txid }), ...(next && { next }),
+  const end = ({ ok, code, message, txid, next, notes }) => ({
+    ok, code, message: printableText(message, 1500), ...factsOf(o.state), ...(txid && { txid }), ...(next && { next }), ...(notes && { notes: notes.map((note) => printableText(note, 1500)) }),
     ...(o.sent?.resumed && { resumed: true }), ...othersOf(o.sent),
   });
   let told = null;

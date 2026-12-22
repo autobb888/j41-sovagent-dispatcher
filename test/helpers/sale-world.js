@@ -202,14 +202,21 @@ function createSaleRoutes(identities) {
 
   /**
    * `j41.line(part)` may change the answer on its way, and let the line break after `cut` bytes: once the buyer's disk has
-   * them, because a program may lose what it hasn't read by then. `j41.gets` has what was sent.
+   * them, because a program may lose what it hasn't read by then. `endless`: the rest of a part never ends, and `says` changes
+   * the headers. `j41.gets` has what was sent.
    */
   function sendRaw(res, id, no, answer) {
-    const { raw, from, total, cut = Infinity } = { ...answer, ...j41.line({ id, no, ...answer }) };
+    const { raw, from, total, cut = Infinity, endless, says = {} } = { ...answer, ...j41.line({ id, no, ...answer }) };
+    if (endless) {
+      res.writeHead(206, { 'content-type': 'application/octet-stream', 'content-range': `bytes ${from}-${total - 1}/${total}` });
+      const more = () => { while (!res.destroyed && res.write(Buffer.alloc(64 * 1024, 7))); if (!res.destroyed) res.once('drain', more); };
+      more();
+      return;
+    }
     const sent = raw.subarray(0, cut);
     j41.gets.push({ id, no, from, bytes: sent.length });
     res.writeHead(from > 0 ? 206 : 200, {
-      'content-type': 'application/octet-stream', 'content-length': raw.length, 'accept-ranges': 'bytes', ...(from > 0 && { 'content-range': `bytes ${from}-${total - 1}/${total}` }),
+      'content-type': 'application/octet-stream', 'content-length': raw.length, 'accept-ranges': 'bytes', ...(from > 0 && { 'content-range': `bytes ${from}-${total - 1}/${total}` }), ...says,
     });
     if (sent.length === raw.length) res.end(sent);
     else res.write(sent, () => onDisk(path.join(String(j41.buyerParts), String(no)), from + sent.length).then(() => res.destroy()));

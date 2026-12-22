@@ -205,8 +205,10 @@ test('what the seller stored is wrong: both commands end with 1, and nothing is 
 
 test('hire --pay: the money is gone and the data can\'t be opened: it says that it is paid, and how it goes on', async (t) => {
   const world = await sceneWithData(t);
-  fs.writeFileSync(path.join(world.home, 'a file'), '');
-  const out = await run(world, [...hireArgs(world), '--json', '--yes', '--out', path.join(world.home, 'a file')]);
+  const folder = path.join(world.home, 'taken');
+  // Somebody puts a file there while it is paid for.
+  world.j41.before = async (what) => { if (what === 'sealed') fs.writeFileSync(folder, ''); };
+  const out = await run(world, [...hireArgs(world), '--json', '--yes', '--out', folder]);
   const { ok, code, message, txid, jobId, step } = said(out, 'no folder');
   assert.deepEqual([out.code, ok, code, txid, step], [1, false, 'OUT_NOT_A_FOLDER', paidOnce(world, 'no folder'), 'released']);
   assert.match(message, /^It is paid for, and the data is yours\. .* isn't a folder\. Name another one with --out\./);
@@ -216,6 +218,42 @@ test('hire --pay: the money is gone and the data can\'t be opened: it says that 
   const without = await scene(t);
   const unpaid = await run(without, [...hireArgs(without).filter((arg) => arg !== '--pay'), '--out', '/nowhere', '--json', '--yes']);
   assert.deepEqual([unpaid.code, said(unpaid, '--out alone').code, jobsOf(without).length], [1, 'OUT_NOT_USED', 0]);
+});
+
+test('hire --pay --out: a folder that the data can\'t go into is found before anything is ordered', async (t) => {
+  const world = await sceneWithData(t);
+  const inHome = (name) => path.join(world.home, name);
+  fs.writeFileSync(inHome('a file'), '');
+  fs.mkdirSync(inHome('full'));
+  fs.writeFileSync(inHome('full/mine'), '');
+  for (const [out, code] of [[inHome('a file'), 'OUT_NOT_A_FOLDER'], [inHome('full'), 'OUT_NOT_EMPTY'], ['', 'OUT_NOT_A_FOLDER'], ['/proc/nope/data', 'OUT_NOT_USABLE']]) {
+    const ran = await run(world, [...hireArgs(world), '--json', '--yes', '--out', out]);
+    const end = said(ran, out);
+    assert.deepEqual([ran.code, end.ok, end.code, jobsOf(world).length], [1, false, code, 0], `${out}: ${end.message}`);
+    assert.match(end.message, /Nothing was ordered\./);
+  }
+  // The folder of this order from before is no stranger's.
+  const args = [...hireArgs(world), '--json', '--yes', '--out', inHome('mine')];
+  assert.equal(said(await run(world, args), 'first').code, 'DATA_OPENED');
+  const again = said(await run(world, args), 'again');
+  assert.notEqual(again.code, 'OUT_NOT_EMPTY', again.message);
+});
+
+test('hire --pay and pay: what somebody owes the buyer is said, to a person and to a program', async (t) => {
+  const note = 'You paid 5 VRSCTEST too much. The seller owes it to you.';
+  const overpaid = async () => {
+    const world = await sceneWithData(t);
+    world.j41.after = async () => { for (const { payment } of jobsOf(world)) payment.overpaid = [{ txid: 'dd'.repeat(32), part: 'seller', amount: 5, message: note }]; };
+    return world;
+  };
+  const world = await overpaid();
+  const hired = said(await run(world, [...hireArgs(world), '--json', '--yes']), 'hire');
+  assert.deepEqual([hired.code, hired.notes], ['DATA_OPENED', [note]]);
+  const paid = said(await run(world, ['pay', 'buyer-1', hired.jobId, '--json', '--yes']), 'pay');
+  assert.deepEqual([paid.code, paid.notes], ['PAID', [note]]);
+  const other = await overpaid();
+  const person = await run(other, [...hireArgs(other), '--yes']);
+  assert.ok(person.stdout.includes(`It is paid for, and the data is yours. ${note}`), person.stdout + person.stderr);
 });
 
 test('hire --pay: it is paid, and the data doesn\'t come: nobody is sent back to `hire`, which could order a newer edition', async (t) => {
@@ -228,9 +266,10 @@ test('hire --pay: it is paid, and the data doesn\'t come: nobody is sent back to
     assert.deepEqual([end.next, 'retryable' in end], [`j41-dispatcher data-open buyer-1 ${end.jobId}`, false]);
     assert.ok(message.startsWith('It is paid for, and the data is yours. ') && message.endsWith(`Go on with: ${end.next}`), message);
   }
-  fs.writeFileSync(path.join(world.home, 'a file'), '');
   const [{ id }] = jobsOf(world);
-  const person = await run(world, [...hireArgs(world), '--yes', '--out', path.join(world.home, 'a file')]);
+  const folder = path.join(world.home, 'taken');
+  world.j41.before = async (what) => { if (what === 'job') fs.writeFileSync(folder, ''); };
+  const person = await run(world, [...hireArgs(world), '--yes', '--out', folder]);
   assert.ok(person.stderr.includes(`Go on with: j41-dispatcher data-open buyer-1 ${id} --out <folder>`), person.stderr);
 });
 

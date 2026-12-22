@@ -7,6 +7,7 @@
  *
  *   <data-purchases>/<seller>-<sale>/delivery.json   what the seller signed for, as Junction41 gave it
  *   <data-purchases>/<seller>-<sale>/<number>        each part as it came. A shorter one than it should be goes on from there
+ *   <data-purchases>/<seller>-<sale>/<number>.old    a part that the disk gave back wrong, until a new one is here
  *
  * With all of that here, it needs nobody any more: Junction41 deletes its copy after 7 days. The parts are never deleted by
  * this program: whoever bought them decides. Opening and checking is done by a program of its own (dataset-open-child.js), which
@@ -128,15 +129,33 @@ const fileOf = (o, format) => path.join(o.out, fileNameOf(o.state.record, format
 /** Where the data goes if nobody names a folder. */
 const folderFor = ({ agentDir, jobId, state }) => path.join(agentDir, 'data', `${state.terms.dataset}-${jobId.slice(0, 8)}`);
 
-/** A folder that is empty, or not there yet, or was this purchase's before. Looked at before anything is fetched. */
-function checkFolder(o) {
+/** Why data can't be saved in this folder, or null. It must be empty, or not there yet, or one of `folders`, where this purchase was saved before. */
+function whyNotInto(out, folders = []) {
+  if (!out) return ['OUT_NOT_A_FOLDER', '--out names no folder.'];
   let names = [];
-  try { names = fs.readdirSync(o.out); } catch (e) {
-    if (e.code === 'ENOTDIR') throw refuse('OUT_NOT_A_FOLDER', `${o.out} isn't a folder. Name another one with --out. Nothing was fetched. ${toAnother(o)}`);
-    if (e.code !== 'ENOENT') throw e;
+  try { names = fs.readdirSync(out); } catch (e) {
+    if (e.code === 'ENOTDIR') return ['OUT_NOT_A_FOLDER', `${out} isn't a folder. Name another one with --out.`];
+    if (e.code !== 'ENOENT') return ['OUT_NOT_USABLE', `${out} can't be used (${e.code}). Name another folder with --out.`];
   }
-  if (names.length === 0 || o.state.folders?.includes(o.out)) return;
-  throw refuse('OUT_NOT_EMPTY', `There is something in ${o.out} already, so nothing is saved there. Name a new folder with --out. Nothing was fetched. ${toAnother(o)}`);
+  if (names.length > 0) return folders.includes(out) ? null : ['OUT_NOT_EMPTY', `There is something in ${out} already, so nothing is saved there. Name a new folder with --out.`];
+  const there = thereAbove(out);
+  try { fs.accessSync(there, fs.constants.W_OK | fs.constants.X_OK); } catch (e) {
+    return ['OUT_NOT_USABLE', `Nothing can be saved in ${out}, because ${there} can't be written to (${e.code}). Name another folder with --out.`];
+  }
+  return null;
+}
+
+/** Looked at before anything is fetched. */
+function checkFolder(o) {
+  const [code, why] = whyNotInto(o.out, o.state.folders) ?? [];
+  if (code) throw refuse(code, `${why} Nothing was fetched. ${toAnother(o)}`);
+}
+
+/** The same before anything is ordered: {code, message}, or null. No order is known yet, so each folder of an earlier one counts. */
+function whyNotSaved(agentDir, out) {
+  const folders = readPurchases(agentDir).flatMap((state) => state?.folders ?? []);
+  const [code, why] = whyNotInto(out && path.resolve(out), folders) ?? [];
+  return code ? { code, message: `${why} Nothing was ordered.` } : null;
 }
 
 /** What runs that were killed left. No other one is at work for this purchase now. */
@@ -170,6 +189,7 @@ async function deliveryOf(o) {
 }
 
 const partFile = (o, no) => path.join(o.folder, String(no));
+const asideOf = (o, no) => `${partFile(o, no)}.old`;
 const bytesIn = async (file) => {
   try { return (await fs.promises.stat(file)).size; } catch (e) {
     if (isMissing(e)) return 0;
@@ -181,17 +201,34 @@ const remove = (file) => fs.promises.rm(file, { force: true });
 /** Read in pieces, so that other work has its turn. */
 async function hashOfFile(file) {
   const hash = crypto.createHash('sha256');
-  for await (const piece of fs.createReadStream(file, { highWaterMark: READ_BYTES })) hash.update(piece);
+  try {
+    for await (const piece of fs.createReadStream(file, { highWaterMark: READ_BYTES })) hash.update(piece);
+  } catch (e) { throw Object.assign(e, { path: file }); } // so that it isn't taken for the line
   return hash.digest('hex');
 }
+/** Is this file that part? What says no is read a second time, because a disk can give back something else once. */
+const isPart = async (file, { sha256 }) => await hashOfFile(file) === sha256 || await hashOfFile(file) === sha256;
 
-/** How much of a part is here, for certain: one of the right size is the right one. Another one that isn't goes. */
+/**
+ * How much of a part is here, for certain: one of the right size is the right one. Another one that isn't is put aside, and
+ * looked at again by each run until a new one is here: Junction41 may have none any more, and the disk may read it right later.
+ */
 async function partHere(o, no, part) {
   const file = partFile(o, no);
+  const old = asideOf(o, no);
+  const isWhole = async (name) => await bytesIn(name) === part.bytes && isPart(name, part);
+  if (await isWhole(file)) {
+    await remove(old);
+    return part.bytes;
+  }
+  if (await isWhole(old)) {
+    await fs.promises.rename(old, file);
+    return part.bytes;
+  }
   const bytes = await bytesIn(file);
-  if (bytes < part.bytes || (bytes === part.bytes && await hashOfFile(file) === part.sha256)) return bytes;
+  if (bytes < part.bytes) return bytes;
   o.say(`  Part ${no} isn't on this computer's disk as it came. It is fetched again.`);
-  await remove(file);
+  await fs.promises.rename(file, old);
   return 0;
 }
 
@@ -243,7 +280,11 @@ async function fetchOnce(o, { deliveryNumber }, no, part, progress) {
 async function refusedPart(o, e, { parts }) {
   if (e.code === 'SALE_PARTS_DELETED') {
     const here = (await Promise.all(parts.map(({ bytes }, i) => bytesIn(partFile(o, i + 1)).then((n) => n === bytes)))).filter(Boolean).length;
-    return refuse('DATA_DELETED', `Junction41 has deleted its copy of this data: it keeps it for 7 days. ${here} of ${parts.length} parts are on this computer, and the data opens only with all of them.`);
+    const old = parts.map((_, i) => i + 1).filter((no) => fs.existsSync(asideOf(o, no)));
+    return refuse('DATA_DELETED', [
+      `Junction41 has deleted its copy of this data: it keeps it for 7 days. ${here} of ${parts.length} parts are on this computer, and the data opens only with all of them.`,
+      ...old.map((no) => `Part ${no} is here too, but the disk gives it back differently than it came. It stays in ${asideOf(o, no)}: run this again later, and look at the disk.`),
+    ].join(' '));
   }
   return refuse(e.code, e.message, e.statusCode >= 500 ? { retryable: true, next: again(o) } : {});
 }
@@ -257,7 +298,7 @@ async function fetchPart(o, delivery, no, part) {
     let isWrong = false;
     try {
       await fetchOnce(o, delivery, no, part, progress);
-      if (await hashOfFile(file) === part.sha256) return;
+      if (await isPart(file, part)) return;
       isWrong = true;
     } catch (e) {
       if (isFull(e)) {
@@ -307,6 +348,7 @@ async function fetchParts(o, delivery) {
   for (const [no, part] of missing) {
     o.say(`  Fetching part ${no} of ${parts.length} (${sized(part.bytes)}).`);
     await fetchPart(o, delivery, no, part);
+    await remove(asideOf(o, no));
   }
 }
 
@@ -358,7 +400,7 @@ function unfinished(o, { isLate, rows, failed }) {
   }
   if (isLate) return refuse('SAVE_TOO_SLOW', `The data is right, but saving it took more than ${o.childMaxMs / 60_000} minutes, and was stopped. Look at the disk of ${o.out}, and run this again: ${again(o)}`, { retryable: true, next: again(o) });
   if (code === 'FILE_EXISTS') return refuse('FILE_EXISTS', `${fileOf(o, o.formats[0])} is there already, and isn't this data. It stays as it is. Move it away, or name a new folder with --out. ${toAnother(o)}`);
-  if (code === 'PART_CHANGED') return refuse('PART_CHANGED', `This computer's disk gave back part ${part} of the data differently than it came. Run this again: that part is fetched once more. If it happens again, look at the disk. ${again(o)}`, { retryable: true, next: again(o) });
+  if (code === 'PART_CHANGED') return refuse('PART_CHANGED', `This computer's disk gave back part ${part} of the data differently than it came. Run this again: that part is read once more, and fetched again if it has to be. If it happens again, look at the disk. ${again(o)}`, { retryable: true, next: again(o) });
   if (isFull({ code })) return noRoom(o, `The disk of ${o.out} is full. Nothing was saved, and what came is kept.`);
   if (syscall) return Object.assign(new Error(`${code}, ${syscall}`), { code, syscall, path: file });
   if (failed && !['RangeError', 'ERR_MEMORY_ALLOCATION_FAILED', 'CANT_OPEN_HERE'].includes(code)) return Object.assign(new Error(code), { code: 'DATA_OPEN_FAILED' });
@@ -397,7 +439,8 @@ async function openAndCheck(o, { manifest }, ivk) {
 }
 
 /**
- * Did the seller sign for this? {signed}: true or false, or null if that couldn't be asked. `sellerChanged`: with a key that
+ * Did the seller sign for this? {signed}: true or false, or null if that couldn't be asked, or if their identity changed more
+ * often since than is looked at (`isTooOften`: then asking again is no use). `sellerChanged`: with a key that
  * their identity had when they signed, and hasn't any more. That is their right, and nothing is wrong then. The signature names
  * no height, so each state of the identity is tried, back to the one that was there before they signed: nobody can say after
  * which block that was, and a seller could change keys right before and after it.
@@ -419,7 +462,7 @@ async function signatureOf(o, { manifest, signature, signedAt }) {
       then = await checker.checkIdentity(seller, { at: then.state.height - 1 });
       if (fits(then)) return { signed: true, sellerChanged: true };
     }
-    return { signed: then.state.height > before ? null : false };
+    return then.state.height > before ? { signed: null, isTooOften: true } : { signed: false };
   } catch { return { signed: null }; } // also where the sources gave no state
 }
 
@@ -443,19 +486,24 @@ function inPlainWords({ code, detail }, { terms }) {
   }
 }
 
-/** The data isn't what was ordered. Nothing of it is in the person's folder. It is the seller's doing only if they signed for it. */
-function dataIsWrong(o, failures, { signed }) {
+/**
+ * The data isn't what was ordered. Nothing of it is in the person's folder. It isn't the seller's doing if they didn't sign for
+ * it. Where nobody can say that, the dispute is named too, with its last day: Junction41 looks at the data itself then.
+ */
+function dataIsWrong(o, failures, { signed, isTooOften }) {
   const codes = failures.map((f) => f.code);
   const until = o.state.partsExpireAt;
   const isOver = Date.parse(until) <= o.now();
   const dispute = commandOf(o, 'dispute', ` --reason "The data isn't what I ordered: ${codes.join(', ')}"`);
-  const [next, then] = signed === null ? [again(o), `Whether the seller signed for it couldn't be checked now, so nobody can say yet whose fault it is. Run this again in a few minutes: ${again(o)}`]
-    : !signed ? [undefined, `The seller's signature doesn't fit it, so it may be that this didn't come from the seller. ${support(o)}`]
-      : isOver ? [undefined, `The time to open a dispute ended on ${minute(until)}. ${support(o)}`]
-        : [dispute, `You can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}: ${dispute}`];
-  if (signed) save(o, { ...o.state, wrong: codes });
+  const canDispute = `ou can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}`;
+  const [next, then] = signed === false ? [undefined, `The seller's signature doesn't fit it, so it may be that this didn't come from the seller. ${support(o)}`]
+    : isOver ? [undefined, `The time to open a dispute ended on ${minute(until)}. ${support(o)}`]
+      : signed ? [dispute, `Y${canDispute}: ${dispute}`]
+        : isTooOften ? [dispute, `The seller has changed their identity too often since to look up whether they signed for it. Y${canDispute} all the same: ${dispute}`]
+          : [again(o), `Whether the seller signed for it couldn't be checked now. Run this again in a few minutes: ${again(o)} If that stays so, y${canDispute} all the same: ${dispute}`];
+  save(o, { ...o.state, wrong: signed === false ? undefined : codes });
   return {
-    ok: false, code: 'DATA_WRONG', failures: codes, signed, next, ...(signed === null && { retryable: true }),
+    ok: false, code: 'DATA_WRONG', failures: codes, signed, next, ...(next === again(o) && { retryable: true }),
     message: ['This isn\'t what you ordered.', ...failures.map((f) => inPlainWords(f, o.state)), `Nothing was saved. What came stays in ${o.folder}: keep it.`, then].join(' '),
   };
 }
@@ -506,7 +554,8 @@ async function goOn(o) {
     throw e.isSecret ? refuse(e.code, `${e.message}, so the data can't be opened here. All of it was fetched, and stays in ${o.folder}. Put the right one back from a backup, and run the same command again: ${again(o)}. Without it nobody can open the data any more.`) : e;
   });
   const came = await openAndCheck(o, delivery, toHex(ivk));
-  const signature = o.state.signature ?? await signatureOf(o, delivery);
+  const wasSigned = o.state.signedFor === manifestHash(delivery.manifest, hashes); // checked before the payment
+  const signature = o.state.signature ?? (wasSigned ? { signed: true } : await signatureOf(o, delivery));
   return came.failures ? dataIsWrong(o, came.failures, signature) : dataIsHere(o, came, signature);
 }
 
@@ -543,4 +592,4 @@ async function openSale({
   }
 }
 
-module.exports = { openSale };
+module.exports = { openSale, whyNotSaved };

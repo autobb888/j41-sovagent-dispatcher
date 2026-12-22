@@ -16,7 +16,7 @@ const path = require('node:path');
 const { decodeProof, encodeProof, toHex } = require('@junction41/sovagent-sdk/sovdata');
 const { nodeFix } = require('../src/doctor');
 const { holdFile } = require('../src/file-lock');
-const { RED, HOUR, answer, hitsOf, stateOf, bought, boughtBytes, open } = require('./helpers/sale-buyer');
+const { RED, HOUR, answer, hitsOf, stateOf, bought, boughtBytes, open, pay } = require('./helpers/sale-buyer');
 const { rowsTo, newIdentity } = require('./helpers/sale-world');
 
 const DAY = 24 * HOUR;
@@ -31,6 +31,21 @@ const nothingIn = (folder) => assert.deepEqual(inFolder(folder), [], 'something 
 const getsOf = ({ j41 }) => j41.gets.map(({ no, from, bytes }) => [no, from, bytes]);
 const edit = (content, change) => new Uint8Array(Buffer.from(change(Buffer.from(content).toString())));
 const gone = { connect: async () => { throw Object.assign(new Error('nobody is there'), { code: 'NETWORK_ERROR', cause: { code: 'ECONNREFUSED' } }); } };
+
+/** The disk gives the first `times` reads of this file back with one byte changed. The file itself stays right. Returns what ends that. */
+function misread(t, file, times) {
+  const real = fs.createReadStream;
+  const stop = () => { fs.createReadStream = real; };
+  t.after(stop);
+  let left = times;
+  fs.createReadStream = (name, ...rest) => {
+    if (![file, `${file}.old`].includes(name) || left-- <= 0) return real(name, ...rest);
+    const bytes = fs.readFileSync(name);
+    bytes[9] ^= 1;
+    return require('node:stream').Readable.from([bytes]);
+  };
+  return stop;
+}
 
 /** What a run says when it ends without the data: with this code, and nothing in the folder. */
 function refused({ result }, code, words, folder) {
@@ -238,10 +253,11 @@ test('bytes that change on the way: the part is fetched again, twice at most, an
     };
   };
   twisted(3);
-  const broken = await open(world, id, { wishes: { out: '/nowhere/x', format: 'csv' } });
+  const out = path.join(folder, '..', 'elsewhere');
+  const broken = await open(world, id, { wishes: { out, format: 'csv' } });
   const { next } = refused(broken, 'PART_DAMAGED', /Part 2 of the data came damaged 3 times\. That is Junction41's fault, or the line's, and not the seller's\./, folder);
   notTheSeller(broken);
-  assert.equal(next, `j41-dispatcher data-open buyer-1 ${id} --out /nowhere/x --format csv`);
+  assert.equal(next, `j41-dispatcher data-open buyer-1 ${id} --out ${out} --format csv`);
   assert.deepEqual([getsOf(world).map(([no]) => no), inFolder(parts)], [[1, 2, 2, 2], ['1', 'delivery.json']]);
   twisted(2);
   const { result, text } = await open(world, id);
@@ -263,6 +279,40 @@ test('a part of another size: not a byte of it is written', async (t) => {
     // Begun already, and further than what Junction41 has of it: it has nothing to give from there.
     fs.writeFileSync(path.join(parts, '2'), Buffer.alloc(400));
     refused(await open(world, id), 'PART_DAMAGED', /Part 2/, folder);
+  }
+});
+
+test('an answer that never ends, or that lies about its size: no more than the part is written, and it ends', async (t) => {
+  const { world, id, parts, folder } = await bought(t);
+  const lies = [
+    ({ from }) => (from ? { endless: true } : { cut: 100 }),
+    ({ from }) => (from ? { says: { 'content-range': 'bytes 100-99999999999/100000000000', 'content-length': 99999999900 } } : { cut: 100 }),
+    () => ({ says: { 'content-length': 5_000_000_000 } }),
+    () => ({ says: { 'content-length': 10 } }),
+  ];
+  for (const line of lies) {
+    fs.rmSync(parts, { recursive: true, force: true });
+    world.j41.line = line;
+    const run = await open(world, id);
+    assert.ok(['PART_DAMAGED', 'DOWNLOAD_BROKE'].includes(run.result.code), run.result.message);
+    nothingIn(folder);
+    notTheSeller(run);
+    assert.ok(inFolder(parts).every((name) => fs.statSync(path.join(parts, name)).size <= 2000), JSON.stringify(inFolder(parts)));
+  }
+  world.j41.line = () => ({});
+  assert.equal((await open(world, id)).result.code, 'DATA_OPENED');
+});
+
+test('somebody deletes the folder while a part comes: it says which file is gone, and the next run fetches everything', async (t) => {
+  for (const when of ['before', 'while']) {
+    const { world, id, parts, folder } = await bought(t);
+    const clear = () => fs.rmSync(parts, { recursive: true, force: true });
+    if (when === 'while') world.j41.line = ({ no }) => { if (no === 2) clear(); return {}; };
+    const run = await open(world, id, { say: (line) => { if (when === 'before' && /part 2/.test(line)) clear(); } });
+    refused(run, 'ENOENT', new RegExp(`This computer can't use ${path.join(parts, '2')} \\(ENOENT`), folder);
+    notTheSeller(run);
+    world.j41.line = () => ({});
+    assert.equal((await open(world, id)).result.code, 'DATA_OPENED', when);
   }
 });
 
@@ -317,6 +367,66 @@ test('a part that this computer\'s disk has changed is fetched again', async (t)
     assert.doesNotMatch(text, /damaged/);
     assert.deepEqual(getsOf(world).map(([no]) => no), [1]);
   }
+});
+
+test('a disk that gives a part back wrong once: it is read again, and nothing is fetched or deleted', async (t) => {
+  const { world, id, parts, folder, job } = await bought(t);
+  await open(world, id);
+  fs.rmSync(folder, { recursive: true });
+  world.j41.gets.length = 0;
+  job.areDeleted = true;
+  misread(t, path.join(parts, '1'), 1);
+  const { result, text } = await open(world, id, gone);
+  assert.deepEqual([result.code, world.j41.gets, inFolder(parts)], ['DATA_OPENED', [], ['1', '2', 'delivery.json']], result.message);
+  assert.doesNotMatch(text, /isn't on this computer's disk/);
+});
+
+test('a part that reads wrong stays until a whole new one is here: a later run may read it right', async (t) => {
+  const { world, id, parts, folder, job } = await bought(t);
+  await open(world, id);
+  fs.rmSync(folder, { recursive: true });
+  const [one, was] = [path.join(parts, '1'), fs.readFileSync(path.join(parts, '1'))];
+  job.areDeleted = true;
+  const stop = misread(t, one, Infinity);
+  const { message } = refused(await open(world, id), 'DATA_DELETED', /1 of 2 parts are on this computer, and the data opens only with all of them\./, folder);
+  assert.match(message, /Part 1 is here too, but the disk gives it back differently than it came\. It stays in .*1\.old: run this again later, and look at the disk\.$/);
+  assert.deepEqual(fs.readFileSync(`${one}.old`), was, 'the only copy is still there');
+  refused(await open(world, id), 'DATA_DELETED', /./, folder);
+  assert.deepEqual(fs.readFileSync(`${one}.old`), was, 'also after another run');
+  stop();
+  const { result } = await open(world, id, gone);
+  assert.deepEqual([result.code, inFolder(parts)], ['DATA_OPENED', ['1', '2', 'delivery.json']], result.message);
+
+  // Where Junction41 still has it, a new one takes its place, also when the line breaks in between.
+  job.areDeleted = false;
+  fs.writeFileSync(one, Buffer.alloc(was.length));
+  world.j41.line = ({ from }) => ({ cut: from ? 0 : 100 });
+  refused(await open(world, id), 'DOWNLOAD_BROKE', /./);
+  assert.deepEqual(inFolder(parts), ['1', '1.old', '2', 'delivery.json']);
+  world.j41.line = () => ({});
+  world.j41.gets.length = 0;
+  assert.equal((await open(world, id)).result.code, 'DATA_OPENED');
+  assert.deepEqual([getsOf(world), inFolder(parts), fs.readFileSync(one)], [[[1, 100, was.length - 100]], ['1', '2', 'delivery.json'], was]);
+});
+
+test('a disk that can\'t read a part: that is said of the disk, and not of the line', async (t) => {
+  const { world, id, parts, folder } = await bought(t);
+  await open(world, id);
+  fs.rmSync(folder, { recursive: true });
+  const real = fs.createReadStream;
+  t.after(() => { fs.createReadStream = real; });
+  fs.createReadStream = (file) => new (require('node:stream').Readable)({ read() { this.destroy(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO', syscall: 'read' })); } });
+  const run = await open(world, id);
+  refused(run, 'EIO', new RegExp(`This computer can't use ${path.join(parts, '1')} \\(EIO`), folder);
+  notTheSeller(run);
+  assert.deepEqual(inFolder(parts), ['1', '2', 'delivery.json']);
+});
+
+test('a folder that nothing can be saved in is found before anything is fetched', async (t) => {
+  const { world, id } = await bought(t);
+  refused(await open(world, id, { wishes: { out: '' } }), 'OUT_NOT_A_FOLDER', /--out names no folder/);
+  refused(await open(world, id, { wishes: { out: '/proc/nope/data' } }), 'OUT_NOT_USABLE', /Nothing can be saved in \/proc\/nope\/data, because \/proc can't be written to \(EACCES\)/);
+  assert.deepEqual([world.j41.gets, stateOf(world).folders], [[], undefined]);
 });
 
 test('the disk changes a part between the fetching and the opening: that is said of the disk', async (t) => {
@@ -545,13 +655,45 @@ test('wrong data that nobody can say the seller signed for: no dispute is named'
   refused({ result: a }, 'DATA_WRONG', /The seller's signature doesn't fit it, so it may be that this didn't come from the seller\. Tell support/, stranger.folder);
   assert.doesNotMatch(`${a.message}${a.next}`, /dispute/);
   assert.equal(stateOf(stranger.world).wrong, undefined, 'or `data-purchases` would name a dispute');
+});
+
+test('wrong data, and whether the seller signed for it can\'t be asked now: the dispute and its last day are named all the same', async (t) => {
+  const cheat = ({ content }) => ({ content: edit(content, (c) => c.replace('row 5', 'row 6')) });
+  const dispute = (id) => `j41-dispatcher dispute buyer-1 ${id} --reason "The data isn't what I ordered: ROW_PROOF"`;
   const unasked = await bought(t, RED, { cheat });
   unasked.world.chain.down = true;
   const b = (await open(unasked.world, unasked.id)).result;
-  refused({ result: b }, 'DATA_WRONG', /nobody can say yet whose fault it is\. Run this again in a few minutes/, unasked.folder);
-  assert.deepEqual([b.next, b.retryable, stateOf(unasked.world).wrong], [`j41-dispatcher data-open buyer-1 ${unasked.id}`, true, undefined]);
+  refused({ result: b }, 'DATA_WRONG', /Whether the seller signed for it couldn't be checked now\. Run this again in a few minutes: j41-dispatcher data-open/, unasked.folder);
+  const until = unasked.sale.partsExpireAt.slice(0, 16).replace('T', ' ');
+  assert.ok(b.message.endsWith(`If that stays so, you can open a dispute until ${until} UTC all the same: ${dispute(unasked.id)}`), b.message);
+  assert.deepEqual([b.next, b.retryable, stateOf(unasked.world).wrong], [`j41-dispatcher data-open buyer-1 ${unasked.id}`, true, ['ROW_PROOF']]);
+  const late = (await open(unasked.world, unasked.id, { start: Date.parse(unasked.sale.partsExpireAt) })).result;
+  assert.match(late.message, /The time to open a dispute ended on .* Tell support/);
+  assert.equal(late.next, undefined);
   unasked.world.chain.down = false;
-  assert.match((await open(unasked.world, unasked.id)).result.next, /dispute/);
+  assert.equal((await open(unasked.world, unasked.id, { start: Date.parse(unasked.sale.partsExpireAt) - DAY })).result.next, dispute(unasked.id));
+
+  // A seller who changes their identity more often than this program looks can't make the buyer wait for nothing.
+  const busy = await bought(t, RED, { cheat });
+  const others = { ...newIdentity('x'), iAddress: busy.world.agent.iAddress };
+  for (let height = 825; height <= 1000; height++) busy.world.identities.add(others, {}, height);
+  const c = (await open(busy.world, busy.id, { start: busy.world.j41.now() + 100 * 60_000 })).result;
+  refused({ result: c }, 'DATA_WRONG', /changed their identity too often since .* You can open a dispute until .* all the same/, busy.folder);
+  assert.deepEqual([c.signed, c.next, c.retryable], [null, dispute(busy.id), undefined]);
+});
+
+test('that the seller signed was checked before the payment: it counts, whatever the chain says or doesn\'t say when the data is opened', async (t) => {
+  const cheat = ({ content }) => ({ content: edit(content, (c) => c.replace('row 5', 'row 6')) });
+  const { world, id, folder } = await bought(t, RED, { cheat, isReleased: false });
+  assert.equal((await pay(world, id)).result.code, 'PAID');
+  world.chain.down = true;
+  const { result } = await open(world, id);
+  refused({ result }, 'DATA_WRONG', /You can open a dispute until/, folder);
+  assert.deepEqual([result.signed, result.next, result.retryable], [true, `j41-dispatcher dispute buyer-1 ${id} --reason "The data isn't what I ordered: ROW_PROOF"`, undefined]);
+  // It counts for what was looked at then, and for nothing else.
+  const file = path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-1.json`);
+  fs.writeFileSync(file, JSON.stringify({ ...stateOf(world), signedFor: 'ab'.repeat(32) }));
+  assert.equal((await open(world, id)).result.signed, null);
 });
 
 test('wrong data from a seller who has new keys since: it is theirs all the same', async (t) => {
