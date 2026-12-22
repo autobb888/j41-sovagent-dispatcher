@@ -100,6 +100,21 @@ for (const kind of ['a2a', 'langgraph']) {
   });
 }
 
+test('webhook: the session is over (a pause ends it): the backend opens a new one and the buyer is not greeted', async () => {
+  const first = new make.webhook();
+  await first.init(JOB, agent, 'soul');
+  await first.cleanup();
+  agentSaid = [];
+  seen.length = 0;
+  const next = new make.webhook();
+  await next.init(JOB, agent, 'soul', { isReconnect: true, unansweredIds: ['m4'] });
+  assert.deepStrictEqual(agentSaid, []);
+  assert.deepStrictEqual(seen.map((s) => [s.body.event, s.body.resumed]), [['job_started', true]]);
+  assert.match(JSON.stringify(seen[0].body.conversationLog), /snow on the river/);
+  await next.handleMessage('shorter please', { senderVerusId: BUYER, jobId: JOB.id });
+  assert.strictEqual(seen[1].body.sessionId, 'their-session');
+});
+
 test('mcp: a continued hire reads the conversation, and the buyer is not asked to recap', async () => {
   const { MCPExecutor } = require('../src/executors/mcp.js');
   const next = new MCPExecutor();

@@ -38,8 +38,8 @@ class WebhookExecutor extends Executor {
     const safeBuyer = await scanUntrusted(job.buyer, 'job_description');
 
     if (options.isReconnect) {
-      this.sessionId = (await this._continueHire(job, agent, options)).sessionId || job.id;
-      return;
+      this.sessionId = (await this._continueHire(job, agent, options)).sessionId;
+      if (this.sessionId) return;
     }
 
     // POST job init to webhook
@@ -53,6 +53,8 @@ class WebhookExecutor extends Executor {
         currency: job.currency,
       },
       soulPrompt,
+      // No session to go on in (a pause ends it): a new one, for a hire that was greeted before.
+      ...(options.isReconnect ? { resumed: true, conversationLog: this.conversationLog } : {}),
     };
 
     const response = await this._post(initPayload);
@@ -60,6 +62,7 @@ class WebhookExecutor extends Executor {
     // Webhook can return a sessionId for stateful conversations
     this.sessionId = response?.sessionId || job.id;
     this._rememberSession({ sessionId: this.sessionId });
+    if (options.isReconnect) return;
 
     // If webhook returns a greeting, use it
     if (response?.message) {
