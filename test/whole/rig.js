@@ -5,6 +5,7 @@
  *
  *   J41_RIG_BACKEND  Junction41, built (`dist/`). Default /dev/shm/j41-rig/j41. rig.js builds nothing: see README.md.
  *   J41_RIG_PG       a throwaway Postgres server. Default 127.0.0.1:55461, in the container j41-pg-check.
+ *   J41_RIG_TEMPLATE the database that every run copies. Default j41_throwaway_rig. Another state of Junction41 at the same time needs one of its own.
  *   J41_RIG_DIR      where the homes are. Default /dev/shm/j41-rig.
  *   J41_RIG_KEEP=1   leaves the folders and the database for a look at them.
  */
@@ -26,7 +27,7 @@ const HERE = path.join(__dirname, '..', '..');
 const PRELOAD = path.join(__dirname, 'preload.js');
 const BACKEND = process.env.J41_RIG_BACKEND || '/dev/shm/j41-rig/j41';
 const PG = process.env.J41_RIG_PG || 'postgres://postgres:x@127.0.0.1:55461';
-const TEMPLATE = 'j41_throwaway_rig';
+const TEMPLATE = process.env.J41_RIG_TEMPLATE || 'j41_throwaway_rig';
 const HOUR = 3_600_000;
 
 const canRun = () => fs.existsSync(path.join(BACKEND, 'dist', 'index.js'));
@@ -196,20 +197,23 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   /**
    * @param {string} who the sovagent's folder and its name on the chain
    * @param {{kind?: string, contentmultimap?: object, code?: string, door?: 8080|3000, config?: string, agentConfig?: object, coins?: number}} o
-   *   `code`: the dispatcher's program, this one's by default
+   *   `code`: the dispatcher's program, this one's by default. `isNew`: a computer without a sovagent; its owner makes the keys
+   *   with a command, and `mint` puts their identity on the chain.
    */
-  function createComputer(who, { kind = 'general', contentmultimap = {}, code = HERE, door, config = '', agentConfig, coins = 100, env: own = {}, soul = 'You answer in one line.\n' } = {}) {
+  function createComputer(who, { isNew = false, kind = 'general', contentmultimap = {}, code = HERE, door, config = '', agentConfig, coins = 100, env: own = {}, soul = 'You answer in one line.\n' } = {}) {
     const itsHome = path.join(home, who);
     const dir = path.join(itsHome, '.j41', 'dispatcher');
     const agentDir = path.join(dir, 'agents', who);
-    fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
-    const key = node.addIdentity(who, { contentmultimap });
-    if (coins) node.fund(key.address, coins);
+    fs.mkdirSync(isNew ? dir : agentDir, { recursive: true, mode: 0o700 });
+    const key = isNew ? {} : node.addIdentity(who, { contentmultimap });
+    if (coins && !isNew) node.fund(key.address, coins);
     const write = (file, content) => fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content), { mode: 0o600 });
-    write(path.join(agentDir, 'keys.json'), { identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif, network: 'verustest', kind });
-    write(path.join(agentDir, 'finalize-state.json'), { stage: 'ready' });
-    write(path.join(agentDir, 'SOUL.md'), soul);
-    if (agentConfig) write(path.join(agentDir, 'agent-config.json'), agentConfig);
+    if (!isNew) {
+      write(path.join(agentDir, 'keys.json'), { identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif, network: 'verustest', kind });
+      write(path.join(agentDir, 'finalize-state.json'), { stage: 'ready' });
+      write(path.join(agentDir, 'SOUL.md'), soul);
+    }
+    if (agentConfig && !isNew) write(path.join(agentDir, 'agent-config.json'), agentConfig);
     write(path.join(itsHome, '.j41', 'dispatcher-security-initialized'), 'rig');
     write(path.join(dir, 'config.json'), { runtime: 'local' });
     const [healthPort, controlPort, egressPort] = ports.splice(0, 3);
@@ -219,10 +223,16 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     fs.chmodSync(path.join(itsHome, 'bin', 'node'), 0o755);
     const env = { ...base, PATH: `${path.join(itsHome, 'bin')}:${base.PATH}`, HOME: itsHome, J41_EGRESS_PROXY_PORT: String(egressPort), TMPDIR: itsHome, J41_RIG_DISPATCHER: '1', J41_RIG_DOORS: JSON.stringify(doors), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: contracts, ...own };
     const c = {
-      who, home: itsHome, dir, agentDir, code, door, website: door && `http://${who}.rig.test:${door}`, proc: null, healthPort, controlPort, identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif,
+      who, id: who, env, home: itsHome, dir, agentDir, code, door, website: door && `http://${who}.rig.test:${door}`, proc: null, healthPort, controlPort, identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif,
       said: () => (c.proc ? c.proc.said() : ''),
       read: (name) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } },
-      agentConfig: (value) => write(path.join(agentDir, 'agent-config.json'), value),
+      agentConfig: (value) => write(path.join(c.agentDir, 'agent-config.json'), value),
+      /** The sovagent `id`, whose keys its owner has just made here, gets the identity `who` on the chain, and coins. */
+      mint(id) {
+        const { wif, address } = c.read(`agents/${id}/keys.json`);
+        Object.assign(c, { id, agentDir: path.join(dir, 'agents', id) }, node.addIdentity(who, { key: { wif, address } }));
+        if (coins) node.fund(address, coins);
+      },
       configure(more = '') {
         write(path.join(dir, 'config.toml'), [
           '[platform]', `api_url = "${j41.url}"`, 'network = "verustest"', `fee_address = "${fee.address}"`,
@@ -233,8 +243,8 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         ].join('\n'));
       },
       /** The dispatcher itself. A seller with a door takes Junction41's webhooks there. */
-      async start({ args = [] } = {}) {
-        c.proc = start(path.join(c.code, 'src', 'cli.js'), ['start', '--dev-unsafe', ...(door ? ['--webhook-url', c.website, '--webhook-port', String(doors[door])] : []), ...args], {
+      async start({ args = [], isUnsafe = true } = {}) {
+        c.proc = start(path.join(c.code, 'src', 'cli.js'), ['start', ...(isUnsafe ? ['--dev-unsafe'] : []), ...(door ? ['--webhook-url', c.website, '--webhook-port', String(doors[door])] : []), ...args], {
           cwd: itsHome, env, log: path.join(itsHome, 'dispatcher.log'),
         });
         running.add(c.proc);
@@ -251,7 +261,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         if (name) write(file, name); else fs.rmSync(file, { force: true });
       },
       /** Until Junction41 has read its identity from the chain. */
-      listed: () => until(`Junction41 to know ${who}`, async () => (await db.sql("SELECT 1 FROM agents WHERE verus_id = $1 AND status = 'active'", [key.iAddress])).length === 1),
+      listed: () => until(`Junction41 to know ${who}`, async () => (await db.sql("SELECT 1 FROM agents WHERE verus_id = $1 AND status = 'active'", [c.iAddress])).length === 1),
       /** A command of its CLI, started. `out()` is what it said; it can be stopped. */
       command(...args) {
         const log = path.join(itsHome, `cli-${crypto.randomBytes(4).toString('hex')}.log`);
@@ -268,14 +278,16 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         clearTimeout(timer);
         const answer = { code: code ?? signal, out: p.out(), err: p.err(), json: null };
         if (args.includes('--json')) {
-          try { answer.json = JSON.parse(answer.out); } catch { throw new Error(`${p.name} (${answer.code}) printed no JSON object alone: ${answer.out.slice(-800)}\n${answer.err.slice(-800)}`); }
+          // Before 2.38.0 the program's log lines stood on stdout too.
+          const said = c.code === HERE ? answer.out : (/^\{$[\s\S]*?^\}$/m.exec(answer.out)?.[0] ?? answer.out);
+          try { answer.json = JSON.parse(said); } catch { throw new Error(`${p.name} (${answer.code}) printed no JSON object alone: ${answer.out.slice(-800)}\n${answer.err.slice(-800)}`); }
         }
         return answer;
       },
       /** A client of the SDK that is signed in as this one, for what no command does. */
       async client() {
         const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-        const agent = new J41Agent({ apiUrl: j41.url, wif: key.wif, identityName: key.identity, iAddress: key.iAddress });
+        const agent = new J41Agent({ apiUrl: j41.url, wif: c.wif, identityName: c.identity, iAddress: c.iAddress });
         await agent.authenticate();
         return agent.client;
       },
