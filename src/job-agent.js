@@ -327,6 +327,8 @@ let _sessionEndReason = null;
 // Rooms this process has explicitly joined. Only consulted when the SDK does not
 // expose `chatClient.joinedRooms`; see ensureChatConnected.
 const _joinedRoomsFallback = new Set();
+/** The new connection that is being made for a sovagent, if any. */
+const _connecting = new WeakMap();
 
 async function ensureChatConnected(agent, jobId) {
   // Membership, not just connectivity. Gating on `isConnected` alone was wrong:
@@ -367,9 +369,12 @@ async function ensureChatConnected(agent, jobId) {
 
   // A brand-new socket is in no rooms, so our fallback record of past joins is
   // stale the moment we reconnect.
-  _joinedRoomsFallback.delete(jobId);
-  await agent.authenticate();
-  await agent.connectChat();
+  // Whoever comes while one is being made waits for it: another connectChat() would end it.
+  if (!_connecting.has(agent)) {
+    _joinedRoomsFallback.delete(jobId);
+    _connecting.set(agent, (async () => { await agent.authenticate(); await agent.connectChat(); })().finally(() => _connecting.delete(agent)));
+  }
+  await _connecting.get(agent);
   if (!inRoom()) join('reconnected');
   return true;
 }

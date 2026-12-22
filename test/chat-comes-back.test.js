@@ -44,6 +44,16 @@ test('an answer that finds nobody fails, so that the message stays open', async 
   assert.deepEqual(agent.sent, []);
 });
 
+test('two answers at once share one new connection: a second one would cut off the first', async () => {
+  const agent = offline();
+  await Promise.all([sendChatChunked(agent, 'job-1', 'one'), sendChatChunked(agent, 'job-1', 'two')]);
+  assert.equal(agent.connects, 1);
+  assert.deepEqual(agent.sent.map((m) => [m.text, m.inRoom]), [['one', true], ['two', true]]);
+  agent.chatClient.isConnected = false;
+  await sendChatChunked(agent, 'job-1', 'three');
+  assert.equal(agent.connects, 2, 'and the next outage gets its own');
+});
+
 test('once the SDK has given up, the chat is tried again every minute until it is back, by one timer', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const agent = offline({ failures: 2 });
