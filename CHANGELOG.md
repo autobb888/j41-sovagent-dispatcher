@@ -2,10 +2,13 @@
 
 ## 2.40.0 — unreleased: one place signs
 
-Nothing changes for you. Your keys stay in the same files, and every text, payment and identity update is signed as before. Inside,
+Your keys stay in the same files, and every text, payment and identity update is signed as before. Inside,
 all of them now go through one place, so that a later version can let a full Verus node sign, if you choose that. `status`,
 `doctor`, `start` and the dashboard say which way runs; on mainnet they add that it is experimental. The job image has SDK 2.19.0:
 rebuild it with `j41-dispatcher build-image`, as for every version.
+
+On testnet nothing else changes, but for the faults below. On mainnet, every session with Junction41 now uses the network that
+the dispatcher is set to (`J41_NETWORK`) for its currency and for checking what Junction41 signed; most of them used testnet.
 
 ### Two at once
 
@@ -15,6 +18,10 @@ rebuild it with `j41-dispatcher build-image`, as for every version.
   The one that comes second now says that a payment is leaving this wallet, or has left it, and sends nothing.
 - The automatic filling of the fee tank could do the same. It now waits for a later check, says so in one line, and leaves a stamp
   as `wallet sweep` does: until its transaction is confirmed, the next payment from that wallet waits (`PAY_PENDING`).
+- `wallet send` and `wallet sweep` missed a payment that left and was confirmed while they looked at the coins. And looking up
+  whether a payment is confirmed could remove the note of a newer one, so that the next command didn't wait for that.
+- Refunds and the payments of contracts don't take part in this yet: at the same moment as another payment they can still pick
+  the same coins. The network then turns one of the two away, and nothing is paid twice.
 
 ## 2.39.0 — unreleased: data sold in editions, contracts as passes, one way to pay
 

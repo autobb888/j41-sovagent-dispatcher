@@ -8,14 +8,14 @@ const { APP } = require('../app-id');
 
 /**
  * @param {object|null} key a key handle from the door. Without one the session can only read what is public.
- * @param {{apiUrl: string, identityName?: string, iAddress?: string}} options `apiUrl` is needed. The names go before what
+ * @param {{apiUrl: string, identityName?: string, iAddress?: string, network?: string}} options `apiUrl` is needed. The names go before what
  *   the handle says, also when they are undefined: one that was registered just now isn't in it yet. The network is the
- *   handle's, so the one that the dispatcher is set to, for the texts that it signs too.
+ *   handle's, so the one that the dispatcher is set to, for the texts that it signs too. Without a handle it is `network`.
  * @returns {import('@junction41/sovagent-sdk').J41Agent}
  */
 function newAgent(key, options) {
   const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js'); // at each call: tests put their own in its place
-  return new J41Agent({ app: APP, identityName: key?.identity, iAddress: key?.iAddress, ...options, network: key?.network, keyHolder: key || undefined });
+  return new J41Agent({ app: APP, identityName: key?.identity, iAddress: key?.iAddress, ...options, network: key ? key.network : options.network, keyHolder: key || undefined });
 }
 
 module.exports = { newAgent };

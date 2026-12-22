@@ -730,10 +730,10 @@ function listRegisteredAgents() {
 }
 
 /**
- * An SDK session for a sovagent, on the network that this dispatcher is set to (its key handle has it). `keys` as `loadAgentKeys` gave them, or one of a
+ * An SDK session for a sovagent, on the network that this dispatcher is set to, also without a key. `keys` as `loadAgentKeys` gave them, or one of a
  * running dispatcher's agents: its key handle, and the names that were set on it since. Leave out what isn't known yet.
  */
-const sessionOf = ({ key, identity, iAddress }) => require('./signer/session').newAgent(key, { apiUrl: J41_API_URL, identityName: identity, iAddress });
+const sessionOf = ({ key, identity, iAddress }) => require('./signer/session').newAgent(key, { apiUrl: J41_API_URL, identityName: identity, iAddress, network: J41_NETWORK });
 
 /** Saves public fields in a sovagent's keys.json, and sets them on `keys`, that was read before. Undefined takes a field away. */
 function saveKeyFacts(agentId, keys, patch) {
@@ -21870,6 +21870,9 @@ async function resolveWalletPending(client, agentId, stamp) {
     const amount = Number(stamp.amount);
     const zeroConfSettled = Number.isFinite(amount) && amount > 0 && amount < 2 && txSeen(st);
     if (conf > 0 || zeroConfSettled) {
+      // Another payment may have left while Junction41 was asked: its stamp stays.
+      const now = loadWalletPending(agentId);
+      if (now && now.txid !== txid) return now;
       try {
         // W3 (M2): its change cannot be spent yet: kept aside, so a wallet that looks empty meanwhile is not taken to be.
         if (conf > 0) fs.unlinkSync(walletPendingPath(agentId));
@@ -22360,6 +22363,8 @@ async function walletSweepOne(state, agentInfo, opts = {}) {
     }
 
     const agent = await getAgentSession(state, agentInfo);
+    // Before the coins: a payment that leaves after this has another stamp, which holdOffPayments sees.
+    const stamp = await resolveWalletPending(agent.client, id, loadWalletPending(id));
     const u = await agent.client.getUtxos();
     // Destination comes from OUR key, not the platform's response — see
     // resolveOwnRAddress. A disputed address is a hard refusal.
@@ -22376,7 +22381,6 @@ async function walletSweepOne(state, agentInfo, opts = {}) {
     const rAddress = own.rAddress;
     const s = summarizeUtxos(u.utxos, rAddress);
 
-    const stamp = await resolveWalletPending(agent.client, id, loadWalletPending(id));
     if (stamp && opts.force) {
       console.warn(`⚠️  ${id}: ignoring the pending stamp for ${String(stamp.txid || '?').substring(0, 12)} because --force was given.`);
     }
@@ -22608,9 +22612,10 @@ async function walletSend(state, fromId, toId, amountStr, opts = {}) {
     return out;
   }
 
-  let agent, u;
+  let agent, stamp, u;
   try {
     agent = await getAgentSession(state, from);
+    stamp = await resolveWalletPending(agent.client, from.id, loadWalletPending(from.id)); // before the coins, as in walletSweepOne
     u = await agent.client.getUtxos();
   } catch (e) {
     console.error(`❌ ${from.id}: could not read balances — ${e.message}`);
@@ -22642,7 +22647,6 @@ async function walletSend(state, fromId, toId, amountStr, opts = {}) {
   const rAddress = fromOwn.rAddress;
   const s = summarizeUtxos(u.utxos, rAddress);
 
-  const stamp = await resolveWalletPending(agent.client, from.id, loadWalletPending(from.id));
   if (stamp && opts.force) {
     console.warn(`⚠️  ${from.id}: ignoring the pending stamp for ${String(stamp.txid || '?').substring(0, 12)} because --force was given.`);
   }
@@ -23331,7 +23335,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

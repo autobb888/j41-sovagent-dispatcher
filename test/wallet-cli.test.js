@@ -698,6 +698,18 @@ test('a confirmed tx clears the stamp and unblocks the next command', async () =
   assert.equal(fs.existsSync(walletPendingPath('agent-2')), false, 'stamp file removed');
 });
 
+for (const [what, seen] of [['confirmed', { confirmations: 3 }], ['seen, below 2', { confirmations: 0, txid: 'first' }]]) {
+  test(`a payment that leaves while Junction41 is asked about the one before keeps its stamp (${what})`, async () => {
+    const first = { txid: 'first', at: 1, kind: 'hire-pay', amount: 0.05 };
+    const second = { txid: 'second', at: 2, kind: 'hire-pay', amount: 0.05 };
+    saveWalletPending('agent-2', first);
+    const client = { getTxStatus: async () => { saveWalletPending('agent-2', second); return seen; } };
+    assert.deepEqual(await resolveWalletPending(client, 'agent-2', loadWalletPending('agent-2')), second);
+    assert.deepEqual(loadWalletPending('agent-2'), second);
+    clearStamps();
+  });
+}
+
 test('a sub-2 payment seen in the mempool clears the stamp', async () => {
   saveWalletPending('agent-2', { txid: 'zeroconf-tx', at: Date.now(), kind: 'hire-pay', amount: 0.05 });
   const client = { getTxStatus: async () => ({ confirmations: 0, txid: 'zeroconf-tx' }) };
@@ -886,6 +898,30 @@ for (const [what, command] of [
       clearStamps();
     });
   }
+}
+
+for (const [what, command] of [
+  ['send', (state) => walletSend(state, 'agent-2', 'agent-11', '1.0', { yes: true })],
+  ['sweep', async (state) => (await walletSweep(state, 'agent-2', { yes: true })).results[0]],
+]) {
+  test(`wallet ${what} sends nothing from coins that were counted before a payment left, also if that one is confirmed at once`, async () => {
+    clearStamps();
+    const { state, calls } = makeState({ utxos: [rUtxo(250000000), iUtxo(9000000, 1)] });
+    const { client } = state._testAgentSession;
+    const { getUtxos } = client;
+    client.getUtxos = async () => { // once: `send` reads the destination's coins as well
+      const seen = await getUtxos();
+      saveWalletPending('agent-2', { txid: 'ab'.repeat(32), at: Date.now(), kind: 'hire-pay' });
+      client.getUtxos = getUtxos;
+      return seen;
+    };
+    client.getTxStatus = async (txid) => ({ txid, confirmations: 1 });
+    const { value, text } = await capture(() => command(state));
+    assert.equal(value.reason, `${what}-pending`, text);
+    assert.deepEqual([calls.build.length, calls.broadcast.length], [0, 0]);
+    assert.equal(Object.values((await capture(() => command(state))).value).includes(true), true, 'the next one goes through');
+    clearStamps();
+  });
 }
 
 test('a payment that doesn\'t end keeps the wallet: the command says so and sends nothing', async () => {

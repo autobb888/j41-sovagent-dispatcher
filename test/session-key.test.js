@@ -7,6 +7,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { inspect } = require('node:util');
 const { newAgent } = require('../src/signer/session');
 const { keyOf } = require('./helpers/key-of');
@@ -37,6 +38,23 @@ test('the names that are given go first, also when there is none yet; without a 
   const named = newAgent(key, { apiUrl, identityName: 'new.agentplatform@', iAddress: undefined });
   assert.deepEqual([named.identityName, named.iAddress], ['new.agentplatform@', null]);
   await assert.rejects(newAgent(null, { apiUrl, identityName: 'x@' }).authenticate(), /key/i);
+});
+
+test('a session without a key runs with the network that it is given, one with a key with the key\'s', () => {
+  for (const network of ['verus', 'verustest']) {
+    assert.equal(newAgent(null, { apiUrl, network }).networkType, network);
+    const other = network === 'verus' ? 'verustest' : 'verus';
+    assert.equal(newAgent(keyOf({ wif: goldenWif(other), network: other }), { apiUrl, network }).networkType, other);
+  }
+});
+
+test('cli.js makes a session without a key on the network that it is set to', () => {
+  for (const network of ['verus', 'verustest']) {
+    const said = execFileSync(process.execPath, ['--require', path.join(__dirname, 'helpers', 'no-network.js'), '-e',
+      `console.log('network ' + require(${JSON.stringify(path.join(__dirname, '..', 'src', 'cli.js'))}).sessionOf({}).networkType); process.exit(0);`],
+    { encoding: 'utf8', env: { ...process.env, NODE_ENV: 'test', J41_NETWORK: network } });
+    assert.match(said, new RegExp(`^network ${network}$`, 'm'));
+  }
 });
 
 test('nothing else in src makes a session with a key', () => {
