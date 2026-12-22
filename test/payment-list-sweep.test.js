@@ -52,6 +52,14 @@ test('whoever may still have to be paid stays on the list', async () => {
   assert.deepEqual(w.left(), open);
 });
 
+test('a failed hire may be paid once more: what the MCP server noted for it stays, and this program\'s own entry goes', async () => {
+  const w = world({ jobs: { a: 'failed', b: 'failed', c: 'completed' } });
+  w.entries = [{ jobId: 'a', amount: 5 }, { jobId: 'fee-a', amount: 0.25 }, { jobId: 'b' }, { jobId: 'c', amount: 5 }];
+  await w.sweep();
+  assert.deepEqual(w.left(), ['a', 'fee-a']);
+  assert.deepEqual(w.lines.map((l) => l.slice(0, 27)), ['[allowlist-sweep] Removed b', '[allowlist-sweep] Removed c']);
+});
+
 test('half an hour without any answer stops all payments, and the first answer lets them go on', async () => {
   for (const away of [new Error('ECONNREFUSED'), refused(502), refused(503), refused(522)]) {
     const jobs = { a: away };

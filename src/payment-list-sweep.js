@@ -9,6 +9,11 @@
 const OUTAGE_MS = 30 * 60 * 1000;
 /** After these nothing goes to anybody for this hire. Any other state keeps the entry, also one that isn't known here. */
 const OVER = new Set(['completed', 'resolved', 'resolved_rejected', 'cancelled', 'defaulted', 'attach_failed', 'failed', 'refunded']);
+/**
+ * A payment that died fails its hire, and the buyer may pay it once more. Junction41 tells only the buyer, so it can't be asked here.
+ * What the MCP server noted for such a hire (its entries have an `amount`) stays: it takes them away itself when no payment can follow.
+ */
+const mayBePaidAgain = (status, entry) => status === 'failed' && entry.amount !== undefined;
 /** What stands before Junction41 (its proxy, Cloudflare) answers with these while Junction41 itself is away. */
 const NOT_FROM_JUNCTION41 = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530]);
 
@@ -56,8 +61,9 @@ function createPaymentListSweep({ load, remove, isSuspended, suspend, client, no
         else log(`[allowlist-sweep] no status for ${id}: ${String(e.message || e).slice(0, 120)}`);
       }
       if (!over) continue;
-      for (const { jobId } of entries) if (hireOf(jobId) === id) remove(jobId);
-      log(`[allowlist-sweep] Removed ${id} (${over})`);
+      const gone = entries.filter((e) => hireOf(e.jobId) === id && !mayBePaidAgain(over, e));
+      for (const { jobId } of gone) remove(jobId);
+      if (gone.length > 0) log(`[allowlist-sweep] Removed ${id} (${over})`);
     }
     if (isThere) { answered(); return; }
 
