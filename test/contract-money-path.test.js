@@ -405,7 +405,8 @@ test('audit 7: down when the accept is verified: tried again, then paid', async 
   const w = await wired(t);
   const real = w.keyChecker.checkIdentity;
   let n = 0;
-  w.keyChecker.checkIdentity = async (i) => ((n += 1) <= 3 ? CHAIN_DOWN : real(i));
+  // It answers until the request is with Junction41 (the pay address is asked about before it is signed).
+  w.keyChecker.checkIdentity = async (i) => (w.posts.length && (n += 1) <= 3 ? CHAIN_DOWN : real(i));
   const { localId } = w.buy();
   assert.equal(await w.engine.whenDone(localId), 'active');
   assert.equal(n, 4);
@@ -414,7 +415,8 @@ test('audit 7: down when the accept is verified: tried again, then paid', async 
 
 test('audit 7: down until the time to pay has passed: keycheck_failed, never seller_refused, nothing paid', async (t) => {
   const w = await wired(t);
-  w.keyChecker.checkIdentity = async () => CHAIN_DOWN;
+  const real = w.keyChecker.checkIdentity;
+  w.keyChecker.checkIdentity = async (i) => (w.posts.length ? CHAIN_DOWN : real(i));
   const { localId } = w.buy();
   const t0 = w.clock;
   assert.equal(await w.engine.whenDone(localId), 'keycheck_failed');

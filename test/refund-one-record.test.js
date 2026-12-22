@@ -7,6 +7,7 @@
  * unblocks or files that refund again; and every write of those files is a fresh read under a lock.
  */
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -38,13 +39,14 @@ const entry = (over = {}) => ({
 function setup(entries, client = {}) {
   cli._resetDispatcherRateLimit(false);
   fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
+  fs.rmSync(path.join(dispDir, 'paid-back'), { recursive: true, force: true });
   fs.rmSync(DISPUTE_REPORTS_PATH, { force: true });
   fs.writeFileSync(path.join(TEST_HOME, '.j41', 'financial-allowlist.json'), JSON.stringify({ permanent: [{ address: BUYER, added: '2026-01-01T00:00:00.000Z' }], operator: [], active_jobs: [] }));
   fs.writeFileSync(REFUNDED, '[]');
   fs.writeFileSync(LEDGER, JSON.stringify(entries));
   const sends = [];
   const responses = [];
-  const state = {
+  const state = fits({
     agents: [{ id: 'agent-1', identity: 'seller@', iAddress: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', address: 'RSELF', wif: 'x' }],
     agentSessions: new Map(),
     emitEvent() {},
@@ -62,7 +64,7 @@ function setup(entries, client = {}) {
         ...client,
       },
     },
-  };
+  });
   return { state, sends, responses };
 }
 async function quiet(fn) {

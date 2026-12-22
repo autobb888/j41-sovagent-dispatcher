@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { keepBuyer } = require('../src/refund-payee');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 
 const SRC = path.join(__dirname, '..', 'src');
@@ -39,7 +40,7 @@ async function setUp(t) {
           getidentity: { status: 'active', blockheight: 900, identity: { identityaddress: SELLER, primaryaddresses: [s.job.payment?.address ?? keys.address], minimumsignatures: 1, flags: 0 } },
         }[method];
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ id, result: result ?? null, error: result ? null : { code: -1, message: method } }));
+        res.end(JSON.stringify({ id, result: result ?? null, error: result ? null : { code: -32601, message: method } }));
       });
       return;
     }
@@ -137,9 +138,12 @@ const AT_A_TERMINAL = [
 ];
 
 test('a command of the owner whose terminal closes: exit code 1, nothing done; without a terminal it ends with 2 as before', async (t) => {
-  const { dir, run, files, writes } = await setUp(t);
+  const { s, dir, run, files, writes } = await setUp(t);
   fs.writeFileSync(path.join(dir, 'master-key.json'), '{}');
-  fs.writeFileSync(path.join(dir, 'pending-refunds.json'), JSON.stringify({ [JOB]: { status: 'pending_approval', agentInfoId: 'agent-1', refundAmount: 1, buyerAddress: 'RBuyer', orphan: { currency: 'VRSCTEST' } } }));
+  // Of somebody else, taken here and paid, by a node that looks up no transactions: nothing holds the refund.
+  keepBuyer(dir, { id: JOB, buyerVerusId: SELLER, amount: 2 });
+  s.job = { buyerVerusId: SELLER, payment: { txid: 'ab'.repeat(32) } };
+  fs.writeFileSync(path.join(dir, 'pending-refunds.json'), JSON.stringify({ [JOB]: { status: 'pending_approval', agentInfoId: 'agent-1', refundAmount: 1, buyerAddress: SELLER, orphan: { currency: 'VRSCTEST' }, nodeChecked: true } }));
   const marker = path.join(dir, 'refund-locks', `${JOB}.inflight.json`);
   fs.mkdirSync(path.dirname(marker));
   for (const [args, undone, said, code] of AT_A_TERMINAL) {

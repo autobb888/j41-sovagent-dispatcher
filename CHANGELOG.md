@@ -111,6 +111,14 @@ list` and the log say so. The older single dataset (`default`) is not affected.
   testnet that is built in. **On mainnet, set `fee_address` under `[platform]`** (or `J41_PLATFORM_FEE_ADDRESS`).
 - `pay-shielded` keeps the same note of its payment as `pay`: neither can pay a job a second time after the other, and one
   that was cut off is finished with the same transaction. `--pay-again` sends a new one once the first can never go through.
+- **A refund goes only to the buyer whose order you took,** also if somebody breaks into Junction41. The dispatcher notes the
+  buyer when it takes an order (`taken/`). Before a refund leaves, the Verus node has to say that the address is theirs and that
+  they paid you, and no payment goes back twice (`paid-back/`). What doesn't fit is `HELD` in `refunds list` with the reason, and
+  asked about again by itself. `refunds approve --all` never sends it. `refunds approve <id> --pay-unconfirmed` sends that one.
+  - **Refunds that wait from before are checked too.** Orders from an older version have no note, so the node has to show who paid.
+  - A buyer who paid from another wallet than their identity's is held: look at the payment, and decide.
+- **An access contract is signed only if its two addresses are right:** the seller's by the Verus node, also when you approved it,
+  and the platform fee's by this program. A wrong one ends it as `binding_mismatch` before anything is signed or paid.
 - A signed transaction is deleted from `payments/` once it is in a block, can never go through, or two hours after Junction41 has it.
 - A payment isn't sent while Junction41 doesn't say how far the chain is, and one false answer doesn't hold up a new one for ever.
 - **Back up `seal-seed.json`.** The keys for what an agent buys are made from it. One that is missing is never replaced

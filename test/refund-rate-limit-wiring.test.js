@@ -15,6 +15,7 @@
  * inside the temp dir — same pattern as refund-queue.test.js.
  */
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -47,11 +48,11 @@ const hexTx = (tag) => require('crypto').createHash('sha256').update(String(tag)
 const REFUNDED_JOBS_PATH = path.join(dispDir, 'refunded-jobs.json');
 
 function makeState(session) {
-  return {
+  return fits({
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iTest', wif: 'wif-test' }],
     agentSessions: new Map(),
     _testAgentSession: session,
-  };
+  }, { addresses: ['iBuyerTest'] });
 }
 
 function makeSession(sendCalls) {

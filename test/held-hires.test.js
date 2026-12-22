@@ -14,6 +14,8 @@ os.homedir = () => TEST_HOME;
 process.env.NODE_ENV = 'test';
 delete process.env.J41_ALLOW_LAN_RENTAL;
 
+const { BUYER } = require('./helpers/refund-fits');
+const { partyOf } = require('../src/job-parties');
 const cfgDir = path.join(TEST_HOME, '.j41', 'dispatcher');
 fs.mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
 // A PUBLIC host, so the LAN rental gate is not what stops anything here.
@@ -73,7 +75,7 @@ function fixture({ job: jobOver = {}, snapshot, platform = {}, getServiceThrows 
     id: 'job-held-1',
     status: 'requested',
     jobHash: 'hash',
-    buyerVerusId: 'iBuyer',
+    buyerVerusId: BUYER,
     serviceType: 'gpu-rental',
     serviceId: 'svc-1',
     amount: 2,
@@ -1571,4 +1573,31 @@ test('`ctl` with an unknown command rejects the name and lists the commands, run
       assert.ok(!/^Unknown command/.test(String(res && res.error)), `${name} is a real command`);
     }
   });
+});
+
+test('whose order it is, is noted before it is taken, by every way that takes one; one that got the number of somebody else\'s isn\'t taken', async () => {
+  const labour = { id: 'svc-1', serviceType: 'agent', price: 2, verusId: 'iSeller' };
+  const THIEF = 'iThiefXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+  const out = silence();
+  try {
+    for (const [i, [name, via]] of Object.entries([['webhook', viaWebhook], ['poll', viaPoll], ['bounty', viaBounty]])) {
+      const id = `job-taken-${i}`;
+      const noted = [];
+      const order = (over) => {
+        const f = fixture({ job: { id, amount: 2, serviceType: 'agent', ...over }, snapshot: [labour] });
+        f.state._testAgentSession.client.acceptJob = async (...a) => { noted.push(partyOf(cfgDir, 'taken', id)?.who); f.accepted.push(a); throw new Error('stop after accept'); };
+        return f;
+      };
+      const good = order();
+      await via(good);
+      assert.deepEqual([good.accepted.length, noted], [1, [BUYER]], `${name}: ${out.lines.map((l) => l[1]).join(' | ')}`);
+      const other = order({ buyerVerusId: THIEF });
+      await via(other);
+      assert.deepEqual([other.accepted.length, partyOf(cfgDir, 'taken', id).who], [0, BUYER], name);
+      const nobody = order({ id: `${id}-x`, buyerVerusId: 'somebody@' });
+      await via(nobody);
+      assert.equal(nobody.accepted.length, 0, name);
+    }
+  } finally { out.restore(); }
+  assert.match(out.lines.map((l) => l[1]).join('\n'), /names another buyer for job job-taken-0 than before, so it wasn't accepted/);
 });

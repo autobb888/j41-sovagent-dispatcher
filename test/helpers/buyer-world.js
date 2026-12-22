@@ -109,7 +109,7 @@ async function buyerWorld({
     const p = {
       nonce: f.nonce, buyer: BUYER, seller: SELLER, listing: f.listing, dataset: kind === 'data' ? f.dataset : null, kind, mode: f.mode,
       term: f.term === undefined ? null : Number(f.term), termsHash, price, currency, pay: srv.pay,
-      fee: feeOf(price), feePay: FEE, buyerKey: f.buyerKey, buyerSig: f.buyerSig, relay: f.relay, wrap: f.wrap, sgToBuyer: false,
+      fee: feeOf(price), feePay: srv.feePay || FEE, buyerKey: f.buyerKey, buyerSig: f.buyerSig, relay: f.relay, wrap: f.wrap, sgToBuyer: false,
       sgToSeller: false, sgEpoch: Number(f.sgEpoch || 0), pred: f.pred || null, carry: f.carry || '0', ts: Number(f.ts),
     };
     const text = buildContractText(p);
@@ -215,7 +215,7 @@ async function buyerWorld({
     getContractText: async (fields) => {
       t.textCalls.push(fields);
       const { p, text } = serverText(fields);
-      return { text, termsHash: p.termsHash, fee: p.fee, feeAddress: FEE, payAddress: p.pay };
+      return { text, termsHash: p.termsHash, fee: p.fee, feeAddress: p.feePay, payAddress: p.pay };
     },
     requestContract: async (body) => {
       t.posts.push(body);

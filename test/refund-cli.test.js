@@ -12,6 +12,7 @@
 // Uses a sandbox HOME so PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH, and ALLOWLIST_PATH
 // all resolve inside the temp dir (same isolation pattern as refund-queue.test.js).
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -45,7 +46,7 @@ function resetAllowlist() {
 }
 
 function makeState(sessionOverrides = {}) {
-  return {
+  return fits({
     agents: [{
       id: 'agent-1',
       identity: 'test@',
@@ -66,7 +67,7 @@ function makeState(sessionOverrides = {}) {
         sendChatMessage: async () => {},
       },
     },
-  };
+  }, { addresses: ['RBuyer', BUYER_R] });
 }
 
 function makeDisputeEntry(overrides = {}) {

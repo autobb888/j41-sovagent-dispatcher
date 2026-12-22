@@ -6,6 +6,7 @@
 // Before: the dispatcher submitted the txid once, straight after the send. J41 records a refund only once it is in
 // a block, so the answer was REFUND_UNCONFIRMED and nothing ever submitted it again.
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -58,16 +59,17 @@ function fakeJ41(answers) {
   return j;
 }
 function makeState(j, sends) {
-  return {
+  return fits({
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', address: 'RSELF', wif: 'wif-test' }],
     agentSessions: new Map(),
     emitEvent: () => {},
     _testAgentSession: { sendCurrency: async (addr, amt) => { sends.push({ addr, amt }); return TX(String(sends.length)); }, client: j.client },
-  };
+  }, { addresses: [BUYER_I] });
 }
 function reset() {
   for (const f of [LEDGER, REFUNDED, DISPUTE_REPORTS_PATH]) if (fs.existsSync(f)) fs.unlinkSync(f);
   fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
+  fs.rmSync(path.join(dispDir, 'paid-back'), { recursive: true, force: true });
   fs.rmSync(path.join(dispDir, 'refund-inflight'), { recursive: true, force: true });
   fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [{ address: BUYER_I, added: '2026-01-01T00:00:00.000Z' }], operator: [], active_jobs: [] }, null, 2));
   _resetDispatcherRateLimit(false);

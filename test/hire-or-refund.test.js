@@ -5,6 +5,8 @@
  * claimed for a worker; one that is approved, being sent, reported or paid keeps the hire from starting.
  */
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
+const { partyOf } = require('../src/job-parties');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -39,15 +41,15 @@ function files({ ledger = {}, refunded = [], active = {} } = {}) {
 }
 function state(getJob, over = {}) {
   const sends = [];
-  return {
+  return fits({
     sends,
     agents: [{ id: 'agent-1', identity: 'seller@', iAddress: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', address: 'RSELF', wif: 'x' }],
     agentSessions: new Map(), active: new Map(), seen: new Map([[JOB, 1]]), queue: [], reactivationQueue: [], disputePolicy: new Map(), emitEvent() {},
     _testAgentSession: { sendCurrency: async (to, amount) => { sends.push({ to, amount }); return 'ab'.repeat(32); }, client: { getJob, sendChatMessage: async () => {} } },
     ...over,
-  };
+  }, { addresses: [BUYER] });
 }
-const live = (over = {}) => ({ id: JOB, status: 'in_progress', amount: 5, currency: 'VRSC', buyerVerusId: 'iBuyer', buyerPayAddress: BUYER, delivery: null, payment: { verified: true }, ...over });
+const live = (over = {}) => ({ id: JOB, status: 'in_progress', amount: 5, currency: 'VRSC', buyerVerusId: BUYER, buyerPayAddress: BUYER, delivery: null, payment: { verified: true }, ...over });
 async function quiet(fn) {
   const orig = { log: console.log, warn: console.warn, error: console.error };
   const lines = [];
@@ -74,6 +76,12 @@ for (const [name, err] of [['is down', new Error('ECONNREFUSED')], ['answers 503
     assert.deepEqual(read('pending-refunds'), {});
   });
 }
+
+test('after a kill: whose hire it was is noted, if an older version took it', async () => {
+  files({ active: { [JOB]: row({ buyerVerusId: BUYER }) } });
+  await quiet(() => cli.handleCrashRecovery(state(async () => live())));
+  assert.equal(partyOf(path.dirname(F['pending-refunds']), 'taken', JOB).who, BUYER);
+});
 
 test('after a kill: a hire Junction41 does not know, one whose sovagent is gone, and a rental cut off in setup are refunds to approve', async () => {
   const cases = [

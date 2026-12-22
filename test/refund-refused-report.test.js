@@ -6,6 +6,7 @@
  * And a dispute refund this dispatcher sent can still be reported once its ledger entry is gone (M2).
  */
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -40,6 +41,7 @@ const REFUSE = j41Error(403, 'REFUND_NOT_SELLER_FUNDED', 'refund was not funded 
 function setup(entries, { answer = null, client = {} } = {}) {
   cli._resetDispatcherRateLimit(false);
   fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
+  fs.rmSync(path.join(dispDir, 'paid-back'), { recursive: true, force: true });
   fs.rmSync(DISPUTE_REPORTS_PATH, { force: true });
   fs.rmSync(STRANDED_REPORTS_PATH, { force: true });
   fs.writeFileSync(path.join(TEST_HOME, '.j41', 'financial-allowlist.json'), JSON.stringify({ permanent: [{ address: BUYER, added: '2026-01-01T00:00:00.000Z' }], operator: [], active_jobs: [] }));
@@ -47,7 +49,7 @@ function setup(entries, { answer = null, client = {} } = {}) {
   fs.writeFileSync(LEDGER, JSON.stringify(entries));
   const sends = []; const submits = [];
   const j = { answer };
-  const state = {
+  const state = fits({
     agents: [{ id: 'agent-1', identity: 'seller@', iAddress: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', address: 'RSELF', wif: 'x' }],
     agentSessions: new Map(),
     emitEvent() {},
@@ -69,7 +71,7 @@ function setup(entries, { answer = null, client = {} } = {}) {
         ...client,
       },
     },
-  };
+  });
   return { state, sends, submits, j };
 }
 async function quiet(fn) {
@@ -110,7 +112,7 @@ for (const [name, answer] of [['refuses it at once', REFUSE], ['is down', j41Err
 
 test('a stranded payment paid by hand whose transaction J41 refuses at once: kept, and the drain sends nothing', async () => {
   const KEY = `stranded:${LEG}`;
-  const { state, sends } = setup({ [KEY]: entry({ disputeId: undefined, legId: LEG, strandedJobId: 'job-leg-1', kind: 'stranded', legKind: 'hire', refundAmountSats: 100000000 }) }, { answer: REFUSE });
+  const { state, sends } = setup({ [KEY]: entry({ disputeId: undefined, legId: LEG, strandedJobId: 'job-leg-1', strandedTxid: 'cd'.repeat(32), kind: 'stranded', legKind: 'hire', refundAmountSats: 100000000, orphan: { currency: 'VRSC', buyerVerusId: BUYER } }) }, { answer: REFUSE });
   const r = await quiet(() => cli.refundsReport(state, KEY, HAND));
   assert.match(r.text, /REFUSED/);
   assert.equal(read(STRANDED_REPORTS_PATH)[KEY].refusedCode, 'REFUND_NOT_SELLER_FUNDED');

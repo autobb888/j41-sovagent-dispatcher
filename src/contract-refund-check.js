@@ -38,6 +38,9 @@ const RECHECK_MAX_MS = 6 * 3600_000;
 const LATE_RE = /:late:([0-9a-f]{64})$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
+/** Why a refund waits that no node answered for. */
+const NODE_AWAY = (e) => `the Verus node that this computer asks did not answer (${String((e && e.message) || e).slice(0, 160)})`;
+
 class Held extends Error {}
 const hold = (why) => { throw new Held(why); };
 /** Thrown when the node does not look up transactions: Junction41's word stands. */
@@ -50,6 +53,20 @@ function coins(sats) {
 const ledgerOf = (rec) => rec.ledger || {};
 const settlementKey = (rec) => `${STRANDED_PREFIX}contract:${rec.id}`;
 const lateKey = (rec, txid) => `${settlementKey(rec)}:late:${txid}`;
+
+/** Whether this buyer made the payment, by their keys of then or of now. Null: a node without an address index does not say who paid. */
+async function paidFrom({ source, ask, tx, buyer, confirmations }) {
+  const from = new Set((Array.isArray(tx.vin) ? tx.vin : []).flatMap((v) => [...(Array.isArray(v.addresses) ? v.addresses : []), v.address])
+    .filter((a) => typeof a === 'string' && a));
+  if (from.has(buyer)) return true;
+  if (!from.size || typeof source.getIdentityAt !== 'function') return null;
+  const tip = await ask(() => source.getHeight());
+  for (const at of [tip - confirmations + 1, tip]) {
+    const id = await ask(() => source.getIdentityAt(buyer, at));
+    if (id && (id.primaryaddresses || []).some((a) => from.has(a))) return true;
+  }
+  return false;
+}
 
 /** True when a held refund is due to be asked about again. `held` = {reason, since, checkedAt}, in ms. */
 function recheckDue(held, now = Date.now()) {
@@ -66,9 +83,10 @@ function recheckDue(held, now = Date.now()) {
  * @param {Set<string>} o.paid - the keys of refunds already sent (an entry may be gone by then)
  * @param {string[]} o.own - the agent's own pay addresses (the record of a contract it refused keeps none)
  * @param {(txid: string, since: number) => string|null} [o.jobPaying] - the job a transaction paid for (job-payment-notes.js)
+ * @param {(txid: string) => string|null} [o.returning] - the refund of a job that returns a transaction (refund-payee.js)
  * @param {object} [o.run] - kept by the caller across the books of one run: the payments read, and that the node is away
  */
-function refundBooks({ records, entries, paid, own, jobPaying = () => null, run = {} }) {
+function refundBooks({ records, entries, paid, own, jobPaying = () => null, returning = () => null, run = {} }) {
   run.txs = run.txs || new Map();
   run.seen = run.seen || new Map();
   const sold = new Map(records.filter((r) => r.role === 'seller').map((r) => [r.nonce, r]));
@@ -81,7 +99,7 @@ function refundBooks({ records, entries, paid, own, jobPaying = () => null, run 
     if (!open(key)) continue;
     for (const t of new Set([(LATE_RE.exec(key) || [])[1], entries[key] && entries[key].strandedTxid])) name(t, { key });
   }
-  return { sold, byId: new Map([...sold.values()].map((r) => [r.id, r])), entries, own, named, open, jobPaying, run };
+  return { sold, byId: new Map([...sold.values()].map((r) => [r.id, r])), entries, own, named, open, jobPaying, returning, run };
 }
 
 /**
@@ -106,7 +124,7 @@ function createRefundCheck({ source }) {
       } catch (e) {
         if (looksUpNothing(e)) throw NO_LOOKUP;
         // One run asks a node that is away once, however many refunds wait for it.
-        books.run.down = `the Verus node that this computer asks did not answer (${String((e && e.message) || e).slice(0, 160)})`;
+        books.run.down = NODE_AWAY(e);
         return hold(books.run.down);
       }
     };
@@ -114,19 +132,6 @@ function createRefundCheck({ source }) {
     async function lookUp(txid) {
       if (!books.run.txs.has(txid)) books.run.txs.set(txid, await ask(() => source.getTransaction(txid)));
       return books.run.txs.get(txid);
-    }
-
-    async function sentByBuyer(tx, rec, confirmations) {
-      const from = new Set((Array.isArray(tx.vin) ? tx.vin : []).flatMap((v) => [...(Array.isArray(v.addresses) ? v.addresses : []), v.address])
-        .filter((a) => typeof a === 'string' && a));
-      // A node without an address index does not say who paid.
-      if (!from.size || from.has(rec.buyer) || typeof source.getIdentityAt !== 'function') return true;
-      const tip = await ask(() => source.getHeight());
-      for (const at of [tip - confirmations + 1, tip]) {
-        const id = await ask(() => source.getIdentityAt(rec.buyer, at));
-        if (id && (id.primaryaddresses || []).some((a) => from.has(a))) return true;
-      }
-      return false;
     }
 
     /** Nothing from before this can have paid for the contract (seconds). */
@@ -141,8 +146,10 @@ function createRefundCheck({ source }) {
      */
     function notForAJob(txid, rec) {
       let job;
-      try { job = books.jobPaying(txid, nodeless ? 0 : earliest(rec)); } catch (e) { hold(`this dispatcher cannot say whether a payment was made for a job: ${e.message}`); }
+      let refund;
+      try { job = books.jobPaying(txid, nodeless ? 0 : earliest(rec)); refund = books.returning(txid); } catch (e) { hold(`this dispatcher cannot say whether a payment was made for a job: ${e.message}`); }
       if (job) hold(`the payment ${txid} was made for job ${job}, not for this contract`);
+      if (refund) hold(`the payment ${txid} goes back with the refund ${refund} already`);
     }
 
     /** Held when anything else is said to be paid with this payment. */
@@ -184,7 +191,7 @@ function createRefundCheck({ source }) {
       const sats = pays.reduce((sum, a) => sum + satsTo(tx, a), 0n);
       if (sats === 0n) hold(`the payment ${txid} pays nothing to ${pays.join(' or ')}`);
       if (Number.isFinite(tx.blocktime) && tx.blocktime < earliest(rec)) hold(`the payment ${txid} was made before the contract`);
-      if (!(await sentByBuyer(tx, rec, confirmations))) hold(`the payment ${txid} was not sent by the contract's buyer`);
+      if (await paidFrom({ source, ask, tx, buyer: rec.buyer, confirmations }) === false) hold(`the payment ${txid} was not sent by the contract's buyer`);
       books.run.seen.set(memo, sats);
       return sats;
     }
@@ -264,4 +271,4 @@ function createRefundCheck({ source }) {
   };
 }
 
-module.exports = { createRefundCheck, refundBooks, recheckDue };
+module.exports = { createRefundCheck, refundBooks, recheckDue, DEPTH, NODE_AWAY, coins, paidFrom };

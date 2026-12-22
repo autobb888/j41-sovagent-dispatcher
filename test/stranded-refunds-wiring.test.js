@@ -7,6 +7,7 @@
 //   to the leg's pay address, after J41 confirms the leg is still owed by this dispatcher;
 //   the txid is reported to J41 until J41 records it.
 const test = require('node:test');
+const { nodeOf, HEIGHT } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -85,6 +86,7 @@ function fakeJ41(legs) {
       getJob: async (id) => { if (!j.jobs) throw new Error('getJob must not be needed'); j.asked.push(id); if (!j.jobs[id]) throw new Error('fetch failed'); return j.jobs[id]; },
       getDispute: async () => { throw new Error('getDispute must not be needed'); },
       resolveNames: async () => ({}),
+      getChainInfo: async () => ({ blockHeight: HEIGHT }),
     },
   };
   return j;
@@ -94,7 +96,7 @@ function makeState(j41, sends, sendImpl) {
   const events = [];
   return {
     events,
-    chainSource: {}, // no node to ask: a contract refund is held by one in test/contract-refund-hold.test.js
+    chainSource: nodeOf({ own: SELF_I, addresses: [PAYER_R] }), // what holds a refund: test/refund-payee.test.js and contract-refund-hold.test.js
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: SELF_I, address: 'RSELFAGENTADDRESSXXXXXXXXXXXXXXXXXX', wif: 'wif-test' }],
     agentSessions: new Map(),
     emitEvent: (t, d) => events.push({ t, d }),
@@ -110,6 +112,7 @@ function reset(opts = {}) {
   if (!opts.keepInstance && fs.existsSync(DISPATCHER_INSTANCE_PATH)) fs.unlinkSync(DISPATCHER_INSTANCE_PATH);
   fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [], active_jobs: [] }, null, 2));
   fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
+  fs.rmSync(path.join(dispDir, 'paid-back'), { recursive: true, force: true });
   _resetDispatcherRateLimit(false);
 }
 const ledger = () => (fs.existsSync(LEDGER) ? JSON.parse(fs.readFileSync(LEDGER, 'utf8')) : {});
@@ -143,6 +146,17 @@ test('W1: a stranded leg is filed pending_approval under stranded:<legId>; nothi
   // The leg is claimed on J41 with this dispatcher's persisted id.
   const claimId = JSON.parse(fs.readFileSync(DISPATCHER_INSTANCE_PATH, 'utf8')).claimId;
   assert.equal(j.legs.get(LEG_A.legId).claimId, claimId);
+});
+
+test('W1b: a stranded payment that would go to somebody else than its buyer is held when it is filed, and told once', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  state.chainSource = nodeOf({ own: SELF_I, addresses: ['RAnotherKeyOfTheBuyer'] });
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.match(ledger()[KEY_A].held.reason, /isn't an address of the buyer/);
+  assert.deepEqual(state.events.map((e) => e.t), ['refund.held']);
+  await quiet(() => refundsApprove(state, KEY_A, { yes: true }));
+  assert.deepEqual([sends, ledger()[KEY_A].status], [[], 'pending_approval']);
 });
 
 test('W2: re-poll and restart file nothing more: one leg, one record', async () => {
@@ -830,6 +844,7 @@ test('W30 (M-4): approve never writes `refunded` for an entry the allowlist drop
   const session = state._testAgentSession; let reads = 0;
   Object.defineProperty(state, '_testAgentSession', { get() { reads += 1; if (reads >= 3) fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [], active_jobs: [] })); return session; } });
   fs.writeFileSync(LEDGER, JSON.stringify({ 'job-crash-9': { agentInfoId: 'agent-1', orphan: { jobAmount: 10, currency: NATIVE_COIN }, refundAmount: 2.5, refundPercent: 25, buyerAddress: PAYER_R, status: 'pending_approval' } }));
+  j.jobs = { 'job-crash-9': { id: 'job-crash-9', buyerVerusId: BUYER_I, payment: { txid: TX('8') } } };
   const a = await quiet(() => refundsApprove(state, 'job-crash-9', { yes: true }));
   assert.equal(sends.length, 0);
   assert.match(a.text, /not in allowlist/);
@@ -1096,11 +1111,12 @@ test('W39d: a sale that was paid twice and that its buyer complained about: nobo
   reset();
   const BUYER_R = 'ROTHERPAYER0000000000000000000000000';
   const job = {
-    id: 'job-hhhh', status: 'disputed', amount: 4, currency: NATIVE_COIN, buyerVerusId: BUYER_I, sellerVerusId: SELF_I, delivery: { hash: 'x' }, payment: { verified: true },
+    id: 'job-hhhh', status: 'disputed', amount: 4, currency: NATIVE_COIN, buyerVerusId: BUYER_I, sellerVerusId: SELF_I, delivery: { hash: 'x' }, payment: { verified: true, txid: TX('a') },
     sale: { stage: 'released', sealedAt: '2026-12-16T00:00:00.000Z' },
   };
   const second = { legId: `hire:job-hhhh:again:${TX('b')}`, kind: 'hire', jobId: 'job-hhhh', payAddress: BUYER_R, amount: 4, txid: TX('b') };
   const j = fakeJ41([second]); const sends = []; const state = makeState(j, sends);
+  state.chainSource = nodeOf({ own: SELF_I, addresses: [BUYER_R] });
   const { request } = j.client;
   Object.assign(j.client, {
     request: async (method, p, body) => (p.startsWith('/v1/me/jobs') ? { data: [job] } : request(method, p, body)),
@@ -1179,6 +1195,7 @@ const KEY_CL = `stranded:${LEG_CL.legId}`;
 test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-address, reported once across a restart, and announced on the bus', async () => {
   reset();
   const j = fakeJ41([LEG_C, LEG_CL]); const sends = []; const state = makeState(j, sends);
+  state.chainSource = {}; // no node to ask: what one holds is in test/contract-refund-hold.test.js
   await quiet(() => sweepStrandedRefunds(state));
   const l = ledger();
   assert.deepEqual(Object.keys(l).sort(), [KEY_C, KEY_CL].sort());
@@ -1192,6 +1209,7 @@ test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-ad
   assert.deepEqual(j.calls.filter((c) => c.path === '/v1/me/stranded-refunds/claim').map((c) => c.body.legId).sort(), [LEG_C.legId, LEG_CL.legId].sort());
 
   const restarted = makeState(j, sends); // a restart: a new process over the same files
+  restarted.chainSource = {};
   await quiet(() => sweepStrandedRefunds(restarted));
   assert.deepEqual(Object.keys(ledger()).sort(), [KEY_C, KEY_CL].sort(), 'nothing filed twice');
 
@@ -1205,6 +1223,7 @@ test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-ad
 
   _resetDispatcherRateLimit(false);
   const again = makeState(j, sends);
+  again.chainSource = {};
   await quiet(() => refundsApprove(again, KEY_C, { yes: true }));
   await quiet(() => sweepStrandedRefunds(again));
   assert.equal(sends.length, 1, 'one contract leg, one refund');

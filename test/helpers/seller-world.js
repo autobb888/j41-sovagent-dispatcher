@@ -16,7 +16,7 @@ const SELLER = 'iL8d9bavSDDCMTm8UDY2NrkbWCo5DDvvvH';
 const BUYER = 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km';
 const OTHER_BUYER = 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x';
 const PAY = 'RKZoTNUUFqWHRuiCaeQAgdWTBFHgnY7KGP';
-const FEE = 'RFgbPkbeFADR2tMk6sAW9teTKtzTbWnTMT';
+const { TESTNET_FEE_ADDRESS: FEE } = require('../../src/platform-fee');
 const TERMS_HASH = 'ab'.repeat(32);
 const NOW = Math.floor(Date.now() / 1000);
 

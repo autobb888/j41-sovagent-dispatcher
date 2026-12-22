@@ -157,7 +157,7 @@ function rentalWebhookState({ status = 'requested' } = {}) {
     id: 'job-lan',
     status,
     jobHash: 'hash',
-    buyerVerusId: 'iBuyer',
+    buyerVerusId: 'iBuyerofTheTestsXAAAAAAAAAAAAAAAAA',
     serviceType: 'gpu-rental',
     serviceId: 'svc-gpu-lan',
     amount: 1,

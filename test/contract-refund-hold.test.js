@@ -389,6 +389,16 @@ test('fix 3: with no node to say when a payment was made, one made for a job is 
   fs.rmSync(notes, { recursive: true });
 });
 
+test('a payment that went back with the refund of a job isn\'t returned for a contract too, with or without a node', async () => {
+  const again = T('d1');
+  const { notePaidBack } = require('../src/refund-payee');
+  assert.equal(notePaidBack(dispDir, 'job-90', { txids: [again], got: null }, 1), null);
+  for (const more of [{ txs: [tx(PAID, 1), tx(again, 1)] }, { node: NO_LOOKUP[0] }]) {
+    await neverSent({ legs: [lateLeg(again)], ...more }, /d1 goes back with the refund job-90 already/);
+  }
+  fs.rmSync(path.join(dispDir, 'paid-back'), { recursive: true });
+});
+
 test('a refund to somebody who is not the contract\'s buyer, and one for a contract this dispatcher never sold', async () => {
   await neverSent({ legs: [leg({ payAddress: OTHER, buyerVerusId: OTHER })] }, /the contract's buyer is/);
   await neverSent({ records: [] }, /no record of this contract/);

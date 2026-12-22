@@ -17,6 +17,7 @@
  * HOME is sandboxed before cli.js is required (same pattern as refund-queue.test.js).
  */
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -117,11 +118,11 @@ function session({ send = async () => TX, submit = [], txStatus = null, dispute 
 }
 
 function stateWith(sess) {
-  return {
+  return fits({
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iAgentSelf', address: 'RAgentSelf', wif: 'wif-test' }],
     agentSessions: new Map(),
     _testAgentSession: sess,
-  };
+  }, { addresses: ['iBuyerTest'] });
 }
 
 /** A send that hangs until released. */

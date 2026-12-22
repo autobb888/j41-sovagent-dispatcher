@@ -10,6 +10,7 @@
 // and ALLOWLIST_PATH all resolve inside the temp dir — consistent with the pattern
 // used by atomic-ledger-writes.test.js and deposit-double-credit.test.js.
 const test = require('node:test');
+const { fits } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -43,11 +44,11 @@ const hexTx = (tag) => require('crypto').createHash('sha256').update(String(tag)
 
 // Minimal state with the test agent session seam.
 function makeState(overrides = {}) {
-  return {
+  return fits({
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iTest', wif: 'wif-test' }],
     agentSessions: new Map(),
     ...overrides,
-  };
+  }, { addresses: ['iBuyerTest'] });
 }
 
 // ── Test 1: pending_approval entries are skipped by drain ────────────────────

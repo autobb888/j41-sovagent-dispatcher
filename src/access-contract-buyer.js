@@ -64,6 +64,8 @@ const { datasetCurrency } = require('./dataset-catalog');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
 const { planHirePayment, sendOutcome } = require('./hire-pay');
+const { feeAddressProblem } = require('./platform-fee');
+const { payableAddresses } = require('./seller-address');
 const { isFundingFailure } = require('./inbox-deadletter.js');
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -788,11 +790,11 @@ function createBuyerEngine({
 
   // ── sign ───────────────────────────────────────────────────────────────────────────────────────────────────────
   async function payAddressOk(rec, pay) {
-    if (rec.binding.payAddress) return pay === rec.binding.payAddress;
-    // No approved address: the payment rule (payment = the seller's i-address or a primary address on chain).
+    if (rec.binding.payAddress && pay !== rec.binding.payAddress) return false;
+    // The approved address is one that Junction41 named, so it has to be the seller's by the Verus node all the same.
     if (pay === rec.seller) return true;
     const who = chainAnswered(await keyChecker.checkIdentity(rec.seller));
-    return Boolean(who.ok === true && Array.isArray(who.state.primaryaddresses) && who.state.primaryaddresses.includes(pay));
+    return who.ok === true && Array.isArray(who.state.primaryaddresses) && payableAddresses(rec.seller, who.state).includes(pay);
   }
 
   /** This contract as Junction41 holds it, found by its nonce among the buyer's newest contracts (null: not there). */
@@ -839,6 +841,12 @@ function createBuyerEngine({
     }
     if (!server || server.termsHash !== rec.binding.termsHash || !(await payAddressOk(rec, server.payAddress))) {
       return finish(nonce, 'binding_mismatch', 'pay_or_terms');
+    }
+    // Every payment of this contract sends its fee there. The amount is worked out here (feeOf).
+    const badFee = toSats(rec.fee) > 0n ? feeAddressProblem(server.feeAddress) : null;
+    if (badFee) {
+      log(`[contract] ${nonce.slice(0, 12)}… not signed: ${badFee}`);
+      return finish(nonce, 'binding_mismatch', 'fee_address');
     }
     let text;
     try {

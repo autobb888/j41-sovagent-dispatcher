@@ -934,6 +934,21 @@ not currently appear in `ctl status` or `/health` — so check
 `j41-dispatcher refunds` after any crash or dispute. Until an entry is
 approved, the buyer has not been paid.
 
+**A refund goes to the buyer whose order you took, and to nobody else.** Junction41 names the buyer, their address and their
+payment, so all of it is checked before a refund leaves, in case somebody breaks into Junction41:
+
+- the buyer is the one whose order the dispatcher took. It notes them when it signs for the order (`~/.j41/dispatcher/taken/`);
+- the address is theirs by the Verus node that this computer asks (`[chain] rpc_url`): their i-address, or that of a key which
+  controls their identity alone;
+- that node shows the payment: from this buyer, to you, 6 confirmations deep, and not made for another job or a contract;
+- no more goes back than was paid. What went back is noted per payment (`~/.j41/dispatcher/paid-back/`).
+
+What doesn't fit reads `HELD` in `refunds list`, with the reason, and nothing sends it, `approve --all` included. It is asked
+about again by itself, also when the node didn't answer. A buyer who paid from a wallet that isn't their identity's is held too:
+ask them for the address, look at the payment, and decide. `refunds approve <id> --pay-unconfirmed` sends that one refund at
+your word. A node that doesn't offer `getrawtransaction` can't show payments: then J41's word stands for the payment, but
+only for an order that the dispatcher took, and once for each payment. Set `rpc_url` on mainnet: there is no default there.
+
 **Every outbound send passes one spend-policy gate** (`src/spend-policy.js`):
 counterparty authorization (the allowlist for refunds; the job record for
 payments), per-job / value-ceiling / hourly / cooldown rate limits, and a
@@ -949,7 +964,7 @@ j41-dispatcher refunds                    # list pending (default action)
 j41-dispatcher refunds list --all         # include refunded/rejected entries too
 j41-dispatcher refunds approve <job-id>   # re-verify the buyer address, then send
 j41-dispatcher refunds approve --all      # approve every pending_approval entry
-j41-dispatcher refunds approve <id> --pay-unconfirmed  # send one HELD contract refund anyway
+j41-dispatcher refunds approve <id> --pay-unconfirmed  # send one HELD refund anyway
 j41-dispatcher refunds reject <job-id> --reason "text"
 j41-dispatcher refunds report <id> <txid> # record a refund that was PAID (by hand, or by a
                                           # send the dispatcher could not confirm); sends NO money
@@ -1273,7 +1288,7 @@ Event types emitted in **both modes** (poll and webhook):
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)
-- `refund.held` — a refund for an access contract the Verus node that this computer asks shows no money for
+- `refund.held` — a refund that doesn't fit what the Verus node that this computer asks shows: no payment, or not the buyer's address
 - `contract.payment_unconfirmed` — a contract payment the Verus node that the seller's computer asks has not confirmed after 4 minutes:
   `side` is `seller` (you sold it) or `buyer` (your seller answers no calls for it; do not pay again)
 - `inbox.dead_lettered|pending_write_expired|batch_escalated`
