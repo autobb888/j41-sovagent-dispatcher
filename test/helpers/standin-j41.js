@@ -19,6 +19,8 @@ const SRC = path.resolve(__dirname, '..', '..', 'src');
 const PRELOAD = path.join(__dirname, 'standin-preload.js');
 const BUYER = 'iBuyerStandinxxxxxxxxxxxxxxxxxxxxx';
 
+const SERVICE = { id: 'svc-1', name: 'Writing', serviceType: 'agent', price: 5, currency: 'VRSCTEST', status: 'active' };
+
 const pgTime = (ms) => new Date(ms).toISOString().replace('T', ' ').replace('Z', '000+00');
 const msOf = (s) => Date.parse(`${String(s).replace(' ', 'T').replace(/(\+00)?$/, '')}Z`.replace('ZZ', 'Z'));
 
@@ -81,6 +83,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4 }
       j.status = 'delivered'; j.delivery = { hash, message: content };
       return j;
     },
+    getMyServices: () => ({ data: [SERVICE] }), getAgentServices: () => ({ data: [SERVICE] }),
     confirmWorkerAttached: () => ({}), reportWorkerAttachFailed: () => ({}), submitAttestation: () => ({}),
     registerCanary: () => ({}), getCanaries: () => ({ data: [] }), deleteCanary: () => ({}),
   };

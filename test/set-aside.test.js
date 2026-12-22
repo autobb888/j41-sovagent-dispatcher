@@ -103,6 +103,9 @@ test('what Junction41 says decides', () => {
   assert.strictEqual(v({ status: 'in_progress', ...paid }), 'start');
   assert.strictEqual(v({ status: 'accepted', ...paid }), 'start');
   assert.strictEqual(v({ status: 'paused', pauseReason: 'idle' }), 'paused');
+  const { PAYMENT_HOLD_REASON, PAYMENT_FAILURE_REASONS } = require('../src/payment-signal');
+  assert.strictEqual(v({ status: 'paused', pauseReason: PAYMENT_HOLD_REASON }), 'payment-hold');
+  assert.strictEqual(v({ status: 'failed', failureReason: PAYMENT_FAILURE_REASONS[0] }), 'payment-failed');
   for (const status of ['disputed', 'rework']) assert.strictEqual(v({ status }), 'other-path');
   for (const status of ['delivered', 'completed', 'cancelled', 'resolved']) assert.strictEqual(v({ status }), 'over');
   for (const o of [null, {}, 'x', { status: '' }]) assert.strictEqual(v(o), 'ask-again');
@@ -170,6 +173,55 @@ test('places: a new hire never takes the one a set-aside hire waits for', () => 
   const s = mkState([worker('a')], [entry('b')]);
   assert.strictEqual(sa.fullForNewHires(s, 2), true);
   assert.strictEqual(sa.fullForNewHires(s, 3), false);
+});
+
+test('resume: a held or failed payment goes to the payment rules', async () => {
+  const { PAYMENT_HOLD_REASON, PAYMENT_FAILURE_REASONS } = require('../src/payment-signal');
+  const s = mkState([], [entry('held'), entry('failed')]);
+  const d = resumeDeps(s, { held: { id: 'held', status: 'paused', pauseReason: PAYMENT_HOLD_REASON }, failed: { id: 'failed', status: 'failed', failureReason: PAYMENT_FAILURE_REASONS[0] } });
+  await sa.resumeSetAside(s, d);
+  const held = s.reactivationQueue.find((e) => e.job.id === 'held');
+  assert.deepStrictEqual([held.paymentHold, held.setAside, held.readyToRespawn], [true, undefined, false]);
+  assert.deepStrictEqual(d.calls.filter((c) => c[0] === 'fail'), [['fail', 'failed']]);
+  assert.ok(!d.calls.some((c) => c[0] === 'respawn' || c[0] === 'letGo'));
+});
+
+// ── the paths of cli.js that must leave a leaving worker alone ──
+
+process.env.NODE_ENV = 'test';
+const cli = require('../src/cli.js');
+
+test('cleanup: a worker that left for a stop is no crash: not retried, not refunded, its folder stays', async () => {
+  const s = mkState([worker('a', { _setAside: true, process: { exitCode: 1 }, container: { inspect() { throw new Error('asked'); } } })]);
+  s.retries = new Map();
+  await cli._cleanupCompletedJobs(s);
+  assert.strictEqual(s.retries.size, 0);
+  assert.ok(s.active.has('a'));
+});
+
+test('during a stop nothing is started: not from the queue, not by a webhook', async () => {
+  const s = mkState([], [entry('a')]);
+  s._setAsideConfirmed = new Map([['a', Date.now()]]);
+  s.shuttingDown = true;
+  s.seen = new Map();
+  s._testAgentSession = { client: { getJob: async () => { throw new Error('asked'); } } };
+  let started = 0;
+  assert.strictEqual(await cli.respawnReadyResumes(s, { startJob: async () => { started++; }, maxAgents: 5 }), 0);
+  for (const event of ['job.requested', 'job.started', 'bounty.awarded']) await cli.handleWebhookEvent(s, 'agent-1', { event, data: { jobId: 'n' } });
+  assert.strictEqual(started, 0);
+});
+
+test('one set-aside hire that cannot be started does not hold up the next; the pause TTL never ends one', async () => {
+  const s = mkState([], [entry('bad', { createdAt: '2026-12-01 10:00:00+00', pausedAt: 1, pauseTtlMin: 1 }), entry('good', { createdAt: '2026-12-02 10:00:00+00' })]);
+  s._setAsideConfirmed = new Map([['bad', Date.now()], ['good', Date.now()]]);
+  const quietErr = console.error; console.error = () => {};
+  try {
+    const n = await cli.respawnReadyResumes(s, { startJob: async (st, job) => { if (job.id === 'good') st.active.set('good', {}); }, maxAgents: 5 });
+    assert.strictEqual(n, 1);
+    assert.deepStrictEqual(s.reactivationQueue.map((e) => e.job.id), ['bad']);
+    await cli.sweepExpiredQueue(s);
+  } finally { console.error = quietErr; }
+  assert.deepStrictEqual(s.reactivationQueue.map((e) => e.job.id), ['bad']);
 });
 
 // ── what was answered ──

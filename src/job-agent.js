@@ -3142,7 +3142,7 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
       fs.rmSync(filesDir, { recursive: true, force: true });
       console.log('🗑️  Downloaded files deleted');
     }
-    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt']) {
+    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt', answerJournal.JOURNAL_NAME]) {
       const fp = path.join(JOB_DIR, f);
       if (fs.existsSync(fp)) fs.unlinkSync(fp);
     }

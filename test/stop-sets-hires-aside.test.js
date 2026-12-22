@@ -13,6 +13,7 @@ const { createStandin, until } = require('./helpers/standin-j41');
 const A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const B = 'bbbbbbbb-2222-4222-8222-222222222222';
 const C = 'cccccccc-3333-4333-8333-333333333333';
+const D = 'dddddddd-4444-4444-8444-444444444444';
 const RESTART = /The seller is restarting their service/;
 
 const answersTo = (s, id, text) => s.seller(id).filter((t) => t === `Answer to: ${text}`).length;
@@ -173,6 +174,7 @@ test('more hires than places: the oldest first, and before any new hire', async 
   await d.stop();
   assert.deepStrictEqual(parked(s).sort(), [A, B]);
   s.addJob(C, { description: 'a new hire', status: 'accepted' });
+  s.addJob(D, { status: 'requested', serviceId: 'svc-1', payment: null });
 
   const d2 = await s.start({ places: 1 });
   await until('the older one to go on', () => new RegExp(`${B.slice(0, 8)}: goes on`).test(d2.out), 20000);
@@ -181,6 +183,7 @@ test('more hires than places: the oldest first, and before any new hire', async 
   await new Promise((r) => setTimeout(r, 3000)); // some polls
   assert.deepStrictEqual(parked(s), [A], 'the younger one waits');
   assert.deepStrictEqual(s.seller(C), [], 'and the new one waits behind it');
+  assert.deepStrictEqual(s.calls('acceptJob'), [], 'no new hire is accepted meanwhile');
   assert.strictEqual(s.workers().length, 1);
 
   s.st.jobs.get(B).status = 'completed';
@@ -188,6 +191,7 @@ test('more hires than places: the oldest first, and before any new hire', async 
   await until('the younger one to go on', () => new RegExp(`${A.slice(0, 8)}: goes on`).test(d2.out), 60000);
   assert.deepStrictEqual(s.seller(C), []);
   assert.deepStrictEqual(s.calls('deliverJob', A), []);
+  await until('the new hire to be accepted, now that none waits', () => s.calls('acceptJob', D).length, 20000);
 });
 
 test('ctl shutdown --finish delivers every live hire now, as before', async (t) => {
@@ -212,4 +216,34 @@ test('the hires cannot be written to disk: it says so, and the crash path still 
   assert.deepStrictEqual(s.calls('deliverJob', A), []);
   await s.start();
   assert.deepStrictEqual(refunds(s), [A], 'a refund waits for the seller');
+});
+
+test('a worker that is also sent SIGTERM while it leaves attests nothing and says it once', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.st.modelHold = 'held';
+  s.buyerSays(A, 'held');
+  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'held'));
+  d.child.kill('SIGTERM');
+  await until('the worker to be told', () => /this hire is set aside/.test(d.out));
+  process.kill(s.workers()[0], 'SIGTERM');
+  assert.strictEqual((await d.exit).code, 0);
+  assert.strictEqual(s.seller(A).filter((x) => RESTART.test(x)).length, 1);
+  untouched(s, A);
+});
+
+test('the worker that continues a hire crashes: its next attempt still knows what was answered', async (t) => {
+  const { s, d } = await live();
+  t.after(() => s.close());
+  s.buyerSays(A, 'one');
+  await answered(s, A, 'one');
+  await d.stop();
+  s.buyerSays(A, 'in the break');
+  fs.writeFileSync(path.join(s.home, 'worker-dies'), '');
+  const d2 = await s.start();
+  await answered(s, A, 'in the break');
+  assert.match(d2.out, /Retrying job/);
+  await new Promise((r) => setTimeout(r, 9000));
+  for (const text of ['one', 'in the break', 'Write a haiku about rain']) assert.strictEqual(answersTo(s, A, text), 1, text);
+  untouched(s, A);
 });

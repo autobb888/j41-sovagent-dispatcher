@@ -4,6 +4,7 @@
  * replaces what leaves the machine: the SDK's two network classes, the chat socket, secure-setup
  * and Docker. Every platform call goes over HTTP to the stand-in Junction41 of the test process.
  */
+const fs = require('fs');
 const Module = require('module');
 const { createSdkStub } = require('./sdk-stub');
 
@@ -22,7 +23,7 @@ async function rpc(who, method, args) {
 }
 
 const FORWARD = ['getJob', 'getMyJobs', 'getChatMessages', 'acceptJob', 'deliverJob', 'confirmWorkerAttached',
-  'reportWorkerAttachFailed', 'submitAttestation', 'registerCanary', 'getCanaries', 'deleteCanary'];
+  'reportWorkerAttachFailed', 'submitAttestation', 'getMyServices', 'getAgentServices', 'registerCanary', 'getCanaries', 'deleteCanary'];
 const responses = {};
 for (const m of FORWARD) responses[m] = (args, { agentRec }) => rpc(agentRec && agentRec.iAddress, m, args);
 
@@ -37,6 +38,9 @@ class J41Agent extends stub.modules.J41Agent {
   async listFiles() { return { data: [] }; }
   async uploadFileData() { return { data: { id: 'file-1' } }; }
   async connectChat() {
+    // One worker dies here, once.
+    const dies = `${process.env.HOME}/worker-dies`;
+    if (role === 'worker' && fs.existsSync(dies)) { fs.rmSync(dies); process.exit(1); }
     const { seq } = await rpc(this.iAddress, 'connectChat', []);
     let after = seq;
     this._chat = setInterval(async () => {
