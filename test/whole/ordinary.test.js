@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { createRig, canRun, until, HERE, HOUR } = require('./rig');
 const { step, good, listingContent, COIN, dataset, rowsTo, CATCHES_UP, openShop, saleOf, untilStage } = require('./scene');
 
@@ -15,8 +16,8 @@ const skip = (!canRun() && 'no built Junction41 (README.md)') || (!fs.existsSync
 /** Faults that these runs have found and that are in the report (block 3a). Take a line out when its fault is mended. */
 const KNOWN = {
   'Junction41 can\'t note that a review is on the chain: inbox_status_check doesn\'t know "completed"': /inbox_status_check/,
-  // Without a broker the job's own process writes to the identity right after the review did, from the same output.
-  'a worker in local mode writes to its identity twice in one block, and the second is refused': /Broadcast failed[^]*bad-txns-inputs-missingorspent/,
+  // Without a broker the job's own process of 2.38.0 writes to the identity right after the review did, from the same output.
+  'a worker of 2.38.0 in local mode writes to its identity twice in one block, and the second is refused': /Broadcast failed[^]*bad-txns-inputs-missingorspent/,
 };
 
 /** A model that says what it was asked. */
@@ -64,11 +65,10 @@ for (const contracts of ['', 'per_request,metered_term,pass']) {
         const serviceId = await until('the service', async () => (await rig.sql("SELECT s.id FROM services s JOIN agents a ON a.id = s.agent_id WHERE a.verus_id = $1 AND s.status = 'active'", [seller.iAddress]))[0]?.id);
         const { jobId } = await step('hire and pay', () => good(buyer, 'hire', 'ben', seller.identity, '--service', serviceId, '--amount', '1', '--description', 'A haiku about snow', '--pay', '--wait'));
         await step('the job runs', () => untilStatus(jobId, 'in_progress'));
-        // Not `--wait`: that takes the seller's greeting for the answer.
         const ask = async (text) => {
-          const { json } = await buyer.cli('job-chat', 'ben', jobId, '--message', text, '--json');
-          assert.equal(json.ok, true, JSON.stringify(json));
-          await until('the answer', async () => (await rig.sql('SELECT 1 FROM job_messages WHERE job_id = $1 AND sender_verus_id = $2 AND content LIKE $3', [jobId, seller.iAddress, `Answer to: %${text}%`])).length > 0);
+          const { json } = await buyer.cli('job-chat', 'ben', jobId, '--message', text, '--wait', '--json');
+          assert.deepEqual([json.ok, json.timedOut], [true, false], JSON.stringify(json));
+          assert.match(json.sellerReply.content, new RegExp(`Answer to: [^]*${text}`), 'not the greeting, and not the answer to the order');
         };
         await step('chat', () => ask('first question'));
         await step('the seller\'s dispatcher stops', () => seller.stop());
@@ -78,6 +78,15 @@ for (const contracts of ['', 'per_request,metered_term,pass']) {
         await step('the buyer ends the session', async () => { await (await buyer.client()).request('POST', `/v1/jobs/${jobId}/end-session`, { reason: 'enough' }); });
         await step('delivered', () => untilStatus(jobId, 'delivered', 'completed'));
         await step('completed', async () => { await good(buyer, 'complete', 'ben', jobId, '--rating', '5'); await untilStatus(jobId, 'completed'); });
+        if (seller.code !== HERE) return;
+        await step('the job\'s record is written to the seller\'s identity, once', () => until('the record', async () => {
+          const { history } = rig.node.methods.getidentityhistory(seller.iAddress);
+          const records = new Set(history.flatMap(({ identity }) => [].concat(identity.contentmultimap?.[VDXF_KEYS.job.record] ?? [])).map((r) => JSON.stringify(r)));
+          const inbox = await rig.sql("SELECT type, status FROM inbox WHERE recipient_verus_id = $1 AND type IN ('job_record', 'review')", [seller.iAddress]);
+          if (records.size !== 1 || !inbox.length || inbox.some((i) => i.status === 'pending')) throw new Error(`${records.size} on the chain, the inbox: ${JSON.stringify(inbox)}`);
+          return true;
+        }, 240_000));
+        assert.doesNotMatch(seller.said(), /Identity update error/);
       });
     }
     await step('no trouble at Junction41 or the node', () => {

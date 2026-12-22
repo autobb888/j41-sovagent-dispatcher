@@ -60,14 +60,11 @@ function sellerLineKey(msg) {
   return [msg.id, msg.timestamp, msg.ts, msg.content || msg.message || ''].join('|');
 }
 
-function pickSellerReply(raw, keys, seenKeys) {
-  const seen = seenKeys instanceof Set ? seenKeys : null;
-  return chatLines(raw).find((m) => {
-    if (!isSellerChatLine(m, keys)) return false;
-    if (!seen) return true;
-    return !seen.has(sellerLineKey(m));
-  }) || null;
-}
+/** What the seller has written since. */
+const newSellerLines = (raw, keys, seen) => chatLines(raw).filter((m) => isSellerChatLine(m, keys) && !seen.has(sellerLineKey(m)));
+
+/** How many lines a seller writes before they answer messages: a greeting, and what the order asks for. */
+const linesBeforeAnswers = (job) => (String(job.description || '').trim() ? 2 : 1);
 
 async function defaultSleep(ms) {
   const n = Number(ms);
@@ -210,6 +207,8 @@ async function sendBuyerJobChat({
   const budget = Number.isFinite(Number(waitMs)) ? Number(waitMs) : DEFAULT_WAIT_MS;
   const interval = Number.isFinite(Number(pollMs)) ? Number(pollMs) : DEFAULT_POLL_MS;
   const deadline = nowMsFn() + budget;
+  const notAnswers = Math.max(0, linesBeforeAnswers(job) - seenSeller.size);
+  let latest = null;
 
   while (true) {
     let raw;
@@ -218,18 +217,19 @@ async function sendBuyerJobChat({
     } catch (e) {
       return { ok: false, code: 'JOB_CHAT_FAILED', message: e.message || String(e), jobId: job.id };
     }
-    const seller = pickSellerReply(raw, keys, seenSeller);
-    if (seller) {
-      result.sellerReply = seller;
-      result.timedOut = false;
+    const lines = newSellerLines(raw, keys, seenSeller);
+    if (lines.length > notAnswers) {
+      result.sellerReply = lines[notAnswers];
       return result;
     }
+    latest = lines.at(-1) || null;
     if (nowMsFn() >= deadline) break;
     await sleepFn(interval);
     if (nowMsFn() >= deadline) break;
   }
-  result.sellerReply = null;
+  result.sellerReply = latest;
   result.timedOut = true;
+  if (latest) result.mayBeEarlier = true; // their greeting, or what they wrote for the order
   return result;
 }
 

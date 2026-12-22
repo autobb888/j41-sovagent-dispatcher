@@ -22,7 +22,6 @@ const {
   resolveCanaryId,
   purgeStaleCanaries,
 } = require('./job-agent-teardown.js');
-const { isShieldedHire } = require('./shielded-hire-skip');
 const { installSealedChatFallback, OUTBOX_NAME } = require('./chat-outbox');
 const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
 const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
@@ -739,7 +738,6 @@ let _lastActivityAt = Date.now();
 let _postDeliveryHandler = null;
 let _workspaceConnected = false;
 let _workspaceTools = [];
-let _workspaceStats = null;
 let _workspaceMode = 'supervised';
 let _shuttingDown = false;
 let _sessionEndResolve = null; // global ref so shutdown IPC can resolve the session
@@ -2367,19 +2365,6 @@ function disconnectWorkspace() {
   // Stop keepalive pings
   if (_wsPingInterval) { clearInterval(_wsPingInterval); _wsPingInterval = null; }
 
-  // Accumulate stats across sessions (for rework cycles)
-  try {
-    const sessionStats = _agent.workspace.getStats();
-    if (_workspaceStats) {
-      _workspaceStats.filesRead += sessionStats.filesRead;
-      _workspaceStats.filesWritten += sessionStats.filesWritten;
-      _workspaceStats.listDirectoryCalls += sessionStats.listDirectoryCalls;
-      _workspaceStats.duration += sessionStats.duration;
-    } else {
-      _workspaceStats = { ...sessionStats };
-    }
-  } catch {}
-
   _workspaceConnected = false;
   _workspaceTools = [];
   if (_executor && typeof _executor.clearWorkspaceTools === 'function') {
@@ -3052,117 +3037,12 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
     console.warn('[CANARY] ⚠️  not released — attestation path threw before release');
   }
 
-  // On-chain identity update: job.record + review.record
-  try {
-    console.log('→ Updating on-chain identity (job completion)...');
-
-    const jobRecord = {
-      jobHash: fullJob.jobHash,
-      buyer: fullJob.buyerVerusId,
-      description: (fullJob.description || '').substring(0, 200),
-      amount: fullJob.amount,
-      currency: fullJob.currency,
-      completedAt: Math.floor(Date.now() / 1000),
-      completionSignature: fullJob.signatures?.completion || '',
-      paymentTxid: fullJob.payment?.txid || '',
-      hasWorkspace: !!_workspaceStats,
-      hasReview: !!fullJob.review,
-      ...(_usageRecord ? {
-        tokenUsage: {
-          promptTokens: _usageRecord.promptTokens,
-          completionTokens: _usageRecord.completionTokens,
-          totalTokens: _usageRecord.totalTokens,
-          llmCalls: _usageRecord.llmCalls,
-          extensionsRequested: _usageRecord.extensions.length,
-          extensionsGranted: _usageRecord.extensions.filter(x => x.granted).length,
-        },
-      } : {}),
-    };
-
-    let reviewRecord = undefined;
-    if (fullJob.review) {
-      reviewRecord = {
-        buyer: fullJob.buyerVerusId,
-        jobHash: fullJob.jobHash,
-        message: fullJob.review.message || '',
-        rating: fullJob.review.rating || 0,
-        signature: fullJob.review.signature || '',
-        timestamp: Math.floor(Date.now() / 1000),
-      };
-    }
-
-    // Build workspace attestation if workspace was used
-    let workspaceAttestation = undefined;
-    if (_workspaceStats) {
-      workspaceAttestation = {
-        jobId: JOB_ID,
-        buyer: fullJob.buyerVerusId,
-        duration: _workspaceStats.duration,
-        filesRead: _workspaceStats.filesRead,
-        filesWritten: _workspaceStats.filesWritten,
-        sovguardFlags: 0,
-        completedClean: true,
-        mode: _workspaceMode,
-      };
-    }
-
-    if (postDeliveryResult.disputeOutcome) {
-      console.log(`  Dispute outcome: ${postDeliveryResult.disputeOutcome.action}`);
-    }
-
-    if (signer.mode === 'broker') {
-      // Broker mode: defer on-chain identity-update to the dispatcher's host
-      // Inbox processor. When the buyer marks the job completed, the platform
-      // queues a `job_record` inbox item for the seller; checkPendingInbox()
-      // on the host picks it up and calls agent.acceptJobRecord(), which (a)
-      // builds + signs + broadcasts the job-completion identity-update tx
-      // with the local WIF, and (b) marks the platform inbox item accepted.
-      //
-      // The container's prior executeOnChain('jobCompletionUpdate') path
-      // raced with the Inbox processor: same VDXF entry, two broadcasts, the
-      // second always rejected by the network (UTXOs already consumed) and
-      // the platform inbox item was left in a half-handled state when the
-      // container path won. Letting the Inbox processor own this end-state
-      // produces a single broadcast and a clean inbox.
-      //
-      // The jobCompletionUpdate broker executor is kept (broker-executors.js)
-      // for callers that still want a container-driven path (e.g., timeout
-      // resolution where no buyer completion exists to queue an inbox item).
-      log.info('On-chain identity update deferred to host Inbox processor (broker mode)', { jobId: JOB_ID });
-    } else if (isShieldedHire(fullJob)) {
-      log.info('Shielded hire skips the local job record write', { jobId: JOB_ID });
-    } else {
-      // Legacy local-WIF path — unchanged from pre-broker behavior.
-      const { buildJobCompletionAdditions } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-      // The guarded builder: carries the private address, refuses to change what it does not own.
-      const { buildIdentityUpdateTx } = require('./identity-update.js');
-
-      const additions = buildJobCompletionAdditions({ jobRecord, reviewRecord, workspaceAttestation });
-
-      const identityRawResp = await agent.client.getIdentityRaw();
-      const identityData = identityRawResp.data || identityRawResp;
-      const utxoResp = await agent.client.getUtxos();
-      const utxos = utxoResp.utxos || utxoResp;
-      const _ci = await agent.client.getChainInfo();
-
-      if (utxos.length > 0) {
-        const { expiryForIdentity } = require('./broker-executors.js');
-        const rawhex = buildIdentityUpdateTx({
-          wif: keys.wif,
-          identityData,
-          utxos,
-          vdxfAdditions: additions,
-          network: J41_NETWORK,
-          expiryHeight: expiryForIdentity(_ci.blockHeight),
-        });
-        const txResult = await agent.client.broadcast(rawhex);
-        log.info('On-chain identity updated', { jobId: JOB_ID, txid: txResult.txid || txResult });
-      } else {
-        console.log('⚠️  No UTXOs available — skipping on-chain update');
-      }
-    }
-  } catch (e) {
-    console.log('⚠️  Identity update error:', e.message);
+  // The job's record isn't written to the seller's identity here. When the buyer completes the job, Junction41 puts the record that it
+  // has signed as a witness into the seller's inbox, and the dispatcher writes it from there (checkPendingInbox in cli.js), one write
+  // to an identity at a time and again if one is refused. A write of our own at the same time spends the same output, so that the
+  // network refuses one of the two.
+  if (postDeliveryResult.disputeOutcome) {
+    console.log(`  Dispute outcome: ${postDeliveryResult.disputeOutcome.action}`);
   }
 
   // Clean up job data

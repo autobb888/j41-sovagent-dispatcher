@@ -69,8 +69,9 @@ Each must succeed exactly once per job:
   real Verus signature (length > 80 chars). Platform endpoint returns
   `signatureVerified: true`.
 - [ ] **Job-completion identity update** — log includes
-  `On-chain identity updated (host-side) ... txid:<txid>`. The txid
-  resolves via `verus getrawtransaction <txid>` on testnet.
+  `[Inbox]` lines with the txid of the job's record: the dispatcher
+  writes it once the buyer completes the job, with and without the
+  broker. The txid resolves via `verus getrawtransaction <txid>` on testnet.
 
 ## Negative tests
 

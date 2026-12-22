@@ -64,7 +64,11 @@ test('the broker job-record executor and the reputation tally use the guarded bu
   const src = (f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8');
   assert.match(src('broker-executors.js'), /const \{ buildIdentityUpdateTx \} = require\('\.\/identity-update\.js'\);/);
   assert.match(src('reputation-tally-inbox.js'), /opts\.buildIdentityUpdateTx \|\| require\('\.\/identity-update\.js'\)\.buildIdentityUpdateTx/);
-  assert.match(src('job-agent.js'), /const \{ buildIdentityUpdateTx \} = require\('\.\/identity-update\.js'\);/);
+});
+
+test('the job\'s own process writes nothing to the identity: the dispatcher does, from the inbox, one write at a time', () => {
+  // Two writers at the same time spend the same output, and the network refuses one of them. test/whole/ordinary.test.js runs it.
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../src/job-agent.js'), 'utf8'), /IdentityUpdateTx|buildJobCompletionAdditions|\.broadcast\(|jobCompletionUpdate/);
 });
 
 test('no dispatcher source takes the vendored SDK builder directly; the entry points install the guard first', () => {

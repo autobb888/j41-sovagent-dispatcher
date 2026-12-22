@@ -185,8 +185,7 @@ test('--wait polls getChatMessages until a non-buyer line exists', async () => {
     now: clock.nowSec(),
   });
   assert.equal(r.ok, true);
-  assert.equal(r.sellerReply && r.sellerReply.content, 'working on it');
-  assert.equal(r.timedOut, false);
+  assert.deepEqual([r.sellerReply && r.sellerReply.content, r.timedOut, r.mayBeEarlier], ['working on it', true, true], 'the first line that they ever wrote');
   assert.ok(polls >= 2);
 });
 
@@ -219,6 +218,26 @@ test('--wait does not latch a canned greeting already on the job', async () => {
   });
   assert.equal(r.ok, true);
   assert.equal(r.sellerReply && r.sellerReply.content, 'pong');
+});
+
+test('--wait: the seller\'s greeting, and what they write for the order itself, aren\'t the answer to the message', async () => {
+  const line = (id) => ({ id, senderVerusId: JOB.sellerVerusId, role: 'seller', content: id });
+  /** What `--wait` gives when these lines of the seller come one after the other; the first `before` are there already. */
+  async function answered(lines, { description, before = 0 }) {
+    const clock = fakeClock();
+    let there = before - 1;
+    const r = await sendBuyerJobChat({
+      client: { getJob: async () => ({ ...JOB, description }), request: async () => ({ data: { id: 'm1', content: 'ping' } }), getChatMessages: async () => { there += 1; return { data: lines.slice(0, there).map(line) }; } },
+      keys: BUYER, jobId: JOB.id, content: 'ping', signMessage: () => 'sig', wait: true, waitMs: 60_000, pollMs: 5_000, nowMs: clock.nowMs, sleep: clock.sleep, now: clock.nowSec(),
+    });
+    return [r.sellerReply?.content, r.timedOut, r.mayBeEarlier];
+  }
+  const all = ['greeting', 'the haiku', 'pong', 'more'];
+  for (const before of [0, 1, 2]) assert.deepEqual(await answered(all, { description: 'A haiku', before }), ['pong', false, undefined], `${before} there`);
+  assert.deepEqual(await answered(['greeting', 'pong'], { description: ' ' }), ['pong', false, undefined], 'an order that asks for nothing yet');
+  assert.deepEqual(await answered(all, { description: 'A haiku', before: 3 }), ['more', false, undefined]);
+  assert.deepEqual(await answered(['greeting', 'the haiku'], { description: 'A haiku' }), ['the haiku', true, true], 'nothing else came: the last line, and that it may not be the answer');
+  assert.deepEqual(await answered([], { description: 'A haiku' }), [undefined, true, undefined]);
 });
 
 test('job-chat refuses gpu-rental', async () => {
