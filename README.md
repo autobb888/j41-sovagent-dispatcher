@@ -951,13 +951,14 @@ payment, so all of it is checked before a refund leaves, in case somebody breaks
 - the buyer is the one whose order the dispatcher took. It notes them when it signs for the order (`~/.j41/dispatcher/taken/`);
 - the address is theirs by the Verus node that this computer asks (`[chain] rpc_url`): their i-address, or that of a key which
   controls their identity alone;
-- that node shows the payment: from this buyer, to you, 6 confirmations deep, and not made for another job or a contract;
+- that node shows the payment: from this buyer, to you, 6 confirmations deep, made after you took the order, and not for another
+  job or a contract;
 - no more goes back than was paid. What went back is noted per payment (`~/.j41/dispatcher/paid-back/`).
 
 What doesn't fit reads `HELD` in `refunds list`, with the reason, and nothing sends it, `approve --all` included. It is asked
-about again by itself, also when the node didn't answer. A buyer who paid from a wallet that isn't their identity's is held too:
-ask them for the address, look at the payment, and decide. `refunds approve <id> --pay-unconfirmed` sends that one refund at
-your word. A node that doesn't offer `getrawtransaction` can't show payments: then J41's word stands for the payment, but
+about again by itself, also when the node didn't answer. The refund of a buyer who paid from a wallet that isn't their
+identity's, from a private address, or before you took the order is held too: look at the payment, ask them about it, and decide.
+`refunds approve <id> --pay-unconfirmed` sends that one refund at your word. A node that doesn't offer `getrawtransaction` can't show payments: then J41's word stands for the payment, but
 only for an order that the dispatcher took, and once for each payment. Set `rpc_url` on mainnet: there is no default there.
 
 **Every outbound send passes one spend-policy gate** (`src/spend-policy.js`):

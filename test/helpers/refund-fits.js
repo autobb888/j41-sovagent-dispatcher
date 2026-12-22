@@ -18,7 +18,7 @@ const nodeOf = ({ own, addresses = [] }) => ({
   getIdentityNow: async (who) => ({ iAddress: who, name: null, state: { primaryaddresses: addresses, minimumsignatures: 1, revoked: false } }),
   getIdentityAt: async () => ({ primaryaddresses: [PAID_FROM], minimumsignatures: 1, revoked: false }),
   getTransaction: async (txid) => ({
-    txid, confirmations: 100, vin: [{ addresses: [PAID_FROM] }],
+    txid, confirmations: 100, blocktime: Math.floor(Date.now() / 1000), vin: [{ addresses: [PAID_FROM] }],
     vout: [{ valueSat: 1000e8, scriptPubKey: { addresses: [own], hex: `76a914${'0'.repeat(40)}88ac` } }],
   }),
 });

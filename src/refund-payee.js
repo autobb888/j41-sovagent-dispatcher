@@ -6,7 +6,9 @@
  *
  *  - the buyer is the one whose order was taken here. The program notes them before it signs for the order (`taken`, job-parties.js);
  *  - the address is theirs by the Verus node that this computer asks: their identity's own, or one that a single key of it controls;
- *  - that node shows the payment: to this seller, from this buyer, for no other job and no access contract;
+ *  - that node shows the payment: to this seller, from this buyer, for no other job and no access contract, and made after the
+ *    order was taken. A payment that doesn't say who made it, as one from a shielded note, is held too: that this buyer's order
+ *    was taken here says nothing of who paid;
  *  - no more goes back than was paid. Each refund that is sent is noted with the payments it returns (`paid-back`), so a payment that
  *    is named for two refunds is only returned once.
  *
@@ -27,6 +29,9 @@ const { amountSats } = require('./stranded-refunds');
 
 const SIDE = 'taken';
 const HEX64 = /^[0-9a-f]{64}$/;
+/** A payment may be this much older than the order: clocks differ, and a block has the time at which it was begun. */
+const PREDATES_MS = 15 * 60_000;
+const onDay = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 class Held extends Error {}
 const hold = (why) => { throw new Held(why); };
@@ -39,7 +44,7 @@ function keepBuyer(dir, job) {
 
 /** The same for an order that was taken before there were such notes. What is there stays. */
 function noteOlderBuyer(dir, jobId, buyer) {
-  if (isIAddress(buyer)) keepParty(dir, SIDE, jobId, { who: buyer });
+  if (isIAddress(buyer)) keepParty(dir, SIDE, jobId, { who: buyer, isLate: true });
 }
 
 // ── what went back already ────────────────────────────────────────────────
@@ -182,8 +187,12 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     if (confirmations < DEPTH) hold(`the Verus node that this computer asks shows the payment ${txid} with ${confirmations} confirmations; a refund waits for ${DEPTH}`);
     const isBuyers = await paidFrom({ source, ask, tx, buyer, confirmations });
     if (isBuyers === false) hold(`the payment ${txid} was not made by the buyer ${buyer}`);
-    // One from a shielded note doesn't say, and neither does a node without an index of addresses. Then our own note does.
-    if (isBuyers === null && !noted) hold(`this computer has no note of whose order this was, and the Verus node doesn't say who made the payment ${txid}`);
+    if (isBuyers === null) hold(`the Verus node that this computer asks doesn't say who made the payment ${txid}. It may have come from a private address`);
+    if (noted && noted.at !== null) {
+      if (!Number.isFinite(tx.blocktime)) hold(`the Verus node that this computer asks doesn't say when the payment ${txid} was made`);
+      const madeAt = tx.blocktime * 1000;
+      if (!(madeAt >= noted.at - PREDATES_MS)) hold(`the payment ${txid} was made on ${onDay(madeAt)}, and the order was only taken here on ${onDay(noted.at)}`);
+    }
     return own.reduce((sum, a) => sum + satsTo(tx, a), 0n);
   }
 

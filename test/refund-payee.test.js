@@ -24,7 +24,8 @@ const T1 = '11'.repeat(32);
 const T2 = '22'.repeat(32);
 const NODE = 'the Verus node that this computer asks';
 const p2pkh = `76a914${'0'.repeat(40)}88ac`;
-const paid = (txid, from, sats, over = {}) => ({ txid, confirmations: 20, vin: [{ addresses: [from] }], vout: [{ valueSat: sats, scriptPubKey: { addresses: [SELLER], hex: p2pkh } }], ...over });
+const at = (ms) => Math.floor(ms / 1000);
+const paid = (txid, from, sats, over = {}) => ({ txid, confirmations: 20, blocktime: at(Date.now()), vin: [{ addresses: [from] }], vout: [{ valueSat: sats, scriptPubKey: { addresses: [SELLER], hex: p2pkh } }], ...over });
 
 let jobs = 0;
 /** One refund as Junction41 tells it and as the node sees it: all of it fits, unless `over` says otherwise. */
@@ -98,13 +99,59 @@ test('the node has to show the money: from this buyer, to this seller, deep enou
   assert.match(await of(paid(T1, KEY_OF[BUYER], 5e8, { vout: [{ valueSat: 5e8, scriptPubKey: { addresses: [THIEF], hex: p2pkh } }] })), /you received 0 for this job/);
   assert.equal(await scene({ job: { payment: null } }).why(), 'Junction41 names no payment for this job');
   assert.equal(await scene({ entry: { refundAmount: 'x' } }).why(), 'its amount can\'t be read');
-  // A payment from a shielded note names nobody: then the order that was taken here has to.
+  // A payment from a shielded note names nobody. That this buyer's order was taken here says nothing of who paid for it.
   const shielded = paid(T1, '', 5e8, { vin: [] });
-  assert.equal(await of(shielded), null);
-  assert.match(await of(shielded, { noted: null }), /^this computer has no note of whose order this was, and the Verus node doesn't say who made the payment/);
+  for (const noted of [BUYER, null]) assert.equal(await of(shielded, { noted }), `${NODE} doesn't say who made the payment ${T1}. It may have come from a private address`);
   assert.equal(await scene({ jobPaying: () => 'job-other' }).why(), `the payment ${T1} was made for job job-other, not for this one`);
   assert.equal(await scene({ contractPaying: () => 'c-1' }).why(), `the payment ${T1} was made for the access contract c-1, not for this job`);
   assert.equal(await scene({ jobPaying: () => { throw new Error('torn'); } }).why(), 'it couldn\'t be checked (torn)');
+});
+
+test('a node that doesn\'t name who paid: the transactions that the payment spends say it, and what stays unknown is held', async () => {
+  const [IN1, IN2] = ['aa'.repeat(32), 'bb'.repeat(32)];
+  const spends = (...vin) => paid(T1, '', 5e8, { vin });
+  const from = (...who) => ({ vout: who.map((a) => ({ valueSat: 1e8, scriptPubKey: { addresses: [a] } })) });
+  const of = async (tx, before) => {
+    const s = scene();
+    Object.assign(s.txs, { [T1]: tx }, Object.fromEntries(Object.entries(before).map(([txid, t]) => [txid, { txid, ...t }])));
+    return s.why();
+  };
+  const unknown = `${NODE} doesn't say who made the payment ${T1}. It may have come from a private address`;
+  const another = `the payment ${T1} was not made by the buyer ${BUYER}`;
+  // The reviewer's case: this buyer's order was taken, and Junction41 names a payment that somebody else made.
+  assert.equal(await of(spends({ txid: IN1, vout: 0 }), { [IN1]: from('RSomebody') }), another);
+  assert.equal(await of(spends({ txid: IN1, vout: 1 }), { [IN1]: from('RSomebody', KEY_OF[BUYER]) }), null);
+  assert.equal(await of(spends({ txid: IN1, vout: 0 }), { [IN1]: from(BUYER) }), null, 'from their identity\'s own address');
+  assert.equal(await of(spends({ txid: IN1, vout: 0 }, { txid: IN2, vout: 0 }), { [IN1]: from('RSomebody'), [IN2]: from(KEY_OF[BUYER]) }), null);
+  assert.equal(await of(spends({ txid: IN1, vout: 0 }), {}), unknown, 'the node doesn\'t have it');
+  assert.equal(await of(spends({ txid: IN1, vout: 7 }), { [IN1]: from(KEY_OF[BUYER]) }), unknown, 'there is no such output');
+  assert.equal(await of(spends({ txid: IN1, vout: 0 }), { [IN1]: { vout: [{ valueSat: 1e8, scriptPubKey: { addresses: [KEY_OF[BUYER]] } }], txid: IN2 } }), unknown, 'another transaction than was asked for');
+  assert.equal(await of(spends({ txid: IN1, vout: 0 }, { txid: IN2, vout: 0 }), { [IN1]: from('RSomebody') }), unknown, 'the other half may be theirs');
+  assert.equal(await of(spends({ coinbase: '00' }), {}), unknown);
+  // One of very many pieces: the node isn't asked for ever.
+  const many = Array.from({ length: 500 }, (_, i) => ({ txid: i.toString(16).padStart(64, '0'), vout: 0 }));
+  const s = scene();
+  s.txs[T1] = spends(...many);
+  let asked = 0;
+  s.o.source.getTransaction = async (txid) => { asked += 1; return txid === T1 ? s.txs[T1] : { txid, ...from('RSomebody') }; };
+  assert.equal(await s.why(), unknown);
+  assert.ok(asked <= 101, String(asked));
+  s.o.source.getTransaction = async (txid) => { if (txid !== T1) throw new Error('ECONNREFUSED'); return s.txs[T1]; };
+  assert.equal(await s.why(), `${NODE} did not answer (ECONNREFUSED)`);
+});
+
+test('a payment that is older than the order isn\'t returned for it', async () => {
+  const of = (minutes, more) => { const s = scene(more); s.txs[T1] = paid(T1, KEY_OF[BUYER], 5e8, { blocktime: at(Date.now() - minutes * 60_000) }); return s; };
+  assert.match(await of(16).why(), new RegExp(`^the payment ${T1} was made on 20.* UTC, and the order was only taken here on 20.* UTC$`));
+  assert.equal(await of(14).why(), null, 'clocks differ, and a block is written a little after it was begun');
+  const silent = scene();
+  delete silent.txs[T1].blocktime;
+  assert.equal(await silent.why(), `${NODE} doesn't say when the payment ${T1} was made`);
+  // Taken by a version that didn't note it: the note was written later than the order.
+  const older = of(60 * 24, { noted: null });
+  noteOlderBuyer(older.o.dir, older.id, BUYER);
+  assert.equal(await older.why(), null);
+  assert.equal(await of(60 * 24, { noted: null }).why(), null, 'without a note only who paid counts');
 });
 
 test('an extension counts with the job, and a stranded payment stands by itself', async () => {

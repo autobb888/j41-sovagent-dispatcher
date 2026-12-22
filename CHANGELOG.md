@@ -41,6 +41,8 @@
   neither that node nor Junction41 knows it. While one of them doesn't answer, `--pay-again` sends nothing.
 - That node also says how far the chain is, and the last block of a new payment has to fit that. While it doesn't answer,
   nothing is paid. On mainnet there is no default: until you set `rpc_url`, Junction41 alone is asked.
+- A refund is also held if the Verus node doesn't say who made the payment, as for one from a private address, or if the payment
+  is older than the order. `refunds list` says why, and `--pay-unconfirmed` sends that one at your word.
 
 ### Data that was wrong comes a second time
 

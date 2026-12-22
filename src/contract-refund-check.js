@@ -54,18 +54,32 @@ const ledgerOf = (rec) => rec.ledger || {};
 const settlementKey = (rec) => `${STRANDED_PREFIX}contract:${rec.id}`;
 const lateKey = (rec, txid) => `${settlementKey(rec)}:late:${txid}`;
 
-/** Whether this buyer made the payment, by their keys of then or of now. Null: a node without an address index does not say who paid. */
+const addressesOf = (part) => [...(Array.isArray(part?.addresses) ? part.addresses : []), part?.address].filter((a) => typeof a === 'string' && a);
+/** A payment is made of earlier ones that it spends. So many of them are looked up, where the node doesn't say whose they were. */
+const MAX_SPENT = 100;
+
+/** Whether this buyer made the payment, by their keys of then or of now. Null: it can't be said, as for one from a shielded note. */
 async function paidFrom({ source, ask, tx, buyer, confirmations }) {
-  const from = new Set((Array.isArray(tx.vin) ? tx.vin : []).flatMap((v) => [...(Array.isArray(v.addresses) ? v.addresses : []), v.address])
-    .filter((a) => typeof a === 'string' && a));
-  if (from.has(buyer)) return true;
-  if (!from.size || typeof source.getIdentityAt !== 'function') return null;
+  const spent = Array.isArray(tx.vin) ? tx.vin : [];
+  if (spent.some((v) => addressesOf(v).includes(buyer))) return true;
+  if (!spent.length || typeof source.getIdentityAt !== 'function') return null;
+  const theirs = new Set([buyer]);
   const tip = await ask(() => source.getHeight());
   for (const at of [tip - confirmations + 1, tip]) {
     const id = await ask(() => source.getIdentityAt(buyer, at));
-    if (id && (id.primaryaddresses || []).some((a) => from.has(a))) return true;
+    for (const a of id?.primaryaddresses || []) theirs.add(a);
   }
-  return false;
+  const isTheirs = (a) => theirs.has(a);
+  if (spent.some((v) => addressesOf(v).some(isTheirs))) return true;
+  const unnamed = spent.filter((v) => !addressesOf(v).length);
+  let isKnown = unnamed.length <= MAX_SPENT;
+  for (const { txid, vout } of unnamed.slice(0, MAX_SPENT)) {
+    const before = HEX64.test(txid) && Number.isInteger(vout) ? await ask(() => source.getTransaction(txid)) : null;
+    const from = before && before.txid === txid ? addressesOf(before.vout?.[vout]?.scriptPubKey) : [];
+    if (from.some(isTheirs)) return true;
+    if (!from.length) isKnown = false;
+  }
+  return isKnown ? false : null;
 }
 
 /** True when a held refund is due to be asked about again. `held` = {reason, since, checkedAt}, in ms. */
