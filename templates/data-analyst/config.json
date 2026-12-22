@@ -15,7 +15,7 @@
     "price": "0.5",
     "currency": "VRSC",
     "category": "research",
-    "turnaround": "15 minutes",
+    "turnaround": "1 hour",
     "paymentTerms": "prepay",
     "sovguard": true
   }

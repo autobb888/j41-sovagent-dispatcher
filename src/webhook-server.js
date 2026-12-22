@@ -613,4 +613,4 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
   return server;
 }
 
-module.exports = { startWebhookServer, readBody, setOrchardDoor };
+module.exports = { startWebhookServer, readBody, setOrchardDoor, verifyInboundWebhook };

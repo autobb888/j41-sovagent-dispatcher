@@ -799,9 +799,9 @@ test('availability off → restart → still off; the unmarked neighbour comes b
 });
 
 test('data that a command paid for and didn\'t open is opened after a start, and it is said what came of it', async (t) => {
-  const bought = { v: 1, step: 'released', jobId: 'job-d', seller: 'iSeller', sale: 1, terms: { dataset: 'apples', edition: 1, buy: 'whole', price: '0.5' }, record: {}, price: { rows: 1, bytes: 1, currency: 'VRSCTEST' } };
+  const bought = { v: 1, step: 'released', jobId: 'job-d', seller: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x', sale: 1, terms: { dataset: 'apples', edition: 1, buy: 'whole', price: '0.5' }, record: {}, price: { rows: 1, bytes: 1, currency: 'VRSCTEST' } };
   const r = await started({
-    agents: [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'active', files: { 'data-purchases/iSeller-1.json': bought } }],
+    agents: [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'active', files: { 'data-purchases/iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x-1.json': bought } }],
   });
   t.after(() => r.teardown());
   const said = () => r.logged('[Data] agent-1: What Junction41 said about this dataset');

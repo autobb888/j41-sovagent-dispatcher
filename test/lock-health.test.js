@@ -15,7 +15,7 @@ test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
 const { buildHealthDocument } = require('../src/control.js');
 const { acquireFileLockSync } = require('../src/file-lock.js');
-const { claimPathFor, readGateIdentity } = require('../src/gate-reclaim.js');
+const { successorOf, DEFAULT_GATE_MAX_DEPTH } = require('../src/steal-gate.js');
 const spend = require('../src/spend-policy.js');
 
 const DEAD_PID = 999997;
@@ -38,13 +38,17 @@ test('health is ok with no blocked lock and no unserialized write', () => {
   assert.equal(doc.summary.send_history_unserialized_writes, 0);
 });
 
-test('a lock blocked by a dead claim is listed in health, degrades it, and leaves when the files are removed', () => {
+test('a lock blocked by a row of orphaned gates is listed in health, degrades it, and leaves when the files are removed', () => {
   const lockPath = path.join(TEST_HOME, 'ledger.lock');
   const gatePath = `${lockPath}.steal`;
   fs.writeFileSync(lockPath, `${DEAD_PID}:${Date.now()}:deadtoken`);
-  fs.writeFileSync(gatePath, `${DEAD_PID - 1}:${Date.now()}:deadgate`);
-  const claimPath = claimPathFor(gatePath, readGateIdentity(gatePath));
-  fs.writeFileSync(claimPath, String(DEAD_PID - 2));
+  const gates = [];
+  for (let i = 0, p = gatePath; i < DEFAULT_GATE_MAX_DEPTH; i++) {
+    const raw = `${DEAD_PID - 1 - i}:${Date.now()}:deadgate`;
+    fs.writeFileSync(p, raw);
+    gates.push(p);
+    p = successorOf(gatePath, p, raw);
+  }
   const out = silence();
   let token;
   try { token = acquireFileLockSync(lockPath, { timeoutMs: 400, staleMs: 200 }); } finally { out.restore(); }
@@ -56,10 +60,11 @@ test('a lock blocked by a dead claim is listed in health, degrades it, and leave
   assert.equal(doc.summary.locks_blocked, 1);
   assert.equal(doc.locks.blocked.length, 1);
   assert.equal(doc.locks.blocked[0].lock, `file lock ${lockPath}`);
-  assert.equal(doc.locks.blocked[0].why, 'dead');
-  assert.equal(doc.locks.blocked[0].clearWith, `rm -f '${gatePath}' '${claimPath}'`);
+  assert.equal(doc.locks.blocked[0].why, 'orphans');
+  assert.equal(doc.locks.blocked[0].clearWith, `rm -f ${gates.map((g) => `'${g}'`).join(' ')}`);
 
-  fs.rmSync(gatePath); fs.rmSync(claimPath); fs.rmSync(lockPath);
+  for (const g of gates) fs.rmSync(g);
+  fs.rmSync(lockPath);
   const after = buildHealthDocument(state(), Date.now() - 1000);
   assert.equal(after.status, 'ok');
   assert.deepEqual(after.locks.blocked, []);

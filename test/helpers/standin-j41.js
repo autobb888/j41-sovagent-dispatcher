@@ -1,0 +1,219 @@
+'use strict';
+/**
+ * A stand-in Junction41 with a chat and a model, for tests that run a REAL dispatcher process
+ * (`src/cli.js start --dev-unsafe`) with REAL worker processes (src/job-agent.js).
+ *
+ * The stand-in lives in the test process, so it outlives the dispatcher: a test stops one, starts
+ * another in the same HOME, and reads what the buyer saw. HOME is a new folder per test; nothing
+ * outside 127.0.0.1 is reached (standin-preload.js replaces the SDK, Docker and secure-setup).
+ */
+const fs = require('fs');
+const os = require('os');
+const net = require('net');
+const http = require('http');
+const path = require('path');
+const { spawn } = require('child_process');
+const { generateKeypair } = require('../../src/keygen');
+
+const SRC = path.resolve(__dirname, '..', '..', 'src');
+const PRELOAD = path.join(__dirname, 'standin-preload.js');
+const BUYER = 'iBuyerStandinxxxxxxxxxxxxxxxxxxxxx';
+
+const SERVICE = { id: 'svc-1', name: 'Writing', serviceType: 'agent', price: 5, currency: 'VRSCTEST', status: 'active' };
+
+const pgTime = (ms) => new Date(ms).toISOString().replace('T', ' ').replace('Z', '000+00');
+const msOf = (s) => Date.parse(`${String(s).replace(' ', 'T').replace(/(\+00)?$/, '')}Z`.replace('ZZ', 'Z'));
+
+async function until(what, fn, ms = 30000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+function freePort() {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
+
+async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
+  const dir = path.join(home, '.j41', 'dispatcher');
+  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null };
+  let seq = 0;
+  let last = 0;
+
+  const recs = agents.map((a, i) => ({
+    identity: `${a.id}.agentplatform@`, iAddress: `iSeller${i}Standinxxxxxxxxxxxxxxxxxx`, chainStatus: 'active', platformStatus: 'active', ...a,
+  }));
+
+  function say(jobId, senderVerusId, content) {
+    last = Math.max(Date.now(), last + 1); // two lines never share a time
+    const message = { id: `m${++seq}`, jobId, senderVerusId, content, createdAt: pgTime(last), type: 'text' };
+    st.chat.push({ seq, jobId, message });
+    return message;
+  }
+
+  const rpc = {
+    authenticate: () => ({}),
+    connectChat: () => ({ seq }),
+    chatSocket: (who, [after]) => st.chat.filter((e) => e.seq > after && e.message.senderVerusId !== who),
+    sendChatMessage: (who, [jobId, text]) => say(jobId, who, text),
+    getChatMessages: (who, [jobId, { since, limit = 50, offset = 0 } = {}]) => {
+      const all = st.chat.filter((e) => e.jobId === jobId).map((e) => e.message);
+      const rows = since ? all.filter((m) => msOf(m.createdAt) > msOf(since)).slice(0, Math.min(limit, 100)) : all.slice(offset, offset + Math.min(limit, 100));
+      return { data: rows, meta: { total: all.length, limit, offset } };
+    },
+    getJob: (who, [id]) => {
+      const j = st.jobs.get(id);
+      if (!j) { const e = new Error('Job not found'); e.status = 404; throw e; }
+      return j;
+    },
+    getMyJobs: (who, [{ status } = {}]) => ({
+      data: [...st.jobs.values()].filter((j) => j.sellerVerusId === who && (status ? j.status === status : j.status !== 'in_progress')),
+    }),
+    acceptJob: (who, [id]) => { const j = st.jobs.get(id); j.status = 'accepted'; return j; },
+    deliverJob: (who, [id, hash, sig, ts, content]) => {
+      const j = st.jobs.get(id);
+      j.status = 'delivered'; j.delivery = { hash, message: content };
+      return j;
+    },
+    getMyServices: () => ({ data: [SERVICE] }), getAgentServices: () => ({ data: [SERVICE] }),
+    confirmWorkerAttached: () => ({}), reportWorkerAttachFailed: () => ({}), submitAttestation: () => ({}),
+    registerCanary: () => ({}), getCanaries: () => ({ data: [] }), deleteCanary: () => ({}),
+  };
+
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const send = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.url.endsWith('/chat/completions')) {
+      const { messages } = JSON.parse(body);
+      const asked = messages[messages.length - 1].content;
+      st.prompts.push({ asked, messages });
+      if (st.modelHold && asked.includes(st.modelHold)) await until('the model to answer', () => !st.modelHold, 120000).catch(() => {});
+      if (st.modelDelayMs) await new Promise((r) => setTimeout(r, st.modelDelayMs));
+      return send(200, { choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+    }
+    if (req.url.endsWith('/backend')) { // the seller's own backend, for an agent with executor `webhook`
+      const event = JSON.parse(body);
+      st.backend.push(event);
+      if (event.event === 'job_started') return send(200, { sessionId: 'their-session', message: 'Hello from the backend' });
+      return send(200, event.message ? { message: `Answer to: ${event.message.content}` } : {});
+    }
+    if (!req.url.endsWith('/rpc')) return send(404, { error: 'not here' });
+    const { role, who, method, args } = JSON.parse(body);
+    if (st.down) return send(503, { error: 'Service Unavailable' });
+    if (!['chatSocket', 'getMyJobs'].includes(method)) st.calls.push({ role, who, method, args });
+    try { send(200, { result: rpc[method](who, args) }); } catch (e) { send(e.status || 500, { error: e.message }); }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+
+  // The dispatcher starts its workers with `node` from PATH: this one loads the stand-in first.
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'node'), [
+    '#!/bin/sh',
+    `export J41_STANDIN_URL='${url}' J41_STANDIN_ROLE=worker J41_STANDIN_AGENTS='${JSON.stringify(recs)}'`,
+    `[ -e '${home}/old-worker' ] && export J41_STANDIN_OLD_WORKER=1`,
+    `exec '${process.execPath}' -r '${PRELOAD}' "$@"`, '',
+  ].join('\n'), { mode: 0o755 });
+
+  for (const a of recs) {
+    const keys = generateKeypair('verustest');
+    const d = path.join(dir, 'agents', a.id);
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(d, 'keys.json'), JSON.stringify({ identity: a.identity, iAddress: a.iAddress, address: keys.address, wif: keys.wif }), { mode: 0o600 });
+    fs.writeFileSync(path.join(d, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
+    const how = webhook ? { executor: 'webhook', executorUrl: `${url}/backend` } : {};
+    fs.writeFileSync(path.join(d, 'agent-config.json'), JSON.stringify({ llmBaseUrl: `${url}/v1`, llmModel: 'stand-in', llmApiKey: 'none', ...how }), { mode: 0o600 });
+  }
+  fs.writeFileSync(path.join(home, '.j41', 'dispatcher-security-initialized'), 'stand-in');
+
+  const running = new Set();
+  /** Start a real dispatcher in this HOME. `out` grows with everything it and its workers print. */
+  async function start({ ready = true, places = maxConcurrent } = {}) {
+    fs.writeFileSync(path.join(dir, 'config.toml'), [
+      '[platform]', `api_url = "${url}"`, 'network = "verustest"',
+      '[runtime]', `health_port = ${await freePort()}`, `control_api_port = ${await freePort()}`,
+      'require_finalize = false', `max_concurrent = ${places}`, 'mode = "local"',
+      '[poll]', 'interval_ms = 1000', '',
+    ].join('\n'), { mode: 0o600 });
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: 'local' }));
+    const child = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), 'start', '--dev-unsafe'], {
+      cwd: home,
+      detached: true, // its own process group, as under a service manager
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: home, J41_SIGNING_BROKER: '0',
+        J41_STANDIN_URL: url, J41_STANDIN_AGENTS: JSON.stringify(recs), J41_EGRESS_PROXY_PORT: String(await freePort()),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const d = { child, out: '', exited: null };
+    for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { d.out += c; });
+    d.exit = new Promise((r) => child.on('exit', (code, signal) => { d.exited = { code, signal }; running.delete(d); r(d.exited); }));
+    d.stop = async (signal = 'SIGTERM') => { child.kill(signal); return d.exit; };
+    running.add(d);
+    if (ready) {
+      await until('the dispatcher to be up', () => {
+        if (d.exited) throw new Error(`the dispatcher left (${JSON.stringify(d.exited)}):\n${d.out.slice(-3000)}`);
+        return d.out.includes('Startup complete');
+      }, 60000);
+    }
+    return d;
+  }
+
+  function addJob(id, over = {}) {
+    const j = {
+      id, status: 'in_progress', jobHash: `hash-${id}`, sellerVerusId: recs[0].iAddress, buyerVerusId: BUYER,
+      buyerPayAddress: 'RBuyerStandin', description: 'Write a haiku about rain', amount: 5, currency: 'VRSCTEST',
+      createdAt: pgTime(Date.now()), payment: { verified: true, status: 'confirmed' }, session: null, ...over,
+    };
+    st.jobs.set(id, j);
+    return j;
+  }
+
+  /** A command of the CLI against this HOME, e.g. cli('ctl', 'jobs'). */
+  function cli(...args) {
+    return new Promise((resolve) => {
+      const c = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), ...args], {
+        cwd: home, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: home, J41_STANDIN_URL: url }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      for (const x of [c.stdout, c.stderr]) x.on('data', (b) => { out += b; });
+      c.on('exit', (code) => resolve({ code, out }));
+    });
+  }
+
+  return {
+    home, dir, st, url, start, cli, addJob, recs, until,
+    buyerSays: (jobId, text) => say(jobId, BUYER, text),
+    /** What the seller's side said in a hire. */
+    seller: (jobId) => st.chat.filter((e) => e.jobId === jobId && e.message.senderVerusId !== BUYER).map((e) => e.message.content),
+    calls: (method, jobId) => st.calls.filter((c) => c.method === method && (!jobId || c.args[0] === jobId)),
+    read: (name) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } },
+    /** Real worker processes of this HOME. */
+    workers: () => fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p)).filter((p) => {
+      try {
+        return fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('job-agent.js')
+          && fs.readFileSync(`/proc/${p}/environ`, 'utf8').split('\0').includes(`HOME=${home}`);
+      } catch { return false; }
+    }).map(Number),
+    async close() {
+      st.modelHold = null;
+      for (const d of running) d.child.kill('SIGKILL');
+      for (const p of this.workers()) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    },
+  };
+}
+
+module.exports = { createStandin, until, BUYER };

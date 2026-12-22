@@ -98,14 +98,10 @@ class MCPExecutor extends Executor {
       'Respond helpfully and concisely.',
     ].join('\n');
 
-    // Minor 5: on reconnect, skip the greeting (buyer already received one from the
-    // prior container) and send a non-fatal amnesia notice instead of silently
-    // producing an amnesiac agent. Full history reload is deferred to a later pass.
+    // On reconnect the buyer already has a greeting: read the conversation instead.
     if (options.isReconnect) {
       console.log(`[MCP] Skipping greeting (reconnect — job already in_progress)`);
-      try {
-        agent.sendChatMessage(job.id, 'Resuming this job — my earlier conversation history was temporarily unavailable, please recap if needed.');
-      } catch {}
+      await this._continueHire(job, agent, options);
       return;
     }
 
@@ -142,7 +138,9 @@ class MCPExecutor extends Executor {
     return { content, hash };
   }
 
-  async cleanup() {
+  async cleanup() { await this.release(); }
+
+  async release() {
     if (this.mcpProcess) {
       try {
         this.mcpProcess.kill('SIGTERM');

@@ -25,6 +25,7 @@ function controller() {
   return {
     async acquireUnderCeiling() { return { id: 'box-1', state: 'pending' }; },
     recordLease(lease) { return lease; },
+    recordLeaseChecked(lease) { return { lease, saved: true }; },
     async releaseLease() {},
   };
 }

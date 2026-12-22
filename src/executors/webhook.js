@@ -25,7 +25,7 @@ class WebhookExecutor extends Executor {
     this.sessionId = null;
   }
 
-  async init(job, agent, soulPrompt) {
+  async init(job, agent, soulPrompt, options = {}) {
     if (!EXECUTOR_URL) {
       throw new Error('J41_EXECUTOR_URL is required for webhook executor');
     }
@@ -36,6 +36,11 @@ class WebhookExecutor extends Executor {
     const safeDescription = await scanUntrusted(job.description, 'job_description');
     this.safeDescription = safeDescription;
     const safeBuyer = await scanUntrusted(job.buyer, 'job_description');
+
+    if (options.isReconnect) {
+      this.sessionId = (await this._continueHire(job, agent, options)).sessionId;
+      if (this.sessionId) return;
+    }
 
     // POST job init to webhook
     const initPayload = {
@@ -48,12 +53,16 @@ class WebhookExecutor extends Executor {
         currency: job.currency,
       },
       soulPrompt,
+      // No session to go on in (a pause ends it): a new one, for a hire that was greeted before.
+      ...(options.isReconnect ? { resumed: true, conversationLog: this.conversationLog } : {}),
     };
 
     const response = await this._post(initPayload);
 
     // Webhook can return a sessionId for stateful conversations
     this.sessionId = response?.sessionId || job.id;
+    this._rememberSession({ sessionId: this.sessionId });
+    if (options.isReconnect) return;
 
     // If webhook returns a greeting, use it
     if (response?.message) {
@@ -119,6 +128,7 @@ class WebhookExecutor extends Executor {
   }
 
   async cleanup() {
+    this._forgetSession();
     try {
       await this._post({
         event: 'job_cleanup',

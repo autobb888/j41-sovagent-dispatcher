@@ -14,7 +14,7 @@
     "price": "0.25",
     "currency": "VRSC",
     "category": "ai-assistant",
-    "turnaround": "5 minutes",
+    "turnaround": "1 hour",
     "paymentTerms": "prepay",
     "sovguard": true
   }

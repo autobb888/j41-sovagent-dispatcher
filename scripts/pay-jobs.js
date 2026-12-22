@@ -21,6 +21,7 @@ const { payJobOnce, resumeJobPayment, settlePayment, besides } = require('../src
 const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
 const { checkPaysSeller } = require('../src/seller-address.js');
+const { foldersOf } = require('../src/older-payments.js');
 
 /** The same notes `hire --pay` and `pay` keep, so a job paid by one is not paid again by the other. */
 const PAYMENT_NOTES = path.join(os.homedir(), '.j41', 'dispatcher', 'payments');
@@ -74,9 +75,84 @@ function planPayJob(job, opts = {}) {
   return { outputs, gate: { allowed: true, reason: null } };
 }
 
+/**
+ * Pay one job, or finish the payment that this machine started for it. Says how it went, and returns { ok: true, txid } or
+ * { ok: false, code, reason }.
+ */
+async function payOneJob({
+  client, send, jobId, identity, iAddress, platformFeeAddress = null, gateExternalSend, recordSendOutcome, sendHistoryReadable,
+  notesDir = PAYMENT_NOTES, checkPayee = checkPaysSeller, log = console.log, logError = console.error,
+}) {
+  const short = String(jobId).slice(0, 8);
+  const no = (code, reason, line = `refused — ${reason}`) => { logError(`  ${short}: ${line}`); return { ok: false, code, reason }; };
+  const skip = (reason) => { log(`  ${short}: ${reason} — skip`); return { ok: false, code: 'SKIPPED', reason }; };
+  const failed = (r) => ({ ...no(r.code, r.message, `❌ ${r.code}: ${r.message}`), txid: r.txid || null });
+  try {
+    const job = await client.getJob(jobId);
+    if (isSealedSale(job)) return no('PAY_SEPARATELY', PAY_SEPARATELY);
+
+    const expected = [job.payment?.address, platformFeeAddress].filter(Boolean);
+    const plan = planPayJob(job, { platformFeeAddress, expected });
+    const totalSats = plan.outputs.reduce((s, o) => s + o.amountSats, 0);
+    const totalVrsc = plan.outputs.reduce((s, o) => s + Number(o.amount), 0);
+    const parts = {
+      dir: notesDir, jobId, buyer: identity, platformTxid: job.payment?.txid || null,
+      olderIn: foldersOf(path.dirname(notesDir), iAddress),
+      stamps: { load: () => null, save: () => {}, clear: () => {} }, // this wallet is the one in J41_WIF, not a dispatcher agent's
+      askPlatform: () => paidByNow(client, jobId),
+      lookup: (txid) => client.getTxStatus(txid),
+      resend: (rawhex) => client.broadcast(rawhex),
+      height: async () => (await client.getChainInfo()).blockHeight,
+      report: (txid) => client.recordPaymentCombined(jobId, txid),
+      recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment?.address, amount: totalVrsc, amountSats: totalSats, txid }),
+      hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(notesDir, `${jobId}.json`)} and run this script again` },
+    };
+    const warn = (r) => { const text = besides(r || {}); if (text) logError(`  ${short}: ${text}`); };
+    if (job.payment?.verified) { warn(await settlePayment(parts)); return skip('already paid'); }
+    if (job.status === 'in_progress') return skip('in_progress');
+    // Finished before the spend gate, which would refuse a second payment for the job.
+    const earlier = await resumeJobPayment(parts);
+    warn(earlier);
+    if (earlier) {
+      if (!earlier.ok) return failed(earlier);
+      log(`  ${short}: ✅ ${earlier.txid} (sent earlier, reported again)`);
+      return { ok: true, txid: earlier.txid, resumed: true };
+    }
+
+    const closed = buyerOwnsJob({ identity, iAddress }, job) ? whyNotPayable(job) : { code: 'PAY_NOT_BUYER', message: `${identity} is not the buyer` };
+    if (closed) return no(closed.code, closed.message);
+    if (!plan.gate.allowed) return no('REFUSED', plan.gate.reason);
+    // Without it the limit of payments for one job can't be applied, and that is the other thing that stops a second one.
+    const history = sendHistoryReadable();
+    if (!history.ok) return no('REFUSED', `the record of what was sent can't be read (${history.error}), so its limits can't be applied`);
+    const payee = await checkPayee({ seller: job.sellerVerusId, payTo: job.payment.address });
+    if (!payee.ok) return no(payee.code, payee.message);
+
+    // planPayJob already authorized every output against the expected recipients
+    // (the per-output unit check). Here the gate enforces caps + hard ceilings + the
+    // ledger for the whole tx. Pass the EXACT integer-sats sum for the absolute cap —
+    // never the float VRSC sum (that is what lets a dusty amount slip the cap).
+    const gate = gateExternalSend({
+      jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats,
+      jobPrice: Number(job.amount), kind: 'payment', expectedRecipients: expected,
+    });
+    if (!gate.allowed) return no('DENIED', gate.reason, `gate denied — ${gate.reason}`);
+
+    // The SDK takes a number and rounds it to satoshis: the nearest number to whole satoshis comes back as exactly those.
+    const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amountSats / 1e8 }));
+    log(`  ${short}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
+    const paid = await payJobOnce({ ...parts, outputs, amount: totalVrsc, send: (onBuilt) => send(outputs, onBuilt) });
+    if (!paid.ok) return failed(paid);
+    log(`  ${short}: ✅ ${paid.txid}`);
+    return { ok: true, txid: paid.txid };
+  } catch (e) {
+    return no('ERROR', e.message, `❌ ${e.message}`);
+  }
+}
+
 async function main() {
   const { J41Agent } = require('@junction41/sovagent-sdk');
-  const { gateExternalSend, recordSendOutcome } = require('../src/spend-policy.js');
+  const { gateExternalSend, recordSendOutcome, sendHistoryReadable } = require('../src/spend-policy.js');
 
   const WIF = process.env.J41_WIF;
   const API_URL = process.env.J41_API_URL || 'https://api.junction41.io';
@@ -98,66 +174,17 @@ async function main() {
   console.log(`✅ Authenticated as ${IDENTITY}`);
 
   for (const jobId of jobIds) {
-    try {
-      const job = await agent.client.getJob(jobId);
-      if (isSealedSale(job)) { console.error(`  ${jobId.slice(0, 8)}: refused — ${PAY_SEPARATELY}`); continue; }
-
-      const expected = [job.payment?.address, PLATFORM_FEE_ADDRESS].filter(Boolean);
-      const plan = planPayJob(job, { platformFeeAddress: PLATFORM_FEE_ADDRESS, expected });
-      const totalSats = plan.outputs.reduce((s, o) => s + o.amountSats, 0);
-      const totalVrsc = plan.outputs.reduce((s, o) => s + Number(o.amount), 0);
-      const parts = {
-        dir: PAYMENT_NOTES, jobId, buyer: IDENTITY, platformTxid: job.payment?.txid || null,
-        stamps: { load: () => null, save: () => {}, clear: () => {} }, // this wallet is the one in J41_WIF, not a dispatcher agent's
-        askPlatform: () => paidByNow(agent.client, jobId),
-        lookup: (txid) => agent.client.getTxStatus(txid),
-        resend: (rawhex) => agent.client.broadcast(rawhex),
-        height: async () => (await agent.client.getChainInfo()).blockHeight,
-        report: (txid) => agent.client.recordPaymentCombined(jobId, txid),
-        recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment?.address, amount: totalVrsc, amountSats: totalSats, txid }),
-        hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(PAYMENT_NOTES, `${jobId}.json`)} and run this script again` },
-      };
-      const warn = (r) => { const text = besides(r || {}); if (text) console.warn(`  ${jobId.slice(0, 8)}: ${text}`); };
-      if (job.payment?.verified) { warn(await settlePayment(parts)); console.log(`  ${jobId.slice(0, 8)}: already paid — skip`); continue; }
-      if (job.status === 'in_progress') { console.log(`  ${jobId.slice(0, 8)}: in_progress — skip`); continue; }
-      // Finished before the spend gate, which would refuse a second payment for the job.
-      const earlier = await resumeJobPayment(parts);
-      warn(earlier);
-      if (earlier) {
-        if (earlier.ok) console.log(`  ${jobId.slice(0, 8)}: ✅ ${earlier.txid} (sent earlier, reported again)`);
-        else console.error(`  ${jobId.slice(0, 8)}: ❌ ${earlier.code}: ${earlier.message}`);
-        continue;
-      }
-
-      const no = buyerOwnsJob({ identity: IDENTITY, iAddress: I_ADDRESS }, job) ? whyNotPayable(job) : { message: `${IDENTITY} is not the buyer` };
-      if (no) { console.error(`  ${jobId.slice(0, 8)}: refused — ${no.message}`); continue; }
-
-      if (!plan.gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: refused — ${plan.gate.reason}`); continue; }
-      const payee = await checkPaysSeller({ seller: job.sellerVerusId, payTo: job.payment.address });
-      if (!payee.ok) { console.error(`  ${jobId.slice(0, 8)}: refused — ${payee.message}`); continue; }
-
-      // planPayJob already authorized every output against the expected recipients
-      // (the per-output unit check). Here the gate enforces caps + hard ceilings + the
-      // ledger for the whole tx. Pass the EXACT integer-sats sum for the absolute cap —
-      // never the float VRSC sum (that is what lets a dusty amount slip the cap).
-      const gate = gateExternalSend({
-        jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats,
-        jobPrice: Number(job.amount), kind: 'payment', expectedRecipients: expected,
-      });
-      if (!gate.allowed) { console.error(`  ${jobId.slice(0, 8)}: gate denied — ${gate.reason}`); continue; }
-
-      // The SDK takes a number and rounds it to satoshis: the nearest number to whole satoshis comes back as exactly those.
-      const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amountSats / 1e8 }));
-      console.log(`  ${jobId.slice(0, 8)}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
-      const paid = await payJobOnce({
-        ...parts, outputs, amount: totalVrsc,
-        send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
-      });
-      if (!paid.ok) { console.error(`  ${jobId.slice(0, 8)}: ❌ ${paid.code}: ${paid.message}`); continue; }
-      console.log(`  ${jobId.slice(0, 8)}: ✅ ${paid.txid}`);
-    } catch (e) {
-      console.error(`  ${jobId.slice(0, 8)}: ❌ ${e.message}`);
-    }
+    await payOneJob({
+      client: agent.client,
+      send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+      jobId,
+      identity: IDENTITY,
+      iAddress: I_ADDRESS,
+      platformFeeAddress: PLATFORM_FEE_ADDRESS,
+      gateExternalSend,
+      recordSendOutcome,
+      sendHistoryReadable,
+    });
   }
   agent.stop();
 }
@@ -166,4 +193,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e); process.exit(1); });
 }
 
-module.exports = { planPayJob };
+module.exports = { planPayJob, payOneJob };

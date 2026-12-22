@@ -29,6 +29,7 @@ const CONFIG_FILE = path.join(DISPATCHER_DIR, 'config.json');
 const { loadDispatcherConfig, saveDispatcherConfig } = require('./config-loader.js');
 const { networkCurrency } = require('./wallet.js');
 const { untrusted, untrustedField } = require('./untrusted.js');
+const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
 // service-pricing surface, which is the mainnet mirror of the bug the CLI had.
 const NATIVE_COIN = networkCurrency(loadDispatcherConfig().platform.network);
@@ -1268,7 +1269,7 @@ async function createCustomTemplate(inquirer, tplDir) {
   const { svcPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcPrice', message: 'Price:', default: '0.5' }]);
   const { svcCurrency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcCurrency', message: 'Currency:', default: NATIVE_COIN }]);
   const svcCategory = await pickCategory(inquirer, profileCategory);
-  const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'Turnaround:', default: '15 minutes' }]);
+  const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: '1 hour', validate: turnaroundPromptValidate }]);
   const { svcPayment } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'svcPayment', message: 'Payment terms:', choices: ['prepay', 'postpay', 'split'], default: 'prepay' }]);
   const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: 'Enable SovGuard?', default: true }]);
 
@@ -1719,7 +1720,7 @@ async function configureServicesScreen(inquirer) {
       }
       const { svcCurrency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcCurrency', message: 'Currency:', default: NATIVE_COIN }]);
       const svcCategory = await pickCategory(inquirer, 'development');
-      const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'Turnaround:', default: '15 minutes' }]);
+      const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: '1 hour', validate: turnaroundPromptValidate }]);
       const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: 'Enable SovGuard?', default: true }]);
 
       try {
@@ -1893,7 +1894,10 @@ async function configureServicesScreen(inquirer) {
         }
       }
       const newCategory = await pickCategory(inquirer, svc.category || 'development');
-      const { newTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newTurnaround', message: 'Turnaround:', default: svc.turnaround || '15 minutes' }]);
+      // Hire duration: an agent or dataset listing must carry a readable length (the backend refuses
+      // the edit otherwise); a rental or API listing keeps its own rule.
+      const lengthKind = svc.serviceType || svc.service_type || ((svc._isApiEndpoint || svc.endpointUrl) ? 'api-endpoint' : null);
+      const { newTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: svc.turnaround || '1 hour', validate: turnaroundValidatorFor(lengthKind) }]);
       const { newSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'newSovguard', message: 'Enable SovGuard protection?', default: svc.sovguard !== false && svc.sovguardEnabled !== false }]);
 
       // API endpoint services: optionally edit pricing + rate limits

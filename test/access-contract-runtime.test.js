@@ -374,7 +374,7 @@ test('the start command mounts the front door\'s routes and starts it; shutdown 
   assert.ok(feed > 0);
   assert.equal(cli.split('state.emitEvent = ').length, 2, 'set once');
   for (const later of ['state._webhookServer = startWebhookServer(', 'startContractRuntimes(state)', 'const frontDoor = createHarnessFrontDoor(']) assert.ok(cli.indexOf(later) > feed, later);
-  const shutdown = cli.slice(cli.indexOf('async function gracefulShutdown(signal) {'), cli.indexOf('// Watchdog: shutdown MUST terminate the process.'));
+  const shutdown = cli.slice(cli.indexOf('async function gracefulShutdown(signal, '), cli.indexOf('// Watchdog: shutdown MUST terminate the process.'));
   assert.match(shutdown, /refuseContractWork\(state\);/); // what it does: contract-gate.test.js
 });
 
@@ -577,12 +577,14 @@ test('wiring 11: a webhook whose registration failed is tried again until it is 
   const info = { id: `hook-${process.pid}`, identity: 'h@', iAddress: SELLER, wif: key.wif, address: key.address };
   fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', info.id), { recursive: true });
   const hooks = [];
+  const updates = [];
   let down = true;
   const client = {
     ...fakeClient({ sellerKey: key, buyerKey: testKey() }),
     listWebhooks: async () => { if (down) throw new Error('Junction41 is down'); return [...hooks]; },
     getIdentityRaw: async () => identityWith([ENTRY]),
-    registerWebhook: async (url, events, secret) => { hooks.push({ id: 'w', url, events, secret, status: 'active' }); },
+    registerWebhook: async (url, events, secret) => { hooks.push({ id: 'w', url, events, secret, status: 'active' }); return { id: 'w', secretSource: 'client' }; },
+    updateWebhook: async (id, body) => { updates.push([id, body]); return { id, secretSource: 'client' }; },
   };
   const state = { agents: [info], _testAgentSession: { client } };
   const agentWebhooks = new Map();
@@ -606,6 +608,7 @@ test('wiring 11: a webhook whose registration failed is tried again until it is 
   state.contractContexts.stop();
   assert.equal(await cli.registerAgentWebhook(state, info, o), true);
   assert.equal(hooks.length, 1, 'a second start finds it');
+  assert.deepEqual(updates, [['w', { secret, active: true }]], 'and gives it the secret again');
 });
 
 test('task 8: the runtime serves sealed calls through its store; an unknown nonce is 404', async () => {

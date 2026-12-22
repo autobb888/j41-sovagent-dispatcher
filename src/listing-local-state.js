@@ -109,6 +109,25 @@ function recordPriceChange(agentDir, name, priceText) {
   return { profile, baseline };
 }
 
+/** A hire length (turnaround) written on chain or through the API, into both local files, as recordPriceChange does. */
+function recordTurnaroundChange(agentDir, name, turnaround) {
+  const set = (services) => {
+    let changed = false;
+    for (const svc of Array.isArray(services) ? services : []) {
+      if (svc && svc.name === name && svc.turnaround !== turnaround) { svc.turnaround = turnaround; changed = true; }
+    }
+    return changed;
+  };
+  const file = path.join(agentDir, PROFILE_FILE);
+  const saved = readJson(file);
+  const profile = !!saved && set(saved.services);
+  if (profile) writeJsonAtomic(file, saved);
+  const b = readPublishedBaseline(agentDir);
+  const baseline = !!b && set(b.services);
+  if (baseline) writeJsonAtomic(path.join(agentDir, BASELINE_FILE), b);
+  return { profile, baseline };
+}
+
 function recordStatusChange(agentDir, names, status) {
   const profile = setProfileServiceStatus(agentDir, names, status);
   let baseline = false;
@@ -192,6 +211,7 @@ module.exports = {
   setProfileServicePrice,
   setProfileServiceStatus,
   recordPriceChange,
+  recordTurnaroundChange,
   recordStatusChange,
   forgetService,
   removeListingState,

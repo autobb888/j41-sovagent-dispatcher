@@ -209,11 +209,13 @@ test('a note that cannot be written: nothing is sent', async () => {
   assert.equal(a.stamps.now, null);
 });
 
-test('with the money sent, a full disk does not hide it: the id is returned and reported', async () => {
+test('with the money sent, a full disk does not hide it: the payment is reported, and the answer says what could not be written', async () => {
   const dir = tmp();
   const a = rig(dir);
   a.args.send = async () => { fs.rmSync(dir, { recursive: true }); fs.writeFileSync(dir, ''); return TXID; };
-  assert.deepEqual(await payJobOnce(a.args), { ok: true, txid: TXID, resumed: false });
+  const { message, ...r } = await payJobOnce(a.args);
+  assert.deepEqual(r, { ok: false, code: 'PAY_LOCAL_WRITE_FAILED', txid: TXID, resumed: false, recorded: true, mayPayAgain: false });
+  assert.ok(message.includes(TXID) && /Junction41 has it on record\. But this machine could not write down: its payment note\. Do not pay again/.test(message), message);
   assert.ok(a.log.includes(`report ${TXID}`));
 });
 
@@ -543,7 +545,7 @@ test('hire --pay, pay and the operator script all pay through payJobOnce; pay fi
   for (const src of [hire, pay, script]) {
     assert.match(src, /payJobOnce\(/);
     assert.equal(src.match(/sendMultiPayment\(/g).length, 1);
-    assert.match(src, /send: \(onBuilt\) => agent\.sendMultiPayment\(outputs, \{ onBuilt \}\)/);
+    assert.match(src, src === script ? /send: \(outputs, onBuilt\) => agent\.sendMultiPayment\(outputs, \{ onBuilt \}\)/ : /send: \(onBuilt\) => agent\.sendMultiPayment\(outputs, \{ onBuilt \}\)/);
   }
   assert.ok(pay.indexOf('resumeJobPayment(') > pay.indexOf('buyerOwnsJob('));
   assert.ok(pay.indexOf('resumeJobPayment(') < pay.indexOf('planHirePayment('));
@@ -1091,4 +1093,100 @@ test('Junction41 found the payment that was cut off: it is reported, and goes in
     assert.equal((await payJobOnce(a.args)).ok, true);
     assert.deepEqual(a.log.filter((l) => l.startsWith('ledger')), ledger);
   }
+});
+
+// ── What 2.38.0 left beside a note of ours: somebody went back to it for a while ──
+
+/** A folder for our notes, with 2.38.0's file beside it. */
+function beside(entry) {
+  const base = tmp();
+  const dir = path.join(base, 'payments');
+  const old = path.join(base, 'pay-jobs', 'unrecorded-payments.json');
+  fs.mkdirSync(dir);
+  fs.mkdirSync(path.dirname(old));
+  fs.writeFileSync(old, JSON.stringify({ [JOB]: entry }));
+  const mine = (note) => fs.writeFileSync(path.join(dir, `${JOB}.json`), JSON.stringify({ v: 1, jobId: JOB, buyer: 'b', outputs: OUTPUTS, amount: 0.05, state: 'sending', at: Date.now(), ...note }));
+  return { dir, mine, left: () => Object.keys(JSON.parse(fs.readFileSync(old, 'utf8'))), note: () => JSON.parse(fs.readFileSync(path.join(dir, `${JOB}.json`), 'utf8')) };
+}
+const TRACKED = { txid: TXID, rawhex: RAW, expiryHeight: LAST };
+
+test('2.38.0 paid while ours was cut off: its payment is reported, and ours is never sent beside it, also with --pay-again', async () => {
+  const w = beside({ txid: TX2, amount: 0.05, at: OLD() });
+  w.mine(TRACKED);
+  const none = wallet(w.dir, { net: { height: LAST + 100 } });
+  const sent = [];
+  none.args.resend = async (raw) => { sent.push(raw); };
+  for (const again of [false, true, true, true, true]) {
+    none.net.height += 1;
+    assert.equal((await payJobOnce({ ...none.args, again })).ok, false);
+  }
+  assert.deepEqual([sent, none.log.includes('send'), w.left()], [[], false, []]);
+  none.net.knows.add(TX2);
+  const r = await payJobOnce(none.args);
+  assert.deepEqual([r.ok, r.txid], [true, TX2]);
+  assert.ok(!JSON.stringify(w.note()).includes(RAW), 'the signed one is gone');
+});
+
+test('ours is on record, and 2.38.0 paid too: the owner hears of both', async () => {
+  const w = beside({ txid: TX2, amount: 0.05, at: Date.now() });
+  w.mine({ state: 'sent', txid: TXID, reportedAt: Date.now() });
+  const a = wallet(w.dir, {});
+  a.net.knows.add(TXID).add(TX2);
+  const r = await resumeJobPayment(a.args);
+  assert.deepEqual([r.ok, r.txid, r.otherTxid, w.left()], [true, TXID, TX2, []]);
+});
+
+test('2.38.0 was cut off beside a note of ours: nothing for two hours, and ours isn\'t sent again after that', async () => {
+  const early = beside({ txid: null, inflight: true, startedAt: Date.now() });
+  early.mine(TRACKED);
+  const a = wallet(early.dir, {});
+  const sent = [];
+  a.args.resend = async (raw) => { sent.push(raw); };
+  const r = await payJobOnce({ ...a.args, again: true });
+  assert.deepEqual([r.ok, r.code, r.mayPayAgain, early.left()], [false, 'PAY_UNKNOWN', false, [JOB]]);
+  const late = beside({ txid: null, inflight: true, startedAt: OLD() });
+  late.mine(TRACKED);
+  const b = wallet(late.dir, {});
+  b.args.resend = a.args.resend;
+  assert.equal((await payJobOnce(b.args)).ok, false);
+  assert.deepEqual([late.left(), attemptsOf(late.dir, JOB), sent, a.log.includes('send'), b.log.includes('send')], [[], 2, [], false, false]);
+});
+
+test('the same payment in both is one; a note of ours that can\'t be read, or that names two others, stops everything', async () => {
+  const same = beside({ txid: TXID, at: Date.now() });
+  same.mine(TRACKED);
+  const a = wallet(same.dir, {});
+  a.net.knows.add(TXID);
+  const r = await resumeJobPayment(a.args);
+  assert.deepEqual([r.ok, r.txid, r.otherTxid, r.openTxid, same.left()], [true, TXID, undefined, undefined, []]);
+  for (const note of [{ v: 2 }, { txid: TXID, state: 'sent', ours: { txid: '01'.repeat(32), at: Date.now() } }]) {
+    const w = beside({ txid: TX2, at: OLD() });
+    w.mine(note);
+    const b = wallet(w.dir, {});
+    assert.deepEqual([(await payJobOnce({ ...b.args, again: true })).code, w.left(), b.log], ['PAY_OLD_NOTES', [JOB], []]);
+  }
+});
+
+test('the line for the spend limits that could not be written is written by the next run', async () => {
+  const dir = tmp();
+  const a = wallet(dir, {});
+  a.args.recordSend = () => { throw new Error('no space'); };
+  const r = await payJobOnce(a.args);
+  assert.deepEqual([r.ok, r.code, r.recorded, r.txid], [false, 'PAY_LOCAL_WRITE_FAILED', true, TXID]);
+  assert.match(r.message, /the line for the spend limits/);
+  const b = wallet(dir, { net: { knows: new Set([TXID]) } });
+  assert.equal((await payJobOnce(b.args)).ok, true);
+  assert.equal((await payJobOnce(b.args)).ok, true);
+  assert.deepEqual(b.log.filter((l) => l.startsWith('ledger')), [`ledger ${TXID}`], 'once');
+});
+
+test('a session that Junction41 doesn\'t take is no refusal of the payment: the next run reports it', async () => {
+  const dir = tmp();
+  let status = 403;
+  const a = wallet(dir, { args: { report: async () => { if (status) throw Object.assign(new Error('Not your job'), { statusCode: status, code: 'FORBIDDEN' }); } } });
+  const r = await payJobOnce(a.args);
+  assert.deepEqual([r.ok, r.code], [false, 'PAY_NOT_REPORTED']);
+  assert.doesNotMatch(r.message, /refused/);
+  status = 0;
+  assert.equal((await payJobOnce(a.args)).ok, true);
 });

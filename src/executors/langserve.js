@@ -25,7 +25,7 @@ class LangServeExecutor extends Executor {
     this.conversationLog = [];
   }
 
-  async init(job, agent, soulPrompt) {
+  async init(job, agent, soulPrompt, options = {}) {
     if (!EXECUTOR_URL) {
       throw new Error('J41_EXECUTOR_URL is required for langserve executor');
     }
@@ -35,6 +35,8 @@ class LangServeExecutor extends Executor {
     const safeDescription = await scanUntrusted(job.description, 'job_description');
     this.safeDescription = safeDescription;
     const safeBuyer = await scanUntrusted(job.buyer, 'job_description');
+
+    if (options.isReconnect) { await this._continueHire(job, agent, options); return; }
 
     const response = await this._invoke({
       task: safeDescription,

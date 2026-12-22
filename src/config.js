@@ -11,6 +11,7 @@ const CONFIG_PATH = path.join(DISPATCHER_DIR, 'config.json');
 const ACTIVE_JOBS_PATH = path.join(DISPATCHER_DIR, 'active-jobs.json');
 const REACTIVATION_QUEUE_PATH = path.join(DISPATCHER_DIR, 'reactivation-queue.json');
 const LEASES_PATH = path.join(DISPATCHER_DIR, 'leases.json');
+const LEASES_PREV_PATH = `${LEASES_PATH}.prev`;
 const RENTAL_SECRETS_PATH = path.join(DISPATCHER_DIR, 'rental-secrets.json');
 
 const DEFAULTS = {
@@ -61,26 +62,53 @@ function getRuntime() {
   return resolveRuntime(loadConfig().runtime);
 }
 
+// Final review I2: the rows crash recovery KEEPS for the next boot (no refund row could be
+// written yet: the ledger was unwritable, the job could not be read, no amount). They exist
+// nowhere but active-jobs.json, and every job start or stop rewrites that file from
+// state.active alone, so the next lifecycle event used to erase the only record of a refund
+// owed. They are held here and written with every persistActiveJobs. A kept job that becomes
+// active again (the poll revives it) is owned by its live row from then on: its kept row is
+// dropped, so it is not written back once that live job ends. Only crash recovery replaces the
+// set (setKeptCrashOrphans), at every boot, after it has decided each row again.
+let keptCrashOrphans = new Map();
+
+function setKeptCrashOrphans(rows) {
+  keptCrashOrphans = new Map(rows || []);
+}
+
+function keptCrashOrphanIds() {
+  return [...keptCrashOrphans.keys()];
+}
+
+function activeJobRow(active) {
+  return {
+    agentId: active.agentId,
+    pid: active.pid || null,
+    startedAt: active.startedAt,
+    // Crash recovery fields
+    jobAmount: active.jobAmount || null,
+    buyerPayAddress: active.buyerPayAddress || null,
+    buyerVerusId: active.buyerVerusId || null,
+    currency: active.currency || null,
+    agentInfoId: active.agentInfoId || null,
+    reworkCount: active.reworkCount || 0,
+  };
+}
+
 function persistActiveJobs(activeMap) {
   const jobs = {};
-  for (const [jobId, active] of activeMap) {
-    jobs[jobId] = {
-      agentId: active.agentId,
-      pid: active.pid || null,
-      startedAt: active.startedAt,
-      // Crash recovery fields
-      jobAmount: active.jobAmount || null,
-      buyerPayAddress: active.buyerPayAddress || null,
-      buyerVerusId: active.buyerVerusId || null,
-      currency: active.currency || null,
-      agentInfoId: active.agentInfoId || null,
-      reworkCount: active.reworkCount || 0,
-    };
+  const live = activeMap instanceof Map ? activeMap : new Map(Object.entries(activeMap || {}));
+  for (const [jobId, row] of [...keptCrashOrphans]) {
+    if (live.has(jobId)) { keptCrashOrphans.delete(jobId); continue; }
+    if (row && typeof row === 'object') jobs[jobId] = activeJobRow(row);
+  }
+  for (const [jobId, active] of live) {
+    jobs[jobId] = activeJobRow(active);
   }
   try {
-    // Atomic write: this is the crash-recovery refund input. A torn bare write →
-    // loadActiveJobs absorbs it as {} → handleCrashRecovery sees zero orphans →
-    // NO refunds for jobs in-flight at the crash. tmp→rename (same pattern as
+    // Atomic write: this is the crash-recovery refund input. A torn bare write once
+    // read as {} → zero orphans → NO refunds for jobs in-flight at the crash (loadActiveJobs
+    // now refuses a torn file, so the boot exits 1 instead). tmp→rename (same pattern as
     // persistReactivationQueue below) makes the replace atomic. mkdirSync mirrors
     // persistReactivationQueue too — the prior bare write assumed the dir existed.
     fs.mkdirSync(DISPATCHER_DIR, { recursive: true });
@@ -93,14 +121,27 @@ function persistActiveJobs(activeMap) {
 }
 
 function loadActiveJobs() {
+  let jobs;
   try {
-    if (fs.existsSync(ACTIVE_JOBS_PATH)) {
-      return JSON.parse(fs.readFileSync(ACTIVE_JOBS_PATH, 'utf8'));
-    }
-  } catch {
-    // corrupted
+    if (!fs.existsSync(ACTIVE_JOBS_PATH)) return {};
+    jobs = JSON.parse(fs.readFileSync(ACTIVE_JOBS_PATH, 'utf8'));
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return {}; // removed since the check: a fresh start, no orphans
+    // Fix round 1 (M2): a torn or unreadable file is not "no orphans" either (that drops the
+    // refunds of every job in flight at the crash). Thrown inside boot recovery it exits 1 (N1).
+    throw new Error(`${ACTIVE_JOBS_PATH} could not be read (${(e && e.message) || e}). It is the crash-recovery refund input, so it is not read as empty: ` +
+      'check it (it may have named jobs that were running), then fix or remove it');
   }
-  return {};
+  // Hire-duration Task 2, carried N1: a file that parses to something other than a map of job
+  // rows (null, an array, a number, a string) is refused, never read as "no orphans": that would
+  // drop the refunds of every job in flight at the crash (and a string reads as orphans '0', '1',
+  // ...). Thrown inside boot recovery it ends the process with code 1 (cli.js bootRecoveryFailed).
+  if (!jobs || typeof jobs !== 'object' || Array.isArray(jobs)) {
+    const what = jobs === null ? 'null' : (Array.isArray(jobs) ? 'an array' : typeof jobs);
+    throw new Error(`${ACTIVE_JOBS_PATH} is not an object (${what}). It is the crash-recovery refund input, so it is not read as empty: ` +
+      'check it (it may have named jobs that were running), then fix or remove it');
+  }
+  return jobs;
 }
 
 function persistReactivationQueue(arr) {
@@ -111,6 +152,22 @@ function persistReactivationQueue(arr) {
     fs.renameSync(tmp, REACTIVATION_QUEUE_PATH); // atomic replace
   } catch (e) {
     console.error(`[config] Failed to persist reactivation queue: ${e.message}`);
+  }
+}
+
+/**
+ * The same file, written so that it survives a kill and a power loss: a stop sets its live hires
+ * aside here before anything else (set-aside.js). Says whether it is on disk.
+ */
+function persistReactivationQueueNow(arr) {
+  try {
+    fs.mkdirSync(DISPATCHER_DIR, { recursive: true });
+    const { replace, ownTmp } = require('./disk-files');
+    replace(REACTIVATION_QUEUE_PATH, JSON.stringify(arr || [], null, 2), { tmp: ownTmp(REACTIVATION_QUEUE_PATH) });
+    return true;
+  } catch (e) {
+    console.error(`[config] Failed to persist reactivation queue: ${e.message}`);
+    return false;
   }
 }
 
@@ -146,6 +203,9 @@ function redactLeaseSecrets(lease) {
   return out;
 }
 
+// Round 4 (I-1b): answers true when the lease file was written, false when it was not. A caller
+// that must know the lease reached the disk (a rental's `ready` write, before any credential
+// leaves) checks it; nothing is thrown.
 function persistLeases(leaseMap) {
   try {
     fs.mkdirSync(DISPATCHER_DIR, { recursive: true, mode: 0o700 });
@@ -154,22 +214,118 @@ function persistLeases(leaseMap) {
     for (const [k, v] of Object.entries(raw)) {
       obj[k] = redactLeaseSecrets(v);
     }
+    const body = JSON.stringify(obj, null, 2);
     const tmp = LEASES_PATH + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
+    fs.writeFileSync(tmp, body, { mode: 0o600 });
     fs.renameSync(tmp, LEASES_PATH); // atomic replace
-    fs.chmodSync(LEASES_PATH, 0o600); // umask can mask writeFileSync mode
+    // Round 5 (R6): the rename succeeded, so the lease file IS written. A filesystem that
+    // refuses chmod must not make every lease write count as failed (it refused every rental).
+    try { fs.chmodSync(LEASES_PATH, 0o600); } catch (e) { // umask can mask the create mode
+      if (!leaseChmodFailureSaid) { leaseChmodFailureSaid = true; console.error(`[config] ${LEASES_PATH} was written but its mode could not be set to 0600 (${e.message}); check who can read that directory. Said once.`); }
+    }
+    // Round 5 (R2): a last-good copy of what was just written (temp file, synced to disk, then
+    // renamed). If leases.json is later found unreadable, the copy is used for reversible
+    // actions only (see compute-supply). A copy that cannot be written does not fail the lease
+    // write. It is not written again while it already holds exactly these bytes (the reconcile
+    // tick writes an unchanged lease map every minute, and a sync to disk is not free).
+    // Item 22: handed to the async copy writer below, only now that leases.json holds `body`.
+    // The caller does not wait for it.
+    scheduleLeasePrev(body);
+    return true;
   } catch (e) {
     console.error(`[config] Failed to persist leases: ${e.message}`);
+    return false;
+  }
+}
+let leaseChmodFailureSaid = false;
+let leasePrevFailureSaid = false;
+
+// Item 22 (Task 4c review): the last-good copy is written OFF the caller's path. It used to be
+// written and fsynced synchronously inside persistLeases: every lease change blocked the whole
+// dispatcher (its poll loop, its proxy, its webhooks) for one fsync, measured at p99 450–711 ms
+// on a disk under writeback, and forever on a hanging one.
+//
+// One serialized writer: one copy write in flight, at most one pending, the latest wins. A copy
+// is only ever handed over after leases.json was written with exactly those bytes, and copies
+// land in the order they were handed over, so the copy is never older than one it replaced and
+// never holds bytes leases.json did not hold. A copy that has not landed when the process exits
+// is lost; leases.json itself is unaffected, and the copy is only a fallback for reversible
+// actions when leases.json cannot be read.
+let leasePrevPending = null;   // the latest body waiting to be copied (bodies before it are dropped)
+let leasePrevInflight = null;  // the drain's promise while a copy is being written
+
+function scheduleLeasePrev(body) {
+  leasePrevPending = body;
+  if (!leasePrevInflight) leasePrevInflight = drainLeasePrev();
+}
+
+async function drainLeasePrev() {
+  try {
+    while (leasePrevPending !== null) {
+      const body = leasePrevPending;
+      leasePrevPending = null;
+      try {
+        let same = false;
+        try { same = (await fsCall('readFile', LEASES_PREV_PATH, 'utf8')) === body; } catch { /* none yet, or unreadable: write it */ }
+        if (!same) await writeSyncedThenRenameAsync(LEASES_PREV_PATH + '.tmp', LEASES_PREV_PATH, body);
+        leasePrevFailureSaid = false;
+      } catch (e) {
+        if (!leasePrevFailureSaid) { leasePrevFailureSaid = true; console.error(`[config] the last-good copy ${LEASES_PREV_PATH} could not be written (${e.message}). Said once until it works again.`); }
+      }
+    }
+  } finally {
+    leasePrevInflight = null;
   }
 }
 
-function loadLeases() {
+/** Resolves once no copy write is in flight or pending (tests; an orderly shutdown). */
+function flushLeasePrev() {
+  return leasePrevInflight || Promise.resolve();
+}
+
+// fs's callback API, looked up at call time (so a test can stand in for one call).
+function fsCall(name, ...args) {
+  return new Promise((resolve, reject) => fs[name](...args, (err, v) => (err ? reject(err) : resolve(v))));
+}
+
+// tmp file, written and synced to disk, then renamed over the target (atomic replace). Async:
+// the sync runs on libuv's thread pool, not on the event loop.
+async function writeSyncedThenRenameAsync(tmp, target, body) {
+  const fd = await fsCall('open', tmp, 'w', 0o600);
   try {
-    if (!fs.existsSync(LEASES_PATH)) return {};
-    return JSON.parse(fs.readFileSync(LEASES_PATH, 'utf8')) || {};
-  } catch {
-    return {};
+    await fsCall('writeFile', fd, body);
+    await fsCall('fsync', fd);
+  } finally {
+    try { await fsCall('close', fd); } catch { /* the write's own error, if any, is the one said */ }
   }
+  await fsCall('rename', tmp, target);
+}
+
+// Round 4 (I-1a): the lease file, and whether it could be read at all.
+//  - no file: a fresh install, no leases ({ leases: {}, unreadable: false });
+//  - a file that cannot be read, is not JSON, or is not a JSON object: UNREADABLE. The leases it
+//    held are not known, so the caller must not act as if there were none (a running, paid
+//    rental's jail would look like a jail no lease knows).
+function readLeaseFile(file = LEASES_PATH) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { leases: {}, unreadable: false };
+    return { leases: {}, unreadable: true, error: (e && e.message) || String(e) };
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (e) {
+    return { leases: {}, unreadable: true, error: `not valid JSON (${(e && e.message) || e})` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { leases: {}, unreadable: true, error: 'not a JSON object' };
+  }
+  return { leases: parsed, unreadable: false };
+}
+
+function loadLeases() {
+  return readLeaseFile().leases;
 }
 
 function loadRentalSecretsFile() {
@@ -234,17 +390,23 @@ module.exports = {
   ACTIVE_JOBS_PATH,
   REACTIVATION_QUEUE_PATH,
   LEASES_PATH,
+  LEASES_PREV_PATH,
   loadConfig,
   saveConfig,
   getRuntime,
   resolveRuntime,
   persistableRuntime,
   persistActiveJobs,
+  setKeptCrashOrphans,
+  keptCrashOrphanIds,
   loadActiveJobs,
   persistReactivationQueue,
+  persistReactivationQueueNow,
   loadReactivationQueue,
   persistLeases,
+  flushLeasePrev,
   loadLeases,
+  readLeaseFile,
   redactLeaseSecrets,
   persistRentalSshSecret,
   loadRentalSshSecret,

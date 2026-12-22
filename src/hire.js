@@ -67,6 +67,13 @@ function assertHireAllowed({ sellerKind, serviceType, serviceId, price }) {
       message: 'A model hire needs kind=model, service type api-endpoint, and a service id. Access grants a key. Payment is the job.',
     };
   }
+  if (typeof serviceId !== 'string' || !serviceId.trim()) {
+    return {
+      ok: false,
+      code: 'LISTING_REQUIRED',
+      message: 'Every job names a listing. Pass --service <serviceId> naming one of the seller\'s services.',
+    };
+  }
   return { ok: true };
 }
 

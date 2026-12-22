@@ -9,7 +9,7 @@
 const crypto = require('crypto');
 const { buyerOwnsJob } = require('./hire-pay');
 
-const JOB_CHAT_TERMINAL = ['completed', 'cancelled', 'refunded', 'resolved', 'resolved_rejected'];
+const JOB_CHAT_TERMINAL = ['completed', 'cancelled', 'failed', 'refunded', 'resolved', 'resolved_rejected'];
 const DEFAULT_WAIT_MS = 180000;
 const DEFAULT_POLL_MS = 5000;
 

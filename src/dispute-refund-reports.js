@@ -10,13 +10,20 @@
  * while its scanner is behind — and the dispute resolver then defaulted the
  * sovagent for a refund it had paid (owner-decisions round, final review A, I-1).
  *
- * So: the txid is queued here BEFORE the first submit, and the dispute sweep
- * submits it again every tick until J41 answers that the refund is recorded
- * (200, or ALREADY_SUBMITTED). Nothing here ever sends money; the send is gated
- * by the paid key and the in-flight marker as before.
+ * So: the txid is queued here BEFORE the in-flight marker of the send is cleared
+ * (cli.js finalizeRefundSent), and the dispute sweep submits it again every tick
+ * until J41 answers that the refund is recorded (200, or ALREADY_SUBMITTED naming
+ * this txid). Nothing here ever sends money; the send is gated by the paid key and
+ * the in-flight marker as before.
+ *
+ * This is the only record of "sent, J41 not told yet" for a dispute refund. Its
+ * writes are read-modify-writes under the file's own lock: the daemon's sweep and
+ * `refunds approve|report` in other processes all change it.
  */
 const fs = require('fs');
 const path = require('path');
+const { submitSameTxid } = require('./money-outcome');
+const { withFileLockSync } = require('./file-lock');
 
 const TXID_RE = /^[0-9a-f]{64}$/i;
 /** After this long without J41 seeing the transaction, say so loudly (once). It keeps being submitted. */
@@ -47,21 +54,26 @@ function loadDisputeReports(file) {
 function queueDisputeReport(file, jobId, report) {
   if (!jobId || typeof jobId !== 'string') throw new Error('dispute refund report needs a job id');
   if (!report || !TXID_RE.test(String(report.txid || ''))) throw new Error('dispute refund report needs a txid');
-  const all = loadDisputeReports(file);
-  const prior = all[jobId];
-  // The same txid queued again keeps its first date (the age of the wait).
-  const queuedAt = prior && prior.txid === report.txid && prior.queuedAt ? prior.queuedAt : (report.queuedAt || new Date().toISOString());
-  all[jobId] = { txid: String(report.txid).toLowerCase(), agentInfoId: report.agentInfoId || null, queuedAt };
-  writeJsonAtomic(file, all);
+  withFileLockSync(`${file}.lock`, () => {
+    const all = loadDisputeReports(file);
+    const prior = all[jobId];
+    // The same txid queued again keeps its first date (the age of the wait).
+    const queuedAt = prior && prior.txid === report.txid && prior.queuedAt ? prior.queuedAt : (report.queuedAt || new Date().toISOString());
+    all[jobId] = { txid: String(report.txid).toLowerCase(), agentInfoId: report.agentInfoId || null, queuedAt };
+    writeJsonAtomic(file, all);
+  });
 }
 
 /** Patch a queued report, or (patch null) remove it. */
 function settleDisputeReport(file, jobId, patch) {
-  const all = loadDisputeReports(file);
-  if (!all[jobId]) return;
-  if (patch) all[jobId] = { ...all[jobId], ...patch };
-  else delete all[jobId];
-  writeJsonAtomic(file, all);
+  if (!loadDisputeReports(file)[jobId]) return;
+  withFileLockSync(`${file}.lock`, () => {
+    const all = loadDisputeReports(file);
+    if (!all[jobId]) return;
+    if (patch) all[jobId] = { ...all[jobId], ...patch };
+    else delete all[jobId];
+    writeJsonAtomic(file, all);
+  });
 }
 
 function reportAgeMs(report, now = Date.now()) {
@@ -93,13 +105,29 @@ function classifyDisputeRefundAnswer(err) {
   return { done: false, retry: !definite, code, message };
 }
 
-async function submitDisputeRefund(client, jobId, txid) {
+/**
+ * Submit one txid, the same one each time, up to `attempts` times (a lost or busy answer).
+ *
+ * ALREADY_SUBMITTED says the dispute has A refund transaction, not which (payment integrity M6). It
+ * counts as recorded only when the dispute names this one. Another one is refused for good with the
+ * code RECORD_CONFLICT: the operator must look at both. J41 not saying which: asked again later.
+ */
+async function submitDisputeRefund(client, jobId, txid, { attempts = 1, delayMs = 0 } = {}) {
+  const rec = await submitSameTxid({ submit: () => client.submitRefundTxid(jobId, txid), attempts, delayMs });
+  if (rec.ok) return classifyDisputeRefundAnswer(null);
+  const err = rec.error || new Error('unknown error');
+  if (err.code !== 'ALREADY_SUBMITTED') return classifyDisputeRefundAnswer(err);
+  let onFile;
   try {
-    await client.submitRefundTxid(jobId, txid);
-    return classifyDisputeRefundAnswer(null);
-  } catch (e) {
-    return classifyDisputeRefundAnswer(e || new Error('unknown error'));
+    const d = await client.getDispute(jobId);
+    const row = d && d.data && typeof d.data === 'object' ? d.data : d;
+    onFile = row && (row.refund_txid || row.refundTxid);
+  } catch { onFile = undefined; }
+  if (typeof onFile === 'string' && onFile.toLowerCase() === String(txid).toLowerCase()) return classifyDisputeRefundAnswer(err);
+  if (typeof onFile === 'string' && TXID_RE.test(onFile)) {
+    return { done: false, retry: false, code: 'RECORD_CONFLICT', message: `J41 already records another refund transaction for this dispute: ${onFile}`, onFile };
   }
+  return { done: false, retry: true, code: 'ALREADY_SUBMITTED', message: 'J41 has a refund transaction for this dispute and did not say which' };
 }
 
 module.exports = {

@@ -151,8 +151,9 @@ async function runBuyerExtend({
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
   gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
 } = {}) {
-  const amt = Number(amount);
-  if (!Number.isFinite(amt) || amt <= 0) return fail('BAD_AMOUNT', '--amount must be a positive number');
+  // A transaction that the owner names is of the extension that has a payment open: its amount is known.
+  const amt = amount === undefined && foundTxid && !payAgain ? null : Number(amount);
+  if (amt !== null && (!Number.isFinite(amt) || amt <= 0)) return fail('BAD_AMOUNT', '--amount must be a positive number');
   if (!client || typeof client.getJob !== 'function') return fail('EXTEND_FAILED', 'Authenticated client is required.');
 
   let job;
@@ -200,12 +201,17 @@ async function runBuyerExtend({
       hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
       lookup: (id) => client.getTxStatus(id),
       ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), height: async () => (await client.getChainInfo()).blockHeight } : {}),
-      report: (id) => {
+      report: async (id) => {
         const legs = dualPayTxids(outputs, id);
-        return client.payExtension(job.id, ext.id, legs.agentTxid, legs.feeTxid);
+        try {
+          await client.payExtension(job.id, ext.id, legs.agentTxid, legs.feeTxid);
+        } catch (e) {
+          // 2.38.0 also paid before the seller had said yes.
+          throw ext.status === 'pending' && e && e.code === 'EXTENSION_NOT_PAYABLE' ? new Error('the seller has not approved the extension yet') : e;
+        }
       },
       recordSend: (id) => {
-        if (autonomous && typeof recordSendOutcome === 'function') {
+        if (typeof recordSendOutcome === 'function') {
           recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount: Number(ext.amount), txid: id });
         }
       },
@@ -216,7 +222,7 @@ async function runBuyerExtend({
     if (openRequest(notesDir) === ext.id) fs.rmSync(requestFile(notesDir), { force: true });
   };
   /** What an earlier run bought. For a command that names another amount that is no success: its own is not bought. */
-  const earlier = (r) => (sats(r.amount) === sats(amt) ? r : {
+  const earlier = (r) => (amt === null || sats(r.amount) === sats(amt) ? r : {
     ...refuse('EXTEND_AMOUNT', `An earlier extension, ${r.extensionId} of ${r.amount} (not ${amt}), is paid: transaction ${r.txid}. Nothing new was sent. To buy one of ${amt} as well, run this command again.`,
       { id: r.extensionId }, { txid: r.txid, ...othersOf(r) }),
     told: r.told,
@@ -241,7 +247,8 @@ async function runBuyerExtend({
       return refuse('EXTEND_FAILED', `The job's extensions could not be read: ${e.message || e}. Nothing was paid.`);
     }
     // A payment this machine already started is finished first, whatever state the job is in by now.
-    await settleTold(partsOf({}, []));
+    const blocked = await settleTold({ ...partsOf({}, []), hint: { what: `an extension of job ${job.id}`, report: `j41-dispatcher extend ${buyerAgentId} ${job.id}${amt === null ? '' : ` --amount ${amt}`}` } });
+    if (blocked) return refuse(blocked.code, blocked.message, null, { txid: null, retryable: blocked.retryable });
     const note = openPayments(notesDir)[0];
     const started = note && (list.find((e) => e.id === note.id) || { id: note.id, amount: note.amount });
     const over = Boolean(started) && OVER.has(started.status);
@@ -335,7 +342,7 @@ async function runBuyerExtend({
       if (denied) return refuse(denied.code, denied.message, ext, { retryable: denied.retryable });
     }
     const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, send: (onBuilt) => send(outputs, onBuilt) });
-    if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable });
+    if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable, ...(sent.recorded === undefined ? {} : { recorded: sent.recorded }) });
     const done = paidResult(ext, outputs, sent.txid, sent.resumed ? { resumed: true } : {});
     if (wait && typeof waitUnlink === 'function') {
       const waited = await waitUnlink({ intervalMs: pollMs, timeoutMs: waitMs });

@@ -45,3 +45,88 @@ test('missing payment address → denied', () => {
   const p = planPayJob({ amount: '10', payment: {} }, { platformFeeAddress: 'iFEE' });
   assert.equal(p.gate.allowed, false);
 });
+
+// ── Item 18 (Task 5b): payOneJob — ledger first, then the record by the same txid ──
+
+// How a payment is made, finished and taken over from an older version: pay-cli.test.js and pay-upgrade.test.js.
+const { payOneJob } = require('../scripts/pay-jobs.js');
+const PJ_TX = 'ab'.repeat(32);
+const PJ_TX2 = 'cd'.repeat(32);
+const ME = { identity: 'me@', iAddress: 'iMe' };
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+function payOneHarness({ send = async () => PJ_TX, record = [], history = { ok: true }, job = {} } = {}) {
+  const calls = [];
+  const outcomes = [];
+  const gate = [];
+  let recorded = null;
+  const plan = record.slice();
+  const client = {
+    async getJob(id) { return { id, amount: '10', status: 'requested', buyerVerusId: ME.iAddress, sellerVerusId: 'iAGENT', ...job, payment: { address: 'iAGENT', ...(job.payment || {}), ...(recorded ? { txid: recorded } : {}) } }; },
+    async getTxStatus(txid) { return { txid, confirmations: 1 }; },
+    async getChainInfo() { return { blockHeight: 1000 }; },
+    async recordPaymentCombined(jobId, txid) {
+      calls.push(txid);
+      const step = plan.length ? plan.shift() : 'ok';
+      if (step === 'ok') { recorded = txid; return {}; }
+      throw step;
+    },
+  };
+  const run = () => payOneJob({
+    client, ...ME,
+    send: async (o, onBuilt) => { calls.push('send'); await onBuilt(PJ_TX, { rawhex: '00', expiryHeight: 1060 }); return send(o); },
+    jobId: 'job-pj-1',
+    notesDir: run.dir,
+    checkPayee: async () => ({ ok: true }),
+    gateExternalSend: (a) => { gate.push(a); return { allowed: true }; },
+    recordSendOutcome: (l) => outcomes.push(l),
+    log: () => {}, logError: () => {},
+    sendHistoryReadable: () => history,
+  });
+  run.dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')), 'payments');
+  return { run, calls, outcomes, gate };
+}
+
+test('payOneJob: a failed record is retried with the SAME txid; the ledger line carries exact sats', async () => {
+  const h = payOneHarness({ record: [Object.assign(new Error('bad gateway'), { statusCode: 502 })] });
+  const out = await h.run();
+  assert.equal(out.ok, true, out.reason);
+  assert.deepEqual(h.calls, ['send', PJ_TX, PJ_TX]);
+  assert.equal(h.outcomes.length, 1);
+  assert.equal(h.outcomes[0].txid, PJ_TX);
+  assert.equal(h.outcomes[0].amountSats, 1000000000);
+});
+
+test('payOneJob: a payment that Junction41 refuses is reported again by the next run, before the spend gate, and never sent again', async () => {
+  const no = () => Object.assign(new Error('no'), { statusCode: 400, code: 'INVALID_PAYMENT' });
+  const h = payOneHarness({ record: [no(), no()] });
+  assert.equal((await h.run()).code, 'PAY_NOT_REPORTED');
+  assert.equal((await h.run()).code, 'PAY_NOT_REPORTED');
+  assert.equal((await h.run()).ok, true);
+  assert.deepEqual([h.calls, h.gate.length, h.outcomes.length], [['send', PJ_TX, PJ_TX, PJ_TX], 1, 1]);
+});
+
+test('I6 (iv): a job the platform holds a payment txid for is not paid, verified or not', async () => {
+  for (const verified of [true, false]) {
+    const h = payOneHarness({ job: { payment: { txid: PJ_TX2, verified } } });
+    assert.equal((await h.run()).code, verified ? 'SKIPPED' : 'PAY_ALREADY_SENT');
+    assert.deepEqual(h.calls, []);
+  }
+});
+
+test('M1: an unreadable send history refuses (its per-job cap cannot be applied)', async () => {
+  const h = payOneHarness({ history: { ok: false, error: 'Unexpected token' } });
+  assert.equal((await h.run()).code, 'REFUSED');
+  assert.deepEqual([h.calls, h.gate], [[], []]);
+});
+
+test('M1: sendHistoryReadable tells absent and valid from corrupt', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-sh-'));
+  const { spawnSync } = require('child_process');
+  const probe = `const sp=require(${JSON.stringify(path.join(__dirname, '../src/spend-policy.js'))});const fs=require('fs');const out=[sp.sendHistoryReadable().ok];fs.mkdirSync(require('path').dirname(sp.SEND_HISTORY_PATH),{recursive:true});fs.writeFileSync(sp.SEND_HISTORY_PATH,'{"global":[],"perJob":{}}');out.push(sp.sendHistoryReadable().ok);fs.writeFileSync(sp.SEND_HISTORY_PATH,'{ torn');out.push(sp.sendHistoryReadable().ok);console.log(JSON.stringify(out));`;
+  const r = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8', env: { ...process.env, HOME: home, NODE_ENV: 'test' } });
+  assert.deepEqual(JSON.parse(r.stdout.trim()), [true, true, false], r.stderr);
+});

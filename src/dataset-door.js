@@ -28,6 +28,7 @@ const { createQuestionCounts } = require('./dataset-question-count');
 const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
 const { keysAnswerNames } = require('./hire');
+const { classifyJobPayment, watchUnpaid } = require('./payment-signal');
 
 function windowExpiresMs(job) {
   const raw = job && job.reviewWindowExpiresAt;
@@ -456,6 +457,13 @@ function createOrchardDoor({
   /** A job as the door serves it: paid (verified), inside its review window, with terms. null otherwise. */
   function paidView(job) {
     if (!job || !job.payment || job.payment.verified !== true) return null;
+    // Payment integrity 3.6: no queries while the payment is held or after it failed.
+    // Final review I1: a delivered dataset whose payment is late/missing is held here too.
+    const pay = classifyJobPayment(job, { kind: 'dataset' });
+    if (pay === 'hold' || pay === 'failed') return null;
+    // WS5 fix round 4 (#1): on a disputed / completed job the backend keeps payment.verified
+    // true after the hire payment died; it reports that as watchState 'dead' / hireDead.
+    if (watchUnpaid(job)) return null;
     const exp = windowExpiresMs(job);
     if (exp == null || Date.now() > exp) return null;
     const terms = termsFromJob(job);

@@ -407,3 +407,25 @@ test('writing an empty list does not create a marker', () => {
   assert.equal(fs.existsSync(MARKER), false,
     'a shutdown that deactivated nothing must not make the next start reactivate anything');
 });
+
+// ── WS5 fix round 1 (I4): a priced rework awaiting payment ──────────────────
+test('a rework awaiting its payment (open reworkInvoice) is not actionable; a paid one is', () => {
+  const awaiting = shouldReconcileJob({ id: 'j', status: 'rework', reworkInvoice: { extensionId: 'e', amount: 2, status: 'approved' } });
+  assert.equal(awaiting.respawn, false);
+  assert.match(awaiting.why, /awaiting payment/);
+  assert.equal(shouldReconcileJob({ id: 'j', status: 'rework', reworkInvoice: { status: 'unpaid' } }).respawn, false);
+  assert.equal(shouldReconcileJob({ id: 'j', status: 'rework', reworkInvoice: null }).respawn, true);
+});
+
+test('the reconciler waits out a 24h rework payment without respawning or burning the give-up counter', async () => {
+  const job = { id: 'jr', status: 'rework', reworkInvoice: { extensionId: 'e', amount: 2, status: 'approved' } };
+  const state = reconState({ jobsByAgent: { 'agent-6': [job] } });
+  const calls = [];
+  for (let i = 0; i < 6; i++) await reconcileOrphanedDisputes(state, reconOpts(state, calls));
+  assert.deepEqual(calls, []);
+  assert.equal(state._reconcileAttempts.get('jr'), undefined);
+  // Paid: the next sweep respawns it.
+  job.reworkInvoice = null;
+  await reconcileOrphanedDisputes(state, reconOpts(state, calls));
+  assert.deepEqual(calls.map(c => c.jobId), ['jr']);
+});

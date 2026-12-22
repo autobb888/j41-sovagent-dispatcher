@@ -27,8 +27,15 @@ function withFile(file, flags, work) {
   } finally { fs.closeSync(fd); }
 }
 
-/** A folder's names, on the disk itself. */
-const flushFolder = (folder) => withFile(folder, 'r', fs.fsyncSync);
+/** What a disk or a system says that can't do this for a folder at all. Every other error is a failure. */
+const NOT_FOR_FOLDERS = new Set(['EINVAL', 'EISDIR', 'EPERM', 'EBADF']);
+
+/** A folder's names, on the disk itself, where the system can do that. */
+function flushFolder(folder) {
+  try { withFile(folder, 'r', fs.fsyncSync); } catch (e) {
+    if (!NOT_FOR_FOLDERS.has(e.code)) throw e;
+  }
+}
 
 /** A folder, only for its owner, with those above it. */
 function makeFolder(folder) {
@@ -49,9 +56,11 @@ function cleanUp(work) {
   try { work(); } catch { /* the next try does it */ }
 }
 
-/** A file in the place of the one before it, on the disk itself. */
-function replace(file, text) {
-  const next = `${file}.tmp`;
+/**
+ * A file in the place of the one before it, on the disk itself. Where two programs may write the same file at once, `tmp`
+ * is a name of their own (ownTmp).
+ */
+function replace(file, text, { tmp: next = `${file}.tmp` } = {}) {
   try {
     write(next, text, 'w');
     fs.renameSync(next, file);
@@ -76,4 +85,7 @@ function create(file, text) {
   return true;
 }
 
-module.exports = { isMissing, ifThere, withFile, flushFolder, makeFolder, write, cleanUp, replace, create };
+/** A name for a half-written file that no other program uses. */
+const ownTmp = (file) => `${file}.${process.pid}.tmp`;
+
+module.exports = { ownTmp, isMissing, ifThere, withFile, flushFolder, makeFolder, write, cleanUp, replace, create };

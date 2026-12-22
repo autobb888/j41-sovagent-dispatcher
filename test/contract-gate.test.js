@@ -115,12 +115,12 @@ test('a stop refuses new contract work, waits for what runs, and only then write
 test('every way out of the dispatcher writes the contract stores last', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   assert.match(src, /process\.on\('exit', \(\) => flushContractStores\(state\)\);/, 'whatever exit it is');
-  const at = src.indexOf('async function gracefulShutdown(signal) {');
+  const at = src.indexOf('async function gracefulShutdown(signal, ');
   const stop = src.slice(at, src.indexOf('crash recovery will handle refunds', at) + 400);
   const refuse = stop.indexOf('refuseContractWork(state);');
-  assert.ok(refuse > 0 && refuse < stop.indexOf('state.shuttingDown = true'), 'new calls are refused before anything else');
-  const idle = stop.slice(stop.indexOf('if (state.active.size === 0) {'));
-  assert.match(idle, /^[\s\S]{0,400}await finishContracts\(\);/, 'with no job running');
+  assert.ok(at > 0 && refuse > 0 && !/^\s*[^/\s].*\bawait\b/m.test(stop.slice(0, refuse)), 'new calls are refused before anything that waits');
+  const idle = stop.slice(stop.indexOf('if (state.active.size === 0 || !finishing) {'));
+  assert.match(idle, /^[\s\S]{0,600}await finishContracts\(\);/, 'with no job running, or the live hires set aside');
   assert.match(stop, /All jobs finished\.[\s\S]{0,300}await finishContracts\(\);/, 'and once the jobs are done');
   assert.match(stop, /crash recovery will handle refunds\n\s*flushContractStores\(state\);/, 'and at the limit');
 });

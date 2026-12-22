@@ -27,7 +27,7 @@ class LangGraphExecutor extends Executor {
     this.conversationLog = [];
   }
 
-  async init(job, agent, soulPrompt) {
+  async init(job, agent, soulPrompt, options = {}) {
     if (!EXECUTOR_URL) {
       throw new Error('J41_EXECUTOR_URL is required for langgraph executor');
     }
@@ -38,12 +38,22 @@ class LangGraphExecutor extends Executor {
     this.safeDescription = safeDescription;
     const safeBuyer = await scanUntrusted(job.buyer, 'job_description');
 
+    if (options.isReconnect) {
+      const { threadId } = await this._continueHire(job, agent, options);
+      const known = threadId && await this._request('GET', `/threads/${threadId}`).then(() => true, () => false);
+      if (known) { this.threadId = threadId; return; }
+      this._historyOwed = true;
+      this._systemOwed = soulPrompt;
+    }
+
     // Create a thread
     const thread = await this._request('POST', '/threads', {
       metadata: { jobId: job.id, buyer: safeBuyer },
     });
     this.threadId = thread.thread_id;
+    this._rememberSession({ threadId: this.threadId });
     console.log(`[LANGGRAPH] Created thread: ${this.threadId}`);
+    if (options.isReconnect) return;
 
     // Run initial message
     const initMessage = [
@@ -71,6 +81,7 @@ class LangGraphExecutor extends Executor {
     if (process.env.J41_SCAN_BUYER_CHAT !== '0') {
       message = await scanUntrusted(message, 'other_agent');
     }
+    const text = this._withHistory(message);
     this.conversationLog.push({ role: 'user', content: message });
 
     // Cap conversation log to prevent OOM
@@ -80,8 +91,11 @@ class LangGraphExecutor extends Executor {
     }
 
     const result = await this._runAndWait({
-      messages: [{ role: 'user', content: message }],
+      messages: [{ role: 'user', content: text }],
+      ...(this._systemOwed ? { system: this._systemOwed } : {}),
     });
+    this._historyOwed = false;
+    this._systemOwed = null;
 
     const reply = result || 'I received your message and am processing it.';
     this.conversationLog.push({ role: 'assistant', content: reply });
@@ -108,6 +122,7 @@ class LangGraphExecutor extends Executor {
   }
 
   async cleanup() {
+    this._forgetSession();
     if (this.threadId) {
       try {
         await this._request('DELETE', `/threads/${this.threadId}`);

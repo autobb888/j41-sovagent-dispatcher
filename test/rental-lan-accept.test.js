@@ -120,11 +120,11 @@ test('job.completed / delivered gpu-rental does not sendToJobAgent', () => {
     CLI_SRC.indexOf("} else if (currentJob.status === 'disputed')"),
   );
   assert.match(pollCompleted, /kind === 'gpu-rental'/);
-  assert.match(pollCompleted, /credentials delivered; jail runs until expiresAt/);
+  // WS4 fix round 1: a completed rental is torn down now, not left running until expiresAt;
+  // driven through the poll and the webhook in test/rental-teardown.test.js.
 
   const webhookCompleted = CLI_SRC.slice(CLI_SRC.indexOf("case 'job.completed':"), CLI_SRC.indexOf("case 'workspace.ready':"));
   assert.match(webhookCompleted, /kind === 'gpu-rental'/);
-  assert.match(webhookCompleted, /credentials delivered; jail runs until expiresAt/);
 
   const webhookDelivered = CLI_SRC.slice(CLI_SRC.indexOf("case 'job.delivered':"), CLI_SRC.indexOf("case 'bounty.awarded':"));
   assert.match(webhookDelivered, /kind === 'gpu-rental'/);
@@ -266,11 +266,50 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
 
     // With --json it prints nothing itself: the command puts the warning into its one object.
     logs.length = 0;
+    // --json: the command prints the one object, with this warning in it (runBuyerComplete says nothing)
     const ran = await runBuyerComplete(keys, agent, job.id, { yes: true, json: true });
     assert.deepEqual(logs, []);
     assert.equal(ran.warning, 'COMPLETE_LAN_ONLY');
+    assert.match(CLI_SRC, /\.\.\.\(ran\.warning \? \{ warning: ran\.warning \} : \{\}\)/);
   } finally {
     console.log = origLog;
     process.exit = origExit;
+  }
+});
+
+// Task 1.3 / D2: the same price gate on all three auto-accept paths, driven through the real
+// handlers (this replaces source scans in test/accept-price-gate.test.js). The LAN override lets
+// the fixture reach acceptJob, so a missing gate shows as an accept.
+test('the webhook, poll and bounty.awarded accepts all refuse a hire below the listed price, and accept one at it', async () => {
+  const prev = process.env.J41_ALLOW_LAN_RENTAL;
+  process.env.J41_ALLOW_LAN_RENTAL = '1';
+  const quiet = { log: console.log, warn: console.warn, error: console.error };
+  let warned = [];
+  console.log = () => {}; console.warn = (...a) => warned.push(a.join(' ')); console.error = console.warn; // a paid hire is held as an error
+  const paths = {
+    webhook: (state) => handleWebhookEvent(state, 'gpu-1', { event: 'job.requested', data: { jobId: 'job-lan' } }),
+    poll: (state) => pollForJobs(state),
+    bounty: (state) => handleWebhookEvent(state, 'gpu-1', { event: 'bounty.awarded', data: { jobId: 'job-lan' } }),
+  };
+  try {
+    for (const [name, run] of Object.entries(paths)) {
+      for (const [amount, want] of [[0.5, 0], [1, 1]]) {
+        const { state, accepted, job } = rentalWebhookState();
+        job.amount = amount;
+        state.llmHealth = new Map([['gpu-1', { ok: true, at: Date.now() }]]); // bounty path preflight
+        warned = [];
+        await run(state);
+        assert.equal(accepted.length, want, `${name}: amount ${amount} against a listing of 1`);
+        if (!want) {
+          await run(state); // asked again (the webhook redelivered, the next poll)
+          assert.equal(accepted.length, 0);
+          assert.equal(warned.filter((l) => /\[PRICE\] (not accepting|HELD AND PAID: job) job-lan /.test(l)).length, 1, `${name}: said once per job\n${warned.join('\n')}`);
+        }
+      }
+    }
+  } finally {
+    Object.assign(console, quiet);
+    if (prev === undefined) delete process.env.J41_ALLOW_LAN_RENTAL;
+    else process.env.J41_ALLOW_LAN_RENTAL = prev;
   }
 });

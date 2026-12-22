@@ -29,7 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const { getRuntime, persistActiveJobs, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, loadReactivationQueue, persistableRuntime } = require('./config');
+const { getRuntime, persistActiveJobs, setKeptCrashOrphans, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, persistReactivationQueueNow, loadReactivationQueue, persistableRuntime } = require('./config');
 const {
   runDoctor,
   formatDoctorTable,
@@ -41,9 +41,10 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
-const { extensionGrantOnApproval, extensionGrantOnPaid } = require('./extension-grant.js');
-const { readGateIdentity, reclaimOrphanGate, testPause: gateTestPause } = require('./gate-reclaim.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid, extensionReverseGrant, paidExtensionsAtSpawn } = require('./extension-grant.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
+const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
+const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./job-payment');
 const { saleStandsAt, openSaleLines } = require('./dataset-sales');
@@ -53,7 +54,7 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   const full = await agent.client.getJob(job.id);
   if (isSale(agentInfo, job, full)) return 'wait'; // Junction41 gives the buyer the data itself
   if (!full || !jobPaymentReady(full)) return 'wait';
-  if (full.status === 'delivered' || full.status === 'completed' || full.status === 'cancelled') return 'already';
+  if (full.status === 'delivered' || full.status === 'completed' || full.status === 'cancelled' || full.status === 'failed') return 'already';
   if (!full.jobHash) return 'wait';
   const note = 'Dataset hire paid. Run data-open after the review window is open. This notice has no rows and no token. Review while that window is open. complete ends the bearer.';
   const { datasetDeliveryHash } = require('./dataset-terms');
@@ -68,9 +69,12 @@ async function deliverDatasetNotice(agent, agentInfo, job) {
   return 'delivered';
 }
 const { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, extensionNotes, besides, othersOf } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, paymentOnFile, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
+const { whyBlocked: whyOlderBlocks } = require('./older-payments');
 const { checkPaysSeller } = require('./seller-address');
+const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
+const setAside = require('./set-aside.js');
 const {
   isDeadLettered,
   recordInboxFailure,
@@ -155,7 +159,7 @@ const { writeKeysFile, readKeysFile } = require('./keys-file.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, decideRentalExtension, applyRentalExtension, adoptLiveRentals } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -187,10 +191,10 @@ const {
 // Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
 const { refreshListing, registerServiceOrChainListed } = require('./onchain-listing');
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
-const { readPausedNames, recordPriceChange, forgetService, removeListingState } = require('./listing-local-state');
+const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
 const { askLine, askYes, walkthrough } = require('./ask');
-const { collectServices, mergeServicesByName } = require('./profile-services');
+const { collectServices, mergeServicesByName, askTurnaround } = require('./profile-services');
 const crypto = require('crypto');
 
 /** Feature flag: route in-container signing through the host-side broker
@@ -301,7 +305,7 @@ const JOB_TIMEOUT_MS = (_cfg.jobTimeoutMin || 60) * 60 * 1000;
 const MAX_RETRIES = 2;
 const SEEN_JOBS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 // Job statuses that are permanently done — never re-run (H1: terminal-status check on retry).
-const TERMINAL_STATUSES = ['delivered', 'completed', 'cancelled', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed'];
+const TERMINAL_STATUSES = ['delivered', 'completed', 'cancelled', 'failed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed'];
 
 /**
  * Return an agent to the available pool, at most once.
@@ -324,6 +328,53 @@ function returnAgentToPool(state, agentInfo) {
   if (state.available.some((a) => a && a.id === agentInfo.id)) return false;
   state.available.push(agentInfo);
   return true;
+}
+
+// Round 5 (R3b): what a compute controller asks the platform before it releases a rental lease
+// that is past its local expiry (compute-supply.setRentalLeaseHooks).
+//  - paidExtensionsOf(lease): the job's PAID extensions as lease time, [{ extensionId, ms }],
+//    priced as at hire (the period and its price travel on the lease). It THROWS when the
+//    platform cannot be asked (no agent, no session, no list): the controller then waits.
+//  - onExpiredLeaseKept: a lease that was expired at boot was not adopted then; adopt it now.
+function rentalLeaseHooks(state) {
+  return {
+    paidExtensionsOf: async (lease) => {
+      const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
+      if (!agentInfo) throw new Error(`agent ${lease.boundAgentId} is not on this dispatcher`);
+      const session = await getAgentSession(state, agentInfo);
+      const list = await session.client.getExtensions(lease.jobId);
+      if (!Array.isArray(list)) throw new Error('the platform did not answer with the job\'s extensions');
+      const { rentalExtensionGrant } = require('./rental-job');
+      const out = [];
+      for (const ext of list) {
+        if (!ext || !ext.id || ext.status !== 'paid' || isReworkExtension(ext)) continue;
+        const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin });
+        if (grant) out.push({ extensionId: ext.id, ms: grant.ms });
+      }
+      return out;
+    },
+    onExpiredLeaseKept: () => readoptLiveRentals(state),
+  };
+}
+
+// Round 4 (P-1): the ONE claim on "this job is being started". Every path that starts a job
+// (the poll, the capacity-queue drain, the job.started webhook, a payment-queued restart) takes
+// it synchronously, before its first await, and gives it back when its start has returned or
+// thrown. A start awaits for a long time before the job is in state.active, and the webhook
+// never marked the job seen: a poll that listed the same job in that gap started it a second
+// time (two Vast machines on the seller's money, or a labour container replaced under its job).
+// The claim is refused for a job that is being started or is already active. It is only held
+// during the start, so a start that was skipped or failed leaves the job free for the next poll.
+function claimJobStart(state, jobId) {
+  if (!state || !jobId) return false;
+  if (!state._startingJobs) state._startingJobs = new Set();
+  if (state._startingJobs.has(jobId)) return false;
+  if (state.active && state.active.has(jobId)) return false;
+  state._startingJobs.add(jobId);
+  return true;
+}
+function releaseJobStart(state, jobId) {
+  if (state && state._startingJobs) state._startingJobs.delete(jobId);
 }
 
 // ── Telling someone how to fund an agent ────────────────────────────────────
@@ -388,6 +439,94 @@ const {
   assertApiSetupKind,
 } = require('./listing-kind.js');
 const { refuseDataListingDescriptions, refuseDataListingUrls } = require('./listing-description.js');
+const { sessionMinutesFromTurnaround, sessionLengthError, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
+const { parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_HOLD_PAST_END_MS } = require('./session-end-clock');
+
+// ── Hire duration (J41 2026-12-06 plan, Task 2) ──
+// An agent or data hire lasts its listing's length (turnaround). The backend refuses an agent or
+// dataset listing create/update whose turnaround it cannot read (SESSION_LENGTH_REQUIRED); these
+// refuse the same values first, with the same message, before anything is registered. The idle,
+// pause-TTL and reactivation-fee listing fields are gone: idle never pauses a hire.
+const DEPRECATED_LIFECYCLE_OPTIONS = [
+  ['idleTimeout', '--idle-timeout'],
+  ['pauseTtl', '--pause-ttl'],
+  ['reactivationFee', '--reactivation-fee'],
+];
+
+const DEPRECATED_IDLE_HELP = 'Deprecated, ignored: a hire lasts its listing length (--service-turnaround) and idle never pauses it';
+const SERVICE_TURNAROUND_HELP = 'How long a hire lasts: "1 hour", "24h", "2 days" (1 hour to 7 days)';
+
+/** The --service-turnaround refusal, or null. The default (1h) is readable. */
+function sessionLengthOptionError(options) {
+  const v = options && options.serviceTurnaround;
+  if (v === undefined || v === null) return null;
+  return sessionMinutesFromTurnaround(String(v)) === null
+    ? `--service-turnaround "${v}": ${SESSION_LENGTH_REQUIRED_MESSAGE}`
+    : null;
+}
+
+/** Warn once per deprecated lifecycle option given; they are never written to a listing. */
+function warnDeprecatedLifecycleOptions(options) {
+  const given = DEPRECATED_LIFECYCLE_OPTIONS.filter(([key]) => options && options[key] !== undefined);
+  for (const [, flag] of given) {
+    console.warn(`⚠️  ${flag} is deprecated and ignored: a hire lasts its listing length (--service-turnaround) and idle never pauses it.`);
+  }
+  return given.map(([, flag]) => flag);
+}
+
+/**
+ * register / finalize / setup: warn on deprecated options, refuse an unreadable length (exit 1).
+ * Only a kind that publishes a labour service (agent) has a hire length to refuse (fix round 1,
+ * M4): a data, compute or model listing publishes none, so its --service-turnaround is never sent.
+ */
+function checkListingOptions(options, { kind, identity } = {}) {
+  warnDeprecatedLifecycleOptions(options);
+  if (!labourServicesAllowed(kind, identity)) return;
+  const err = sessionLengthOptionError(options);
+  if (err) {
+    console.error(`❌ ${err}`);
+    process.exit(1);
+  }
+}
+
+/** The first agent or dataset service with no readable length, as a message; null when all are fine. */
+function servicesSessionLengthError(services) {
+  for (const svc of Array.isArray(services) ? services : []) {
+    if (!svc) continue;
+    const err = sessionLengthError({ service_type: svc.serviceType || svc.service_type || null, turnaround: svc.turnaround });
+    if (err) return `Service "${svc.name || '?'}": ${err.message}`;
+  }
+  return null;
+}
+
+/**
+ * The idle / pause-TTL / reactivation-fee service fields are gone (a hire lasts its length and idle
+ * never pauses it). A profile.json saved by an older dispatcher still carries them: they are
+ * dropped before publishing (fix round 1, M5). Copies; the input is not changed.
+ */
+const DEPRECATED_SERVICE_FIELDS = ['idleTimeout', 'pauseTTL', 'reactivationFee'];
+function withoutDeprecatedServiceFields(services) {
+  return (Array.isArray(services) ? services : []).map((svc) => {
+    if (!svc || typeof svc !== 'object') return svc;
+    const out = { ...svc };
+    for (const k of DEPRECATED_SERVICE_FIELDS) delete out[k];
+    return out;
+  });
+}
+
+/** The way to publish a listing whose services were refused for their hire length: a whole service. */
+function wholeServiceHint(agentId) {
+  return `j41-dispatcher finalize ${agentId} --service-name <name> --service-price <price> --service-turnaround "1 hour"`;
+}
+
+/** Refuse (exit 1) before publishing services the backend would refuse. */
+function exitOnServicesSessionLength(services, hint) {
+  const err = servicesSessionLengthError(services);
+  if (!err) return;
+  console.error(`❌ ${err}`);
+  if (hint) console.error(`   ${hint}`);
+  process.exit(1);
+}
 
 function assertDataDescriptions(kind, identity, descriptions) {
   const err = refuseDataListingDescriptions({ kind, identity, descriptions });
@@ -1133,13 +1272,8 @@ function buildServiceFromOptions(options, descriptionFallback) {
       console.warn(`⚠️  Invalid --refund-policy JSON: ${e.message}`);
     }
   }
-  // Service lifecycle fields
-  const idleTimeout = parseInt(options.idleTimeout, 10);
-  if (idleTimeout >= 5 && idleTimeout <= 2880) svc.idleTimeout = idleTimeout;
-  const pauseTtl = parseInt(options.pauseTtl, 10);
-  if (pauseTtl >= 15 && pauseTtl <= 10080) svc.pauseTTL = pauseTtl;
-  const reactivationFee = parseFloat(options.reactivationFee);
-  if (reactivationFee >= 0 && reactivationFee <= 1000) svc.reactivationFee = reactivationFee;
+  // Hire duration: no idle / pause-TTL / reactivation-fee fields. A hire lasts its turnaround and
+  // idle never pauses it; the deprecated options are warned about and not written.
   return [svc];
 }
 
@@ -1153,16 +1287,21 @@ function addServiceOptions(cmd) {
     .option('--service-price <price>', 'Service price')
     .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
     .option('--service-category <cat>', 'Service category')
-    .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+    .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
     .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay|split)', 'prepay')
     .option('--service-private-mode', 'Enable private mode for this service')
     .option('--service-sovguard', 'Require SovGuard protection (default: true)')
     .option('--service-accepted-currencies <json>', 'Accepted currencies as JSON array: [{"currency":"VRSC","price":10}]')
     .option('--resolution-window <minutes>', 'Resolution window in minutes (default: 60)', '60')
-    .option('--refund-policy <json>', 'Refund policy JSON: {"policy":"fixed","percent":50}')
-    .option('--idle-timeout <minutes>', 'Minutes before auto-idle (5-2880, default: 10)', '10')
-    .option('--pause-ttl <minutes>', 'Minutes paused before auto-cancel (15-10080, default: 60)', '60')
-    .option('--reactivation-fee <amount>', 'Cost to wake idle agent (0-1000, default: 0)', '0');
+    .option('--refund-policy <json>', 'Refund policy JSON: {"policy":"fixed","percent":50}');
+}
+
+/** Merge setup's interactive answers into its options: an answer fills only an option still empty (a flag wins). */
+function mergeOnboardingAnswers(answers, options) {
+  for (const [key, value] of Object.entries(answers || {})) {
+    if (options[key] == null) options[key] = value;
+  }
+  return options;
 }
 
 /**
@@ -1215,7 +1354,7 @@ async function interactiveOnboarding(identityName, kind) {
     servicePrice = await ask('Primary price', '0.5');
     serviceCurrency = await ask('Primary currency', NATIVE_COIN);
     serviceCategory = await ask('Service category', 'development');
-    serviceTurnaround = await ask('Turnaround time', '5 minutes');
+    serviceTurnaround = await askTurnaround(ask, 'How long does a hire last? (e.g. "1 hour", "24h")', '1 hour');
     servicePaymentTerms = await ask('Payment terms (prepay|postpay|split)', 'prepay');
     servicePrivateMode = await ask('Private mode? (y/N)', 'N');
     serviceSovguard = await ask('Require SovGuard? (Y/n)', 'Y');
@@ -1459,9 +1598,18 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
   };
 }
 
+// The running jobs, or null when they cannot be known (status says so; fix round 2, N3).
 function getActiveJobs() {
   if (RUNTIME === 'local') {
-    const jobs = loadActiveJobs();
+    let jobs;
+    try {
+      jobs = loadActiveJobs();
+    } catch (e) {
+      // A torn active-jobs.json (fix round 1, M2: loadActiveJobs throws rather than read it as
+      // empty). The message names the file; the rest of the status is still shown.
+      console.warn(`⚠️  ${(e && e.message) || e}`);
+      return Promise.resolve(null);
+    }
     return Promise.resolve(
       Object.entries(jobs)
         .filter(([_, info]) => {
@@ -1884,7 +2032,10 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
   .option('--service-sovguard', 'Require SovGuard protection (default: true)')
@@ -1904,6 +2055,7 @@ program
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json, and put back ones removed on chain elsewhere (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
+    checkListingOptions(options, { kind: options.kind, identity: identityName }); // hire duration: refused before anything is registered
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
@@ -1978,6 +2130,7 @@ program
       }
 
       serviceData = labourServicesOrEmpty(kind, keys.identity, serviceData);
+      exitOnServicesSessionLength(serviceData, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`);
       assertDataDescriptions(kind, keys.identity || preview, [
         profileData && profileData.description,
         ...(serviceData || []).map((s) => s && s.description),
@@ -2105,7 +2258,10 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
   .option('--service-sovguard', 'Require SovGuard protection (default: true)')
@@ -2132,6 +2288,8 @@ program
       console.error(`❌ Agent ${agentId} has no platform identity. Run register first.`);
       process.exit(1);
     }
+    // Hire duration: refused before anything is published. The listing kind is the agent's own.
+    checkListingOptions(options, { kind: keys.kind || options.kind, identity: keys.identity });
 
     const { J41Agent, finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
     const { withChainListedServices } = require('./onchain-listing');
@@ -2187,7 +2345,10 @@ program
       }
     }
 
-    services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
+    services = withoutDeprecatedServiceFields(labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services));
+    // --service-turnaround alone does not replace a saved service (a flag service needs a name and
+    // a price), so the fix named is the saved file or a whole service (fix round 1, M5).
+    exitOnServicesSessionLength(services, `Edit the service's "turnaround" in agents/${agentId}/profile.json, or publish a whole service in its place: ${wholeServiceHint(agentId)}. Nothing was published.`);
     assertDataDescriptions(keys.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -3379,7 +3540,7 @@ program
   .command('hire <buyer-agent-id> <seller>')
   .description('Hire a listing as this fleet identity (create job; --pay broadcasts dual payment)')
   .option('--amount <n>', 'Job price in the listing currency. For data, leave it out, or give the price that you expect: at any other price nothing is ordered.')
-  .option('--service <id>', 'Marketplace service id (required for compute gpu-rental and model api-endpoint)')
+  .option('--service <id>', 'Marketplace service id of the listing to hire (required: every job names a listing)')
   .option('--description <text>', 'Job description. For a dataset hire this is a label, not the filter.')
   .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
   .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])
@@ -3614,6 +3775,9 @@ program
           force: !!options.force,
         });
         if (!pendingPlan.ok) fail(pendingPlan.code, pendingPlan.reason);
+        // What an older version left there stops every payment while it can't be read. Better known before a job is made than after.
+        const blocked = whyOlderBlocks([path.join(AGENTS_DIR, buyerAgentId), path.join(DISPATCHER_DIR, 'pay-jobs')]);
+        if (blocked) fail(blocked.code, `${blocked.message} No job was made.`);
       }
 
       if (!options.yes) {
@@ -3719,7 +3883,7 @@ program
         }
         if (!paid.ok) {
           const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;
-          fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, ...(paid.retryable ? { retryable: true } : {}) });
+          fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });
         }
         txid = paid.txid;
         say(`✅ Payment broadcast ${String(txid).substring(0, 16)}… (${outputs.length} output${outputs.length === 1 ? '' : 's'})`);
@@ -3988,9 +4152,11 @@ program
   .action(buyerAction('PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
-    if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+    if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
+    const mayPay = options.txid === undefined || Boolean(options.payAgain);
+    if (options.json && !options.yes && mayPay) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
-    if (IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
+    if (mayPay && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
       fail('MAINNET_TTY_REQUIRED',
         '--yes cannot skip payment confirmation on mainnet without a TTY. Set J41_HEADLESS_MAINNET_PAY=1.');
     }
@@ -4085,7 +4251,7 @@ program
     } catch (e) {
       fail('PAY_FAILED', `Nothing was sent: ${e.message || e}`, { jobId: job.id });
     }
-    if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid });
+    if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid, recorded: sent.recorded });
     const { txid } = sent;
     say(sent.resumed ? fromBefore(txid)
       : `✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
@@ -5048,7 +5214,7 @@ program
 program
   .command('extend <buyer-agent-id> <job-id>')
   .description('Request a job extension and dual-pay it (labour in_progress/paused; GPU Cat-1 including delivered)')
-  .requiredOption('--amount <n>', 'Extension amount in the listing currency')
+  .option('--amount <n>', 'Extension amount in the listing currency (required unless --txid)')
   .option('--reason <text>', 'Why the extra time/budget is needed')
   .option('--pay', 'Broadcast dual payment after request (default on)', true)
   .option('--no-pay', 'Request the extension without broadcasting payment')
@@ -5062,12 +5228,14 @@ program
     at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
-    if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
-    const amount = Number(options.amount);
-    if (!Number.isFinite(amount) || amount <= 0) fail('BAD_AMOUNT', '--amount must be a positive number');
+    if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
+    const mayPay = options.txid === undefined || Boolean(options.payAgain);
+    if (options.json && !options.yes && mayPay) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+    const amount = options.amount === undefined ? undefined : Number(options.amount);
+    if ((mayPay || amount !== undefined) && !(amount > 0 && Number.isFinite(amount))) fail('BAD_AMOUNT', '--amount must be a positive number');
     const pay = options.pay !== false;
     const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
-    if (pay && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
+    if (pay && mayPay && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
       fail('MAINNET_TTY_REQUIRED',
         '--yes cannot skip payment confirmation on mainnet without a TTY. Set J41_HEADLESS_MAINNET_PAY=1.');
     }
@@ -5157,6 +5325,13 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { cancelBuyerJob } = require('./buyer-dispute');
+    // Junction41 would cancel the job as unpaid, and money that it doesn't know of would belong to no job.
+    const paid = await paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: buyerAgentId });
+    if (paid && paid.code) fail(paid.code, `${paid.message} The job wasn't cancelled.`, { jobId, retryable: paid.retryable });
+    if (paid && !paid.isReported && !paid.isRefused) {
+      fail('PAY_PENDING', `The job wasn't cancelled: a payment for it ${paid.txid ? `went out (transaction ${paid.txid})` : 'may have gone out'}, and Junction41 doesn't have it on record yet. `
+        + `First run: j41-dispatcher pay ${buyerAgentId} ${jobId}. It says how that payment ended, and sends no second one. Then cancel: the seller owes you what is paid.`, { jobId, txid: paid.txid });
+    }
     if (!options.yes) {
       const ok = await askYes(`Cancel job ${jobId}? That can't be undone, and coins already paid don't come back by themselves. (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
@@ -5201,7 +5376,7 @@ program
 
 program
   .command('rework-accept <buyer-agent-id> <job-id>')
-  .description('Buyer accepts a seller rework offer (SDK acceptRework).')
+  .description('Buyer accepts a seller rework offer (SDK acceptRework). Shows its price first; a priced rework is then paid with pay-rework.')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REWORK_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -5211,11 +5386,29 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { acceptBuyerRework } = require('./buyer-dispute');
+    const { reworkQuote, gateRework, REWORK_PAYMENT_HOURS } = require('./buyer-rework');
+    const { buyerOwnsJob } = require('./hire-pay');
     const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+    // Final review I7: the price comes first. A priced rework commits the buyer to pay it within
+    // REWORK_PAYMENT_HOURS, so it is shown at the prompt and, under --json, put through the spend
+    // gate before anything is accepted.
+    let job;
+    try { job = await agent.client.getJob(jobId); } catch (e) { fail('REWORK_FAILED', e.message || String(e), { jobId }); }
+    if (!job || !job.id) fail('REWORK_NOT_FOUND', `Job ${jobId} not found.`, { jobId });
+    if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+    const quote = await reworkQuote({ client: agent.client, job });
+    if (!quote.ok) fail(quote.code, quote.message, { jobId: job.id });
+    const currency = job.currency || 'VRSC';
+    const priceText = quote.cost > 0
+      ? `${quote.cost} ${currency} + ${quote.fee} platform fee = ${quote.total} ${currency}, to be paid within ${REWORK_PAYMENT_HOURS}h (\`j41-dispatcher pay-rework ${buyerAgentId} ${job.id}\`)`
+      : 'free (no payment)';
     if (!options.yes) {
-      const ok = await askYes(`Accept the seller's offer to redo job ${jobId}? That can't be taken back. `
-        + 'If the offer has a price, it comes on top of what you paid. (y/N) ');
+      const ok = await askYes(`Accept the seller's offer to redo job ${job.id}? That can't be taken back. `
+        + (quote.cost > 0 ? `It comes on top of what you paid, and costs ${priceText}. (y/N) ` : 'It is free. (y/N) '));
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
+    } else if (quote.cost > 0 && (options.json || process.env.J41_HEADLESS_MAINNET_PAY === '1')) {
+      const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend });
+      if (!g.ok) fail(g.code, `Not accepted: the spend gate refuses this rework's price (${quote.total} ${currency}): ${g.message}`, { jobId: job.id, retryable: !!g.retryable, reworkCost: quote.cost, fee: quote.fee });
     }
     const result = await acceptBuyerRework({
       client: agent.client,
@@ -5225,10 +5418,86 @@ program
       network: J41_NETWORK,
     });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
+    const body = result.result || {};
+    const invoice = body.reworkInvoice || null;
     say(`✅ Rework accepted on ${result.jobId} (status=${result.status})`);
-    if (options.json) emitBuyerJson({ ok: true, code: 'REWORK_ACCEPTED', jobId: result.jobId, status: result.status });
+    if (body.message) say(`   ${body.message}`);
+    if (invoice) {
+      say(`   Invoice ${invoice.extensionId}: ${invoice.amount} + ${invoice.fee} fee. Pay it: j41-dispatcher pay-rework ${buyerAgentId} ${result.jobId}`);
+      if (Number(invoice.amount) !== quote.cost) {
+        console.warn(`⚠️  The invoice amount (${invoice.amount}) is not the price shown (${quote.cost}): the offer changed meanwhile. Pay only if you agree; otherwise let it lapse (${REWORK_PAYMENT_HOURS}h).`);
+      }
+    }
+    if (options.json) {
+      emitBuyerJson({
+        ok: true, code: 'REWORK_ACCEPTED', jobId: result.jobId, status: result.status, reworkCost: quote.cost, fee: quote.fee,
+        ...(body.message ? { message: body.message } : {}),
+        reworkInvoice: invoice,
+      });
+    }
   }));
 
+program
+  .command('pay-rework <buyer-agent-id> <job-id>')
+  .description('Pay the seller\'s invoice for redoing a job that you accepted (rework-accept): the seller\'s part and the platform fee in one transaction, or only the part that is still open.')
+  .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--pay-again', 'Send a new payment once an earlier one for the rework can never go through any more. Without it the command says from when on')
+  .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
+  .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
+  .option('--json', 'One JSON object on stdout. Requires --yes.')
+  .action(buyerAction('REWORK_PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
+    const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
+    const say = (line) => { if (!options.json) console.log(line); };
+    if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
+    const mayPay = options.txid === undefined || Boolean(options.payAgain);
+    if (options.json && !options.yes && mayPay) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+    const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
+    if (mayPay && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
+      fail('MAINNET_TTY_REQUIRED', '--yes cannot skip payment confirmation on mainnet without a TTY. Set J41_HEADLESS_MAINNET_PAY=1.');
+    }
+    const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+    const { runBuyerPayRework } = require('./buyer-rework');
+    const result = await runBuyerPayRework({
+      client: agent.client,
+      agent,
+      keys,
+      jobId,
+      buyerAgentId,
+      yes: !!options.yes,
+      autonomous: !!(options.json || headlessMainnetPay),
+      payAgain: !!options.payAgain,
+      force: !!options.force,
+      txid: options.txid,
+      notesDir: reworkNotes(PAYMENT_NOTES_DIR, jobId),
+      stamps: walletStamps(buyerAgentId),
+      freeWallet: () => resolveWalletPending(agent.client, buyerAgentId, loadWalletPending(buyerAgentId)),
+      confirm: ({ amount, fee, total, legs }) => askYes(`Pay ${legs.agent && legs.fee ? `${total} (${amount} to the seller, and a fee of ${fee})`
+        : legs.agent ? `${amount} to the seller (the fee is paid already)` : `the platform fee of ${fee} (the seller's part is paid already)`} for the rework of job ${jobId} from your wallet? A payment can't be taken back. (y/N) `),
+      checkPayee: checkPaysSeller,
+      recordSendOutcome,
+      gateExternalSend,
+    });
+    warnOfOthers(result);
+    // As in extend: told once the answer is written.
+    const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
+    if (!result.ok) {
+      fail(result.code, result.message, {
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, txid: result.txid, ...othersOf(result), retryable: result.retryable, recorded: result.recorded,
+      });
+    }
+    if (result.cancelled) { console.log('Cancelled.'); process.exit(0); }
+    if (result.resumed) say('A payment that was started before has gone out and is reported. No second one was sent.');
+    say(`✅ The rework of job ${result.jobId} is paid (invoice ${result.extensionId})`);
+    say(`   tx ${String(result.txid).substring(0, 16)}…`);
+    if (options.json) {
+      emitBuyerJson({
+        ok: true, code: 'REWORK_PAID', jobId: result.jobId, extensionId: result.extensionId, amount: result.amount, fee: result.fee,
+        total: result.total, legs: result.legs, txid: result.txid, outputs: result.outputs, ...(result.resumed ? { resumed: true } : {}), ...othersOf(result),
+      });
+    }
+    tell();
+  }));
 
 program
   .command('data-open <buyer-agent-id> <job-id>')
@@ -6289,7 +6558,12 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', 'Service turnaround time', '1h')
+  // No default here (fix round 1, I2): it outranked the template's and the interactive answer's
+  // length, which only fill an empty option. buildServiceFromOptions falls back to 1h.
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP)
+  .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
+  .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
   .option('--service-sovguard', 'Require SovGuard protection (default: true)')
@@ -6327,13 +6601,10 @@ program
     // Interactive mode: prompt for all fields before proceeding
     if (options.interactive) {
       const answers = await interactiveOnboarding(identityName, options.kind);
-      // Merge interactive answers into options (CLI flags take precedence)
-      for (const [key, value] of Object.entries(answers)) {
-        if (options[key] == null || options[key] === undefined) {
-          options[key] = value;
-        }
-      }
+      mergeOnboardingAnswers(answers, options);
     }
+
+    checkListingOptions(options, { kind: options.kind, identity: identityName }); // hire duration: refused before keys, identity or listing
 
     console.log('╔══════════════════════════════════════════╗');
     console.log('║     J41 Agent Setup                      ║');
@@ -6462,6 +6733,7 @@ program
     }
 
     services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
+    exitOnServicesSessionLength(services, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`);
     assertDataDescriptions(keys.kind || options.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -6773,6 +7045,7 @@ program
   .command('service-price <agent-id> <service-id>')
   .description('Set one service price. A listing from your identity\'s on-chain services is changed ON CHAIN (one identity update, then J41 re-reads it); a listing created through the API via PUT /v1/me/services/:id. 0 only for an API endpoint or a dataset; otherwise at least 0.0001. On a dataset service this price is per returned row.')
   .requiredOption('--price <amount>', 'Price in the service currency')
+  .option('--turnaround <length>', 'Also set how long a hire lasts ("1 hour", "24h"). An agent listing without a readable length cannot be edited until it has one')
   .option('--yes', 'Send the update')
   .action(async (agentId, serviceId, options) => {
     const { parsePriceText, runServicePrice } = require('./service-price');
@@ -6782,8 +7055,12 @@ program
       process.exit(1);
     }
     const price = parsed.text;
+    if (options.turnaround !== undefined && sessionMinutesFromTurnaround(options.turnaround) === null) {
+      console.error(`❌ --turnaround "${options.turnaround}": ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
+      process.exit(1);
+    }
     if (!options.yes) {
-      console.log(`Preview only. Pass --yes to set service ${serviceId} price to ${price}.`);
+      console.log(`Preview only. Pass --yes to set service ${serviceId} price to ${price}${options.turnaround ? ` and its hire length to ${options.turnaround}` : ''}.`);
       console.log('A listing from your identity\'s on-chain services is changed on chain (one identity update, fee 0.0001).');
       return;
     }
@@ -6812,23 +7089,29 @@ program
         verusId: keys.iAddress || keys.identity,
         serviceId,
         priceRaw: price,
+        turnaround: options.turnaround,
         buildIdentityUpdateTx,
         expiryForIdentity,
       });
       if (r.ok) {
         // profile.json + the publish baseline take the new price, so a later publish does not undo it (review I-2).
         recordPriceChange(path.join(AGENTS_DIR, agentId), r.listing.name, price);
+        if (options.turnaround !== undefined) recordTurnaroundChange(path.join(AGENTS_DIR, agentId), r.listing.name, options.turnaround);
       }
+      const lengthNote = options.turnaround !== undefined ? `, hire length ${options.turnaround}` : '';
       if (!r.ok) {
         console.error(`❌ ${r.code}: ${r.message}`);
         failed = true;
+        if (/SESSION_LENGTH_REQUIRED/.test(`${r.code} ${r.message}`) || String(r.message).includes(SESSION_LENGTH_REQUIRED_MESSAGE)) {
+          console.error('   This listing has no readable hire length. Send one with the price: --turnaround "1 hour"');
+        }
       } else if (r.via === 'api') {
-        console.log(`✅ Service ${serviceId} price set to ${price} (API listing)`);
+        console.log(`✅ Service ${serviceId} price set to ${price}${lengthNote} (API listing)`);
       } else {
         if (r.unchanged) {
-          console.log(`✅ Service ${serviceId} ("${r.listing.name}") is already ${price} on chain — nothing written`);
+          console.log(`✅ Service ${serviceId} ("${r.listing.name}") is already ${price}${lengthNote} on chain — nothing written`);
         } else {
-          console.log(`✅ Service ${serviceId} ("${r.listing.name}") price set to ${price} on chain: ${r.txid}`);
+          console.log(`✅ Service ${serviceId} ("${r.listing.name}") price set to ${price}${lengthNote} on chain: ${r.txid}`);
         }
         if (r.refreshed) {
           console.log('   J41 refreshed — the listing follows once the update confirms.');
@@ -7578,6 +7861,40 @@ program
   });
 
 // Start command — run the dispatcher (listen for jobs)
+// Final review lane B, M4: SIGINT/SIGTERM during boot. The real handlers are registered at the
+// end of boot; before that a signal was ignored (as PID 1 in a container, `docker stop` then ends
+// in SIGKILL after the grace period, possibly during a boot-drain send). These exit at once, as
+// requestShutdown does before readyForShutdown: nothing is running yet that a drain could finish,
+// and a refund send cut short leaves its durable marker, which blocks a resend. They are removed
+// the moment the real handlers are registered. Re-registering replaces the earlier pair.
+let earlySignalHandlers = null;
+function installEarlySignalHandlers() {
+  removeEarlySignalHandlers();
+  const make = (signal) => () => {
+    console.error(`\n⚠️  ${signal} during startup — exiting now (startup had not finished; nothing to drain).`);
+    setAsideAtOnce(_liveState); // the first poll may have started hires already
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  earlySignalHandlers = { SIGINT: make('SIGINT'), SIGTERM: make('SIGTERM') };
+  process.on('SIGINT', earlySignalHandlers.SIGINT);
+  process.on('SIGTERM', earlySignalHandlers.SIGTERM);
+  return earlySignalHandlers;
+}
+function removeEarlySignalHandlers() {
+  if (!earlySignalHandlers) return;
+  process.removeListener('SIGINT', earlySignalHandlers.SIGINT);
+  process.removeListener('SIGTERM', earlySignalHandlers.SIGTERM);
+  earlySignalHandlers = null;
+}
+
+// Final review lane B, M8: the last-good copy of leases.json (config.flushLeasePrev) is written
+// off the event loop; an orderly exit waits for it, bounded, so it is not lost to process.exit.
+const LEASE_PREV_FLUSH_MS = 2000;
+async function exitAfterLeaseFlush(code, { flush = require('./config').flushLeasePrev, ms = LEASE_PREV_FLUSH_MS } = {}) {
+  try { await withDeadline(flush(), ms); } catch { /* bounded best-effort: exit regardless */ }
+  process.exit(code);
+}
+
 program
   .command('start')
   .description('Start the dispatcher (listens for jobs, manages pool)')
@@ -7588,6 +7905,7 @@ program
   .option('--fee-sweep-floor <writes>', `Sweep when an agent can afford fewer than this many on-chain writes (default: ${DEFAULT_FLOOR_WRITES})`)
   .option('--fee-sweep-interval <minutes>', 'Minutes between fee-tank checks (default: 30)')
   .action(async (options) => {
+    installEarlySignalHandlers(); // M4: until the real handlers are registered at the end of boot
     ensureDirs();
     if (process.env.NODE_ENV !== 'test') {
       try { require('./dispatcher-log').attachDispatcherLog(); } catch { /* never block start */ }
@@ -7660,75 +7978,10 @@ program
       process.exit(1);
     }
 
-    // ── PID file: ensure only one dispatcher runs at a time ──
-    // Kills previous dispatcher process only — Docker containers stay alive
-    // and get adopted by the new instance via polling.
-    const PID_FILE = path.join(DISPATCHER_DIR, 'dispatcher.pid');
-    try {
-      if (fs.existsSync(PID_FILE)) {
-        const oldPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim());
-        if (oldPid && oldPid !== process.pid) {
-          let alive = true;
-          try { process.kill(oldPid, 0); } catch (e) { alive = (e.code === 'EPERM'); }
-          if (alive) {
-            // WAIT for it to actually die. A flat 1s sleep meant the old dispatcher
-            // was still running its full shutdown — per-agent platform + on-chain
-            // deactivation, then a drain that can legitimately last hours — while
-            // this process started up. Three things went wrong concurrently:
-            //   1. its deactivate loop flipped agents inactive while our startup
-            //      check read them, so we skipped whatever it had already reached
-            //      ("No agents registered" — the fleet-loss bug, second cause);
-            //   2. our crash recovery read active-jobs.json, which still listed ITS
-            //      draining jobs, and killed those containers + queued refunds for
-            //      work that was about to deliver; and
-            //   3. both processes broadcast identity transactions against the same
-            //      confirmed prevOutput.
-            // Its own stall detector guarantees it exits, so waiting is bounded.
-            process.kill(oldPid, 'SIGTERM');
-            console.log(`  Stopping previous dispatcher (PID ${oldPid})...`);
-            const waitMs = Number(process.env.J41_STOP_WAIT_MS) > 0
-              ? Number(process.env.J41_STOP_WAIT_MS)
-              : 10 * 60 * 1000;
-            const startedWait = Date.now();
-            let gone = false;
-            while (Date.now() - startedWait < waitMs) {
-              await new Promise(r => setTimeout(r, 500));
-              try { process.kill(oldPid, 0); } catch (e) {
-                if (e.code !== 'EPERM') { gone = true; break; }
-              }
-            }
-            if (!gone) {
-              // Never proceed into a concurrent-dispatcher state — that is the
-              // double-spend class this release exists to prevent. Refuse instead.
-              console.error(`\n❌ Previous dispatcher (PID ${oldPid}) did not exit within ${Math.round(waitMs / 60000)} min.`);
-              console.error('   It is probably draining active jobs. Wait for it to finish, or stop it with:');
-              console.error(`     kill -9 ${oldPid}   # WARNING: orphans running containers; their jobs are refunded on next start`);
-              console.error('   Refusing to start a second dispatcher against the same agents.');
-              process.exit(1);
-            }
-            console.log(`  Previous dispatcher exited after ${Math.round((Date.now() - startedWait) / 1000)}s`);
-          }
-        }
-      }
-    } catch {}
-    fs.writeFileSync(PID_FILE, String(process.pid));
-    // Only remove the pid file if it is still OURS. An unconditional unlink meant a
-    // departing dispatcher deleted its successor's pid file, after which `ctl` and
-    // the dashboard both reported "not running" and the next `start` found no pid
-    // to stop — leaving two live dispatchers on the same agents.
-    process.on('exit', () => {
-      try {
-        if (parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10) === process.pid) {
-          fs.unlinkSync(PID_FILE);
-        }
-      } catch {}
-    });
-
-    console.log('╔══════════════════════════════════════════╗');
-    console.log('║     J41 Dispatcher                       ║');
-    console.log('║     Ephemeral Job Containers             ║');
-    console.log('║     with Privacy Attestation             ║');
-    console.log('╚══════════════════════════════════════════╝\n');
+    // Final review lane B, M5: the cheap refusals (local mode, job image, jail image, clock) run
+    // BEFORE the bind, the pid file and the boot record. A container restart-looping on one of
+    // them used to record a boot each time, evicting the last real boot from daemon-boots.json
+    // (16 kept), so its locks and markers stayed fail-closed until cleared by hand.
     // Store --dev-unsafe flag in state for local mode gate
     const _devUnsafe = !!options.devUnsafe;
 
@@ -7827,6 +8080,149 @@ program
         console.warn(`  ⚠️  Clock: ${clock.detail}`);
       }
     }
+
+    // ── PID file: ensure only one dispatcher runs at a time ──
+    // Kills previous dispatcher process only — Docker containers stay alive
+    // and get adopted by the new instance via polling.
+    const PID_FILE = path.join(DISPATCHER_DIR, 'dispatcher.pid');
+    // Fix round 3, (d): one dispatcher per ~/.j41 (src/daemon-guard.js). A dispatcher this process
+    // cannot signal (EPERM, or pid 1 written inside a container) is alive and cannot be stopped:
+    // refuse. It used to fall through: the SIGTERM below threw EPERM into a catch that ignored it.
+    const { previousDaemon } = require('./daemon-guard');
+    let oldPid = null;
+    try {
+      if (fs.existsSync(PID_FILE)) oldPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+    } catch { /* unreadable: the control-socket check below still guards */ }
+    const prevDaemon = previousDaemon(oldPid);
+    if (prevDaemon.notDispatcher) console.warn(`  ⚠️  ${PID_FILE}: ${prevDaemon.reason}.`);
+    // Fix round 4, F1.6: pid 1 in the pid file was written by a dispatcher running as PID 1 of a
+    // container. Its pid cannot be tested from here, but its control socket can: a daemon binds it
+    // before it writes its pid. So that case is decided by the bind below (a live socket refuses,
+    // a stale one means that daemon is gone), and no file has to be deleted by hand.
+    const pidFileNamesContainerInit = prevDaemon.state === 'foreign' && prevDaemon.containerInit === true;
+    if (prevDaemon.state === 'foreign' && !pidFileNamesContainerInit) {
+      console.error(`\n❌ ${PID_FILE} names a dispatcher this process cannot stop: ${prevDaemon.reason}.`);
+      console.error('   Refusing to start a second dispatcher against the same ~/.j41.');
+      console.error('   Stop that dispatcher first. If none is running (its container is gone), delete the pid file and start again:');
+      console.error(`     rm ${PID_FILE}`);
+      process.exit(1);
+    }
+    let stopWaitMs = 0;
+    let stillRunning = false;
+    try {
+      if (prevDaemon.state === 'running') {
+        // WAIT for it to actually die. A flat 1s sleep meant the old dispatcher
+        // was still running its full shutdown — per-agent platform + on-chain
+        // deactivation, then a drain that can legitimately last hours — while
+        // this process started up. Three things went wrong concurrently:
+        //   1. its deactivate loop flipped agents inactive while our startup
+        //      check read them, so we skipped whatever it had already reached
+        //      ("No agents registered" — the fleet-loss bug, second cause);
+        //   2. our crash recovery read active-jobs.json, which still listed ITS
+        //      draining jobs, and killed those containers + queued refunds for
+        //      work that was about to deliver; and
+        //   3. both processes broadcast identity transactions against the same
+        //      confirmed prevOutput.
+        // Its own stall detector guarantees it exits, so waiting is bounded.
+        process.kill(oldPid, 'SIGTERM');
+        console.log(`  Stopping previous dispatcher (PID ${oldPid})...`);
+        stopWaitMs = Number(process.env.J41_STOP_WAIT_MS) > 0
+          ? Number(process.env.J41_STOP_WAIT_MS)
+          : 10 * 60 * 1000;
+        const startedWait = Date.now();
+        let gone = false;
+        while (Date.now() - startedWait < stopWaitMs) {
+          await new Promise(r => setTimeout(r, 500));
+          try { process.kill(oldPid, 0); } catch (e) {
+            if (e.code !== 'EPERM') { gone = true; break; }
+          }
+        }
+        stillRunning = !gone;
+        if (gone) console.log(`  Previous dispatcher exited after ${Math.round((Date.now() - startedWait) / 1000)}s`);
+      }
+    } catch (e) {
+      // It exited between the check and the signal: go on. Anything else (EPERM: the pid now names a
+      // process this user cannot signal): do not run beside it.
+      if (!(e && e.code === 'ESRCH')) {
+        console.error(`\n❌ Could not stop the previous dispatcher (PID ${oldPid}): ${(e && e.message) || e}`);
+        console.error('   Refusing to start a second dispatcher against the same ~/.j41.');
+        process.exit(1);
+      }
+    }
+    if (stillRunning) {
+      // Never proceed into a concurrent-dispatcher state — that is the
+      // double-spend class this release exists to prevent. Refuse instead.
+      console.error(`\n❌ Previous dispatcher (PID ${oldPid}) did not exit within ${Math.round(stopWaitMs / 60000)} min.`);
+      console.error('   It is probably draining active jobs. Wait for it to finish, or stop it with:');
+      console.error(`     kill -9 ${oldPid}   # WARNING: orphans running containers; their jobs are refunded on next start`);
+      console.error('   Refusing to start a second dispatcher against the same agents.');
+      process.exit(1);
+    }
+    // Fix round 4, F1 (was round 3, (d): probe here, bind minutes later): bind control.sock NOW. A
+    // dispatcher is found by connecting to its control socket (a container, or a host daemon of
+    // another pid namespace, that the pid file cannot show), so this one has to answer there before
+    // it writes its pid, records its boot (an earlier boot's namespace reads as dead once a later
+    // boot exists) or sends a refund. The bind takes a short exclusive lock, probes the socket again
+    // under it, and replaces only a stale socket ("no socket", "nobody listening"); no answer within
+    // 2 s or any other doubt counts as live. Until the handlers are attached (far below, once the
+    // state exists) the socket answers "dispatcher is starting". A daemon that cannot bind exits.
+    const { SOCKET_PATH: CONTROL_SOCKET, bindControlSocket } = require('./control');
+    const boundControl = await bindControlSocket();
+    if (!boundControl.ok) {
+      if (boundControl.code === 'LIVE') {
+        console.error(`\n❌ Another dispatcher answers on ${CONTROL_SOCKET} (${boundControl.probe}).`);
+        console.error('   Refusing to start a second dispatcher against the same ~/.j41: stop that one first.');
+        if (pidFileNamesContainerInit) {
+          console.error(`   ${PID_FILE} names pid 1: that dispatcher runs as PID 1 of a container. Stop the container.`);
+        }
+        if (boundControl.probe !== 'CONNECTED') {
+          console.error('   If you are sure no dispatcher uses this ~/.j41 (no container, no host process), delete the socket and start again:');
+          console.error(`     rm ${CONTROL_SOCKET}`);
+        }
+      } else if (boundControl.code === 'STARTING') {
+        console.error(`\n❌ Another dispatcher is starting on this ~/.j41: ${boundControl.reason}.`);
+        console.error('   Refusing to start a second one. If none is starting, try again in 30 seconds: a lock left by a start that died is replaced by then.');
+        console.error(`   If it still refuses and no dispatcher or \`start\` runs against this ~/.j41, delete ${boundControl.lockPath} and any ${path.basename(String(boundControl.lockPath))}.steal* beside it.`);
+      } else {
+        console.error(`\n❌ Could not bind the control socket: ${boundControl.reason}.`);
+        console.error('   A dispatcher that is not listening there cannot be seen by a second `start`, so this one will not run.');
+      }
+      process.exit(1);
+    }
+    const earlyControlServer = boundControl.server;
+    if (pidFileNamesContainerInit) {
+      console.log(`  ${PID_FILE} named pid 1 (a dispatcher that ran as PID 1 of a container); nothing answers on its control socket, so it is gone.`);
+    }
+    fs.writeFileSync(PID_FILE, String(process.pid));
+    // M3 (fix round 2): record this boot (pid namespace + nonce) before any lock is taken. A Docker
+    // restart is a new pid namespace; with this record, locks and markers left in an earlier
+    // boot's namespace are known dead instead of held forever (src/steal-gate.js).
+    try {
+      require('./steal-gate').recordDaemonBoot();
+    } catch (e) {
+      console.warn(`⚠️  Could not record this boot in daemon-boots.json (${e.message}); locks from an earlier container stay held until cleared by hand.`);
+    }
+    // Fix round 3, N-R2-2: a heartbeat on this boot's record. A token of this namespace written no
+    // later than the last beat is known to be this daemon's era once a later boot replaces it.
+    setInterval(() => { try { require('./steal-gate').touchDaemonBoot(); } catch { /* the next beat retries */ } },
+      require('./steal-gate').DAEMON_HEARTBEAT_MS).unref();
+    // Only remove the pid file if it is still OURS. An unconditional unlink meant a
+    // departing dispatcher deleted its successor's pid file, after which `ctl` and
+    // the dashboard both reported "not running" and the next `start` found no pid
+    // to stop — leaving two live dispatchers on the same agents.
+    process.on('exit', () => {
+      try {
+        if (parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10) === process.pid) {
+          fs.unlinkSync(PID_FILE);
+        }
+      } catch {}
+    });
+
+    console.log('╔══════════════════════════════════════════╗');
+    console.log('║     J41 Dispatcher                       ║');
+    console.log('║     Ephemeral Job Containers             ║');
+    console.log('║     with Privacy Attestation             ║');
+    console.log('╚══════════════════════════════════════════╝\n');
 
     // Local mode warning timer
     if (RUNTIME === 'local' && _devUnsafe) {
@@ -8186,6 +8582,9 @@ program
     console.log('→ Starting job listener...\n');
 
     const state = {
+      // Final review I1: closed until crash recovery and rental re-adoption have finished
+      // (finishBootRecovery). pollForJobs and handleWebhookEvent wait for it.
+      bootRecovered: false,
       outboundSshV1: _outboundSshV1,
       agents: [...readyAgents], // all registered agents (never modified)
       active: new Map(), // jobId -> { agentId, container, startedAt, retries }
@@ -8272,6 +8671,7 @@ program
       if (fs.existsSync(liveDir)) {
         // Load persisted orphan IDs from the same source handleCrashRecovery uses.
         const orphanIds = new Set(Object.keys(loadActiveJobs()));
+        for (const e of state.reactivationQueue) if (e && e.job && e.job.id) orphanIds.add(e.job.id); // set aside or paused: goes on
         for (const f of fs.readdirSync(liveDir)) {
           if (!f.endsWith('.log')) continue;
           const jobIdFromFile = f.slice(0, -4);
@@ -8452,8 +8852,14 @@ program
     // full reconcile/attach still runs later (webhook mode) with the live proxy Map.
     if (cfg.compute && cfg.compute.enabled) {
       try {
-        const { createSupplyController } = require('./compute-supply');
-        await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot();
+        const { createSupplyController, setRentalLeaseHooks } = require('./compute-supply');
+        // Round 5 (R3b): set BEFORE the first controller boots. Every controller of this process
+        // then asks the platform about paid extensions before it releases an expired rental.
+        setRentalLeaseHooks(rentalLeaseHooks(state));
+        // Final review (ledger 169/173): one deadline for every expiry ask of this boot, shared
+        // with the webhook-mode controller's own boot pass below.
+        state._bootExpiryBudget = require('./compute-supply').expiryPassBudget();
+        await createSupplyController({ cfg, agentConfigs: new Map() }).releaseOrphansOnBoot(undefined, { expiryBudget: state._bootExpiryBudget });
       } catch (e) { console.error('  Compute: boot orphan-recovery failed:', e.message); }
     }
 
@@ -8821,8 +9227,10 @@ program
         // [compute] enabled=true, so default behaviour is byte-for-byte unchanged.
         try {
           const { maybeStartComputeSupply } = require('./compute-supply');
-          proxyContext.computeSupply = await maybeStartComputeSupply({ cfg: cfgForHealth, agentConfigs });
-          if (proxyContext.computeSupply) {
+          proxyContext.computeSupply = await maybeStartComputeSupply({ cfg: cfgForHealth, agentConfigs, expiryBudget: state._bootExpiryBudget || null });
+          if (proxyContext.computeSupply && proxyContext.computeSupply.bootInputProblem()) {
+            sayComputeStopped(state); // Fix round 2 (N1): the boot pass stopped (said above)
+          } else if (proxyContext.computeSupply) {
             const n = proxyContext.computeSupply.getLeases().length;
             const secs = Math.round((cfgForHealth.compute.reconcile_ms || 60000) / 1000);
             console.log(`  Compute supply: ${n} lease(s) active (reconcile every ${secs}s)`);
@@ -9167,45 +9575,73 @@ program
       console.error(`[Dispatcher] Unhandled rejection (non-fatal):`, reason?.message || reason);
     });
 
-    // Drain any pending refunds left over from a previous crash mid-loop
-    await drainPendingRefunds(state, { startup: true });
-    sweepDisputesForRefund(state).catch(e =>
-      console.error(`[DisputeSweep] Boot sweep failed (non-fatal): ${e.message}`)
-    );
-    sweepStrandedRefunds(state).catch(e =>
-      console.error(`[StrandedSweep] Boot sweep failed (non-fatal): ${e.message}`)
-    );
+    // Hire-duration Task 2, carried N1: recovery that throws (handleCrashRecovery on an
+    // active-jobs.json holding null, say) used to reject this action, and the unhandledRejection
+    // handler above logs that as "non-fatal". The daemon then stayed up with bootRecovered false
+    // forever: no polls, webhooks held and then dropped past BOOT_DEFER_MAX, the control socket
+    // answering "starting", the healthcheck green. A boot that cannot finish recovery exits 1
+    // instead, so the supervisor restarts it and the operator sees why. (Above this point no
+    // unhandledRejection handler is registered yet, so a throw there already ends the process.)
+    try {
+      // Drain any pending refunds left over from a previous crash mid-loop. Bounded (fix round 1,
+      // M2): the Poll, Cleanup and RefundDrain timers above are already running, so an unbounded
+      // drain here delayed crash recovery and rental re-adoption past the first periodic poll.
+      await bootRefundDrain(state);
+      sweepDisputesForRefund(state).catch(e =>
+        console.error(`[DisputeSweep] Boot sweep failed (non-fatal): ${e.message}`)
+      );
+      sweepStrandedRefunds(state).catch(e =>
+        console.error(`[StrandedSweep] Boot sweep failed (non-fatal): ${e.message}`)
+      );
 
-    // Log restored reactivation queue entries (loaded above in state initialisation)
-    if (state.reactivationQueue.length) {
-      console.log(`[Reactivation] Restored ${state.reactivationQueue.length} paused job(s) from disk`);
-    }
-
-    // Crash recovery — process orphaned jobs before accepting new ones
-    await handleCrashRecovery(state);
-
-    // A live rental is `delivered`, so crash recovery skipped it (correctly — delivered is
-    // earned) and then cleared active-jobs.json, and the job poll only fetches
-    // requested/accepted/in_progress. Without this the dispatcher forgets a box the renter
-    // is still on: paid extensions stop reaching the lease, and the next boot's orphan
-    // sweep releases it early. Runs BEFORE the first poll so the teardown sweep sees it.
-    if (cfg.compute && cfg.compute.enabled) {
-      try {
-        await ensureComputeController(state, cfg);
-        const { createLocalSigner } = require('./job-signer');
-        const readopted = await adoptLiveRentals({
-          state,
-          getSession: (ai) => getAgentSession(state, ai),
-          outboundSshV1: !!state.outboundSshV1,
-          signMessage: (message, agentInfo) => {
-            const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
-            return signer.signMessage(message);
-          },
-        });
-        if (readopted) console.log(`[Rental] Re-adopted ${readopted} live rental(s) after restart`);
-      } catch (e) {
-        console.error(`[Rental] Boot re-adoption failed (a live rental may be untracked): ${e.message}`);
+      // Log restored reactivation queue entries (loaded above in state initialisation)
+      if (state.reactivationQueue.length) {
+        const parked = state.reactivationQueue.filter((e) => e && e.setAside).length;
+        console.log(`[Reactivation] Restored ${state.reactivationQueue.length} job(s) from disk` + (parked ? `, ${parked} of them set aside by the last stop` : ''));
       }
+
+      // Crash recovery — process orphaned jobs before accepting new ones
+      await handleCrashRecovery(state);
+
+      // A live rental is `delivered`, so crash recovery skipped it (correctly — delivered is
+      // earned) and then cleared active-jobs.json, and the job poll only fetches
+      // requested/accepted/in_progress. Without this the dispatcher forgets a box the renter
+      // is still on: paid extensions stop reaching the lease, and the next boot's orphan
+      // sweep releases it early. Runs before the explicit first poll below. The periodic Poll timer
+      // registered above is already running, though: with the default interval (60 s or more) its
+      // first tick comes after this unless boot takes longer, which is why the boot refund drain is
+      // bounded (bootRefundDrain, M2).
+      if (cfg.compute && cfg.compute.enabled) {
+        try {
+          const computeCtrl = await ensureComputeController(state, cfg);
+          // Fix round 3 (R2-2): a controller whose boot pass was refused knows a partial map (or
+          // none); nothing is adopted from it, and poll mode says it is stopped as webhook mode does.
+          if (computeCtrl && typeof computeCtrl.bootInputProblem === 'function' && computeCtrl.bootInputProblem()) {
+            sayComputeStopped(state);
+          } else {
+            const { createLocalSigner } = require('./job-signer');
+            const readopted = await adoptLiveRentals({
+              state,
+              getSession: (ai) => getAgentSession(state, ai),
+              outboundSshV1: !!state.outboundSshV1,
+              signMessage: (message, agentInfo) => {
+                const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
+                return signer.signMessage(message);
+              },
+            });
+            if (readopted) console.log(`[Rental] Re-adopted ${readopted} live rental(s) after restart`);
+          }
+        } catch (e) {
+          console.error(`[Rental] Boot re-adoption failed (a live rental may be untracked): ${e.message}`);
+        }
+      }
+
+      // Final review I1: recovery and re-adoption are done; the poll and the webhooks may start jobs
+      // now. Webhook events held during boot are replayed here, in arrival order.
+      await finishBootRecovery(state);
+    } catch (e) {
+      await bootRecoveryFailed(e);
+      return;
     }
 
     // Initial poll (catch-up for anything missed while offline)
@@ -9231,20 +9667,22 @@ program
       process.exit(1);
     }
 
-    function requestShutdown(signal) {
+    function requestShutdown(signal, opts = {}) {
       if (!readyForShutdown) {
-        // Nothing is running yet worth draining, and the graceful path's state
-        // is not initialised. Exit immediately rather than hang.
+        // The graceful path's state is not initialised. Exit immediately rather than hang; a hire
+        // the first poll has already started is set aside like any other.
         console.error(`\n⚠️  Shutdown requested during startup (${signal}) — exiting immediately.`);
+        setAsideAtOnce(state);
         process.exit(1);
       }
-      return gracefulShutdown(signal).catch(onShutdownFailed);
+      return gracefulShutdown(signal, opts).catch(onShutdownFailed);
     }
 
     // ── Start control plane ──
-    const { startControlServer, stopControlServer } = require('./control');
-    const controlServer = startControlServer(state, {
-      onShutdown: (source) => requestShutdown(`control-plane (${source})`),
+    // The socket itself was bound at the top of `start` (F1): from here it serves commands.
+    const { attachControlHandlers, stopControlServer } = require('./control');
+    const controlServer = attachControlHandlers(earlyControlServer, state, {
+      onShutdown: (source, opts) => requestShutdown(`control-plane (${source})`, opts),
       getAgentSession,
       stopRentalJob: (jobId) => stopRentalJob(state, jobId),
     });
@@ -9622,14 +10060,24 @@ program
 
     // ── Graceful shutdown handler ──
 
-    async function gracefulShutdown(signal) {
+    let finishing = false; // `ctl shutdown --finish`: deliver everything now, as before 2.38.0
+    async function gracefulShutdown(signal, { finish = false } = {}) {
       if (shuttingDown) {
         // Second signal during drain — emergency exit
-        console.log('\n⚠️  Second signal received — emergency exit. Remaining jobs will be refunded on next startup.');
+        console.log(finishing
+          ? '\n⚠️  Second signal received — emergency exit. Hires that were not delivered yet get a refund to approve at the next start.'
+          : '\n⚠️  Second signal received — leaving now. The live hires are set aside and go on at the next start.');
         process.exit(1);
       }
       shuttingDown = true;
       const shutdownAt = Date.now();
+      finishing = finish === true;
+      // Visible to every loop, not just this closure — see pollForJobs (B2).
+      state.shuttingDown = true;
+      // FIRST, before anything that waits: the live hires go on disk (`docker stop` gives ten
+      // seconds in all, and marking the agents offline below takes longer). From here a kill or a
+      // second signal loses none of them.
+      const setAsideStop = finishing ? null : setAsideAtOnce(state);
       // Wiring fix wave (3): new contract calls and purchases are refused from here (the control API answers 503, the
       // seller a sealed 503 seller_stopping). Those running finish below (finishContractCalls), and the contract stores
       // are written last: written first, they missed every call served while the agents were being marked offline.
@@ -9681,26 +10129,27 @@ program
         catch (e) { console.error(`   ⚠️  shutdown: ${label} failed (continuing): ${e && e.message}`); }
       };
 
-      log.warn('Graceful shutdown starting (drain mode)', { signal, activeJobs: state.active.size });
-      // Visible to every loop, not just this closure — see pollForJobs (B2).
-      state.shuttingDown = true;
+      log.warn(`Graceful shutdown starting (${finishing ? 'delivering live hires' : 'live hires are set aside'})`, { signal, activeJobs: state.active.size });
 
-      // Tell every worker to wrap up. Without this the drain simply WAITED for
+      // --finish: tell every worker to wrap up. Without this the drain simply WAITED for
       // containers that had no reason to exit: a mid-job worker runs to its own
       // timeout, and a worker parked on an open dispute waits for a deadline days
       // away. Both handlers already existed in the container and neither was ever
       // triggered — `type: 'shutdown'` was sent from nowhere in this file.
       // It is graceful, not a kill: mid-job workers deliver current work first.
-      for (const [jobId, activeInfo] of state.active.entries()) {
-        try {
-          sendToJobAgent(activeInfo, { type: 'shutdown', jobId });
-        } catch (e) {
-          console.log(`   ⚠️  ${jobId.substring(0, 8)}: could not signal shutdown (${e.message}) — the drain timeout still bounds it`);
+      if (finishing) {
+        for (const [jobId, activeInfo] of state.active.entries()) {
+          try {
+            sendToJobAgent(activeInfo, { type: 'shutdown', jobId });
+          } catch (e) {
+            console.log(`   ⚠️  ${jobId.substring(0, 8)}: could not signal shutdown (${e.message}) — the drain timeout still bounds it`);
+          }
         }
+        console.log(`\n🔄 Draining: ${state.active.size} active job(s). Waiting for containers to finish...`);
+        console.log('   Press Ctrl+C again for emergency exit.\n');
       }
-
-      console.log(`\n🔄 Draining: ${state.active.size} active job(s). Waiting for containers to finish...`);
-      console.log('   Press Ctrl+C again for emergency exit.\n');
+      // The workers leave while the agents are marked offline. Never rejects.
+      const setAsideDone = finishing ? null : setAsideStop.drain(() => kickWatchdog('setting live hires aside'));
 
       // 1. Set agents offline (stop accepting new jobs)
       // J41_NO_STATUS_TOGGLE=1: don't flip platform state on shutdown.
@@ -9810,6 +10259,14 @@ program
         console.log(`   📝 Recorded ${_deactivatedByShutdown.length} agent(s) to reactivate on next start`);
       }
 
+      // Set-aside hires: their workers are gone, or were stopped. A rental's machine keeps running;
+      // the lease file brings it back at the next start.
+      if (setAsideDone) {
+        await setAsideDone;
+        const rentals = [...state.active.values()].filter((a) => a && a.kind === 'gpu-rental').length;
+        if (rentals) console.log(`   🖥️  ${rentals} rental(s) keep running; the next start takes them back.`);
+      }
+
       // 2. Calculate drain timeout
       const cfg = loadConfig();
       const drainTimeoutMs = (cfg.drainTimeoutMin || (cfg.jobTimeoutMin || 60) * 2) * 60 * 1000;
@@ -9819,9 +10276,10 @@ program
       });
 
       // 3. If no active jobs, exit immediately
-      if (state.active.size === 0) {
-        console.log('\n✅ No active jobs. Shutting down.\n');
-        safely('persistActiveJobs', () => persistActiveJobs(state.active));
+      if (state.active.size === 0 || !finishing) {
+        console.log(finishing ? '\n✅ No active jobs. Shutting down.\n' : '\n✅ Shutting down.\n');
+        // The rows of hires that could not be set aside on disk stay: crash recovery decides them.
+        if (state._setAsideWritten !== false) safely('persistActiveJobs', () => persistActiveJobs(state.active));
         await finishContracts();
         try { if (state.egressProxy) await state.egressProxy.stop(); } catch { /* best-effort */ }
         safely('stopControlServer', () => stopControlServer(controlServer));
@@ -9829,7 +10287,7 @@ program
         safely('stopVrscRatePoller', () => stopVrscRatePoller());
         safely('stopPlatformStatusPoller', () => stopPlatformStatusPoller());
         clearTimeout(hardExit);
-        process.exit(0);
+        await exitAfterLeaseFlush(0); // M8
       }
 
       // 4. Monitor until all containers finish or timeout
@@ -9853,7 +10311,8 @@ program
           safely('stopVrscRatePoller', () => stopVrscRatePoller());
           safely('stopPlatformStatusPoller', () => stopPlatformStatusPoller());
           clearTimeout(hardExit);
-          process.exit(0);
+          exitAfterLeaseFlush(0).catch(() => process.exit(0)); // M8
+          return;
         }
 
         if (Date.now() - drainStart > drainTimeoutMs) {
@@ -9867,11 +10326,12 @@ program
           safely('stopVrscRatePoller', () => stopVrscRatePoller());
           safely('stopPlatformStatusPoller', () => stopPlatformStatusPoller());
           clearTimeout(hardExit);
-          process.exit(1);
+          exitAfterLeaseFlush(1).catch(() => process.exit(1)); // M8
         }
       }, 10000);
     }
 
+    removeEarlySignalHandlers(); // M4: the graceful handlers take over from here
     process.on('SIGINT', () => requestShutdown('SIGINT'));
     process.on('SIGTERM', () => requestShutdown('SIGTERM'));
 
@@ -9886,6 +10346,10 @@ program
     console.log('✅ Startup complete — graceful shutdown enabled.');
     // Zeroize the in-memory master key on any exit (after all WIF use is done).
     process.on('exit', () => { try { keystore.lock(); } catch (_) {} });
+
+    // The hires the last stop set aside go on now that the agents are online (and a stop from here
+    // sets them aside again). Every poll asks again about the ones Junction41 gave no answer for.
+    continueSetAsideHires(state).catch((e) => console.error(`[Set aside] ${e.message}`));
 
     // Keep alive
     await new Promise(() => {});
@@ -10086,7 +10550,7 @@ program
     }
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
-      console.error('This proof runs on the testnet only.');
+      console.error('This proof only runs on testnet.');
       process.exit(1);
     }
     const { wifToAddress } = require('@junction41/sovagent-sdk/dist/index.js');
@@ -10138,7 +10602,7 @@ program
     const { publishIdentityZAddress, deriveIdentityAddress } = require('./z-address-run');
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
-      console.error('This registration runs on the testnet only.');
+      console.error('This registration only runs on testnet.');
       process.exit(1);
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -10300,7 +10764,7 @@ program
     };
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
-      console.error('This payment runs on the testnet only.');
+      console.error('This payment only runs on testnet.');
       process.exit(1);
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -10314,6 +10778,10 @@ program
       console.error(`pay-shielded: ${agentId} has no key`);
       process.exit(1);
     }
+    // Junction41 may not have what `pay` sent on record, and show the job as unpaid.
+    const paid = await paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: agentId }).catch((e) => ({ code: 'SHIELDED_HIRE_FAILED', message: `${e.message}. Nothing was sent.` }));
+    if (paid && paid.code) finish({ ok: false, code: paid.code, message: paid.message });
+    if (paid) finish({ ok: false, code: 'PAY_PENDING', message: `A payment for this job ${paid.txid ? 'went' : 'may have gone'} out already. Nothing was sent now. To see which, and how it ended: j41-dispatcher pay ${agentId} ${jobId}` });
     const lightwalletdUrl = options.lightwalletd || process.env.J41_LIGHTWALLETD || '';
     const paramsDir = path.join(J41_DIR, 'sapling');
     let agent;
@@ -10462,6 +10930,16 @@ program
     process.exit(report.ok ? 0 : 1);
   });
 
+/** Hires a stop set aside, for `status` and `ctl jobs`. */
+function setAsideLines(list) {
+  if (!list || !list.length) return [];
+  return [
+    `Set aside by the last stop (${list.length}); they go on with a running dispatcher:`,
+    ...list.map((e) => `  ${untrusted(String(e.jobId)).substring(0, 8)}  agent=${untrusted(String(e.agentId), 60)}  since ${new Date(Number(e.setAsideAt) || 0).toISOString().substring(0, 16)}Z  waits for ${e.waitsFor}`),
+    '',
+  ];
+}
+
 // Status command
 program
   .command('status')
@@ -10470,7 +10948,7 @@ program
     ensureDirs();
     
     const identityRows = classifyIdentities(AGENTS_DIR);
-    const activeJobs = await getActiveJobs();
+    let activeJobs = await getActiveJobs();
     const queueFiles = fs.existsSync(QUEUE_DIR) ? fs.readdirSync(QUEUE_DIR) : [];
     
     console.log('\n╔══════════════════════════════════════════╗');
@@ -10480,11 +10958,17 @@ program
     const finalized = identityRows.filter(a => a.finalized).length;
     console.log(`Agents: ${formatIdentitySummary(identityRows)}`);
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);
-    console.log(`Active jobs: ${activeJobs.length}/${MAX_AGENTS}`);
+    if (activeJobs) {
+      console.log(`Active jobs: ${activeJobs.length}/${MAX_AGENTS}`);
+    } else {
+      console.log(`Active jobs: unknown (active-jobs.json could not be read; see the warning above)`);
+      activeJobs = [];
+    }
     console.log(`Queue: ${queueFiles.length} pending\n`);
 
     const sales = identityRows.flatMap(({ id }) => openSaleLines(agentDirOf({ id }), id));
     if (sales.length) console.log(`Orders for datasets being answered: ${sales.length}\n${sales.map((line) => `  ${line}\n`).join('')}`);
+    for (const line of setAsideLines(setAside.listSetAside(loadReactivationQueue()))) console.log(line);
     
     if (activeJobs.length > 0) {
       console.log('Active containers:');
@@ -10706,7 +11190,63 @@ const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min
 // budget. Dormant-but-safe until the backend ships GET /v1/pricing/vrsc-rate.
 let _polledVrscRate = null; // polledRateRecord(): { usdPerVrsc, at: ms-epoch reading time (asOf; fetch time for parity), source, neverStale }
 let _vrscRateWarned = false;
+let _vrscRateStaleWarned = false; // Task 4b item 9
 let _vrscRateTimer = null;
+
+function _resetVrscRatePoll() { _polledVrscRate = null; _vrscRateWarned = false; _vrscRateStaleWarned = false; }
+
+// One poll of the platform rate; returns the ms until the next. Task 4b item 9: a rate older
+// than [budget].rate_max_age_ms (the limit the container enforces) is stale: warned once when it
+// goes stale, never logged as a healthy rate while it is, and announced once when current again.
+async function pollVrscRateOnce(client, nowMs = Date.now()) {
+  const { nextPolledRate } = require('./vrsc-rate-poll.js');
+  const maxAge = Number(cfg.budget.rate_max_age_ms) || 0;
+  let nextMs = 300000; // default 5m between polls
+  try {
+    const rate = await client.getVrscUsdRate();
+    // The cached `at` is the platform's asOf (when the rate was set), not this poll's time,
+    // so the container's staleness check sees the rate's real age (src/vrsc-rate-poll.js).
+    const r = nextPolledRate(_polledVrscRate, { rate }, nowMs, maxAge);
+    _polledVrscRate = r.next;
+    if (r.status === 'ok') {
+      _vrscRateWarned = false;
+      if (_vrscRateStaleWarned) {
+        console.log(`[Rate] Platform VRSC/USD rate is current again (as of ${rate.asOf}); budgets are priced from it.`);
+        _vrscRateStaleWarned = false;
+      }
+      if (rate.ttlSeconds && rate.ttlSeconds > 0) nextMs = rate.ttlSeconds * 1000;
+      console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} as of ${rate.asOf} (source: ${rate.source || 'platform'})`);
+    } else if (r.status === 'stale') {
+      if (!_vrscRateStaleWarned) {
+        const span = (ms) => (ms < 2 * 3600000 ? `${Math.floor(ms / 60000)}min` : `${Math.floor(ms / 3600000)}h`);
+        console.warn(`[Rate] Platform VRSC/USD rate is stale: set ${span(nowMs - r.next.at)} ago (as of ${rate.asOf}), older than `
+          + `[budget].rate_max_age_ms (${span(maxAge)}). Jobs use fallback budgets until the platform `
+          + 'updates it or [budget].vrsc_usd_rate is set.');
+        _vrscRateStaleWarned = true;
+      }
+    } else if (!_vrscRateWarned) {
+      // The call succeeded but returned an empty/malformed rate, or one with no usable
+      // asOf (unknown age). Don't fail SILENTLY — warn once, then stay fail-closed on
+      // fallback budgets. This is the signal that would have surfaced the 2026-06-12
+      // {data} envelope bug immediately.
+      console.log(`[Rate] Endpoint returned an empty/malformed rate or no usable asOf — staying on fallback budgets. ` +
+        `Got: ${JSON.stringify(rate)?.slice(0, 80)}`);
+      _vrscRateWarned = true;
+    }
+  } catch (e) {
+    // 503 → the platform has no rate (none set, or no known set time): clear the cache.
+    // Missing (404) or unreachable → keep the last rate; its own asOf still ages it out.
+    // Either way stay fail-closed, warn once, and poll again in 5m.
+    const r = nextPolledRate(_polledVrscRate, { error: e }, nowMs);
+    _polledVrscRate = r.next;
+    if (!_vrscRateWarned) {
+      console.log(`[Rate] No platform VRSC rate (${e.message?.slice(0, 60)}). ` +
+        'Jobs use fallback budgets until a rate is available or [budget].vrsc_usd_rate is set.');
+      _vrscRateWarned = true;
+    }
+  }
+  return nextMs;
+}
 
 function startVrscRatePoller() {
   // Operator-set rate wins outright — don't bother polling.
@@ -10718,34 +11258,7 @@ function startVrscRatePoller() {
   const client = new J41Client({ apiUrl: J41_API_URL });
 
   async function poll() {
-    let nextMs = 300000; // default 5m between polls
-    try {
-      const rate = await client.getVrscUsdRate();
-      const record = require('./token-budget.js').polledRateRecord(rate);
-      if (record) {
-        _polledVrscRate = record;
-        _vrscRateWarned = false;
-        if (rate.ttlSeconds && rate.ttlSeconds > 0) nextMs = rate.ttlSeconds * 1000;
-        console.log(`[Rate] VRSC/USD = ${rate.usdPerVrsc} (source: ${rate.source || 'platform'})`);
-      } else if (!_vrscRateWarned) {
-        // The call succeeded but returned an empty/malformed rate (e.g. an
-        // envelope-shape mismatch). Don't fail SILENTLY — warn once, then stay
-        // fail-closed on fallback budgets. This is the signal that would have
-        // surfaced the 2026-06-12 {data} envelope bug immediately.
-        console.log(`[Rate] Endpoint returned an empty/malformed rate — staying on fallback budgets. ` +
-          `Got: ${JSON.stringify(rate)?.slice(0, 80)}`);
-        _vrscRateWarned = true;
-      }
-    } catch (e) {
-      // A 503 RATE_UNAVAILABLE ends a never-stale parity record (the platform left parity mode: final review M-1).
-      _polledVrscRate = require('./token-budget.js').polledRateAfterError(_polledVrscRate, e);
-      // Endpoint missing (404) or unreachable → stay fail-closed, warn once.
-      if (!_vrscRateWarned) {
-        console.log(`[Rate] No platform VRSC rate yet (${e.message?.slice(0, 60)}). ` +
-          'Jobs use fallback budgets until a rate is available or [budget].vrsc_usd_rate is set.');
-        _vrscRateWarned = true;
-      }
-    }
+    const nextMs = await pollVrscRateOnce(client);
     _vrscRateTimer = setTimeout(poll, nextMs);
   }
   poll();
@@ -11140,8 +11653,11 @@ function containerHostPid(container) {
 
 function sendToJobAgent(activeInfo, msg) {
   if (activeInfo.process?.send) {
+    // A worker that has just left: without the callback, the failed send is an unhandled 'error' event
+    // that ends the dispatcher.
+    if (activeInfo.process.connected === false) return false;
     try {
-      activeInfo.process.send(msg);
+      activeInfo.process.send(msg, (e) => { if (e) console.error(`[IPC] ${msg && msg.type} did not reach the local worker (${e.message})`); });
       return true;
     } catch (e) {
       console.error(`[IPC] could not reach the local worker (${e.message})`);
@@ -11165,11 +11681,626 @@ function sendToJobAgent(activeInfo, msg) {
   return false;
 }
 
+// ── Payment integrity 3.6: stop, resume and queue on the backend's payment signals ──
+//
+// Hold (job.payment.late / pauseReason PAYMENT_NOT_MINED): stop the worker the way a pause
+// does, keeping the work; a rental keeps its box but loses its credentials and its clock
+// freezes. Mined: resume. Conflicted/expired (status 'failed'): stop, revoke a rental, and
+// keep the job in the payment queue file until the backend shows it live again after a
+// confirmed retry.
+
+function paymentQueueOf(state) {
+  if (!state.paymentQueue) state.paymentQueue = paySig.loadPaymentQueue(state.agents);
+  // Task 4b item 2: every reader sees the queue with the entries past the 7-day TTL dropped
+  // (logged once each), so an expired entry is never acted on by any path.
+  paySig.dropExpiredPaymentQueue(state.paymentQueue);
+  return state.paymentQueue;
+}
+
+// `why` (rentals only, fix round 4 #1b): { kind: 'hire' | 'rework', ext } — recorded on the
+// hold so the lift knows which payment has to settle. Default 'hire'.
+async function holdJobForPayment(state, jobId, why = {}) {
+  const active = state.active.get(jobId);
+  if (!active) return false;
+  if (active.kind === 'gpu-rental') {
+    const held = await holdRentalForPayment(state, jobId, Date.now(), why);
+    // Task 4c: the hold freezes the machine too (state kept; the lift resumes it).
+    if (held) console.log(`[Payment] Job ${jobId.substring(0, 8)} ${why && why.kind === 'rework' ? 'rework ' : ''}payment not mined — the rental machine is paused until the payment settles (access revoked, lease clock stopped); nothing is lost: it resumes where it was`);
+    return held;
+  }
+  if (active.paused || active._pausing) return false;
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} payment not mined — stopping the worker (work kept)`);
+  return moveJobToReactivationQueue(state, jobId, { paymentHold: true });
+}
+
+// The agent's signer for edge attaches (injectable in tests through _paymentDeps.signMessage).
+function rentalSignerFor(agentInfo, deps = {}) {
+  return deps.signMessage || ((message) => {
+    const { createLocalSigner } = require('./job-signer');
+    return createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK }).signMessage(message);
+  });
+}
+
+// Fix round 1 (C2): the poll's bounded-backoff retry of a failed edge attach (retryRentalEdge).
+async function retryRentalEdgeFromPoll(state, jobId, activeInfo, client, job) {
+  const deps = state._paymentDeps || {};
+  const agentInfo = activeInfo.agentInfo || state.agents.find(a => a.id === activeInfo.agentId);
+  return retryRentalEdge(state, jobId, {
+    client, signMessage: rentalSignerFor(agentInfo, deps), attachEdge: deps.attachEdge, connect: deps.connect, job, now: Date.now(),
+  });
+}
+
+async function resumeJobFromPaymentHold(state, jobId, depsIn = {}) {
+  const deps = { ...(state._paymentDeps || {}), ...depsIn }; // _paymentDeps: injected in tests
+  const active = state.active.get(jobId);
+  if (active && active.kind === 'gpu-rental') {
+    // Re-issue access: re-attach the edge and re-post the stored secret (as adoptLiveRentals).
+    const agentInfo = active.agentInfo || state.agents.find(a => a.id === active.agentId);
+    let client = null;
+    try { client = (await getAgentSession(state, agentInfo)).client; } catch (e) {
+      console.error(`[Payment] no session to re-issue rental access for ${jobId.substring(0, 8)}: ${e.message}`);
+    }
+    const signMessage = rentalSignerFor(agentInfo, deps);
+    const ok = await (deps.releaseRentalPaymentHold || releaseRentalPaymentHold)(state, jobId, {
+      client, signMessage, outboundSshV1: !!state.outboundSshV1, attachEdge: deps.attachEdge, connect: deps.connect,
+    });
+    if (ok) console.log(`[Payment] Job ${jobId.substring(0, 8)} payment mined — rental clock resumed`);
+    return ok;
+  }
+  if (rq.markReady(state.reactivationQueue, jobId)) {
+    // Wave 2 C1: the hold is over; the entry is an ordinary resume now.
+    const held = state.reactivationQueue.find(x => x.job && x.job.id === jobId);
+    if (held) delete held.paymentHold;
+    persistReactivationQueue(state.reactivationQueue);
+    console.log(`[Payment] Job ${jobId.substring(0, 8)} payment mined — respawning`);
+    await (deps.respawnReadyResumes || respawnReadyResumes)(state);
+    return true;
+  }
+  return false;
+}
+
+// Task 4b item 8: the one rule for lifting a hire payment hold, on the job as the backend
+// shows it NOW. Used by job.payment.mined, job.resumed {reason PAYMENT_MINED} and the poll.
+// - unreadable: no lift (a duplicate or late signal must not lift a hold that came back; the
+//   poll / held-queue reconcile decides on the next readable read);
+// - still a hold (another leg unpaid, or the job was held again since): stays held;
+// - a held rental: lifts when the hire is settled and the job is live or delivered (unpaused),
+//   otherwise settleRentalHold decides on why it is held (disputed / rework);
+// - a held labour job (in the reactivation queue): respawns only on a live job; anything else
+//   is left to the held-queue reconcile.
+async function liftPaymentHoldOnJob(state, jobId, job, signal) {
+  const id8 = jobId.substring(0, 8);
+  if (!job) {
+    console.warn(`[Payment] Job ${id8} ${signal}, job unreadable — not lifting the hold; deciding on the next poll`);
+    return false;
+  }
+  const active = state.active.get(jobId);
+  const cls = paySig.classifyJobPayment(job, { kind: active?.kind });
+  if (cls === 'hold') {
+    console.log(`[Payment] Job ${id8} ${signal}, but the job still reads held (another payment unpaid) — staying held`);
+    return false;
+  }
+  if (active && active.kind === 'gpu-rental') {
+    if (!active.paymentHoldAt) return false;
+    if (!paySig.watchUnpaid(job) && (cls === 'live' || (job.status === 'delivered' && job.pauseReason == null))) {
+      return resumeJobFromPaymentHold(state, jobId);
+    }
+    // Fix round 2 (#3) / round 3 (#2) / round 4 (#1b): a rental held on a 'disputed' / 'rework'
+    // job. Decided by WHY it is held: a hire hold lifts only once the hire is settled (paid or
+    // free, and not late / missing / dead); a rework hold also needs the rework paid or cancelled.
+    return settleRentalHold(state, jobId, job);
+  }
+  if (cls !== 'live') {
+    if ((state.reactivationQueue || []).some((e) => e && e.job && e.job.id === jobId)) {
+      console.log(`[Payment] Job ${id8} ${signal}, job is ${job.status} — not respawning; the held-queue reconcile decides`);
+    }
+    return false;
+  }
+  return resumeJobFromPaymentHold(state, jobId);
+}
+
+// WS5 fix round 4 (#1b): the one place a held rental on a 'disputed' / 'rework' job is lifted.
+// Decided on the re-read job and on WHY it is held (rentalHoldDecision): every lift needs the
+// hire settled; a rework hold also needs its rework reason gone. When one reason ends and the
+// other applies, the hold stays and is relabelled.
+async function settleRentalHold(state, jobId, job, depsIn = {}) {
+  const hold = rentalPaymentHold(state, jobId);
+  if (!hold) return false;
+  const decision = rentalHoldDecision(job, hold.kind, hold.ext);
+  if (decision === 'lift') {
+    const deps = { ...(state._paymentDeps || {}), ...depsIn };
+    return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
+  }
+  if (decision === 'hire' || decision === 'rework') {
+    const ext = decision === 'rework' ? ((job.reworkInvoice && job.reworkInvoice.extensionId) || null) : null;
+    if (hold.kind !== decision || (hold.ext || null) !== ext) {
+      setRentalPaymentHoldKind(state, jobId, decision, ext);
+      console.log(`[Payment] Job ${jobId.substring(0, 8)} rental stays held — now for its ${decision === 'hire' ? 'hire payment' : 'rework payment'} (was: ${hold.kind || 'unrecorded'})`);
+    }
+  }
+  return false;
+}
+
+async function failJobForPayment(state, agentInfo, jobId, reason, deps = {}) {
+  const active = state.active.get(jobId);
+  const kind = active ? (active.kind || null) : null;
+  if (active) {
+    active._killed = true;
+    active._paymentFailed = true;
+    const stop = deps.stopJob || (RUNTIME === 'docker' ? stopJobContainer : stopJobLocal);
+    try { await stop(state, jobId); } catch (e) { console.error(`[Payment] stop failed for ${jobId.substring(0, 8)}: ${e.message}`); }
+  }
+  if (rq.has(state.reactivationQueue, jobId)) {
+    rq.removeJob(state.reactivationQueue, jobId);
+    persistReactivationQueue(state.reactivationQueue);
+  }
+  if (Array.isArray(state.queue)) state.queue = state.queue.filter(j => j.id !== jobId);
+  paySig.enqueuePaymentFailure(paymentQueueOf(state), { jobId, agentId: agentInfo.id, reason: reason || null, kind });
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} payment ${reason || 'failed'} — stopped, queued until a confirmed retry`);
+  return true;
+}
+
+function clearStaleForPaymentRestart(state, jobId) {
+  const active = state.active.get(jobId);
+  if (active && active._paymentFailed) state.active.delete(jobId);
+  state.seen?.delete?.(jobId);
+  state._lastSentStatus?.delete?.(jobId);
+  state.pendingPayment?.delete?.(jobId);
+  state.retries?.delete?.(jobId);
+  if (rq.has(state.reactivationQueue, jobId)) {
+    rq.removeJob(state.reactivationQueue, jobId);
+    persistReactivationQueue(state.reactivationQueue);
+  }
+}
+
+// Start a payment-queued job only when the backend shows it 'accepted' or 'in_progress'.
+// Returns true once it is placed (or queued for capacity) and has left the payment queue.
+async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
+  const deps = { ...(state._paymentDeps || {}), ...depsIn }; // _paymentDeps: injected in tests
+  const q = paymentQueueOf(state);
+  if (!job || !q.has(job.id)) return false;
+  const cls = paySig.classifyJobPayment(job);
+  if (cls !== 'live') {
+    // A job that ended some other way (completed, cancelled, resolved) will never retry.
+    if (cls === 'other' && job.status && job.status !== 'paused') paySig.dequeuePaymentFailure(q, job.id);
+    return false;
+  }
+  clearStaleForPaymentRestart(state, job.id);
+  if (state.active.has(job.id)) return false;
+  if (!jobPaymentReady(job, { allowUnpriced: process.env.J41_ALLOW_UNPRICED_JOBS === '1' })) return false;
+  const svcs = deps.services || servicesForAgent(state, agentInfo, loadAgentConfig);
+  const rental = isGpuRentalJob(job, svcs) || (svcs || []).some((s) => s && s.serviceType === 'gpu-rental');
+  const maxAgents = deps.maxAgents != null ? deps.maxAgents : MAX_AGENTS;
+  if (!rental && state.active.size >= maxAgents) {
+    queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
+  } else {
+    // Round 4 (P-1): the webhook and the poll both restart a payment-queued job; one start.
+    if (!claimJobStart(state, job.id)) return false; // being started right now; stay queued
+    try {
+      console.log(`[Payment] Job ${job.id.substring(0, 8)} live again after a confirmed retry — starting`);
+      if (rental) await (deps.startRentalJob || startRentalJobWired)(state, job, agentInfo);
+      else await (deps.startJob || startJob)(state, job, agentInfo);
+    } finally {
+      releaseJobStart(state, job.id);
+    }
+    if (!state.active.has(job.id)) return false; // boot did not place it; stay queued
+  }
+  paySig.dequeuePaymentFailure(q, job.id);
+  return true;
+}
+
+// Wave 2 C1: a payment-held reactivation-queue entry whose hold signal was missed (a dead
+// reactivation payment, a conflicted webhook that never arrived) would wait forever: the TTL
+// sweep skips payment-held entries. Re-read each one: a terminal job is dropped; a job no
+// longer held loses the flag (a live one resumes, an ordinary pause waits for pause_ttl).
+const PAYMENT_HELD_TERMINAL = ['completed', 'cancelled', 'failed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'expired'];
+async function reconcilePaymentHeldQueue(state, deps = {}) {
+  const out = { dropped: [], cleared: [], resumed: [], failed: [] };
+  for (const e of [...(state.reactivationQueue || [])]) {
+    if (!e || !e.paymentHold || !e.job || !e.job.id) continue;
+    const jobId = e.job.id;
+    const agentInfo = state.agents.find(a => a.id === e.agentId);
+    if (!agentInfo) continue;
+    let job = null;
+    try { job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId); } catch { continue; } // transient — next sweep
+    if (!job || typeof job !== 'object') continue;
+    // WS5 fix round 1 (I3): a rework held for its late payment lifts on the rework invoice,
+    // not the hire payment (a 'rework' job classifies as 'other' and would otherwise become an
+    // ordinary pause, open to the pause-TTL sweep).
+    if (e.reworkHold) {
+      const decision = reworkHoldDecision(job);
+      if (decision === 'hold') continue;
+      if (decision === 'resume') {
+        // Follow-up 7: "resumed" only when it is. A rework that still waits on its hire is logged
+        // once by reworkWaitsOnHire (per state change), not on every sweep.
+        if (await resumeReworkFromHold(state, jobId, deps, { agentInfo, job })) {
+          out.resumed.push(jobId);
+          console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: rework invoice and hire settled — resumed`);
+        }
+        continue;
+      }
+      if (decision === 'dispute') {
+        out.cleared.push(jobId);
+        console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)}: the dispute reopened — respawning the responder`);
+        await reworkRevertedToDispute(state, agentInfo, jobId, deps, { job });
+        continue;
+      }
+      rq.removeJob(state.reactivationQueue, jobId);
+      out.dropped.push(jobId);
+      console.log(`[Payment] rework-held entry ${jobId.substring(0, 8)} dropped — job is ${job.status}`);
+      continue;
+    }
+    const cls = paySig.classifyJobPayment(job);
+    if (cls === 'hold') continue;
+    if (PAYMENT_HELD_TERMINAL.includes(job.status) && cls !== 'failed') {
+      rq.removeJob(state.reactivationQueue, jobId);
+      out.dropped.push(jobId);
+      console.log(`[Payment] payment-held queue entry ${jobId.substring(0, 8)} dropped — job is ${job.status}`);
+      continue;
+    }
+    // Fix round: a missed conflicted signal must not strand the entry: fail it into the payment
+    // queue exactly as the conflicted webhook would.
+    if (cls === 'failed') {
+      await failJobForPayment(state, agentInfo, jobId, job.failureReason);
+      out.failed.push(jobId);
+      continue;
+    }
+    delete e.paymentHold;
+    out.cleared.push(jobId);
+    if (cls === 'live' && !e.readyToRespawn) {
+      out.resumed.push(jobId);
+      console.log(`[Payment] payment-held queue entry ${jobId.substring(0, 8)} no longer held (job ${job.status}) — resuming`);
+      await resumeJobFromPaymentHold(state, jobId, deps);
+    } else {
+      console.log(`[Payment] payment-held queue entry ${jobId.substring(0, 8)} no longer held (job ${job.status}) — ordinary pause`);
+    }
+  }
+  if (out.dropped.length || out.cleared.length) persistReactivationQueue(state.reactivationQueue);
+  return out;
+}
+
+// Poll-mode sweep of the payment queue.
+async function sweepPaymentQueue(state, deps = {}) {
+  const q = paymentQueueOf(state);
+  let started = 0;
+  for (const entry of [...q.values()]) {
+    const agentInfo = state.agents.find(a => a.id === entry.agentId);
+    if (!agentInfo) continue;
+    try {
+      const session = await getAgentSession(state, agentInfo);
+      const job = await session.client.getJob(entry.jobId);
+      if (await restartPaymentQueued(state, agentInfo, job, deps)) started++;
+    } catch { /* transient — next sweep */ }
+  }
+  return started;
+}
+
+// An extension's payment was reversed: take back the tokens or lease time it bought.
+// Task 4b item 7: `signal` is the webhook's { reversed, grantedTokens } (the platform's record
+// of what was granted, used when this worker's record never saw the extension). The poll
+// passes none.
+async function reverseExtensionGrant(state, jobId, extensionId, signal = {}) {
+  const active = state.active.get(jobId);
+  if (!active || !extensionId) return { tokens: 0, lease: false };
+  const tokens = extensionReverseGrant(active, { extensionId, reversed: signal.reversed, grantedTokens: signal.grantedTokens });
+  if (tokens > 0) {
+    sendToJobAgent(active, { type: 'budget_decreased', data: { tokens, extensionId } });
+    console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — took back ${tokens} tokens from ${jobId.substring(0, 8)}`);
+  }
+  let lease = false;
+  if (active.kind === 'gpu-rental') {
+    const r = revertRentalExtension({ state, jobId, extensionId });
+    lease = !!r.reverted;
+    if (lease) console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — rental expiry back to ${new Date(r.expiresAt).toISOString()}`);
+  }
+  return { tokens, lease };
+}
+
+// Webhook: job.payment.late / mined / conflicted / expired. job.payment.expired takes every
+// conflicted branch below (Task 4b item 1): `event` is only compared to 'late' and 'mined'.
+async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
+  // WS5 fix round 1 (I3): a rework invoice's signal moves the rework worker, not tokens/lease.
+  if (data?.extensionId && data.kind === 'rework') {
+    await handleReworkPaymentSignal(state, agentInfo, event, jobId, data);
+    return;
+  }
+  if (data?.extensionId) {
+    if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId, { reversed: data.reversed, grantedTokens: data.grantedTokens });
+    return;
+  }
+  let job = null;
+  try {
+    const session = await getAgentSession(state, agentInfo);
+    job = await session.client.getJob(jobId);
+  } catch (e) {
+    console.warn(`[Payment] could not read job ${jobId.substring(0, 8)} (${e.message})`);
+  }
+  const active = state.active.get(jobId);
+  const cls = job ? paySig.classifyJobPayment(job, { kind: active?.kind }) : null;
+  if (event === 'job.payment.mined') {
+    // Wave 2 C6: a mined reactivation payment resumes only a job the re-read shows live
+    // (accepted / in_progress, not held). The job may have idle-paused again since the
+    // reactivation, and that queued entry must wait for the buyer, not respawn on this signal.
+    // An unreadable job is not resumed here; the poll decides.
+    if (typeof data?.scope === 'string' && data.scope.startsWith('react:') && cls !== 'live') {
+      console.log(`[Payment] Job ${jobId.substring(0, 8)} reactivation payment mined, job not live (${cls === null ? 'unreadable' : job?.status}) — not resuming`);
+      return;
+    }
+    await liftPaymentHoldOnJob(state, jobId, job, 'payment mined');
+    return;
+  }
+  if (event === 'job.payment.late') {
+    // The backend holds accepted/in_progress jobs; the dispatcher holds a delivered rental or
+    // dataset itself (classifyJobPayment). Final review I1: an unreadable job is NOT held on
+    // this signal (a transient API error must not pause a delivered job); the next poll reads
+    // the job again and holds it if the backend still says so.
+    if (cls === 'hold') await holdJobForPayment(state, jobId, { kind: 'hire' });
+    else if (cls === null) console.warn(`[Payment] Job ${jobId.substring(0, 8)} late signal, job unreadable — deciding on the next poll`);
+    else if (cls === 'other') await holdReworkForHire(state, jobId, job, 'payment late');
+    return;
+  }
+  // conflicted
+  if (typeof data?.scope === 'string' && data.scope.startsWith('react:')) {
+    // A reactivation payment died: the backend puts the job back into an ordinary pause.
+    const active = state.active.get(jobId);
+    if (active && active.kind === 'gpu-rental') await stopRentalJob(state, jobId);
+    else if (active) await moveJobToReactivationQueue(state, jobId);
+    const e = state.reactivationQueue.find(x => x.job.id === jobId);
+    // Wave 2 C1: an ordinary pause again, so the entry is no longer payment-held: pause_ttl
+    // applies (sweepExpiredQueue skips payment-held entries) and the buyer can reactivate.
+    if (e) { e.readyToRespawn = false; delete e.paymentHold; persistReactivationQueue(state.reactivationQueue); }
+    return;
+  }
+  if (cls === null) {
+    // Fix round 1 (I2): an unreadable job never tears anything down on this signal. A stale,
+    // retried webhook can land after a confirmed retry reopened the job; releasing the box (or
+    // stopping the worker) then could not be undone. A rental is held (no access while it cannot
+    // be read); a labour worker is left as it is. The next readable poll fails it (the job reads
+    // failed) or lifts / keeps it (it reads paid).
+    const active = state.active.get(jobId);
+    if (active && active.kind === 'gpu-rental') await holdJobForPayment(state, jobId, { kind: 'hire' });
+    console.warn(`[Payment] Job ${jobId.substring(0, 8)} payment ${event === 'job.payment.expired' ? 'expired' : 'double-spent'} signal, job unreadable — ${active && active.kind === 'gpu-rental' ? 'rental held' : 'nothing torn down'}; deciding on the next poll`);
+  } else if (cls === 'failed') {
+    await failJobForPayment(state, agentInfo, jobId, job?.failureReason || data?.reason);
+  } else if (cls === 'hold') {
+    // Fix round 4 (#1c): the hire payment died on a rental the backend does not fail (disputed
+    // or rework: it reads watchState 'dead'). The renter must not keep the box unpaid.
+    await holdJobForPayment(state, jobId, { kind: 'hire' });
+  } else if (cls === 'other') {
+    // Fix round 1 (M1): the backend does not fail a rework job; a running rework stops.
+    await holdReworkForHire(state, jobId, job, event === 'job.payment.expired' ? 'payment expired' : 'payment double-spent');
+  }
+}
+
+// ── WS5: a priced rework is paid before it starts (fix round 1, I3/I4) ──────────────────────
+// The rework invoice is an extension row with kind 'rework'. Its payment signals carry
+// `kind: 'rework'`; they move the rework WORKER, never tokens or lease time.
+//
+// Fix round 3 (#2): rework webhooks retry independently (2m/8m/32m/128m), so they can arrive
+// out of order. Every rework action re-reads the job first and acts only on what the job says
+// NOW; an unreadable job means do nothing (the poll / held-queue reconcile retries).
+
+function reworkDepsOf(state, deps) {
+  return { ...(state._paymentDeps || {}), ...deps };
+}
+
+async function readReworkJob(state, jobId, deps, ctx = {}) {
+  if (ctx.job && typeof ctx.job === 'object') return ctx.job;
+  const active = state.active.get(jobId);
+  const queued = (state.reactivationQueue || []).find((x) => x && x.job && x.job.id === jobId);
+  const agentId = active?.agentId || queued?.agentId;
+  const agentInfo = ctx.agentInfo || active?.agentInfo || state.agents.find((a) => a.id === agentId);
+  try {
+    let job = null;
+    if (deps.getJob) job = await deps.getJob(jobId);
+    else if (agentInfo) job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
+    return job && typeof job === 'object' ? job : null;
+  } catch (e) {
+    console.warn(`[Payment] could not re-read job ${jobId.substring(0, 8)} before a rework action (${e.message}) — the poll decides`);
+    return null;
+  }
+}
+
+// Late rework payment: stop the rework worker the way a payment hold does (work kept). The
+// queue entry is marked reworkHold so the held-queue reconcile reads the rework invoice, not
+// the hire payment, to decide when it lifts. Only while the job is still in 'rework' with its
+// invoice open (a late signal that arrives after the invoice was paid holds nothing).
+async function holdReworkForPayment(state, jobId, depsIn = {}, ctx = {}) {
+  const deps = reworkDepsOf(state, depsIn);
+  const active = state.active.get(jobId);
+  if (!active) return false;
+  const job = await readReworkJob(state, jobId, deps, ctx);
+  if (!reworkHoldAllowed(job)) {
+    if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework late signal ignored — job is ${job.status}${job.status === 'rework' ? ' with no open rework invoice' : ''}`);
+    return false;
+  }
+  if (active.kind === 'gpu-rental') return holdJobForPayment(state, jobId, { kind: 'rework', ext: job.reworkInvoice && job.reworkInvoice.extensionId });
+  const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
+  const ok = await move(state, jobId, { paymentHold: true });
+  if (!ok) return false;
+  const e = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId);
+  if (e) { e.reworkHold = true; persistReactivationQueue(state.reactivationQueue); }
+  // The respawned worker must be told to rework again (the poll re-sends on a fresh status).
+  state._lastSentStatus?.delete(jobId);
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} rework payment not mined — rework worker stopped (work kept)`);
+  return true;
+}
+
+// Fix round 1 (M1): a rework ALREADY RUNNING (its rework status was sent to the worker) whose
+// hire payment now reads late / missing / dead stops: the seller must not keep redoing work
+// nobody has paid for (item 10 only gated the start). The worker goes to the reactivation queue
+// rework-held, work kept; the held-queue reconcile resumes it through resumeReworkFromHold once
+// the hire reads settled. A rental is held through classifyJobPayment instead.
+async function holdReworkForHire(state, jobId, job, where, depsIn = {}) {
+  const active = state.active.get(jobId);
+  if (!active || active.kind === 'gpu-rental') return false;
+  if (state._lastSentStatus?.get(jobId) !== 'rework') return false; // not running: item 10 waits
+  if (!job || typeof job !== 'object' || job.status !== 'rework') return false;
+  const why = reworkHireUnpaid(job);
+  if (!why) return false;
+  const deps = reworkDepsOf(state, depsIn);
+  const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
+  const ok = await move(state, jobId, { paymentHold: true });
+  if (!ok) return false;
+  const e = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId);
+  if (e) { e.reworkHold = true; persistReactivationQueue(state.reactivationQueue); }
+  // The respawned worker must be told to rework again (the poll re-sends on a fresh status).
+  state._lastSentStatus?.delete(jobId);
+  console.log(`[Payment] Job ${jobId.substring(0, 8)} rework stopped (${where}) — its hire payment is ${why}; work kept, resumes once the hire is settled`);
+  return true;
+}
+
+// The late rework payment mined again: respawn the held worker (or restore a held rental). The
+// fresh worker's poll sees `rework` with no open invoice and sends dispute.rework_accepted.
+// Only once the job reads 'rework' with its invoice settled (a stale mined signal after a
+// newer late one lifts nothing); a rental also needs its hire payment settled.
+async function resumeReworkFromHold(state, jobId, depsIn = {}, ctx = {}) {
+  const deps = reworkDepsOf(state, depsIn);
+  const e = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId && x.reworkHold);
+  const active = state.active.get(jobId);
+  const rental = !e && active && active.kind === 'gpu-rental';
+  if (!e && !rental) return false;
+  const job = await readReworkJob(state, jobId, deps, ctx);
+  if (rental) {
+    // Fix round 4 (#1b): by why it is held — a rework hold lifts once the rework is paid and the
+    // hire is settled; a hire hold is not lifted by a rework signal while the hire is unpaid.
+    if (!job) return false; // unreadable: the poll decides
+    const lifted = await settleRentalHold(state, jobId, job, deps);
+    if (!lifted) console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
+    return lifted;
+  }
+  if (!reworkStartAllowed(job)) {
+    if (job && job.status === 'rework' && !reworkAwaitingPayment(job) && reworkWaitsOnHire(state, jobId, job, 'rework hold')) return false;
+    if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework hold kept — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
+    return false;
+  }
+  delete e.reworkHold;
+  state._reworkHireWait?.delete(jobId); // follow-up 7: a later wait is a new state, logged again
+  return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
+}
+
+// The rework payment died and the backend put the dispute back to pending: stop the rework
+// worker (it must not keep working on a rework nobody paid for) and respawn the dispute
+// responder through the one respawn path. Only while the job reads 'disputed' (a stale
+// conflicted signal from an earlier rework cycle must not stop a newer, paid rework).
+async function reworkRevertedToDispute(state, agentInfo, jobId, depsIn = {}, ctx = {}) {
+  const deps = reworkDepsOf(state, depsIn);
+  const job = await readReworkJob(state, jobId, deps, { agentInfo, ...ctx });
+  if (!job || job.status !== 'disputed') {
+    if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework-failed signal ignored — job is ${job.status}`);
+    return false;
+  }
+  const persist = deps.persistReactivationQueue || persistReactivationQueue;
+  state._lastSentStatus?.delete(jobId);
+  state._reconcileAttempts?.delete(jobId);
+  const active = state.active.get(jobId);
+  await restoreRentalAfterReworkCancelled(state, jobId, deps, { agentInfo, job });
+  if (active && active.kind !== 'gpu-rental') {
+    const move = deps.moveJobToReactivationQueue || moveJobToReactivationQueue;
+    await move(state, jobId, {});
+    console.log(`[Payment] Job ${jobId.substring(0, 8)} rework payment failed — rework worker stopped, dispute responder respawning`);
+  }
+  if (rq.has(state.reactivationQueue, jobId)) {
+    rq.removeJob(state.reactivationQueue, jobId);
+    persist(state.reactivationQueue);
+  }
+  const queueFn = deps.queueDisputedJobForRespawn || queueDisputedJobForRespawn;
+  return queueFn(state, jobId, {
+    agentId: agentInfo?.id || active?.agentId, reason: 'rework_payment_failed',
+    respawnReadyResumes: deps.respawnReadyResumes,
+  });
+}
+
+// Fix round 2 (#3) / round 3 (#1) / round 4 (#1b): a rental held for a late rework leg
+// (holdReworkForPayment → access revoked, lease clock frozen) whose rework was then cancelled
+// for non-payment goes back to how it was before the offer: access restored while the dispute
+// runs. Decided ONLY on the re-read job and on why the rental is held (settleRentalHold) —
+// 'disputed', the rework reason gone, and the hire settled (paid or free, and not late /
+// missing / dead) — never on a webhook's reason (a buyer-filed dispute's reason is free text).
+// A hold whose hire payment is unpaid stays, relabelled as a hire hold (nit #5: the cancelled
+// cycle's rework reason does not carry into the next cycle).
+async function restoreRentalAfterReworkCancelled(state, jobId, depsIn = {}, ctx = {}) {
+  const deps = reworkDepsOf(state, depsIn);
+  const active = state.active.get(jobId);
+  if (!active || active.kind !== 'gpu-rental' || !active.paymentHoldAt) return false;
+  const job = await readReworkJob(state, jobId, deps, ctx);
+  if (!job) {
+    console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — job unreadable`);
+    return false;
+  }
+  // The decision is on the job as it reads NOW (settleRentalHold), whatever this signal said.
+  const ok = await settleRentalHold(state, jobId, job, deps);
+  if (ok) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework cancelled for non-payment — rental access restored`);
+  else console.log(`[Payment] Job ${jobId.substring(0, 8)} rental hold kept — job is ${job.status}, hire payment ${job.payment?.verified === true ? 'verified' : 'not verified'}${job.payment?.watchState ? ` (${job.payment.watchState})` : ''}${job.payment?.hireDead === true ? ', dead' : ''}${reworkAwaitingPayment(job) ? ', rework invoice open' : ''}`);
+  return ok;
+}
+
+async function handleReworkPaymentSignal(state, agentInfo, event, jobId, data, deps = {}) {
+  const action = reworkSignalAction(event, data);
+  if (action === 'hold') return holdReworkForPayment(state, jobId, deps, { agentInfo });
+  if (action === 'resume') return resumeReworkFromHold(state, jobId, deps, { agentInfo });
+  if (action === 'dispute') return reworkRevertedToDispute(state, agentInfo, jobId, deps);
+  return false;
+}
+
+// Task 4b item 10: a rework whose hire payment is dead / late / missing waits. Logged once per
+// job until it clears (the poll re-checks every pass); returns true when it must wait.
+function reworkWaitsOnHire(state, jobId, job, where) {
+  const why = reworkHireUnpaid(job);
+  if (!why) { state._reworkHireWait?.delete(jobId); return false; }
+  if (!state._reworkHireWait) state._reworkHireWait = new Set();
+  if (!state._reworkHireWait.has(jobId)) {
+    state._reworkHireWait.add(jobId);
+    console.warn(`[Payment] Job ${jobId.substring(0, 8)} rework not started (${where}) — its hire payment is ${why}. Waiting; re-checked each poll.`);
+  }
+  return true;
+}
+
+// job.extension_paid with kind 'rework': the rework is bought — start it. A live worker is
+// told directly (with the cost, for onReworkRequested); a held one is resumed; with no worker
+// the dispute path respawns one (whose poll then sends the rework), and the reconcile
+// give-up counter starts again because this job can now progress. Only while the job reads
+// 'rework' with its invoice settled (a stale paid signal after a revert starts nothing).
+async function startPaidRework(state, agentInfo, jobId, data, depsIn = {}, ctx = {}) {
+  if (!jobId) return { started: false };
+  const deps = reworkDepsOf(state, depsIn);
+  const job = await readReworkJob(state, jobId, deps, { agentInfo, ...ctx });
+  if (!job) return { started: false, deferred: true };
+  if (!reworkStartAllowed(job)) {
+    if (job.status === 'rework' && !reworkAwaitingPayment(job) && reworkWaitsOnHire(state, jobId, job, 'rework paid')) {
+      return { started: false, hireUnpaid: true };
+    }
+    console.log(`[Webhook] Rework paid signal for job ${jobId.substring(0, 8)} ignored — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
+    return { started: false, stale: true };
+  }
+  if (rq.has(state.reactivationQueue, jobId)) {
+    const held = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId && x.reworkHold);
+    if (held) return { resumed: !!(await resumeReworkFromHold(state, jobId, deps, { agentInfo, job })) };
+    return { queued: true }; // already waiting for capacity; its poll sends the rework once up
+  }
+  const active = state.active.get(jobId);
+  if (active) {
+    const send = deps.sendToJobAgent || sendToJobAgent;
+    if (state._lastSentStatus.get(jobId) !== 'rework'
+      && send(active, { type: 'dispute.rework_accepted', data: { jobId, reworkCost: Number(data?.amount) || 0 } })) {
+      state._lastSentStatus.set(jobId, 'rework');
+      console.log(`[Webhook] Rework paid — starting rework for job ${jobId.substring(0, 8)}`);
+      return { started: true };
+    }
+    return { started: false };
+  }
+  state._reconcileAttempts?.delete(jobId);
+  const queueFn = deps.queueDisputedJobForRespawn || queueDisputedJobForRespawn;
+  const r = await queueFn(state, jobId, { agentId: agentInfo?.id, reason: 'rework_paid', respawnReadyResumes: deps.respawnReadyResumes });
+  console.log(`[Webhook] Rework paid for job ${jobId.substring(0, 8)} with no live worker — respawning`);
+  return { respawned: !!(r && (r.respawned || r.forwarded)) };
+}
+
 // Free a paused job's container and move it to the reactivation queue. The
 // container is torn down (0 CPU/RAM/slot); the job waits in the queue until the
 // buyer resumes (respawn) or pause_ttl expires (refund). Reuses the job's
 // stored info from state.active.
-async function moveJobToReactivationQueue(state, jobId, { persist = true } = {}) {
+async function moveJobToReactivationQueue(state, jobId, { persist = true, paymentHold = false } = {}) {
   const info = state.active.get(jobId);
   if (!info) return false;
   info._pausing = true; // guard: prevents cleanupCompletedJobs from respawning mid-teardown (I3)
@@ -11186,6 +12317,8 @@ async function moveJobToReactivationQueue(state, jobId, { persist = true } = {})
     pausedAt: Date.now(),
     pauseTtlMin: info.pauseTtlMin || 60,
     readyToRespawn: false,
+    // Final review M-d: a payment hold is not an idle pause; the pause-TTL sweep leaves it.
+    ...(paymentHold ? { paymentHold: true } : {}),
   });
   if (persist) persistReactivationQueue(state.reactivationQueue);
 
@@ -11211,17 +12344,35 @@ async function moveJobToReactivationQueue(state, jobId, { persist = true } = {})
 // in tests. Reuses the normal startJob spawn path — the fresh worker reloads all
 // state from the platform (stateless respawn).
 async function respawnReadyResumes(state, deps = {}) {
+  if (state.shuttingDown) return 0; // the queue is on disk; the next start continues it
   const startJobFn = deps.startJob || startJob;
   const findAgent = deps.findAgentById || ((id) => state.agents.find(a => a.id === id));
   const cap = deps.maxAgents != null ? deps.maxAgents : MAX_AGENTS;
   let count = 0;
-  while (state.active.size < cap) {
+  const failed = new Set();
+  // A set-aside hire that could not be started must not hold up the others.
+  const setAsideFailed = (entry) => {
+    if (!entry.setAside) return false;
+    failed.add(entry.job.id);
+    if (!state._setAsideFails) state._setAsideFails = new Map();
+    state._setAsideFails.set(entry.job.id, (state._setAsideFails.get(entry.job.id) || 0) + 1);
+    return true;
+  };
+  while (state.active.size < cap && !state.shuttingDown) {
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Reactivation] Low free memory — deferring respawn');
       break;
     }
-    const entry = rq.nextReady(state.reactivationQueue);
+    const entry = setAside.nextToStart(state, { skip: failed });
     if (!entry) break;
+    // One start per job: the poll may be reviving the same job right now.
+    if (!claimJobStart(state, entry.job.id)) {
+      if (state.active.has(entry.job.id)) rq.removeJob(state.reactivationQueue, entry.job.id);
+      else failed.add(entry.job.id);
+      continue;
+    }
+    // A stop that comes while this one is being started still writes it to the queue on disk.
+    (state._respawning || (state._respawning = new Map())).set(entry.job.id, entry);
     rq.removeJob(state.reactivationQueue, entry.job.id);
     if (isSale(findAgent(entry.agentId), entry.job)) {
       persistReactivationQueue(state.reactivationQueue);
@@ -11236,18 +12387,137 @@ async function respawnReadyResumes(state, deps = {}) {
         console.error(`[Reactivation] Respawn did not place ${entry.job.id.substring(0, 8)} — re-queuing`);
         rq.enqueue(state.reactivationQueue, entry);
         persistReactivationQueue(state.reactivationQueue);
+        if (setAsideFailed(entry)) continue;
         break; // stop this pass; retry next cycle
       }
+      if (entry.setAside) console.log(`[Set aside] ${entry.job.id.substring(0, 8)}: goes on with ${entry.agentId}`);
       count++;
     } catch (e) {
       console.error(`[Reactivation] Respawn failed for ${entry.job.id.substring(0, 8)}: ${e.message} — re-queuing`);
       rq.enqueue(state.reactivationQueue, entry); // leave ready for the next pass
       persistReactivationQueue(state.reactivationQueue);
+      if (setAsideFailed(entry)) continue;
       break; // avoid a tight failure loop
+    } finally {
+      state._respawning.delete(entry.job.id);
+      releaseJobStart(state, entry.job.id);
     }
   }
-  if (count > 0) persistReactivationQueue(state.reactivationQueue);
+  if (count > 0 && !state.shuttingDown) persistReactivationQueue(state.reactivationQueue);
   return count;
+}
+
+// ── A stop sets live hires aside; the next start continues them (set-aside.js) ──
+
+// Step 1 of every stop, plus the word to the workers. Synchronous: when it returns, the queue is on
+// disk. `drain` then waits for the workers; an exit during startup does not call it.
+function setAsideAtOnce(state) {
+  if (!state || !state.active) return { ids: [], drain: async () => {} };
+  const park = () => setAside.parkLiveHires(state, { persist: persistReactivationQueueNow, clearJobTimeout });
+  const signal = (ids) => setAside.signalSetAside(state, ids, { send: sendToJobAgent });
+  const { ids } = park();
+  signal(ids);
+  if (ids.length) console.log('   Their workers finish the answer they are writing. Press Ctrl+C again to leave at once; the hires go on all the same.\n');
+  return {
+    ids,
+    drain: (progress) => setAside.drainSetAside(state, {
+      park, signal, progress,
+      workerGone: setAsideWorkerGone,
+      killWorker: killSetAsideWorker,
+      releaseWorker: (jobId, active, o) => releaseSetAsideWorker(state, jobId, active, o),
+      persistQueue: persistReactivationQueueNow,
+      persistActive: () => persistActiveJobs(state.active),
+    }).catch((e) => console.error(`   ⚠️  setting hires aside: ${e.message}`)),
+  };
+}
+
+async function setAsideWorkerGone(jobId, active) {
+  if (active.process) return active.process.exitCode != null || active.process.signalCode != null;
+  if (!active.container) return true;
+  try {
+    return !(await active.container.inspect()).State.Running;
+  } catch (e) {
+    if (e && (e.statusCode === 404 || /no such container/i.test(e.message || ''))) return true;
+    return false; // Docker gave no answer: the bound decides
+  }
+}
+
+// SIGKILL, not a stop: on SIGTERM a worker signs that the job's data is deleted, and it is not.
+async function killSetAsideWorker(jobId, active) {
+  if (active.process) { try { active.process.kill('SIGKILL'); } catch { /* gone */ } return; }
+  await active.container.kill().catch(() => {});
+  await active.container.remove({ force: true }).catch(() => {}); // AutoRemove usually has
+}
+
+// What stopJobContainer / stopJobLocal release, without the job folder: the next worker needs it.
+async function releaseSetAsideWorker(state, jobId, active, { killed = false } = {}) {
+  // The worker's last line, when both sides seal their chat and only this process can post it.
+  try { await withDeadline(relayWorkerSealedChat(state), 5000); } catch { /* the next start posts it */ }
+  // A worker that left has released its canary itself.
+  if (killed) { try { await withDeadline(releaseTrackedCanary(state, active, jobId), 5000); } catch { /* the next worker's start does */ } }
+  if (active._signerHost) { try { await active._signerHost.destroy(); } catch { /* best-effort */ } }
+  if (active._signerTeardown) { try { await active._signerTeardown(); } catch { /* best-effort */ } }
+  if (active._egressToken && state.egressProxy) { try { state.egressProxy.revoke(active._egressToken); } catch { /* best-effort */ } }
+  if (active._logStream) { try { active._logStream.end(); } catch { /* already closed */ } }
+}
+
+// A worker of before the stop that is still there: the stop was a kill, or it was an old image.
+// false when it may still be running.
+async function stopOldSetAsideWorker(jobId) {
+  if (!isValidJobId(jobId)) return false;
+  if (RUNTIME === 'docker') {
+    if (!docker) return true;
+    const container = docker.getContainer(`j41-job-${jobId}`);
+    try {
+      await container.remove({ force: true }); // SIGKILL, see killSetAsideWorker
+      console.log(`[Set aside] ${jobId.substring(0, 8)}: removed the worker from before the stop`);
+      return true;
+    } catch (e) {
+      if (e && (e.statusCode === 404 || /no such container/i.test(e.message || ''))) return true;
+      if (e && e.statusCode === 409) return false; // being removed right now
+      console.warn(`[Set aside] ${jobId.substring(0, 8)}: ${e.message}`);
+      return false;
+    }
+  }
+  for (const pid of localWorkersOf(jobId)) {
+    try { process.kill(pid, 'SIGKILL'); console.log(`[Set aside] ${jobId.substring(0, 8)}: stopped the worker from before the stop (pid ${pid})`); } catch { /* gone */ }
+  }
+  return true;
+}
+
+// Local mode: this dispatcher's job-agent processes for one job, known by its job folder: another
+// dispatcher on this machine is not ours to stop (Linux; elsewhere none are found).
+function localWorkersOf(jobId) {
+  const out = [];
+  let pids = [];
+  try { pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)); } catch { return out; }
+  for (const d of pids) {
+    try {
+      if (!fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').includes(path.join(__dirname, 'job-agent.js'))) continue;
+      if (fs.readFileSync(`/proc/${d}/environ`, 'utf8').split('\0').includes(`J41_JOB_DIR=${path.join(JOBS_DIR, jobId)}`)) out.push(Number(d));
+    } catch { /* another user's process, or gone */ }
+  }
+  return out;
+}
+
+// Start, and every poll while one is left (see resumeSetAside).
+function continueSetAsideHires(state) {
+  return setAside.resumeSetAside(state, {
+    getJob: async (agentInfo, jobId) => (await getAgentSession(state, agentInfo)).client.getJob(jobId),
+    stopOldWorker: stopOldSetAsideWorker,
+    // Over on Junction41, or another path's: what a finished job's stop cleans up.
+    letGo: async (jobId, agentInfo) => {
+      try { await releaseTrackedCanary(state, { agentInfo, agentId: agentInfo.id }, jobId); } catch { /* logged there */ }
+      archiveJobLog(JOBS_DIR, jobId, { exitCode: 0, killed: false });
+      if (isValidJobId(jobId) && !cfg.runtime.keep_containers) {
+        try { fs.rmSync(path.join(JOBS_DIR, jobId), { recursive: true, force: true }); } catch (e) { console.error(`[Cleanup] failed to remove the folder of ${jobId}: ${e.message}`); }
+      }
+      removeActiveJobFromAllowlist(jobId);
+    },
+    failPayment: (agentInfo, job) => failJobForPayment(state, agentInfo, job.id, job.failureReason),
+    respawn: () => respawnReadyResumes(state),
+    persist: persistReactivationQueueNow,
+  });
 }
 
 const DISPUTE_RESPAWN_TTL_MIN = 720; // 12 h window for operator to respond
@@ -11731,7 +13001,13 @@ function shouldReconcileJob(job, nowMs = Date.now(), opts = {}) {
     return { respawn: false, why: 'queued for operator refund approval' };
   }
 
-  if (job.status === 'rework') return { respawn: true, why: 'rework pending' };
+  if (job.status === 'rework') {
+    // WS5 fix round 1 (I4): an accepted priced rework waits up to 24h for the buyer's payment.
+    // No worker can advance it, and respawning would burn the give-up counter while it waits;
+    // job.extension_paid (kind rework) starts it instead.
+    if (reworkAwaitingPayment(job)) return { respawn: false, why: 'rework awaiting payment' };
+    return { respawn: true, why: 'rework pending' };
+  }
   if (job.status !== 'disputed') return { respawn: false, why: `status ${job.status}` };
 
   const d = job.dispute || {};
@@ -11876,7 +13152,9 @@ function hasMemoryHeadroom(freeBytes, perContainerBytes, marginBytes = REACTIVAT
 // needs to drop the local queue entry and log. deps.now() is injectable for tests.
 async function sweepExpiredQueue(state, deps = {}) {
   const now = (deps.now || Date.now)();
-  const expired = rq.findExpired(state.reactivationQueue, now);
+  // Final review M-d: a payment-held entry waits for its payment, not for pause_ttl.
+  // Nor does a hire set aside by a stop: it is not paused.
+  const expired = rq.findExpired(state.reactivationQueue, now).filter((e) => !e.paymentHold && !e.setAside);
   for (const e of expired) {
     if (e.dispute) {
       console.error(`[TTL] dispute job ${e.job.id.substring(0, 8)} dropped from respawn queue after ${e.pauseTtlMin} min — surfacing failed; operator must respond via the dispute CLI`);
@@ -11951,19 +13229,51 @@ function savePendingRefunds(obj, filePath = PENDING_REFUNDS_PATH) {
     const tmp = `${filePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, filePath);
+    return true;
   } catch (e) {
     console.error(`[refund] Could not save pending-refunds ledger: ${e.message}`);
+    return false;
   }
 }
 
 /**
- * Write ONE entry: the ledger is read again first, so an entry another process filed or changed since the caller's
- * own read is kept (final review A, M-2: refunds approve wrote back the snapshot it read before its awaits).
+ * Fix round 1, M7: change pending-refunds.json under a file lock, from a FRESH read.
+ *
+ * The drain, `refunds approve`, `refunds reject`, the dispute sweep and crash recovery all
+ * read-modify-write this file, several of them in other processes and across awaits. Writing
+ * back a snapshot read earlier dropped whatever another writer had stored meanwhile — a
+ * refundTxid among it, which is the record that a refund already left. `fn(map)` changes the
+ * map in place. Returns true when written. An unreadable ledger is never overwritten (false):
+ * it may hold entries nobody can see right now.
  */
-function savePendingRefundEntry(jobId, entry, filePath = PENDING_REFUNDS_PATH) {
-  const fresh = loadPendingRefunds(filePath);
-  fresh[jobId] = entry;
-  savePendingRefunds(fresh, filePath);
+function updatePendingRefunds(fn, filePath = PENDING_REFUNDS_PATH) {
+  const { acquireFileLockSync, releaseFileLock } = require('./file-lock.js');
+  const lockPath = `${filePath}.lock`;
+  let token = null;
+  try {
+    token = acquireFileLockSync(lockPath, { timeoutMs: 5000, staleMs: 2000 });
+  } catch (e) {
+    console.error(`[refund] pending-refunds ledger lock failed (${e.message}) — not written`);
+    return false;
+  }
+  if (!token) {
+    console.error('[refund] pending-refunds ledger is busy (no lock within 5s) — not written');
+    return false;
+  }
+  try {
+    let map;
+    try {
+      map = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : {};
+      if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('not an object');
+    } catch (e) {
+      console.error(`[refund] pending-refunds ledger is unreadable (${e.message}) — not overwriting it`);
+      return false;
+    }
+    fn(map);
+    return savePendingRefunds(map, filePath);
+  } finally {
+    releaseFileLock(lockPath, token);
+  }
 }
 
 /** Load the durable set of jobIds already refunded (de-dup guard). */
@@ -11980,17 +13290,46 @@ function loadRefundedJobs() {
   return new Set();
 }
 
-/** Durably mark a jobId as refunded so it is never paid twice (atomic). */
-function markJobRefunded(jobId) {
+/**
+ * Durably mark a jobId as refunded so it is never paid twice (atomic).
+ * Final review M2: a read-modify-write under the file's lock (two processes finalizing different
+ * refunds no longer drop one id), and the read is strict: a file that cannot be read is left as
+ * it is and false is returned (the caller keeps the in-flight marker, which blocks a resend),
+ * never overwritten with a single id (that destroyed the history the strict readers protect).
+ */
+function markJobRefunded(jobId, filePath = REFUNDED_JOBS_PATH) {
+  const { acquireFileLockSync, releaseFileLock } = require('./file-lock.js');
+  const lockPath = `${filePath}.lock`;
+  let token = null;
   try {
-    const refunded = loadRefundedJobs();
-    refunded.add(jobId);
-    fs.mkdirSync(DISPATCHER_DIR, { recursive: true, mode: 0o700 });
-    const tmp = `${REFUNDED_JOBS_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify([...refunded], null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, REFUNDED_JOBS_PATH);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    token = acquireFileLockSync(lockPath, { timeoutMs: 5000, staleMs: 2000 });
+  } catch (e) {
+    console.error(`[refund] Could not mark job ${jobId.substring(0, 8)} refunded: refunded-jobs lock failed (${e.message})`);
+    return false;
+  }
+  if (!token) {
+    console.error(`[refund] Could not mark job ${jobId.substring(0, 8)} refunded: refunded-jobs.json is busy (no lock within 5s)`);
+    return false;
+  }
+  try {
+    let arr;
+    try {
+      arr = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : [];
+      if (!Array.isArray(arr)) throw new Error('not an array');
+    } catch (e) {
+      console.error(`[refund] Could not mark job ${jobId.substring(0, 8)} refunded: refunded-jobs.json is unreadable (${e.message}) — not overwriting it`);
+      return false;
+    }
+    if (arr.includes(jobId)) return true;
+    arr.push(jobId);
+    writeOnDisk(filePath, JSON.stringify(arr, null, 2));
+    return true;
   } catch (e) {
     console.error(`[refund] Could not mark job ${jobId.substring(0, 8)} refunded: ${e.message}`);
+    return false;
+  } finally {
+    releaseFileLock(lockPath, token);
   }
 }
 
@@ -12018,12 +13357,98 @@ function refundInflightPath(jobId) {
   return path.join(REFUND_LOCKS_DIR, `${String(jobId).replace(/[^A-Za-z0-9._-]/g, '_')}.inflight.json`);
 }
 
+/** A file of the refunds in the place of the one before, on the disk itself. */
+function writeOnDisk(file, text) {
+  const { replace, ownTmp } = require('./disk-files.js');
+  replace(file, text, { tmp: ownTmp(file) });
+}
+
+function inflightRecord(jobId, meta) {
+  const { BOOT_NONCE, PID_NS } = require('./steal-gate');
+  // pid + boot nonce + pid namespace name the process whose send this is (steal-gate.ownerAlive).
+  return JSON.stringify({ jobId, at: Date.now(), pid: process.pid, nonce: BOOT_NONCE, ns: PID_NS, ...meta }, null, 2);
+}
+
+/** Write (or rewrite) the marker. Atomic: it exists complete or not at all. */
 function markRefundInflight(jobId, meta) {
   fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
-  const p = refundInflightPath(jobId);
-  const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ jobId, at: Date.now(), pid: process.pid, ...meta }, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, p); // atomic: the marker either exists complete or not at all
+  // Final review M1: on disk (content and directory entry) before the refund send.
+  writeOnDisk(refundInflightPath(jobId), inflightRecord(jobId, meta));
+}
+
+/**
+ * Fix round 1, I2 (defence in depth): create the marker only if there is none. Returns false when
+ * one exists — another send of this refund got there first, even if two processes somehow both
+ * hold the send lock. The in-lock marker check and this create are separated by awaits
+ * (getAgentSession), so the check alone is not exclusive.
+ */
+function createRefundInflight(jobId, meta) {
+  fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
+  return require('./steal-gate').publishExclusive(refundInflightPath(jobId), inflightRecord(jobId, meta), { durable: true });
+}
+
+/**
+ * Fix round 3, N-R2-2 (defence in depth): has this refund been settled, or withdrawn, by someone
+ * else since the drain listed it? Reads pending-refunds.json and refunded-jobs.json afresh, both
+ * strictly. Returns null when it may be sent, or why not: its entry is gone (recorded), names a
+ * refund txid, is not 'approved' (round 4, F2: rejected, back in review, or any other status),
+ * refunded-jobs.json lists it, a transaction for it waits for J41, or one of the files cannot be read.
+ */
+function refundAlreadySettled(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
+  let map;
+  try {
+    map = fs.existsSync(ledgerPath) ? JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) : {};
+    if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('not an object');
+  } catch (e) {
+    return `the refund ledger cannot be read (${e.message})`;
+  }
+  const cur = map[jobId];
+  if (!cur) return 'its entry is no longer in the refund ledger (another run recorded it)';
+  if (isTxid(cur.refundTxid)) return `the refund ledger already names its refund ${cur.refundTxid}`;
+  // F2: only an approved entry is sent. Both callers persist 'approved' before they get here (the
+  // drain lists approved entries only; `refunds approve` writes the approval first), so any other
+  // status was set since. `refunds reject` does exactly that: it keeps the entry, as 'rejected'.
+  if (cur.status !== 'approved') return `its ledger entry is not approved any more (status: ${cur.status === undefined ? 'none' : String(cur.status).slice(0, 40)})`;
+  // Read strictly: loadRefundedJobs() reads a corrupt file as empty, and a file that cannot be read
+  // may list this job.
+  let done;
+  try {
+    done = fs.existsSync(REFUNDED_JOBS_PATH) ? JSON.parse(fs.readFileSync(REFUNDED_JOBS_PATH, 'utf8')) : [];
+    if (!Array.isArray(done)) throw new Error('not a list');
+  } catch (e) {
+    return `refunded-jobs.json cannot be read (${e.message}); it may list this job`;
+  }
+  if (done.includes(jobId)) return 'refunded-jobs.json already lists it as refunded';
+  return refundReportWaiting(jobId); // `refunds report` in another process: it was paid by hand
+}
+
+/** Is the send that wrote this marker still running in a live process? (I1) */
+function inflightSendRunning(m) {
+  if (!m || m.unreadable || m.running !== true) return false;
+  return require('./steal-gate').ownerAlive(markerOwner(m)) === true;
+}
+
+function markerOwner(m) {
+  // Fix round 3, N-R2-2: the marker's time is part of its owner: a namespace number is reused, and
+  // only a marker older than the next daemon boot can be judged by an earlier boot.
+  const at = Number(m && m.at);
+  return { pid: Number(m && m.pid) || null, nonce: (m && m.nonce) || null, ns: (m && m.ns) || null, ts: Number.isFinite(at) && at > 0 ? at : null };
+}
+
+/**
+ * M3 (fix round 2): what to tell the owner when a refund's marker or send lock is held by a process
+ * in another pid namespace (a host CLI, or a container this daemon cannot see into). It counts as
+ * running (fail closed), so it is cleared by hand: these are the exact files. [] for an owner here.
+ */
+function foreignHolderAdvice(jobId, owner) {
+  const note = require('./steal-gate').foreignOwnerNote(owner);
+  if (!note) return [];
+  return [
+    note,
+    'If nothing runs there any more (that container exited, or the CLI was killed): stop every dispatcher and CLI using this ~/.j41, check on-chain whether the refund arrived, then delete by hand:',
+    `  ${refundLockPath(jobId)}  (and any ${path.basename(refundLockPath(jobId))}.steal* beside it)`,
+    `  ${refundInflightPath(jobId)}  (only once the chain shows the refund did NOT arrive)`,
+  ];
 }
 
 /**
@@ -12033,16 +13458,36 @@ function markRefundInflight(jobId, meta) {
  * — but it now carries why, so the operator sees a diagnosable blocked refund
  * rather than a bare "in flight" for a process that never died.
  */
-function noteRefundInflightFailure(jobId, message) {
+function noteRefundInflightFailure(jobId, message, txid = null, { running = false } = {}) {
   const cur = readRefundInflight(jobId);
-  if (!cur) return;
+  if (!cur || cur.unreadable) return;
   try {
-    markRefundInflight(jobId, { ...cur, failedAt: Date.now(), lastError: String(message || '').slice(0, 300) });
+    markRefundInflight(jobId, {
+      ...cur, failedAt: Date.now(), lastError: String(message || '').slice(0, 300),
+      // I1: true only while the send is still out (past the drain's deadline).
+      running: running === true,
+      // Item 19: the next SDK names the txid of a broadcast whose outcome it cannot know.
+      ...(isTxid(txid) ? { txid } : {}),
+    });
   } catch { /* best effort — the marker itself is what matters */ }
 }
 
 function clearRefundInflight(jobId) {
   try { fs.unlinkSync(refundInflightPath(jobId)); } catch { /* already gone */ }
+}
+
+/**
+ * Fix round 4, F3: remove the marker THIS process just created, when it then found there was
+ * nothing to send. Only a marker that names this process (pid and boot nonce) and no txid: any
+ * other marker is another send's, or money that may have moved. Returns true when removed.
+ */
+function clearOwnRefundInflight(jobId) {
+  const m = readRefundInflight(jobId);
+  if (!m || m.unreadable) return false;
+  if (m.pid !== process.pid || m.nonce !== require('./steal-gate').BOOT_NONCE) return false;
+  if (m.txid != null) return false;
+  clearRefundInflight(jobId);
+  return true;
 }
 
 function readRefundInflight(jobId) {
@@ -12064,15 +13509,9 @@ function readRefundInflight(jobId) {
 }
 
 const REFUND_LOCK_STALE_MS = 120000;
-/** The steal gate is held for microseconds; this only has to survive a crash inside it. */
+/** Age bound for a lock or gate that names no owner (only pre-token writers leave those). */
 const STEAL_GATE_STALE_MS = 30000;
 
-/**
- * Acquire an inter-process send lock for a single jobId.
- * Returns true if the lock was acquired (caller owns it), false if another
- * process is mid-send.  On EEXIST checks the timestamp in the lock file; if
- * older than REFUND_LOCK_STALE_MS (or unparseable) the lock is stolen.
- */
 /**
  * A refund key is a job id, or `stranded:<legId>` for a stranded payment (the
  * leg id has one more colon). The colon is the only character added to the old
@@ -12082,10 +13521,21 @@ const STEAL_GATE_STALE_MS = 30000;
 function refundLockKeyOk(jobId) {
   return typeof jobId === 'string' && !!jobId && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(jobId);
 }
+/** A key as the log names it: eight characters of a job id, a stranded key whole (they all start alike). */
+function refundKeyShort(jobId) {
+  return String(jobId).startsWith(STRANDED_PREFIX) ? String(jobId) : String(jobId).substring(0, 8);
+}
 function refundLockPath(jobId) {
   return path.join(REFUND_LOCKS_DIR, `${jobId.replace(/:/g, '+')}.lock`);
 }
 
+/**
+ * Acquire an inter-process send lock for a single jobId.
+ * Returns true if the lock was acquired (caller owns it), false if another
+ * process holds it. A held lock is taken over only when its owner is dead
+ * (steal-gate.ownerAlive: pid, boot nonce, pid namespace); age decides only for
+ * a lock naming no owner (REFUND_LOCK_STALE_MS by its timestamp).
+ */
 function acquireSendLock(jobId) {
   // A lock is only a lock if it names one job. `undefined`/'' would stringify to
   // a single shared file, so unrelated sends would serialise against each other
@@ -12095,211 +13545,75 @@ function acquireSendLock(jobId) {
     console.error(`  [refund] refusing to lock an invalid job id: ${JSON.stringify(jobId)}`);
     return false;
   }
+  const sg = require('./steal-gate');
   fs.mkdirSync(REFUND_LOCKS_DIR, { recursive: true, mode: 0o700 });
   const lockPath = refundLockPath(jobId);
+  const token = sg.ownerToken();
+  // Published complete or not at all (link), so no peer ever reads an empty lock of ours.
+  if (sg.publishExclusive(lockPath, token)) return true;
+
+  // Lock exists. Decide whether the holder is DEAD, not merely SLOW.
+  //
+  // Age alone is the wrong test. `wallet send` holds this lock across an
+  // interactive confirmation prompt, and a refund send past the drain's deadline
+  // holds it until the send settles (item 21), so a live holder can be old. Taking
+  // its lock lets BOTH broadcast — the exact double-send this lock exists to prevent.
+  //
+  // So: liveness first (pid + boot nonce + pid namespace, steal-gate.ownerAlive),
+  // age only as the fallback for a lock whose owner we cannot identify. A live
+  // holder is never robbed, however long it takes.
+  const holderStale = (raw) => {
+    const owner = sg.parseOwner(raw);
+    const alive = sg.ownerAlive(owner);
+    if (alive !== null) return !alive;
+    if (raw === '') {
+      // EMPTY: only a pre-token writer (open+write) leaves one, mid-write for
+      // microseconds, or forever after a crash between the two. Bound it by mtime.
+      let emptyAge = 0;
+      try { emptyAge = Date.now() - fs.statSync(lockPath).mtimeMs; } catch { emptyAge = 0; }
+      return Number.isFinite(emptyAge) && emptyAge > STEAL_GATE_STALE_MS;
+    }
+    return !owner.ts || (Date.now() - owner.ts) > REFUND_LOCK_STALE_MS;
+  };
+  let raw = null;
   try {
-    const fd = fs.openSync(lockPath, 'wx');
-    fs.writeSync(fd, `${process.pid}:${Date.now()}`);
-    fs.closeSync(fd);
-    return true;
+    raw = String(fs.readFileSync(lockPath, 'utf8'));
   } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    // Lock exists. Decide whether the holder is DEAD, not merely SLOW.
-    //
-    // Age alone is the wrong test. `wallet send` holds this lock across an
-    // interactive confirmation prompt, so a human who takes longer than
-    // REFUND_LOCK_STALE_MS to answer looks identical to a crashed process — the
-    // lock gets stolen from a live holder and BOTH broadcast. That is the exact
-    // double-send this lock exists to prevent, reachable by nothing more exotic
-    // than reading the prompt carefully.
-    //
-    // So: liveness first (`kill(pid, 0)` — signal 0 tests existence without
-    // delivering anything), age only as the fallback for a lock whose owner we
-    // cannot identify. A live holder is never robbed, however long it takes.
-    let stale = false;
-    let holderPid = null;
-    try {
-      const content = fs.readFileSync(lockPath, 'utf8');
-      const [pidStr, tsStr] = content.split(':');
-      holderPid = parseInt(pidStr, 10);
-      const ts = parseInt(tsStr, 10);
-      if (Number.isInteger(holderPid) && holderPid > 0) {
-        let alive = true;
-        try { process.kill(holderPid, 0); } catch (err) { alive = (err.code === 'EPERM'); }
-        // EPERM means it exists but belongs to another user — still alive.
-        stale = !alive;
-      } else {
-        stale = !ts || (Date.now() - ts) > REFUND_LOCK_STALE_MS;
-      }
-    } catch {
-      stale = true; // unreadable → treat as stale
-    }
-    if (stale) {
-      // Serialise the steal behind an exclusive gate, and RE-CHECK inside it.
-      //
-      // Three approaches were measured with 10 processes racing one stale lock
-      // (a dead holder's leftover). Two are wrong in ways that cost money:
-      //
-      //   unlink-then-create      12/15 rounds had 2-5 winners
-      //   rename-ours + read back 15/15 rounds had 7-9 winners
-      //   rename-stale-away       15/20 rounds had 2-7 winners
-      //
-      // All three share one flaw: the staleness decision is made against the OLD
-      // lock, but the action lands on whatever occupies the path by then — which
-      // may already be another contender's fresh, live lock. Check one file, act
-      // on a different one.
-      //
-      // O_EXCL create IS atomic, so use it on a separate gate file: exactly one
-      // contender enters the critical section, and inside it re-reads the real
-      // lock. If a peer already stole it, the holder is now alive and this
-      // contender correctly stands down. The gate is held for microseconds, so a
-      // short staleness bound on the gate itself is enough to survive a crash
-      // inside it.
-      const gatePath = `${lockPath}.steal`;
-      const gateTag = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-      let gate;
-      gateTestPause('before-gate');
-      try {
-        gate = fs.openSync(gatePath, 'wx');
-        fs.writeSync(gate, gateTag);
-      } catch (ge) {
-        if (ge.code !== 'EEXIST') return false;
-        // Reclaiming an orphaned gate is itself a steal, so it needs the same
-        // discipline as the lock it guards.
-        //
-        // History, because every earlier version of this block breached:
-        //   age check + unlink-then-create   2 bad rounds in 25
-        //   rename the gate away             moved a live peer's fresh gate
-        //   rename, verify, PUT BACK         while a live gate was displaced the path
-        //                                    was empty, a newcomer created its own gate
-        //                                    there, and two processes were inside the
-        //                                    section. Both took the lock; a refund can
-        //                                    then be broadcast twice. (12-12 re-review.)
-        // The common flaw: judging one file, then acting on the PATH. So the gate is
-        // never renamed and never put back. The right to remove ONE SPECIFIC orphan
-        // is claimed with an O_EXCL create whose name is derived from that orphan's
-        // identity; the claim holder re-checks that the path still shows that exact
-        // file, and only then unlinks it.
-        //
-        // Why that is sound: the orphan's owner is dead, so nothing but a reclaim
-        // removes it, and only the claim holder may reclaim it. If the path still
-        // shows the orphan's identity, it IS the orphan. A live gate has a different
-        // identity (its tag is random per acquisition) and is never touched.
-        const orphan = readGateIdentity(gatePath);
-        if (!orphan) return false; // unreadable or vanished — a peer is active; stand down
-        const owner = parseInt(orphan.raw.split('.')[0], 10);
-        if (Number.isInteger(owner) && owner > 0) {
-          let alive = true;
-          try { process.kill(owner, 0); } catch (err) { alive = (err.code === 'EPERM'); }
-          if (alive) return false; // a peer is mid-steal
-        } else {
-          // No usable owner. Fall back to age, which is all we have.
-          const gateAge = Date.now() - orphan.mtimeMs;
-          if (!Number.isFinite(gateAge) || gateAge < STEAL_GATE_STALE_MS) return false;
-        }
-        gateTestPause('after-judge');
-        // The claim, re-check, unlink and exclusive create live in gate-reclaim.js, shared
-        // with the two sibling locks. A dead claim blocks this job's lock (fails closed).
-        const got = reclaimOrphanGate({
-          gatePath,
-          orphan,
-          label: `refund send lock for job ${String(jobId).substring(0, 8)}; nothing is sent for it meanwhile`,
-          createGate: () => {
-            let fd;
-            try { fd = fs.openSync(gatePath, 'wx'); } catch { return null; } // a newcomer took the freed path
-            try { fs.writeSync(fd, gateTag); return { fd }; } catch (we) {
-              // Ours, but unusable: remove it rather than leave an orphan of our own making.
-              try { fs.closeSync(fd); } catch { /* already closed */ }
-              try { fs.unlinkSync(gatePath); } catch { /* already gone */ }
-              return null;
-            }
-          },
-        });
-        if (!got) return false;
-        gate = got.fd; // a descriptor may be 0, so it travels inside an object
-      }
-      try {
-        // Re-read under the gate: a peer may have completed its steal already.
-        let stillStale = false;
-        let absent = false;
-        try {
-          const cur = fs.readFileSync(lockPath, 'utf8');
-          const curPid = parseInt(cur.split(':')[0], 10);
-          if (Number.isInteger(curPid) && curPid > 0) {
-            let alive = true;
-            try { process.kill(curPid, 0); } catch (err) { alive = (err.code === 'EPERM'); }
-            stillStale = !alive;
-          } else if (cur === '') {
-            // EMPTY, not absent. openSync(wx) creates the file and writeSync
-            // fills it a moment later, so a zero-length lock usually means a
-            // peer is mid-write — the youngest possible lock, not a stale one.
-            // Reading it as stale let a contender steal a lock that was being
-            // created (a second "winner" whose lock named a different pid).
-            //
-            // But "mid-write" lasts microseconds. An empty lock that is SECONDS
-            // old is not mid-write — it is the debris of a crash between the
-            // create and the write, or of a writeSync that failed with ENOSPC.
-            // Treating that as forever-young wedges the agent permanently: no
-            // pid to prove dead, no timestamp to age out, nothing acquirable
-            // ever again. Bound it by mtime, the same fallback the steal gate
-            // already had and this path did not.
-            let emptyAge = 0;
-            try { emptyAge = Date.now() - fs.statSync(lockPath).mtimeMs; } catch { emptyAge = 0; }
-            stillStale = Number.isFinite(emptyAge) && emptyAge > STEAL_GATE_STALE_MS;
-            if (stillStale) {
-              console.warn(`  [refund] reclaiming a zero-length lock for ${jobId.substring(0, 8)} (${Math.round(emptyAge / 1000)}s old — crashed mid-write)`);
-            }
-          } else {
-            const curTs = parseInt(cur.split(':')[1], 10);
-            stillStale = !curTs || (Date.now() - curTs) > REFUND_LOCK_STALE_MS;
-          }
-        } catch (e) {
-          // ENOENT means genuinely gone and free to take. Anything else (EACCES,
-          // EIO) is doubt, and doubt does not license taking a money lock.
-          absent = !!(e && e.code === 'ENOENT');
-          stillStale = absent;
-        }
-        if (!stillStale) return false; // a peer stole it first; it is alive now
-        gateTestPause('in-section');
-
-        // ABSENT is FREE, not stale: there is nothing here of a dead holder's to remove.
-        // A plain acquirer never takes the gate, so it may create the lock at this path
-        // at any moment — and the unlink below would then delete its LIVE lock, and both
-        // would hold it (replayed 3 of 3 in the 12-12 lock review; the lock comes to be
-        // absent when a peer stole it, sent and released while this process was on its
-        // way into the gate). So no unlink: compete for the free path with the exclusive
-        // create, and lose to whoever is already there. file-lock.js does the same.
-        if (!absent) {
-          try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
-        }
-        const fd = fs.openSync(lockPath, 'wx');
-        fs.writeSync(fd, `${process.pid}:${Date.now()}`);
-        fs.closeSync(fd);
-        // Final proof of ownership. Cheap, and it catches any interleaving the
-        // reasoning above missed — a caller that broadcasts while another
-        // process owns the lock is the whole failure mode.
-        try {
-          const back = fs.readFileSync(lockPath, 'utf8');
-          if (parseInt(back.split(':')[0], 10) !== process.pid) return false;
-        } catch { return false; }
-        return true;
-      } catch {
-        return false;
-      } finally {
-        try { fs.closeSync(gate); } catch { /* already closed */ }
-        try { fs.unlinkSync(gatePath); } catch { /* already gone */ }
-      }
-    }
-
-    console.log(`  [refund] Lock held by another process for ${jobId.substring(0, 8)} — skipping (will retry next drain)`);
+    if (e && e.code === 'ENOENT') return sg.publishExclusive(lockPath, token); // released just now
+    raw = null; // unreadable: judged inside the gate
+  }
+  if (raw !== null && !holderStale(raw)) {
+    console.log(`  [refund] Lock held by another process for ${refundKeyShort(jobId)} — skipping (will retry next drain)`);
+    for (const line of foreignHolderAdvice(jobId, sg.parseOwner(raw))) console.log(`           ${line}`);
     return false;
   }
+
+  // Serialise the takeover behind an exclusive gate, and RE-CHECK inside it.
+  //
+  // Measured with 10 processes racing one stale lock, every "check the old lock,
+  // act on the path" scheme admitted several winners (unlink-then-create 12/15
+  // rounds, rename-ours + read back 15/15, rename-stale-away 15/20): the action
+  // lands on whatever occupies the path by then, which may be a peer's fresh,
+  // live lock. steal-gate.takeOverStaleLock lets exactly one contender into the
+  // gate; inside, it re-reads the real lock, competes for a free path with O_EXCL
+  // (never an unlink), and replaces a still-stale lock by rename, then reads back.
+  return sg.takeOverStaleLock(lockPath, token, (cur) => {
+    const stale = holderStale(cur);
+    if (stale && cur === '') console.warn(`  [refund] reclaiming a zero-length lock for ${refundKeyShort(jobId)} (crashed mid-write)`);
+    return stale;
+  }, { staleMs: STEAL_GATE_STALE_MS, label: `refund send lock for job ${jobId}; nothing is sent for it meanwhile` });
 }
 
-/** Release the send lock for a jobId (unlinks the lock file, guarded). */
+/** Release our own send lock. A lock that is not ours (taken from us, or never ours) stays. */
 function releaseSendLock(jobId) {
   if (!refundLockKeyOk(jobId)) return;
   const lockPath = refundLockPath(jobId);
+  let raw;
+  try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { return; }
+  if (!require('./steal-gate').ownedByMe(raw)) {
+    console.warn(`  [refund] not releasing the send lock for ${refundKeyShort(jobId)}: it is not this process's`);
+    return;
+  }
   try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
 }
 
@@ -12314,22 +13628,208 @@ function releaseSendLock(jobId) {
  * point at which we durably mark the job refunded — BEFORE recording on the
  * platform — so a crash in between can never trigger a second send.
  */
-async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH) {
+// Item 21 (Task 5b): once the SDK resends a broadcast with the same bytes, a refund send can take
+// ~95 s, and ~210 s through 429s. The daemon's drain waits at most this long; after that the send
+// is ambiguous: its in-flight marker stays (nothing pays this refund again) and its outcome is
+// recorded whenever it settles (settleLateRefundSend). Below REFUND_LOCK_STALE_MS, so the lock is
+// released by its holder, not stolen.
+const REFUND_SEND_DEADLINE_MS = 60_000;
+// Item 19: the platform record of a sent refund. Retried (same txid) within this, then left to
+// the next drain, which resubmits it.
+const REFUND_RECORD_DEADLINE_MS = 30_000;
+const REFUND_RECORD_RETRY_MS = process.env.NODE_ENV === 'test' ? 0 : 2000;
+
+/**
+ * The bookkeeping of a refund that left, the same for every way a send is found to have landed (the
+ * send itself, a send that outlived the drain's deadline, an ambiguous one the chain now shows): the
+ * txid on the marker, the refunded set, the txid in the ledger entry, the txid queued for J41
+ * (queueRefundReport), the spend counted, and only then the in-flight marker cleared.
+ *
+ * Fix round 1, I4: the marker is cleared only when refunded-jobs.json AND the ledger entry were
+ * really written (both writers report it). They used to swallow a full disk, and the marker went
+ * anyway, leaving an approved entry with no txid and nothing to stop the next drain paying again.
+ * Now a failed write leaves the marker, carrying the txid (written first), and says so loudly;
+ * the next drain finishes this once the chain shows that txid. Returns true when cleared.
+ */
+function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
+  const short = refundKeyShort(jobId);
+  entry.refundTxid = txid;
+  try {
+    const cur = readRefundInflight(jobId);
+    if (cur && !cur.unreadable) markRefundInflight(jobId, { ...cur, txid, running: false, sentAt: Date.now() });
+  } catch { /* the marker still stands, without the txid: the log line below names it */ }
+  const refundedOk = markJobRefunded(jobId);
+  const ledgerOk = updatePendingRefunds((m) => { if (m[jobId]) m[jobId].refundTxid = txid; }, ledgerPath);
+  // Before the marker goes: from here on the queue is what tells J41 (merge 2.38.0).
+  const reportOk = queueRefundReport(jobId, entry, txid);
+  // Counted after the broadcast, not before: a send that failed to build never left the host and
+  // must not use the buyer's hourly budget. Also appends the broadcast-outcome ledger line (P3).
+  recordSendOutcome({ kind: 'refund', jobId, toAddress: entry.buyerAddress, amount: entry.refundAmount, txid });
+  if (refundedOk && ledgerOk && reportOk) {
+    clearRefundInflight(jobId);
+    return true;
+  }
+  const failed = [!refundedOk && 'refunded-jobs.json', !ledgerOk && 'pending-refunds.json',
+    !reportOk && path.basename(isStrandedEntry(entry) ? STRANDED_REPORTS_PATH : DISPUTE_REPORTS_PATH)].filter(Boolean).join(' and ');
+  console.error(`  [refund] ⛔ ${short}: refund ${txid} was SENT, but ${failed} could not be written.`);
+  console.error(`  [refund]    TXID ${txid}. The in-flight marker stays and blocks any resend; the next drain records it once the chain shows this txid.`);
+  return false;
+}
+
+/**
+ * Keep the txid of a refund that left until J41 has recorded it: the ONE record of that, whichever
+ * way the send ended. A stranded payment waits in stranded-reports.json, a dispute refund in
+ * dispute-refund-reports.json; the sweeps submit it again until J41 answers (REFUND_UNCONFIRMED is
+ * the normal first answer). A refund with neither has nothing to record. The same txid already
+ * queued is left as it is (its age, a refusal). Returns false when it could not be written.
+ */
+function queueRefundReport(key, entry, txid) {
+  const stranded = isStrandedEntry(entry);
+  if (!stranded && !entry.disputeId) return true;
+  try {
+    const cur = (stranded ? loadStrandedReports(STRANDED_REPORTS_PATH) : loadDisputeReports(DISPUTE_REPORTS_PATH))[key];
+    if (cur && String(cur.txid).toLowerCase() === String(txid).toLowerCase()) return true;
+    if (stranded) {
+      queueStrandedReport(STRANDED_REPORTS_PATH, key, {
+        legId: entry.legId, txid, agentInfoId: entry.agentInfoId, strandedJobId: entry.strandedJobId || null,
+        amount: entry.refundAmount, currency: entry.orphan?.currency || NATIVE_COIN,
+      });
+    } else {
+      queueDisputeReport(DISPUTE_REPORTS_PATH, key, { txid, agentInfoId: entry.agentInfoId });
+    }
+    return true;
+  } catch (e) {
+    console.error(`  [refund] ⚠️  ${key}: could not save the refund txid for reporting (${e.message}).`);
+    console.error(`  [refund]    If J41 does not record it, run: j41-dispatcher refunds report ${key} ${txid}`);
+    return false;
+  }
+}
+
+/** Give J41 the txid of a refund that was just sent, once now (the sweeps go on from there). Never throws. */
+async function reportSentRefund(agent, key, entry, txid, ledgerPath) {
+  if (isStrandedEntry(entry)) await sendStrandedReport(agent, key, entry.legId, txid, ledgerPath);
+  else if (entry.disputeId) await sendDisputeReport(agent, key, txid, ledgerPath, null, { attempts: 3 });
+}
+
+/** Tell the buyer about a refund that was sent, in the chat of the job it belongs to. Never throws. */
+async function tellBuyerRefunded(state, agent, key, entry, txid) {
+  const stranded = isStrandedEntry(entry);
+  if (entry.strandedContractId) {
+    // 1C Task 8 (I14): a contract has no job chat; the refund is announced on the bus.
+    try {
+      state?.emitEvent?.('contract.refund_sent', { contractId: entry.strandedContractId, legId: entry.legId, amount: entry.refundAmount,
+        currency: entry.orphan?.currency || NATIVE_COIN, txid, agentId: entry.agentInfoId });
+    } catch (e) {
+      console.log(`  [refund] ⚠️  Could not announce the contract refund: ${e.message}`);
+    }
+  }
+  const jobId = stranded ? entry.strandedJobId : key;
+  if (!jobId) return;
+  try {
+    await agent.client.sendChatMessage(jobId, stranded
+      ? strandedRefundChatText(entry, txid, NATIVE_COIN)
+      : `System failure — ${entry.refundPercent}% refund issued. TX: ${txid}`);
+  } catch (e) {
+    console.log(`  [refund] ⚠️  Could not notify buyer: ${e.message}`);
+  }
+}
+
+/**
+ * Item 21: a refund send that outlived the drain's deadline has settled. Record what it says; the
+ * in-flight marker kept every other attempt off this refund until now.
+ */
+function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
+  const short = refundKeyShort(jobId);
+  try {
+    if (outcome.ok) {
+      if (!isTxid(outcome.txid)) {
+        noteRefundInflightFailure(jobId, `the late send returned no txid: ${String(outcome.txid).slice(0, 120)}`);
+        console.error(`  [refund] ⛔ ${short}: the late send returned no txid — still BLOCKED; verify the buyer address on-chain.`);
+        return;
+      }
+      if (!finalizeRefundSent(jobId, entry, outcome.txid, ledgerPath)) return; // said why; the marker stays
+      console.log(`  [refund] ✅ ${short}: the late send landed: ${outcome.txid}. J41 is told on the next sweep.`);
+      tellBuyerRefunded(state, agent, jobId, entry, outcome.txid).catch(() => { /* never throws */ });
+      return;
+    }
+    const e = outcome.error;
+    if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
+      clearRefundInflight(jobId);
+      console.error(`  [refund] ${short}: the late send failed BEFORE broadcast (${e.message}) — nothing was sent; it retries next drain.`);
+      return;
+    }
+    noteRefundInflightFailure(jobId, (e && e.message) || String(e), e && e.txid);
+    console.error(`  [refund] ⛔ ${short}: the late send failed and may have broadcast${isTxid(e && e.txid) ? ` as ${e.txid}` : ''}: ${(e && e.message) || e}. Still BLOCKED.`);
+  } catch (err) {
+    console.error(`  [refund] ${short}: could not record the late send's outcome (${err.message}); the marker still blocks it.`);
+  } finally {
+    // I1: the send lock was kept while the send was out; it is free only now.
+    releaseSendLock(jobId);
+  }
+}
+
+/**
+ * Item 19: an in-flight marker whose ambiguous send named its txid. If the chain knows that txid,
+ * the refund left: finish its bookkeeping (it then goes to the platform like any sent refund).
+ * Returns true when resolved.
+ */
+async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
+  if (!marker || marker.unreadable || !isTxid(marker.txid)) return false;
+  const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
+  if (!agentInfo) return false;
+  let st;
+  try {
+    const agent = await getAgentSession(state, agentInfo);
+    st = await agent.client.getTxStatus(marker.txid);
+  } catch { return false; }
+  // Fix round 1, M5: only an answer naming exactly this txid. A confirmed answer about another tx
+  // proves nothing about this refund.
+  const named = st && typeof st.txid === 'string' && st.txid.toLowerCase() === marker.txid.toLowerCase();
+  if (!named) return false;
+  if (!finalizeRefundSent(jobId, entry, marker.txid, ledgerPath)) return false;
+  console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: the ambiguous send is on-chain as ${marker.txid} — recorded, not sent again.`);
+  return true;
+}
+
+async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH, opts = {}) {
   const { agentInfoId, orphan, refundAmount, refundPercent, buyerAddress } = entry;
+  const short = refundKeyShort(jobId);
+  const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : 0;
 
   // Inter-process lock: prevents a concurrent `refunds approve` process and a
   // daemon drain tick from both passing the de-dup check and double-sending.
   if (!acquireSendLock(jobId)) return false;
+  // I1: a send past the drain's deadline keeps the lock until it settles (settleLateRefundSend).
+  let keepLock = false;
   try {
-    // Hard de-dup (inside lock): never re-send a refund for a job already paid.
-    if (loadRefundedJobs().has(jobId)) {
-      console.log(`  [refund] ⏭️  Job ${jobId.substring(0, 8)} already refunded — clearing ledger entry`);
+    // Item 21: a marker means a send of this refund may be live — one slower than the lock's
+    // staleness (whose lock was then taken), or one the drain's start-of-run list predates.
+    if (readRefundInflight(jobId)) {
+      console.error(`  [refund] ⛔ ${short}: a send of this refund may still be live (in-flight marker) — not sending again.`);
+      return false;
+    }
+
+    // Hard de-dup (inside lock): never re-send a refund that already left. A txid on the entry is
+    // proof on its own (refunded-jobs.json reads as empty when corrupt). What may be left is telling
+    // J41: normally queued already; if not (a crash of an older version), it is queued now, and the
+    // entry goes only once it is.
+    if (isTxid(entry.refundTxid) || loadRefundedJobs().has(jobId)) {
+      console.log(`  [refund] ⏭️  Job ${short} already refunded${isTxid(entry.refundTxid) ? ` (${entry.refundTxid})` : ''} — clearing ledger entry`);
+      if (isTxid(entry.refundTxid)) return queueRefundReport(jobId, entry, entry.refundTxid);
+      if (entry.disputeId) console.warn(`  [refund] ⚠️  ${short}: refunded, but no txid is on file to give J41 — record it by hand.`);
       return true;
+    }
+
+    // A refund transaction reported by hand waits for J41 (`refunds report`): this one was paid.
+    const waiting = refundReportWaiting(jobId);
+    if (waiting) {
+      console.error(`  [refund] ⛔ ${jobId}: NOT sending — ${waiting}`);
+      return false;
     }
 
     const agentInfo = state.agents.find(a => a.id === agentInfoId);
     if (!agentInfo) {
-      console.log(`  [refund] Agent ${agentInfoId} not found for ${jobId.substring(0, 8)} — will retry later`);
+      console.log(`  [refund] Agent ${agentInfoId} not found for ${short} — will retry later`);
       return false;
     }
 
@@ -12346,19 +13846,11 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
           // J41 answered, and waiting will not change it: take the entry out of the
           // send queue. Already refunded on J41 → rejected (never sent). Anything
           // else (claimed by another dispatcher, amount or address changed) → a human.
-          const _sl = loadPendingRefunds(ledgerPath);
-          if (_sl[jobId]) {
-            if (still.settled) {
-              _sl[jobId].status = 'rejected';
-              _sl[jobId].rejectedReason = SETTLED_ON_J41;
-              _sl[jobId].rejectedAt = new Date().toISOString();
-            } else {
-              _sl[jobId].status = 'needs_review';
-              _sl[jobId].addressChecks = { matchesJ41: false };
-            }
-            savePendingRefunds(_sl, ledgerPath);
-          }
-          entry.status = still.settled ? 'rejected' : 'needs_review';
+          const fields = still.settled
+            ? { status: 'rejected', rejectedReason: SETTLED_ON_J41, rejectedAt: new Date().toISOString() }
+            : { status: 'needs_review', addressChecks: { matchesJ41: false } };
+          updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath);
+          entry.status = fields.status;
         }
         return false;
       }
@@ -12378,7 +13870,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
         // the next drain retries it. An operator with a large approved backlog raises
         // refund_limits.max_sends_per_hour (up to the compiled ceiling of 100/hr) rather
         // than waiting it out.
-        console.log(`  [refund] ⏸  ${jobId.substring(0, 8)}: ${_gate.reason} — deferring to the next drain`);
+        console.log(`  [refund] ⏸  ${short}: ${_gate.reason} — deferring to the next drain`);
         return false;
       }
       // Terminal. Preserve the historical differential: an allowlist block DROPS the
@@ -12388,78 +13880,91 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
           // A stranded payment is owed until J41 records its refund: an allowlist
           // block never drops it. Back to the owner, who approves it again (the
           // approval puts the address on the allowlist).
-          const _al = loadPendingRefunds(ledgerPath);
-          if (_al[jobId]) {
-            _al[jobId].status = 'pending_approval';
-            _al[jobId].blockedReason = 'refund address was not in the allowlist at send time';
-            savePendingRefunds(_al, ledgerPath);
-          }
+          updatePendingRefunds((m) => {
+            if (m[jobId]) Object.assign(m[jobId], { status: 'pending_approval', blockedReason: 'refund address was not in the allowlist at send time' });
+          }, ledgerPath);
           entry.status = 'pending_approval';
           console.error(`  [refund] ❌ BLOCKED: Refund address ${untrusted(buyerAddress, 60)} not in allowlist — nothing was sent for ${jobId}.`);
           console.error(`  [refund]    It is back in the approval queue: j41-dispatcher refunds approve ${jobId}`);
           return false;
         }
-        console.error(`  [refund] ❌ BLOCKED: Refund address ${untrusted(buyerAddress, 60)} not in allowlist — skipping refund for ${jobId.substring(0, 8)}`);
+        console.error(`  [refund] ❌ BLOCKED: Refund address ${untrusted(buyerAddress, 60)} not in allowlist — skipping refund for ${short}`);
         return true;
       }
-      console.error(`  [refund] ⛔ ${jobId.substring(0, 8)}: BLOCKED — ${_gate.reason}. Nothing was sent.`);
+      console.error(`  [refund] ⛔ ${short}: BLOCKED — ${_gate.reason}. Nothing was sent.`);
       console.error('  [refund]    A human must review this before it can be paid (it will not retry on its own).');
       console.error(`  [refund]    Inspect it, then drop it with:  j41-dispatcher refunds reject ${jobId}`);
       return false;
     }
 
-    console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${jobId.substring(0, 8)})`);
     // Intent BEFORE the irreversible broadcast — see refundInflightPath. If we
     // die after this line, the next drain finds the marker and refuses to pay
-    // again rather than guessing.
-    markRefundInflight(jobId, { buyerAddress, amount: refundAmount, currency: orphan.currency || 'VRSC' });
-    const txid = await agent.sendCurrency(buyerAddress, refundAmount);
-    // Mark refunded immediately after the irreversible on-chain send, BEFORE any
-    // platform-record step that could fail and leave the platform reporting the
-    // job non-terminal. This is what prevents the double-pay interleaving.
-    // RESIDUAL WINDOW: if markJobRefunded's writeFileSync→renameSync is interrupted
-    // by a disk fault after the send, the job stays in pending-refunds.json and is
-    // retried next startup → possible double send. Strictly smaller than the
-    // original software bug (requires a hardware fault between two syscalls);
-    // unavoidable without a transactional FS / distributed lock.
-    markJobRefunded(jobId);
-    clearRefundInflight(jobId); // the send is now recorded; intent resolved
-    // Count it AFTER the broadcast, not before: a send that failed to build never
-    // left the host and must not consume the buyer's hourly budget. recordSendOutcome
-    // both counts against the limiter and (P3) appends the broadcast-outcome ledger line.
-    recordSendOutcome({ kind: 'refund', jobId, toAddress: buyerAddress, amount: refundAmount, txid });
+    // again rather than guessing. Created only if absent (I2): a marker that
+    // appeared since the check above is another send of this refund.
+    if (!createRefundInflight(jobId, { buyerAddress, amount: refundAmount, currency: orphan.currency || 'VRSC', running: true })) {
+      console.error(`  [refund] ⛔ ${short}: another send of this refund holds its in-flight marker — not sending.`);
+      return false;
+    }
+    // Fix round 3, N-R2-2 (defence in depth), moved in round 4 (F3): the "already refunded" check is
+    // redone here from a fresh read, after the awaits above (getAgentSession) AND after the marker
+    // exists. Another process's finalize writes its txid to the ledger and refunded-jobs.json and
+    // clears its marker LAST: checked before our create, a finalize landing in between left the path
+    // free for our marker on a refund already recorded. Now either its marker is still there (the
+    // create above failed), or everything it wrote is visible to this read. It also refuses an entry
+    // that is no longer approved (F2: `refunds reject` keeps the entry). An unreadable ledger sends
+    // nothing (fail closed). Nothing was sent, so our own fresh marker is removed again.
+    const left = refundAlreadySettled(jobId, ledgerPath);
+    if (left) {
+      clearOwnRefundInflight(jobId);
+      console.error(`  [refund] ⛔ ${short}: not sending: ${left} (re-checked right before the send).`);
+      return false;
+    }
+    console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
+    const sending = Promise.resolve().then(() => agent.sendCurrency(buyerAddress, refundAmount));
+    const out = sendDeadlineMs
+      ? await withDeadline(sending, sendDeadlineMs)
+      : await sending.then((value) => ({ state: 'value', value }), (error) => ({ state: 'error', error }));
+    if (out.state === 'timeout') {
+      // Ambiguous: the broadcast may land at any moment. The marker stays (running), so nothing
+      // pays this again, and the send lock stays ours until the send settles (I1): `refunds
+      // unblock` takes that lock to prove no send is out, so releasing it here let an operator
+      // clear the marker under a live send, and the next drain paid again.
+      noteRefundInflightFailure(jobId, `send still running after ${Math.round(sendDeadlineMs / 1000)}s`, null, { running: true });
+      keepLock = true;
+      sending.then(
+        (txid) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: true, txid }),
+        (error) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: false, error }),
+      );
+      console.error(`  [refund] ⏳ ${short}: the send is still running after ${Math.round(sendDeadlineMs / 1000)}s — BLOCKED until it settles; its outcome is recorded when it does. Nothing is sent again.`);
+      return false;
+    }
+    if (out.state === 'error') throw out.error;
+    const txid = out.value;
+    if (!isTxid(txid)) {
+      // 2.16.1 hands back JSON.stringify(body) for a 2xx without a txid: the daemon may have it.
+      noteRefundInflightFailure(jobId, `send returned no txid: ${String(txid).slice(0, 120)}`);
+      console.error(`  [refund] ⛔ ${short}: the send returned no txid (${String(txid).slice(0, 80)}) — it may have broadcast. BLOCKED to avoid paying twice.`);
+      for (const line of refundInflightGuidance(jobId, '  [refund]    ')) console.error(line);
+      return false;
+    }
+    // Recorded immediately after the irreversible send, BEFORE the platform call that could fail.
+    // A failed write inside finalizeRefundSent leaves the marker (with the txid), which blocks.
+    const finalized = finalizeRefundSent(jobId, entry, txid, ledgerPath);
     console.log(`  [refund] ✅ Refund TX: ${txid}`);
 
-    // Persist txid to the ledger BEFORE the platform call that follows, so a crash
-    // between the on-chain send and the platform-submit can never lose the txid.
-    entry.refundTxid = txid;
-    const _l = loadPendingRefunds(ledgerPath);
-    if (_l[jobId]) { _l[jobId].refundTxid = txid; savePendingRefunds(_l, ledgerPath); }
+    // Tell J41 which transaction refunded this (a dispute refund, or a stranded payment). The txid is
+    // already queued on disk (finalizeRefundSent), so an answer of "not yet" loses nothing: the
+    // sweeps submit the same txid until J41 has recorded it. Never sends money again.
+    await reportSentRefund(agent, jobId, entry, txid, ledgerPath);
+    await tellBuyerRefunded(state, agent, jobId, entry, txid);
 
-    if (isStrandedEntry(entry)) {
-      // A stranded payment: tell J41 which transaction refunded the leg. J41 checks
-      // it on chain before the leg reads refunded; until it answers, the txid stays
-      // in stranded-reports.json and the stranded sweep reports it again.
-      await recordStrandedRefundSent(agent, jobId, entry, txid, ledgerPath, state);
-    } else {
-      // Only close the dispute on-chain when this refund is tied to a dispute.
-      // J41 records a refund only once it is in a block, so the first answer is
-      // normally "not yet". The txid is queued first and the dispute sweep submits
-      // it again until J41 has recorded it (final review A, I-1).
-      if (entry.disputeId) await recordDisputeRefundSent(agent, jobId, entry, txid, ledgerPath);
-
-      try {
-        await agent.client.sendChatMessage(jobId, `System failure — ${refundPercent}% refund issued. TX: ${txid}`);
-      } catch (e) {
-        console.log(`  [refund] ⚠️  Could not notify buyer: ${e.message}`);
-      }
+    // Record final status on the in-memory entry (drain removes from ledger on success). A send whose
+    // local record could not be written stays in the ledger, blocked by its marker.
+    if (finalized) {
+      entry.status = 'refunded';
+      entry.refundedAt = new Date().toISOString();
     }
-
-    // Record final status on the in-memory entry (drain removes from ledger on success).
-    entry.status = 'refunded';
-    entry.refundedAt = new Date().toISOString();
-
-    return true;
+    return finalized;
   } catch (e) {
     // A throw here is one of two very different things, and the marker must not
     // treat them alike:
@@ -12472,27 +13977,35 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     //    promised a retry that could never happen.
     //  - AMBIGUOUS (a timeout, a dropped connection mid-request): the broadcast
     //    may well have landed. Keep the marker; paying again to resolve the
-    //    doubt is the one outcome we cannot undo.
-    if (isFundingFailure(e)) {
-      clearRefundInflight(jobId);
-      console.error(`  [refund] ❌ ${jobId.substring(0, 8)}: send failed BEFORE broadcast (${e.message}).`);
-      console.error('  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.');
+    //    doubt is the one outcome we cannot undo. The next SDK flags this
+    //    (err.broadcastAmbiguous) and names the txid, which the marker keeps
+    //    so the drain can find it on-chain (item 19).
+    if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
+      // Final review M9: only the marker THIS attempt created (pid, boot nonce, no txid). A throw
+      // from before our create (the session, the gate) must not remove another send's marker.
+      const cleared = clearOwnRefundInflight(jobId);
+      console.error(`  [refund] ❌ ${short}: send failed BEFORE broadcast (${e.message}).`);
+      if (cleared || !readRefundInflight(jobId)) {
+        console.error('  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.');
+      } else {
+        console.error('  [refund]    Nothing was sent by this attempt. The in-flight marker on file is another send\'s, so it stays and blocks a resend until that send settles.');
+      }
     } else if (readRefundInflight(jobId)) {
-      noteRefundInflightFailure(jobId, e.message);
-      console.error(`  [refund] ⛔ ${jobId.substring(0, 8)}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);
+      noteRefundInflightFailure(jobId, e.message, e && e.txid);
+      console.error(`  [refund] ⛔ ${short}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);
       console.error('  [refund]    BLOCKED to avoid paying twice.');
-      for (const line of refundInflightGuidance(jobId, '  [refund]    ')) console.error(line);
+      for (const line of refundInflightGuidance(jobId, '  [refund]    ', e && e.txid)) console.error(line);
     } else {
       // We threw BEFORE the marker was written — no session, auth backoff, agent
       // missing, allowlist. Nothing was sent and nothing is blocked, so telling
       // the operator to verify on-chain and run `unblock` would be false twice
       // over (and `unblock` would answer "not blocked"). During an outage this
       // branch fires for every approved refund in the drain.
-      console.error(`  [refund] ${jobId.substring(0, 8)}: could not start the send (${e.message}) — nothing was sent; will retry.`);
+      console.error(`  [refund] ${short}: could not start the send (${e.message}) — nothing was sent; will retry.`);
     }
     return false;
   } finally {
-    releaseSendLock(jobId);
+    if (!keepLock) releaseSendLock(jobId);
   }
 }
 
@@ -12509,16 +14022,62 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
  * @param {object} [opts]
  * @param {string} [opts.ledgerPath] — override ledger file path (tests / custom installs).
  */
+/**
+ * Fix round 1, M2: the boot drain gets BOOT_REFUND_DRAIN_BUDGET_MS in all. It starts no new send
+ * once that is spent (the periodic drain sends the rest), and boot waits for it no longer than
+ * that: a send still out goes on in the background, and the drain lock (_refundDrainRunning) keeps
+ * the periodic drain from starting meanwhile.
+ */
+const BOOT_REFUND_DRAIN_BUDGET_MS = 45_000;
+async function bootRefundDrain(state, { budgetMs = BOOT_REFUND_DRAIN_BUDGET_MS } = {}) {
+  const r = await withDeadline(drainPendingRefunds(state, { startup: true, budgetMs }), budgetMs);
+  if (r.state === 'timeout') {
+    console.warn(`[RefundDrain] boot drain still finishing a send after ${Math.round(budgetMs / 1000)}s — boot goes on; it completes in the background`);
+  } else if (r.state === 'error') {
+    console.error(`[RefundDrain] boot drain failed (non-fatal; the periodic drain retries): ${r.error && r.error.message}`);
+  }
+  return r;
+}
+
 async function drainPendingRefunds(state, opts = {}) {
+  // Item 21: a drain can now outlast its 5-minute interval (each send may wait up to
+  // REFUND_SEND_DEADLINE_MS, each record up to REFUND_RECORD_DEADLINE_MS). One at a time.
+  if (state._refundDrainRunning) {
+    console.warn('[RefundDrain] previous drain still running — skipping this cycle');
+    return;
+  }
+  state._refundDrainRunning = true;
+  try {
+    return await drainPendingRefundsOnce(state, opts);
+  } finally {
+    state._refundDrainRunning = false;
+  }
+}
+
+async function drainPendingRefundsOnce(state, opts = {}) {
   // Called at startup AND every 5 minutes (safeInterval, 'RefundDrain'). The
   // log line below used to say "Startup drain" unconditionally, so an operator
   // watching a healthy daemon saw "Startup drain" every five minutes and could
   // only conclude it was restart-looping.
   const isStartup = opts.startup === true;
+  const startedAt = Date.now();
+  const budgetMs = Number(opts.budgetMs) > 0 ? Number(opts.budgetMs) : 0;
+  const overBudget = () => budgetMs > 0 && Date.now() - startedAt >= budgetMs;
   const ledgerPath = (opts && opts.ledgerPath) || PENDING_REFUNDS_PATH;
+  const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : REFUND_SEND_DEADLINE_MS;
   const pending = loadPendingRefunds(ledgerPath);
   const jobIds = Object.keys(pending);
   if (jobIds.length === 0) return;
+
+  // Item 19: an ambiguous send whose txid is known, and which the chain now shows, did leave:
+  // record it instead of keeping it blocked.
+  for (const id of jobIds) {
+    if (overBudget()) break;
+    const m = readRefundInflight(id);
+    if (m && isTxid(m.txid) && pending[id].status === 'approved') {
+      await resolveInflightRefund(state, id, pending[id], m, ledgerPath);
+    }
+  }
 
   // Refuse anything that was mid-broadcast when we died. The marker means the
   // money MAY already have left; paying again to resolve the ambiguity is the
@@ -12526,12 +14085,17 @@ async function drainPendingRefunds(state, opts = {}) {
   const inflightIds = jobIds.filter(id => !!readRefundInflight(id));
   for (const id of inflightIds) {
     const m = readRefundInflight(id) || {};
+    if (inflightSendRunning(m)) {
+      console.log(`  [refund] ⏳ ${id.substring(0, 8)}: a send of this refund is still running (process ${m.pid}); its outcome is recorded when it settles.`);
+      for (const line of foreignHolderAdvice(id, markerOwner(m))) console.log(`           ${line}`);
+      continue;
+    }
     const why = m.unreadable ? `has an UNREADABLE marker (${m.error || 'parse failed'})`
       : m.lastError ? `failed mid-send (${m.lastError})` : 'was interrupted mid-send';
     const what = m.unreadable ? 'a refund' : `a refund of ${m.amount} ${m.currency || ''} to ${m.buyerAddress}`;
     console.error(`  [refund] ⛔ ${id.substring(0, 8)}: ${what} ${why}.`);
     console.error('           NOT re-sending — it may already be on-chain.');
-    for (const line of refundInflightGuidance(id, '           ')) console.error(line);
+    for (const line of refundInflightGuidance(id, '           ', m.txid)) console.error(line);
   }
 
   // W3 (I1 d): a contract refund that is held (the seller's own node does not show its money) is asked about again when
@@ -12552,20 +14116,20 @@ async function drainPendingRefunds(state, opts = {}) {
     (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : '') +
     (heldCount > 0 ? ` (${heldCount} held until your own node shows the payment — \`refunds list\` says why)` : ''));
 
-  for (const jobId of approvedIds) {
-    // The ledger is shared with `refunds approve|reject|report` and the sweeps, in
-    // this process and others: read the entry as it is now, and afterwards remove
-    // only this key from the ledger as it is then. Saving the snapshot taken at the
-    // top would wipe an entry filed while a send was in the air.
-    const current = loadPendingRefunds(ledgerPath)[jobId];
-    if (!current || current.status !== 'approved') continue;
-    const success = await attemptPendingRefund(state, jobId, current, ledgerPath);
+  for (const [i, jobId] of approvedIds.entries()) {
+    if (overBudget()) {
+      console.log(`  [refund] boot budget (${Math.round(budgetMs / 1000)}s) spent — ${approvedIds.length - i} refund(s) left for the periodic drain`);
+      break;
+    }
+    // The ledger is shared with `refunds approve|reject|report` and the sweeps, in this process and
+    // others, and a drain can run for minutes: read the entry as it is now, and afterwards remove
+    // only this key, on a fresh locked read (M7). Saving the snapshot taken at the top would wipe an
+    // entry filed while a send was in the air.
+    const entry = loadPendingRefunds(ledgerPath)[jobId];
+    if (!entry || entry.status !== 'approved') continue;
+    const success = await attemptPendingRefund(state, jobId, entry, ledgerPath, { sendDeadlineMs });
     if (success) {
-      const now = loadPendingRefunds(ledgerPath);
-      if (now[jobId]) {
-        delete now[jobId];
-        savePendingRefunds(now, ledgerPath);
-      }
+      updatePendingRefunds((m) => { delete m[jobId]; }, ledgerPath);
     }
   }
   console.log(`✅ Pending-refunds drain complete\n`);
@@ -12634,13 +14198,23 @@ async function sweepDisputesForRefund(state) {
       logUnselectedDisputes(jobs, disputeByJobId, refundable);
       if (refundable.length === 0) continue;
 
-      const ledger = loadPendingRefunds();
-      const refunded = loadRefundedJobs();
+      // J41 lists a refund as owed until it has recorded it, so a dispute whose refund was sent (or
+      // reported by hand) is still in this list. The three files say which; one that cannot be read
+      // files nothing (final guard: attemptPendingRefund).
+      const books = readRefundLedger();
+      let reported = null;
+      try { reported = loadDisputeReports(DISPUTE_REPORTS_PATH); } catch { /* said by resubmitDisputeRefunds above */ }
+      if (!books || !reported) {
+        console.error(`[DisputeSweep] ${agentInfo.id}: ${refundable.length} dispute refund(s) NOT queued — ${!books ? 'pending-refunds.json or refunded-jobs.json' : 'dispute-refund-reports.json'} cannot be read, and it may say they were paid. Fix or restore it.`);
+        continue;
+      }
+      const ledger = books.entries;
+      const refunded = books.refunded;
 
       for (const job of refundable) {
         const jobId = job.id;
 
-        if (ledger[jobId] || refunded.has(jobId)) continue;
+        if (ledger[jobId] || refunded.has(jobId) || reported[jobId]) continue;
 
         const dispute = disputeByJobId[jobId];
 
@@ -12654,7 +14228,7 @@ async function sweepDisputesForRefund(state) {
             }
           }
         } catch (e) {
-          console.warn(`[DisputeSweep] ${agentInfo.id}: name resolution failed for ${jobId.substring(0, 8)}: ${e.message}`);
+          console.warn(`[DisputeSweep] ${agentInfo.id}: name resolution failed for ${refundKeyShort(jobId)}: ${e.message}`);
         }
 
         const ctx = {
@@ -12686,16 +14260,20 @@ async function sweepDisputesForRefund(state) {
               message: OUTAGE_APOLOGY,
             });
           } catch (e) {
-            console.error(`[DisputeSweep] ${agentInfo.id}: respondToDispute failed for ${jobId.substring(0, 8)}: ${e.message} — will retry next sweep`);
+            console.error(`[DisputeSweep] ${agentInfo.id}: respondToDispute failed for ${refundKeyShort(jobId)}: ${e.message} — will retry next sweep`);
             continue;
           }
         } else {
-          console.log(`[DisputeSweep] ${agentInfo.id}: ${jobId.substring(0, 8)} — seller already agreed to refund; queueing for owner approval without re-responding`);
+          console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — seller already agreed to refund; queueing for owner approval without re-responding`);
         }
 
         const entry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
         ledger[jobId] = entry;
-        savePendingRefunds(ledger);
+        // M7: add only if absent, on a fresh locked read (never write back the snapshot above).
+        if (!updatePendingRefunds((m) => { if (!m[jobId]) m[jobId] = entry; })) {
+          console.error(`[DisputeSweep] ${agentInfo.id}: could not queue the refund for ${refundKeyShort(jobId)} — will retry next sweep`);
+          continue;
+        }
 
         const eventType = entry.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval';
         state.emitEvent?.(eventType, {
@@ -12708,9 +14286,9 @@ async function sweepDisputesForRefund(state) {
         });
 
         if (entry.status === 'needs_review') {
-          console.error(`\x1b[31m[DisputeSweep] ⚠️  needs_review: ${jobId.substring(0, 8)} → ${untrusted(entry.buyerAddress, 60) || '?'} — ${entry.reason}\x1b[0m`);
+          console.error(`\x1b[31m[DisputeSweep] ⚠️  needs_review: ${refundKeyShort(jobId)} → ${untrusted(entry.buyerAddress, 60) || '?'} — ${entry.reason}\x1b[0m`);
         } else {
-          console.log(`[DisputeSweep] ⏸️  Queued for owner approval: ${jobId.substring(0, 8)} → ${untrusted(entry.buyerAddress, 60)} (${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN})`);
+          console.log(`[DisputeSweep] ⏸️  Queued for owner approval: ${refundKeyShort(jobId)} → ${untrusted(entry.buyerAddress, 60)} (${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN})`);
         }
       }
 
@@ -12747,7 +14325,14 @@ function dispatcherSelfAddresses(state) {
  * marker). Two branches, and the one for a payment that ARRIVED comes first:
  * `unblock` re-sends, so it is only ever named for a payment that did NOT arrive.
  */
-function refundInflightGuidance(id, pad = '') {
+function refundInflightGuidance(id, pad = '', txid = null) {
+  if (isTxid(txid)) {
+    // `unblock` refuses this one: that transaction may still land, and is recorded by itself when it does.
+    return [
+      `${pad}Its txid would be ${txid}; the chain does not show it yet. The drain records it by itself once it does.`,
+      `${pad}The buyer was paid by another transaction: j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`,
+    ];
+  }
   return [
     `${pad}Check that address on-chain, then ONE of:`,
     `${pad}  it ARRIVED:        j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`,
@@ -12776,15 +14361,32 @@ function settleRefundRecorded(key, txid, ledgerPath) {
       console.error(`  [refund] ⚠️  ${key}: a send is in progress, so its block was left in place. Run the report again in a moment.`);
     }
   }
-  const fresh = loadPendingRefunds(ledgerPath);
-  if (fresh[key]) {
-    fresh[key].status = 'refunded';
-    if (fresh[key].refundTxid && fresh[key].refundTxid !== txid) fresh[key].replacedRefundTxid = fresh[key].refundTxid;
-    fresh[key].refundTxid = txid;
-    fresh[key].refundedAt = fresh[key].refundedAt || new Date().toISOString();
-    fresh[key].reportedAt = new Date().toISOString();
-    savePendingRefunds(fresh, ledgerPath);
-  }
+  updatePendingRefunds((m) => {
+    const e = m[key];
+    if (!e) return;
+    e.status = 'refunded';
+    if (e.refundTxid && e.refundTxid !== txid) e.replacedRefundTxid = e.refundTxid;
+    e.refundTxid = txid;
+    e.refundedAt = e.refundedAt || new Date().toISOString();
+    e.reportedAt = new Date().toISOString();
+  }, ledgerPath);
+}
+
+/**
+ * J41 has no refund pending on this job any more, for a transaction it did not say it recorded (its
+ * payment watcher recorded it, or the dispute ended another way). An entry this dispatcher has not
+ * sent is then taken out of the send queue: nothing is owed on J41, and what was reported may be the
+ * payment. A sent one is left as it is.
+ */
+function closeUnsentDisputeEntry(jobId, txid, ledgerPath) {
+  if (loadRefundedJobs().has(jobId)) return;
+  const cur = loadPendingRefunds(ledgerPath)[jobId];
+  if (!cur || isTxid(cur.refundTxid) || (cur.status !== 'approved' && cur.status !== 'pending_approval')) return;
+  updatePendingRefunds((m) => {
+    if (!m[jobId] || isTxid(m[jobId].refundTxid)) return;
+    Object.assign(m[jobId], { status: 'rejected', rejectedReason: `J41 has no refund pending on this job any more (reported transaction: ${txid})`, rejectedAt: new Date().toISOString() });
+  }, ledgerPath);
+  console.error(`  [refund] ${refundKeyShort(jobId)}: taken out of the send queue — J41 lists nothing owed for it.`);
 }
 
 /**
@@ -12805,15 +14407,31 @@ function strandedSendBlock(key) {
 }
 
 /**
+ * Is a refund transaction for this key (a stranded payment or a dispute refund) with J41 already,
+ * sent by this dispatcher or reported by hand, and not refused? Then nothing more may be sent for
+ * it: every send, every approval and `refunds unblock` ask here. An unreadable reports file answers
+ * yes (fail closed). Returns the reason, or null.
+ */
+function refundReportWaiting(key) {
+  if (String(key).startsWith(STRANDED_PREFIX)) return strandedSendBlock(key);
+  let r;
+  try {
+    r = loadDisputeReports(DISPUTE_REPORTS_PATH)[key];
+  } catch (e) {
+    return e.message;
+  }
+  if (!r || r.refusedAt) return null;
+  return `a refund transaction (${r.txid}) is already reported for it and waits for J41 — nothing more is sent for this refund`;
+}
+
+/**
  * Why `refunds unblock` must not lift this block: a refund transaction is on
  * record for the entry, so the send happened (or the owner paid by hand) and
  * unblocking would pay a second time. null when there is no such record.
  */
 function refundsUnblockRefusal(jobId, ledgerPath) {
-  if (String(jobId).startsWith(STRANDED_PREFIX)) {
-    const waiting = strandedSendBlock(jobId);
-    if (waiting) return waiting;
-  }
+  const waiting = refundReportWaiting(jobId);
+  if (waiting) return waiting;
   const rec = loadPendingRefunds(ledgerPath)[jobId];
   if (rec && rec.refundTxid) return `a refund transaction (${rec.refundTxid}) is recorded for it`;
   return null;
@@ -12871,18 +14489,19 @@ function setRefundHold(entry, reason) {
 
 /** Store the answers of one batch ([[key, reason]]) in one write, and tell the owner what changed. */
 function recordRefundHolds(state, answers, ledgerPath) {
-  const ledger = loadPendingRefunds(ledgerPath);
+  const isNew = (e, reason) => Boolean(e) && (reason || e.held || !e.nodeChecked);
+  const now = loadPendingRefunds(ledgerPath);
+  if (!answers.some(([key, reason]) => isNew(now[key], reason))) return;
   const said = [];
-  let changed = false;
-  for (const [key, reason] of answers) {
-    const e = ledger[key];
-    if (!e || (!reason && !e.held && e.nodeChecked)) continue;
-    changed = true;
-    const type = setRefundHold(e, reason);
-    if (type) said.push([type, key, e]);
-  }
-  if (changed) savePendingRefunds(ledger, ledgerPath);
-  for (const [type, key, e] of said) tellRefundHold(state, type, key, e);
+  const written = updatePendingRefunds((ledger) => {
+    for (const [key, reason] of answers) {
+      const e = ledger[key];
+      if (!isNew(e, reason)) continue;
+      const type = setRefundHold(e, reason);
+      if (type) said.push([type, key, e]);
+    }
+  }, ledgerPath);
+  if (written) for (const [type, key, e] of said) tellRefundHold(state, type, key, e);
 }
 
 function tellRefundHold(state, type, key, e) {
@@ -12931,36 +14550,28 @@ async function verifyStrandedEntry(agent, entry, { state, ledgerPath }) {
 }
 
 /**
- * After a dispute refund was broadcast: keep the txid until J41 has recorded it,
- * and submit it once now. Never throws (the money has left; nothing here may
- * make the caller think it has not).
+ * Give J41 one dispute refund txid (item 19): the same txid `attempts` times (three right after the
+ * send, once per sweep) within REFUND_RECORD_DEADLINE_MS, then the next dispute sweep goes on. Returns true when nothing is left
+ * to submit. Never throws (the money has left; nothing here may make a caller think it has not).
  */
-async function recordDisputeRefundSent(agent, jobId, entry, txid, ledgerPath) {
-  try {
-    queueDisputeReport(DISPUTE_REPORTS_PATH, jobId, { txid, agentInfoId: entry.agentInfoId });
-  } catch (e) {
-    console.error(`  [refund] ⚠️  ${jobId}: could not save the refund txid for re-submitting (${e.message}).`);
-    console.error(`  [refund]    If J41 does not record it, run: j41-dispatcher refunds report ${jobId} ${txid}`);
-  }
-  await sendDisputeReport(agent, jobId, txid, ledgerPath);
-}
-
-/** One submit of one dispute refund txid. Returns true when nothing is left to submit. Never throws. */
-async function sendDisputeReport(agent, jobId, txid, ledgerPath, queued) {
-  const out = await submitDisputeRefund(agent.client, jobId, txid);
+async function sendDisputeReport(agent, jobId, txid, ledgerPath, queued, { attempts = 1 } = {}) {
+  const answer = await withDeadline(submitDisputeRefund(agent.client, jobId, txid, { attempts, delayMs: REFUND_RECORD_RETRY_MS }), REFUND_RECORD_DEADLINE_MS);
+  const out = answer.state === 'value' ? answer.value
+    : { done: false, retry: true, code: 'TIMEOUT', message: answer.state === 'timeout' ? `no answer within ${REFUND_RECORD_DEADLINE_MS / 1000}s` : String((answer.error && answer.error.message) || answer.error) };
   if (out.done) {
     settleRefundRecorded(jobId, txid, ledgerPath);
-    console.log(`  [refund] ✅ ${jobId.substring(0, 8)}: J41 recorded the refund (${txid})`);
+    console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: J41 recorded the refund (${txid})`);
     return true;
   }
   if (out.closed) {
     // J41's payment watcher recorded it and the job is resolved, or the dispute ended another way.
+    closeUnsentDisputeEntry(jobId, txid, ledgerPath);
     try { settleDisputeReport(DISPUTE_REPORTS_PATH, jobId, null); } catch { /* asked again next sweep; same answer */ }
-    console.log(`  [refund] ${jobId.substring(0, 8)}: J41 has no refund pending on this job any more — ${txid} is not submitted again`);
+    console.log(`  [refund] ${refundKeyShort(jobId)}: J41 has no refund pending on this job any more — ${txid} is not submitted again`);
     return true;
   }
   if (out.retry) {
-    console.log(`  [refund] ⏳ ${jobId.substring(0, 8)}: J41 has not recorded the refund yet (${out.code}) — it is submitted again on the next dispute sweep`);
+    console.log(`  [refund] ⏳ ${refundKeyShort(jobId)}: J41 has not recorded the refund yet (${out.code}) — it is submitted again on the next dispute sweep`);
     if (queued && out.code === 'TX_NOT_FOUND' && !queued.staleWarnedAt && disputeReportAgeMs(queued) >= STALE_DISPUTE_REPORT_MS) {
       console.error(`\x1b[31m  [refund] ⚠️  ${jobId}: J41 still does not see the refund transaction ${txid}, ${Math.round(STALE_DISPUTE_REPORT_MS / 3600000)} hours after it was sent.\x1b[0m`);
       console.error('  [refund]    Look it up on-chain. Nothing is sent again by itself; the dispute deadline keeps running.');
@@ -12995,41 +14606,7 @@ async function resubmitDisputeRefunds(agentInfo, agent, ledgerPath) {
     try {
       await sendDisputeReport(agent, jobId, r.txid, ledgerPath, r);
     } catch (e) {
-      console.error(`[DisputeSweep] ${agentInfo.id}: could not re-submit the refund of ${jobId.substring(0, 8)} — ${e.message}`);
-    }
-  }
-}
-
-/**
- * After a stranded refund was broadcast: keep the txid until J41 has recorded
- * it, report it once now, and tell the buyer. Never throws (the money has left;
- * nothing here may make the caller think it has not).
- */
-async function recordStrandedRefundSent(agent, key, entry, txid, ledgerPath, state = null) {
-  try {
-    queueStrandedReport(STRANDED_REPORTS_PATH, key, {
-      legId: entry.legId, txid, agentInfoId: entry.agentInfoId, strandedJobId: entry.strandedJobId || null,
-      amount: entry.refundAmount, currency: entry.orphan?.currency || NATIVE_COIN,
-    });
-  } catch (e) {
-    console.error(`  [refund] ⚠️  ${key}: could not save the refund txid for reporting (${e.message}).`);
-    console.error(`  [refund]    If J41 does not record it, run: j41-dispatcher refunds report ${key} ${txid}`);
-  }
-  await sendStrandedReport(agent, key, entry.legId, txid, ledgerPath);
-  if (entry.strandedContractId) {
-    // 1C Task 8 (I14): a contract has no job chat; the refund is announced on the bus.
-    try {
-      state?.emitEvent?.('contract.refund_sent', { contractId: entry.strandedContractId, legId: entry.legId, amount: entry.refundAmount,
-        currency: entry.orphan?.currency || NATIVE_COIN, txid, agentId: entry.agentInfoId });
-    } catch (e) {
-      console.log(`  [refund] ⚠️  Could not announce the contract refund: ${e.message}`);
-    }
-  }
-  if (entry.strandedJobId) {
-    try {
-      await agent.client.sendChatMessage(entry.strandedJobId, strandedRefundChatText(entry, txid, NATIVE_COIN));
-    } catch (e) {
-      console.log(`  [refund] ⚠️  Could not notify buyer: ${e.message}`);
+      console.error(`[DisputeSweep] ${agentInfo.id}: could not re-submit the refund of ${refundKeyShort(jobId)} — ${e.message}`);
     }
   }
 }
@@ -13044,12 +14621,9 @@ async function endOfHireLeg(client, { legId, jobId }) {
 
 /** One report of one stranded refund txid. Returns true when J41 has recorded it. */
 async function sendStrandedReport(agent, key, legId, txid, ledgerPath) {
-  let out;
-  try {
-    out = await reportStrandedRefund(agent.client, legId, txid);
-  } catch (e) {
-    out = { done: false, retry: true, code: 'ERROR', message: e.message };
-  }
+  const answer = await withDeadline(reportStrandedRefund(agent.client, legId, txid), REFUND_RECORD_DEADLINE_MS);
+  const out = answer.state === 'value' ? answer.value
+    : { done: false, retry: true, code: 'ERROR', message: answer.state === 'timeout' ? `no answer within ${REFUND_RECORD_DEADLINE_MS / 1000}s` : String((answer.error && answer.error.message) || answer.error) };
   if (out.done) {
     // Also the end of a send that was blocked in flight and reported by hand.
     settleRefundRecorded(key, txid, ledgerPath);
@@ -13195,26 +14769,33 @@ async function sweepStrandedRefunds(state, opts = {}) {
             }
 
             if (filed.length || paidKeys.length) {
-              ledger = loadPendingRefunds(ledgerPath);
               paid = loadRefundedJobs();
               reports = loadStrandedReports(STRANDED_REPORTS_PATH);
               const added = [];
-              let changed = false;
-              for (const entry of filed) {
-                const key = strandedKey(entry.legId);
-                if (ledger[key] || paid.has(key) || reports[key]) continue;
-                ledger[key] = entry;
-                added.push([key, entry]);
-              }
-              for (const leg of paidKeys) {
-                const key = strandedKey(leg.legId);
-                if (!paid.has(key) || reports[key]) continue;
-                if (noteStrandedPaidKey(leg, agentInfo, ledger, reports, selfAddresses)) {
-                  changed = true;
-                  state.emitEvent?.('refund.needs_review', { jobId: key, agentId: agentInfo.id, amount: ledger[key].refundAmount, buyerAddress: ledger[key].buyerAddress, reason: ledger[key].reason });
+              const noted = [];
+              // On a fresh read under the ledger's lock: `refunds approve|report` and the drain write it too.
+              const written = updatePendingRefunds((m) => {
+                for (const entry of filed) {
+                  const key = strandedKey(entry.legId);
+                  if (m[key] || paid.has(key) || reports[key]) continue;
+                  m[key] = entry;
+                  added.push([key, entry]);
                 }
+                for (const leg of paidKeys) {
+                  const key = strandedKey(leg.legId);
+                  if (!paid.has(key) || reports[key]) continue;
+                  if (noteStrandedPaidKey(leg, agentInfo, m, reports, selfAddresses)) noted.push([key, m[key]]);
+                }
+                ledger = m;
+              }, ledgerPath);
+              if (!written) {
+                console.error(`[StrandedSweep] ${agentInfo.id}: pending-refunds.json could not be written — nothing filed; the next sweep files it`);
+                resume[agentInfo.id] = after;
+                return false;
               }
-              if (added.length || changed) savePendingRefunds(ledger, ledgerPath);
+              for (const [key, entry] of noted) {
+                state.emitEvent?.('refund.needs_review', { jobId: key, agentId: agentInfo.id, amount: entry.refundAmount, buyerAddress: entry.buyerAddress, reason: entry.reason });
+              }
               for (const [key, entry] of added) {
                 if (entry.held && entry.status !== 'needs_review') { tellRefundHold(state, 'refund.held', key, entry); continue; }
                 const eventType = entry.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval';
@@ -13387,13 +14968,14 @@ async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
     const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
     if (!agentInfo) throw new Error(`Agent ${entry.agentInfoId} not found for ${jobId}`);
     const agent = await getAgentSession(state, agentInfo);
-    // J41 already holding a refund transaction for this dispute (ALREADY_SUBMITTED) counts as recorded.
+    // J41 already holding THIS transaction for the dispute (ALREADY_SUBMITTED) counts as recorded.
     const out = await submitDisputeRefund(agent.client, jobId, txid);
     if (!out.done) {
       const code = String(out.code || 'ERROR').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
       console.error(`[refunds] J41 did not record ${txid} as the refund of ${jobId} (${code}: ${untrusted(out.message, 200)}). Nothing changed here.`);
       // "Not yet" (unconfirmed, J41 busy): the dispute sweep submits it again by itself until J41 answers.
       let queued = false;
+      if (out.closed) closeUnsentDisputeEntry(jobId, txid, ledgerPath);
       if (out.retry) {
         try { queueDisputeReport(DISPUTE_REPORTS_PATH, jobId, { txid, agentInfoId: entry.agentInfoId }); queued = true; } catch { /* said below */ }
       }
@@ -13434,7 +15016,12 @@ function refundsList(state, opts = {}, ledgerPath) {
   try {
     orphans = fs.readdirSync(REFUND_LOCKS_DIR)
       .filter(f => f.endsWith('.inflight.json'))
-      .map(f => f.slice(0, -'.inflight.json'.length))
+      .map(f => {
+        const name = f.slice(0, -'.inflight.json'.length);
+        const m = readRefundInflight(name);
+        // A stranded key has colons the file name cannot carry; the marker names the real key.
+        return m && typeof m.jobId === 'string' && m.jobId ? m.jobId : name;
+      })
       .filter(id => !blockedIds.has(id));
   } catch { /* no locks dir yet */ }
   if (orphans.length) {
@@ -13442,7 +15029,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     for (const id of orphans) {
       const m = readRefundInflight(id) || {};
       console.log(`   ${id}  ${m.amount ?? '?'} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60) || '(unknown)'}`);
-      for (const line of refundInflightGuidance(id, '      ')) console.log(line);
+      for (const line of refundInflightGuidance(id, '      ', m.txid)) console.log(line);
     }
   }
   const visible = opts.all
@@ -13463,7 +15050,7 @@ function refundsList(state, opts = {}, ledgerPath) {
       const m = readRefundInflight(e.jobId) || {};
       console.log(`   ${e.jobId.substring(0, 8)}  ${m.amount} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60)}`);
       if (m.lastError) console.log(`      last error: ${m.lastError}`);
-      for (const line of refundInflightGuidance(e.jobId, '      ')) console.log(line);
+      for (const line of refundInflightGuidance(e.jobId, '      ', m.txid)) console.log(line);
     }
   }
 
@@ -13596,9 +15183,11 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
   entry.status = 'rejected';
   entry.rejectedReason = opts.reason || 'owner-rejected';
   entry.rejectedAt = new Date().toISOString();
-  ledger[jobId] = entry;
-  savePendingRefunds(ledger, ledgerPath);
-  console.log(`[refunds] Rejected ${jobId.substring(0, 8)}: ${entry.rejectedReason}`);
+  const fields = { status: entry.status, rejectedReason: entry.rejectedReason, rejectedAt: entry.rejectedAt };
+  if (!updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath)) {
+    throw new Error(`Could not record the rejection of ${jobId} in pending-refunds.json`);
+  }
+  console.log(`[refunds] Rejected ${refundKeyShort(jobId)}: ${entry.rejectedReason}`);
   return entry;
 }
 
@@ -13615,9 +15204,18 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
   const entry = ledger[jobId];
   if (!entry) throw new Error(`No pending refund entry for job ${jobId}`);
+  // M7: every write below changes only this entry's own fields, on a fresh locked read.
+  // (Final review A, M-2 is the same finding: this approval wrote back the snapshot it read before its awaits.)
+  const setReviewState = (e) => updatePendingRefunds((m) => {
+    if (!m[jobId]) return;
+    const fields = { status: e.status };
+    if (e.addressChecks !== undefined) fields.addressChecks = e.addressChecks;
+    if (e.status === 'rejected') Object.assign(fields, { rejectedReason: e.rejectedReason, rejectedAt: e.rejectedAt });
+    Object.assign(m[jobId], fields);
+  }, ledgerPath);
 
   if (entry.status === 'refunded' || entry.status === 'rejected') {
-    console.log(`[refunds] Job ${jobId.substring(0, 8)} already ${entry.status} — no action`);
+    console.log(`[refunds] Job ${refundKeyShort(jobId)} already ${entry.status} — no action`);
     return entry;
   }
 
@@ -13634,22 +15232,20 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   // early-return happened to block it; the fix removed the accident, not the risk.
   const _inflight = readRefundInflight(jobId);
   if (_inflight) {
-    console.error(`[refunds] ⛔ REFUSED: ${jobId.substring(0, 8)} has an unresolved in-flight send.`);
+    console.error(`[refunds] ⛔ REFUSED: ${refundKeyShort(jobId)} has an unresolved in-flight send.`);
     console.error(`  A previous attempt failed in a way that cannot tell us whether ${_inflight.amount} ` +
       `${_inflight.currency || 'VRSC'} reached ${_inflight.buyerAddress}.`);
     if (_inflight.lastError) console.error(`  Last error: ${_inflight.lastError}`);
-    for (const line of refundInflightGuidance(jobId, '  ')) console.error(line);
+    for (const line of refundInflightGuidance(jobId, '  ', _inflight.txid)) console.error(line);
     return entry;
   }
 
-  // A stranded payment whose refund transaction is already with J41 (sent, or
-  // reported by hand and not yet confirmed) is not sent again.
-  if (isStrandedEntry(entry)) {
-    const waiting = strandedSendBlock(jobId);
-    if (waiting) {
-      console.error(`[refunds] ⛔ REFUSED: ${jobId} — ${waiting}.`);
-      return entry;
-    }
+  // A payment whose refund transaction is already with J41 (sent, or reported by
+  // hand and not yet confirmed) is not sent again.
+  const waiting = refundReportWaiting(jobId);
+  if (waiting) {
+    console.error(`[refunds] ⛔ REFUSED: ${jobId} — ${waiting}.`);
+    return entry;
   }
 
   // `approved` is NOT terminal. It means the owner said yes and the send has not
@@ -13660,12 +15256,12 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   // that only a running daemon's drain would ever send. Re-approving retries the
   // send; the re-verify, the allowlist add and the durable ledger all still gate it.
   if (entry.status === 'approved') {
-    console.log(`[refunds] Job ${jobId.substring(0, 8)} was approved but not yet sent — retrying the send`);
+    console.log(`[refunds] Job ${refundKeyShort(jobId)} was approved but not yet sent — retrying the send`);
   }
 
   // needs_review: refuse — never attempt to send an address that failed verification
   if (entry.status === 'needs_review') {
-    console.error(`[refunds] ❌ REFUSED: ${jobId.substring(0, 8)} is needs_review — address unverifiable.`);
+    console.error(`[refunds] ❌ REFUSED: ${refundKeyShort(jobId)} is needs_review — address unverifiable.`);
     console.error('  Fix the underlying data or use "refunds reject" to close the entry.');
     if (entry.addressChecks) {
       for (const [check, result] of Object.entries(entry.addressChecks)) {
@@ -13718,21 +15314,21 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
 
     if (!target.confident) {
       const failing = Object.entries(target.checks).filter(([, v]) => !v).map(([k]) => k);
-      console.error(`[refunds] ❌ ABORT: Re-verify failed for ${jobId.substring(0, 8)} — ${failing.join(', ')}`);
+      console.error(`[refunds] ❌ ABORT: Re-verify failed for ${refundKeyShort(jobId)} — ${failing.join(', ')}`);
       entry.status = 'needs_review';
       entry.addressChecks = target.checks;
-      savePendingRefundEntry(jobId, entry, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
 
     if (target.address !== entry.buyerAddress) {
       console.error(
         `[refunds] ❌ ABORT: Re-resolved address (${target.address}) differs from stored ` +
-        `buyerAddress (${entry.buyerAddress}) for ${jobId.substring(0, 8)}`
+        `buyerAddress (${entry.buyerAddress}) for ${refundKeyShort(jobId)}`
       );
       entry.status = 'needs_review';
       entry.addressChecks = { ...target.checks, addressChanged: false };
-      savePendingRefundEntry(jobId, entry, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
 
@@ -13749,7 +15345,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       console.error(`[refunds] ❌ ABORT: ${jobId} has no usable pay address`);
       entry.status = 'needs_review';
       entry.addressChecks = { hasAddress: !!entry.buyerAddress, notSelf: !selfAddresses.has(entry.buyerAddress) };
-      savePendingRefundEntry(jobId, entry, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
     const still = await verifyStrandedEntry(agent, entry, { state, ledgerPath });
@@ -13766,11 +15362,11 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
         entry.status = 'rejected';
         entry.rejectedReason = SETTLED_ON_J41;
         entry.rejectedAt = new Date().toISOString();
-        savePendingRefundEntry(jobId, entry, ledgerPath);
+        setReviewState(entry);
       } else if (still.definite) {
         entry.status = 'needs_review';
         entry.addressChecks = { matchesJ41: false };
-        savePendingRefundEntry(jobId, entry, ledgerPath);
+        setReviewState(entry);
       }
       // Not definite (the platform could not be asked): the entry stays as it was.
       return entry;
@@ -13782,17 +15378,17 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     // No i-address requirement here — do NOT run resolveRefundTarget.
     const addr = entry.buyerAddress;
     if (!addr) {
-      console.error(`[refunds] ❌ ABORT: Missing buyerAddress on crash-recovery entry for ${jobId.substring(0, 8)}`);
+      console.error(`[refunds] ❌ ABORT: Missing buyerAddress on crash-recovery entry for ${refundKeyShort(jobId)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { hasAddress: false };
-      savePendingRefundEntry(jobId, entry, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
     if (selfAddresses.has(addr)) {
-      console.error(`[refunds] ❌ ABORT: buyerAddress ${addr} is a self-address for ${jobId.substring(0, 8)}`);
+      console.error(`[refunds] ❌ ABORT: buyerAddress ${addr} is a self-address for ${refundKeyShort(jobId)}`);
       entry.status = 'needs_review';
       entry.addressChecks = { notSelf: false };
-      savePendingRefundEntry(jobId, entry, ledgerPath);
+      setReviewState(entry);
       return entry;
     }
     console.log(`[refunds] Crash-recovery verify OK — ${addr}`);
@@ -13802,45 +15398,52 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   if (!opts.yes) {
     const ok = opts.confirmFn ? await opts.confirmFn(entry, verifiedTarget) : true;
     if (!ok) {
-      console.log(`[refunds] Approval cancelled for ${jobId.substring(0, 8)} — no funds sent`);
+      console.log(`[refunds] Approval cancelled for ${refundKeyShort(jobId)} — no funds sent`);
       return entry; // status stays pending_approval
     }
-  }
-
-  if (heldReason) {
-    entry.payUnconfirmed = { at: new Date().toISOString(), reason: heldReason };
-    delete entry.held;
   }
 
   // Add verified address to the financial allowlist with an audit line
   addToRefundAllowlist(entry.buyerAddress, jobId);
 
-  // Final review A, M-2: the ledger was read before the session and the J41 re-check were awaited. The daemon may
-  // have settled, rejected or removed this entry since; then nothing is sent on a stale copy.
-  const current = loadPendingRefunds(ledgerPath)[jobId];
-  if (!current || current.status === 'refunded' || current.status === 'rejected') {
-    console.log(`[refunds] Job ${jobId.substring(0, 8)} is ${current ? current.status : 'no longer in the ledger'} — it changed while this approval ran; nothing sent`);
-    return current || entry;
+  // Mark approved and persist before the irreversible send, on a fresh locked read: the ledger was
+  // read before the session and the J41 re-check were awaited, and the daemon may have settled,
+  // rejected, sent or removed this entry since (final review A, M-2). Then nothing is sent on a stale
+  // copy. An approval that cannot be written sends nothing either.
+  const approvedAt = new Date().toISOString();
+  let changed = null; // what the entry became meanwhile, when it is no longer to be sent
+  const persisted = updatePendingRefunds((m) => {
+    const cur = m[jobId];
+    if (!cur || (cur.status !== 'pending_approval' && cur.status !== 'approved')) {
+      changed = { entry: cur || null, is: cur ? cur.status : 'no longer in the ledger' };
+      return;
+    }
+    Object.assign(cur, { status: 'approved', approvedAt });
+    if (heldReason) { // the owner's word goes on disk with the approval: a send that waits is not held again
+      cur.payUnconfirmed = { at: approvedAt, reason: heldReason };
+      delete cur.held;
+      delete entry.held;
+    }
+    Object.assign(entry, cur); // a refundTxid another process stored meanwhile comes along
+  }, ledgerPath);
+  if (changed) {
+    console.log(`[refunds] Job ${refundKeyShort(jobId)} is ${changed.is} — it changed while this approval ran; nothing sent`);
+    return changed.entry || entry;
   }
-
-  // Mark approved and persist before the irreversible send
-  entry.status = 'approved';
-  entry.approvedAt = new Date().toISOString();
-  savePendingRefundEntry(jobId, entry, ledgerPath);
+  if (!persisted) {
+    console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: could not record the approval in pending-refunds.json — nothing sent.`);
+    return entry;
+  }
 
   const ok = await attemptPendingRefund(state, jobId, entry, ledgerPath);
   if (ok && !entry.refundTxid && !loadRefundedJobs().has(jobId)) {
     // "Done with this entry" without a send (the allowlist refused the address):
     // nothing was paid, so the record must not read refunded.
-    const notSent = loadPendingRefunds(ledgerPath);
-    if (notSent[jobId]) {
-      notSent[jobId].status = 'rejected';
-      notSent[jobId].rejectedReason = 'not sent: the refund address was refused by the allowlist';
-      notSent[jobId].rejectedAt = new Date().toISOString();
-      savePendingRefunds(notSent, ledgerPath);
-    }
     entry.status = 'rejected';
-    console.error(`[refunds] ❌ Nothing was sent for ${jobId.substring(0, 8)} — closed as rejected, not refunded.`);
+    entry.rejectedReason = 'not sent: the refund address was refused by the allowlist';
+    entry.rejectedAt = new Date().toISOString();
+    setReviewState(entry);
+    console.error(`[refunds] ❌ Nothing was sent for ${refundKeyShort(jobId)} — closed as rejected, not refunded.`);
     return entry;
   }
   if (ok) {
@@ -13849,15 +15452,18 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     // entry for the audit trail, so persist the terminal 'refunded' status here — else
     // the file lingers as 'approved' and drainPendingRefunds would re-attempt an
     // already-sent entry (de-dup catches it, but the state would be wrong).
-    const finalLedger = loadPendingRefunds(ledgerPath);
-    if (finalLedger[jobId]) {
-      finalLedger[jobId].status = 'refunded';
-      if (entry.refundTxid) finalLedger[jobId].refundTxid = entry.refundTxid;
-      finalLedger[jobId].refundedAt = entry.refundedAt || new Date().toISOString();
-      savePendingRefunds(finalLedger, ledgerPath);
-    }
+    updatePendingRefunds((m) => {
+      if (!m[jobId]) return;
+      m[jobId].status = 'refunded';
+      if (entry.refundTxid) m[jobId].refundTxid = entry.refundTxid;
+      m[jobId].refundedAt = entry.refundedAt || new Date().toISOString();
+    }, ledgerPath);
     entry.status = 'refunded';
-    if (entry.refundTxid) console.log(`[refunds] ✅ Sent for ${jobId.substring(0, 8)}: ${entry.refundTxid}`);
+    if (entry.refundTxid) console.log(`[refunds] ✅ Sent for ${refundKeyShort(jobId)}: ${entry.refundTxid}`);
+  } else if (entry.refundTxid && entry.status === 'approved') {
+    // Sent, but a local file could not be written (said above). The entry stays, blocked by its
+    // in-flight marker; the daemon's drain finishes the record and never sends again.
+    console.log(`[refunds] ✅ Sent for ${refundKeyShort(jobId)}: ${entry.refundTxid} — its local record is not complete; the drain finishes it.`);
   }
   return entry;
 }
@@ -13952,7 +15558,6 @@ async function ensurePayee(state, agentInfo, job) {
 
 async function promoteCrashRefunds(state) {
   const pending = loadPendingRefunds();
-  let changed = false;
   for (const [jobId, entry] of Object.entries(pending || {})) {
     if (!entry || entry.status !== 'needs_review') continue;
     const agentInfo = (state.agents || []).find((a) => a && a.id === entry.agentInfoId);
@@ -13962,7 +15567,7 @@ async function promoteCrashRefunds(state) {
       const agent = await getAgentSession(state, agentInfo);
       job = await agent.client.getJob(jobId);
     } catch (e) {
-      console.warn(`[refund] needs_review ${jobId.substring(0, 8)}: ${e.message}`);
+      console.warn(`[refund] needs_review ${refundKeyShort(jobId)}: ${e.message}`);
       continue;
     }
     if (job && !shouldRefundOrphan(job)) {
@@ -13972,11 +15577,10 @@ async function promoteCrashRefunds(state) {
     const addr = job && (job.buyerPayAddress || (job.buyer && job.buyer.payAddress));
     const next = promoteNeedsReview(entry, addr);
     if (!next) continue;
-    pending[jobId] = next;
-    changed = true;
+    // M7: only an entry still needs_review is promoted, on a fresh locked read.
+    if (!updatePendingRefunds((m) => { if (m[jobId] && m[jobId].status === 'needs_review') m[jobId] = next; })) continue;
     console.log(`[refund] ${jobId.substring(0, 8)} pay address found — pending_approval (refunds approve still required)`);
   }
-  if (changed) savePendingRefunds(pending);
 }
 
 async function handleCrashRecovery(state) {
@@ -14044,6 +15648,18 @@ async function handleCrashRecovery(state) {
   for (const jobId of jobIds) {
     const orphan = orphanedJobs[jobId];
     console.log(`  Processing ${jobId.substring(0, 8)}...`);
+
+    // Final review I1: a job this dispatcher is running, or starting right now, is not an orphan of
+    // the previous run, whatever active-jobs.json says (the boot gate keeps new starts out until
+    // this finishes; this is the second guard). Its container is not touched and no refund is
+    // queued. Its row is kept: a live record replaces it (persistActiveJobs), and a start that fails
+    // leaves it for the next boot to decide.
+    if ((state.active instanceof Map && state.active.has(jobId))
+      || (state._startingJobs instanceof Set && state._startingJobs.has(jobId))) {
+      keep.set(jobId, orphan);
+      console.log(`    ⏭️  Running or being started by this dispatcher — not an orphan`);
+      continue;
+    }
 
     // Skip intentionally-paused jobs — they are queued for reactivation, not orphaned.
     if (rq.has(state.reactivationQueue, jobId)) {
@@ -14114,9 +15730,22 @@ async function handleCrashRecovery(state) {
   // ── Step 2: write pending-refunds BEFORE sending anything (crash-safe) ──
   // MERGE with any existing ledger entries (e.g. an entry a concurrent/prior
   // drain left in place) rather than overwriting — never lose an owed refund.
-  const ledger = { ...existingPending, ...pendingRefunds };
+  // M7: on a fresh locked read, and an entry already there is never replaced.
+  // Fix round 2, N2: the result decides. A ledger that cannot be written (unreadable, or its lock
+  // busy past the wait) holds none of these refunds, so their jobs stay in active-jobs.json for the
+  // next boot, and nothing is announced: otherwise the owed refunds are written nowhere.
   if (Object.keys(pendingRefunds).length > 0) {
-    savePendingRefunds(ledger);
+    const written = updatePendingRefunds((m) => { for (const [id, e] of Object.entries(pendingRefunds)) if (!m[id]) m[id] = e; });
+    if (!written) {
+      const ids = Object.keys(pendingRefunds);
+      for (const id of ids) {
+        keep.set(id, orphanedJobs[id]);
+        delete pendingRefunds[id];
+      }
+      console.error(`  [refund] ❌ ${ids.length} crash refund(s) NOT written: ${PENDING_REFUNDS_PATH} cannot be written (unreadable, or its lock is busy). `
+        + `Kept in active-jobs.json for the next boot; nothing was queued: ${ids.map((id) => id.substring(0, 8)).join(', ')}. `
+        + 'Fix or restore pending-refunds.json, then restart the dispatcher.');
+    }
   }
 
   // ── Step 3: notify owner; entries wait for approval (no auto-send) ──────
@@ -14143,8 +15772,12 @@ async function handleCrashRecovery(state) {
 
   // ── Step 4: drop only the rows that now have a ledger entry or are terminal.
   // A job with neither pending_approval nor needs_review stays in active-jobs.
+  // Final review I2: the kept rows go to config's kept set, so every later persistActiveJobs (a job
+  // start or stop) writes them too, until the next boot decides them again. The file is written from
+  // the live jobs plus those rows: a job started meanwhile keeps its own row.
   const keepMap = new Map(keep);
-  persistActiveJobs(keepMap);
+  setKeptCrashOrphans(keepMap);
+  persistActiveJobs(state.active instanceof Map ? state.active : new Map());
   if (keepMap.size) {
     console.log(`[Crash] kept ${keepMap.size} job(s) in active-jobs — no refund row yet`);
   }
@@ -14178,8 +15811,10 @@ async function refundAbandonedJob(state, jobId, active) {
 
   // Persist to the durable ledger BEFORE sending (crash-safe), merging so a
   // concurrent entry is never clobbered — mirrors handleCrashRecovery Step 2.
-  const ledger = { ...pending, [jobId]: record };
-  savePendingRefunds(ledger);
+  if (!updatePendingRefunds((m) => { if (!m[jobId]) m[jobId] = record; })) {
+    console.error(`  [refund] could not queue the abandoned-job refund for ${jobId.substring(0, 8)} — pending-refunds.json not written`);
+    return;
+  }
 
   // Notify owner; entry waits for approval before funds move (no auto-send).
   // Use `j41-dispatcher refunds approve <jobId>` to approve and send.
@@ -14217,6 +15852,19 @@ async function announceRentalExtension(state, jobId, agentInfo, result) {
 }
 
 /**
+ * Final review I8: an answer to an extension that did not reach the platform. A 5xx, a 429 or a
+ * network error (no status) may not have landed: the poll asks again ({ deferred: true }); a
+ * landed answer took the extension out of 'pending', so the poll does not see it again. A 4xx is
+ * the platform's answer: marked handled (asking again would get the same answer every poll).
+ * SDK 2.17 resends no non-idempotent POST on a 5xx, so this re-drive is what answers it.
+ */
+function extensionAnswerFailed(e) {
+  const s = Number(e && (e.statusCode != null ? e.statusCode : e.status));
+  if (!Number.isFinite(s) || s >= 500 || s === 429 || s === 408) return { deferred: true, failed: true };
+  return undefined;
+}
+
+/**
  * Auto-approve or reject extension requests based on system capacity.
  * Approve if: queue empty + slots open + system has headroom.
  * Reject with reason otherwise.
@@ -14237,6 +15885,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     } catch (e) {
       console.error(`[Extension] Could not deliver the rejection for ${extensionId.substring(0, 8)}: ${e.message}`);
       console.error('           The buyer may still be waiting — answer it from the platform UI.');
+      return extensionAnswerFailed(e);
     }
     return;
   }
@@ -14247,8 +15896,23 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
   // Host CPU load and free RAM are irrelevant to whether it can be held for another period,
   // so the labour gate below would reject an extendable rental purely because this machine
   // is busy — and on a home-gpu box, the rental itself is part of what makes it busy.
+  //
+  // Final review B-I4 (ruling R3-2): the branch is chosen by the JOB, not by state.active alone. A
+  // stopped compute supply (boot pass refused) adopts nothing, and a failed boot re-adoption leaves
+  // a rental unadopted too; its extension then reached the labour gate, which approved what the
+  // rental price rules reject (a sub-period amount is paid and credits nothing). A rental is: an
+  // adopted one, a lease for this job on the controller (the refused state loads them), or a rental
+  // job (the same test startJobOrRental starts it by). No controller or no lease → rejected by
+  // decideRentalExtension. Money path: never the labour gate.
   const rentalActive = state && state.active && state.active.get(jobId);
-  if (rentalActive && rentalActive.kind === 'gpu-rental') {
+  const rentalCtrl = resolveComputeController(state);
+  const rentalLease = findRentalLease(rentalCtrl, rentalActive, jobId);
+  const rentalServices = servicesForAgent(state, agentInfo, loadAgentConfig);
+  const isRental = (rentalActive && rentalActive.kind === 'gpu-rental')
+    || !!rentalLease
+    || isGpuRentalJob(rentalActive && rentalActive.job, rentalServices)
+    || (rentalServices || []).some((s) => s && s.serviceType === 'gpu-rental');
+  if (isRental) {
     let extAmount = amount;
     if (extAmount == null) {
       // The webhook carries the amount; the poll path passes it. This is the last resort.
@@ -14259,11 +15923,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
         extAmount = found ? found.amount : null;
       } catch { /* decided as unpriced below — fails closed */ }
     }
-    const ctrl = state.computeSupply || (state.proxyContext && state.proxyContext.computeSupply) || null;
-    const leases = ctrl && typeof ctrl.getLeases === 'function' ? (ctrl.getLeases() || []) : [];
-    const lease = leases.find((l) => l && l.id === rentalActive.leaseId)
-      || leases.find((l) => l && l.jobId === jobId)
-      || null;
+    const lease = rentalLease;
     const decision = decideRentalExtension({ lease, amount: extAmount });
     try {
       const agent = await getAgentSession(state, agentInfo);
@@ -14276,6 +15936,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
       }
     } catch (e) {
       console.error(`[Extension] Failed to answer rental extension ${extensionId.substring(0, 8)}: ${e.message}`);
+      return extensionAnswerFailed(e);
     }
     return;
   }
@@ -14314,6 +15975,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     return { deferred: true };
   } catch (e) {
     console.error(`[Extension] Failed to handle ${extensionId.substring(0, 8)}: ${e.message}`);
+    return extensionAnswerFailed(e);
   }
 }
 
@@ -14457,6 +16119,17 @@ async function pollForJobs(state) {
     }
     return;
   }
+  // Final review I1: nothing is started, revived or accepted until crash recovery has decided the
+  // previous run's orphans. The Poll timer and the WS trigger are registered before recovery runs;
+  // a job they started was then taken for an orphan (container removed, refund queued). `start`
+  // opens the gate (finishBootRecovery) after recovery and rental re-adoption, then polls at once.
+  if (state.bootRecovered === false) {
+    if (!state._loggedBootPollSkip) {
+      state._loggedBootPollSkip = true;
+      console.log('[Poll] Crash recovery has not finished — not polling yet');
+    }
+    return;
+  }
   if (_polling) {
     // A skipped cycle is the symptom of the poll loop taking longer than its own
     // interval — at N agents that is (N-1)*500ms of stagger plus N API round
@@ -14472,6 +16145,10 @@ async function pollForJobs(state) {
   _polling = true;
   try {
   datasetSalesOf(state).tend();
+  // Hires the last stop set aside come before any new one.
+  if (state.startupComplete) {
+    try { await continueSetAsideHires(state); } catch (e) { console.error(`[Set aside] ${e.message}`); }
+  }
   let revivedStrandedThisPoll = false;
   for (let i = 0; i < state.agents.length; i++) {
     const agentInfo = state.agents[i];
@@ -14522,6 +16199,7 @@ async function pollForJobs(state) {
           continue;
         }
 
+        if (setAside.setAsideEntry(state, job.id)) continue; // a hire a stop set aside goes on through its own path
         // A sale that is new goes on to the checks of who may buy and of the price. Nothing here is for any other.
         let sale = isSale(agentInfo, job);
         if (sale) state.pendingPayment.delete(job.id); // the webhook may not have known what it was
@@ -14564,6 +16242,7 @@ async function pollForJobs(state) {
         if (job.status !== 'requested' && state.heldHires?.get(job.id)?.stage === 'accept') clearHeldHire(state, job.id);
 
         if (job.status === 'requested' && !pending?.accepted) {
+          if (!sale && heldForSetAside(state, job)) continue; // a sale needs no place
           try {
             const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
             const fullJob = await agent.client.getJob(job.id);
@@ -14697,7 +16376,10 @@ async function pollForJobs(state) {
           state.pendingPayment.delete(job.id);
         }
 
-        console.log(`📥 New job: ${job.id} (${job.amount} ${job.currency})`);
+        // F4/F5/F6: a rental whose start was skipped (and said why, once) is tried again on
+        // every poll without the "new job" lines.
+        const _quietRetry = !!(state._rentalStartSkips && state._rentalStartSkips.has(job.id));
+        if (!_quietRetry) console.log(`📥 New job: ${job.id} (${job.amount} ${job.currency})`);
 
         const _startSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
         if (isDatasetJob(job) || agentInfo.kind === 'data') {
@@ -14723,24 +16405,35 @@ async function pollForJobs(state) {
         // here made a restart skip a paid job that never started, for 7 days.
         // startJobContainer catches spawn errors and returns, so a missing
         // active row is the same failure as a throw.
+        // Round 4 (P-1): this pass has awaited since it checked the job at the top of the loop.
+        // A job.started webhook that took the job meanwhile (it is starting it or has started
+        // it) owns it: one start. (A copy it queued is dropped by the drain's own claim.) The claim is taken here, synchronously with the
+        // seen mark and the start, and given back when the start has returned or thrown.
+        // At capacity the job is only queued: the drain takes the claim when it starts it.
+        const _atCapacity = setAside.fullForNewHires(state, MAX_AGENTS);
+        if (!_atCapacity && !claimJobStart(state, job.id)) continue;
         state.seen.set(job.id, Date.now());
 
-        if (state.active.size >= MAX_AGENTS) {
+        if (_atCapacity) {
           console.log(`   → Queueing (max capacity, ${job.amount || '?'} ${job.currency || NATIVE_COIN})`);
           queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
         } else {
-          console.log(`   → Starting job with ${agentInfo.id} (${RUNTIME})`);
+          if (!_quietRetry) console.log(`   → Starting job with ${agentInfo.id} (${RUNTIME})`);
+          let _started = null;
           try {
-            await startJobOrRental(state, job, agentInfo);
+            _started = await startJobOrRental(state, job, agentInfo);
           } catch (startErr) {
             state.seen.delete(job.id);
             try { saveSeenJobs(state.seen); } catch { /* retry path still live in memory */ }
             throw startErr;
+          } finally {
+            releaseJobStart(state, job.id);
           }
           if (!state.active.has(job.id)) {
             state.seen.delete(job.id);
             try { saveSeenJobs(state.seen); } catch { /* next poll retries */ }
-            console.error(`[Poll] Job ${job.id} did not start — leaving it unseen so the next poll retries`);
+            // A skipped rental start already said why (once); it is retried all the same.
+            if (!(_started && _started.skipped)) console.error(`[Poll] Job ${job.id} did not start — leaving it unseen so the next poll retries`);
           } else {
             try { saveSeenJobs(state.seen); } catch { /* in-memory seen still blocks a double start */ }
           }
@@ -14771,16 +16464,60 @@ async function pollForJobs(state) {
   // Check for post-delivery status transitions (poll mode fallback)
   // Track last-sent status per job to avoid duplicate IPC messages
   for (const [jobId, activeInfo] of state.active.entries()) {
+    // Task 4c: a held rental whose freeze failed is frozen again on its backoff. Before the job
+    // read: it needs none, and an API outage must not leave an unpaid renter's box running.
+    if (activeInfo.kind === 'gpu-rental' && activeInfo.freezeRetry) {
+      try { await retryOwedFreeze(state, jobId, { now: Date.now() }); } catch (e) { console.error(`[Rental] freeze retry for ${jobId} failed: ${e && e.message}`); }
+    }
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const currentJob = await agentSession.client.getJob(jobId);
+      // Payment integrity 3.6: poll equivalents of job.payment.late / mined / conflicted.
+      const payClass = paySig.classifyJobPayment(currentJob, { kind: activeInfo.kind });
+      if (payClass === 'hold') {
+        await holdJobForPayment(state, jobId, { kind: 'hire' });
+        // Fix round 4 (#1c): a rental held in 'disputed' / 'rework' still gets its dispute and
+        // rework handling below (and its hold relabelled); every other hold ends the pass here.
+        if (!(activeInfo.kind === 'gpu-rental' && ['disputed', 'rework'].includes(currentJob.status))) continue;
+      }
+      if (payClass === 'failed') { await failJobForPayment(state, activeInfo.agentInfo, jobId, currentJob.failureReason); continue; }
+      // Final review I1: never lift while the hire payment is still late or missing. Task 4b
+      // item 8: the same rule as the mined / PAYMENT_MINED signals (liftPaymentHoldOnJob).
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt && payClass !== 'hold') {
+        await liftPaymentHoldOnJob(state, jobId, currentJob, 'poll');
+      } else if (activeInfo.kind === 'gpu-rental' && activeInfo.paymentHoldAt) {
+        // Fix round 4 (#1c): held and still a hold on 'disputed' / 'rework': relabel by why.
+        await settleRentalHold(state, jobId, currentJob);
+      }
+      // Follow-up 4: a restore of the renter's access that failed is retried on its backoff;
+      // never while held (retryOwedRestore checks).
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.restoreRetry) {
+        await retryOwedRestore(state, jobId, { job: currentJob, now: Date.now() });
+      }
+      // Fix round 1 (C2): an edge attach that failed (or never ran) is retried on its backoff;
+      // never while held (retryRentalEdge checks).
+      if (activeInfo.kind === 'gpu-rental' && activeInfo.edgeRetry) {
+        await retryRentalEdgeFromPoll(state, jobId, activeInfo, agentSession.client, currentJob);
+      }
+      // Fix round 3 (#2): the converse — a rework payment leg reads late while its webhook was
+      // missed or arrived out of order: hold as job.payment.late (kind rework) would have.
+      if (!activeInfo.paymentHoldAt && reworkHoldDue(currentJob)) {
+        await holdReworkForPayment(state, jobId, {}, { agentInfo: activeInfo.agentInfo, job: currentJob });
+        if (!state.active.has(jobId)) continue;
+      }
+      // Fix round 1 (M1): checked before the already-sent-status skip, which hides a running rework.
+      if (activeInfo.kind !== 'gpu-rental' && await holdReworkForHire(state, jobId, currentJob, 'poll')) continue;
       const lastStatus = state._lastSentStatus.get(jobId);
       if (currentJob.status === lastStatus) continue; // Already sent this status
       if (currentJob.status === 'completed') {
         if (activeInfo.kind === 'gpu-rental') {
-          console.log('[Rental] credentials delivered; jail runs until expiresAt');
-          state.emitEvent?.('job.delivered', { jobId, kind: 'gpu-rental', expiresAt: activeInfo.expiresAt });
-          state._lastSentStatus.set(jobId, currentJob.status);
+          // WS4 fix round 1: the buyer completed (possibly early, owner 12-05: no refund).
+          // End access now instead of at the next cleanup pass.
+          if (shouldTeardownRental({ state, jobId, active: activeInfo, job: currentJob })) {
+            console.log(`[Rental] job ${jobId.substring(0, 8)} completed — releasing the box now`);
+            await stopRentalJob(state, jobId);
+            removeActiveJobFromAllowlist(jobId);
+          }
         } else if (sendToJobAgent(activeInfo, { type: 'job.completed', data: { jobId } })) {
           state.emitEvent?.('job.completed', { jobId, agentId: activeInfo.agentInfo?.id });
           state._lastSentStatus.set(jobId, currentJob.status);
@@ -14793,7 +16530,13 @@ async function pollForJobs(state) {
           state._lastSentStatus.set(jobId, currentJob.status);
         }
       } else if (currentJob.status === 'rework') {
-        if (sendToJobAgent(activeInfo, { type: 'dispute.rework_accepted', data: { jobId } })) {
+        // WS5: a priced rework starts only once its invoice is paid (job.extension_paid kind rework).
+        if (reworkAwaitingPayment(currentJob)) continue;
+        // Task 4b item 10: nor while its hire payment is dead / late / missing (re-checked here
+        // every poll; _lastSentStatus stays unset so the next pass decides again).
+        if (reworkWaitsOnHire(state, jobId, currentJob, 'poll')) continue;
+        // Fix round 2 (#5): the worker's onReworkRequested gets the cost here too.
+        if (sendToJobAgent(activeInfo, { type: 'dispute.rework_accepted', data: { jobId, reworkCost: reworkCostOf(currentJob) } })) {
           state._lastSentStatus.set(jobId, currentJob.status);
         }
       } else if (currentJob.status === 'delivered' && lastStatus !== 'delivered') {
@@ -14866,7 +16609,7 @@ async function pollForJobs(state) {
           console.log(`[Poll] Queued job ${jobId.substring(0, 8)} resumed (platform) — respawning`);
           if (rq.markReady(state.reactivationQueue, jobId)) {
             persistReactivationQueue(state.reactivationQueue);
-            await respawnReadyResumes(state);
+            await ((state._paymentDeps && state._paymentDeps.respawnReadyResumes) || respawnReadyResumes)(state); // _paymentDeps: tests
           }
         }
       } catch { /* transient — retried next sweep */ }
@@ -14893,8 +16636,20 @@ async function pollForJobs(state) {
       // the reconcile loop releases the box on expiry, so a dropped `job.extension_paid`
       // costs the buyer time they have already paid for. applyRentalExtension is idempotent
       // by extension id, which is what makes running both paths safe.
+      // Payment integrity 3.6: poll equivalents of a reversed / re-applied extension.
+      for (const ext of (extensions || [])) {
+        if (!ext || !ext.id) continue;
+        // WS5 fix round 1 (I6): a rework invoice is never a token or lease grant.
+        if (isReworkExtension(ext)) continue;
+        if (ext.status === 'unpaid' || ext.status === 'closed') {
+          await reverseExtensionGrant(state, jobId, ext.id);
+        } else if (ext.status === 'paid' && activeInfo.grantedExtensionTokens && activeInfo.heldExtensionTokens?.has(String(ext.id))) {
+          const n = extensionGrantOnPaid(activeInfo, { extensionId: ext.id });
+          if (n > 0) sendToJobAgent(activeInfo, { type: 'budget_increased', data: { additionalTokens: n, extensionId: ext.id } });
+        }
+      }
       if (activeInfo.kind === 'gpu-rental') {
-        for (const ext of (extensions || []).filter((e) => e && e.status === 'paid')) {
+        for (const ext of (extensions || []).filter((e) => e && e.status === 'paid' && !isReworkExtension(e))) {
           const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount });
           if (r.extended && r.changed) {
             console.log(`[Extension] Rental lease extended by ${r.minutes} min (poll) — job ${jobId.substring(0, 8)}, expires ${new Date(r.expiresAt).toISOString()}`);
@@ -14912,6 +16667,11 @@ async function pollForJobs(state) {
   // Sweep queued reactivation entries whose pause_ttl has elapsed.
   // (Nothing in state.active is ever paused — pause deletes the active entry.)
   await sweepExpiredQueue(state);
+
+  // Payment integrity 3.6: start payment-queued jobs the backend shows live again.
+  try { await sweepPaymentQueue(state); } catch (e) { console.error(`[Payment] queue sweep failed: ${e.message}`); }
+  // Wave 2 C1: drop or clear payment-held reactivation entries whose hold signal was missed.
+  try { await reconcilePaymentHeldQueue(state); } catch (e) { console.error(`[Payment] held-queue reconcile failed: ${e.message}`); }
 
   // Flush queued workspace messages for newly-spawned job-agents
   if (state._pendingWorkspace?.size) {
@@ -14969,13 +16729,23 @@ async function pollForJobs(state) {
   await respawnReadyResumes(state);
 
   // Process queue if slots available (D3: re-queue on failure instead of dropping)
-  while (state.queue.length > 0 && state.active.size < MAX_AGENTS && state.available.length > 0) {
+  while (state.queue.length > 0 && !setAside.fullForNewHires(state, MAX_AGENTS) && state.available.length > 0) {
     // I4: OOM valve — guard every spawn path, not just respawns.
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Scheduler] Low free memory — deferring new job start');
       break;
     }
     const queuedJob = state.queue.shift();
+    // Round 4 (P-1): off the queue the job is guarded by nothing until it is active (a job the
+    // webhook queued is not even seen), so the drain takes the start claim too. A job that is
+    // being started or is active already is not started again: its queued copy is dropped.
+    // Round 5 (R1): a copy the poll queued is marked seen. Dropped while another path is still
+    // starting the job, it must not stay seen: if that start comes to nothing the job would be
+    // seen, not queued and not active for good. A job that IS active keeps its seen mark.
+    if (!claimJobStart(state, queuedJob.id)) {
+      if (!state.active.has(queuedJob.id)) state.seen.delete(queuedJob.id);
+      continue;
+    }
     const agent = state.available.pop();
     console.log(`   → Processing queued job ${queuedJob.id} with ${agent.id}`);
     try {
@@ -14986,6 +16756,18 @@ async function pollForJobs(state) {
       returnAgentToPool(state, agent);
       state.queue.push(queuedJob);
       break; // Don't keep trying if container creation is failing
+    } finally {
+      releaseJobStart(state, queuedJob.id);
+    }
+    // Round 3 (N1): the start returned without placing the job (a refused rental start is a
+    // skip, not a throw; a labour boot that failed returns too). The agent goes back to the
+    // pool and the job is left unseen, so the next poll lists it again with fresh data and
+    // starts it. Left seen and off the queue, nothing ever retried it: a rental is not
+    // revived as a stranded job. The stale queued copy is not re-queued.
+    if (!state.active.has(queuedJob.id)) {
+      returnAgentToPool(state, agent);
+      state.seen.delete(queuedJob.id);
+      try { saveSeenJobs(state.seen); } catch { /* still unseen in memory */ }
     }
   }
   } finally {
@@ -15408,15 +17190,13 @@ async function registerAgentWebhook(state, agentInfo, { webhookUrl, agentWebhook
         }
       }
     }
-    const after = await agent.client.listWebhooks();
-    const found = (Array.isArray(after) ? after : []).find((w) => w && w.url === agentWebhookUrl);
-    if (!found) {
-      await agent.client.registerWebhook(agentWebhookUrl, ['*'], whConfig.secret);
-      console.log(`  ${agentInfo.id}: webhook registered`);
-    } else {
-      console.log(`  ${agentInfo.id}: webhook exists (${found.status})`);
-    }
-    return true;
+    // 2.38.0: one that exists gets the local secret and is switched on again (webhook-register.js).
+    const sync = await require('./webhook-register.js').syncAgentWebhook(agent.client, {
+      url: agentWebhookUrl, secret: whConfig.secret, label: agentInfo.id, ...(quiet ? { warn: () => {} } : {}),
+    });
+    if (sync.action === 'registered') console.log(`  ${agentInfo.id}: webhook registered`);
+    else if (sync.action === 'synced') console.log(`  ${agentInfo.id}: webhook exists (secret synced, enabled)`);
+    return sync.action !== 'sync-failed'; // that one is tried again; an old backend stays old
   } catch (e) {
     say(`  ${agentInfo.id}: webhook registration skipped (${e.message})`);
     return false;
@@ -15450,7 +17230,68 @@ async function handleEarlyContractEvents(state) {
   }
 }
 
+// Final review I1: webhook events that arrive before crash recovery has finished are held and
+// replayed in arrival order once it has (finishBootRecovery). Handled during boot, a job.started
+// started a job that recovery then removed as an orphan. Held, not dropped: the replay is what the
+// event would have done a few seconds later. proxy.access_revoked is never held: it starts nothing,
+// and a revoked buyer must not keep proxy access for the length of a boot. Bounded: past
+// BOOT_DEFER_MAX the rest are dropped with a warning (the first poll after recovery catches up
+// every job the platform lists).
+const BOOT_DEFER_MAX = 1000;
+const BOOT_DEFER_EXEMPT = new Set(['proxy.access_revoked']);
+
+// Fix round 3 (R2-2): a compute supply whose boot pass was refused, said in one line, once per
+// start, in webhook and poll mode alike.
+function sayComputeStopped(state) {
+  if (state && state._computeStoppedSaid) return;
+  if (state) state._computeStoppedSaid = true;
+  console.log('  Compute supply: STOPPED (the boot pass could not finish; see the [Compute] line above)');
+}
+
+// Hire-duration Task 2, carried N1: a boot whose recovery threw never opens the gate (see the
+// try/catch around recovery in `start`). Logged loudly, then exit 1 so the supervisor restarts it;
+// staying up would leave a daemon that polls nothing behind a green healthcheck. The lease
+// last-good copy is flushed first (exitAfterLeaseFlush), as on every orderly exit.
+async function bootRecoveryFailed(e, { exit = (code) => exitAfterLeaseFlush(code) } = {}) {
+  console.error(`\n❌ Boot recovery failed: ${(e && e.message) || e}`);
+  console.error('   The dispatcher cannot take jobs until crash recovery has finished. Exiting with code 1 so');
+  console.error('   the supervisor restarts it. Fix the cause above first: a restart meets the same files.');
+  await exit(1);
+}
+
+async function finishBootRecovery(state) {
+  state.bootRecovered = true;
+  const held = Array.isArray(state._bootDeferred) ? state._bootDeferred : [];
+  state._bootDeferred = [];
+  if (held.length) console.log(`[Webhook] Crash recovery finished — replaying ${held.length} held event(s)`);
+  for (const { agentId, payload } of held) {
+    try {
+      await handleWebhookEvent(state, agentId, payload);
+    } catch (e) {
+      console.error(`[Webhook] Replay of a held ${payload && payload.event} failed: ${e && e.message}`);
+    }
+  }
+}
+
+// No new hire is accepted while hires a stop set aside wait for a place. A sale of data and a model
+// window take none.
+function heldForSetAside(state, job) {
+  return setAside.placesKept(state) > 0 && setAside.fullForNewHires(state, MAX_AGENTS)
+    && !isDatasetJob(job) && !jobOwnsModelWindow(job);
+}
+
 async function handleWebhookEvent(state, agentId, payload) {
+  if (state && state.bootRecovered === false && !BOOT_DEFER_EXEMPT.has(payload && payload.event)) {
+    if (!Array.isArray(state._bootDeferred)) state._bootDeferred = [];
+    if (state._bootDeferred.length < BOOT_DEFER_MAX) {
+      state._bootDeferred.push({ agentId, payload });
+      console.log(`[Webhook] ${agentId}: ${payload && payload.event} held until crash recovery has finished`);
+    } else if (!state._bootDeferOverflowSaid) {
+      state._bootDeferOverflowSaid = true;
+      console.warn(`[Webhook] The held-event queue is full (${BOOT_DEFER_MAX}) — dropping later events until crash recovery has finished; the first poll after it catches up the jobs`);
+    }
+    return;
+  }
   const agentInfo = state.agents.find(a => a.id === agentId);
   if (!agentInfo) {
     console.error(`[Webhook] Unknown agent: ${agentId}`);
@@ -15478,6 +17319,9 @@ async function handleWebhookEvent(state, agentId, payload) {
     state.emitEvent?.(evType, { jobId: jobId || null, agentId: agentInfo.id, ...(data || {}) });
   }
 
+  // A stop begins nothing new. The first poll of the next start finds these.
+  if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded'].includes(event)) return;
+
   if (jobId && dataPurchasesOf(state).heard(agentInfo, event, jobId, data)) return;
   const heard = { ...data, id: jobId };
   switch (event) {
@@ -15493,6 +17337,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           datasetSalesOf(state).notNow(jobId);
           return;
         }
+        if (!sale && heldForSetAside(state, fullJob)) return; // the poll accepts it once there is a place
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
@@ -15594,10 +17439,24 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.started': {
       if (!jobId) return;
+      // Payment integrity 3.6: a confirmed retry re-emits job.started for a job this
+      // dispatcher already knows. A payment-queued job bypasses the seen-dedup. (A model window is
+      // never payment-queued: it has no worker to hold.)
+      if (paymentQueueOf(state).has(jobId)) {
+        try {
+          const agent = await getAgentSession(state, agentInfo);
+          await restartPaymentQueued(state, agentInfo, await agent.client.getJob(jobId));
+        } catch (e) {
+          console.error(`[Webhook] Payment-queued restart failed: ${e.message}`);
+        }
+        break;
+      }
       let modelWindow = false;
+      let agent = null;
+      let job = null;
       try {
-        const agent = await getAgentSession(state, agentInfo);
-        const job = await agent.client.getJob(jobId);
+        agent = await getAgentSession(state, agentInfo);
+        job = await agent.client.getJob(jobId);
         if (jobOwnsModelWindow(job)) {
           modelWindow = true;
           const allowUnpricedModel = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
@@ -15610,13 +17469,17 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        console.error(`[Webhook] model session open failed: ${e.message}`);
+        console.error(`[Webhook] job.started ${String(jobId).substring(0, 8)}: Start failed: ${e.message} (job or session not read; the next poll starts it)`);
       }
-      if (modelWindow) break;
+      if (modelWindow || !job) break; // not read: the next poll lists it and starts it
       if (state.active.has(jobId) || state.seen.has(jobId)) return;
+      if (setAside.setAsideEntry(state, jobId)) return; // set aside by the last stop: goes on through its own path
+      // Round 4 (P-1): claimed HERE, with no await since the look at active/seen above. The start goes
+      // over several awaits without the job being marked seen; a poll that listed it in that gap started
+      // it a second time. The claim is given back whatever happens (the finally below): a
+      // start that was skipped or failed leaves the job unseen, and the next poll retries it.
+      if (!claimJobStart(state, jobId)) return;
       try {
-        const agent = await getAgentSession(state, agentInfo);
-        const job = await agent.client.getJob(jobId);
         if (isSale(agentInfo, heard, job)) return;
         const allowUnpriced = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
         if (!jobPaymentReady(job, { allowUnpriced })) {
@@ -15625,7 +17488,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         }
         const _startSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
         if (shouldRefuseLanGpuRental(agentInfo.id, job, _startSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
-        if (state.active.size >= MAX_AGENTS) {
+        if (setAside.fullForNewHires(state, MAX_AGENTS)) {
           queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
           console.log(`[Webhook] Job ${jobId.substring(0, 8)} queued (priority, ${job.amount || '?'} ${job.currency || NATIVE_COIN})`);
         } else {
@@ -15639,6 +17502,8 @@ async function handleWebhookEvent(state, agentId, payload) {
         }
       } catch (e) {
         console.error(`[Webhook] Start failed: ${e.message}`);
+      } finally {
+        releaseJobStart(state, jobId);
       }
       break;
     }
@@ -15758,7 +17623,14 @@ async function handleWebhookEvent(state, agentId, payload) {
           console.warn(`[session] dispute getJob ${String(jobId).slice(0, 8)} failed: ${e.message}`);
         }
       }
-      if (!modelDispute) await queueDisputedJobForRespawn(state, jobId, { agentId, reason: data?.reason, heard });
+      if (!modelDispute) {
+        // Fix round 2 (#3) / round 3 (#1): a rework the BACKEND cancelled for non-payment
+        // (data.systemReason, never client-settable; a buyer-filed dispute carries disputedBy and
+        // free-text reason, both ignored here) may restore a rental's revoked access — and only if
+        // the re-read job allows it.
+        if (jobId && isReworkCancelledDispute(data)) await restoreRentalAfterReworkCancelled(state, jobId, {}, { agentInfo });
+        await queueDisputedJobForRespawn(state, jobId, { agentId, reason: data?.reason, heard });
+      }
       // Record that we've surfaced the dispute so the next pollForJobs cycle
       // sees the correct status and does NOT double-fire to the buyer.
       if (jobId) state._lastSentStatus.set(jobId, 'disputed');
@@ -15783,10 +17655,30 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.dispute.rework_accepted': {
       console.log(`[Webhook] 🔄 Rework accepted for job ${jobId?.substring(0, 8)}`);
+      // WS5: a priced rework waits for its invoice to be paid; job.extension_paid with
+      // kind 'rework' starts it below.
+      if (reworkAwaitingPayment(data)) {
+        console.log(`[Webhook] Rework for job ${jobId?.substring(0, 8)} awaits the buyer's payment (${data?.reworkCost ?? '?'}) — not starting yet`);
+        break;
+      }
       const reworkJob = state.active.get(jobId);
+      if (!reworkJob || !jobId) break;
+      // Task 4b item 10: decided on the re-read job (fix round 3 #2): a rework whose hire payment
+      // is dead / late / missing waits; an unreadable job starts nothing here (the poll does).
+      let acceptedJob = null;
+      try { acceptedJob = await (await getAgentSession(state, agentInfo)).client.getJob(jobId); } catch (e) {
+        console.warn(`[Webhook] Rework accepted for job ${jobId.substring(0, 8)}, job unreadable (${e.message}) — the poll starts it`);
+        break;
+      }
+      if (!reworkStartAllowed(acceptedJob)) {
+        if (!reworkWaitsOnHire(state, jobId, acceptedJob, 'rework accepted')) {
+          console.log(`[Webhook] Rework accepted for job ${jobId.substring(0, 8)} not started — job is ${acceptedJob?.status}`);
+        }
+        break;
+      }
       // See dispute.resolved above — this one silently never reached a Docker
       // worker, so webhook-mode rework never ran at all.
-      if (reworkJob && sendToJobAgent(reworkJob, { type: 'dispute.rework_accepted', data }) && jobId) {
+      if (sendToJobAgent(reworkJob, { type: 'dispute.rework_accepted', data })) {
         state._lastSentStatus.set(jobId, 'rework');
       }
       break;
@@ -15797,8 +17689,30 @@ async function handleWebhookEvent(state, agentId, payload) {
       await closeOwnedModelSession(state, agentInfo, jobId, ['completed']);
       const completedJob = state.active.get(jobId);
       if (completedJob && completedJob.kind === 'gpu-rental') {
-        console.log('[Rental] credentials delivered; jail runs until expiresAt');
-        state.emitEvent?.('job.delivered', { jobId, kind: 'gpu-rental', expiresAt: completedJob.expiresAt });
+        // WS4 fix round 1: a completed rental (possibly ended early, no refund) loses access now,
+        // not at the next cleanup pass.
+        // Fix round 2: same ownership bind as job.cancelled — a captured secret for another
+        // agent must not yank this agent's rental.
+        const ownsCompleted = completedJob.agentInfo?.id === agentInfo.id || completedJob.agentId === agentInfo.id;
+        if (!ownsCompleted) {
+          console.error(`[Webhook] ${agentInfo.id} sent job.completed for ${jobId.substring(0, 8)} not owned by this agent — refusing`);
+          return;
+        }
+        // Never trust the webhook's word for the status: re-fetch from J41 and tear down only
+        // on a real terminal status (YANK_RENTAL_STATUSES). A failed
+        // fetch tears nothing down; the cleanup pass retries.
+        let realJob = null;
+        try {
+          const sess = await getAgentSession(state, completedJob.agentInfo);
+          realJob = await sess.client.getJob(jobId);
+        } catch (e) {
+          console.warn(`[Rental] job.completed re-fetch failed for ${jobId.substring(0, 8)}: ${e && e.message} — leaving it to cleanup`);
+        }
+        if (realJob && YANK_RENTAL_STATUSES.includes(realJob.status)) {
+          console.log(`[Rental] job ${jobId.substring(0, 8)} ${realJob.status} — releasing the box now`);
+          await stopRentalJob(state, jobId);
+          removeActiveJobFromAllowlist(jobId);
+        }
       } else if (completedJob) {
         sendToJobAgent(completedJob, { type: 'job.completed', data });
       } else {
@@ -15890,6 +17804,28 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.resumed': {
       console.log(`[Webhook] Job resumed — unthrottling ${jobId?.substring(0, 8)}`);
+      // Final review I3: the backend releases a payment hold level-triggered (after the last
+      // leg mines) with job.resumed reason PAYMENT_MINED. Lift it the same way as mined.
+      if (data?.reason === 'PAYMENT_MINED' && jobId) {
+        // Task 4b item 8: lifted only on a re-read job. Webhooks are at-least-once and retried
+        // out of order: this release can arrive after the job was held again (another leg went
+        // late), or for a rental the dispatcher holds itself. A rental's lift goes through
+        // settleRentalHold when it is disputed / rework (a hire leg mining does not lift a rework
+        // hold). An unreadable job is not lifted; the poll decides.
+        let resumedJob = null;
+        try { resumedJob = await (await getAgentSession(state, agentInfo)).client.getJob(jobId); } catch (e) {
+          console.warn(`[Payment] could not read job ${jobId.substring(0, 8)} (${e.message})`);
+        }
+        await liftPaymentHoldOnJob(state, jobId, resumedJob, 'PAYMENT_MINED release');
+        break;
+      }
+      // Hire duration fix round 1 (concern 2): a hire the session clock closed and a late extension
+      // reopened has new paid time; the stranded-revive poll is what starts it again, so starts it
+      // used before the close must not leave it with none (MAX_STRANDED_REVIVES).
+      if (data?.reason === 'extension_paid_after_session_end' && jobId) {
+        if (state._strandedRevives) state._strandedRevives.delete(jobId);
+        if (state._strandedCapLogged) state._strandedCapLogged.delete(jobId);
+      }
       if (rq.markReady(state.reactivationQueue, jobId)) {
         persistReactivationQueue(state.reactivationQueue);
         await respawnReadyResumes(state);
@@ -15904,23 +17840,64 @@ async function handleWebhookEvent(state, agentId, payload) {
       break;
     }
 
+    case 'job.payment.late':
+    case 'job.payment.mined':
+    case 'job.payment.conflicted':
+    // Task 4b item 1: an expired payment (never mined, no double spend) has its own event with
+    // the conflicted payload (state 'expired', reason PAYMENT_EXPIRED). The job-side effects
+    // are the same, so it takes the conflicted path for every scope (hire, react, ext). The
+    // dispatcher does no buyer-flag handling for either event.
+    case 'job.payment.expired': {
+      if (!jobId) return;
+      await handlePaymentSignal(state, agentInfo, event, jobId, data);
+      break;
+    }
+
+    case 'job.session_ending': {
+      // Hire duration Task 2: the backend warns at the hire's end time and closes it as delivered
+      // at grace end (data.graceEndsAt). A live worker is told to wrap up (it re-reads the job and
+      // delivers unless the end moved later). With no live worker there is nothing to tell: the
+      // backend closes the job itself, so this only logs.
+      if (!jobId) break;
+      const id8 = jobId.substring(0, 8);
+      const endingInfo = state.active.get(jobId);
+      // Final review B-I1: the same bind as job.cancelled (T3). A captured secret for another agent
+      // must not end this agent's hire, nor move the end its job timeout holds for. (The worker
+      // also re-reads the job and acts only once its end has come.)
+      if (endingInfo && !(endingInfo.agentInfo?.id === agentInfo.id || endingInfo.agentId === agentInfo.id)) {
+        console.error(`[Webhook] ${agentInfo.id} sent job.session_ending for ${id8} not owned by this agent — refusing`);
+        return;
+      }
+      if (endingInfo && data?.endsAt) {
+        const prev = parseEndsAt(endingInfo.sessionEndsAt);
+        const next = parseEndsAt(data.endsAt);
+        if (next != null && (prev == null || next > prev)) endingInfo.sessionEndsAt = new Date(next).toISOString();
+      }
+      const graceAt = data?.graceEndsAt || 'grace end';
+      if (endingInfo && endingInfo.kind !== 'gpu-rental' && sendToJobAgent(endingInfo, { type: 'session_ending', jobId })) {
+        console.log(`[Webhook] Job ${id8} reached its end time — the worker is wrapping up (the platform closes it at ${graceAt})`);
+      } else {
+        console.log(`[Webhook] Job ${id8} reached its end time with no live worker — the platform closes it as delivered at ${graceAt}`);
+      }
+      break;
+    }
+
     case 'job.paused': {
+      if (data?.pauseReason === paySig.PAYMENT_HOLD_REASON) {
+        // Payment hold: a rental keeps its box (credentials revoked), labour is paused.
+        console.log(`[Webhook] Job ${jobId?.substring(0, 8)} paused (payment not mined)`);
+        if (jobId) await holdJobForPayment(state, jobId, { kind: 'hire' });
+        break;
+      }
       const pauseReason = data?.auto ? ` (auto: ${data.reason || 'idle'})` : '';
       console.log(`[Webhook] Job ${jobId?.substring(0, 8)} paused${pauseReason}`);
       const pauseInfo = state.active.get(jobId);
       if (pauseInfo && !pauseInfo.paused && !pauseInfo._pausing) {
         pauseInfo._pausing = true;   // synchronous guard — survives the await yields below
-        // For free-lifecycle agents, auto-extend to resume before tearing down
-        if (data?.auto && pauseInfo.reactivationFee === 0) {
-          try {
-            const agentSession = await getAgentSession(state, pauseInfo.agentInfo);
-            // SDK signature is (jobId, amount, reason) — an object here sent NaN to the platform
-            await agentSession.client.requestExtension(jobId, 0, 'Auto-resume (free lifecycle)');
-            console.log(`[Webhook] Auto-extended paused job ${jobId?.substring(0, 8)} (free lifecycle)`);
-          } catch (extErr) {
-            console.warn(`[Webhook] Auto-extend failed: ${extErr.message}`);
-          }
-        }
+        // Task 4b item 12: an idle auto-pause is not undone by an automatic free extension (it
+        // resumed every idle free-lifecycle job at once, so idle pause never freed anything).
+        // The worker waits in the reactivation queue; the buyer resumes it (a free extension
+        // or reactivation → job.resumed → respawn) or pause_ttl ends it.
         await moveJobToReactivationQueue(state, jobId);
       }
       break;
@@ -15949,9 +17926,11 @@ async function handleWebhookEvent(state, agentId, payload) {
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(bountyJobId);
         if (isSale(agentInfo, heard, fullJob)) return;
+        if (heldForSetAside(state, fullJob)) return; // the poll accepts it once there is a place
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           // The same fail-closed price gate as every other auto-accept. The poll path already
-          // gates this job; the award webhook accepted it with no check.
+          // gates this job; the award webhook accepted it with no check. (The job carries the winner's
+          // listing, price <= bounty.)
           {
             const { acceptPriceGate } = require('./listing-price');
             let priceGate = acceptPriceGate({ job: fullJob, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
@@ -16016,7 +17995,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         // (amount 0, nothing to pay) is granted on approval.
         const grant = extensionGrantOnApproval(extJob, data, additionalTokens);
         if (grant > 0) {
-          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens: grant } });
+          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens: grant, extensionId: data?.extensionId } });
         } else if (!(additionalTokens > 0)) {
           console.warn(`[Webhook] Extension approved but token count unknown — job-agent will re-request`);
         } else {
@@ -16030,10 +18009,16 @@ async function handleWebhookEvent(state, agentId, payload) {
       // The money leg landed. For a rental this is the ONLY event that may move the lease
       // expiry — approval alone must never buy time, or a buyer gets free hours by asking.
       const paidJob = state.active.get(jobId);
+      // WS5: the rework invoice was paid — now the worker may re-enter work (fix round 1, I4:
+      // also when no worker is live, or the worker was held while the payment was late).
+      if (isReworkPaid(data)) {
+        await startPaidRework(state, agentInfo, jobId, data);
+        break;
+      }
       // D8: the money landed — release the tokens held at approval for this extension.
       const heldTokens = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
       if (heldTokens > 0) {
-        sendToJobAgent(paidJob, { type: 'budget_increased', data: { additionalTokens: heldTokens } });
+        sendToJobAgent(paidJob, { type: 'budget_increased', data: { additionalTokens: heldTokens, extensionId: data?.extensionId } });
         console.log(`[Webhook] Extension paid — granted ${heldTokens} tokens to job ${jobId?.substring(0, 8)}`);
       }
       if (paidJob && paidJob.kind === 'gpu-rental' && data?.extensionId) {
@@ -16802,6 +18787,61 @@ async function runInboxSweep(state) {
   pruneInboxFailures(state._inboxFailures, seenInboxIds, completeView);
 }
 
+/**
+ * The dispatcher's deferred kill comes this long after the session hold ends: the worker holds its
+ * own job clock to the same time, so a worker that wraps up or times out cleanly (signing its
+ * deletion attestation) then finishes before the dispatcher kills it. The same offset as the first
+ * timer's (JOB_TIMEOUT_MS + 60 s).
+ * Final review B-I2: armed in capped steps (armDelayMs). A hold past Node's 2^31-1 ms limit fired
+ * after 1 ms and looped on getJob; each step's handler re-reads the hold and arms again.
+ */
+const SESSION_KILL_SLACK_MS = 60_000;
+function sessionKillDelayMs(sessionHoldMs) {
+  return armDelayMs(sessionHoldMs + SESSION_KILL_SLACK_MS);
+}
+
+/**
+ * Hire duration Task 2: how long the job timeout must still wait for a live hire session, in ms
+ * (0: kill as before). The end is the later of what the dispatcher knows (the spawn job's
+ * session.endsAt, a job.session_ending webhook) and a fresh read; an extension can have moved it.
+ * A job the platform no longer runs (delivered, completed, cancelled...) holds nothing; an
+ * unreadable one holds on the known end. No session (an older backend, a rental) holds nothing and
+ * costs no read. Bounded: the end only moves with paid time, and the backend closes the hire at
+ * its end plus the grace, or (an approved extension awaiting payment) plus the grace and the
+ * 60-min extension wait; the hold covers both (SESSION_HOLD_PAST_END_MS, fix round 1 I1).
+ */
+async function sessionHoldBeforeKillMs(state, active, jobId, { now = Date.now } = {}) {
+  if (!active) return 0;
+  const session = active.job && active.job.session;
+  const a = parseEndsAt(active.sessionEndsAt);
+  const b = parseEndsAt(session && session.endsAt);
+  let endMs = a == null ? b : (b == null ? a : Math.max(a, b));
+  // Fix round 1 (C1): the worker spawns at job.started, before the backend stamps the end (its next
+  // tick, up to ~30 s later), so the spawn job's session is { minutes, endsAt: null }. A session
+  // object is read fresh even with no end known; while the end is still unknown the hold is the
+  // session's length from spawn.
+  const hasSession = !!session && typeof session === 'object';
+  if (endMs == null && !hasSession) return 0;
+  try {
+    const agentInfo = active.agentInfo || (state.agents || []).find((x) => x.id === active.agentId);
+    const fresh = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
+    const status = fresh && fresh.status;
+    if (status && !['accepted', 'in_progress', 'paused'].includes(status)) return 0;
+    const f = parseEndsAt(fresh && fresh.session && fresh.session.endsAt);
+    if (f != null && f > endMs) endMs = f;
+  } catch (e) {
+    console.warn(`[Timeout] could not read job ${String(jobId).substring(0, 8)} (${e.message}) — holding on the end already known`);
+  }
+  if (endMs == null) {
+    const minutes = Number(session.minutes);
+    const fromMs = Number.isFinite(active.startedAt) ? active.startedAt : now();
+    if (session.minutes == null || !Number.isFinite(minutes) || minutes <= 0) return 0;
+    return Math.max(0, fromMs + minutes * 60_000 + SESSION_HOLD_PAST_END_MS - now());
+  }
+  active.sessionEndsAt = new Date(endMs).toISOString();
+  return Math.max(0, endMs + SESSION_HOLD_PAST_END_MS - now());
+}
+
 // Load per-agent config (agent-config.json with fallback to executor fields in keys.json).
 // Returns {} if nothing is set. Used by both getExecutorEnvVars() and buildContainerEnv().
 function loadAgentConfig(agentId) {
@@ -16875,8 +18915,17 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
   }
 
   // Per-job lifecycle from service config (not from cfg)
-  if (job.lifecycle?.idleTimeout) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
+  // Hire duration Task 2: a hire the backend runs without idle pause gets no idle timeout (the
+  // worker never idles it; its end time closes it). An older backend sends no idleAutoPause and
+  // keeps the idle timeout. The pause-TTL stays for legacy idle-paused jobs.
+  // Final review B-C1: only a hire WITH a session runs without idle (runsToSessionEnd); session
+  // null (a bounty award, the backend clock switched off) keeps the listing's idle timeout.
+  if (job.lifecycle?.idleTimeout && !runsToSessionEnd(job)) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
   if (job.lifecycle?.pauseTTL) env.PAUSE_TTL_MS = String(job.lifecycle.pauseTTL * 60000);
+  // Hire duration Task 2: the hire's end time, for the worker's wrap-up clock.
+  if (parseEndsAt(job.session?.endsAt) != null) env.SESSION_ENDS_AT = String(job.session.endsAt);
+  // A hire a stop set aside: the worker looks back to that moment for what the buyer wrote.
+  if (Number(job.setAsideAt) > 0) env.J41_SET_ASIDE_AT = String(Math.floor(Number(job.setAsideAt)));
 
   // Optional MCP / executor-specific
   if (cfg.executor.mcp_command) env.J41_MCP_COMMAND = cfg.executor.mcp_command;
@@ -17134,6 +19183,7 @@ function readJobFileNoFollow(p, enc = 'utf8') {
 // and fail-open (advisory — never affect the failure-cleanup path).
 async function reportSpawnAttachFailed(state, agentInfo, job, reason, deps = {}) {
   if (job.status === 'delivered' || job.status === 'disputed') return;
+  if (job.setAsideAt) return; // it had its worker; this is a hire that goes on, and it is tried again
   const getSession = deps.getAgentSession || getAgentSession;
   try {
     const agent = await getSession(state, agentInfo);
@@ -17525,6 +19575,16 @@ async function startJobContainer(state, job, agentInfo) {
       }
       const live = state.active.get(job.id);
       if (!jobTimeoutStillOwns(live, timeoutGeneration)) return;
+      // Hire duration Task 2: a hire session still running outranks the job clock (a hire can last
+      // up to 7 days plus paid extensions). The container defers its own timeout the same way.
+      const sessionHoldMs = await sessionHoldBeforeKillMs(state, live, job.id);
+      if (!jobTimeoutStillOwns(state.active.get(job.id), timeoutGeneration)) return;
+      if (sessionHoldMs > 0) {
+        console.log(`⏰ Job ${job.id.substring(0, 8)} hit the dispatcher timeout but its hire session runs ` +
+          `another ${Math.round(sessionHoldMs / 60000)} min (with the grace) — deferring the kill.`);
+        live._timeoutTimer = setTimeout(_onJobTimeout, sessionKillDelayMs(sessionHoldMs));
+        return;
+      }
       live._killed = true;
       console.log(`⏰ Job ${job.id} timeout, killing container`);
       await stopJobContainer(state, job.id);
@@ -17773,7 +19833,8 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   // keep_containers is on; the _logs/ copy is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
-  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers) {
+  const goesOn = skipReturnAgent && active.job && active.job.setAsideAt; // its next worker reads answered.json
+  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
   }
@@ -17911,6 +19972,7 @@ async function startJobLocal(state, job, agentInfo) {
       logStream.end();
       const a = state.active.get(job.id);
       if (a) { a._exitCode = code; a._killed = !!signal; }
+      if (a && a._setAside) return; // it left because the dispatcher stops; that is no crash
       // Unexpected exit (non-zero, not a clean signal) counts as a crash for
       // the health document's containers_unhealthy rollup.
       if (code && code !== 0) {
@@ -18013,9 +20075,18 @@ async function startJobLocal(state, job, agentInfo) {
     // Same generation rule as the container path. A pause drops this timer.
     // A callback from the previous process must not kill the resumed one.
     const timeoutGeneration = (state._jobTimeoutSeq = (state._jobTimeoutSeq || 0) + 1);
-    const _timeoutTimer = setTimeout(async () => {
+    const _timeoutTimer = setTimeout(async function _onLocalJobTimeout() {
       const live = state.active.get(job.id);
       if (!jobTimeoutStillOwns(live, timeoutGeneration)) return;
+      // Hire duration Task 2: as the container path — a live hire session defers the kill.
+      const sessionHoldMs = await sessionHoldBeforeKillMs(state, live, job.id);
+      if (!jobTimeoutStillOwns(state.active.get(job.id), timeoutGeneration)) return;
+      if (sessionHoldMs > 0) {
+        console.log(`⏰ Job ${job.id.substring(0, 8)} hit the dispatcher timeout but its hire session runs ` +
+          `another ${Math.round(sessionHoldMs / 60000)} min (with the grace) — deferring the kill.`);
+        live._timeoutTimer = setTimeout(_onLocalJobTimeout, sessionKillDelayMs(sessionHoldMs));
+        return;
+      }
       live._killed = true;
       console.log(`⏰ Job ${job.id} timeout, killing process`);
       await stopJobLocal(state, job.id);
@@ -18092,7 +20163,8 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   // is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
-  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers) {
+  const goesOn = skipReturnAgent && active.job && active.job.setAsideAt; // its next worker reads answered.json
+  if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
   }
@@ -18139,11 +20211,68 @@ async function startJob(state, job, agentInfo) {
     console.log(`⏳ Job ${job && job.id} — awaiting payment (refusing labour start)`);
     return;
   }
+  await spawnJobWorker(state, job, agentInfo);
+}
+
+// The next attempt after a worker crashed. One that continued a hire keeps its folder (see the two
+// stops) and the time it looks back to. While the job is between two workers it is in no map: a stop
+// that comes right now still sets it aside (set-aside.js).
+async function respawnAfterCrash(state, active, job, agentInfo, stop) {
+  if (active.job && active.job.setAsideAt) job.setAsideAt = active.job.setAsideAt;
+  if (!state._startingJobs) state._startingJobs = new Set();
+  if (!state._respawning) state._respawning = new Map();
+  state._startingJobs.add(job.id);
+  state._respawning.set(job.id, {
+    job, agentId: agentInfo.id, pausedAt: Date.now(), pauseTtlMin: active.pauseTtlMin || 60,
+    readyToRespawn: true, setAside: true, setAsideAt: job.setAsideAt || Date.now(), startedAt: active.startedAt,
+  });
+  try {
+    await stop(state, job.id, true);
+    await spawnJobWorker(state, job, agentInfo);
+  } finally {
+    state._startingJobs.delete(job.id);
+    state._respawning.delete(job.id);
+  }
+}
+
+// Follow-up 6: every labour worker spawn — startJob and the crash-retry respawns in the cleanup
+// loop — goes through here, so each new worker record gets its paidAtSpawn (M2).
+async function spawnJobWorker(state, job, agentInfo) {
   if (RUNTIME === 'docker') {
     await startJobContainer(state, job, agentInfo);
   } else {
     await startJobLocal(state, job, agentInfo);
   }
+  await recordPaidAtSpawn(state, job, agentInfo);
+}
+
+// Fix round 1 (M2): record on the new worker record the extensions its budget includes, so a
+// reversal with no record of its own takes back only those (extensionReverseGrant). Until it is
+// set, a reversal takes back nothing it did not grant itself.
+async function recordPaidAtSpawn(state, job, agentInfo) {
+  const active = state.active.get(job.id);
+  if (!active || active.job !== job) return; // not placed (boot failed), or not this spawn
+  let client = null;
+  try { client = (await getAgentSession(state, agentInfo)).client; } catch (e) {
+    console.warn(`[Extension] ${job.id.substring(0, 8)}: paid extensions not recorded at spawn (${e.message})`);
+    return;
+  }
+  active.paidAtSpawn = await paidExtensionsAtSpawn(client, job);
+}
+
+// Round 5 (R3b): adopt, as the boot does, a rental lease that was past its expiry at boot (so
+// not adopted then) and was kept once the platform showed paid time. An active job is skipped.
+function readoptLiveRentals(state) {
+  const { createLocalSigner } = require('./job-signer');
+  return adoptLiveRentals({
+    state,
+    getSession: (ai) => getAgentSession(state, ai),
+    outboundSshV1: !!state.outboundSshV1,
+    signMessage: (message, agentInfo) => {
+      const signer = createLocalSigner({ wif: agentInfo.wif, network: J41_NETWORK });
+      return signer.signMessage(message);
+    },
+  });
 }
 
 async function startRentalJobWired(state, job, agentInfo) {
@@ -18206,8 +20335,9 @@ async function startRentalJobWired(state, job, agentInfo) {
     console.error('  One payment holds the machine for that many hours. The labour job timeout is a different timer and is not used.');
     return;
   }
-  console.log(`[Rental] ${job && job.id} holds the machine for ${formatRentalPeriod(periodMin)} (${listedMin ? 'listing' : 'saved listing period'})`);
-  const rentalOpts = {
+  // quiet on the retry of a start that was skipped (it has said why, once)
+  if (!(state && state._rentalStartSkips && state._rentalStartSkips.has(job.id))) console.log(`[Rental] ${job && job.id} holds the machine for ${formatRentalPeriod(periodMin)} (${listedMin ? 'listing' : 'saved listing period'})`);
+  const rentalStart = {
     state,
     job,
     agentInfo,
@@ -18223,13 +20353,103 @@ async function startRentalJobWired(state, job, agentInfo) {
     periodPrice: listedPrice,
     now: Date.now(),
   };
-  // Test seam (same pattern as state._testAgentSession): observe what the wired path hands
-  // to startRentalJob without bringing up a real box.
-  if (process.env.NODE_ENV === 'test' && state && state._testStartRentalJob) {
-    await state._testStartRentalJob(rentalOpts);
-    return;
+  try {
+    // test seam, as _testAgentSession: the start itself (a real one needs a GPU host or Vast)
+    if (process.env.NODE_ENV === 'test' && state && state._testStartRentalJob) await state._testStartRentalJob(rentalStart);
+    else await startRentalJob(rentalStart);
+  } catch (e) {
+    const skipped = await skipRefusedRentalStart(state, job, agentInfo, agent && agent.client, e);
+    if (!skipped) throw e;
+    return skipped;
   }
-  await startRentalJob(rentalOpts);
+  // Round 3: a start that was skipped earlier and has now gone through says so (its "new
+  // job" lines were held back while it waited), and is no longer a quiet retry.
+  if (state && state._rentalStartSkips && state._rentalStartSkips.has(job.id)) {
+    const was = state._rentalStartSkips.get(job.id);
+    state._rentalStartSkips.delete(job.id);
+    if (state.active && state.active.has(job.id)) console.log(`📥 New job: ${job.id} (${job.amount} ${job.currency}) → started with ${agentInfo && agentInfo.id} (it was waiting: ${was})`);
+  }
+}
+
+// Follow-ups round 2 (F4, F5, F6): a rental start that is REFUSED for a reason the next poll may
+// see gone is a skip, not an error. Thrown into the poll it reached the per-agent catch, which
+// dropped the agent's session and skipped the agent's other jobs on every poll. Each reason is
+// logged once per job (again only when the reason changes). Anything else is rethrown.
+//  - VAST_PAYMENT_NOT_MINED / VAST_PREPAY_REQUIRED: the hire payment is not mined (or not paid).
+//  - the same two for a hire with no payment to wait for (free, unpriced): refused until the
+//    seller sets ackPostpayVastRisk; the seller would be paying Vast for it.
+//  - HOME_GPU_NO_FREEZE: this host cannot pause a jail. The backend is told once per job (the
+//    attach-failed report agent jobs use), so the buyer learns the rental cannot start.
+// Round 3 (M4): the jobs whose "rental could not start" report reached the platform, on disk
+// ({ jobId: when }). Entries older than 30 days are dropped (the job is long settled).
+const RENTAL_START_REPORTED_PATH = path.join(DISPATCHER_DIR, 'rental-start-reported.json');
+const RENTAL_START_REPORTED_TTL_MS = 30 * 24 * 3600 * 1000;
+function loadRentalStartReported(now = Date.now()) {
+  let obj = {};
+  try { obj = JSON.parse(fs.readFileSync(RENTAL_START_REPORTED_PATH, 'utf8')); } catch { return {}; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const out = {};
+  for (const [id, at] of Object.entries(obj)) if (Number(at) > now - RENTAL_START_REPORTED_TTL_MS) out[id] = Number(at);
+  return out;
+}
+function saveRentalStartReported(jobId, now = Date.now()) {
+  const tmp = `${RENTAL_START_REPORTED_PATH}.${process.pid}.tmp`;
+  try {
+    const obj = { ...loadRentalStartReported(now), [jobId]: now };
+    fs.mkdirSync(path.dirname(RENTAL_START_REPORTED_PATH), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, RENTAL_START_REPORTED_PATH);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
+    console.error(`[State] Could not persist rental-start-reported: ${e.message}`);
+  }
+}
+
+// Round 4 (I-1, I-2): a start refused because its lease could not be saved, the lease file is
+// unreadable or this install has no id is a skip too: said once, retried by the next poll (the
+// operator repairs the dispatcher directory), never thrown into the agent's poll pass.
+const RENTAL_START_SKIP_CODES = ['VAST_PAYMENT_NOT_MINED', 'VAST_PREPAY_REQUIRED', 'HOME_GPU_NO_FREEZE', 'RENTAL_LEASE_NOT_SAVED', 'LEASE_FILE_UNREADABLE', 'HOME_GPU_NO_INSTALL_ID'];
+async function skipRefusedRentalStart(state, job, agentInfo, client, err) {
+  const code = err && err.code;
+  if (!RENTAL_START_SKIP_CODES.includes(code)) return null;
+  const jobId = job && job.id;
+  // Round 3 (M3): only a DEFINITE freezer failure is "this host cannot pause". A pause test
+  // that timed out refuses this start and no more: not reported, retried by the next poll.
+  const reason = code === 'HOME_GPU_NO_FREEZE'
+    ? (err.definite ? 'HOME_GPU_NO_FREEZE' : 'HOME_GPU_FREEZE_UNPROVEN')
+    : (err.noPayment ? 'VAST_FREE_REFUSED' : code);
+  if (!state._rentalStartSkips) state._rentalStartSkips = new Map();
+  const first = state._rentalStartSkips.get(jobId) !== reason;
+  state._rentalStartSkips.set(jobId, reason);
+  if (first) {
+    if (reason === 'VAST_FREE_REFUSED') {
+      console.error(`✗ Job ${jobId} — a free or unpriced Vast rental is refused: with no payment to wait for, you would be paying Vast for it. To serve free Vast rentals set ackPostpayVastRisk: re-run j41-dispatcher rental-setup ${agentInfo && agentInfo.id} with --ack-postpay-vast-risk, or set rentalAckPostpayVastRisk to true in that agent's config. That setting also lets PAID Vast hires start before their payment is mined.`);
+    } else if (reason === 'VAST_PAYMENT_NOT_MINED') {
+      console.log(`⏳ Job ${jobId} — hire payment seen, awaiting confirmation. A Vast machine is rented only once the payment is mined (it cannot be paused on a payment hold); the next poll starts it.`);
+    } else if (reason === 'VAST_PREPAY_REQUIRED') {
+      console.log(`⏳ Job ${jobId} — awaiting payment (a Vast machine is rented only once the hire is paid)`);
+    } else {
+      console.error(`✗ Job ${jobId} — rental NOT started: ${err.message}`);
+    }
+  }
+  if (reason === 'HOME_GPU_NO_FREEZE') {
+    // Round 3 (M4): once per job EVER. Every report restarts the backend's never-attached
+    // refund clock, so a report after each restart could put the buyer's refund off for good.
+    // A report that went through is on disk; one that failed is tried again by the next process.
+    if (!state._rentalStartReported) state._rentalStartReported = new Set(Object.keys(loadRentalStartReported()));
+    if (!state._rentalStartReported.has(jobId)) {
+      state._rentalStartReported.add(jobId);
+      try {
+        if (!client || typeof client.reportWorkerAttachFailed !== 'function') throw new Error('no attach-failed report on this client');
+        await client.reportWorkerAttachFailed(jobId, 'rental-host-cannot-pause: the seller host cannot pause the rental machine, so the rental was not started');
+        saveRentalStartReported(jobId);
+        console.error(`[Rental] ${jobId}: the platform was told this rental could not start (the buyer is notified)`);
+      } catch (re) {
+        console.error(`[Rental] ${jobId}: the platform could NOT be told this rental did not start (${(re && re.message) || re})`);
+      }
+    }
+  }
+  return { skipped: reason };
 }
 
 async function startJobOrRental(state, job, agentInfo) {
@@ -18240,8 +20460,7 @@ async function startJobOrRental(state, job, agentInfo) {
   }
   const services = servicesForAgent(state, agentInfo, loadAgentConfig);
   if (isGpuRentalJob(job, services) || (services || []).some((s) => s && s.serviceType === 'gpu-rental')) {
-    await startRentalJobWired(state, job, agentInfo);
-    return;
+    return startRentalJobWired(state, job, agentInfo);
   }
   if (jobOwnsModelWindow(job)) {
     console.log(`[Start] skip labour container for api-endpoint job ${job && job.id}`);
@@ -18273,19 +20492,35 @@ async function cleanupCompletedJobs(state) {
 }
 
 async function _cleanupCompletedJobs(state) {
-  for (const [jobId, active] of state.active) {
-    if (active && active.kind === 'gpu-rental') {
-      let job = null;
-      try {
-        const session = await getAgentSession(state, active.agentInfo);
-        job = await session.client.getJob(jobId);
-      } catch { /* fall through to lease expiry / gone */ }
-      if (shouldTeardownRental({ state, jobId, active, job })) {
-        await stopRentalJob(state, jobId);
-        removeActiveJobFromAllowlist(jobId);
+  // Rentals first. N3 (hire-duration Task 2, carried): in an order that starts at the rental the
+  // previous pass ran out of time to ask about (state._rentalExpiryResumeAt), so with many expired
+  // rentals and a slow platform the ones late in the list are asked too, in turn.
+  const { expiryPassBudget, rotateFrom } = require('./compute-supply');
+  let expiryBudget = null; // one deadline for this pass's expiry asks, from its first ask (ledger 169/173)
+  const rentalIds = [...state.active].filter(([, a]) => a && a.kind === 'gpu-rental').map(([id]) => id);
+  for (const jobId of rotateFrom(rentalIds, state._rentalExpiryResumeAt)) {
+    const active = state.active.get(jobId);
+    if (!active || active.kind !== 'gpu-rental') continue; // stopped meanwhile
+    let job = null;
+    try {
+      const session = await getAgentSession(state, active.agentInfo);
+      job = await session.client.getJob(jobId);
+    } catch { /* fall through to lease expiry / gone */ }
+    if (shouldTeardownRental({ state, jobId, active, job })) {
+      // Item 24b: torn down only for its local expiry → ask about paid time first (R3b).
+      if (!(job && YANK_RENTAL_STATUSES.includes(job.status))) {
+        if (!expiryBudget) expiryBudget = expiryPassBudget();
+        const verdict = await rentalExpiryVerdict(state, jobId, active, { budget: expiryBudget });
+        if (verdict === 'keep' || verdict === 'wait') continue;
       }
-      continue;
+      await stopRentalJob(state, jobId);
+      removeActiveJobFromAllowlist(jobId);
     }
+  }
+  state._rentalExpiryResumeAt = (expiryBudget && expiryBudget.firstSkipped && expiryBudget.firstSkipped.jobId) || null;
+  for (const [jobId, active] of state.active) {
+    if (active && active.kind === 'gpu-rental') continue; // handled above
+    if (active && active._setAside) continue; // leaving for a stop: no retry, no refund, no crash
     if (RUNTIME === 'local') {
       // Local mode: check if child process exited
       if (active.process && active.process.exitCode !== null) {
@@ -18312,8 +20547,7 @@ async function _cleanupCompletedJobs(state) {
               await stopJobLocal(state, jobId);
               continue;
             }
-            await stopJobLocal(state, jobId, true);
-            await startJobLocal(state, job, agentInfo);
+            await respawnAfterCrash(state, active, job, agentInfo, stopJobLocal);
             continue;
           }
           console.log(`❌ Job ${jobId} failed after ${MAX_RETRIES + 1} attempts`);
@@ -18360,8 +20594,7 @@ async function _cleanupCompletedJobs(state) {
                 await stopJobContainer(state, jobId);
                 continue;
               }
-              await stopJobContainer(state, jobId, true);
-              await startJobContainer(state, job, agentInfo);
+              await respawnAfterCrash(state, active, job, agentInfo, stopJobContainer);
               continue;
             }
             console.log(`❌ Job ${jobId} failed after ${MAX_RETRIES + 1} attempts`);
@@ -18435,8 +20668,7 @@ async function _cleanupCompletedJobs(state) {
               console.error(`❌ Could not re-fetch job ${jobId} for retry: ${fetchErr.message}`);
             }
             if (job && !TERMINAL_STATUSES.includes(job.status)) {
-              await stopJobContainer(state, jobId, true);
-              await startJobContainer(state, job, agentInfo);
+              await respawnAfterCrash(state, active, job, agentInfo, stopJobContainer);
               continue;
             }
             // The re-fetch failed (network blip), so we cannot tell whether the job is
@@ -18601,6 +20833,7 @@ program
   .option('--item <id>', 'Inbox item ID (for inbox-redrive)')
   .option('--job <id>', 'Job ID (for stop-rental)')
   .option('--all', 'inbox-redrive: redrive EVERY dead letter (destructive — hands fresh budgets to poisoned items)')
+  .option('--finish', 'shutdown: deliver every live hire now and then stop, instead of setting them aside for the next start')
   .option('--json', 'Raw JSON output')
   .action(async (command, options) => {
     const { sendCommand, CTL_COMMANDS } = require('./control');
@@ -18623,6 +20856,13 @@ program
       // allows excess args) and redrives EVERY dead letter — an operator would
       // hand fresh budgets to genuinely poisoned items believing they targeted one.
       if (options.item) cmd.itemId = options.item;
+      if (options.finish) {
+        if (command !== 'shutdown') {
+          console.error('❌ --finish belongs to `ctl shutdown`.');
+          process.exit(1);
+        }
+        cmd.finish = true;
+      }
       // `wallet list` doctrine: the bare form must be the safe one. This was the
       // single place where omitting an argument was the DESTRUCTIVE choice —
       // a bare `ctl inbox-redrive` redrove every dead letter, handing fresh
@@ -18651,9 +20891,16 @@ program
 
       const result = await sendCommand(cmd);
 
+      // Fix round 4, F1: a daemon binds its control socket first and serves it once it has loaded.
+      const stillStarting = !!result && result.error === require('./control').STARTING_ERROR;
       if (options.json) {
         console.log(JSON.stringify(result, null, 2));
+        if (stillStarting) process.exit(1);
         return;
+      }
+      if (stillStarting) {
+        console.error('⏳ The dispatcher is starting and does not take commands yet. Try again in a moment.');
+        process.exit(1);
       }
 
       // Pretty-print based on command
@@ -18665,6 +20912,7 @@ program
           console.log(`  Uptime:     ${result.uptime}`);
           console.log(`  Agents:     ${result.agents?.available || 0} available / ${result.agents?.total || 0} total`);
           console.log(`  Active:     ${result.active} job(s)`);
+          if (result.setAside?.length) console.log(`  Set aside:  ${result.setAside.length} job(s), waiting to go on`);
           console.log(`  Queue:      ${result.queue} pending`);
           console.log(`  Seen:       ${result.seen} (lifetime)`);
           console.log('');
@@ -18691,6 +20939,7 @@ program
             }
             console.log('');
           }
+          for (const line of setAsideLines(result.setAside)) console.log(line);
           break;
 
         case 'agents':
@@ -18706,7 +20955,9 @@ program
           break;
 
         case 'shutdown':
-          console.log(result.ok ? '\n✅ Shutdown initiated.\n' : `\n❌ ${result.error}\n`);
+          console.log(!result.ok ? `\n❌ ${result.error}\n` : options.finish
+            ? '\n✅ Shutdown initiated: every live hire is delivered now, then the dispatcher stops.\n'
+            : '\n✅ Shutdown initiated: live hires are set aside and go on at the next start.\n');
           break;
 
         case 'canary':
@@ -18769,6 +21020,8 @@ program
             for (const l of leases) {
               const gpu = l.gpu?.name ? `${l.gpu.name}${l.gpu.count > 1 ? `×${l.gpu.count}` : ''}` : '?';
               console.log(`  ${l.id.padEnd(20)} ${String(l.state).padEnd(9)} ${gpu.padEnd(14)} $${l.usdPerHour}/h  → ${l.baseUrl || '(no upstream)'}${l.private ? '  [private]' : ''}`);
+              // Item 12: three or more failed pauses in a row (compute-supply FREEZE_ALERT_AFTER).
+              if (l.freezeAlert) console.log(`    ⚠ FREEZE ALERT: ${Number(l.freezeFailures) || 0} pauses in a row failed — during a payment hold the jail may still be running. The reconcile loop keeps trying; check the GPU host.`);
             }
             console.log('');
           }
@@ -19182,6 +21435,51 @@ program
   });
 
 program
+  .command('apply-bounty <agent-id> <bounty-id>')
+  .description('Apply to a bounty with one of your active agent listings')
+  .option('--service <id>', "Listing to apply with (default: your only active 'agent' listing)")
+  .option('--message <text>', 'Application message')
+  .action(async (agentId, bountyId, options) => {
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+    const keys = loadAgentKeys(agentId);
+    if (!keys || !keys.identity) {
+      console.error(`❌ Agent ${agentId} not found or not registered.`);
+      process.exit(1);
+    }
+
+    const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
+    const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+    const { resolveApplyListing, buildBountyApplyMessage } = require('./bounty-apply.js');
+    const agent = new J41Agent({ apiUrl: J41_API_URL, wif: keys.wif, identityName: keys.identity, iAddress: keys.iAddress });
+    await agent.authenticate();
+
+    try {
+      const svcResp = await agent._client.getMyServices();
+      const picked = resolveApplyListing(svcResp.data || svcResp || [], options.service);
+      if (picked.error) {
+        console.error(`❌ ${picked.error}`);
+        process.exit(1);
+      }
+      // The platform binds the applicant to the session identity; sign exactly that value.
+      const session = await agent._client.getSession();
+      if (!session || !session.verusId) throw new Error('Not authenticated: no session identity to sign the application with');
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = signMessage(keys.wif, buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp), J41_NETWORK);
+      const result = await agent._client.applyToBounty(bountyId, {
+        serviceId: picked.serviceId,
+        message: options.message,
+        signature,
+        timestamp,
+      });
+      console.log(`✅ Applied to bounty ${bountyId} with listing ${picked.serviceId}: ${result.id || JSON.stringify(result)}`);
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
+program
   .command('list-bounties')
   .description('Browse open bounties on the platform')
   .option('--category <category>', 'Filter by category')
@@ -19510,6 +21808,9 @@ async function walletPendingWrites() {
   try {
     const { sendCommand } = require('./control');
     const surface = await sendCommand({ action: 'inbox' });
+    // A daemon that is still starting (fix round 4, F1: its socket is bound first) answers with an
+    // error and no surface: that is "did not answer", not "nothing in flight".
+    if (surface && surface.error) throw new Error(surface.error);
     const byAgent = new Map();
     for (const w of (surface && surface.pendingWrites) || []) {
       if (!w || !w.agentId) continue;
@@ -20584,10 +22885,34 @@ program
       if (!jobId) { console.error('❌ Provide a <job-id> to unblock'); process.exit(1); }
       const m = readRefundInflight(jobId);
       if (!m) { console.error(`❌ ${jobId.substring(0, 8)} is not blocked — no in-flight marker.`); process.exit(1); }
+      // I1: a send past the drain's deadline is still out. Its outcome is recorded when it settles;
+      // clearing the marker under it lets the next drain pay again.
+      if (inflightSendRunning(m)) {
+        console.error(`❌ ${jobId.substring(0, 8)}: the send that wrote this marker is still running (process ${m.pid}, started ${new Date(m.at).toISOString()}).`);
+        console.error('   Its outcome is recorded when it settles. If you are sure it is stuck, stop that dispatcher, check the chain, then run this again.');
+        for (const line of foreignHolderAdvice(jobId, markerOwner(m))) console.error(`   ${line}`);
+        process.exit(1);
+      }
+      // Fix round 2 (minor): a marker naming a txid is never unblocked. With sentAt, finalize kept it
+      // because the local writes after a SENT refund failed; without, an ambiguous send named its
+      // txid and may still land. Either way unblocking lets the next drain pay it again.
+      if (isTxid(m.txid)) {
+        const sentAt = Number.isFinite(Number(m.sentAt)) && m.sentAt ? new Date(Number(m.sentAt)).toISOString() : null;
+        console.error(`❌ ${jobId.substring(0, 8)}: not unblocked. This refund's marker names txid ${m.txid}${sentAt ? `, sent ${sentAt}` : ''}.`);
+        if (sentAt) {
+          console.error('   The refund was sent; only the local bookkeeping after it failed (a disk or permission error). Fix the disk,');
+          console.error('   and the next drain records it once the chain shows this txid, then clears the marker. Nothing is sent again.');
+        } else {
+          console.error(`   A send of this refund broadcast as ${m.txid} and its outcome is not known: it may still land. The next drain`);
+          console.error('   records it once the chain shows this txid. Unblocking would let the drain pay it a second time.');
+        }
+        process.exit(1);
+      }
       console.log(`\n[refunds] Blocked refund for ${jobId}`);
       console.log(`  Amount:  ${m.amount} ${m.currency || ''}`);
       console.log(`  To:      ${untrusted(m.buyerAddress, 60)}`);
       console.log(`  Marked:  ${new Date(m.at).toISOString()}${m.failedAt ? ` (failed ${new Date(m.failedAt).toISOString()})` : ''}`);
+      console.log(`  Txid:    none on file${m.sentAt ? ` (sent ${new Date(Number(m.sentAt)).toISOString()})` : ''}`);
       if (m.lastError) console.log(`  Error:   ${m.lastError}`);
       // A refund transaction on record for it means the send happened: unblocking
       // would pay a second time. That case is `refunds report`, never this.
@@ -20620,6 +22945,16 @@ program
         process.exit(1);
       }
       try {
+        // The prompt may have waited for minutes: another process can have settled or reported this
+        // refund, or a new send can have left its own marker. Only the marker shown above is cleared.
+        const now = readRefundInflight(jobId);
+        const late = refundsUnblockRefusal(jobId)
+          || (now && (now.at !== m.at || now.pid !== m.pid || isTxid(now.txid)) ? 'its in-flight marker changed while you were checking' : null);
+        if (late) {
+          console.error(`❌ REFUSED: ${late}. Run \`j41-dispatcher refunds list\` and look again.`);
+          process.exitCode = 1;
+          return;
+        }
         clearRefundInflight(jobId);
       } finally {
         releaseSendLock(jobId);
@@ -20780,16 +23115,19 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, contractUpstreamOf, mirrorsContractEvent, handleEarlyContractEvents, registerAgentWebhook, retryAgentWebhooks, refuseContractWork, finishContractCalls, flushContractStores, noteContractsInPollMode, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, ensureContractRuntime, startJob, startRentalJobWired, datasetSalesOf, agentClientProxy, createHarnessFrontDoor, agentContractWallet, acceptJobPriceLines, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN,
+  module.exports = { finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
-    // Side task CS: the two sources `setup` and `doctor` compare, for the behavioural wiring test.
-    guidedSources,
+    // Hire duration Task 2: listing length checks.
+    buildServiceFromOptions, servicesSessionLengthError, askTurnaround, sessionLengthOptionError, mergeOnboardingAnswers,
+    sessionHoldBeforeKillMs, sessionKillDelayMs, SESSION_KILL_SLACK_MS, withoutDeprecatedServiceFields,
+    contractUpstreamOf, mirrorsContractEvent, handleEarlyContractEvents, registerAgentWebhook, retryAgentWebhooks, refuseContractWork, finishContractCalls, flushContractStores, noteContractsInPollMode, ensureContractRuntime, startJob, datasetSalesOf, agentClientProxy, createHarnessFrontDoor, agentContractWallet, guidedSources,
     // Execution-harness seam: `program` so a test can drive the REAL `start`
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    pollForJobs, startRentalJobWired, runBuyerComplete };
+    pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
+    };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.
   // dashboard.js no longer starts main() on require (tests import the menu).

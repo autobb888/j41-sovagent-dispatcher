@@ -14,10 +14,8 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const crypto = require('crypto');
 const { loadDispatcherConfig } = require('./config-loader.js');
 const { untrusted } = require('./untrusted.js');
-const { readGateIdentity, reclaimOrphanGate, testPause: gateTestPause } = require('./gate-reclaim.js');
 const { parseVrscAmount } = require('./wallet.js'); // string→Number-sats (checked, capped 2^50)
 const { flushFolder } = require('./disk-files.js');
 
@@ -151,6 +149,29 @@ function addToRefundAllowlist(address, jobId) {
 // The file is the shared state; the in-memory object is only a scratch buffer.
 const SEND_HISTORY_PATH = path.join(DISPATCHER_DIR, 'send-history.json');
 
+/**
+ * Fix round 1, M1: can the send history be read? { ok: true } when it is absent or parses;
+ * { ok: false, error } otherwise. loadSendHistory starts from empty on a corrupt file (right for the
+ * daemon, which must not strand owed refunds); a caller whose only rerun guard is the per-job cap
+ * (scripts/pay-jobs.js) refuses instead.
+ */
+function sendHistoryReadable() {
+  let raw;
+  try {
+    raw = fs.readFileSync(SEND_HISTORY_PATH, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { ok: true };
+    return { ok: false, error: e.message };
+  }
+  try {
+    const v = JSON.parse(raw);
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'not an object' };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 function loadSendHistory() {
   try {
     const raw = JSON.parse(fs.readFileSync(SEND_HISTORY_PATH, 'utf8'));
@@ -216,8 +237,6 @@ const SEND_HISTORY_LOCK = () => `${SEND_HISTORY_PATH}.lock`;
  * to avoid racing a writer caught mid-write.
  */
 const SEND_HISTORY_LOCK_STALE_MS = 2000;
-/** Distinguishes two acquisitions by the same pid in the same millisecond. */
-let _sendHistoryLockSeq = 0;
 
 /** Send records this process wrote WITHOUT the lock (it could not be taken in time). For health. */
 const _unserializedWrites = { count: 0, lastAt: null };
@@ -243,163 +262,48 @@ function sendHistoryUnserializedWrites() {
  *  3. On release it unlinked `lockPath` unconditionally. If our own lock had since
  *     been stolen (we outlived the stale window), that deleted the new holder's lock.
  *
- * The steal is now an atomic rename plus a content check proving we moved the exact
- * file we judged — rename() is atomic on a PATH, not on the file you inspected — and
- * the release only removes a lock that is still ours.
+ * The takeover now goes through steal-gate.takeOverStaleLock (one implementation for every
+ * lock in this codebase), and the release only removes a lock that is still ours.
  */
 function withSendHistoryLock(fn) {
+  // Fix round 1, M9: the shared steal-gate rules. Liveness by pid + boot nonce + pid namespace;
+  // a stale holder is taken over inside the steal gate (steal-gate.takeOverStaleLock), and no
+  // gate file is ever moved or deleted by anyone but its creator. This lock used to delete an
+  // orphaned-looking gate by AGE: a peer slow inside it lost its gate, and a third process got in.
+  const sg = require('./steal-gate');
   const lockPath = SEND_HISTORY_LOCK();
   const deadline = Date.now() + 5000;
-  const token = `${process.pid}:${Date.now()}:${++_sendHistoryLockSeq}`;
+  const token = sg.ownerToken();
   let held = false;
+  const lockStale = (raw) => {
+    const alive = sg.ownerAlive(sg.parseOwner(raw));
+    if (alive !== null) return !alive;
+    // No usable pid (legacy or torn content). Age is all we have left.
+    try { return (Date.now() - fs.statSync(lockPath).mtimeMs) > SEND_HISTORY_LOCK_STALE_MS; } catch { return false; }
+  };
   while (Date.now() < deadline) {
     try {
       fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-      const fd = fs.openSync(lockPath, 'wx');
-      fs.writeSync(fd, token);
-      fs.closeSync(fd);
+      if (sg.publishExclusive(lockPath, token)) { held = true; break; }
+    } catch { /* unwritable: spin, then record unserialized (below) */ }
+    let holderRaw = null;
+    try { holderRaw = String(fs.readFileSync(lockPath, 'utf8')); } catch { continue; } // vanished: retry at once
+    if (lockStale(holderRaw) && sg.takeOverStaleLock(lockPath, token, lockStale, { staleMs: SEND_HISTORY_LOCK_STALE_MS, label: 'send-history lock; send records are written unserialized meanwhile' })) {
       held = true;
       break;
-    } catch {
-      // Read the holder's bytes: they identify the specific lock we are judging,
-      // and the steal below has to prove it moved that one.
-      let holderRaw = null;
-      try { holderRaw = String(fs.readFileSync(lockPath, 'utf8')); }
-      catch { continue; } // vanished — retry the create immediately
-
-      let stealable = false;
-      const holderPid = parseInt(holderRaw.split(':')[0], 10);
-      if (Number.isInteger(holderPid) && holderPid > 0) {
-        let alive = true;
-        try { process.kill(holderPid, 0); } catch (e) { alive = (e.code === 'EPERM'); }
-        stealable = !alive;
-      } else {
-        // No usable pid (legacy or torn content). Age is all we have left.
-        try { stealable = (Date.now() - fs.statSync(lockPath).mtimeMs) > SEND_HISTORY_LOCK_STALE_MS; }
-        catch { continue; }
-      }
-
-      if (stealable) {
-        // Serialise the steal behind an O_EXCL gate, and re-check INSIDE it.
-        //
-        // The previous version renamed the lock away, compared the bytes, and
-        // renamed it back if it had grabbed the wrong file. Between that
-        // rename-away and rename-back the lock PATH IS EMPTY, so a third
-        // contender's `openSync(lockPath, 'wx')` succeeds there — and then the
-        // rename-back drops the old bytes on top of that contender's live lock.
-        // Two processes end up inside the critical section and one send record
-        // is lost, which under-counts the per-job cap and grants an extra refund.
-        //
-        // Measured, not theorised: 3 failures in 33 full-suite runs under CPU
-        // contention, every one of them this test. The diagnostic that settled
-        // it was the children's stderr — all 8 reported success, none took the
-        // deliberate unserialized fallback, and 7 records reached disk. It never
-        // reproduced standalone at 16 contenders over 30 rounds: the window is
-        // two syscalls wide and needs real preemption to land in.
-        //
-        // `acquireSendLock` has had this gate since 1306478; this sibling never
-        // got it. Same discipline, same reasons.
-        const gatePath = `${lockPath}.steal`;
-        const gateTag = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-        let gate = null;
-        try {
-          gate = fs.openSync(gatePath, 'wx');
-          fs.writeSync(gate, gateTag);
-        } catch (ge) {
-          if (ge.code !== 'EEXIST') { continue; }
-          // A peer is mid-steal, or crashed inside the gate.
-          //
-          // The first thing that was not sound here was the action: stat the gate, then unlink the PATH
-          // and retry. Two contenders both judge the same old gate; the first
-          // unlinks it and creates its own; the second's unlink then deletes that
-          // LIVE gate and a third walks in. Two processes inside the section both
-          // rename their token over the dead lock and both read their own token
-          // back — two holders, one lost send record, an under-counted cap.
-          // Forced in test/gate-reclaim-replay.test.js. The reclaim is now the
-          // shared one: claim this specific orphan, re-check it, then unlink.
-          const orphan = readGateIdentity(gatePath);
-          if (!orphan) { continue; }
-          // Is the gate's owner DEAD — not merely slow? The tag starts with its pid, so
-          // ask that first: a live owner is never robbed, however long it has stalled
-          // (a 2 s stall of one process is ordinary under load, and by age alone a
-          // contender then reclaimed the gate of a holder that woke up and went on:
-          // two inside, one send record lost). Age decides only for a gate that names
-          // no pid — the moment between its create and its write, or crash debris.
-          const gatePid = parseInt(orphan.raw, 10);
-          if (Number.isInteger(gatePid) && gatePid > 0) {
-            let gateOwnerAlive = true;
-            try { process.kill(gatePid, 0); } catch (pe) { gateOwnerAlive = (pe.code === 'EPERM'); }
-            if (gateOwnerAlive) { continue; }
-          } else if (!(Date.now() - orphan.mtimeMs > SEND_HISTORY_LOCK_STALE_MS)) {
-            continue;
-          }
-          gateTestPause('after-judge');
-          const got = reclaimOrphanGate({
-            gatePath,
-            orphan,
-            label: 'send-history lock; send records are written unserialized meanwhile',
-            createGate: () => {
-              let fd;
-              try { fd = fs.openSync(gatePath, 'wx'); } catch { return null; }
-              try { fs.writeSync(fd, gateTag); return { fd }; } catch {
-                try { fs.closeSync(fd); } catch {}
-                try { fs.unlinkSync(gatePath); } catch {}
-                return null;
-              }
-            },
-          });
-          if (!got) { continue; }
-          gate = got.fd; // a descriptor may be 0, so it travels inside an object
-        }
-        try {
-          // Re-read the real lock now that we are alone. A peer may have
-          // completed its steal while we were getting in here.
-          let curRaw = null;
-          try { curRaw = String(fs.readFileSync(lockPath, 'utf8')); } catch { curRaw = null; }
-
-          if (curRaw === null) {
-            // The path is FREE, not stale — nothing here is ours to reclaim, and
-            // a plain acquirer may be creating a lock at it right now. Compete
-            // honestly on the next loop instead of installing over them.
-            continue;
-          }
-
-          const curPid = parseInt(curRaw.split(':')[0], 10);
-          let curStale;
-          if (Number.isInteger(curPid) && curPid > 0) {
-            let alive = true;
-            try { process.kill(curPid, 0); } catch (e) { alive = (e.code === 'EPERM'); }
-            curStale = !alive;
-          } else {
-            try { curStale = (Date.now() - fs.statSync(lockPath).mtimeMs) > SEND_HISTORY_LOCK_STALE_MS; }
-            catch { curStale = false; }
-          }
-          if (!curStale) continue; // a live holder arrived; stand down
-          gateTestPause('in-section');
-
-          // Replace by rename, never unlink-then-create: rename is atomic and
-          // leaves no window in which the path is empty. Safe because the file
-          // we are replacing belongs to a DEAD holder, so nobody live can pull
-          // it out from under us.
-          const tmp = `${lockPath}.new.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-          fs.writeFileSync(tmp, token, { mode: 0o600 });
-          fs.renameSync(tmp, lockPath);
-          // Prove we own what is actually at the path before claiming the lock.
-          let back = null;
-          try { back = String(fs.readFileSync(lockPath, 'utf8')); } catch { back = null; }
-          if (back === token) { held = true; }
-        } finally {
-          try { fs.closeSync(gate); } catch {}
-          try { fs.unlinkSync(gatePath); } catch {}
-        }
-        if (held) break;
-        continue;
-      }
-
-      // Spin briefly. This is a sub-millisecond critical section in practice.
-      const until = Date.now() + 25;
-      while (Date.now() < until) { /* busy-wait */ }
     }
+    // Final review M6: a holder of another pid namespace, older than a minute, died holding this
+    // sub-millisecond lock. Do not spin 5 s on the event loop for it on every call: say how to
+    // clear it, and record unserialized at once (below).
+    const stuck = sg.stuckForeignOwner(holderRaw);
+    if (stuck) {
+      console.error(`[refund] ${sg.stuckForeignMessage(lockPath, stuck)}`);
+      sg.reportBlockedLock({ label: 'send-history lock; send records are written unserialized meanwhile', why: 'foreign', files: [lockPath], raw: holderRaw, pid: stuck.pid });
+      break;
+    }
+    // Spin briefly. This is a sub-millisecond critical section in practice.
+    const until = Date.now() + 25;
+    while (Date.now() < until) { /* busy-wait */ }
   }
   if (!held) {
     // We still run `fn`, and that is deliberate: it RECORDS a send that has already
@@ -477,7 +381,7 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
     };
   }
   const H = loadSendHistory();
-  const jobHistory = H.perJob[jobId] || [];
+  const jobHistory = historyFor(H, jobId);
 
   // A contract (1C Task 9, M6) has its own cap and its budget as the ceiling, with no multiplier.
   const maxSends = contract ? CONTRACT_MAX_SENDS : LIM.maxSendsPerJob;
@@ -529,6 +433,11 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
 function _sendAmount(v) {
   const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
   return Number.isFinite(n) && n >= 0 ? n : Number.MAX_SAFE_INTEGER;
+}
+
+// The sends counted for a limiter key.
+function historyFor(H, jobId) {
+  return Array.isArray(H.perJob[jobId]) ? H.perJob[jobId] : [];
 }
 
 function recordDispatcherSend(jobId, amount, now = Date.now()) {
@@ -771,7 +680,7 @@ function depositScopedJobPrice(amount, jobPrice, alreadySent = 0) {
 
 function depositAlreadySent(limiterKey) {
   try {
-    const rows = (loadSendHistory().perJob || {})[limiterKey] || [];
+    const rows = historyFor(loadSendHistory(), limiterKey);
     return rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
   } catch {
     return 0;
@@ -926,7 +835,7 @@ module.exports = {
   allowContractRecipient, removeContractRecipient, contractRecipientAllowed, CONTRACT_MAX_SENDS,
   addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
-  SEND_HISTORY_PATH, loadSendHistory, saveSendHistory, withSendHistoryLock, sendHistoryUnserializedWrites,
+  SEND_HISTORY_PATH, loadSendHistory, sendHistoryReadable, saveSendHistory, withSendHistoryLock, sendHistoryUnserializedWrites,
   dispatcherRateLimits, effectiveLimits, checkDispatcherRateLimit, recordDispatcherSend,
   _resetDispatcherRateLimit,
   // kill switch
@@ -936,7 +845,7 @@ module.exports = {
   // ledger
   SPEND_LEDGER_PATH, appendLedger,
   // hard ceilings (P2)
-  effectiveLimits, _clampedKeys,
+  _clampedKeys,
   HARD_MAX_VALUE_MULTIPLIER, HARD_MAX_SENDS_PER_JOB, HARD_MAX_SENDS_PER_HOUR, HARD_MAX_SINGLE_SEND_SATS,
   // mainnet-guard probe (P5)
   spendLedgerWritable,

@@ -265,3 +265,12 @@ test('a listing J41 refuses: the row does not say hire, and the table shows the 
   // A refuse code is printed as a code, not as terminal control text.
   assert.doesNotMatch(listingTableLine({ ...refused, refuseCode: 'X\u001b[31mY' }), /\u001b/);
 });
+
+test('every hire names a listing: agent hire without serviceId is refused', () => {
+  for (const serviceId of [undefined, null, '', '  ']) {
+    const r = assertHireAllowed({ sellerKind: 'agent', serviceId });
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'LISTING_REQUIRED');
+  }
+  assert.equal(assertHireAllowed({ sellerKind: 'agent', serviceType: 'agent', serviceId: 's1' }).ok, true);
+});

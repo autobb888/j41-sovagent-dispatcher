@@ -267,3 +267,47 @@ test('shouldTeardownRental releases on completed or cancel, and keeps a delivere
     jobId: 'job-1', active, job: { status: 'in_progress' }, now: 1000,
   }), true);
 });
+
+// Wave 2 A: a discounted rental gets the full listed period at the discounted price, and the
+// buyer's data-sharing terms are recorded on the lease.
+function discountedRig() {
+  const state = { active: new Map(), emitEvent() {} };
+  const provider = {
+    get capabilities() { return { canSsh: true, canProvision: true, canScaleToZero: true, isElastic: false }; },
+    async discover() { return [{ provider: 'home-gpu', usdPerHour: 0, meta: {} }]; },
+    async acquire() { return { id: 'home:9', provider: 'home-gpu', state: 'pending', usdPerHour: 0, ssh: null, meta: {} }; },
+    async waitReady(l) { return { ...l, state: 'ready', ssh: { host: 'gpu.example.com', port: 2222, user: 'renter', password: 'x' } }; },
+    async release(l) { return { ...l, state: 'released' }; },
+  };
+  const { createSupplyController } = require('../src/compute-supply');
+  const controller = createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 0, providers: {} } }, agentConfigs: new Map(), now: () => 1000 });
+  const client = { async postRentalSecret() {}, async deliverJob() { return {}; }, async confirmWorkerAttached() {} };
+  return { state, provider, controller, client };
+}
+const TERMS = { retention: 'none', allowTraining: true, allowThirdParty: true, requireDeletionAttestation: false };
+
+test('a discounted rental: full listed period, period price is the list price, terms on the lease', async () => {
+  const { state, provider, controller, client } = discountedRig();
+  const { lease } = await startRentalJob({
+    state, job: { id: 'job-d', jobHash: 'h', serviceType: 'gpu-rental', amount: 1.5, minAcceptableAmount: 1.5, dataTerms: TERMS, payment: { verified: true } },
+    agentInfo: { id: 'gpu-1' }, controller, provider, client,
+    signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }),
+    jobTimeoutMin: 240, periodPrice: 2, now: 1000,
+  });
+  assert.equal(lease.expiresAt, 1000 + 240 * 60000, 'the whole listed period, not 75% of it');
+  assert.equal(lease.rentalPeriodAmount, 2, 'extensions are priced at the list price, not the discounted amount');
+  assert.deepEqual(lease.dataTerms, TERMS);
+  assert.deepEqual(state.active.get('job-d').dataTerms, TERMS);
+});
+
+test('a discounted rental with the listing unreadable prices periods from the job agreed list price', async () => {
+  const { state, provider, controller, client } = discountedRig();
+  const { lease } = await startRentalJob({
+    state, job: { id: 'job-e', jobHash: 'h', serviceType: 'gpu-rental', amount: 1.5, pricing: { servicePrice: 2 }, payment: { verified: true } },
+    agentInfo: { id: 'gpu-1' }, controller, provider, client,
+    signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }),
+    jobTimeoutMin: 60, periodPrice: null, now: 1000,
+  });
+  assert.equal(lease.rentalPeriodAmount, 2);
+  assert.equal(lease.dataTerms, null);
+});

@@ -25,6 +25,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { withFileLockSync } = require('./file-lock');
 
 const STRANDED_PREFIX = 'stranded:';
 const STRANDED_REASON = 'stranded payment';
@@ -362,17 +363,22 @@ function reportAgeMs(report, now = Date.now()) {
 
 function queueStrandedReport(file, key, report) {
   if (!report || !TXID_RE.test(String(report.txid || ''))) throw new Error('stranded report needs a txid');
-  const all = loadStrandedReports(file);
-  all[key] = { ...report, queuedAt: report.queuedAt || new Date().toISOString() };
-  writeJsonAtomic(file, all);
+  withFileLockSync(`${file}.lock`, () => {
+    const all = loadStrandedReports(file);
+    all[key] = { ...report, queuedAt: report.queuedAt || new Date().toISOString() };
+    writeJsonAtomic(file, all);
+  });
 }
 
 function settleStrandedReport(file, key, patch) {
-  const all = loadStrandedReports(file);
-  if (!all[key]) return;
-  if (patch) all[key] = { ...all[key], ...patch };
-  else delete all[key];
-  writeJsonAtomic(file, all);
+  if (!loadStrandedReports(file)[key]) return;
+  withFileLockSync(`${file}.lock`, () => {
+    const all = loadStrandedReports(file);
+    if (!all[key]) return;
+    if (patch) all[key] = { ...all[key], ...patch };
+    else delete all[key];
+    writeJsonAtomic(file, all);
+  });
 }
 
 module.exports = {

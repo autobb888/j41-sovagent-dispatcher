@@ -78,7 +78,8 @@ test('H2: a dead job-bound rental is released, not replaced', async () => {
     async release(l) { return { ...l, state: 'released' }; },
   };
   const ctrl = createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 5, providers: {} } }, agentConfigs: new Map() });
-  ctrl._injectBoundLease({ id: 'vast:r', provider: 'vast', state: 'ready', usdPerHour: 0.3, jobId: 'j1', meta: {} }, provider, 'a1');
+  // a LIVE rental has an expiry (Task 4c M6: one without is still being started, and is left to its start)
+  ctrl._injectBoundLease({ id: 'vast:r', provider: 'vast', state: 'ready', usdPerHour: 0.3, jobId: 'j1', expiresAt: Date.now() + 3_600_000, meta: {} }, provider, 'a1');
   await ctrl.reconcileTick();
   assert.equal(acquires, 0, 'no replacement acquired for a job-bound rental');
   assert.equal(ctrl.getLeases()[0].state, 'released');

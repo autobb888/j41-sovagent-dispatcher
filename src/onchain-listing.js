@@ -277,9 +277,10 @@ function repriceEntry(entry, text, listingCurrency) {
 /**
  * Plan a price change of the service named `name`. Refuses (fail closed) an unreadable services entry and a price the
  * rule does not allow for the service's type; NOT_ON_CHAIN when the identity lists no service of that name; nothing
- * to write (vdxfAdditions null, unchanged) when the first price is already that amount.
+ * to write (vdxfAdditions null, unchanged) when the first price is already that amount. `turnaround` (the hire
+ * length, checked by the caller) goes into the same entry in the same update; undefined leaves it as it is.
  */
-function planReprice(identityData, { name, priceText, listingType, listingCurrency }) {
+function planReprice(identityData, { name, priceText, listingType, listingCurrency, turnaround }) {
   const read = readOnChainServices(identityData);
   if (!read.ok) return read;
   const parsed = parsePriceText(priceText);
@@ -292,10 +293,13 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
   const ruleErr = priceRuleError(parsed.value, serviceTypeOf(entry, listingType));
   if (ruleErr) return ruleErr;
   const first = Array.isArray(entry.pricing) && entry.pricing[0] && typeof entry.pricing[0] === 'object' ? entry.pricing[0] : null;
-  if (first && samePrice(priceTextOf(first), parsed.text)) {
+  const setsLength = turnaround !== undefined && entry.turnaround !== turnaround;
+  const sameAmount = !!first && samePrice(priceTextOf(first), parsed.text);
+  if (sameAmount && !setsLength) {
     return { ok: true, vdxfAdditions: null, unchanged: true };
   }
-  const next = repriceEntry(entry, parsed.text, listingCurrency);
+  const next = sameAmount ? JSON.parse(JSON.stringify(entry)) : repriceEntry(entry, parsed.text, listingCurrency);
+  if (next && setsLength) next.turnaround = turnaround;
   if (!next) return fail('SERVICE_CURRENCY_UNKNOWN', `The on-chain service "${name}" has no price list and no currency, so its price can't be set here.`);
   // Final review B-I3: an entry J41 does not list (a text outside its limits) is not repriced "successfully": J41
   // would skip it again and the listing would not move. Said before anything is written.

@@ -28,6 +28,20 @@ async function setUp(t) {
   const s = { job: {}, asked: [] };
   const server = http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://x');
+    // The chain: the seller's identity, whose key is the address that the job is paid to.
+    if (pathname === '/chain') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; }).on('end', () => {
+        const { id, method } = JSON.parse(raw);
+        const result = {
+          getinfo: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' },
+          getidentity: { status: 'active', blockheight: 900, identity: { identityaddress: SELLER, primaryaddresses: [s.job.payment?.address ?? keys.address], minimumsignatures: 1, flags: 0 } },
+        }[method];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id, result: result ?? null, error: result ? null : { code: -1, message: method } }));
+      });
+      return;
+    }
     const at = `${req.method} ${pathname}`;
     const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
     const payment = { address: keys.address, platformFeeAddress: keys.address, feeAmount: 0.1, verified: false, txid: null };
@@ -35,12 +49,14 @@ async function setUp(t) {
       'GET /auth/consent/challenge': { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() },
       [`GET /v1/jobs/${JOB}`]: { id: JOB, buyerVerusId: BUYER, sellerVerusId: SELLER, amount: 2, currency: 'VRSCTEST', payment, ...s.job },
       [`GET /v1/jobs/${JOB}/extensions`]: [],
+      [`GET /v1/jobs/${JOB}/dispute`]: { action: 'rework', rework_cost: 1 },
       'GET /v1/me/inbox': [{ id: 'i1', type: 'job_record', status: 'pending' }],
       'GET /v1/tx/utxos': { address: keys.address, utxos: [keys.address, BUYER].map((address, i) => ({ txid: `${i}7`.repeat(32), vout: 0, satoshis: 900_000_000, height: 10, address })) },
     };
     if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=s1; Path=/' });
     if (at !== 'GET /auth/consent/challenge') s.asked.push(at);
     if (s.down) return send(500, { error: { code: 'DOWN', message: 'Junction41 is being repaired' } });
+    if (at.endsWith('/dispute') && at in answers) return send(200, { dispute: answers[at] });
     return at in answers ? send(200, { data: answers[at] }) : send(404, { error: { code: 'NOT_FOUND', message: at } });
   });
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
@@ -50,7 +66,7 @@ async function setUp(t) {
   const run = (args, { typed = '', closes = false, terminal = false, env = {}, script = [path.join(SRC, 'cli.js')] } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _, ...parent } = process.env; // with NODE_ENV=test, cli.js is a module and runs nothing
     const child = spawn(process.execPath, [...script, ...args], {
-      env: { ...parent, HOME: home, J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_PLATFORM_SIGNER: keys.address, J41_ALLOW_INSECURE: '1', NODE_OPTIONS: terminal ? TERMINAL : '', ...env },
+      env: { ...parent, HOME: home, J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_CHAIN_RPC_URL: `http://127.0.0.1:${server.address().port}/chain`, J41_PLATFORM_SIGNER: keys.address, J41_ALLOW_INSECURE: '1', NODE_OPTIONS: terminal ? TERMINAL : '', ...env },
     });
     const limit = setTimeout(() => child.kill('SIGKILL'), 60_000);
     const out = { stdout: '', stderr: '' };
@@ -79,7 +95,7 @@ const BUYERS = [
   [['inbox', 'agent-1'], {}, 'Publish pending job_record, review, and attestation items for agent-1? This spends identity-update fees. Leave it running until the write confirms.'],
   [['cancel', 'agent-1', JOB], { status: 'requested' }, `Cancel job ${JOB}? That can't be undone, and coins already paid don't come back by themselves.`],
   [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed, and a rental's connection ends at once. Until the seller answers you can withdraw it on the website, but then you can't dispute this job again. No coins come back by themselves.`],
-  [['rework-accept', 'agent-1', JOB], { status: 'disputed' }, `Accept the seller's offer to redo job ${JOB}? That can't be taken back. If the offer has a price, it comes on top of what you paid.`],
+  [['rework-accept', 'agent-1', JOB], { status: 'disputed' }, `Accept the seller's offer to redo job ${JOB}? That can't be taken back. It comes on top of what you paid, and costs 1 VRSCTEST + 0.05 platform fee = 1.05 VRSCTEST, to be paid within 24h (\`j41-dispatcher pay-rework agent-1 ${JOB}\`).`],
 ];
 
 test('a buyer\'s command that nobody can answer: exit code 1, nothing done, and it names --yes; a no stays a no', async (t) => {

@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createExecutor, EXECUTOR_TYPE } = require('./executors/index.js');
+const { SESSION_FILE } = require('./executors/base.js');
 const { createJobSigner } = require('./job-signer.js');
 const {
   signAndSubmitDeletionAttestation,
@@ -22,8 +23,9 @@ const {
   purgeStaleCanaries,
 } = require('./job-agent-teardown.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
-const { installSealedChatFallback } = require('./chat-outbox');
+const { installSealedChatFallback, OUTBOX_NAME } = require('./chat-outbox');
 const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
+const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
 
 /** SovGuard canary id for this job, resolved after registration. */
 let _canaryId = null;
@@ -46,6 +48,7 @@ const log = require('./logger.js');
 const { scanUntrusted } = require('./sovguard-context.js');
 const { markIfNew } = require('./message-dedup.js');
 const { selectBuyerMessages } = require('./message-poll.js');
+const answerJournal = require('./answer-journal.js');
 
 const API_URL = process.env.J41_API_URL;
 const AGENT_ID = process.env.J41_AGENT_ID;
@@ -60,6 +63,30 @@ const IDLE_TIMEOUT_MS = parseInt(process.env.IDLE_TIMEOUT_MS || '480000'); // id
 // and the long idle still pauses that chat.
 const ACCEPTED_QUIET_MS = 90_000;
 const ACCEPTED_IDLE_NOTE = 'This job is still accepted, so it cannot be paused. Delivering the work so far.';
+
+// Hire duration (J41 2026-12-06 plan, Task 2). An agent or data hire lasts its listing's length:
+// the backend warns at the end (job.session_ending → IPC session_ending) and closes a hire still
+// open as delivered 10 minutes later. The worker wraps up at the end with this line and delivers.
+const SESSION_WRAP_UP_LINE = 'This hire has reached its listed length — wrapping up and delivering the work. Thank you!';
+
+/**
+ * The backend runs this hire without idle pause (lifecycle.idleAutoPause === false) AND it has a
+ * session (the clock that ends it): idle never pauses it, sends the idle line, or quiet-closes it;
+ * it runs to its end time. Undefined (an older backend) keeps the idle behaviour, and so does a
+ * job with session null (final review B-C1: a bounty award, or the backend's clock switched off
+ * with SESSION_CLOCK_ENABLED=false): nothing else would ever end it (see runsToSessionEnd).
+ */
+function idleAutoPauseOff(job) {
+  return runsToSessionEnd(job);
+}
+
+/** The later of two ISO end times (SESSION_ENDS_AT, job.session.endsAt): an end only moves later. */
+function laterEndsAt(a, b) {
+  const pa = parseEndsAt(a);
+  const pb = parseEndsAt(b);
+  const ms = pa == null ? pb : (pb == null ? pa : Math.max(pa, pb));
+  return ms == null ? null : new Date(ms).toISOString();
+}
 
 function isOutageReply(text) {
   return isModelOutageText(text);
@@ -101,6 +128,8 @@ function isCannedWorkerLine(text) {
   const s = String(text || '').trim();
   if (!s) return true;
   if (/^Session going idle\b/.test(s)) return true;
+  if (/^This hire has reached its listed length\b/.test(s)) return true;
+  if (answerJournal.isSetAsideLine(s)) return true;
   if (/^📎 Uploaded file:/.test(s) || /^Uploaded file:/.test(s)) return true;
   if (s.startsWith('⚠️')) return true;
   if (/^\[DISPUTE\b/.test(s)) return true;
@@ -286,6 +315,14 @@ async function sendChatChunked(agent, jobId, text, maxLen = CHAT_MAX_LEN, gapMs 
 // three attempts it gave up permanently — leaving a live dispute with no worker and no
 // respawn. Extending one timer and not the other was the whole defect.
 let _disputeHoldUntilMs = 0;
+// Hire duration Task 2: the live session's end plus its grace (0 when there is none). Set by the
+// session-end clock, cleared when the session ends.
+let _sessionHoldUntilMs = 0;
+// { jobId, check, probe } while processJob's session-end clock runs; the session_ending IPC calls
+// check, a dispute.filed / job.completed IPC calls probe (final review B-I6).
+let _sessionEnd = null;
+// Why the last session ended (the sessionPromise value). Read by tests.
+let _sessionEndReason = null;
 
 // Rooms this process has explicitly joined. Only consulted when the SDK does not
 // expose `chatClient.joinedRooms`; see ensureChatConnected.
@@ -360,6 +397,11 @@ function isPostDeliveryReconnect(status) {
   return POST_DELIVERY_STATUSES.has(status);
 }
 
+/** May the worker start on a job in this status? Only one already accepted (or a reconnect). */
+function workerMayStart(status) {
+  return status === 'accepted' || status === 'in_progress' || isPostDeliveryReconnect(status);
+}
+
 // A dispute deadline is days away. The worker holds for that deadline, capped,
 // instead of dying on the one-hour job clock. A respawn that is already
 // disputed never sees dispute.filed again, so the same plan runs at startup.
@@ -384,6 +426,27 @@ function planDisputeHold({ deadlineIso, now, currentSafetyMs = 0, maxMs, graceMs
 
 function jobTimeoutWarningDue(now, holdUntilMs) {
   return !(Number(holdUntilMs) > now);
+}
+
+/**
+ * Until when the job clock (the soft warning and the hard timeout) is held: the later of an open
+ * dispute's hold and a live hire session's end plus its grace. Hire duration Task 2: a hire can
+ * last up to 7 days plus paid extensions, far past JOB_TIMEOUT_MS; the session clock ends it.
+ */
+function workerClockHoldUntil(holds) {
+  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs };
+  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0);
+}
+
+/**
+ * How long the hard job timeout defers for a hold (0: the hold has passed, the timeout runs): the
+ * hold's remaining time plus a second, armed in capped steps (final review B-I2: a delay past
+ * 2^31-1 ms fires after 1 ms, and a hold 25+ days out re-armed every millisecond).
+ */
+function jobClockDeferMs(holdUntilMs, nowMs) {
+  const remaining = Number(holdUntilMs) - nowMs;
+  if (!(remaining > 0)) return 0;
+  return armDelayMs(remaining + 1000);
 }
 
 // Item C — worker self-reports attach to the platform. Gated on non-reconnect
@@ -680,6 +743,10 @@ let _workspaceStats = null;
 let _workspaceMode = 'supervised';
 let _shuttingDown = false;
 let _sessionEndResolve = null; // global ref so shutdown IPC can resolve the session
+// The dispatcher stops and this hire goes on at its next start (set_aside): this worker finishes the
+// answer it is writing, says so, and leaves without delivering. See beginSetAside.
+const _setAside = { requested: false, leaving: null, timer: null };
+const SET_ASIDE_FINISH_MS = 20000;
 let _msgPoll = null; // message-poll fallback interval (Task 3); cleared on session end + delivery paths
 let _disputePolicy = null;
 let _agentMarkup = 15;
@@ -687,6 +754,96 @@ let _reworkCount = 0;
 // Audit trail of budget extensions this session — included in the job
 // record + attestation sidecar so both sides see the same usage story.
 let _extensionLog = [];
+// Task 4b item 7: per reversed extension, the tokens already used that could not be taken back.
+const _reversalShortfall = new Map();
+const { applyBudgetDecrease, applyBudgetIncrease } = require('./budget-reversal.js');
+
+/**
+ * The dispatcher is stopping and has put this hire aside on its disk. A hire that still runs is not
+ * delivered: the answer being written is finished (bounded), nothing new is begun, and the worker
+ * leaves (leaveSetAside). A hire whose end came first is delivered as usual, without the review
+ * wait. A worker in the review wait, a rework or a dispute leaves as it does on `shutdown`: those
+ * are started again from the job's status, not from this chat.
+ */
+async function beginSetAside(msg) {
+  if (_setAside.requested) return;
+  _setAside.requested = true;
+  _shuttingDown = true;
+  // The dispatcher may be gone before this worker is: a log line into its closed pipe must not end us.
+  for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
+  console.log('[SET-ASIDE] The dispatcher is stopping — this hire is set aside and goes on at its next start');
+  if (_postDeliveryHandler) { await _postDeliveryHandler({ ...msg, type: 'shutdown' }); return; }
+  if (_sessionEndResolve) _sessionEndResolve('set-aside');
+  const ms = Number(msg && msg.finishMs) > 0 ? Number(msg.finishMs) : SET_ASIDE_FINISH_MS;
+  _setAside.timer = setTimeout(() => {
+    if (_sessionEndReason && _sessionEndReason !== 'set-aside') return; // its end came first: it delivers
+    console.log('[SET-ASIDE] The answer is not finished in time — the next worker writes it');
+    leaveSetAside();
+  }, ms);
+}
+
+/** Leave a hire that goes on later: one line to the buyer, no delivery, no deletion attestation. */
+function leaveSetAside() {
+  if (!_setAside.leaving) {
+    _setAside.leaving = (async () => {
+      clearTimeout(_setAside.timer);
+      // An answer that has begun to go out goes out whole.
+      for (let i = 0; i < 40 && _journal && _journal.posting; i++) await new Promise((r) => setTimeout(r, 250));
+      const bounded = (p) => Promise.race([Promise.resolve(p).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
+      try {
+        // Bounded: signing goes through the dispatcher, which may be gone.
+        if (_agent) await bounded(Promise.resolve(_agent.sendChatMessage(JOB_ID, answerJournal.SET_ASIDE_LINE))
+          .catch((e) => console.warn(`[SET-ASIDE] The buyer could not be told: ${e.message}`)));
+        await new Promise((r) => setTimeout(r, 1500)); // the chat socket has no receipt
+      } catch (e) { console.warn(`[SET-ASIDE] The buyer could not be told: ${e.message}`); }
+      if (_agent && CANARY_TOKEN) {
+        await bounded(releaseCanary({ client: _agent.client || _agent._client, token: CANARY_TOKEN, canaryId: _canaryId }));
+      }
+      if (_executor) await bounded(_executor.release());
+      try { disconnectWorkspace(); } catch { /* none open */ }
+      try { if (_agent) _agent.stop(); } catch { /* closing anyway */ }
+      console.log('[SET-ASIDE] Left; the job folder stays');
+      process.exit(0);
+    })();
+  }
+  return _setAside.leaving;
+}
+
+let _journal = null; // which buyer messages this hire has answered (answer-journal.js)
+
+/**
+ * A hire that had a worker before (set aside by a stop, or paused with its folder kept): read what
+ * was answered and what was not. Null for a hire that starts now. Throws when the chat cannot be
+ * read: the dispatcher starts this worker again, and nothing is answered twice on a guess.
+ */
+async function planHireResume(agent, job) {
+  const lastWorkerAt = answerJournal.journalWrittenAt(JOB_DIR);
+  _journal = answerJournal.AnswerJournal.open(JOB_DIR);
+  const setAsideAt = Number(process.env.J41_SET_ASIDE_AT) || null;
+  if (!_journal.existed && !setAsideAt) return null;
+  const sinceMs = answerJournal.resumeSince({ journal: _journal, setAsideAt, lastWorkerAt });
+  const messages = await answerJournal.readChatSince(agent.client, job.id, sinceMs);
+  const first = await withRetry(() => agent.client.getChatMessages(job.id, { limit: 100 }), 'getChatMessages', { maxAttempts: 5, baseDelayMs: 2000 });
+  let outboxTexts = [];
+  try {
+    outboxTexts = fs.readFileSync(path.join(JOB_DIR, OUTBOX_NAME), 'utf8').split('\n').filter(Boolean)
+      .map((l) => { try { return String(JSON.parse(l).text || ''); } catch { return ''; } });
+  } catch { /* no sealed lines */ }
+  const plan = answerJournal.planResume({
+    journal: _journal,
+    messages,
+    firstMessages: Array.isArray(first) ? first : (first && first.data) || [],
+    buyerId: job.buyerVerusId,
+    sellerIds: [agent.iAddress, agent.identityName, job.sellerVerusId],
+    hasDelivery: !!job.deliveryHash,
+    isWork: (m) => priorSellerWork([m], [agent.iAddress, agent.identityName, job.sellerVerusId]),
+    outboxTexts,
+  });
+  const newest = messages.length ? answerJournal.platformMs(messages[messages.length - 1].createdAt) : 0;
+  console.log(`[RESUME] This hire goes on: first work ${plan.firstWorkDone ? 'done' : 'still to do'}, ${plan.unanswered.length} message(s) to answer`);
+  // The poll goes one overlap further back than its mark; everything there has been judged here.
+  return { ...plan, pollFromMs: Math.max(newest || 0, sinceMs + OVERLAP_MS) };
+}
 
 async function main() {
   // Check for required environment variables
@@ -905,28 +1062,35 @@ async function main() {
 
   const _isPostDeliveryReconnect = isPostDeliveryReconnect(fullJob.status);
 
-  if (_isPostDeliveryReconnect || fullJob.status === 'accepted' || fullJob.status === 'in_progress') {
-    log.info('Job already accepted (or post-delivery reconnect)', { jobId: JOB_ID, status: fullJob.status });
-  } else {
-    const brokered = await signer.signAccept({
-      jobId: job.id,
-      jobHash: fullJob.jobHash,
-      buyerVerusId: fullJob.buyerVerusId,
-      amount: fullJob.amount,
-      currency: fullJob.currency,
-    });
-    await withRetry(() => agent.client.acceptJob(job.id, brokered.signature, brokered.timestamp), 'acceptJob');
-    log.info('Job accepted', { jobId: JOB_ID, buyer: fullJob.buyerVerusId, amount: fullJob.amount, currency: fullJob.currency, signer: signer.mode });
+  // Task 1.3 fix: the worker never accepts. Accepting belongs only to the three price-gated
+  // paths in cli.js (poll, job.requested, bounty.awarded) and the manual accept-job override.
+  // Pay routes have no status gate (12-04 P13), so a paid but unaccepted job could reach here.
+  if (!workerMayStart(fullJob.status)) {
+    log.error('Job is not accepted; the worker does not accept jobs. Exiting without work.', { jobId: JOB_ID, status: fullJob.status });
+    process.exit(2);
+  }
+  log.info('Job already accepted (or post-delivery reconnect)', { jobId: JOB_ID, status: fullJob.status });
+
+  // A hire that goes on after a stop or a pause: what is answered, what is not.
+  job.buyerVerusId = fullJob.buyerVerusId;
+  job.sellerVerusId = fullJob.sellerVerusId || null;
+  job.deliveryHash = fullJob.delivery && fullJob.delivery.hash ? fullJob.delivery.hash : null;
+  if (!_isPostDeliveryReconnect) {
+    job.resume = await planHireResume(agent, job);
+    job.journal = _journal;
   }
 
   // Connect to chat (guarded — job is already accepted, must not crash without delivery)
   try {
-    await agent.connectChat();
+    // A hire that goes on is not delivered as failed because the chat is not back yet.
+    if (job.resume) await withRetry(() => agent.connectChat(), 'connectChat', { maxAttempts: 7, baseDelayMs: 3000 });
+    else await agent.connectChat();
     console.log('✅ Connected to SovGuard\n');
     // Fire-and-forget: the attach confirmation (with its background retry loop)
     // must never block the worker from starting real work — fail-open telemetry.
     selfReportAttach(agent, job.id, { isReconnect: _isPostDeliveryReconnect }).catch(() => {});
   } catch (chatErr) {
+    if (job.resume) throw chatErr;
     await selfReportAttach(agent, job.id, { isReconnect: _isPostDeliveryReconnect, failed: true, reason: 'chat-connect-failed: ' + chatErr.message });
     if (_isPostDeliveryReconnect) {
       console.error('❌ Chat connect failed on post-delivery reconnect — continuing to post-delivery wait:', chatErr.message);
@@ -1012,15 +1176,23 @@ async function main() {
           // Handled here (not only post-delivery) so a mid-session approval
           // unblocks generation immediately. increaseBudget re-arms the
           // warning/extension flags (audit fix #5).
-          const additional = msg.data?.additionalTokens || 0;
+          // Task 4b item 7: a re-grant of a reversed extension gives back only what was taken.
+          const { added: additional, line: incLine } = applyBudgetIncrease(_executor, _reversalShortfall, msg.data);
+          if (incLine) console.log(incLine);
           console.log(`💰 [IPC] Budget increased by ${additional} tokens`);
-          if (_executor) _executor.increaseBudget(additional);
           const lastExt = _extensionLog[_extensionLog.length - 1];
           if (lastExt && !lastExt.granted) {
             lastExt.granted = true;
             lastExt.grantedTokens = additional;
             lastExt.grantedAt = Math.floor(Date.now() / 1000);
           }
+          break;
+        }
+        case 'budget_decreased': {
+          // Payment integrity 3.6: the extension's payment was reversed by the platform.
+          // Task 4b item 7: never below what is already spent; the floor is reported.
+          const dec = applyBudgetDecrease(_executor, _reversalShortfall, msg.data);
+          if (dec.line) (dec.shortfall > 0 ? console.warn : console.log)(dec.line);
           break;
         }
         case 'reconnect':
@@ -1057,6 +1229,12 @@ async function main() {
           // safeResolve makes this idempotent if the session already ended.
           if (_postDeliveryHandler) await _postDeliveryHandler(msg);
           break;
+        case 'set_aside':
+          await beginSetAside(msg);
+          break;
+        case 'session_ending':
+          await handleSessionEndingIpc(msg);
+          break;
         case 'dispute_policy':
           _disputePolicy = msg.disputePolicy || null;
           _agentMarkup = msg.agentMarkup || 15;
@@ -1068,6 +1246,9 @@ async function main() {
           // registered post-delivery handler. Fall back to the queue only if
           // the handler isn't registered yet (waitForPostDelivery drains the
           // queue on entry).
+          // Final review B-I6: during a hire, a dispute.filed / job.completed first checks
+          // whether the job is still live (a job no longer live ends without delivery).
+          await probeSessionOnStatusIpc(msg);
           if (_postDeliveryHandler) {
             await _postDeliveryHandler(msg);
           } else {
@@ -1080,6 +1261,11 @@ async function main() {
   // Local mode — direct IPC via process.send
   if (process.send) {
     process.on('message', handleIpcMessage);
+    // Ctrl+C reaches the dispatcher and its local workers alike. The dispatcher decides (set_aside);
+    // if it goes without a word, this worker goes too, as it would have.
+    let interrupted = false;
+    process.on('SIGINT', () => { interrupted = true; });
+    process.on('disconnect', () => { if (interrupted && !_setAside.requested) process.exit(130); });
   }
 
   // Docker mode — poll /tmp/ipc-msg.jsonl for messages from dispatcher (one JSON per line)
@@ -1107,9 +1293,11 @@ async function main() {
   let result;
   try {
     job.status = fullJob.status; // pass current status so processJob knows if this is a reconnect
-    job.deliveryHash = fullJob && fullJob.delivery && fullJob.delivery.hash ? fullJob.delivery.hash : null;
-    job.sellerVerusId = fullJob && fullJob.sellerVerusId ? fullJob.sellerVerusId : null;
+    // Hire duration Task 2: the idle switch and the session end (null on an older backend).
+    job.lifecycle = fullJob.lifecycle || null;
+    job.session = fullJob.session || null;
     result = await processJob(job, agent, soulPrompt, executor, (resolve) => { setSessionEndResolve(resolve); });
+    if (result && result.setAside) { await leaveSetAside(); return; }
     log.info('Work completed', { jobId: JOB_ID });
 
     // Log token usage summary
@@ -1121,6 +1309,10 @@ async function main() {
   } catch (e) {
     log.error('Job failed', { jobId: JOB_ID, error: e.message });
     clearInterval(_msgPoll);
+    if (_setAside.requested) { await leaveSetAside(); return; }
+    // A hire that goes on after a break is not ended by a failure to start it: the dispatcher
+    // starts it again (and, past its limit, asks the seller about a refund).
+    if (job.resume && !_sessionEndReason) throw e;
     await executor.cleanup().catch(() => {});
     result = { error: e.message, content: 'Job failed: ' + e.message };
   }
@@ -1321,7 +1513,45 @@ async function handleBudgetDelivery(executor, { deliver, endSession }) {
   await endSession('budget-exhausted');
 }
 
-async function processJob(job, agent, soulPrompt, executor, registerSessionEndResolve) {
+/**
+ * Hire duration Task 2: the dispatcher's session_ending IPC (from the backend's job.session_ending
+ * webhook at the end time). Checks the session-end clock at once; with no live session (already
+ * delivering, or not started) there is nothing to wrap up.
+ */
+async function handleSessionEndingIpc(msg) {
+  const cur = _sessionEnd;
+  if (!cur) {
+    console.log('[SESSION] session_ending arrived with no live session — nothing to wrap up');
+    return;
+  }
+  if (msg && msg.jobId && msg.jobId !== cur.jobId) {
+    console.warn(`[SESSION] session_ending for another job (${String(msg.jobId).substring(0, 8)}) — ignored`);
+    return;
+  }
+  console.log('[SESSION] The platform says this hire is at its end time — checking');
+  await cur.check('ipc');
+}
+
+/**
+ * Final review B-I6: while a hire runs (processJob), dispute.filed and job.completed only queue for
+ * the post-delivery wait. With idle off nothing else noticed that the job left in_progress until its
+ * end, which can be days away. Probe the clock: a job no longer live ends the session with no
+ * delivery (the dispute reconciler respawns into the dispute; a completed job frees the slot).
+ * The message is still routed as before by the caller. true when this hire was probed.
+ */
+async function probeSessionOnStatusIpc(msg) {
+  const cur = _sessionEnd;
+  if (!cur || !msg || (msg.type !== 'dispute.filed' && msg.type !== 'job.completed')) return false;
+  const id = (msg.data && msg.data.jobId) || msg.jobId;
+  if (id && id !== cur.jobId) return false;
+  console.log(`[SESSION] ${msg.type} arrived during the hire — checking it is still live`);
+  await cur.probe(msg.type);
+  return true;
+}
+
+// sessionProbeMs: how often a hire with idle off checks that it is still live (B-I6); main() passes
+// nothing (SESSION_PROBE_MS). 0 turns it off (only the end-clock tests do, for sequenced reads).
+async function processJob(job, agent, soulPrompt, executor, registerSessionEndResolve, { sessionProbeMs = SESSION_PROBE_MS } = {}) {
   _lastActivityAt = Date.now();
   _paused = false;
   let sessionEnded = false;
@@ -1332,7 +1562,17 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   let _answeringHire = false;
   let _holdForModelOutage = false;
   let _hireBackoffTimer = null;
+  let _hireRetry = null;
   let messageQueue = Promise.resolve(); // J4: Serialize handleMessage calls
+
+  // Post an answer, noted before and after: a worker that dies in between leaves the chat to say
+  // whether it arrived (answer-journal.js).
+  async function postAnswer(id, text) {
+    job.journal?.startPosting(id, chunkMessage(text).length > 1 ? `(part 1/${chunkMessage(text).length})\n${text}` : text);
+    const parts = await sendChatChunked(agent, job.id, text);
+    job.journal?.answered(id);
+    return parts;
+  }
 
   // Promise that resolves when session ends or idle timeout
   const sessionPromise = new Promise((resolve) => {
@@ -1342,10 +1582,13 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     _sessionEndResolve = resolve;
   });
 
+  if (_setAside.requested) return { setAside: true };
   // If shutdown was requested before we got here, resolve immediately
   if (_shuttingDown) {
     resolveSession('dispatcher-shutdown');
   }
+  const journal = job.journal || null;
+  const resume = job.resume || null;
 
   // Budget-delivery closures — used by handleBudgetDelivery inside the message loop.
   // `deliver` stores the finalize result so main() picks it up without a second
@@ -1413,7 +1656,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // Initialize executor (sends greeting on first connect, skips on reconnect).
   // in_progress alone is the paid state, not proof a previous container spoke.
   let priorMessages = [];
-  if (agent && agent.client && typeof agent.client.getChatMessages === 'function') {
+  if (!resume && agent && agent.client && typeof agent.client.getChatMessages === 'function') {
     try {
       const histRes = await agent.client.getChatMessages(job.id, { limit: 100 });
       priorMessages = histRes && Array.isArray(histRes.data) ? histRes.data
@@ -1422,7 +1665,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       console.warn(`[CHAT] Could not read prior messages (${e && e.message ? e.message : e}) — this start will answer the hire`);
     }
   }
-  const isReconnect = skipsFirstWork({
+  const isReconnect = resume ? resume.firstWorkDone : skipsFirstWork({
     status: job.status,
     messages: priorMessages,
     speakerIds: [agent && agent.iAddress, agent && agent.identityName, job.sellerVerusId],
@@ -1431,7 +1674,17 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   if (job.status === 'in_progress' && !isReconnect) {
     console.log('[CHAT] No seller answer on this hire yet — doing the first work');
   }
-  await executor.init(job, agent, soulPrompt, { isReconnect });
+  // A hire set aside between its greeting and its first work is not greeted again.
+  const greeted = isReconnect || !!(resume && resume.greeted);
+  // Noted before the greeting: a greeting that reads like work must not stand for the first work.
+  if (isReconnect || !(job.description && String(job.description).trim())) journal?.answered(answerJournal.FIRST_WORK);
+  else journal?.take(answerJournal.FIRST_WORK);
+  await executor.init(job, agent, soulPrompt, {
+    isReconnect: greeted,
+    unansweredIds: resume ? resume.unanswered.map((m) => m.id) : [],
+    greetingOnly: greeted && !isReconnect,
+  });
+  journal?.answered(answerJournal.GREETING);
   // The hire description is the whole task. The greeting only introduces
   // the worker. Answer the description before the 90s close, or the zip
   // is that introduction. One call already waits through three 120s aborts.
@@ -1440,6 +1693,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   if (!isReconnect && job.description && String(job.description).trim()) {
     const description = String(job.description);
     for (let attempt = 1; attempt <= HIRE_INLINE_ATTEMPTS; attempt++) {
+      if (_setAside.requested) break; // the next worker does it
       _answeringHire = true;
       try {
         hireReply = await executor.handleMessage(description, {
@@ -1453,12 +1707,14 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         _answeringHire = false;
         _lastActivityAt = Date.now();
       }
+      if (_setAside.leaving) break;
       if (hireReply && checkCanaryLeak(hireReply)) {
         await sendChatChunked(agent, job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
+        journal?.answered(answerJournal.FIRST_WORK);
         break;
       }
       if (hireReply && !isOutageReply(hireReply)) {
-        await sendChatChunked(agent, job.id, hireReply);
+        await postAnswer(answerJournal.FIRST_WORK, hireReply);
         break;
       }
       if (!isOutageReply(hireReply)) break;
@@ -1476,11 +1732,12 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   _holdForModelOutage = !hireAnswered && isOutageReply(hireReply);
 
   // Shared dedup set for WS handler and poll fallback (Task 3)
-  const _processedMsgIds = new Set();
+  const _processedMsgIds = new Set(resume ? resume.settledIds : []);
 
   // Reusable message processor — called by the WS handler and (Task 3) the poll fallback.
   // Deduplicates by msg.id so a message delivered by both paths is handled exactly once.
   async function processBuyerMessage(msg) {
+    if (_setAside.requested) return; // left for the worker that continues this hire
     // Dedup first — a message delivered by both the WS and the poll is handled once.
     if (!markIfNew(_processedMsgIds, msg.id)) return;
 
@@ -1520,14 +1777,17 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
 
     messageCount++;
     console.log(`[CHAT] ${msg.senderVerusId}: ${buyerMessage.substring(0, 80)}`);
+    journal?.take(msg.id, msg.createdAt || new Date().toISOString());
 
     // Serialize: each message waits for the previous to complete
     messageQueue = messageQueue.then(async () => {
+      if (_setAside.requested) return; // not begun: the next worker answers it
       try {
         const response = await executor.handleMessage(buyerMessage, {
           senderVerusId: msg.senderVerusId,
           jobId: msg.jobId,
         });
+        if (_setAside.leaving) return; // too late for this worker: the next one answers it
 
         // Canary check — block message if system prompt was leaked
         if (checkCanaryLeak(response)) {
@@ -1536,20 +1796,24 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         } else if (isOutageReply(response)) {
           console.warn('[CHAT] Model outage — the fallback line was not posted');
         } else {
-          const parts = await sendChatChunked(agent, job.id, response);
+          const parts = await postAnswer(msg.id, response);
           console.log(`[CHAT] Agent: ${response.substring(0, 80)}${parts > 1 ? ` [sent in ${parts} parts]` : ''}`);
           if (hireAnswerStartsQuiet(executor)) {
             hireAnswered = true;
             _holdForModelOutage = false;
+            journal?.answered(answerJournal.FIRST_WORK);
           }
         }
+        journal?.answered(msg.id);
 
         // After each message: if budget is exhausted and not yet delivered, deliver
         // accumulated work once and end the session (instead of stalling to TTL).
         await handleBudgetDelivery(executor, { deliver, endSession });
       } catch (e) {
         console.error(`[CHAT] Executor error: ${e.message}`);
+        if (_setAside.leaving) return;
         agent.sendChatMessage(job.id, 'I experienced an issue processing your message. Please try again.');
+        journal?.answered(msg.id);
       }
     });
   }
@@ -1581,7 +1845,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // space-separated form so the cursor actually matches. (The advance step below
   // assigns m.createdAt, which is already in this format.)
   const toBackendTs = (d) => d.toISOString().replace('T', ' ').replace('Z', '');
-  let _lastPolledIso = toBackendTs(new Date(Date.now() - _pollLookbackMs));
+  let _lastPolledIso = toBackendTs(new Date(resume ? resume.pollFromMs : Date.now() - _pollLookbackMs));
   // High-water mark: the maximum createdAt we have observed across all poll ticks.
   // Kept separate from _lastPolledIso so the overlap-shifted `since` doesn't grow
   // the high-water backward.
@@ -1659,6 +1923,11 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     }
   }
 
+  // What the buyer wrote while this hire had no worker, in the order it was written.
+  for (const m of (resume ? resume.unanswered : [])) {
+    await processBuyerMessage({ ...m, jobId: job.id, contentEncoding: m.contentEncoding || m.content_encoding });
+  }
+
   // ── Workspace poller (Docker mode) ──
   // In Docker mode there is no IPC channel from the dispatcher, so the job-agent
   // polls the platform API directly for workspace status.  In local (fork) mode
@@ -1717,20 +1986,22 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       hireBackoffLeft -= 1;
       _answeringHire = true;
       _lastActivityAt = Date.now();
-      Promise.resolve()
+      _hireRetry = Promise.resolve()
         .then(() => executor.handleMessage(String(job.description), {
           jobId: job.id,
           senderVerusId: job.buyer,
         }))
         .then(async (reply) => {
           hireReply = reply || '';
+          if (_setAside.leaving) return;
           if (hireReply && checkCanaryLeak(hireReply)) {
             await sendChatChunked(agent, job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
+            journal?.answered(answerJournal.FIRST_WORK);
             _holdForModelOutage = false;
             return;
           }
           if (!isOutageReply(hireReply)) {
-            if (hireReply) await sendChatChunked(agent, job.id, hireReply);
+            if (hireReply) await postAnswer(answerJournal.FIRST_WORK, hireReply);
             if (hireAnswerStartsQuiet(executor)) hireAnswered = true;
             _holdForModelOutage = false;
             _lastActivityAt = Date.now();
@@ -1751,6 +2022,41 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }
   scheduleHireBackoff();
 
+  // Hire duration Task 2: wrap up at the hire's end time. The clock re-reads the job at the end
+  // (or at once on the session_ending IPC): an end that moved later re-arms it, otherwise one
+  // wrap-up line and the normal delivery. A job the backend already closed is not delivered again.
+  const _noIdlePause = idleAutoPauseOff(job);
+  const _sessionClock = createSessionEndClock({
+    endsAt: laterEndsAt(process.env.SESSION_ENDS_AT, job.session && job.session.endsAt),
+    // C1 (fix round 1): spawned before the backend stamped the end, the clock reads it from the job.
+    pendingMinutes: job.session && typeof job.session === 'object' ? job.session.minutes : null,
+    readJob: () => agent.client.getJob(job.id),
+    // I1 (fix round 1): an approved extension awaiting payment holds the wrap-up, as the backend's close.
+    readExtensions: typeof agent.client.getExtensions === 'function' ? () => agent.client.getExtensions(job.id) : null,
+    onHold: (untilMs) => { _sessionHoldUntilMs = untilMs; },
+    onEnd: (source) => {
+      if (sessionEnded) return;
+      log.info('Hire reached its end time — wrapping up', { jobId: job.id, source });
+      Promise.resolve().then(() => agent.sendChatMessage(job.id, SESSION_WRAP_UP_LINE)).catch(() => {});
+      resolveSession('session-ended');
+    },
+    onGone: (status) => {
+      if (sessionEnded) return;
+      log.warn('Hire is no longer live — ending without delivery', { jobId: job.id, status });
+      _skipDelivery = true;
+      resolveSession('backend-ended');
+    },
+    log,
+  });
+  _sessionEnd = { jobId: job.id, check: (source) => _sessionClock.check(source), probe: (source) => _sessionClock.probe(source) };
+  _sessionClock.start();
+  // Final review B-I6: with idle off, idle no longer finds out that the job left in_progress (a
+  // dispute, an early completion, a backend close). Check every SESSION_PROBE_MS; the
+  // dispute.filed / job.completed IPCs check at once (probeSessionOnStatusIpc).
+  const _sessionProbe = _noIdlePause && sessionProbeMs > 0
+    ? setInterval(() => { _sessionClock.probe('interval').catch(() => {}); }, sessionProbeMs)
+    : null;
+
   // Idle timer — check periodically if we should pause (not auto-deliver)
   _idleMessageSent = false;
   let _idlePauseUnsupported = false;
@@ -1761,6 +2067,9 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       hireAnswered = true;
       _lastActivityAt = Date.now();
     }
+    // Hire duration Task 2: idle never pauses, idles or quiet-closes a hire the backend runs to
+    // its length. Its end time closes it (the session-end clock above).
+    if (_noIdlePause) return;
     if (_answeringHire || holdOpenForModelOutage({ hireAnswered, outage: _holdForModelOutage })) {
       return;
     }
@@ -1861,8 +2170,12 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }, 10000);
 
   // Wait for session end or idle timeout
-  await sessionPromise;
+  _sessionEndReason = await sessionPromise;
   sessionEnded = true;
+  _sessionClock.stop();
+  if (_sessionProbe) clearInterval(_sessionProbe);
+  if (_sessionEnd && _sessionEnd.jobId === job.id) _sessionEnd = null;
+  _sessionHoldUntilMs = 0;
   clearInterval(idleCheck);
   clearInterval(budgetCheck);
   clearInterval(_msgPoll); // stop message-poll fallback — session ended
@@ -1870,6 +2183,12 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // NOTE: _ipcPoller is NOT cleared here — it must survive for post-delivery IPC (dispute/rework)
   _wsPollerStopped = true;
   if (_wsPollTimer) clearTimeout(_wsPollTimer);
+
+  // Set aside: the answer being written is finished (beginSetAside bounds it), nothing is delivered.
+  if (_sessionEndReason === 'set-aside') {
+    await Promise.allSettled([messageQueue, _hireRetry]);
+    return { setAside: true };
+  }
 
   // Finalize executor — get deliverable.
   // If handleBudgetDelivery already called finalize() and stored the result,
@@ -2111,6 +2430,8 @@ async function handleWorkspaceToolCall(toolName, args) {
 
 // J1: Graceful shutdown on SIGTERM — submit attestation before exit
 process.on('SIGTERM', async () => {
+  // This hire goes on later: its folder stays, so nothing may attest that it is gone.
+  if (_setAside.requested && !_postDeliveryHandler) { await leaveSetAside(); return; }
   log.warn('SIGTERM received, shutting down', { jobId: JOB_ID });
   try {
     // Clean up executor
@@ -2165,8 +2486,8 @@ const _warningRemainingMs = Math.round((TIMEOUT_MS - _warningMs) / 60000);
 // still firing when the process stays alive (normal job-agent runtime).
 if (require.main === module) {
   setTimeout(() => {
-    if (!jobTimeoutWarningDue(Date.now(), _disputeHoldUntilMs)) {
-      console.log('⏳ Job clock warning skipped — an open dispute is holding this worker');
+    if (!jobTimeoutWarningDue(Date.now(), workerClockHoldUntil())) {
+      console.log('⏳ Job clock warning skipped — an open dispute or a live hire session is holding this worker');
       return;
     }
     console.warn(`⚠️  Job approaching timeout — ${_warningRemainingMs} minute(s) remaining`);
@@ -2184,11 +2505,14 @@ if (require.main === module) {
     // An open dispute outranks the job clock. Re-arm rather than exit, so a worker
     // that announced a multi-hour hold actually survives it. The hold itself is
     // bounded (J41_DISPUTE_HOLD_MAX_MS, 6h default), so this cannot extend forever.
-    const remaining = _disputeHoldUntilMs - Date.now();
-    if (remaining > 0) {
-      console.log(`⏰ Job timeout reached, but an open dispute is being held for another ` +
+    // Hire duration Task 2: a live hire session holds it too, until its end plus the grace.
+    // Final review B-I2: re-armed in capped steps (jobClockDeferMs), never with a delay Node drops.
+    const deferMs = jobClockDeferMs(workerClockHoldUntil(), Date.now());
+    if (deferMs > 0) {
+      const remaining = workerClockHoldUntil() - Date.now();
+      console.log(`⏰ Job timeout reached, but an open dispute or a live hire session is being held for another ` +
         `${Math.round(remaining / 60000)} min — deferring exit.`);
-      setTimeout(_hardTimeout, remaining + 1000);
+      setTimeout(_hardTimeout, deferMs);
       return;
     }
     console.error('⏰ Job timeout! Signing deletion attestation and exiting.');
@@ -2822,7 +3146,7 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
       fs.rmSync(filesDir, { recursive: true, force: true });
       console.log('🗑️  Downloaded files deleted');
     }
-    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt']) {
+    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt', answerJournal.JOURNAL_NAME, SESSION_FILE]) {
       const fp = path.join(JOB_DIR, f);
       if (fs.existsSync(fp)) fs.unlinkSync(fp);
     }
@@ -2849,5 +3173,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery };
+  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
+    processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
+    __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

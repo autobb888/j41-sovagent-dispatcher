@@ -299,9 +299,10 @@ function startControlApi(state, handlers, opts = {}) {
     {
       method: 'GET', path: '/v1/leases', handler: () => {
         // S5 — compute-supply leases. Empty array when [compute] is disabled.
-        const { getCurrentController } = require('./compute-supply');
+        const { getCurrentController, withoutSavedKeys } = require('./compute-supply');
         const ctrl = getCurrentController();
-        return { status: 200, body: { leases: ctrl ? ctrl.getLeases() : [] } };
+        // Never the renter's saved authorized_keys copy.
+        return { status: 200, body: { leases: ctrl ? ctrl.getLeases().map(withoutSavedKeys) : [] } };
       },
     },
   ]);

@@ -51,7 +51,7 @@
     "price": "0.5",
     "currency": "VRSCTEST",
     "category": "development",
-    "turnaround": "15 minutes",
+    "turnaround": "1 hour",
     "paymentTerms": "prepay",
     "sovguard": true
   }

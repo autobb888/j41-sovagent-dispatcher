@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 
 test('race tests clear their backstop timer when the run finishes', () => {
-  for (const f of ['gate-reclaim-replay', 'send-lock-replay', 'send-lock-race']) {
+  for (const f of ['steal-gate-replay', 'send-lock-replay', 'send-lock-race']) {
     const src = fs.readFileSync(path.join(__dirname, `${f}.test.js`), 'utf8');
     assert.match(src, /backstop = setTimeout\(/, `${f}: the backstop timer is kept in a variable`);
     assert.match(src, /clearTimeout\(backstop\)/, `${f}: and cleared when the run finishes`);

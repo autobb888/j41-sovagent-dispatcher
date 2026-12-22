@@ -44,7 +44,7 @@ function harness({ listings, services = [CHAIN_SVC], over = {} }) {
     updateService: async (id, body) => { calls.push(`updateService:${id}:${JSON.stringify(body)}`); return { id }; },
     ...over,
   };
-  const run = (serviceId, price) => runServicePrice({
+  const run = (serviceId, price, extra = {}) => runServicePrice({
     client,
     wif: key.wif,
     network: 'verustest',
@@ -53,6 +53,7 @@ function harness({ listings, services = [CHAIN_SVC], over = {} }) {
     priceRaw: price,
     buildIdentityUpdateTx: (args) => { built = args; calls.push('build'); return buildIdentityUpdateTx(args); },
     expiryForIdentity: (tip) => tip + 200,
+    ...extra,
   });
   return { calls, run, built: () => built };
 }
@@ -218,4 +219,28 @@ test('the CLI command records the new price in profile.json and the baseline, an
   assert.match(cmd, /if \(r\.ok\) \{\s*\/\/[^\n]*\n\s*recordPriceChange\(path\.join\(AGENTS_DIR, agentId\), r\.listing\.name, price\);/);
   assert.match(cmd, /if \(!r\.ok\) \{\s*console\.error\([^)]*\);\s*failed = true;/);
   assert.match(cmd, /if \(failed\) process\.exit\(1\);/);
+});
+
+// ── hire length with the price (2.38.0: --turnaround, on whichever path the listing takes) ──
+
+test('--turnaround on a chain listing goes into the same on-chain entry, never the API edit', async () => {
+  const h = harness({ listings: [chainListing] });
+  const r = await h.run('svc-chain', '2', { turnaround: '3 hours' });
+  assert.equal(r.ok, true, r.message);
+  const written = JSON.parse(h.built().vdxfAdditions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+  const svc = written.find((x) => x.name === CHAIN_SVC.name);
+  assert.equal(svc.turnaround, '3 hours');
+  assert.equal(svc.pricing[0].amount, '2');
+  assert.equal(h.calls.some((c) => c.startsWith('updateService')), false);
+});
+
+test('--turnaround on an API listing goes in the same edit; an unreadable length writes nothing', async () => {
+  const h = harness({ listings: [apiListing] });
+  const r = await h.run('svc-api', '2', { turnaround: '24h' });
+  assert.equal(r.ok, true, r.message);
+  assert.ok(h.calls.some((c) => c.startsWith('updateService') && c.includes('24h')), h.calls.join('\n'));
+  const bad = harness({ listings: [apiListing] });
+  const refused = await bad.run('svc-api', '2', { turnaround: 'soon' });
+  assert.equal(refused.ok, false);
+  assert.equal(bad.calls.some((c) => c.startsWith('updateService') || c === 'broadcast'), false);
 });

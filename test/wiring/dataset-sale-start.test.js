@@ -312,6 +312,19 @@ test('an order for a dataset is given to the sales, and neither accepted nor awa
   }
 });
 
+test('hires that a stop set aside wait for their places: a new hire waits behind them, and a sale, which needs none, is answered', async () => {
+  for (const [how, comes] of Object.entries(COMES)) {
+    const [says, file] = Object.values(KNOWN).map(({ make }) => make());
+    const other = job({ serviceType: 'agent' });
+    const w = setUp([says, file, other], LABOUR);
+    KNOWN['only its file says so'].note(w, file);
+    for (let i = 0; i < 200; i += 1) w.state.reactivationQueue.push({ setAside: true, job: { id: `set-aside-${i}` }, agentId: w.agent.id, pausedAt: 1 });
+    for (const j of how === 'by poll' ? [says] : [says, file, other]) await comes(w, j);
+    assert.deepEqual([w.sales.offered, w.sales.notNow], [[says.id], [file.id]], how);
+    assert.ok(!w.calls.some((call) => call.startsWith('acceptJob')), `${how}: the hire waits`);
+  }
+});
+
 test('every poll tends the sales, and the orders are asked for in a call of their own', async () => {
   const w = setUp([]);
   await pollForJobs(w.state);
@@ -632,7 +645,7 @@ test('every other job asks Junction41 the same, in the same order, as before the
     ['an order for the first kind of dataset, by webhook', {}, legacy, (w, j) => w.webhook('job.requested', j), [...gate, 'acceptJob the job'], ['job.requested', 'job.accepted']],
     ['an order for the first kind of dataset, by poll', {}, legacy, (w) => pollForJobs(w.state), [...polled, ...gate, 'acceptJob the job', ...after], ['job.accepted']],
     ['a paid one of it', {}, { ...legacy, status: 'accepted', payment: PAID }, (w) => pollForJobs(w.state), [...polled, 'getJob the job', 'deliverJob the job', ...after], []],
-    ['a paid job', LABOUR, { status: 'in_progress', payment: PAID }, (w, j) => w.webhook('job.started', j), ['getJob the job', 'getJob the job', 'getCanaries'], ['job.started']],
+    ['a paid job', LABOUR, { status: 'in_progress', payment: PAID }, (w, j) => w.webhook('job.started', j), ['getJob the job', 'getCanaries'], ['job.started']],
     ['a job that the buyer took back', LABOUR, { status: 'cancelled' }, (w, j) => w.webhook('job.cancelled', j), ['getJob the job'], ['job.cancelled']],
     ['a dispute', LABOUR, { status: 'disputed' }, (w, j) => w.webhook('job.disputed', j), ['getJob the job', 'getJob the job'], ['dispute.filed']],
   ];

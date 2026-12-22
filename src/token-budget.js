@@ -166,7 +166,7 @@ function getVrscUsdRate(env = process.env) {
 }
 
 /**
- * What the host's rate poller keeps from one GET /v1/pricing/vrsc-rate answer,
+ * What the host's rate poller (vrsc-rate-poll.js) keeps from one GET /v1/pricing/vrsc-rate answer,
  * or null when the answer is not a usable rate. `neverStale` only for the
  * platform's fixed testnet parity (its source AND maxAgeSeconds: null); its `at`
  * is the fetch time. Any other reading ages from its own time (final review I-3):
@@ -186,19 +186,6 @@ function polledRateRecord(rate, nowMs = Date.now()) {
     at = Math.min(nowMs, asOf);
   }
   return { usdPerVrsc: rate.usdPerVrsc, at, source: String(rate.source || 'platform'), neverStale };
-}
-
-/**
- * The poller's record after a failed poll (final review M-1). A never-stale parity
- * record is dropped when the platform answers 503 (RATE_UNAVAILABLE): it has stopped
- * serving parity (a mode switch), and a record that never ages would otherwise price
- * on 1 VRSC = 1 USD forever. Anything else is kept: a live record ages out on its
- * own, and an outage (timeout, refused connection) says nothing about the mode.
- */
-function polledRateAfterError(current, err) {
-  if (!current || !current.neverStale) return current;
-  const unavailable = err && (err.statusCode === 503 || err.code === 'RATE_UNAVAILABLE');
-  return unavailable ? null : current;
 }
 
 /**
@@ -349,7 +336,6 @@ module.exports = {
   SELF_HOSTED_CLASS_PROVIDERS,
   getVrscUsdRate,
   polledRateRecord,
-  polledRateAfterError,
   rateContainerEnv,
   DEFAULT_RATE_MAX_AGE_MS,
   NEVER_STALE_MAX_AGE_MS,

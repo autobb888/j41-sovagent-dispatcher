@@ -99,6 +99,7 @@ test('labour delivered is EXTEND_NOT_OPEN and never calls requestExtension', asy
     pay: true,
     yes: true,
     sendMultiPayment: async () => { throw new Error('must not pay'); },
+    ...payer(),
   });
   assert.equal(r.ok, false);
   assert.equal(r.code, 'EXTEND_NOT_OPEN');
@@ -704,7 +705,8 @@ test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {
   const extendSrc = cli.slice(start, next > -1 ? next : start + 2500);
   assert.match(extendSrc, /require\('\.\/buyer-extend'\)/);
   assert.match(extendSrc, /runBuyerExtend/);
-  assert.match(extendSrc, /\.requiredOption\('--amount/);
+  assert.match(extendSrc, /\.option\('--amount/);
+  assert.match(extendSrc, /\.option\('--txid/);
   assert.match(extendSrc, /\.option\('--reason/);
   assert.match(extendSrc, /\.option\('--pay', 'Broadcast dual payment after request \(default on\)', true\)/);
   assert.match(extendSrc, /\.option\('--no-pay', 'Request the extension without broadcasting payment'\)/);
@@ -799,4 +801,25 @@ test('a request of this machine that cannot be read is not a missing one', { ski
   fs.chmodSync(path.join(p.notesDir, 'requested'), 0);
   await assert.rejects(extend({ client, p }), /EACCES/);
   assert.equal(asked(client), 1);
+});
+
+test('a report that fails on the way is made again, of the same transaction; one whose answer got lost is found on Junction41', async () => {
+  const down = (statusCode) => Object.assign(new Error('down'), { statusCode });
+  const twice = mockClient(LABOUR);
+  const pay = twice.payExtension;
+  const said = [];
+  twice.payExtension = async (...a) => { said.push(a[2]); if (said.length < 3) throw down(503); return pay(...a); };
+  const p = payer();
+  const spends = [];
+  const r = await runBuyerExtend({ client: twice, keys: BUYER, jobId: LABOUR.id, amount: 1, yes: true, sendMultiPayment: async () => TX, recordSendOutcome: (l) => spends.push(l), ...p });
+  assert.equal(r.ok, true, r.message);
+  assert.deepEqual(said, [TX, TX, TX]);
+  assert.deepEqual(spends.map((l) => l.txid), [TX], 'the spend limits count it, also when somebody confirmed it');
+
+  const lost = mockClient(LABOUR);
+  const land = lost.payExtension;
+  let times = 0;
+  lost.payExtension = async (...a) => { times += 1; await land(...a); throw down(502); };
+  const q = await runBuyerExtend({ client: lost, keys: BUYER, jobId: LABOUR.id, amount: 1, yes: true, sendMultiPayment: async () => TX, ...payer() });
+  assert.deepEqual([q.ok, q.txid, times], [true, TX, 1], q.message);
 });

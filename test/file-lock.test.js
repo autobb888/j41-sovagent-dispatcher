@@ -40,6 +40,6 @@ test('a lock whose number is in use is taken over only when the caller knows tha
     assert.equal(fs.readFileSync(lock, 'utf8'), mine);
     assert.deepEqual([...new Set(asked)], [theirs]);
     releaseFileLock(lock, mine);
-    assert.deepEqual(fs.readdirSync(path.dirname(lock)), []);
+    assert.deepEqual(fs.readdirSync(path.dirname(lock)), gate ? ['a.lock.steal'] : [], 'nobody takes the gate of another away: the next one goes past it');
   }
 });

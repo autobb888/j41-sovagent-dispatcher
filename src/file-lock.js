@@ -17,9 +17,8 @@
  *  2. **`rename()` is atomic on a PATH, not on the file you inspected.** Every
  *     steal decides against the file it read and then acts on whatever occupies
  *     that path by the time it acts — which may already be a peer's fresh, live
- *     lock. So a steal must re-read inside an exclusive gate, and reclaiming the
- *     GATE never moves it: gate-reclaim.js claims one specific orphan by its
- *     identity and re-checks it before unlinking.
+ *     lock. So a steal must re-read inside an exclusive gate, and no gate file is
+ *     ever moved or deleted by anyone but its creator (steal-gate.enterStealGate).
  *
  *  3. **The stale window must be SMALLER than the acquire deadline.** Otherwise
  *     the reclaim path is unreachable: every contender times out before the lock
@@ -27,155 +26,57 @@
  *     unserialised — which is worse than not having a lock, because the code
  *     reads as if it were protected.
  *
- * Deliberately NOT wired into `acquireSendLock`. That path is hardened and
- * live-proven, and this codebase's dominant defect source is fixes to code that
- * was already working. Duplicating a well-understood ~100 lines is the cheaper
- * risk. They must also never share a lock namespace: a bug in one money path
- * must not be able to reach into another.
+ * The takeover itself lives in steal-gate.js and is shared with `acquireSendLock`
+ * and the send-history lock: three hand copies of it drifted apart, and all three
+ * had the same race around an orphaned gate (fix round 1). They still never share a lock
+ * namespace: a bug in one money path must not be able to reach into another.
  */
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
-const { readGateIdentity, reclaimOrphanGate, testPause } = require('./gate-reclaim.js');
 
 /** Below the acquire deadline, on purpose — see invariant 3. */
 const DEFAULT_STALE_MS = 2000;
 const DEFAULT_TIMEOUT_MS = 5000;
 const GATE_STALE_MS = 2000;
+// Final review M6: a sync holder from another pid namespace older than this fails the acquire at
+// once (steal-gate.stuckForeignOwner) instead of spinning the full timeout on the event loop.
+const FOREIGN_STUCK_MS = 60_000;
 /** The times in a lock and in /proc are only so exact. */
 const CLOCK_SLACK_MS = 2000;
 
-/**
- * Publish a file at `dest` with its content already in it, or fail if it exists.
- *
- * `open(wx)` then `write()` looks exclusive and is not: between the two calls a
- * reader sees an EMPTY file at the visible path. Empty content is unparseable,
- * unparseable reads as "holder unidentifiable", and that reads as stale — so a
- * peer robs a lock that is being created right now. Worse, the content check
- * that is supposed to catch exactly this passes trivially, because both the
- * bytes it read and the bytes it moved are the empty string.
- *
- * Measured, not theorised: 6 contenders against one stale lock produced 5
- * records instead of 6 — two processes inside the critical section, one write
- * lost.
- *
- * `link()` is atomic and fails with EEXIST if the destination exists, so the
- * file appears at the path complete or not at all.
- */
+const sg = require('./steal-gate');
+
+/** Publish `dest` complete or not at all (link), or false if it exists (steal-gate.publishExclusive). */
 function _publishExclusive(dest, content) {
-  const tmp = `${dest}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fs.writeFileSync(tmp, content, { mode: 0o600 }); // on a full disk it makes the file and then throws
-    fs.linkSync(tmp, dest);
-    return true;
-  } catch (e) {
-    if (e.code === 'EEXIST') return false;
-    throw e;
-  } finally {
-    try { fs.unlinkSync(tmp); } catch {}
-  }
-}
-
-function _pidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    // EPERM means the process exists but belongs to another user. Still alive.
-    return e.code === 'EPERM';
-  }
+  return sg.publishExclusive(dest, content);
 }
 
 /**
- * Is this lock's holder gone, as opposed to slow? `isLeftover(raw)`, if given, may say so of one whose number is in use:
- * a number is given to another process once its owner is gone.
+ * Is this lock's holder gone, as opposed to slow? Liveness by pid + boot nonce + pid namespace
+ * (steal-gate.ownerAlive); age only for a token naming no pid. `isLeftover(raw)`, if given, may say so of one whose
+ * number is in use (holdFile only).
  */
 function _isStale(raw, staleMs, now, isLeftover = () => false) {
-  if (typeof raw !== 'string' || !raw) return true; // unreadable → stale
+  if (typeof raw !== 'string' || !raw) return true; // unreadable → stale (this module never writes an empty lock)
   if (isLeftover(raw)) return true;
-  const [pidStr, tsStr] = raw.split(':');
-  const pid = parseInt(pidStr, 10);
-  if (Number.isInteger(pid) && pid > 0) return !_pidAlive(pid);
-  const ts = parseInt(tsStr, 10);
-  return !ts || (now - ts) > staleMs;
+  const owner = sg.parseOwner(raw);
+  const alive = sg.ownerAlive(owner);
+  if (alive !== null) return !alive;
+  return !owner.ts || (now - owner.ts) > staleMs;
 }
 
 /**
- * Take the stale lock, or prove we must not.
- *
- * The steal is serialised behind an O_EXCL gate — the only genuinely atomic
- * primitive available — and re-reads the real lock inside it, so a contender
- * that arrives after a peer has already stolen sees a live holder and stands
- * down instead of stealing a second time.
+ * Take the stale lock, or prove we must not: steal-gate.takeOverStaleLock, the one takeover
+ * shared by every lock here. Fix round 1 (same class as M9): this used to reclaim an orphaned
+ * gate by renaming it away and checking the moved bytes. A contender that judged the orphan
+ * before a peer reclaimed it then moved the PEER's live gate aside, and a third process got in
+ * while the path was empty. No gate is moved or deleted by anyone but its creator now.
  */
-function _stealStale(lockPath, token, staleMs, now, isLeftover) {
-  const gatePath = `${lockPath}.steal`;
-  const gateTag = `${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-
-  const gateContent = `${process.pid}:${now}:${gateTag}`;
-  if (!_publishExclusive(gatePath, gateContent)) {
-    // Reclaiming an orphaned gate is itself a steal and needs the same discipline as the
-    // lock it guards. This used to rename the gate away, compare bytes, and put a live
-    // peer's gate back — the exact sequence that put two processes inside the send lock in
-    // cli.js (see gate-reclaim.js). The gate is never renamed or put back now.
-    const orphan = readGateIdentity(gatePath);
-    if (!orphan) return false; // unreadable or vanished — a peer is active
-    if (!_isStale(orphan.raw, GATE_STALE_MS, now, isLeftover)) return false; // a live peer is mid-steal
-    testPause('after-judge');
-    const got = reclaimOrphanGate({
-      gatePath,
-      orphan,
-      label: `file lock ${lockPath}`,
-      // link() publishes the gate complete or not at all, and fails if the path is taken.
-      createGate: () => _publishExclusive(gatePath, gateContent),
-    });
-    if (!got) return false;
-  }
-
-  try {
-    // Inside the gate: re-read the real lock. A peer may already have replaced it.
-    let currentRaw = null;
-    try { currentRaw = String(fs.readFileSync(lockPath, 'utf8')); } catch { currentRaw = null; }
-
-    if (currentRaw === null) {
-      // The path is FREE, not stale — the previous holder released while we were
-      // getting into the gate. Nothing here is ours to take, and a plain
-      // acquirer may be link()ing into that path this instant.
-      //
-      // This is where the first version put two processes inside the critical
-      // section: the staleness guard below reads `currentRaw !== null && ...`,
-      // which short-circuits to false when the file is absent, so an absent
-      // lock fell through to a rename() install. rename() cannot fail, so it
-      // silently overwrote the live lock a contender had just acquired
-      // legitimately, and both returned a token.
-      //
-      // Compete for it honestly instead. Losing means a peer got there first,
-      // which is the correct outcome — not a reason to overwrite them.
-      return _publishExclusive(lockPath, token);
-    }
-
-    if (!_isStale(currentRaw, staleMs, Date.now(), isLeftover)) return false;
-    testPause('in-section');
-
-    // Replacing a still-PRESENT stale file is safe to do by rename: only a
-    // live token-holder ever unlinks, and this one's holder is dead, so nobody
-    // can pull the file out from under us. The replacement carries its content
-    // from the start, so no contender observes an empty lock at this path.
-    const tmp = `${lockPath}.new.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-    fs.writeFileSync(tmp, token, { mode: 0o600 });
-    fs.renameSync(tmp, lockPath);
-
-    // Proof of ownership, mirroring acquireSendLock's read-back. Cheap, and it
-    // catches any interleaving the reasoning above missed.
-    let back = null;
-    try { back = String(fs.readFileSync(lockPath, 'utf8')); } catch { back = null; }
-    if (back !== token) return false;
-    return true;
-  } finally {
-    try { fs.unlinkSync(gatePath); } catch {}
-  }
+function _stealStale(lockPath, token, staleMs, isLeftover) {
+  return sg.takeOverStaleLock(lockPath, token, (cur) => _isStale(cur, staleMs, Date.now(), isLeftover),
+    { staleMs: GATE_STALE_MS, label: `file lock ${lockPath}`, isLeftover });
 }
 
 /**
@@ -199,13 +100,14 @@ function _stealStale(lockPath, token, staleMs, now, isLeftover) {
 function acquireFileLockSync(lockPath, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const staleMs = opts.staleMs ?? DEFAULT_STALE_MS;
+  const foreignStuckMs = opts.foreignStuckMs === undefined ? FOREIGN_STUCK_MS : opts.foreignStuckMs;
   if (staleMs >= timeoutMs) {
     throw new Error(`file-lock: staleMs (${staleMs}) must be below timeoutMs (${timeoutMs}), ` +
       'or a stale lock can never be reclaimed and every contender falls through unserialised');
   }
   fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
 
-  const token = `${process.pid}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`;
+  const token = sg.ownerToken();
   const deadline = Date.now() + timeoutMs;
 
   for (;;) {
@@ -213,8 +115,16 @@ function acquireFileLockSync(lockPath, opts = {}) {
 
     let raw = null;
     try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { raw = null; }
-    if (_isStale(raw, staleMs, Date.now()) && _stealStale(lockPath, token, staleMs, Date.now())) {
+    if (_isStale(raw, staleMs, Date.now()) && _stealStale(lockPath, token, staleMs)) {
       return token;
+    }
+    if (foreignStuckMs !== null) {
+      const stuck = sg.stuckForeignOwner(raw, { minAgeMs: foreignStuckMs });
+      if (stuck) {
+        // Also an operator item in `ctl` health: the caller may swallow the throw.
+        sg.reportBlockedLock({ label: `file lock ${lockPath}`, why: 'foreign', files: [lockPath], raw, pid: stuck.pid });
+        throw new Error(sg.stuckForeignMessage(lockPath, stuck));
+      }
     }
 
     if (Date.now() >= deadline) return null;
@@ -242,7 +152,7 @@ async function acquireFileLock(lockPath, opts = {}) {
   }
   fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
 
-  const token = `${process.pid}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`;
+  const token = sg.ownerToken();
   const deadline = Date.now() + timeoutMs;
 
   for (;;) {
@@ -250,7 +160,7 @@ async function acquireFileLock(lockPath, opts = {}) {
 
     let raw = null;
     try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { raw = null; }
-    if (_isStale(raw, staleMs, Date.now(), opts.isLeftover) && _stealStale(lockPath, token, staleMs, Date.now(), opts.isLeftover)) {
+    if (_isStale(raw, staleMs, Date.now(), opts.isLeftover) && _stealStale(lockPath, token, staleMs, opts.isLeftover)) {
       return token;
     }
 
@@ -277,6 +187,16 @@ function releaseFileLock(lockPath, token) {
   return true;
 }
 
+/**
+ * Run `fn` holding the lock, synchronously. Throws when the lock cannot be had: a read-modify-write
+ * without it could drop what another process just stored.
+ */
+function withFileLockSync(lockPath, fn, opts = {}) {
+  const token = acquireFileLockSync(lockPath, opts);
+  if (!token) throw new Error(`${path.basename(lockPath)} is busy (another process holds it)`);
+  try { return fn(); } finally { releaseFileLock(lockPath, token); }
+}
+
 /** The locks that this process has, or is taking. */
 const held = new Set();
 
@@ -292,12 +212,15 @@ function startOf(pid) {
 
 /**
  * The owner of this lock is gone, and its number was given to another process: to this one (after a restart in a
- * container), or to one that was started later than the lock was made, as after a restart of the computer.
+ * container), or to one that was started later than the lock was made, as after a restart of the computer. A number of
+ * another container means nothing here: steal-gate.js judges that. Only for the locks of holdFile, which keep an order of
+ * data to one program: nothing is paid on their word alone, and a payment has a lock of its own, where a doubt holds.
  */
 function isLeftover(lock) {
-  const [pid, madeAt] = lock.split(':').map(Number);
+  const { pid, ts, ns } = sg.parseOwner(lock);
+  if (!pid || (ns !== null && ns !== sg.PID_NS)) return false;
   const since = Math.max(Date.now() - os.uptime() * 1000, startOf(pid));
-  return pid === process.pid || madeAt < since - CLOCK_SLACK_MS;
+  return pid === process.pid || ts < since - CLOCK_SLACK_MS;
 }
 
 /**
@@ -320,4 +243,4 @@ async function holdFile(lockPath, { timeoutMs, staleMs }) {
   });
 }
 
-module.exports = { holdFile, acquireFileLock, acquireFileLockSync, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS };
+module.exports = { holdFile, acquireFileLock, acquireFileLockSync, releaseFileLock, withFileLockSync, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS };
