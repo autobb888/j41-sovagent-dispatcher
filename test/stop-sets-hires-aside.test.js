@@ -301,7 +301,7 @@ test('a hire whose sovagent is gone, or that Junction41 does not know: a refund 
   s.st.jobs.delete(A);
   await s.start();
   await until('both refunds', () => refunds(s).length === 2);
-  assert.deepStrictEqual(parked(s), []);
+  await until('both to leave the list', () => parked(s).length === 0); // written after the refunds
   for (const id of [A, B]) assert.strictEqual(s.read('pending-refunds.json')[id].status, 'pending_approval');
 });
 
