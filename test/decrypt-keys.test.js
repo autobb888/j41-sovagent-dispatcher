@@ -272,3 +272,115 @@ test('killed around every write, the next run goes on', async (t) => {
     w.isPlain();
   }));
 });
+
+/** encrypt-keys at a terminal, for a folder that was never locked. `asked`: how often it wanted the new passphrase. */
+function atTerminal(w, { env = {}, typed = PASS } = {}) {
+  const { J41_NETWORK: _n, J41_KEYS_PASSPHRASE: _p, NODE_OPTIONS: _o, ...rest } = process.env;
+  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'cli.js'), 'encrypt-keys'], {
+    env: { ...rest, HOME: path.join(w.dir, '..', '..'), ...env, NODE_OPTIONS: `--import=data:text/javascript,process.stdin.isTTY=true ${env.NODE_OPTIONS || ''}` },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let text = '';
+  let asked = 0;
+  for (const s of [child.stdout, child.stderr]) {
+    s.on('data', (d) => {
+      text += d;
+      while ((text.match(/passphrase: /g) || []).length > asked) { asked += 1; child.stdin.write(`${typed}\n`); }
+      if (asked === 2) child.stdin.end(); // an open pipe would keep it running, which a terminal doesn't
+    });
+  }
+  child.stdin.on('error', () => {}); // it may be gone
+  return new Promise((resolve) => { child.on('close', (code, signal) => { child.stdin.destroy(); resolve({ code, signal, text, asked }); }); });
+}
+/** The folder of locked(), as it was before its secrets were locked for the first time. */
+async function plain(t) {
+  const w = await locked(t);
+  keystore.unlock(PASS, w.master);
+  decryptAllKeys(w.agents);
+  fs.rmSync(w.master);
+  return { ...w, count: w.files.length + 1 };
+}
+
+test('encrypt-keys for a folder that is plain: not while a dispatcher runs, which would go on writing plain text', async (t) => {
+  const w = await plain(t);
+  const pidFile = path.join(w.dir, 'dispatcher.pid');
+  for (const pid of [process.pid, 1]) {
+    fs.writeFileSync(pidFile, String(pid));
+    const before = w.read();
+    const r = await atTerminal(w);
+    assert.deepEqual([r.code, r.asked], [1, 0], r.text);
+    assert.match(r.text, new RegExp(`dispatcher is running \\(PID ${pid}\\)\\. Nothing changed\\.`));
+    assert.deepEqual(w.read(), before);
+  }
+  fs.rmSync(pidFile);
+  const r = await atTerminal(w);
+  assert.deepEqual([r.code, r.asked, w.lockedFiles().length], [0, 2, w.count], r.text);
+  keystore.unlock(PASS, w.master);
+  w.opens();
+});
+
+test('encrypt-keys for a folder that is plain, killed around every write: nothing is lost, and the next run locks the rest', async (t) => {
+  const kill = path.join(__dirname, 'fixtures', 'buyer-kill.js');
+  const worlds = [];
+  for (const at of ['write 1 before', ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `write ${n} after`)]) worlds.push([at, await plain(t)]);
+  await Promise.all(worlds.map(async ([at, w]) => {
+    const r = await atTerminal(w, { env: { NODE_OPTIONS: `--require=${kill}`, KILL_AT: at, KILL_FILES: '\\.json$' } });
+    assert.equal(r.signal, 'SIGKILL', at + r.text);
+    if (fs.existsSync(w.master)) keystore.unlock(PASS, w.master);
+    w.opens();
+    keystore.lock();
+    const next = fs.existsSync(w.master) ? await w.encrypt() : await atTerminal(w);
+    // After the last write there is nothing left to do, and it says that.
+    assert.equal(next.code, at === 'write 9 after' ? 1 : 0, at + next.text);
+    assert.equal(w.lockedFiles().length, w.count, at);
+    keystore.unlock(PASS, w.master);
+    w.opens();
+    keystore.lock();
+  }));
+});
+
+test('decrypt-keys killed around the moment when the master key gets its new name: every secret is plain, and the key is there', async (t) => {
+  const kill = path.join(__dirname, 'fixtures', 'buyer-kill.js');
+  for (const at of ['write 1 before', 'write 1 after']) {
+    const w = await locked(t);
+    const key = fs.readFileSync(w.master, 'utf8');
+    const r = await w.run({ NODE_OPTIONS: `--require=${kill}`, KILL_AT: at, KILL_FILES: 'master-key\\.json\\.old-' });
+    assert.equal(r.signal, 'SIGKILL', at + r.text);
+    assert.deepEqual(w.lockedFiles(), [], at);
+    if (at.endsWith('before')) assert.equal((await w.run()).code, 0);
+    w.isPlain();
+    assert.deepEqual(w.oldMasters().map((f) => fs.readFileSync(path.join(w.dir, f), 'utf8')), [key], at);
+  }
+});
+
+test('a backup from before is read with the kept master key, in a folder of its own, as the README says', async (t) => {
+  const w = await locked(t);
+  const backup = w.files.map((f) => [path.relative(w.dir, f), fs.readFileSync(f, 'utf8')]);
+  assert.equal((await w.run()).code, 0);
+  const kept = path.join(w.dir, w.oldMasters()[0]);
+  // Locked again since then, so another master key is in the folder. With the old one in its place, nothing is changed or lost.
+  assert.equal((await atTerminal(w)).code, 0);
+  const now = fs.readFileSync(w.master, 'utf8');
+  fs.copyFileSync(kept, w.master);
+  const before = w.read();
+  const wrong = await w.run();
+  assert.equal(wrong.code, 1, wrong.text);
+  assert.deepEqual(w.read(), before);
+  fs.writeFileSync(w.master, now);
+  keystore.unlock(PASS, w.master);
+  w.opens();
+  keystore.lock();
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'decrypt-backup-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.j41', 'dispatcher');
+  for (const [name, text] of backup) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, name), text);
+  }
+  fs.copyFileSync(kept, path.join(dir, 'master-key.json'));
+  const r = await w.run({ HOME: home });
+  assert.equal(r.code, 0, r.text);
+  for (const [name] of backup) assert.doesNotMatch(fs.readFileSync(path.join(dir, name), 'utf8'), /"encrypted"/, name);
+  assert.equal(readKeysFile(path.join(dir, 'agents', 'a1', 'keys.json')).wif, 'wif-a1');
+});
