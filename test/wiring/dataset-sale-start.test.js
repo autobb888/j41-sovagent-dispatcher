@@ -56,7 +56,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
     }),
   });
   const events = [];
-  const sales = { offered: [], sold: [], open: new Set(), tended: 0, notNow: [], woken: [], disputed: [] };
+  const sales = { offered: [], sold: [], open: new Set(), tended: 0, tidied: [], notNow: [], woken: [], disputed: [] };
   const state = {
     agents: [agent], available: [], active: new Map(), queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), reactivationQueue: [],
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), capabilities: new Map([[agent.id, { services }]]), webhookMode: true,
@@ -67,7 +67,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
       sold: (a, jobId) => { assert.equal(a, agent); sales.sold.push(jobId); },
       notNow: (jobId) => sales.notNow.push(jobId), lookAgain: (jobId) => sales.woken.push(jobId),
       disputed: (a, jobId, by = null) => { assert.equal(a, agent); sales.disputed.push([jobId, by]); },
-      isOpen: (jobId) => sales.open.has(jobId), tend: () => { sales.tended += 1; }, waiting: () => [],
+      isOpen: (jobId) => sales.open.has(jobId), tend: () => { sales.tended += 1; }, tidy: (unheard) => { sales.tidied.push({ unheard: [...unheard], heard: sales.disputed.length }); }, waiting: () => [],
     },
   };
   return { agent, state, calls, events, sales, answers, byId, webhook: (event, job, data = {}) => handleWebhookEvent(state, agent.id, { event, data: { jobId: job.id, ...data }, jobId: job.id }) };
@@ -342,6 +342,16 @@ test('wrong data: the sales hear of it by the event and by every poll, also behi
   const summary = await reconcileOrphanedDisputes(busy.state, { queueDisputedJobForRespawn: async () => {} });
   assert.deepEqual([busy.sales.disputed, summary.checked], [[[sale.id, by]], 21], 'of the others only the first 20, as before');
 
+  // More than 20 disputes: each is looked at, a sale's and any other. One that the lists have no room for leaves the cleaning undone.
+  const dispute = KNOWN['Junction41 says so'].make({ status: 'disputed', payment: PAID, sale: { stage: 'released', deliveryNumber: 1, check: { status: 'pending' } } });
+  const many = setUp([...Array.from({ length: 25 }, () => job({ status: 'disputed' })), dispute]);
+  many.answers.getMyJobs = async ({ status, limit = 20, offset = 0 } = {}) => ({ data: [...many.byId.values()].filter((j) => j.status === status).slice(offset, offset + limit) });
+  const all = await reconcileOrphanedDisputes(many.state, { queueDisputedJobForRespawn: async () => {} });
+  assert.deepEqual([many.sales.disputed, all.checked, all.unheard], [[[dispute.id, null]], 26, []]);
+  for (let i = 0; i < 480; i += 1) { const j = job({ status: 'disputed' }); many.byId.set(j.id, j); }
+  const more = await reconcileOrphanedDisputes(many.state, { queueDisputedJobForRespawn: async () => {} });
+  assert.deepEqual([more.checked, more.unheard], [500, [many.agent.id]]);
+
   // It ended: whoever is at work on it looks again, and no refund comes of the event.
   await w.webhook('job.dispute.resolved', sale, { action: 'defaulted', refundAmount: 1, currency: 'VRSCTEST', legId: `hire:${sale.id}` });
   assert.deepEqual([w.sales.woken, fs.existsSync(path.join(DISPATCHER, 'pending-refunds.json'))], [[sale.id], false]);
@@ -375,6 +385,18 @@ test('hires that a stop set aside wait for their places: a new hire waits behind
     assert.deepEqual([w.sales.offered, w.sales.notNow], [[says.id], [file.id]], how);
     assert.ok(!w.calls.some((call) => call.startsWith('acceptJob')), `${how}: the hire waits`);
   }
+});
+
+test('a poll deletes old sales only once it has heard what is disputed', async () => {
+  const dispute = KNOWN['Junction41 says so'].make({ status: 'disputed', payment: PAID, sale: { stage: 'released', deliveryNumber: 1, check: { status: 'pending' } } });
+  const w = setUp([dispute]);
+  await pollForJobs(w.state);
+  assert.deepEqual([w.sales.disputed.length, w.sales.tidied], [1, [{ unheard: [], heard: 1 }]]);
+  // Junction41 doesn't answer for this agent: what it keeps of its sales isn't touched.
+  const { getMyJobs } = w.answers;
+  w.answers.getMyJobs = async (o) => { if (o?.status === 'disputed') throw new Error('503'); return getMyJobs(o); };
+  await pollForJobs(w.state);
+  assert.deepEqual(w.sales.tidied[1].unheard, [w.agent.id]);
 });
 
 test('every poll tends the sales, and the orders are asked for in a call of their own', async () => {

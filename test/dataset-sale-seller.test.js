@@ -2146,13 +2146,13 @@ test('while the buyer\'s complaint is open, the file and the edition are kept ho
   const day = 24 * HOUR;
   const at = Date.parse(savedStep(world, job).at);
   const isNeeded = (days) => reviewSales(world.agentDir, new Date(at + days * day)).needed.length === 1 && reviewSales(world.agentDir, new Date(at + days * day)).past.length === 0;
-  assert.deepEqual([isNeeded(8), reviewSales(world.agentDir, new Date(at + 9 * day)).past.length], [true, 1]);
+  assert.deepEqual([isNeeded(9.5), reviewSales(world.agentDir, new Date(at + 11 * day)).past.length], [true, 1]);
   for (const days of [7, 7.5, 8.5, 14]) {
     seller.hour = (at + days * day - DAY) / HOUR;
     seller.disputed(world.agent, job.view.id);
     await seller.idle();
   }
-  assert.deepEqual([Date.parse(savedStep(world, job).disputedAt), isNeeded(22), reviewSales(world.agentDir, new Date(at + 23 * day)).past.length], [at + 14 * day, true, 1]);
+  assert.deepEqual([Date.parse(savedStep(world, job).disputedAt), isNeeded(23.5), reviewSales(world.agentDir, new Date(at + 25 * day)).past.length], [at + 14 * day, true, 1]);
   assert.equal(asked(world, job).filter((h) => h === 'job').length, 3, 'once a day');
   assert.deepEqual([seller.lines, savedStep(world, job).step, fs.existsSync(folderOf(world, job))], [[], 'posted', false]);
 });

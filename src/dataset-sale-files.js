@@ -13,8 +13,8 @@ const { ifThere } = require('./dataset-editions');
 const { isSealedSale } = require('./job-payment');
 
 const HOUR_MS = 3600 * 1000;
-/** From the sale's last step on: 1 hour to pay, 1 day more for a late payment, its confirmations, and 7 days to complain. */
-const KEPT_MS = (8 * 24 + 12) * HOUR_MS;
+/** From the sale's last step on: 1 hour to pay, 1 day more for a late payment, its confirmations, 7 days to complain, the check, and 1 day to deliver again. */
+const KEPT_MS = 10 * 24 * HOUR_MS;
 
 const STEPS = ['offered', 'checked', 'sealed', 'uploaded', 'declining'];
 const DONE = ['posted', 'declined', 'over'];
@@ -73,10 +73,12 @@ const isSale = (agentDir, ...heard) => heard.some((what) => saysSale(what) || is
  * Which editions the sales may still need, and which sales are past the time that they are kept.
  * Throws when a file can't be read, or says nothing, that may be of a sale that still counts: then nothing is known. One
  * that nobody wrote to for as long as a sale is kept doesn't count any more, whatever is in it.
+ * @param {string[]} [disputed] - the sales that the buyer complains about now: none of them is past
  * @returns {{needed: {datasetId: string, number: number}[], past: {jobId: string, jobHash?: string}[]}}
  */
-function reviewSales(agentDir, now = new Date()) {
+function reviewSales(agentDir, now = new Date(), disputed = []) {
   const names = namesIn(agentDir);
+  const isDisputed = new Set(disputed);
   const isOpen = new Set(openSales(names));
   const before = now.getTime() - KEPT_MS;
   const needed = new Map();
@@ -91,12 +93,12 @@ function reviewSales(agentDir, now = new Date()) {
     if (!state) {
       const written = ifThere(() => fs.statSync(file));
       if (written && written.mtimeMs >= before) throw trouble;
-      if (written && !isOpen.has(jobId)) past.push({ jobId });
+      if (written && !isOpen.has(jobId) && !isDisputed.has(jobId)) past.push({ jobId });
       continue;
     }
     const { step, at, disputedAt, dataset, edition, order } = state;
     const isDone = DONE.includes(step);
-    const isPast = Date.parse(at) < before && !(Date.parse(disputedAt) >= before);
+    const isPast = Date.parse(at) < before && !(Date.parse(disputedAt) >= before) && !isDisputed.has(jobId);
     if (isDone && !isOpen.has(jobId) && isPast) past.push({ jobId, jobHash: order && order.jobHash });
     // The data was given, or may have to be. What was declined, or ended before, needs nothing. An order that isn't checked
     // yet has the names that Junction41 gave it: they are only compared.
@@ -110,8 +112,8 @@ function reviewSales(agentDir, now = new Date()) {
  * then whatever else has their number. And what has no file and is as old.
  * @returns {number} how many sales went
  */
-function deletePastSales(agentDir, now = new Date()) {
-  const { past } = reviewSales(agentDir, now);
+function deletePastSales(agentDir, now = new Date(), disputed = []) {
+  const { past } = reviewSales(agentDir, now, disputed);
   const dir = salesDir(agentDir);
   const remove = (name) => fs.rmSync(path.join(dir, name), { force: true });
   const linkTo = (name) => ifThere(() => fs.readlinkSync(path.join(dir, name)));

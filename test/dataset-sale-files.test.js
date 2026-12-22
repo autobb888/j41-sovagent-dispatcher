@@ -40,22 +40,33 @@ function setUp(t) {
 const hash = () => crypto.randomBytes(16).toString('hex');
 const ids = (past) => past.map(({ jobId }) => jobId).sort();
 
-test('a sale is kept for at least 8 days after its last step, and less than 9', () => {
-  assert.ok(KEPT_MS >= 8 * DAY + 2 * 3600 * 1000 && KEPT_MS < 9 * DAY);
+test('a sale is kept until nobody can ask for its data once more: an hour to pay, a day for a late payment, 7 days to complain, the check, and a day to deliver', () => {
+  assert.ok(KEPT_MS >= 9 * DAY + 12 * 3600 * 1000 && KEPT_MS < 11 * DAY);
 });
 
 test('an edition is needed as long as a sale of it is open or may come back', (t) => {
   for (const [step, days, isNeeded, isPast] of [
     ['offered', 0, true, false], ['checked', 0, true, false], ['sealed', 0.5, true, false], ['uploaded', 0.5, true, false], ['uploaded', 100, true, false],
-    ['posted', 0, true, false], ['posted', 7, true, false], ['posted', 8, true, false], ['posted', 9, false, true],
+    ['posted', 0, true, false], ['posted', 7, true, false], ['posted', 9.5, true, false], ['posted', 11, false, true],
     ['declining', 0, false, false], ['declining', 100, false, false],
-    ['declined', 0, false, false], ['declined', 8, false, false], ['declined', 9, false, true], ['over', 8, false, false], ['over', 9, false, true],
+    ['declined', 0, false, false], ['declined', 9.5, false, false], ['declined', 11, false, true], ['over', 9.5, false, false], ['over', 11, false, true],
   ]) {
     const { agentDir, sale } = setUp(t);
     const jobId = sale(step, days);
     const { needed, past } = reviewSales(agentDir, now);
     assert.deepEqual([needed, ids(past)], [isNeeded ? [{ datasetId: 'apples', number: 1 }] : [], isPast ? [jobId] : []], `${step} ${days}`);
   }
+});
+
+test('a sale that the buyer complains about now is kept, however old it is, and so is its edition', (t) => {
+  const { agentDir, dir, sale, names } = setUp(t);
+  const [old, disputed, damaged] = [sale('posted', 30), sale('posted', 30), sale('posted', 30)];
+  fs.writeFileSync(path.join(dir, `${damaged}.json`), '{');
+  fs.utimesSync(path.join(dir, `${damaged}.json`), now, new Date(NOW - 30 * DAY));
+  const keep = [disputed, damaged];
+  assert.deepEqual([reviewSales(agentDir, now, keep).needed.length, ids(reviewSales(agentDir, now, keep).past)], [1, [old]]);
+  assert.equal(deletePastSales(agentDir, now, keep), 1);
+  assert.deepEqual(names(), [`${disputed}.json`, `${damaged}.json`].sort());
 });
 
 test('each edition is named once, and an agent without sales needs none', (t) => {
@@ -86,10 +97,10 @@ test('a file that can\'t be read, or says nothing, stops everything as long as i
       const file = path.join(dir, `${jobId}.json`);
       spoil(file);
       if (hasFolder) folder(jobId, 3);
-      fs.utimesSync(file, now, new Date(NOW - 8 * DAY));
+      fs.utimesSync(file, now, new Date(NOW - 9.5 * DAY));
       for (const look of [reviewSales, deletePastSales]) assert.throws(() => look(agentDir, now), { code, path: file }, name);
       assert.ok(names().includes(`${old}.json`), 'nothing was deleted');
-      fs.utimesSync(file, now, new Date(NOW - 9 * DAY));
+      fs.utimesSync(file, now, new Date(NOW - 11 * DAY));
       assert.deepEqual(ids(reviewSales(agentDir, now).past), (hasFolder ? [old] : [old, jobId]).sort(), name);
       assert.equal(deletePastSales(agentDir, now), hasFolder ? 1 : 2);
       assert.deepEqual(names(), hasFolder ? [jobId, `${jobId}.json`] : []);
@@ -113,11 +124,11 @@ const LEFT = ['lock', 'lock.tmp.123.4', 'lock.steal', 'lock.steal.123', 'lock.ne
 test('a sale that is past goes with its link, its lock and what a killed program left; nothing of the others goes', (t) => {
   const { agentDir, sale, link, put, names, folder } = setUp(t);
   const hashes = [hash(), hash(), hash()];
-  const [past, young, open] = [sale('posted', 9, { order: { jobHash: hashes[0] } }), sale('posted', 7, { order: { jobHash: hashes[1] } }), sale('offered', 0)];
+  const [past, young, open] = [sale('posted', 11, { order: { jobHash: hashes[0] } }), sale('posted', 7, { order: { jobHash: hashes[1] } }), sale('offered', 0)];
   folder(open, 0);
   [past, young, open].forEach((jobId, i) => {
-    link(hashes[i], `${jobId}.json`, 9);
-    for (const rest of LEFT) put(`${jobId}.${rest}`, 9);
+    link(hashes[i], `${jobId}.json`, 11);
+    for (const rest of LEFT) put(`${jobId}.${rest}`, 11);
   });
   assert.equal(deletePastSales(agentDir, now), 1);
   const stays = (jobId, i) => [hashes[i], `${jobId}.json`, ...LEFT.map((rest) => `${jobId}.${rest}`)];
@@ -127,11 +138,11 @@ test('a sale that is past goes with its link, its lock and what a killed program
 test('a link goes with its file, also when the file doesn\'t say whose it is; one to another sale stays', (t) => {
   const { agentDir, sale, link, names } = setUp(t);
   const [first, second] = [hash(), hash()];
-  const past = sale('posted', 9);
+  const past = sale('posted', 11);
   const young = sale('posted', 1);
   link(first, `${past}.json`, 1);
-  const thief = sale('declined', 9, { order: { jobHash: second } });
-  link(second, `${young}.json`, 9);
+  const thief = sale('declined', 11, { order: { jobHash: second } });
+  link(second, `${young}.json`, 11);
   assert.equal(deletePastSales(agentDir, now), 2);
   assert.deepEqual(names(), [`${young}.json`, second].sort(), thief);
 });
@@ -140,10 +151,10 @@ test('what has no sale goes when it is old: a link or a lock may be there before
   const { agentDir, link, put, names } = setUp(t);
   const jobId = crypto.randomUUID();
   const links = [hash(), hash()];
-  link(links[0], `${jobId}.json`, 8);
-  link(links[1], `${crypto.randomUUID()}.json`, 9);
-  put(`${jobId}.lock`, 8);
-  put(`${crypto.randomUUID()}.lock`, 9);
+  link(links[0], `${jobId}.json`, 9.5);
+  link(links[1], `${crypto.randomUUID()}.json`, 11);
+  put(`${jobId}.lock`, 9.5);
+  put(`${crypto.randomUUID()}.lock`, 11);
   put('a note of the seller.txt', 100);
   assert.equal(deletePastSales(agentDir, now), 0);
   assert.deepEqual(names(), [links[0], `${jobId}.lock`, 'a note of the seller.txt'].sort());

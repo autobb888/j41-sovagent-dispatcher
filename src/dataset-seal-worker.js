@@ -199,9 +199,9 @@ function readPart({ folder, no, part }) {
 // ── the thread ──────────────────────────────────────────────────────────────
 
 /** The files of sales that are long done. There may be many to read. */
-function deletePast({ agentDir, now }) {
+function deletePast({ agentDir, now, disputed }) {
   const { deletePastSales } = require('./dataset-sale-files');
-  return deletePastSales(agentDir, new Date(now));
+  return deletePastSales(agentDir, new Date(now), disputed);
 }
 
 const WORK = { save, canSealTo, seal, readPart, hashOfFile, deletePast };

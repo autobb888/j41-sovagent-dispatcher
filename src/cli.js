@@ -13287,7 +13287,7 @@ function shouldReconcileJob(job, nowMs = Date.now(), opts = {}) {
  * idempotent and cheap: it respawns only for jobs with no live worker, and
  * `queueDisputedJobForRespawn` forwards rather than respawns when one exists.
  *
- * Scale notes: one `getMyJobs` call per agent per status, and the respawn path is
+ * Scale notes: one `getMyJobs` call per agent per status (more only for a list that is full), and the respawn path is
  * already gated on memory headroom (`hasMemoryHeadroom`) and the reactivation
  * queue, so a fleet with many simultaneous disputes degrades by queueing rather
  * than by exhausting the host. Failures are per-agent and never abort the sweep.
@@ -13302,7 +13302,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
   if (refundLedger === undefined) {
     try { refundLedger = loadPendingRefunds(); } catch { refundLedger = {}; }
   }
-  const summary = { checked: 0, orphaned: 0, respawned: 0, skipped: 0, deferred: 0, stuck: 0, failed: 0 };
+  const summary = { checked: 0, orphaned: 0, respawned: 0, skipped: 0, deferred: 0, stuck: 0, failed: 0, unheard: [] }; // unheard: the agents of whom not all is known
 
   for (const agentInfo of state.agents || []) {
     let jobs = [];
@@ -13311,17 +13311,19 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       for (const status of ORPHANABLE_STATUSES) {
         const res = await session.client.getMyJobs({ status, role: 'seller' });
         for (const j of (res?.data || [])) if (j?.id) jobs.push(j);
-        // The data of a sale has to be there again within a day, also behind a full list of others.
-        if (status === 'rework' && res?.data?.length >= 20) {
+        // A dispute has a deadline, and the data of a sale has to be there again within a day: also behind a full list of others.
+        if (res?.data?.length >= 20) {
           const { readPages } = require('./job-pages');
           const later = await readPages(async ({ limit, offset }) => (await session.client.getMyJobs({ status, role: 'seller', limit, offset }))?.data, { pageSize: 100, maxPages: 5 });
           const isListed = new Set(jobs.map((j) => j.id));
-          for (const j of later.jobs) if (!isListed.has(j.id) && isSale(agentInfo, j)) jobs.push(j);
+          for (const j of later.jobs) if (!isListed.has(j.id) && (status === 'disputed' || isSale(agentInfo, j))) jobs.push(j);
+          if (later.hasMore) summary.unheard.push(agentInfo.id);
         }
       }
     } catch (e) {
       // One unreachable agent must not stop the fleet-wide sweep.
       summary.failed++;
+      summary.unheard.push(agentInfo.id);
       console.error(`[DisputeReconcile] ${agentInfo.id}: could not list disputed/rework jobs: ${e.message}`);
       continue;
     }
@@ -14990,7 +14992,7 @@ async function sendStrandedReport(agent, key, legId, txid, ledgerPath) {
     settleStrandedReport(STRANDED_REPORTS_PATH, key, { refusedAt: new Date().toISOString(), refusedCode: out.code, refusedMessage: String(out.message || '').slice(0, 300) });
   } catch { /* the line below is the record */ }
   console.error(`\x1b[31m  [refund] ⛔ ${key}: J41 REFUSED the refund transaction ${txid} (${out.code}: ${out.message}).\x1b[0m`);
-  console.error('  [refund]    J41 still lists the stranded payment as owed. Do NOT approve it again;');
+  console.error('  [refund]    The money was sent with it, so you don\'t owe the buyer this any more. J41 still lists it as owed: do NOT approve it again;');
   console.error(`  [refund]    check the transaction, then: j41-dispatcher refunds report ${key} <txid>`);
   return false;
 }
@@ -15530,7 +15532,7 @@ function printStrandedReportBacklog(state) {
     const age = ageMs >= 3600000 ? `${Math.floor(ageMs / 3600000)}h` : `${Math.round(ageMs / 60000)}m`;
     console.log(`   ${key}  ${r.amount ?? '?'} ${r.currency || ''}  tx ${r.txid}  (${r.byHand ? 'reported by hand' : 'sent by this dispatcher'}, waiting ${age})`);
     if (r.refusedAt) {
-      console.log(`      J41 REFUSED it (${refusedReportWhy(r)}). ${r.byHand ? 'Nothing is sent by itself.' : 'Do NOT approve it again.'}`);
+      console.log(`      J41 REFUSED it (${refusedReportWhy(r)}). ${r.byHand ? 'Nothing is sent by itself.' : 'The money was sent, so you don\'t owe the buyer this any more. Do NOT approve it again.'}`);
       console.log(`      check the transaction, then: j41-dispatcher refunds report ${key} <txid>`);
       if (r.byHand) console.log(`      the buyer was NOT paid: j41-dispatcher refunds approve ${key}, at a terminal`);
     } else if (state && !known.has(r.agentInfoId)) {
@@ -15823,7 +15825,8 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     console.error(`[refunds] ⚠️  ${jobId}: ${untrusted(held, 400)}. Going on at your word (--pay-unconfirmed).`);
   }
 
-  entry.payTo = seen.to && seen.to !== entry.buyerAddress ? seen.to : undefined;
+  // Only the node can say that the buyer gave the address up. Without its answer the owner's word is for the address that they read.
+  entry.payTo = seen.gaveUp ? seen.to : undefined;
   if (entry.payTo) console.log(`[refunds] ${untrusted(entry.buyerAddress, 60)} isn't an address of the buyer any more, so the refund goes to their identity's own address, ${entry.payTo}`);
 
   // ── A reported transaction that J41 refused: said first, and answered on its own ──
@@ -17072,7 +17075,8 @@ async function pollForJobs(state) {
   // without it a dispute filed after the worker's post-delivery hold expired was
   // invisible to the whole dispatcher until its deadline lapsed.
   try {
-    await reconcileOrphanedDisputes(state);
+    const { unheard } = await reconcileOrphanedDisputes(state);
+    datasetSalesOf(state).tidy(new Set(unheard));
   } catch (e) {
     console.error(`[DisputeReconcile] sweep failed: ${e.message}`);
   }
