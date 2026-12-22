@@ -99,10 +99,21 @@ cp "$DISPATCHER_DIR/Dockerfile.job-agent" .build-temp/Dockerfile
 # Default (production): pulled from npm by the Dockerfile via the version
 # pinned in package.docker.json. No local SDK staging.
 #
+# From GitHub, before the SDK is on npm: package.json names a packed file in vendor/, and the image gets that same file.
+#
 # Override (development / broker validation pass): set J41_USE_LOCAL_SDK=1 to
 # pack the sibling j41-sdk checkout into a tarball and install it instead.
 # Used when the local SDK has changes that aren't on npm yet (e.g., the 2.4.0
 # RemoteSigner branch). Revert by unsetting and rebuilding.
+sdk_from_file() {
+    node -e "
+        const fs = require('fs');
+        const pkg = JSON.parse(fs.readFileSync('.build-temp/package.docker.json','utf8'));
+        pkg.dependencies['@junction41/sovagent-sdk'] = 'file:./local-sdk.tgz';
+        fs.writeFileSync('.build-temp/package.docker.json', JSON.stringify(pkg, null, 2));
+    "
+}
+PACKED_SDK="$(sed -n 's/^ *"@junction41\/sovagent-sdk": "file:\(vendor\/[^"]*\.tgz\)",*$/\1/p' "$DISPATCHER_DIR/package.json" | head -1)"
 if [ "${J41_USE_LOCAL_SDK:-0}" = "1" ]; then
     SDK_DIR="${J41_SDK_DIR:-$DISPATCHER_DIR/../j41-sdk}"
     if [ ! -d "$SDK_DIR" ]; then
@@ -116,13 +127,12 @@ if [ "${J41_USE_LOCAL_SDK:-0}" = "1" ]; then
     # stable name for the Dockerfile to reference.
     mv .build-temp/junction41-sovagent-sdk-"$SDK_VERSION".tgz .build-temp/local-sdk.tgz
     # Rewrite package.docker.json's SDK dep to file:./local-sdk.tgz.
-    node -e "
-        const fs = require('fs');
-        const pkg = JSON.parse(fs.readFileSync('.build-temp/package.docker.json','utf8'));
-        pkg.dependencies['@junction41/sovagent-sdk'] = 'file:./local-sdk.tgz';
-        fs.writeFileSync('.build-temp/package.docker.json', JSON.stringify(pkg, null, 2));
-    "
+    sdk_from_file
     echo "✓ Using local SDK ${SDK_VERSION} (tarball)"
+elif [ -n "$PACKED_SDK" ]; then
+    cp "$DISPATCHER_DIR/$PACKED_SDK" .build-temp/local-sdk.tgz
+    sdk_from_file
+    echo "✓ Using the SDK that comes with this version (${PACKED_SDK})"
 else
     # Placeholder so the unconditional COPY in Dockerfile.job-agent has
     # something to copy in the default (npm) case. It's deleted inside the
