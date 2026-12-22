@@ -29,11 +29,11 @@ async function checkContainerEgress({ image, gateway, port, run = docker }) {
 }
 
 /** The network's own range; what docker says goes into a command for root, so only a range is taken. */
-function subnetOf(read = () => execFileSync('docker', ['network', 'inspect', NETWORK, '--format', '{{(index .IPAM.Config 0).Subnet}}'],
+function subnetOf(read = () => execFileSync('docker', ['network', 'inspect', NETWORK, '--format', '{{range .IPAM.Config}}{{.Subnet}} {{end}}'],
   { stdio: 'pipe', timeout: 10000 }).toString(), gateway) {
   try {
-    const subnet = String(read()).trim();
-    if (/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(subnet)) return subnet;
+    const subnet = String(read()).split(/\s+/).find((s) => /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(s));
+    if (subnet) return subnet;
   } catch { /* the fallback */ }
   return `${gateway}/16`;
 }

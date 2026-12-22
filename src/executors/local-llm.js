@@ -450,8 +450,8 @@ async function fetchChatCompletions(payload) {
       return { ok: true, data: await res.json() };
     } catch (e) {
       clearTimeout(timer);
-      lastErr = e.message;
-      log.error('LLM call failed', { error: e.message, attempt });
+      lastErr = e.cause?.message ? `${e.message} (${e.cause.message})` : e.message; // a refusal of the proxy is only in the cause
+      log.error('LLM call failed', { error: lastErr, attempt });
       if (failedTransport(e)) dropHttp1Agent();
     }
   }

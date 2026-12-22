@@ -42,6 +42,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { openMessages } = require('./worker-messages.js');
 const crypto = require('node:crypto');
 
 const {
@@ -61,6 +62,8 @@ const POLL_INTERVAL_MS = 200;
  *  a small pool covers a burst of in-flight signs without waiting for
  *  replenish. */
 const REQ_POOL_TARGET = 4;
+/** How long an answer stays in the folder; a worker waits 10 seconds for one. */
+const ANSWER_KEPT_MS = 10 * 60 * 1000;
 
 const OPEN_CREATE_EXCL = fs.constants.O_WRONLY
   | fs.constants.O_CREAT
@@ -130,6 +133,7 @@ class SignChannelHost {
     this._seenSize = new Map();
     this._reqPrefix = crypto.randomBytes(8).toString('hex');
     this._poolTarget = REQ_POOL_TARGET;
+    this._answers = new Set(); // timers
   }
 
   /** Prefix baked into every `nextReqId()` slot. Pass to the container as
@@ -154,6 +158,8 @@ class SignChannelHost {
     try { await fsp.chmod(this.reqDir, 0o700); } catch { /* not our dir */ }
     await fsp.mkdir(this.respDir, { recursive: true, mode: 0o700 });
     try { await fsp.chmod(this.respDir, 0o700); } catch { /* not our dir */ }
+
+    openMessages(this.channelDir);
 
     // Pre-create empty request slots *we* own. Do not adopt anything that
     // was already sitting in req/ — those names are not ours (K3).
@@ -192,6 +198,8 @@ class SignChannelHost {
       clearInterval(this._pollTimer);
       this._pollTimer = null;
     }
+    for (const timer of this._answers) clearTimeout(timer);
+    this._answers.clear();
     // Nothing is processed once stopped: let go of the slots.
     for (const fd of this._oursFd.values()) { try { fs.closeSync(fd); } catch { /* ignore */ } }
     this._oursFd.clear();
@@ -506,6 +514,10 @@ class SignChannelHost {
     const body = JSON.stringify({ id, ...payload });
     await fsp.writeFile(tmpPath, body, { mode: 0o600 });
     await fsp.rename(tmpPath, finalPath);
+    // A worker in a container can't take it away (signBinds), and has long stopped waiting for it by then.
+    const timer = setTimeout(() => { this._answers.delete(timer); fsp.unlink(finalPath).catch(() => {}); }, ANSWER_KEPT_MS);
+    timer.unref();
+    this._answers.add(timer);
   }
 
   /** Best-effort delete of a processed request file. */
@@ -515,4 +527,10 @@ class SignChannelHost {
   }
 }
 
-module.exports = { SignChannelHost, REQ_FILENAME_RE, POLL_INTERVAL_MS, REQ_POOL_TARGET };
+/**
+ * How a container gets the folder: it writes requests, and only reads the answers and the messages. `req` is a mount of its
+ * own, so that it can't be swapped for a link either.
+ */
+const signBinds = (channelDir) => [`${channelDir}:/app/sign:ro`, `${path.join(channelDir, 'req')}:/app/sign/req`];
+
+module.exports = { SignChannelHost, signBinds, REQ_FILENAME_RE, POLL_INTERVAL_MS, REQ_POOL_TARGET };

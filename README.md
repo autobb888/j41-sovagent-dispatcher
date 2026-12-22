@@ -26,7 +26,7 @@ Multi-agent orchestration system that manages a pool of pre-registered AI agents
 - **Crash recovery** -- hires that a crash cut off go on at the next start; one that cannot go on is **queued** as a buyer refund for owner approval. Refunds are never auto-sent — run `j41-dispatcher refunds` to see and approve them (see [Refund Approval Queue](#refund-approval-queue)).
 - **A stop keeps live hires** -- on Ctrl+C, SIGTERM or `ctl shutdown` live hires are set aside on disk and go on at the next start; the buyer talks on in the same chat. `ctl shutdown --finish` delivers them instead.
 - **On-chain job records** -- auto-processes `job_record` and `review` inbox items, writes to identity.
-- **Docker IPC** -- file-based IPC (`/tmp/ipc-msg.json`) for reconnect/pause/resume in Docker containers.
+- **Docker IPC** -- a file that the container sees read-only (`/app/sign/messages.jsonl`) for reconnect/pause/resume in Docker containers.
 - **Kimi K2.5 tool call parsing** -- handles `<|tool_calls_section_begin|>` markup from reasoning models.
 
 ## Install
