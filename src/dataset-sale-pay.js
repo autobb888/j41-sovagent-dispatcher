@@ -163,15 +163,15 @@ function payNow(o, job) {
     const parts = partsFor(o, { ...job, payment: { ...job.payment, address: found.outputs[0].address } });
     try {
       return await payJobOnce({
-        ...parts, again: o.payAgain, force: o.force,
+        ...parts, again: o.payAgain, mayPayTwice: o.mayPayTwice, force: o.force,
         askPlatform: async () => (await openJob(o)).payment.txid,
-        send: (onBuilt) => {
+        send: (onBuilt, more) => {
           const [{ address, amount }] = found.outputs;
           // The ledger counts a payment that may have gone out; the one that replaces it needs room beside it.
           const gate = o.gate?.({ jobId: job.id, toAddress: address, amount, jobPrice: amount * (1 + attemptsOf(parts.dir, job.id)), kind: 'payment', expectedRecipients: found.recipients });
           if (gate && !gate.allowed) throw no('SPEND_DENIED', gate.reason, 'Nothing was paid.');
           // First the payment's own note, so that there is one for every purchase that says `paying`.
-          return o.send(found.outputs, (...built) => { onBuilt(...built); save(o, { ...o.state, step: 'paying', signedFor: o.signedFor }); });
+          return o.send(found.outputs, (...built) => { onBuilt(...built); save(o, { ...o.state, step: 'paying', signedFor: o.signedFor }); }, more);
         },
       });
     } catch (e) {
@@ -269,6 +269,7 @@ async function goOn(o, tell) {
     o.sent = sent;
     tell(`Payment sent (transaction ${sent.txid}).`);
   }
+  if (sent.code === 'PAY_COINS_SPENT') return sent; // looking again changes nothing: this one is for the person to decide
   return null; // if not, the next look finds out what became of it, or who has paid meanwhile
 }
 
@@ -322,13 +323,13 @@ const waitsUntil = ({ state, payBy, start }) => Date.parse(payBy) + (start < Dat
  * @param {string} o.jobId
  * @param {{checkIdentity: Function}} o.checker - createKeyChecker
  * @param {(job: object, amount: number) => object} o.parts - jobPaymentParts of cli.js
- * @param {(outputs: object[], onBuilt: Function) => Promise<string>} o.send
+ * @param {(outputs: object[], onBuilt: Function, more: object) => Promise<string>} o.send
  * @param {() => Promise<void>} o.freeWallet - looks whether the wallet's last payment has arrived
  * @param {Function|null} o.gate - gateExternalSend, where nobody watches
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there, or they have agreed already
  * @param {(line: string) => void} o.say
  * @param {string} [o.txid] - the owner found the payment in their wallet
- * @param {boolean} [o.payAgain], [o.force] - as for payJobOnce
+ * @param {boolean} [o.payAgain], [o.mayPayTwice], [o.force] - as for payJobOnce
  * @returns {Promise<object>} never throws: {ok, code, message, step, ..., txid?, next?}
  */
 async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), lockWaitMs = 120_000, ...options }) {

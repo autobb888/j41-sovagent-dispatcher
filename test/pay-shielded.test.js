@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { outputScriptFor } = require('../src/shield-live');
+const { coinsOf } = require('../src/tx-coins');
 const { scene, idOf, JOB, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
 
 const fixture = (name) => path.join(__dirname, 'fixtures', name);
@@ -15,7 +16,7 @@ const env = { NODE_OPTIONS: `--require ${fixture('buyer-kill.js')} --require ${f
 const PAY = ['pay', 'agent-1', JOB];
 const SHIELDED = ['pay-shielded', 'agent-1', JOB];
 /** Whom a transaction of the stand-in pays: [[script, satoshis], ...]. */
-const paidBy = (hex) => JSON.parse(Buffer.from(hex, 'hex')).outs;
+const paidBy = (hex) => JSON.parse(/\{"outs".*$/s.exec(Buffer.from(hex, 'hex').toString('latin1'))[0]).outs;
 const world = async (t, over) => {
   const w = await scene(t, { looks: true, ...over });
   return { ...w, shield: (more = [], how = {}) => w.run([...SHIELDED, ...more], { env, ...how }) };
@@ -92,10 +93,39 @@ test('lightwalletd says no: it may be there all the same, so nothing new is sent
     const other = next === 'pay' ? (...more) => run([...PAY, ...more]) : (...more) => shield(more);
     const dead = await other();
     assert.deepEqual([dead.out.ok, dead.out.code], [false, 'PAY_EXPIRED'], `${next}: ${JSON.stringify(dead.out)}`);
-    assert.ok(dead.out.message.includes(next), dead.out.message);
+    assert.match(dead.out.message, /j41-dispatcher pay-shielded .* --pay-again$/, 'the way that can\'t pay twice');
     const paid = await other('--pay-again');
-    assert.deepEqual([paid.out.ok, new Set(s.shielded).size, s.broadcasts.length], next === 'pay' ? [true, 1, 1] : [true, 2, 0], JSON.stringify(paid.out));
+    assert.deepEqual([paid.out.ok, new Set(s.shielded).size, s.broadcasts.length], next === 'pay' ? [false, 1, 0] : [true, 2, 0], JSON.stringify(paid.out));
   }
+});
+
+test('a new one spends the same note as the first, so that only one of them can be mined; from the wallet it goes only at the owner\'s risk', async (t) => {
+  const { s, shield, run } = await world(t);
+  s.onBroadcast = 'refused';
+  await shield();
+  const first = s.shielded[0];
+  s.height = 1050;
+  for (let i = 0; i < 3; i += 1) { await shield(); s.height += 1; }
+  s.onBroadcast = null;
+  // By itself the wallet would take another note now.
+  const notes = (NOTES, ...more) => shield(['--pay-again', ...more], { env: { ...env, NOTES } });
+  const wallet = await run([...PAY, '--pay-again']);
+  assert.deepEqual([wallet.out.code, s.broadcasts], ['PAY_COINS_SPENT', []]);
+  assert.match(wallet.out.message, /Send the new one the same way: j41-dispatcher pay-shielded agent-1 \S+ --yes --pay-again\. /);
+  const other = await notes('2');
+  assert.deepEqual([other.out.ok, other.out.code, new Set(s.shielded).size], [false, 'PAY_COINS_SPENT', 1], other.out.message);
+  const { out } = await notes('21');
+  assert.deepEqual([out.ok, new Set(s.shielded).size], [true, 2], JSON.stringify(out));
+  assert.deepEqual(coinsOf(s.shielded.at(-1)), coinsOf(first));
+
+  const risky = await world(t);
+  risky.s.onBroadcast = 'refused';
+  await risky.shield();
+  risky.s.height = 1050;
+  for (let i = 0; i < 3; i += 1) { await risky.shield(); risky.s.height += 1; }
+  risky.s.onBroadcast = null;
+  const paid = await risky.run([...PAY, '--pay-again', '--risk-paying-twice']);
+  assert.deepEqual([paid.out.ok, risky.s.broadcasts.length], [true, 1], paid.out.message);
 });
 
 test('a payment from the wallet that was cut off isn\'t made again from a shielded note', async (t) => {

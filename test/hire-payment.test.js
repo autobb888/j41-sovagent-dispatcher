@@ -8,6 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, openPayments, attemptsOf, markTold, besides } = require('../src/hire-payment');
 const { ownNode } = require('../src/seller-address');
+const { coin, rawTx } = require('./helpers/raw-tx');
 
 const JOB = '0b0f8c1e-2f5a-4c1d-9a51-6f5f0c1d2e3f';
 const TXID = 'ab'.repeat(32);
@@ -565,7 +566,7 @@ test('hire --pay, pay and the operator script all pay through payJobOnce; pay fi
   for (const src of [hire, pay, script]) {
     assert.match(src, /payJobOnce\(/);
     assert.equal(src.match(/sendMultiPayment\(/g).length, 1);
-    assert.match(src, src === script ? /send: \(outputs, onBuilt\) => agent\.sendMultiPayment\(outputs, \{ onBuilt \}\)/ : /send: \(onBuilt\) => agent\.sendMultiPayment\(outputs, \{ onBuilt \}\)/);
+    assert.match(src, src === script ? /send: \(outputs, onBuilt, more\) => agent\.sendMultiPayment\(outputs, \{ onBuilt, \.\.\.more \}\)/ : /send: \(onBuilt, more\) => agent\.sendMultiPayment\(outputs, \{ onBuilt, \.\.\.more \}\)/);
   }
   assert.ok(pay.indexOf('resumeJobPayment(') > pay.indexOf('buyerOwnsJob('));
   assert.ok(pay.indexOf('resumeJobPayment(') < pay.indexOf('planHirePayment('));
@@ -574,8 +575,8 @@ test('hire --pay, pay and the operator script all pay through payJobOnce; pay fi
 
 // ── A payment whose transaction is in the note ──────────────────────────────
 
-const RAW = '0400008085202f89'.padEnd(400, 'a7');
 const LAST = 5000; // the last block that can take it
+const RAW = rawTx({ ins: [coin(1)], last: LAST }).rawhex;
 /** A rig whose wallet hands over the transaction before it sends it, with a network that answers from `net`. */
 function wallet(dir, over = {}) {
   const net = { knows: new Set(), height: LAST - 55, takes: true, ...over.net }; // `own`: what our own node says, where that is something else
@@ -751,7 +752,7 @@ test('a new payment is possible only 10 blocks after its last one, when the netw
   const { r, sent } = await again(dir, { height: LAST + 12 });
   assert.deepEqual([r.code, r.mayPayAgain, sent], ['PAY_EXPIRED', true, false], 'a plain pay sends nothing new');
   assert.match(r.message, /did not go through.*never.*--pay-again/);
-  const b = wallet(dir, { net: { height: LAST + 13, takes: false }, tx: TX2, raw: 'bb'.repeat(90), args: { again: true } });
+  const b = wallet(dir, { net: { height: LAST + 13, takes: false }, tx: TX2, raw: rawTx({ ins: [coin(1)], last: LAST, more: 1 }).rawhex, args: { again: true } });
   b.args.lookup = async () => { throw notFound(); };
   assert.deepEqual(await payJobOnce(b.args), { ok: true, txid: TX2, resumed: false });
   assert.equal(noteOf(dir).txid, TX2);
@@ -972,7 +973,8 @@ test('the signed payment is in no error, also when an answer quotes it', async (
   const dir = tmp();
   const a = wallet(dir, { cut: refusal('TX_REJECTED', `bad-txns ${RAW}`) });
   await assert.rejects(payJobOnce(a.args), (e) => !e.message.includes(RAW) && /bad-txns/.test(e.message));
-  assert.deepEqual([notesIn(dir), a.stamps.now], [[], null], 'the first sending was refused: nothing went out, and the wallet is free');
+  assert.deepEqual([openPayments(dir), await resumeJobPayment(wallet(dir).args), a.stamps.now], [[], null, null], 'the first sending was refused: nothing went out, and the wallet is free');
+  assert.deepEqual([noteOf(dir).rawhex, noteOf(dir).coins], [undefined, [coin(1)]], 'but the next one spends the same coin: whoever refused it has it');
   const b = wallet(dir, { cut: Object.assign(new Error(`lost ${RAW}`), { broadcastAmbiguous: true, txid: TXID }) });
   assert.ok(!JSON.stringify(await payJobOnce(b.args)).includes(RAW));
   named(dir);
@@ -1173,7 +1175,7 @@ test('a dead payment names the way out, also while the checks before a payment c
       named(dir, { gone: { times: 2, height: LAST + 11 } });
       const { r, log } = await again(dir, { height: LAST + 12, takes: true }, { askPlatform: async () => { throw e; } });
       assert.deepEqual([r.code, r.message.includes('--pay-again'), log], ['PAY_EXPIRED', wayOut, ['look up']], e.message);
-      if (!wayOut) assert.match(r.message, /does not know it\. over\.$/);
+      if (!wayOut) assert.match(r.message, /nor Junction41 knows it\. over\.$/);
     }
   }
 });

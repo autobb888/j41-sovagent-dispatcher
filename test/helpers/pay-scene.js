@@ -77,7 +77,7 @@ async function platform(s) {
         return ok({});
       }
       if (at === `POST /v1/jobs/${JOB}/payment-shielded`) { s.reported.push(JSON.parse(raw).txid); return ok({ id: JOB }); }
-      if (at === 'GET /v1/tx/utxos') return ok({ utxos: [{ txid: '77'.repeat(32), vout: 0, satoshis: 900_000_000, height: 10, address: s.address }] });
+      if (at === 'GET /v1/tx/utxos') return ok({ utxos: s.coins.map(([txid, satoshis]) => ({ txid, vout: 0, satoshis, height: 10, address: s.address })) });
       if (at === 'GET /v1/tx/info') return ok({ blockHeight: s.height, longestChain: s.height, connections: 8 });
       if (at === 'POST /v1/tx/broadcast') {
         s.broadcasts.push(JSON.parse(raw).rawhex);
@@ -131,7 +131,7 @@ async function scene(t, { noted = SELLER, ...over } = {}) {
   fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(agent, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
   const s = {
-    hits: [], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
+    hits: [], coins: [['77'.repeat(32), 900_000_000]], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
     job: { id: JOB, jobHash: 'cd'.repeat(32), buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
       payment: { address: payTo, platformFeeAddress: generateKeypair('verustest').address, feeAmount: 0.1, verified: false, txid: null } },
     ...over,
@@ -170,13 +170,13 @@ async function scene(t, { noted = SELLER, ...over } = {}) {
   /** scripts/pay-jobs.js for the same job: everything it prints. */
   const script = (...args) => new Promise((resolve) => {
     execFile(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'pay-jobs.js'), ...args, JOB], {
-      env: { ...process.env, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_ALLOW_INSECURE: '1', J41_WIF: me.wif, J41_IDENTITY: 'buyer.agentplatform@', J41_IADDRESS: BUYER,
+      env: { ...process.env, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_ALLOW_INSECURE: '1', J41_REFUND_COOLDOWN_MS: '0', J41_WIF: me.wif, J41_IDENTITY: 'buyer.agentplatform@', J41_IADDRESS: BUYER,
         J41_PLATFORM_FEE_ADDRESS: s.job.payment.platformFeeAddress }, timeout: 60_000,
     }, (_e, stdout, stderr) => resolve(`${stdout}\n${stderr}`));
   });
   /** What the spend limits count for this job. */
   const ledger = () => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'send-history.json'), 'utf8')).perJob[`payment:${JOB}`] || [];
-  return { s, run, script, stamps, ledger, home };
+  return { s, run, script, stamps, ledger, home, url };
 }
 
 /** Does the transaction pay this address? */

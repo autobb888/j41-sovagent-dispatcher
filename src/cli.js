@@ -3927,7 +3927,7 @@ program
           paid = await payJobOnce({
             ...jobPaymentParts(agent.client, buyerAgentId, job, amount, { ledger: autonomous }),
             outputs,
-            send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+            send: (onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
             force: !!options.force,
           });
         } catch (e) {
@@ -4168,13 +4168,13 @@ async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonom
   const { client } = agent;
   const { ok, code, message, ...more } = await paySale({
     client, keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, jobId, say,
-    send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+    send: (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
     checker: keyCheckerFor(client),
     parts: (job, amount) => jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => resolveWalletPending(client, buyerAgentId, loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null,
     confirm: options.yes || agreed ? null : (amountText) => confirmHire({ amountText, pay: true, undone: 'nothing was paid' }),
-    txid: options.txid, payAgain: !!options.payAgain, force: !!options.force,
+    txid: options.txid, payAgain: !!options.payAgain, mayPayTwice: !!options.riskPayingTwice, force: !!options.force,
   });
   warnOfOthers(more);
   if (!ok) fail(code, message, more);
@@ -4202,6 +4202,7 @@ program
   .option('--wait', 'Poll until wallet-pending clears (max 180s) then pay')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found the earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--amount <coins>', AMOUNT_OPTION)
@@ -4305,8 +4306,9 @@ program
       sent = await payJobOnce({
         ...parts,
         outputs,
-        send: (onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+        send: (onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
         again: replaces,
+        mayPayTwice: !!options.riskPayingTwice,
         force: !!options.force,
       });
     } catch (e) {
@@ -5282,6 +5284,7 @@ program
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s)')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for an extension of this job can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
@@ -5317,6 +5320,7 @@ program
       yes: !!options.yes,
       autonomous: !!(options.json || headlessMainnetPay),
       payAgain: !!options.payAgain,
+      mayPayTwice: !!options.riskPayingTwice,
       txid: options.txid,
       buyerAgentId,
       notesDir: extensionNotes(PAYMENT_NOTES_DIR, jobId),
@@ -5525,6 +5529,7 @@ program
   .description('Pay the seller\'s invoice for redoing a job that you accepted (rework-accept): the seller\'s part and the platform fee in one transaction, or only the part that is still open.')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
   .option('--pay-again', 'Send a new payment once an earlier one for the rework can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
@@ -5552,6 +5557,7 @@ program
       yes: !!options.yes,
       autonomous: !!(options.json || headlessMainnetPay),
       payAgain: !!options.payAgain,
+      mayPayTwice: !!options.riskPayingTwice,
       force: !!options.force,
       txid: options.txid,
       notesDir: reworkNotes(PAYMENT_NOTES_DIR, jobId),
@@ -10879,6 +10885,7 @@ program
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--amount <coins>', AMOUNT_OPTION)
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--lightwalletd <host:port>', 'Verus lightwalletd gRPC address')
   .option('--json', 'Print the result as JSON')
   .action(async (agentId, jobId, options) => {
@@ -10890,6 +10897,8 @@ program
       prepareShieldedHire,
       buildPreparedHire,
       shieldedParts,
+      notesFor,
+      noteId,
       sendBuilt,
       proveHireSpend,
       broadcastShieldedHex,
@@ -10978,7 +10987,7 @@ program
         askPlatform: () => paidByNow(agent.client, job.id),
         sign: (line) => signMessage(keys.wif, line, 'verustest'),
         post: ({ txid, signature }) => agent.client.request('POST', `/v1/jobs/${encodeURIComponent(job.id)}/payment-shielded`, { txid, signature }),
-        more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '',
+        more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '', mayPayTwice: options.riskPayingTwice === true,
       });
       const ended = (r) => finish(r.ok ? { ...r, code: 'SHIELDED_HIRE_SUBMITTED' } : { ok: false, code: r.code, txid: r.txid || undefined, message: r.message });
       // One that was started before is finished first, as in `pay`: reported, or the same one is sent again.
@@ -11024,7 +11033,7 @@ program
         localHex: local.addressHex,
         job,
         qr: qrForSpend,
-        notes: scanned.notes,
+        notes: notesFor(scanned.notes, { dir: PAYMENT_NOTES_DIR, jobId }),
         changeAddress: local.changeAddress,
         networkName: network,
       });
@@ -11060,7 +11069,7 @@ program
       payee.keep();
       const { transparentOutputs: [labour, fee] } = prepared.plan;
       ended(await payJobOnce({
-        ...parts, again: Boolean(earlier), send: sendBuilt(built, broadcast),
+        ...parts, again: Boolean(earlier), fromNote: noteId(prepared.note), send: sendBuilt(built, broadcast),
         outputs: [{ address: sellerAddress, amount: Number(labour.valueSats) / 1e8 }, { address: qr.feePayment.address, amount: Number(fee.valueSats) / 1e8 }],
       }));
     } catch (error) {

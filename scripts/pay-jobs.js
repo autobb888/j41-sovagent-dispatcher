@@ -9,7 +9,7 @@
  * through the spend-policy gate (caps + hard ceilings + ledger) before it can
  * broadcast.
  *
- * Usage: node scripts/pay-jobs.js [--seller <name or i-address>] [--amount <coins>] <jobId1> <jobId2> ...
+ * Usage: node scripts/pay-jobs.js [--seller <name or i-address>] [--amount <coins>] [--pay-again [--risk-paying-twice]] <jobId1> <jobId2> ...
  *   --seller: whom you ordered these jobs from. Needed for a job that wasn't ordered on this computer: nobody is asked here,
  *   and who the seller is, isn't taken from Junction41.
  *   --amount: what you agreed to pay for each, without the fee. Needed for the same jobs: one that costs more isn't paid.
@@ -20,7 +20,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
-const { payJobOnce, resumeJobPayment, settlePayment, besides } = require('../src/hire-payment.js');
+const { payJobOnce, resumeJobPayment, settlePayment, attemptsOf, besides } = require('../src/hire-payment.js');
 const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
 const { payeeOf, ownNode } = require('../src/seller-address.js');
@@ -88,7 +88,7 @@ function planPayJob(job, opts = {}) {
  */
 async function payOneJob({
   client, send, jobId, identity, iAddress, platformFeeAddress = null, gateExternalSend, recordSendOutcome, sendHistoryReadable,
-  seller, most, notesDir = PAYMENT_NOTES, chain, log = console.log, logError = console.error,
+  seller, most, payAgain = false, mayPayTwice = false, notesDir = PAYMENT_NOTES, chain, log = console.log, logError = console.error,
 }) {
   const short = String(jobId).slice(0, 8);
   const no = (code, reason, line = `refused — ${reason}`) => { logError(`  ${short}: ${line}`); return { ok: false, code, reason }; };
@@ -112,7 +112,7 @@ async function payOneJob({
       node: ownNode(client, chain),
       report: (txid) => client.recordPaymentCombined(jobId, txid),
       recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment?.address, amount: totalVrsc, amountSats: totalSats, txid }),
-      hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `delete ${path.join(notesDir, `${jobId}.json`)} and run this script again` },
+      hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `node scripts/pay-jobs.js ${jobId} --pay-again` },
     };
     const warn = (r) => { const text = besides(r || {}); if (text) logError(`  ${short}: ${text}`); };
     if (job.payment?.verified) { warn(await settlePayment(parts)); return skip('already paid'); }
@@ -120,7 +120,8 @@ async function payOneJob({
     // Finished before the spend gate, which would refuse a second payment for the job.
     const earlier = await resumeJobPayment(parts);
     warn(earlier);
-    if (earlier) {
+    const replaces = Boolean(earlier && payAgain && earlier.mayPayAgain);
+    if (earlier && !replaces) {
       if (!earlier.ok) return failed(earlier);
       log(`  ${short}: ✅ ${earlier.txid} (sent earlier, reported again)`);
       return { ok: true, txid: earlier.txid, resumed: true };
@@ -147,14 +148,15 @@ async function payOneJob({
     // never the float VRSC sum (that is what lets a dusty amount slip the cap).
     const gate = gateExternalSend({
       jobId, toAddress: job.payment.address, amount: totalVrsc, amountSats: totalSats,
-      jobPrice: Number(job.amount), kind: 'payment', expectedRecipients: expected,
+      // The ledger counts a payment that may have gone out; the one that replaces it needs room beside it.
+      jobPrice: Number(job.amount) * (replaces ? 1 + attemptsOf(notesDir, jobId) : 1), kind: 'payment', expectedRecipients: expected,
     });
     if (!gate.allowed) return no('DENIED', gate.reason, `gate denied — ${gate.reason}`);
 
     // The SDK takes a number and rounds it to satoshis: the nearest number to whole satoshis comes back as exactly those.
     const outputs = plan.outputs.map((o) => ({ address: o.address, amount: o.amountSats / 1e8 }));
     log(`  ${short}: sending ${outputs.map((o) => `${o.amount}→${o.address.slice(0, 12)}…`).join(', ')}`);
-    const paid = await payJobOnce({ ...parts, outputs, amount: totalVrsc, send: (onBuilt) => send(outputs, onBuilt) });
+    const paid = await payJobOnce({ ...parts, outputs, amount: totalVrsc, again: replaces, mayPayTwice, send: (onBuilt, more) => send(outputs, onBuilt, more) });
     if (!paid.ok) return failed(paid);
     log(`  ${short}: ✅ ${paid.txid}`);
     return { ok: true, txid: paid.txid };
@@ -176,9 +178,11 @@ async function main() {
     console.error('Missing required env vars: J41_WIF, J41_IDENTITY, J41_IADDRESS');
     process.exit(1);
   }
-  const { values: { seller, amount: most }, positionals: jobIds } = require('node:util').parseArgs({ options: { seller: { type: 'string' }, amount: { type: 'string' } }, allowPositionals: true });
+  const { values: { seller, amount: most, 'pay-again': payAgain, 'risk-paying-twice': mayPayTwice }, positionals: jobIds } = require('node:util').parseArgs({
+    options: { seller: { type: 'string' }, amount: { type: 'string' }, 'pay-again': { type: 'boolean' }, 'risk-paying-twice': { type: 'boolean' } }, allowPositionals: true,
+  });
   if (jobIds.length === 0) {
-    console.log('Usage: node scripts/pay-jobs.js [--seller <name or i-address>] [--amount <coins>] <jobId1> [jobId2] ...');
+    console.log('Usage: node scripts/pay-jobs.js [--seller <name or i-address>] [--amount <coins>] [--pay-again [--risk-paying-twice]] <jobId1> [jobId2] ...');
     process.exit(1);
   }
 
@@ -190,10 +194,12 @@ async function main() {
   for (const jobId of jobIds.map(oneSpelling)) {
     await payOneJob({
       client: agent.client,
-      send: (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }),
+      send: (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
       jobId,
       seller,
       most,
+      payAgain,
+      mayPayTwice,
       identity: IDENTITY,
       iAddress: I_ADDRESS,
       platformFeeAddress: PLATFORM_FEE_ADDRESS,

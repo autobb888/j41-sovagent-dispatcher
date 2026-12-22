@@ -2,11 +2,19 @@
 /**
  * One job, one payment. A note per job (<dispatcher folder>/payments/<job id>.json) is on disk before the money moves, and
  * the signed transaction is in it before that leaves. A run that was cut off is finished by the next one: it sends the very
- * same transaction again, which cannot pay twice, and reports it. A new payment is possible only once the first can never be
- * mined any more, and only with --pay-again. That it can't is what the Verus node says that this computer asks (`node`), and
- * nobody else: Junction41 is given the transaction to send, so it could keep it back, call it dead, and send both later. A note of an older program has no transaction to send: that one waits for the
- * owner (--pay-again after two hours, or --txid). One process pays a job at a time, and one payment leaves a wallet at a
- * time. Extensions and reworks use it too (buyer-extend.js, buyer-rework.js). The contract buyer does the same in its own store.
+ * same transaction again, which cannot pay twice, and reports it. A new payment is possible only once the first is called dead,
+ * and only with --pay-again.
+ *
+ * Whoever calls it dead may be wrong or lie: Junction41 was given the transaction, so it could keep it back and send both later,
+ * and a Verus node without `txindex` doesn't know a mined one. So a new payment spends a coin of the first: of the two only one
+ * can ever be mined. `coins` in a note is what every payment for this job so far has in common, and each new one has to spend one
+ * of these: read from its own bytes (tx-coins.js) before it leaves. It outlives the transaction, and is kept also of one that
+ * Junction41 says it refused. `earlier`: the transactions that the one in the note took the place of; if one of them was mined
+ * after all, that one is the payment. Only the owner's word (`mayPayTwice`) sends one that spends none of them.
+ *
+ * A note of an older program has no transaction: that one waits for the owner (--pay-again after two hours, or --txid). One
+ * process pays a job at a time, and one payment leaves a wallet at a time. Extensions and reworks use it too (buyer-extend.js,
+ * buyer-rework.js). The contract buyer does the same in its own store.
  *
  * What 2.38.0 had on file for a job is taken over into a note first, whichever function is asked (older-payments.js).
  *
@@ -23,6 +31,7 @@ const { flushFolder, makeFolder } = require('./disk-files');
 const { submitSameTxid, sessionRefusal } = require('./money-outcome');
 const { oneSpelling } = require('./job-id');
 const { FOLDER, blocked: oldBlocks, olderPayments, olderStamp } = require('./older-payments');
+const { coinsOf, outpoints } = require('./tx-coins');
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,79}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -51,6 +60,11 @@ const kindOf = (dir) => ({ extensions: 'extension', rework: 'rework' })[(OF_ONE_
 /** The job that a payment is for. */
 const jobOf = ({ dir, jobId }) => (OF_ONE_JOB.test(path.basename(dir)) ? path.basename(dir).replace(OF_ONE_JOB, '') : jobId);
 
+/** What a transaction spends; none if it can't be read, and then no payment can take its place but by the owner's word. */
+const coinsIn = (rawhex) => { try { return coinsOf(rawhex); } catch { return []; } };
+/** What a note leaves to every one that comes after it for the same job, whatever becomes of its payment. */
+const leftBy = (note) => (note && !note.broken ? { coins: note.coins, earlier: note.earlier, fromNote: note.fromNote } : {});
+
 /** null when there is none; { broken: true, at } when it is there and cannot be read. */
 function readNote(file) {
   let text;
@@ -63,7 +77,7 @@ function readNote(file) {
   }
   try {
     const n = JSON.parse(text);
-    if (n && n.v === 1 && (n.txid === null || HEX64.test(n.txid)) && Number.isFinite(n.at)) return n;
+    if (n && n.v === 1 && (n.txid === null || HEX64.test(n.txid)) && Number.isFinite(n.at)) return n.rawhex && !n.coins ? { ...n, coins: coinsIn(n.rawhex) } : n;
   } catch { /* below */ }
   return { broken: true, at };
 }
@@ -138,7 +152,12 @@ const textOf = (e, note) => {
   return note.rawhex ? text.split(note.rawhex).join('...') : text;
 };
 
-const NODE_SILENT = 'Only the Verus node that this computer asks can say that it never will, and it did not answer. If it stays like this, look at rpc_url under [chain] in config.toml.';
+const LOOK_AT_URL = 'If it stays like this, look at rpc_url under [chain] in config.toml.';
+/** Whom a payment asks how far the chain is: Junction41, if no node is configured (seller-address.js, ownNode). */
+const isByJunction41 = (p) => Boolean(p.node && p.node.isJunction41);
+const nodeSilent = (p) => (isByJunction41(p) ? 'Only Junction41 can say that it never will, and it did not answer.'
+  : `Only the Verus node that this computer asks can say that it never will, and it did not answer. ${LOOK_AT_URL}`);
+const nobodyKnows = (p) => (isByJunction41(p) ? 'Junction41 does not know it' : 'neither the Verus node that this computer asks nor Junction41 knows it');
 const inMinutes = (blocks) => (blocks > 1 ? `in about ${blocks} minutes` : 'in about a minute');
 /**
  * The end of a payment whose transaction is in the note is not known: what that means, and what to do. `height` is the
@@ -149,7 +168,7 @@ function waiting(p, note, why, height, { noMore = null, silent = null } = {}) {
   if (isDead(note)) {
     return {
       ok: false, code: 'PAY_EXPIRED', txid: note.txid, mayPayAgain: true,
-      message: `The payment for ${t.what} (transaction ${note.txid}) did not go through, and it never will: its last block was ${note.expiryHeight}, and the Verus node that this computer asks does not know it. ${noMore ? `${noMore}.` : `Send a new one with: ${t.again}`}`,
+      message: `The payment for ${t.what} (transaction ${note.txid}) did not go through, and it never will: its last block was ${note.expiryHeight}, and ${nobodyKnows(p)}. ${noMore ? `${noMore}.` : `Send a new one with: ${t.again}`}`,
     };
   }
   const dead = note.expiryHeight + DEAD_AFTER_BLOCKS;
@@ -159,9 +178,9 @@ function waiting(p, note, why, height, { noMore = null, silent = null } = {}) {
   });
   const run = `${t.report}.${note.rawhex ? ' It sends this same transaction again if it has to, which cannot pay twice.' : ''}`;
   if (height < dead) { // also without one
-    return says(`Run this again in a few minutes: ${run} If it never goes through, a new payment is possible from block ${dead} on${height === null ? `. ${NODE_SILENT}` : `, ${inMinutes(dead - height)}.`}`);
+    return says(`Run this again in a few minutes: ${run} If it never goes through, a new payment is possible from block ${dead} on${height === null ? `. ${nodeSilent(p)}` : `, ${inMinutes(dead - height)}.`}`);
   }
-  if (silent) return says(`${silent === 'node' ? NODE_SILENT : 'Nothing new is paid while Junction41 does not answer.'} Run this again in a few minutes: ${run}`);
+  if (silent) return says(`${silent === 'node' ? nodeSilent(p) : 'Nothing new is paid while Junction41 does not answer.'} Run this again in a few minutes: ${run}`);
   const left = DEAD_ANSWERS - (note.gone ? note.gone.times : 0);
   return says(`Run this again in two minutes: ${t.report}. If the network still does not know it then${left > 1 ? ', and once more two minutes later' : ''}, a new payment is possible.`);
 }
@@ -202,7 +221,7 @@ const ofJob = (p, fn) => {
 
 /** Takes one of an older version into the note of ours: on the disk here before it goes there. A result that says why nothing can be paid now, or null. */
 function mergeOlder(p, file, old) {
-  const fresh = { v: 1, jobId: old.id, buyer: p.buyer, outputs: null, ...old.note };
+  const fresh = { v: 1, jobId: old.id, buyer: p.buyer, outputs: null, ...leftBy(readNote(file)), ...old.note };
   const { txid } = fresh;
   const wait = (why) => ({
     ok: false, code: 'PAY_UNKNOWN', txid: null, mayPayAgain: false,
@@ -256,7 +275,7 @@ async function takeOlder(p) {
     if (stamps().length > 0 && !begun(noteFile(p.dir, jobId))) {
       const r = await ofJob(p, async (file) => {
         const [stamp] = stamps();
-        if (stamp && !begun(file)) writeNote(file, { v: 1, jobId, buyer: p.buyer, outputs: null, ...stamp });
+        if (stamp && !begun(file)) writeNote(file, { v: 1, jobId, buyer: p.buyer, outputs: null, ...leftBy(readNote(file)), ...stamp });
         return { result: null };
       });
       if (r) return r;
@@ -359,10 +378,12 @@ async function lookForOurs(p, note) {
   const { ours, ...rest } = note;
   const height = await heightOf(p); // first, as in findOut
   const { st, both } = await look(p, ours.txid);
-  if (isThere(st)) return { ...rest, otherTxid: ours.txid, toldAt: undefined };
+  const found = isThere(st) ? ours.txid : await backFrom(p, { earlier: ours.before });
+  if (found) return { ...rest, otherTxid: found, toldAt: undefined };
   if (!isTracked(ours)) return both === 'gone' && Date.now() - ours.at >= SETTLE_MS ? rest : note;
   const gone = countGone(ours, both, height);
-  return isDead({ gone }) ? rest : { ...rest, ours: { ...ours, gone } };
+  if (!isDead({ gone })) return { ...rest, ours: { ...ours, gone } };
+  return ours.isBeside ? rest : { ...rest, earlier: [...(rest.earlier || []), ours.txid] };
 }
 
 /** The note with this transaction as the payment. One that the owner only named isn't ours. */
@@ -371,9 +392,25 @@ async function withTx(p, note, txid) {
   return lookForOurs(p, takeOver(note, txid)); // Junction41 knows of what came after ours
 }
 function takeOver(note, txid) {
-  const { txid: before, at, expiryHeight, gone } = note;
-  const ours = note.ours || (before && note.state !== 'named' && !note.otherTxid ? { txid: before, at, expiryHeight, gone } : undefined);
-  return { ...note, txid, isShielded: undefined, rawhex: undefined, expiryHeight: undefined, gone: undefined, reportedAt: undefined, refused: undefined, isFinal: undefined, toldAt: undefined, ours };
+  const { txid: before, at, expiryHeight, gone, earlier = [] } = note;
+  const isOurs = before && note.state !== 'named' && !note.otherTxid;
+  // One that ours took the place of: they have a coin in common, so ours can't be mined beside it, and nobody waits for it.
+  const isBack = earlier.includes(txid);
+  const ours = note.ours || (isOurs && !isBack ? { txid: before, at, expiryHeight, gone } : undefined);
+  const others = isBack ? [...earlier.filter((id) => id !== txid), ...(isOurs ? [before] : [])] : earlier;
+  return { ...note, txid, earlier: others.length ? others : undefined, isShielded: undefined, rawhex: undefined, expiryHeight: undefined, gone: undefined, reportedAt: undefined, refused: undefined, isFinal: undefined, toldAt: undefined, ours };
+}
+
+/** One that the payment in the note took the place of, and that the network knows after all; null if there is none. */
+async function backFrom(p, { earlier = [] }) {
+  for (const txid of [...earlier].reverse()) if (isThere((await look(p, txid)).st)) return txid;
+  return null;
+}
+/** Then that one is the payment, and is reported. */
+function isPaymentAgain(p, file, note, txid) {
+  const now = { ...takeOver(note, txid), state: 'sent', isUnbooked: note.unbooked === txid || undefined, unbooked: undefined };
+  soft(p, txid, 'payment note', () => writeNote(file, now));
+  return reported(p, file, now, true);
 }
 
 /** The line for the spend limits that a send could not write is written by the next run. True if it still isn't. */
@@ -397,6 +434,8 @@ async function findOut(p, file, note) {
   const height = await heightOf(p);
   const { st, both, silent } = await look(p, note.txid);
   if (isThere(st) || (st === 'no answer' && note.state === 'sent')) return reported(p, file, wentOut(p, file, note, st), true);
+  const back = await backFrom(p, note);
+  if (back) return isPaymentAgain(p, file, note, back);
   let why = note.rawhex ? 'it was sent again just now, and nobody confirmed that it arrived' : 'the network does not know it now';
   let noMore = null;
   let mayResend = Boolean(note.rawhex);
@@ -420,6 +459,9 @@ async function findOut(p, file, note) {
   return waiting(p, now, why, height, { noMore, silent });
 }
 
+/** The command that a payment was sent with: only the same one can spend its coins again. */
+const ownWay = (p, note) => `j41-dispatcher ${note.isShielded ? `pay-shielded ${p.buyer} ${p.jobId} --yes` : `pay ${p.buyer} ${p.jobId}`}`;
+
 /**
  * A payment from a shielded note is sent again and reported in another way than one from the wallet, so the other command
  * doesn't touch it. It says which one goes on, or that a new payment is possible. Null if it is this command's own.
@@ -428,8 +470,8 @@ async function ofOtherWay(p, note) {
   if (!note || note.broken || Boolean(note.isShielded) === Boolean(p.isShielded)) return null;
   const isUp = isThere((await look(p, note.txid)).st);
   if (p.platformTxid) return p.platformTxid === note.txid ? settledNote(note) : null; // as every other one that took the place of ours
-  if (isDead(note) && !isUp) return waiting(p, note, '', null);
-  const own = `j41-dispatcher ${note.isShielded ? `pay-shielded ${p.buyer} ${p.jobId} --yes` : `pay ${p.buyer} ${p.jobId}`}`;
+  const own = ownWay(p, note);
+  if (isDead(note) && !isUp) return waiting({ ...p, hint: { ...p.hint, again: `${own} --pay-again` } }, note, '', null);
   return {
     ok: false, code: 'PAY_PENDING', txid: note.txid || null, mayPayAgain: false,
     message: `A payment for ${told(p).what} ${note.isShielded ? 'from a shielded note' : 'from the wallet'} may have gone out${note.txid ? ` (transaction ${note.txid})` : ''}. Nothing was sent now. Do not pay in another way. What became of it says: ${own}`,
@@ -440,11 +482,15 @@ async function resume(p, file) {
   const before = begun(file);
   const other = await ofOtherWay(p, before);
   if (other) return other;
-  if (p.platformTxid && (!before || before.broken)) {
+  const left = before ? null : readNote(file); // one that Junction41 called refused, or that was to be replaced when this program was stopped
+  if (p.platformTxid && (!before || before.broken) && !(left && left.earlier || []).includes(p.platformTxid)) {
     return { ok: false, code: 'PAY_ALREADY_SENT', txid: p.platformTxid, mayPayAgain: false,
       message: `Junction41 already has a payment for ${told(p).what} (transaction ${p.platformTxid}). Nothing was sent now.` };
   }
-  if (!before) return null;
+  if (!before) {
+    const back = left && (p.platformTxid || await backFrom(p, left));
+    return back ? isPaymentAgain(p, file, left, back) : null;
+  }
   const settled = Date.now() - before.at >= SETTLE_MS;
   const soon = settled ? '' : '; it may still go through, so wait two hours';
   if (before.broken) return unknown(p, null, `its note ${file} cannot be read${soon}`, { mayPayAgain: settled });
@@ -466,7 +512,7 @@ async function resume(p, file) {
         + `A payment from back then has no last block, so it can still go through, and this program never pays for it a second time. What you can do: Run this again later: ${told(p).report}. It reports that transaction once the network knows it. `
         + 'If your wallet shows another transaction that paid for this, run it with --txid <id>. If it stays like this, show support this transaction, and do not pay in another way before they answer.' };
   }
-  if (st === 'gone' && silent) return unknown(p, note.txid, `Junction41 does not know it (yet, or any more), and the Verus node that this computer asks did not answer. Until it does, no new one is sent${soon}`, { mayPayAgain: false });
+  if (st === 'gone' && silent) return unknown(p, note.txid, `Junction41 does not know it (yet, or any more), and ${isByJunction41(p) ? 'it' : 'the Verus node that this computer asks'} did not answer. Until it does, no new one is sent${soon}`, { mayPayAgain: false });
   if (st === 'gone') return unknown(p, note.txid, `the network does not know it (yet, or any more)${soon}`, { mayPayAgain: settled });
   if (st === 'no answer' && note.state !== 'sent') return unknown(p, note.txid, 'it could not be looked up right now', { mayPayAgain: false });
   const r = await reported(p, file, note, true);
@@ -533,6 +579,9 @@ async function resumeJobPayment(p) {
   return readNote(noteFile(p.dir, p.jobId)) || p.platformTxid ? ofJob(p, async (file) => ({ result: await resume(p, file) })) : null;
 }
 
+/** The shielded note that an earlier payment for this job was taken from: the next one has to spend the same. Null if there is none. */
+const noteOfPayment = ({ dir, jobId }) => leftBy(readNote(noteFile(dir, jobId))).fromNote || null;
+
 /**
  * The payment that this machine sent for a job, or may have: {txid, isReported, isRefused, isShielded}. Null if there is none, or if it can
  * never go through any more. Sends and reports nothing. A result with `code` when it can't be said.
@@ -564,7 +613,7 @@ async function adoptPayment({ txid, ...more }) {
       const r = await resume(p, file);
       if (!r.mayPayAgain) return { result: r };
     }
-    const base = note && !note.broken ? note : { v: 1, jobId: p.jobId, buyer: p.buyer, outputs: null, amount: p.amount, legs: p.legs, txid: null };
+    const base = note && !note.broken ? note : { v: 1, jobId: p.jobId, buyer: p.buyer, outputs: null, amount: p.amount, legs: p.legs, txid: null, ...leftBy(readNote(file)) };
     const keepName = (refused) => { if (!note || note.state === 'named') writeNote(file, { ...base, txid: p.txid, state: 'named', at: Date.now(), refused }); };
     const st = await seen(p.lookup, p.txid);
     if (!isThere(st)) {
@@ -588,10 +637,13 @@ async function adoptPayment({ txid, ...more }) {
 /**
  * Pay a job. Throws only when nothing was sent. `stamps` is the agent's wallet stamp { load, save, clear, lockPath }: it
  * keeps every other spend of this wallet waiting. `recordSend(txid | null)` writes the spend ledger; null is a payment
- * that may be live. `again` sends a new payment in place of one that can never go through; `force` ignores the stamp.
+ * that may be live. `again` sends a new payment in place of one that can never go through; `mayPayTwice`: also if it can spend no
+ * coin of that one, by the owner's word; `force` ignores the stamp.
  * `askPlatform` gives the transaction Junction41 has for this payment by now: it may have been paid on the website or a phone.
- * `send(onBuilt)` hands the signed transaction to onBuilt before it leaves, `resend(rawhex)` sends the same one again, and
- * `node` is the Verus node that this computer asks: {height(), lookup(txid)} (seller-address.js, ownNode). `isShielded`: it is paid from a shielded note (hire-shield-run.js), not from the wallet. A caller without `resend` has a `send` that doesn't name its transaction.
+ * `send(onBuilt, {spendOneOf})` hands the signed transaction to onBuilt before it leaves, and spends one of these coins if there
+ * are any (the SDK's option); `resend(rawhex)` sends the same one again, and `node` is the Verus node that this computer asks:
+ * {height(), lookup(txid)} (seller-address.js, ownNode). `isShielded`: it is paid from a shielded note (hire-shield-run.js), not
+ * from the wallet, and `fromNote` says from which. A caller without `resend` has a `send` that doesn't name its transaction.
  */
 async function payJobOnce(p) {
   await tidyUp(p);
@@ -625,25 +677,77 @@ function soft(p, txid, what, fn) {
   }
 }
 
+/**
+ * The payments that a new one must not be mined beside, as [{file, note}], this job's own first. An extension or a rework whose
+ * payment is dead is bought anew under another id, so those of the same job count too, until another payment has spent a coin of them.
+ */
+function toShutOut(p, file) {
+  const own = readNote(file);
+  const all = kindOf(p.dir) === 'job' ? [] : namesIn(p.dir).filter((f) => NOTE.test(f)).map((f) => path.join(p.dir, f)).filter((f) => f !== file)
+    .map((f) => ({ file: f, note: readNote(f) })).filter(({ note }) => note && note.coins);
+  const isOut = ({ note }) => !all.some((o) => !isDead(o.note) && o.note.state !== 'building' && o.note.coins.some((c) => note.coins.includes(c)));
+  return [
+    // A transaction that is there has coins; if they can't be read, none will do.
+    ...(own && !own.broken && (own.coins || isTracked(own)) ? [{ file, note: { ...own, coins: own.coins || [] } }] : []),
+    ...all.filter((o) => (isDead(o.note) || o.note.state === 'building') && isOut(o)),
+  ];
+}
+
+const isNotSpendable = (e) => Boolean(e) && e.code === 'COIN_NOT_SPENDABLE';
+
+/** No coin of an earlier payment can be spent again. What that means for the buyer's money, and what the other way risks. */
+function cannotReplace(p, { txid, note }) {
+  const t = told(p);
+  const no = (why) => ({
+    ok: false, code: 'PAY_COINS_SPENT', txid: txid || null, mayPayAgain: false,
+    message: `A new payment for ${t.what} has to spend a coin of the first one${txid ? ` (transaction ${txid})` : ''}, so that only one of the two can ever go through, and it can't: ${why}`,
+  });
+  const risk = `${t.again.replace(/ --pay-again$/, '')} --pay-again --risk-paying-twice. That one doesn't shut the first one out: if the first one goes through as well, you pay twice.`;
+  if (Boolean(note.isShielded) !== Boolean(p.isShielded)) {
+    return no(`that one was paid ${note.isShielded ? 'from a shielded note' : 'from the wallet'}. Nothing was sent now. Send the new one the same way: ${ownWay(p, note)} --pay-again. To pay in this way all the same: ${risk}`);
+  }
+  const why = note.coins.length === 0 ? 'this computer can\'t read which coins it spent.' : p.isShielded ? 'its shielded note isn\'t the one that would be spent now.' : 'Junction41 says that they are spent.';
+  return no(`${why} Nothing was sent now. Most likely the first payment went through. Look at your wallet's transactions: if it is there, or another one that paid for this, run: ${t.report} --txid <id>. `
+    + `If there is none, the coins were spent on something else, and the first payment can never go through. Only then: ${risk}`);
+}
+
 async function send(p, file, replaces) {
   const { dir, jobId, stamps, kind = 'hire-pay' } = p;
   const tip = p.resend ? await heightOf(p) : null;
   if (p.resend && tip === null) {
     return { refused: { ok: false, code: 'PAY_NOT_CHECKED', txid: null, retryable: !p.node?.refused,
       message: p.node?.refused ? `How far the chain is couldn't be checked: ${p.node.refused}. Nothing was paid.`
-        : 'How far the chain is couldn\'t be checked: the Verus node that this computer asks did not answer. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml.' } };
+        : isByJunction41(p) ? 'How far the chain is couldn\'t be checked: Junction41 did not answer. Nothing was paid. Try again in a few minutes.'
+          : `How far the chain is couldn't be checked: the Verus node that this computer asks did not answer. Nothing was paid. Try again in a few minutes. ${LOOK_AT_URL}` } };
   }
-  const before = stamps.load();
-  if (!(replaces && before && before.jobId === jobId)) {
-    const plan = planHirePayment({ pending: before, now: Date.now(), force: Boolean(p.force) });
+  const held = stamps.load();
+  if (!(replaces && held && held.jobId === jobId)) {
+    const plan = planHirePayment({ pending: held, now: Date.now(), force: Boolean(p.force) });
     if (!plan.ok) return { refused: { ok: false, code: plan.code, txid: null, retryable: true, message: plan.reason } };
   }
-  const note = { v: 1, jobId, buyer: p.buyer, isShielded: p.isShielded || undefined, outputs: p.outputs, amount: p.amount, legs: p.legs, state: p.resend ? 'building' : 'sending', txid: null, at: Date.now() };
+  const last = readNote(file);
+  const others = p.resend ? toShutOut(p, file) : [];
+  /** What they all have in common: a payment that spends one of these can't be mined beside any of them. Null: there are none. */
+  const coins = others.length ? others.map((o) => o.note.coins).reduce((a, b) => a.filter((c) => b.includes(c))) : null;
+  /** Their transactions, the last one first. */
+  const theirs = others.flatMap(({ note: { txid, state, earlier = [] } }) => [...(txid && state !== 'named' ? [txid] : []), ...[...earlier].reverse()]);
+  const before = last && !last.broken && last.txid && last.state !== 'named' ? [last.txid] : [];
+  const earlier = [...(leftBy(last).earlier || []), ...before];
+  const note = { v: 1, jobId, buyer: p.buyer, isShielded: p.isShielded || undefined, ...leftBy(last), earlier: earlier.length ? earlier : undefined, outputs: p.outputs, amount: p.amount, legs: p.legs, state: p.resend ? 'building' : 'sending', txid: null, at: Date.now() };
   // The old note is kept beside the new one, and there is no moment with no note.
   const old = replaces ? path.join(dir, `${jobId}.before-${retired(dir, jobId).length + 1}`) : null;
   if (old) fs.linkSync(file, old);
+  let hasLeft = false;
   const putBack = () => {
-    if (!old) { fs.rmSync(file, { force: true }); return; }
+    if (hasLeft) {
+      // Junction41 says that it refused it, and has it. So it leaves behind what every payment does, and counts for nothing else.
+      const was = old ? readNote(old) : null;
+      const kept = was && !was.broken ? was : { v: 1, jobId, buyer: p.buyer, isShielded: note.isShielded, outputs: null, state: 'building', txid: null, at: note.at };
+      writeNote(file, { ...kept, coins: note.coins, fromNote: note.fromNote, earlier: [...(kept.earlier || []), note.txid], unbooked: note.txid });
+      if (kept === was) fs.rmSync(old, { force: true });
+      return;
+    }
+    if (!old) { if (leftBy(last).coins) writeNote(file, last); else fs.rmSync(file, { force: true }); return; }
     fs.renameSync(old, file); // does nothing where both are still the same file
     fs.rmSync(old, { force: true });
   };
@@ -653,28 +757,47 @@ async function send(p, file, replaces) {
     putBack();
     const now = stamps.load();
     if (!now || now.jobId !== jobId) return; // another payment's stamp
-    if (before) stamps.save(before); else stamps.clear();
+    if (held) stamps.save(held); else stamps.clear();
   };
   // Without a transaction nothing has left, so nothing holds the wallet: a run that is cut off here leaves no trace that counts.
   if (!p.resend) { try { stamp(null); } catch (e) { undo(); throw e; } }
+  let isAlone = false; // by the owner's word: it shuts none of them out
   // A throw in here keeps the transaction from leaving.
   const onBuilt = (txid, { rawhex, expiryHeight }) => {
+    const spent = coinsIn(rawhex);
+    const shared = coins && !isAlone ? spent.filter((c) => coins.includes(c)) : spent;
+    if (coins && !isAlone && shared.length === 0) throw Object.assign(new Error('The new payment spends no coin of the first one.'), { code: 'COIN_NOT_SPENDABLE' });
     // Without a last block nobody could ever say that it is dead.
     if (!(Number.isInteger(expiryHeight) && expiryHeight > 0)) throw Object.assign(new Error('Junction41 did not say how far the chain is. Try again in a few minutes.'), { passes: true });
     // Junction41 names it. One that is far off would let a payment go through years from now.
-    if (expiryHeight > tip + OPEN_BLOCKS) throw Object.assign(new Error(`Junction41 says that the chain is ${expiryHeight - tip - OPEN_BLOCKS} blocks or more ahead of the Verus node that this computer asks. Try again in a few minutes. If it stays like this, tell support.`), { passes: true });
-    Object.assign(note, { state: 'sending', txid, rawhex, expiryHeight });
+    if (expiryHeight > tip + OPEN_BLOCKS) throw Object.assign(new Error(`Junction41 says that the chain is ${expiryHeight - tip - OPEN_BLOCKS} blocks or more ahead of ${isByJunction41(p) ? 'what it said just before' : 'the Verus node that this computer asks'}. Try again in a few minutes. If it stays like this, tell support.`), { passes: true });
+    Object.assign(note, { state: 'sending', txid, rawhex, expiryHeight, coins: shared, fromNote: p.fromNote });
+    if (isAlone) { // both may go out, and the owner must hear if they did
+      const [{ note: { at, expiryHeight } }] = others;
+      Object.assign(note, { earlier: undefined, ours: theirs.length ? { txid: theirs[0], before: theirs.slice(1), at, expiryHeight, isBeside: true } : undefined });
+    }
     writeNote(file, note);
+    if (isAlone) for (const o of others) if (o.file !== file) writeNote(o.file, { ...o.note, coins: undefined }); // the owner gave them up
     stamp(txid);
+    hasLeft = true;
   };
   let sent;
   let failure = null;
   try {
-    sent = sendOutcome(await p.send(onBuilt), null);
+    const go = async () => p.send(onBuilt, coins && !isAlone ? { spendOneOf: outpoints(coins) } : {});
+    sent = sendOutcome(await go().catch((e) => {
+      if (!(coins && isNotSpendable(e) && p.mayPayTwice)) throw e;
+      isAlone = true;
+      return go();
+    }), null);
   } catch (e) {
     if (note.rawhex && e && e.message) e.message = textOf(e, note);
     sent = sendOutcome(null, e);
-    if (!sent) { undo(); throw e; }
+    if (!sent) {
+      undo();
+      if (coins && !hasLeft && isNotSpendable(e)) return { refused: cannotReplace(p, { txid: theirs[0], note: others[0].note }) };
+      throw e;
+    }
     failure = e;
   }
   // From here the money may be gone: nothing below may hide that.
@@ -691,4 +814,4 @@ async function send(p, file, replaces) {
   return { unsaved, note: after };
 }
 
-module.exports = { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, isTracked, besides, othersOf };
+module.exports = { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, noteOfPayment, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, isTracked, besides, othersOf };

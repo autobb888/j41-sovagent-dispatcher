@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const bs58check = require('bs58check');
 const { paidByNow } = require('../src/hire-pay');
+const { coinsOf } = require('../src/tx-coins');
 const { RED, HOUR, READY_BY, setUp, jobsOf, hitsOf, filesOf, stateOf, buy, pay, paymentsOf } = require('./helpers/sale-buyer');
 const { deliver, owedBack, newIdentity, FEE_ADDRESS } = require('./helpers/sale-world');
 
@@ -786,10 +787,34 @@ test('a payment that can never go through any more: a new one only with --pay-ag
   assert.deepEqual(codes, ['PAY_UNKNOWN', 'PAY_UNKNOWN', 'PAY_UNKNOWN', 'PAY_EXPIRED']);
   assert.equal(paymentsOf(world).length, 1);
   network.confirmations = 1;
+  // The new one has to spend a coin of the first. While there is none, nothing is sent, and the person hears it at once.
+  const coins = network.coins.splice(0, 1, '88'.repeat(32));
+  const spent = await pay(world, id, { payAgain: true });
+  assert.deepEqual([spent.result.ok, spent.result.code, spent.naps, paymentsOf(world).length], [false, 'PAY_COINS_SPENT', [], 1], spent.result.message);
+  assert.match(spent.result.message, /Nothing was sent now\. Most likely the first payment went through\..*--risk-paying-twice/s);
+  network.coins.push(...coins);
   const gates = [];
   const { result, asked } = await pay(world, id, { payAgain: true, gate: (g) => { gates.push(g.jobPrice); return { allowed: true }; } });
   assert.deepEqual([result.code, asked.length, paymentsOf(world).length, gates], ['PAID', 1, 2, [0.026]], result.message);
   assert.notEqual(result.txid, txid);
+  const [first, second] = [0, -1].map((n) => coinsOf(network.broadcasts.at(n)));
+  assert.ok(second.some((coin) => first.includes(coin)), 'of the two only one can be mined');
+});
+
+test('at the owner\'s word a new payment for data is sent with other coins', async (t) => {
+  const { world, id, payment, network, txid } = await paying(t);
+  network.txs.clear();
+  Object.assign(payment, { txid: null, platformFeeTxid: null });
+  network.refuses = (asked) => asked === txid;
+  const { expiryHeight } = noteOf(world, id);
+  for (const past of [10, 11, 12]) {
+    world.identities.height = expiryHeight + past;
+    await pay(world, id);
+  }
+  network.confirmations = 1;
+  network.coins = ['88'.repeat(32)];
+  const { result } = await pay(world, id, { payAgain: true, mayPayTwice: true });
+  assert.deepEqual([result.code, coinsOf(network.broadcasts.at(-1))], ['PAID', [`${'88'.repeat(32)}:0`]], result.message);
 });
 
 test('a payment that never arrives for an order that ends meanwhile: then that is over, and the same `hire` orders anew', async (t) => {

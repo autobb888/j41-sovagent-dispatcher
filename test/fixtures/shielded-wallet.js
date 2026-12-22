@@ -3,6 +3,8 @@
 // lightwalletd that is the fake Junction41 (POST /lwd). What is planned, checked, noted and reported is the command's own.
 const Module = require('node:module');
 const real = Module._load;
+const { createHash } = require('node:crypto');
+const { rawTx } = require('../helpers/raw-tx');
 const HEX = 'ab'.repeat(43);
 class LightwalletdClient {
   async getLatestHeight() { return Number(process.env.LWD_HEIGHT || 1000); }
@@ -15,13 +17,14 @@ class LightwalletdClient {
 const sapling = {
   verifyCanonicalParams: async () => {},
   deriveSaplingAccount: async () => ({ extskHex: 'cd'.repeat(169) }),
-  // The outputs can be read from it, and no two of them are the same.
-  buildShieldedSpend: async (_lwd, _prove, { transparentOutputs }) => ({ hex: Buffer.from(JSON.stringify({ outs: transparentOutputs.map((o) => [o.scriptHex, String(o.valueSats)]), at: process.hrtime.bigint().toString() })).toString('hex') }),
+  // It spends the note it is told to. The outputs can be read from what comes behind it, and no two of them are the same.
+  buildShieldedSpend: async (_lwd, _prove, { note, transparentOutputs, expiryHeight }) => ({ hex: rawTx({ notes: [createHash('sha256').update(`${note.txid}:${note.outputIndex}`).digest('hex')], last: expiryHeight }).rawhex + Buffer.from(JSON.stringify({ outs: transparentOutputs.map((o) => [o.scriptHex, String(o.valueSats)]), at: process.hrtime.bigint().toString() })).toString('hex') }),
 };
 const fakes = {
   './shield-live': (m) => ({
     ...m, readStoredAccount: () => ({ seedHex: 'ef'.repeat(64) }), ensureParams: async () => ({ ok: true }), readParams: () => ({}),
-    scanNotes: async () => ({ notes: [{ txid: '11'.repeat(32), outputIndex: 1, valueSats: 900_000_000, height: 4 }] }),
+    // NOTES: their numbers. The wallet takes the smallest that is enough, and that is the first.
+    scanNotes: async () => ({ notes: [...(process.env.NOTES || '1')].map((n, i) => ({ txid: n.repeat(64), outputIndex: 1, valueSats: 900_000_000 + i, height: 4 })) }),
     loadLibrary: async () => ({ sapling, LightwalletdClient }),
   }),
   './z-address-run': (m) => ({ ...m, readLocalZAddress: async () => ({ ok: true, addressHex: HEX, changeAddress: 'zs1testchange', birthdayHeight: 1 }) }),

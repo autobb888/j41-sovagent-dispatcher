@@ -146,7 +146,7 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
  */
 async function runBuyerExtend({
   client, agent, keys, jobId, amount, reason, buyerAgentId,
-  pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, txid: foundTxid,
+  pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, mayPayTwice = false, txid: foundTxid,
   payeeFor, node, say = null, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
   gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
@@ -171,7 +171,7 @@ async function runBuyerExtend({
     ok: true, jobId: job.id, extensionId: ext.id, amount: Number(ext.amount), gpu, paid: false, txid: null, outputs: [], pending: false, ...extra,
   });
   const send = typeof sendMultiPayment === 'function' ? sendMultiPayment
-    : (agent && typeof agent.sendMultiPayment === 'function' ? (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }) : null);
+    : (agent && typeof agent.sendMultiPayment === 'function' ? (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }) : null);
   if (pay && !send) return refuse('EXTEND_FAILED', 'No sendMultiPayment available to pay the extension.');
   if (pay && (typeof client.getExtensions !== 'function' || typeof client.payExtension !== 'function')) {
     return refuse('EXTEND_FAILED', 'This client cannot pay an extension.');
@@ -346,7 +346,7 @@ async function runBuyerExtend({
       const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attemptsOn: (e) => attemptsOf(notesDir, e.id) });
       if (denied) return refuse(denied.code, denied.message, ext, { retryable: denied.retryable });
     }
-    const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, send: (onBuilt) => send(outputs, onBuilt) });
+    const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, mayPayTwice, send: (onBuilt, more) => send(outputs, onBuilt, more) });
     if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable, ...(sent.recorded === undefined ? {} : { recorded: sent.recorded }) });
     const done = paidResult(ext, outputs, sent.txid, sent.resumed ? { resumed: true } : {});
     if (wait && typeof waitUnlink === 'function') {

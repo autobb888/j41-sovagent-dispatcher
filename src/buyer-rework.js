@@ -156,7 +156,7 @@ function invoiceOutputs(job, invoice, legs) {
  * { ok: true, cancelled: true }, or { ok: false, code, message, … }.
  */
 async function runBuyerPayRework({
-  client, agent, keys, jobId, buyerAgentId, yes = false, autonomous = false, payAgain = false, force = false, txid: foundTxid,
+  client, agent, keys, jobId, buyerAgentId, yes = false, autonomous = false, payAgain = false, mayPayTwice = false, force = false, txid: foundTxid,
   payeeFor, node, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
 }) {
   let job;
@@ -167,7 +167,7 @@ async function runBuyerPayRework({
     jobId: job.id, ...(id ? { extensionId: id } : {}), txid: r.txid || null, ...(r.status ? { status: r.status } : {}), retryable: Boolean(r.retryable),
     ...(r.recorded === undefined ? {} : { recorded: r.recorded }), ...othersOf(r), ...extra,
   });
-  const send = sendMultiPayment || (agent && typeof agent.sendMultiPayment === 'function' ? (outputs, onBuilt) => agent.sendMultiPayment(outputs, { onBuilt }) : null);
+  const send = sendMultiPayment || (agent && typeof agent.sendMultiPayment === 'function' ? (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }) : null);
   if (!send || typeof client.payExtension !== 'function') return refuse({ code: 'REWORK_PAY_FAILED', message: 'This client cannot pay a rework.' });
 
   const command = `j41-dispatcher pay-rework ${buyerAgentId} ${job.id}`;
@@ -253,7 +253,7 @@ async function runBuyerPayRework({
   }
   try {
     if (freeWallet) await freeWallet();
-    const sent = await payJobOnce({ ...partsOf(id, { ...plan, legs }), again: payAgain, send: (onBuilt) => send(plan.outputs, onBuilt) });
+    const sent = await payJobOnce({ ...partsOf(id, { ...plan, legs }), again: payAgain, mayPayTwice, send: (onBuilt, more) => send(plan.outputs, onBuilt, more) });
     return sent.ok ? paid(id, { ...plan, legs }, sent) : refuse(sent, id);
   } catch (e) { return thrown(e, id, 'Nothing was sent: '); }
 }

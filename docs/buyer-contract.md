@@ -224,7 +224,8 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | Code | When |
 |---|---|
 | `PAY_UNKNOWN` | it may have gone out. Don't pay in another way; run the same command again in a few minutes. The message names the block from which on a new payment is possible |
-| `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the Verus node that this computer asks (`rpc_url` under `[chain]`) and Junction41 both said three times, at different heights, that they don't know it. `--pay-again` sends a new one |
+| `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the Verus node that this computer asks (`rpc_url` under `[chain]`) and Junction41 both said three times, at different heights, that they don't know it. `--pay-again` sends a new one. Without such a node (mainnet, with no `rpc_url`) Junction41 alone says it |
+| `PAY_COINS_SPENT` | `--pay-again`, but no coin of the first payment can be spent any more. Nothing was sent. Most likely the first one went through: look in the wallet, and report it with `--txid <id>`. See below |
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
 | `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
@@ -237,7 +238,13 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_FEE_ADDRESS` | the fee is for an address that this computer doesn't know (`fee_address` under `[platform]`). Nothing was paid |
 | `PAY_NOT_CHECKED` | that node (`rpc_url` under `[chain]`) didn't say who the seller is, or how far the chain is. Nothing was paid: with `retryable: true` run `pay` or `extend` again in a few minutes, else set `rpc_url` first |
 
-`--pay-again` before that sends nothing new, and neither does it while that node or Junction41 doesn't answer. Only for a payment that was started with an older version, which didn't keep
+`--pay-again` spends a coin of the first payment again. So of the two only one can ever go through, also if that node or
+Junction41 was wrong about the first. If no such coin is left, the answer is `PAY_COINS_SPENT`. When the wallet doesn't show
+the first payment either, its coins went somewhere else, and `--pay-again --risk-paying-twice` pays with other coins. That
+one doesn't shut the first one out: if the first goes through after all, you pay twice. A program that pays on its own must
+not add it; ask the owner.
+
+`--pay-again` before `PAY_EXPIRED` sends nothing new, and neither does it while that node or Junction41 doesn't answer. Only for a payment that was started with an older version, which didn't keep
 its transaction, it sends a new one after two hours: look in the wallet first. One that 2.38.0 sent, with its transaction, is
 never paid again (`PAY_UNKNOWN` while the network doesn't know it): it has no last block, so it can still go through. Run the
 command again later, or report the transaction that your wallet shows with `--txid`. If it stays like that, ask support.
