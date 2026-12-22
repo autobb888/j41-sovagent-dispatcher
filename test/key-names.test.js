@@ -206,3 +206,30 @@ test('what a person reads for a key: today\'s words for the old names, the new n
   assert.deepEqual([VDXF_KEYS.workspace.capability, PARENT_KEYS.workspace].map((k) => [offersJailbox({ [k]: ['00'] }, 'verustest'), offersJailbox({ [k]: ['00'] }, 'verus')]), [[true, false], [true, false]]);
   assert.equal(offersJailbox({}, 'verustest'), false);
 });
+
+test('the record of a finished job goes under the names of the identity, on mainnet too', async () => {
+  // The witness's signature is not what this is about: it is good here.
+  const sdk = require.resolve('@junction41/sovagent-sdk/dist/index.js');
+  const file = require.resolve('../src/broker-executors');
+  const real = require(sdk);
+  delete require.cache[file];
+  require.cache[sdk].exports = new Proxy(real, { get: (t, name) => (name === 'verifyWitness' ? async () => ({ verified: true }) : t[name]) });
+  const { jobCompletionUpdateExecutor } = require(file);
+  require.cache[sdk].exports = real;
+  delete require.cache[file];
+
+  const job = { jobHash: 'ab', buyerVerusId: 'iBuyer', sellerVerusId: 'iSeller', status: 'completed' };
+  const written = async (network, content) => {
+    const key = keyOf({ wif: g.goldenWif(network), network });
+    const sent = [];
+    const client = {
+      getJobWitness: async () => ({ record: job, witness: { signature: 'AA==' } }), getIdentityRaw: async () => ({ data: realIdentityData(content, key) }),
+      getUtxos: async () => utxosFor(key), getChainInfo: async () => ({ blockHeight: 100 }), broadcast: async (hex) => { sent.push(hex); return { txid: 'ab' }; },
+    };
+    await jobCompletionUpdateExecutor({ getClient: async () => client })({ jobRecord: { jobHash: 'ab' } }, { key, jobId: 'job-1', getJob: async () => job });
+    return Object.keys(contentOf(sent[0], network)).filter((k) => !Object.hasOwn(content, k));
+  };
+  assert.deepEqual(await written('verustest', HELD), [at('record.job', 'before')]);
+  assert.deepEqual(await written('verustest', inNew(HELD)), [at('record.job')]);
+  assert.deepEqual(await written('verus', {}), [at('record.job', 'new', 'verus')]);
+});
