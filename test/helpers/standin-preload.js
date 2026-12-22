@@ -70,12 +70,13 @@ if (role === 'worker' && process.env.J41_STANDIN_OLD_WORKER === '1') {
   };
 }
 
-// In Docker a worker reads its messages every 2 s: a SIGTERM that comes with the stop is always first.
+// In Docker a worker reads its messages every 2 s, and the word comes after other work of the stop: here
+// it comes too late, so only the mark in the job folder tells a worker that is sent SIGTERM.
 if (role === 'worker') {
   const emit = process.emit;
   process.emit = function (event, msg, ...rest) {
     if (event === 'message' && msg && msg.type === 'set_aside' && fs.existsSync(`${process.env.HOME}/messages-late`)) {
-      setTimeout(() => emit.call(this, event, msg, ...rest), 2000);
+      setTimeout(() => emit.call(this, event, msg, ...rest), 8000);
       return true;
     }
     return emit.call(this, event, msg, ...rest);

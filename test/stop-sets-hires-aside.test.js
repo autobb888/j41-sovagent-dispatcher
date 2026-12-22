@@ -406,35 +406,42 @@ test('a worker sent SIGTERM although nothing sets the hire aside ends as before:
   await until('the attestation', () => s.calls('submitAttestation').length > 0, 15000);
 });
 
-test('a second signal, and the way to the model breaks while the last answer is written: the message stays open and is answered at the next start', async (t) => {
-  const { s, d } = await live();
-  t.after(() => s.close());
-  s.st.modelHold = 'slow';
-  const m = s.buyerSays(A, 'slow');
-  await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'slow'));
-  d.child.kill('SIGTERM');
-  await until('the hire on disk', () => parked(s).length, 5000);
-  d.child.kill('SIGTERM');
-  await d.exit;
-  s.st.modelCut = true;
-  s.st.modelHold = null;
-  const journal = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'jobs', A, 'answered.json'), 'utf8'));
-  await until('the worker to leave', () => !s.workers().length, 60000);
-  assert.ok(!journal().answered.includes(m.id), 'it is not noted as answered');
-  s.st.modelCut = false;
-  await s.start();
-  await answered(s, A, 'slow');
-  assert.strictEqual(answersTo(s, A, 'slow'), 1);
-  untouched(s, A);
-});
+for (const [how, broken] of [['is cut', 'modelCut'], ['answers with an error', 'modelBad']]) {
+  test(`a second signal, and the way to the model ${how} while the last answer is written: the message stays open and is answered at the next start`, async (t) => {
+    const { s, d } = await live();
+    t.after(() => s.close());
+    s.st.modelHold = 'slow';
+    const m = s.buyerSays(A, 'slow');
+    await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'slow'));
+    d.child.kill('SIGTERM');
+    await until('the hire on disk', () => parked(s).length, 5000);
+    d.child.kill('SIGTERM');
+    await d.exit;
+    s.st[broken] = true;
+    s.st.modelHold = null;
+    const journal = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'jobs', A, 'answered.json'), 'utf8'));
+    await until('the worker to leave', () => !s.workers().length, 60000);
+    assert.ok(!journal().answered.includes(m.id), 'it is not noted as answered');
+    s.st[broken] = false;
+    assert.ok(!s.seller(A).some((x) => /experienced an issue/.test(x)), 'no apology for a message that is still to be answered');
+    await s.start();
+    await answered(s, A, 'slow');
+    assert.strictEqual(answersTo(s, A, 'slow'), 1);
+    untouched(s, A);
+  });
+}
 
 test("the seller's clock is an hour ahead: what the buyer writes in the break is answered", async (t) => {
-  const { s, d } = await live({ clockBehindMs: 3600000 });
+  let { s, d } = await live({ clockBehindMs: 3600000 });
   t.after(() => s.close());
-  await d.stop();
-  s.buyerSays(A, 'early in the break');
-  await s.start();
-  await answered(s, A, 'early in the break');
-  assert.strictEqual(answersTo(s, A, 'early in the break'), 1);
+  for (const text of ['the first thing they write', 'the second']) {
+    await d.stop();
+    s.buyerSays(A, text);
+    d = await s.start();
+    await answered(s, A, text);
+    assert.strictEqual(answersTo(s, A, text), 1);
+    assert.ok(s.read(`jobs/${A}/answered.json`).newest, 'so the next look-back need not begin with the hire');
+  }
+  assert.strictEqual(answersTo(s, A, 'the first thing they write'), 1);
   untouched(s, A);
 });

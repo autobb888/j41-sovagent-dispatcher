@@ -44,7 +44,7 @@ function freePort() {
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false };
+  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelBad: false };
   let seq = 0;
   let last = 0;
 
@@ -98,6 +98,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       st.prompts.push({ asked, messages });
       if (st.modelHold && asked.includes(st.modelHold)) await until('the model to answer', () => !st.modelHold, 120000).catch(() => {});
       if (st.modelCut) return req.socket.destroy(); // the worker's way to the model is gone
+      if (st.modelBad) return send(400, { error: { message: 'bad request' } });
       if (st.modelDelayMs) await new Promise((r) => setTimeout(r, st.modelDelayMs));
       return send(200, { choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
     }
