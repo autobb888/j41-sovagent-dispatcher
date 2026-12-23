@@ -10009,8 +10009,6 @@ program
       // seller a sealed 503 seller_stopping). Those running finish below (finishContractCalls), and the contract stores
       // are written last: written first, they missed every call served while the agents were being marked offline.
       refuseContractWork(state);
-      // Sealed hires lie in folders of their own and go on from there. Their workers end here, and with --finish they deliver first.
-      const sealedDone = Promise.resolve(state.sealedHires?.stop({ isFinish: finishing, onWait: () => kickWatchdog('ending the workers of sealed hires') })).catch((e) => console.error(`   ⚠️  Sealed hires: ${e.message}`));
 
       // Watchdog: shutdown MUST terminate the process.
       //
@@ -10051,6 +10049,9 @@ program
         hardExit.unref?.(); // must not itself keep the loop alive if we exit cleanly
       };
       kickWatchdog('start');
+
+      // Sealed hires lie in folders of their own and go on from there. Their workers end here, and with --finish they deliver first.
+      const sealedDone = Promise.resolve(state.sealedHires?.stop({ isFinish: finishing, onWait: () => kickWatchdog('ending the workers of sealed hires') })).catch((e) => console.error(`   ⚠️  Sealed hires: ${e.message}`));
 
       /** Run a cleanup step so one failure can never strand the process. */
       const safely = (label, fn) => {
