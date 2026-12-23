@@ -9661,7 +9661,8 @@ program
     const modelCheck = require('./model-check.js');
     const startModels = readyAgents
       .filter((a) => modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
-      .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()) }));
+      .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()), lacks: modelCheck.lacksModel(loadAgentConfig(a.id), loadDispatcherConfig()) }));
+    for (const line of modelCheck.missingModelLines(startModels)) console.log(line);
     for (const line of modelCheck.modelsWithoutPriceLines(startModels, cfg.budget.fallback_token_budget)) console.log(line);
     if (cfg.preflight?.llm_check !== false) {
       const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);

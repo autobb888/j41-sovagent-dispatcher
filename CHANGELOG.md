@@ -18,6 +18,7 @@
   longer with the opening one. Behind `webhook` nothing changes: `job_started` has the whole job, and what your backend answers is the greeting.
   If that is already the work, the same text isn't sent a second time.
 - A worker that crashes leaves its notes to the next one: nobody is greeted twice, and no message is answered twice.
+- "No API key configured" stood in every log, also where each sovagent has its own key. `start` now names the sovagents that really have none.
 
 ## 2.41.0 — unreleased: the new key names
 

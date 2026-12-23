@@ -89,11 +89,10 @@ const LLM_CONFIG = resolveLLMConfig();
 const MAX_CONVERSATION_LOG = parseInt(process.env.MAX_CONVERSATION_LOG || '50');
 const MAX_TOOL_ROUNDS = parseInt(process.env.J41_MAX_TOOL_ROUNDS || '10');
 
-if (LLM_CONFIG.usable) {
-  console.log(`[LLM] Provider: ${LLM_CONFIG.provider}, Model: ${LLM_CONFIG.model}, Base: ${LLM_CONFIG.baseUrl}`);
-} else {
-  console.log('[LLM] No API key configured — this executor cannot answer a real job. '
-    + 'Set [provider_keys] in ~/.j41/dispatcher/config.toml (jobs are declined, buyers are not charged).');
+/** For the worker's log. Not on loading: the dispatcher loads this file too, and it knows each sovagent's own settings (missingModelLines). */
+function logModel() {
+  console.log(LLM_CONFIG.usable ? `[LLM] Provider: ${LLM_CONFIG.provider}, Model: ${LLM_CONFIG.model}, Base: ${LLM_CONFIG.baseUrl}`
+    : "[LLM] No API key for this sovagent's model, so it can't answer a hire.");
 }
 
 class LocalLLMExecutor extends Executor {
@@ -109,6 +108,7 @@ class LocalLLMExecutor extends Executor {
   }
 
   async init(job, agent, soulPrompt, options = {}) {
+    logModel();
     this.job = job;
     this.agent = agent;
     this.soulPrompt = soulPrompt;
@@ -564,7 +564,7 @@ function generateTemplateResponse(message, job, soulPrompt) {
 }
 
 module.exports = {
-  LocalLLMExecutor, LLM_PRESETS, LLM_CONFIG, resolveLLMConfig, CHAT_ABORT_MS,
+  LocalLLMExecutor, LLM_PRESETS, LLM_CONFIG, resolveLLMConfig, logModel, CHAT_ABORT_MS,
   buyerVisibleReply,
   labourMaxTokens, LABOUR_MAX_TOKENS_DEFAULT, LABOUR_MAX_TOKENS_CEILING,
   fetchChatCompletions, dropHttp1Agent,

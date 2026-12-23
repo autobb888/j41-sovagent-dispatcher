@@ -25,6 +25,28 @@ function modelOf(agentCfg, dispatcherCfg) {
   return llm && llm.baseUrl && llm.model ? { ...llm, provider: (agentCfg && agentCfg.llmProvider) || dispatcherCfg.llm.provider || '' } : null;
 }
 
+/** What keeps a sovagent from calling its model, as its worker sees it: 'no model', 'no API key for …' or ''. */
+function lacksModel(agentCfg, dispatcherCfg) {
+  const type = agentCfg.executor || dispatcherCfg.executor.type;
+  const llm = resolveAgentLLMConfig(type === 'mcp' ? { ...agentCfg, executor: 'local-llm' } : agentCfg, dispatcherCfg);
+  if (!llm || llm.apiKey) return '';
+  if (!llm.baseUrl || !llm.model) return 'no model';
+  const provider = agentCfg.llmProvider || dispatcherCfg.llm.provider || '';
+  const { LLM_PRESETS } = require('./executors/local-llm.js');
+  return type !== 'mcp' && LLM_PRESETS[provider]?.envKey === '' ? '' : `no API key for ${provider || llm.model}`;
+}
+
+/** The lines of `start` about sovagents that can't call a model. @param {Array<{id: string, lacks: string}>} agents */
+function missingModelLines(agents) {
+  const without = agents.filter((a) => a.lacks);
+  if (without.length === 0) return [];
+  return [
+    ...without.map((a) => `  ⚠️  ${a.id}: ${a.lacks}. It can't answer a hire.`),
+    '     Put it in with the dashboard (Configure Agent Executor), or the key under [provider_keys] in config.toml. A model of your own that',
+    '     needs no key: llmProvider "custom".',
+  ];
+}
+
 /**
  * The lines of `start` about models that aren't in the price table.
  * @param {Array<{id: string, model: {model: string, provider: string}|null}>} agents
@@ -129,5 +151,5 @@ function createModelWatch({ state, modelOfAgent, takeOff, putBack, sellsMore = (
 
 module.exports = {
   modelVerdict, createModelWatch, modelGoneText, RECHECK_GONE_MS, isLabour,
-  answersWithModel, modelOf, modelsWithoutPriceLines,
+  answersWithModel, modelOf, lacksModel, missingModelLines, modelsWithoutPriceLines,
 };

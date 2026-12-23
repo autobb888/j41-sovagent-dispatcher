@@ -136,7 +136,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     `exec '${process.execPath}' -r '${PRELOAD}' "$@"`, '',
   ].join('\n'), { mode: 0o755 });
 
-  for (const a of recs) {
+  for (const [i, a] of recs.entries()) {
     const keys = generateKeypair('verustest');
     const d = path.join(dir, 'agents', a.id);
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -144,7 +144,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     fs.writeFileSync(path.join(d, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
     fs.writeFileSync(path.join(d, 'SOUL.md'), 'You write haiku.\n');
     const how = webhook ? { executor: 'webhook', executorUrl: `${url}/backend` } : {};
-    fs.writeFileSync(path.join(d, 'agent-config.json'), JSON.stringify({ llmBaseUrl: `${url}/v1`, llmModel: 'stand-in', llmApiKey: 'none', ...how }), { mode: 0o600 });
+    fs.writeFileSync(path.join(d, 'agent-config.json'), JSON.stringify({ llmBaseUrl: `${url}/v1`, llmModel: 'stand-in', llmApiKey: 'none', ...how, ...agents[i].config }), { mode: 0o600 });
   }
   fs.writeFileSync(path.join(home, '.j41', 'dispatcher-security-initialized'), 'stand-in');
 

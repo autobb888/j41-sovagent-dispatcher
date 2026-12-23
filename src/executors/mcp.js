@@ -19,7 +19,7 @@
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Executor } = require('./base.js');
-const { resolveLLMConfig } = require('./local-llm.js');
+const { resolveLLMConfig, logModel } = require('./local-llm.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { plainLines } = require('./greeting');
 
@@ -56,6 +56,7 @@ class MCPExecutor extends Executor {
       throw new Error('LLM API key is required for mcp executor (LLM drives tool selection). Set J41_LLM_PROVIDER + the provider key, or J41_LLM_API_KEY.');
     }
 
+    logModel();
     this.job = job;
     this.transport = MCP_COMMAND ? 'stdio' : 'http';
 
