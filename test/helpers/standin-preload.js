@@ -23,7 +23,11 @@ async function rpc(who, method, args) {
   return body.result;
 }
 
-const FORWARD = ['getJob', 'getMyJobs', 'getChatMessages', 'acceptJob', 'deliverJob', 'confirmWorkerAttached',
+// The Verus node of the testnet, which the dispatcher asks for a buyer's keys: the stand-in answers for it.
+const { fetch: fetchReally } = globalThis;
+globalThis.fetch = (to, ...rest) => fetchReally(String(to).startsWith('https://api.verustest.net') ? `${URL_}/chain` : to, ...rest);
+
+const FORWARD = ['getChainInfo', 'getIdentityHistory', 'getJob', 'getMyJobs', 'getChatMessages', 'acceptJob', 'deliverJob', 'confirmWorkerAttached',
   'reportWorkerAttachFailed', 'submitAttestation', 'getMyServices', 'getAgentServices', 'registerCanary', 'getCanaries', 'deleteCanary'];
 const responses = {};
 for (const m of FORWARD) responses[m] = (args, { agentRec }) => rpc(agentRec && agentRec.iAddress, m, args);

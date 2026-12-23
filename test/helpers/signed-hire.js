@@ -1,0 +1,65 @@
+'use strict';
+/**
+ * A hire as Junction41 shows it, signed by a buyer with a key of their own, and the identity of that buyer on the chain, as a
+ * Verus node and Junction41 give it. For tests of everything that a sovagent takes or starts.
+ */
+const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
+const { createHash } = require('node:crypto');
+const { jobHashOf } = require('../../src/hire-signature');
+const { testKey } = require('./real-identity');
+
+const NETWORK = 'verustest';
+const TIP = 5000;
+const TESTNET = { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' };
+const BUYER = 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x';
+const SELLER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+
+const newBuyer = (iAddress = BUYER) => ({ ...testKey(), iAddress });
+
+/** The job of a hire: `order` is what the buyer signs, `more` is what else Junction41 says of it, or says instead. */
+function signedJob({ buyer, seller = SELLER, form = 'signmessage', signer = buyer, order = {}, ...more }) {
+  const asked = { sellerVerusId: seller, description: 'Translate a page', amount: 2, currency: 'VRSCTEST', timestamp: 1765929600, ...order };
+  const text = buildJobRequestMessage(asked);
+  const signature = form === 'signdata'
+    ? signDatahashOffline({ wif: signer.wif, signerIAddress: signer.iAddress, datahashHex: sha256(text), blockHeight: TIP, network: NETWORK })
+    : signMessage(signer.wif, text, NETWORK);
+  return {
+    id: 'job-1', status: 'requested', buyerVerusId: buyer.iAddress, sellerVerusId: seller, description: asked.description, amount: asked.amount, currency: asked.currency,
+    jobHash: jobHashOf(buyer.iAddress, seller, asked), hire: { text, signature, form }, ...more,
+  };
+}
+
+/** The chain with these identities. `node` is a chain source, `client` has what Junction41 says of it. `asked` counts. */
+function chainOf(...identities) {
+  const chain = { height: TIP, asked: 0, away: null, j41Away: null };
+  const keys = new Map(identities.map((i) => [i.iAddress, { primaryaddresses: [i.address], minimumsignatures: 1, revoked: false }]));
+  chain.setKeys = (iAddress, change) => keys.set(iAddress, { ...keys.get(iAddress), ...change });
+  chain.state = 'configured';
+  chain.node = {
+    describe: () => ({ state: chain.state }),
+    getHeight: async () => { if (chain.away) throw chain.away; return chain.height; },
+    getIdentityAt: async (who, height) => { chain.asked += 1; return keys.has(who) ? { ...keys.get(who), height: 100, atHeight: height } : null; },
+  };
+  /** What a Verus node answers over JSON-RPC. */
+  chain.nodeAnswer = async ({ id, method, params }) => {
+    const answer = { getinfo: () => ({ ...TESTNET, blocks: chain.height }), getblockcount: () => chain.height,
+      getidentity: () => ({ status: 'active', blockheight: 100, identity: { ...keys.get(params[0]), identityaddress: params[0] } }) }[method];
+    return { id, error: null, result: answer() };
+  };
+  chain.client = {
+    getChainInfo: async () => { if (chain.j41Away) throw chain.j41Away; return { blockHeight: chain.height }; },
+    getIdentityHistory: async ({ identity }) => {
+      const is = keys.get(identity);
+      return { data: { history: is ? [{ height: 100, identity: { ...is, flags: is.revoked ? 0x8000 : 0 } }] : [] } };
+    },
+  };
+  return chain;
+}
+
+/** For tests that are about something else (`state.hireChecks`): every hire is what its buyer signed. */
+const AS_SIGNED = { atAccept: async () => ({ ok: true }), atStart: async () => ({ ok: true }) };
+
+module.exports = { AS_SIGNED, newBuyer, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };

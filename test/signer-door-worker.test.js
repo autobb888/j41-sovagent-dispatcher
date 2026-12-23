@@ -44,7 +44,7 @@ test('a worker gets a channel that signs with the handle, and never the key', as
   const cli = require('../src/cli.js');
   const agentInfo = { id: 'agent-1', identity: 'mine@', iAddress: 'i-mine', address: PAIR.address };
   const state = {
-    agents: [agentInfo], available: [], active: new Map(), seen: new Map(), retries: new Map(), agentSessions: new Map(), _lastSentStatus: new Map(), _agentErrors: new Map(),
+    hireChecks: require('./helpers/signed-hire').AS_SIGNED, agents: [agentInfo], available: [], active: new Map(), seen: new Map(), retries: new Map(), agentSessions: new Map(), _lastSentStatus: new Map(), _agentErrors: new Map(),
     _testAgentSession: { client: { getJob: async () => JOB } },
   };
   await cli.startJob(state, JOB, agentInfo).catch((e) => said.push(e.message));

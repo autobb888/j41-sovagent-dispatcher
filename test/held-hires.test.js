@@ -16,6 +16,7 @@ delete process.env.J41_ALLOW_LAN_RENTAL;
 
 const { keyOf } = require('./helpers/key-of');
 const { BUYER } = require('./helpers/refund-fits');
+const { AS_SIGNED } = require('./helpers/signed-hire');
 const { partyOf } = require('../src/job-parties');
 const cfgDir = path.join(TEST_HOME, '.j41', 'dispatcher');
 fs.mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
@@ -86,6 +87,7 @@ function fixture({ job: jobOver = {}, snapshot, platform = {}, getServiceThrows 
     ...jobOver,
   };
   const state = {
+    hireChecks: AS_SIGNED,
     agents: [agentInfo],
     active: new Map(),
     seen: new Map(),
@@ -1649,5 +1651,5 @@ test('whose order it is, is noted before it is taken, by every way that takes on
       assert.equal(nobody.accepted.length, 0, name);
     }
   } finally { out.restore(); }
-  assert.match(out.lines.map((l) => l[1]).join('\n'), /names another buyer for job job-taken-0 than before, so it wasn't accepted/);
+  assert.match(out.lines.map((l) => l[1]).join('\n'), /names another buyer or another order for job job-taken-0 than before, so it wasn't accepted/);
 });

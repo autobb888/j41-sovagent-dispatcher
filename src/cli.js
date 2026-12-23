@@ -42,7 +42,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn } = require('./extension-grant.js');
-const { recheckGateWithListing, noteHeldHire, clearHeldHire, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
+const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
@@ -51,13 +51,15 @@ const { saleStandsAt, openSaleLines } = require('./dataset-sales');
 const { openOrders, createTurns } = require('./job-pages');
 const { APP } = require('./app-id');
 const { createNotices } = require('./seller-notices');
+const { createHireChecks } = require('./hire-signature');
 
-async function deliverDatasetNotice(agent, agentInfo, job) {
+async function deliverDatasetNotice(state, agent, agentInfo, job) {
   const full = await agent.client.getJob(job.id);
   if (isSale(agentInfo, job, full)) return 'wait'; // Junction41 gives the buyer the data itself
   if (!full || !jobPaymentReady(full)) return 'wait';
   if (full.status === 'delivered' || full.status === 'completed' || full.status === 'cancelled' || full.status === 'failed') return 'already';
   if (!full.jobHash) return 'wait';
+  if (await heldAtStart(state, full, agentInfo)) return 'wait';
   const note = 'Dataset hire paid. Run data-open after the review window is open. This notice has no rows and no token. Review while that window is open. complete ends the bearer.';
   const { datasetDeliveryHash } = require('./dataset-terms');
   const deliveryHash = datasetDeliveryHash(full);
@@ -80,7 +82,7 @@ const { whyBlocked: whyOlderBlocks } = require('./older-payments');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
 const AMOUNT_OPTION = 'What you agreed to pay for this job, without the fee. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 asks for more';
-const { sellerTyped, payeeOf, ownNode, keepSeller, shownIdentity } = require('./seller-address');
+const { sellerTyped, payeeOf, ownChain, ownNode, keepSeller, shownIdentity } = require('./seller-address');
 const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
@@ -3353,9 +3355,15 @@ program
           process.exit(1);
         }
       }
+      const who = { id: agentId, identity: keys.identity, iAddress: keys.iAddress };
+      const check = await newHireChecks(ownChain, () => agent.client).atAccept(who, fullJob);
+      if (!check.ok) {
+        console.error(`❌ ${check.code}: ${check.message}. Nothing was signed or accepted.`);
+        process.exit(1);
+      }
       // Say what is being accepted. This command is how an operator accepts a hire the
       // automatic price gate is holding, so it shows the listed price and the gate's answer.
-      for (const line of await acceptJobPriceLines({ job: fullJob, client: agent.client, agentInfo: { id: agentId, identity: keys.identity, iAddress: keys.iAddress } })) {
+      for (const line of await acceptJobPriceLines({ job: fullJob, client: agent.client, agentInfo: who })) {
         console.log(line);
       }
       const timestamp = Math.floor(Date.now() / 1000);
@@ -8907,6 +8915,7 @@ program
                 const jobClient = session._client || session.client;
                 return jobClient.getJob(jobId);
               },
+              mayOpen: (job) => mayOpenModelSession(state, a, job),
               getIdentityKeys: async (id) => {
                 const session = await getAgentSession(state, a);
                 const jobClient = session._client || session.client;
@@ -12269,7 +12278,13 @@ async function respawnReadyResumes(state, deps = {}) {
       continue;
     }
     try {
-      await startJobFn(state, entry.job, findAgent(entry.agentId));
+      const started = await startJobFn(state, entry.job, findAgent(entry.agentId));
+      if (started?.skipped && !state.active.has(entry.job.id)) { // it is held, and says so itself. The others don't wait for it
+        rq.enqueue(state.reactivationQueue, entry);
+        persistReactivationQueue(state.reactivationQueue);
+        failed.add(entry.job.id);
+        continue;
+      }
       // C2: startJobContainer swallows its own boot failures (catch ~6241 logs +
       // returns agent to pool, does NOT rethrow). Verify placement explicitly so a
       // silently-dropped boot doesn't lose the paid job.
@@ -16300,14 +16315,22 @@ function jobOwnsModelWindow(job) {
   return owns(job);
 }
 
-function ensureModelSession(agentId, job) {
+/** Opens the window of a paid model hire, if its buyer signed it. */
+async function ensureModelSession(state, agentInfo, job) {
   if (!jobOwnsModelWindow(job) || !job || !job.id) return;
   if (job.status !== 'in_progress' && job.status !== 'paused') return;
   const allowUnpriced = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
   if (!jobPaymentReady(job, { allowUnpriced })) return;
+  if (!(await mayOpenModelSession(state, agentInfo, job))) return;
   const { createSessionIfAbsent } = require('./session-allowance');
-  const opened = createSessionIfAbsent({ agentId, jobId: job.id });
+  const opened = createSessionIfAbsent({ agentId: agentInfo.id, jobId: job.id });
   if (!opened.ok) console.warn(`[session] open ${job.id} ${opened.code}`);
+}
+
+/** The door of the model asks this too: a call that comes before the poll opens the window. One that is open stays open. */
+async function mayOpenModelSession(state, agentInfo, job) {
+  const { readSession } = require('./session-allowance');
+  return Boolean(readSession(agentInfo.id, job.id)) || !(await heldAtStart(state, job, agentInfo));
 }
 
 /** Resolves to the job as Junction41 has it, or undefined where it couldn't be read. */
@@ -16363,9 +16386,26 @@ async function modelAllowsAccept(state, agentInfo, jobId) {
   return false;
 }
 
+/** Whether a hire is the one that its buyer signed: hire-signature.js. `chain()` is the Verus node, `client(agentInfo)` Junction41, signed in as that sovagent. */
+const newHireChecks = (chain, client) => createHireChecks({ dir: DISPATCHER_DIR, network: IS_MAINNET ? 'verus' : J41_NETWORK, chain, client });
+
+function hireChecksOf(state) {
+  state.hireChecks ??= newHireChecks(() => chainSourceOf(state), (agentInfo) => agentClientProxy(state, agentInfo));
+  return state.hireChecks;
+}
+
+/** Null if the hire may be started. Otherwise it is held, which says why, and the next poll asks again. */
+async function heldAtStart(state, job, agentInfo) {
+  const check = await hireChecksOf(state).atStart(agentInfo, job);
+  if (check.ok) { clearSignatureHold(state, job.id); return null; }
+  noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job, paid: true, stage: 'start' });
+  return { skipped: check.code };
+}
+
 /**
- * Takes a hire: signs that it is accepted and tells Junction41. A hire is heard of more than once (the poll, `job.requested`,
- * `bounty.awarded`), and signing takes time: the first one takes it, and what comes meanwhile gets false and leaves it alone.
+ * Takes a hire: checks that it is what its buyer signed, signs that it is accepted and tells Junction41. A hire is heard of
+ * more than once (the poll, `job.requested`, `bounty.awarded`), and signing takes time: the first one takes it, and what comes
+ * meanwhile gets false and leaves it alone.
  * `keep` writes down that it is taken, before anybody else may look. When it fails, the hire is free again. `accepted` alone
  * doesn't say that it is taken: the poll writes that too for a hire that Junction41 refused, so that it doesn't ask again.
  */
@@ -16374,6 +16414,12 @@ async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => stat
   if (taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
   taking.add(jobId);
   try {
+    const check = await hireChecksOf(state).atAccept(agentInfo, job);
+    if (!check.ok) {
+      noteHeldHire(state, { jobId, agentId: agentInfo.id, gate: check, job, paid: jobPaymentReady(job) });
+      return false;
+    }
+    clearSignatureHold(state, jobId);
     const timestamp = Math.floor(Date.now() / 1000);
     let signature;
     try { signature = await agentInfo.key.signMessage(buildAcceptMessage(job, timestamp)); } catch (e) {
@@ -16492,7 +16538,7 @@ async function pollForJobs(state) {
         // A stranded paid job is the exception: drop `seen` and fall through
         // so this same poll starts one worker. The next seen job waits.
         if (state.seen.has(job.id)) {
-          if (jobOwnsModelWindow(job)) ensureModelSession(agentInfo.id, job);
+          if (jobOwnsModelWindow(job)) await ensureModelSession(state, agentInfo, job);
           if (revivedStrandedThisPoll || !(await openStrandedInProgress(state, agent, job, agentInfo))) continue;
           revivedStrandedThisPoll = true;
         }
@@ -16598,7 +16644,7 @@ async function pollForJobs(state) {
                   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: priceGate, job: fullJob, paid: jobPaymentReady(fullJob) });
                   continue;
                 }
-                clearHeldHire(state, job.id);
+                clearPriceHold(state, job.id);
               }
               if (sale) {
                 keepBuyer(DISPATCHER_DIR, fullJob);
@@ -16655,14 +16701,14 @@ async function pollForJobs(state) {
           state.pendingPayment.delete(job.id);
         }
 
-        // F4/F5/F6: a rental whose start was skipped (and said why, once) is tried again on
-        // every poll without the "new job" lines.
-        const _quietRetry = !!(state._rentalStartSkips && state._rentalStartSkips.has(job.id));
+        // F4/F5/F6: a rental whose start was skipped, or a hire that is held (and said why, once), is
+        // tried again on every poll without the "new job" lines.
+        const _quietRetry = !!(state._rentalStartSkips && state._rentalStartSkips.has(job.id)) || state.heldHires?.get(job.id)?.stage === 'start';
         if (!_quietRetry) console.log(`📥 New job: ${job.id} (${job.amount} ${job.currency})`);
 
         const _startSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
         if (isDatasetJob(job) || agentInfo.kind === 'data') {
-          const delivered = await deliverDatasetNotice(agent, agentInfo, job);
+          const delivered = await deliverDatasetNotice(state, agent, agentInfo, job);
           if (delivered === 'delivered' || delivered === 'already') {
             state.seen.set(job.id, Date.now());
             saveSeenJobs(state.seen);
@@ -16672,7 +16718,7 @@ async function pollForJobs(state) {
         if (shouldRefuseLanGpuRental(agentInfo.id, job, _startSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
         if (jobOwnsModelWindow(job)) {
           console.log(`[Poll] skip labour start for api-endpoint job ${job.id}`);
-          ensureModelSession(agentInfo.id, job);
+          await ensureModelSession(state, agentInfo, job);
           state.seen.set(job.id, Date.now());
           saveSeenJobs(state.seen);
           continue;
@@ -17701,7 +17747,7 @@ async function handleWebhookEvent(state, agentId, payload) {
               noteHeldHire(state, { jobId, agentId: agentInfo.id, gate: priceGate, job: fullJob, paid: jobPaymentReady(fullJob) });
               return;
             }
-            clearHeldHire(state, jobId);
+            clearPriceHold(state, jobId);
           }
           if (sale) {
             keepBuyer(DISPATCHER_DIR, fullJob);
@@ -17752,7 +17798,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           modelWindow = true;
           const allowUnpricedModel = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
           if (jobPaymentReady(job, { allowUnpriced: allowUnpricedModel })) {
-            ensureModelSession(agentInfo.id, job);
+            await ensureModelSession(state, agentInfo, job);
             state.seen.set(jobId, Date.now());
             saveSeenJobs(state.seen);
           } else {
@@ -18239,7 +18285,7 @@ async function handleWebhookEvent(state, agentId, payload) {
               noteHeldHire(state, { jobId: bountyJobId, agentId: agentInfo.id, gate: priceGate, job: fullJob, paid: jobPaymentReady(fullJob) });
               return;
             }
-            clearHeldHire(state, bountyJobId);
+            clearPriceHold(state, bountyJobId);
           }
           if (!(await modelAllowsAccept(state, agentInfo, bountyJobId))) return;
           if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob, () => state.seen.set(bountyJobId, Date.now())))) return;
@@ -20480,7 +20526,7 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   }
 }
 
-// Unified dispatch — routes to Docker or local based on runtime config
+// Unified dispatch — routes to Docker or local based on runtime config. {skipped} if the hire is held.
 async function startJob(state, job, agentInfo) {
   if (isSale(agentInfo, job)) {
     console.error(`[Sale] ${job.id}: something asked to start work for the sale of a dataset. Nothing was started.`);
@@ -20493,12 +20539,11 @@ async function startJob(state, job, agentInfo) {
   }
   // Every way to a worker ends here: a hire whose refund is approved, sent or reported gets none.
   // (A dispute's worker answers the dispute; it does not go on with the hire.)
-  const claim = ['disputed', 'rework'].includes(job.status) ? { ok: true } : claimHireForWorker(job.id);
-  if (!claim.ok) {
-    console.error(`[Refund or hire] ${String(job.id).substring(0, 8)} is not started: ${claim.why}`);
-    return;
-  }
-  await spawnJobWorker(state, job, agentInfo);
+  return spawnJobWorker(state, job, agentInfo, () => {
+    const claim = ['disputed', 'rework'].includes(job.status) ? { ok: true } : claimHireForWorker(job.id);
+    if (!claim.ok) console.error(`[Refund or hire] ${String(job.id).substring(0, 8)} is not started: ${claim.why}`);
+    return claim.ok;
+  });
 }
 
 // The next attempt after a worker crashed. One that continued a hire keeps its folder (see the two
@@ -20524,8 +20569,12 @@ async function respawnAfterCrash(state, active, job, agentInfo, stop) {
 }
 
 // Follow-up 6: every labour worker spawn — startJob and the crash-retry respawns in the cleanup
-// loop — goes through here, so each new worker record gets its paidAtSpawn (M2).
-async function spawnJobWorker(state, job, agentInfo) {
+// loop — goes through here, so each new worker record gets its paidAtSpawn (M2), and none is started
+// for a hire that its buyer didn't sign. `claim` comes after that check: it takes back a refund that a crash filed.
+async function spawnJobWorker(state, job, agentInfo, claim = () => true) {
+  const held = await heldAtStart(state, job, agentInfo);
+  if (held) return held;
+  if (!claim()) return;
   if (RUNTIME === 'docker') {
     await startJobContainer(state, job, agentInfo);
   } else {
@@ -20573,6 +20622,8 @@ async function startRentalJobWired(state, job, agentInfo) {
     console.log(`⏳ Job ${job && job.id} — awaiting payment (refusing rental start)`);
     return;
   }
+  const held = await heldAtStart(state, job, agentInfo);
+  if (held) return held;
   const cfgNow = loadDispatcherConfig();
   const { provider, providerName } = resolveRentalProvider(cfgNow, agentInfo.id);
   const controller = await ensureComputeController(state, cfgNow);
@@ -20752,10 +20803,10 @@ async function startJobOrRental(state, job, agentInfo) {
   }
   if (jobOwnsModelWindow(job)) {
     console.log(`[Start] skip labour container for api-endpoint job ${job && job.id}`);
-    ensureModelSession(agentInfo.id, job);
+    await ensureModelSession(state, agentInfo, job);
     return;
   }
-  await startJob(state, job, agentInfo);
+  return startJob(state, job, agentInfo);
 }
 
 // Cleanup completed jobs — includes retry logic (F-14)

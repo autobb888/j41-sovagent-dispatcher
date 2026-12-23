@@ -1,0 +1,263 @@
+'use strict';
+/**
+ * The check of a hire's signature (src/hire-signature.js) where hires are taken and started: the real handlers of cli.js, a
+ * buyer with a key of their own, and what a Verus node and Junction41 say of it. A worker is
+ * a program that never runs: here it counts whether one is started, and with which task.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hire-wired-'));
+process.env.HOME = HOME;
+process.env.NODE_ENV = 'test';
+const dispatcherDir = path.join(HOME, '.j41', 'dispatcher');
+const agentDir = path.join(dispatcherDir, 'agents', 'agent-1');
+fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(agentDir, 'agent-config.json'), JSON.stringify({ executor: 'webhook' })); // no model is asked whether it is up
+fs.writeFileSync(path.join(dispatcherDir, 'config.json'), JSON.stringify({ runtime: 'local' }));
+fs.writeFileSync(path.join(dispatcherDir, 'config.toml'), `
+[compute]
+enabled = true
+[compute.providers.card0]
+type = "home-gpu"
+agent_id = "agent-1"
+ssh_hostname = "gpu.example.com"
+ssh_tunnel_port = 2222
+memory_mb = 8192
+disk_gb = 40
+`);
+test.after(async () => {
+  await new Promise((r) => { setTimeout(r, 100); }); // a worker's log file may still be opening
+  fs.rmSync(HOME, { recursive: true, force: true });
+});
+
+/** Every worker that was started: {id, task}, the task as its folder has it. */
+const workers = [];
+const childProcess = require('node:child_process');
+const { spawn } = childProcess;
+childProcess.spawn = (command, args, options) => {
+  if (!String(args?.[0]).endsWith('job-agent.js')) return spawn(command, args, options);
+  const dir = options.env.J41_JOB_DIR;
+  workers.push({ id: path.basename(dir), task: fs.readFileSync(path.join(dir, 'description.txt'), 'utf8') });
+  return Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 1, exitCode: null, send: () => true, kill: () => true });
+};
+
+const cli = require('../src/cli.js');
+const { partyOf } = require('../src/job-parties');
+const { lineHashOf } = require('../src/hire-signature');
+const { listHeldHires } = require('../src/held-hires');
+const { clearJobTimeout } = require('../src/job-lifetime');
+const { readSession } = require('../src/session-allowance');
+const { keyOf } = require('./helpers/key-of');
+const { newBuyer, signedJob, chainOf, BUYER, SELLER } = require('./helpers/signed-hire');
+const g = require('./helpers/signing-goldens');
+
+const buyer = newBuyer();
+const stranger = newBuyer();
+let made = 0;
+
+/** A dispatcher with one sovagent and one job, which Junction41 shows as `w.job`. */
+function world(t, change = {}) {
+  const chain = chainOf(buyer);
+  const [accepted, said, events, delivered] = [[], [], [], []];
+  const key = keyOf({ wif: g.goldenWif(), id: 'agent-1', iAddress: SELLER, identity: 'shop.agentplatform@' });
+  const agentInfo = { id: 'agent-1', identity: 'shop.agentplatform@', address: g.GOLDEN_ADDRESS, iAddress: SELLER, key, kind: change.kind };
+  const w = { chain, accepted, said, events, delivered, agentInfo, started: () => workers.filter((worker) => worker.id === w.id) };
+  w.job = signedJob({ buyer, id: `1111111a-2222-4333-8444-${String(made += 1).padStart(12, '0')}`, serviceType: 'agent', serviceId: 'svc-1', ...change });
+  w.id = w.job.id;
+  w.state = {
+    agents: [agentInfo], active: new Map(), seen: new Map(), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
+    capabilities: new Map([['agent-1', { services: [{ id: 'svc-1', serviceType: w.job.serviceType, price: 2, verusId: SELLER }] }]]),
+    emitEvent: (type, data) => events.push({ type, ...data }), chainSource: chain.node,
+    _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },
+    _devUnsafe: true, _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(),
+    _testAgentSession: { client: {
+      ...chain.client,
+      getJob: async () => structuredClone(w.job),
+      getMyJobs: async () => ({ data: w.isUnlisted ? [] : [structuredClone(w.job)] }),
+      acceptJob: async (id) => { accepted.push(id); },
+      deliverJob: async (id) => { delivered.push(id); },
+      getIdentityRaw: async () => ({ identity: { contentmultimap: {} } }),
+      getService: async () => null,
+      getJobExtensions: async () => ({ data: [] }),
+    } },
+  };
+  t.after(() => { w.state.active.forEach(clearJobTimeout); });
+  for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => said.push(a.join(' ')));
+  w.lines = (about) => said.filter((line) => about.test(line));
+  w.held = () => listHeldHires(w.state).find((h) => h.jobId === w.id);
+  return w;
+}
+const ways = {
+  'the poll': ({ state }) => cli.pollForJobs(state),
+  'the webhook': ({ state, id }) => cli.handleWebhookEvent(state, 'agent-1', { event: 'job.requested', data: { jobId: id } }),
+  'an award': ({ state, id }) => cli.handleWebhookEvent(state, 'agent-1', { event: 'bounty.awarded', data: { jobId: id } }),
+};
+const paid = { status: 'accepted', payment: { verified: true, txid: 'ab'.repeat(32) } };
+
+for (const [name, hear] of Object.entries(ways)) {
+  test(`${name}: a hire that its buyer signed is taken, and its note says which one`, async (t) => {
+    const w = world(t);
+    await hear(w);
+    assert.deepEqual(w.accepted, [w.id], w.said.join('\n'));
+    assert.equal(partyOf(dispatcherDir, 'taken', w.id).asked, lineHashOf(w.job));
+    assert.equal(w.held(), undefined);
+  });
+
+  test(`${name}: a hire that isn't as its buyer signed it is neither taken nor signed for, and the operator sees why`, async (t) => {
+    const w = world(t, { description: 'Translate two pages' });
+    await hear(w);
+    await ways['the poll'](w);
+    assert.deepEqual([w.accepted, w.started(), partyOf(dispatcherDir, 'taken', w.id)], [[], [], null]);
+    assert.deepEqual([w.held().code, w.held().stage, w.held().paid], ['HIRE_NOT_AS_SIGNED', 'accept', false]);
+    const lines = w.lines(/isn't what the buyer signed/);
+    assert.equal(lines.length, 1, lines.join('\n')); // said once, not with every poll
+    assert.match(lines[0], /^\[HIRE\] .*isn't accepted: .*\(description\)\. The buyer isn't asked to pay/);
+    assert.doesNotMatch(lines[0], /accept-job/);
+    assert.equal(w.events.filter((e) => e.type === 'job.held').length, 1);
+  });
+}
+
+test('a hire without the text that was signed isn\'t taken. A bounty\'s job is', async (t) => {
+  const w = world(t, { hire: undefined });
+  await ways['the poll'](w);
+  assert.deepEqual([w.accepted, w.held().code], [[], 'HIRE_TEXT_MISSING']);
+  const bounty = world(t, { hire: undefined, bountyId: 'bounty-1' });
+  await ways['an award'](bounty);
+  assert.deepEqual(bounty.accepted, [bounty.id], bounty.said.join('\n'));
+});
+
+test('a node that doesn\'t answer is asked again with the next poll, and the hold goes when it does', async (t) => {
+  const w = world(t);
+  w.chain.away = new Error('away');
+  await ways['the webhook'](w);
+  await ways['the poll'](w);
+  assert.deepEqual([w.accepted, w.held().code, w.lines(/\[HIRE\]/).length], [[], 'HIRE_SIGNATURE_UNCHECKED', 1]);
+  w.chain.away = null;
+  const now = Date.now() + 60_000;
+  t.mock.method(Date, 'now', () => now);
+  await ways['the poll'](w);
+  assert.deepEqual([w.accepted, w.held()], [[w.id], undefined]);
+});
+
+test('a hire that is held and paid says so, and where the money is to be returned from', async (t) => {
+  const w = world(t, { amount: 3, payment: { verified: true, txid: 'ab'.repeat(32) } });
+  await ways['the poll'](w);
+  assert.equal(w.held().paid, true);
+  assert.match(w.lines(/\[HIRE\]/)[0], /has already paid 3 VRSCTEST.*refunds list/);
+});
+
+test('a hire that was taken and is paid starts, and the worker gets the text that was signed as its task', async (t) => {
+  const w = world(t);
+  await ways['the poll'](w);
+  Object.assign(w.job, paid);
+  w.chain.setKeys(BUYER, { primaryaddresses: [stranger.address] }); // the buyer has other keys by now
+  await ways['the poll'](w);
+  assert.equal(w.started().length, 1, w.said.join('\n'));
+  assert.ok(w.job.hire.text.includes(`|Desc:${w.started()[0].task}|Amt:`));
+});
+
+const startWays = {
+  'the poll': ways['the poll'],
+  'the webhook': ({ state, id }) => cli.handleWebhookEvent(state, 'agent-1', { event: 'job.started', data: { jobId: id } }),
+  'the queue': async (w) => {
+    w.isUnlisted = true;
+    w.state.queue.push({ ...structuredClone(w.job), assignedAgent: w.agentInfo });
+    await cli.pollForJobs(w.state);
+  },
+  'a resume': async (w) => {
+    w.state.reactivationQueue.push({ job: structuredClone(w.job), agentId: 'agent-1', pausedAt: Date.now(), pauseTtlMin: 60, readyToRespawn: true });
+    await cli.respawnReadyResumes(w.state);
+  },
+};
+for (const [name, start] of Object.entries(startWays)) {
+  test(`${name}: a paid hire that was taken somewhere else starts if its buyer signed it, and not if they didn't`, async (t) => {
+    const good = world(t, paid);
+    await start(good);
+    assert.equal(good.started().length, 1, good.said.join('\n'));
+    const bad = world(t, { ...paid, signer: stranger });
+    await start(bad);
+    await ways['the poll'](bad);
+    assert.deepEqual([bad.started(), bad.held().code, bad.held().stage, bad.held().paid], [[], 'HIRE_SIGNATURE_NOT_YET', 'start', true]);
+    const lines = bad.lines(/\[HIRE\]/);
+    assert.equal(lines.length, 1, lines.join('\n'));
+    assert.match(lines[0], /is paid, and nothing is started for it: /);
+  });
+}
+
+test('a hire that was taken here and is another one when it is paid doesn\'t start', async (t) => {
+  const w = world(t);
+  await ways['the poll'](w);
+  w.job = { ...signedJob({ buyer, id: w.id, order: { description: 'Translate a book' }, serviceType: 'agent', serviceId: 'svc-1' }), ...paid };
+  await ways['the poll'](w);
+  await ways['the poll'](w);
+  assert.deepEqual([w.started(), w.held().code], [[], 'HIRE_NOT_AS_TAKEN']);
+  assert.equal(w.lines(/📥 New job/).length, 1); // the retries are quiet
+});
+
+test('a held resume doesn\'t stand in the way of the others', async (t) => {
+  const w = world(t, { ...paid, signer: stranger });
+  const other = signedJob({ buyer, id: '2222222b-2222-4333-8444-000000000001', ...paid });
+  const entry = (job, pausedAt) => ({ job, agentId: 'agent-1', pausedAt, pauseTtlMin: 60, readyToRespawn: true });
+  w.state.reactivationQueue.push(entry(structuredClone(w.job), 1), entry(other, 2));
+  await cli.respawnReadyResumes(w.state, { maxAgents: 5 });
+  assert.deepEqual([workers.map((j) => j.id).filter((id) => [w.id, other.id].includes(id)), w.state.reactivationQueue.map((e) => e.job.id)], [['2222222b-2222-4333-8444-000000000001'], [w.id]]);
+});
+
+test('a refund that a crash filed stays for a hire that can\'t start', async (t) => {
+  const w = world(t, { ...paid, signer: stranger });
+  const ledger = path.join(dispatcherDir, 'pending-refunds.json');
+  fs.writeFileSync(ledger, JSON.stringify({ [w.id]: { status: 'pending_approval', reason: 'crash-recovery', jobAmount: 2 } }));
+  t.after(() => fs.rmSync(ledger, { force: true }));
+  await startWays['the webhook'](w);
+  assert.deepEqual([w.started(), Object.keys(JSON.parse(fs.readFileSync(ledger, 'utf8')))], [[], [w.id]]);
+});
+
+test('a worker that crashed isn\'t started again for another order than the one that was taken', async (t) => {
+  for (const isOther of [false, true]) {
+    const w = world(t);
+    await ways['the poll'](w);
+    Object.assign(w.job, paid);
+    await ways['the poll'](w);
+    const { process } = w.state.active.get(w.id);
+    process.exitCode = 1;
+    if (isOther) w.job = { ...signedJob({ buyer, id: w.id, order: { description: 'Translate a book' } }), ...paid };
+    await cli._cleanupCompletedJobs(w.state);
+    assert.deepEqual([w.started().length, w.held()?.code], isOther ? [1, 'HIRE_NOT_AS_TAKEN'] : [2, undefined], w.said.join('\n'));
+  }
+});
+
+test('a rental starts only for a hire that its buyer signed', async (t) => {
+  for (const signer of [buyer, stranger]) {
+    const w = world(t, { ...paid, signer, serviceType: 'gpu-rental', status: 'in_progress' });
+    const rented = [];
+    w.state._testStartRentalJob = async ({ job }) => { rented.push(job.id); };
+    w.state._testAgentSession.client.getService = async () => ({ id: 'svc-1', price: 2, turnaround: '1 hour' });
+    w.state.outboundSshV1 = true;
+    await cli.startRentalJobWired(w.state, structuredClone(w.job), w.agentInfo);
+    assert.deepEqual([rented, w.held()?.code], signer === buyer ? [[w.id], undefined] : [[], 'HIRE_SIGNATURE_NOT_YET'], w.said.join('\n'));
+  }
+});
+
+test('a window for a model opens only for a hire that its buyer signed', async (t) => {
+  const model = { serviceType: 'api-endpoint', status: 'in_progress', payment: paid.payment };
+  const [good, bad] = [world(t, model), world(t, { ...model, signer: stranger })];
+  for (const w of [good, bad]) await ways['the poll'](w);
+  assert.ok(readSession('agent-1', good.id));
+  assert.deepEqual([readSession('agent-1', bad.id), bad.held().code], [null, 'HIRE_SIGNATURE_NOT_YET']);
+  bad.chain.setKeys(BUYER, { primaryaddresses: [stranger.address] });
+  await ways['the poll'](bad);
+  assert.ok(readSession('agent-1', bad.id));
+  assert.equal(bad.held(), undefined);
+});
+
+test('the notice that data is there is sent only for a hire that its buyer signed', async (t) => {
+  const data = { kind: 'data', serviceType: 'dataset', ...paid };
+  const [good, bad] = [world(t, data), world(t, { ...data, amount: 1 })];
+  for (const w of [good, bad]) await ways['the poll'](w);
+  assert.deepEqual([good.delivered, bad.delivered, bad.held().code], [[good.id], [], 'HIRE_NOT_AS_SIGNED'], good.said.join('\n'));
+});

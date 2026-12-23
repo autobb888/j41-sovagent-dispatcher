@@ -1,6 +1,7 @@
 'use strict';
 /**
- * Hires the accept price gate is holding, and the one re-read that may release them.
+ * Hires the accept price gate is holding, and the one re-read that may release them. And those that aren't what their buyer
+ * signed (hire-signature.js, codes HIRE_…): held in the same place, so that the operator sees them in the same place.
  *
  * Holding is the fail-closed choice, but a buyer can pay before the seller accepts, and
  * there is no escrow: the money is already at the seller's address while the job sits in
@@ -250,6 +251,17 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
         `but the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
         `Refund the buyer${entry.buyerVerusId ? ` (${untrusted(entry.buyerVerusId, 80)})` : ''}, then clear this item with: ctl held-dismiss --job ${jobId}`);
+    } else if (isSignatureHold(entry)) {
+      const sum = untrusted(`${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}`, 60);
+      if (stage === 'start') {
+        log.error(`[HIRE] job ${short} for ${entry.agentId} is paid, and nothing is started for it: ${reason}. If this lasts, the buyer can dispute the job, ` +
+          `and you can give the ${sum} back: j41-dispatcher respond-dispute ${jobId} --agent ${entry.agentId} --action refund --refund-percent 100 --message "..."`);
+      } else if (isPaid) {
+        log.error(`[HIRE] job ${short} for ${entry.agentId} isn't accepted: ${reason}. The buyer has already paid ${sum}: ` +
+          'once the hire is cancelled, `j41-dispatcher refunds list` shows what is to be returned.');
+      } else {
+        log.warn(`[HIRE] job ${short} for ${entry.agentId} isn't accepted: ${reason}. The buyer isn't asked to pay.`);
+      }
     } else if (stage === 'start') {
       log.error(`[PRICE] HELD AND PAID: job ${short} for ${entry.agentId} is accepted and paid but NOT STARTED (${code}: ${reason}).`);
     } else if (isSealedSale(job)) {
@@ -311,6 +323,13 @@ function clearHeldHire(state, jobId) {
   }
   return !!(state.heldHires && state.heldHires.delete(jobId));
 }
+
+/** Held because of what the buyer signed, not because of the price. */
+const isSignatureHold = (entry) => /^HIRE_/.test(entry?.code ?? '');
+
+/** The price is right. What the buyer signed is another question: its hold stays, so that it is said once and not with every poll. */
+const clearPriceHold = (state, jobId) => !isSignatureHold(state?.heldHires?.get(jobId)) && clearHeldHire(state, jobId);
+const clearSignatureHold = (state, jobId) => isSignatureHold(state?.heldHires?.get(jobId)) && clearHeldHire(state, jobId);
 
 /** `payment.sellerRefund` of a job: an object (J41 holds a `hire:` leg), null (nothing owed), or undefined (older J41). */
 function sellerRefundOf(job) {
@@ -551,6 +570,8 @@ module.exports = {
   listingBelongsTo,
   noteHeldHire,
   clearHeldHire,
+  clearPriceHold,
+  clearSignatureHold,
   listHeldHires,
   reconcileHeldHires,
   settleHeldAgainstJob,

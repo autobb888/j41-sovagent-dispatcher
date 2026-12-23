@@ -45,6 +45,7 @@ const { runQuestion } = require('./dataset-question');
 const { questionKey, within } = require('./dataset-question-count');
 const { DONE, JOB_ID, salesDir, namesIn, pathsOf, readSale } = require('./dataset-sale-files');
 const { holdFile } = require('./file-lock');
+const { isOwnName, jobHashOf: hireHashOf } = require('./hire-signature');
 const { isSealedSale } = require('./job-payment');
 const { hashes } = require('./sovdata-hashes');
 
@@ -194,16 +195,10 @@ function readHire(text) {
 }
 
 /**
- * The hash of the job that this text asks for, as Junction41 calculates it (generateJobHash). It is what the seller signs
- * for, and the buyer holds the delivery to it. test/fixtures/sale-hire-vectors.json has hashes that Junction41 made.
+ * The hash of the job that this text asks for. It is what the seller signs for, and the buyer holds the delivery to it.
+ * test/fixtures/sale-hire-vectors.json has hashes that Junction41 made.
  */
-function jobHashOf(buyer, seller, { description, amount, timestamp, termsHash }) {
-  return toHex(hashes.sha256(Buffer.from(`${buyer}:${seller}:${description}:${Number(amount)}:${timestamp}:${termsHash}`, 'utf8'))).slice(0, 32);
-}
-
-/** "Shop.agentplatform@" and "shop.agentplatform.vrsctest@" are one name. */
-const plainName = (name) => String(name).toLowerCase().replace(/@$/, '').replace(/\.(?:vrsctest|vrsc)$/, '');
-const isOwnName = (to, { iAddress, identity }) => to === iAddress || (Boolean(identity) && plainName(to) === plainName(identity));
+const jobHashOf = (buyer, seller, { termsHash, ...signed }) => hireHashOf(buyer, seller, { ...signed, datasetTermsHash: termsHash });
 
 const priceOf = (record, buy) => (buy === 'whole' ? record.wholePrice : record.pricing);
 const isAtPrice = (record, { buy, price }, currency) => {

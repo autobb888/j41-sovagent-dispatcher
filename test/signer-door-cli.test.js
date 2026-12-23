@@ -14,7 +14,7 @@ const keystore = require('../src/keystore');
 const { readKeysFile, writeKeysFile } = require('../src/keys-file');
 const { generateKeypair } = require('../src/keygen');
 const { buildBountyApplyMessage } = require('../src/bounty-apply');
-const { BUYER } = require('./helpers/refund-fits');
+const { BUYER, newBuyer, signedJob } = require('./helpers/signed-hire');
 const { buildAcceptMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 
@@ -28,10 +28,16 @@ fs.writeFileSync(STANDIN, `
 const at = require.resolve('@junction41/sovagent-sdk/dist/index.js', { paths: [${JSON.stringify(__dirname)}] });
 const real = require(at);
 const say = JSON.parse(process.env.STANDIN);
+let chainByJ41;
+if (say.buyer) { // the buyer's keys, as a Verus node and Junction41 give them
+  const { client, nodeAnswer } = require(${JSON.stringify(path.join(__dirname, 'helpers', 'signed-hire.js'))}).chainOf(say.buyer);
+  chainByJ41 = client;
+  globalThis.fetch = async (to, { body }) => Response.json(await nodeAnswer(JSON.parse(body)));
+}
 class J41Agent {
   constructor(o) {
     this.address = o.keyHolder.address;
-    this.client = this._client = { onboardStatus: async () => say.onboard, getIdentityRaw: async () => ({ iAddress: say.iAddress }) };
+    this.client = this._client = { ...chainByJ41, onboardStatus: async () => say.onboard, getIdentityRaw: async () => ({ iAddress: say.iAddress }) };
     for (const [name, answer] of Object.entries(say.answers || {})) {
       this.client[name] = async (...args) => { require('node:fs').appendFileSync(process.env.STANDIN_CALLS, JSON.stringify({ name, args }) + '\\n'); return answer; };
     }
@@ -144,8 +150,15 @@ for (const pool of ['plain', 'encrypted']) {
     const h = home(t, pool, { a: REGISTERED });
     const { address } = h.keys.a;
     const isSigned = (text, signature) => assert.equal(verifyVerusMessage(text, address, signature), true, text);
-    const job = { id: 'job-1', status: 'requested', jobHash: 'ab'.repeat(32), buyerVerusId: BUYER, serviceId: 'svc-1', amount: 2, currency: 'VRSCTEST' };
-    const taken = h.run(['accept-job', 'a', 'job-1'], { owner: address, answers: { getJob: job, acceptJob: {}, getService: null } });
+    const buyer = newBuyer();
+    const job = signedJob({ buyer, seller: REGISTERED.iAddress, serviceId: 'svc-1' });
+    const accept = (getJob) => h.run(['accept-job', 'a', 'job-1'], { owner: address, buyer, answers: { getJob, acceptJob: {}, getService: null } });
+    for (const [other, code] of [[{ amount: 1 }, 'HIRE_NOT_AS_SIGNED'], [{ hire: undefined }, 'HIRE_TEXT_MISSING'], [{ hire: { ...job.hire, signature: signedJob({ buyer: newBuyer() }).hire.signature } }, 'HIRE_SIGNATURE_NOT_YET']]) {
+      const refused = accept({ ...job, ...other });
+      assert.deepEqual([refused.status, refused.sent('acceptJob')], [1, []], refused.said);
+      assert.match(refused.said, new RegExp(`❌ ${code}: .*Nothing was signed`));
+    }
+    const taken = accept(job);
     assert.equal(taken.status, 0, taken.said);
     const [[id, signature, timestamp, payTo]] = taken.sent('acceptJob');
     assert.deepEqual([id, payTo], ['job-1', address]);

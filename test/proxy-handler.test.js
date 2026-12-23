@@ -196,7 +196,7 @@ function agentConfigsFor(agentId) {
 }
 
 // Minimal mock req/res that drives handleProxyRequest and resolves when done.
-function runProxy(agentId, key, bodyObj, url = '/j41/proxy/v1/chat/completions') {
+function runProxy(agentId, key, bodyObj, url = '/j41/proxy/v1/chat/completions', config = {}) {
   return new Promise((resolve) => {
     const window = windows.get(agentId);
     const body = JSON.stringify(window ? { ...bodyObj, j41JobId: window.jobId } : bodyObj);
@@ -219,12 +219,33 @@ function runProxy(agentId, key, bodyObj, url = '/j41/proxy/v1/chat/completions')
         resolve({ statusCode, headers, body: Buffer.concat(chunks).toString() });
       },
     };
-    handleProxyRequest(req, res, agentConfigsFor(agentId), body);
+    const configs = agentConfigsFor(agentId);
+    Object.assign(configs.get(agentId), config);
+    handleProxyRequest(req, res, configs, body);
   });
 }
 
 test.before(async () => { await startUpstream(); });
 test.after(() => { upstream && upstream.close(); });
+
+// ── the hire is the one that its buyer signed (hire-signature.js) ───────────
+
+test('a call that would open a window asks whether it may, and a no reserves nothing and reaches no model', async () => {
+  inflight._reset();
+  upstreamMode = 'json';
+  for (const may of [true, false]) {
+    const agentId = `agent-may-open-${may}`;
+    const buyer = `iBuyerMayOpen${may}`;
+    const { key } = mintApiKey(agentId, buyer);
+    creditDeposit(agentId, buyer, calculateCost(PRICING, MODEL, 4000, 2000), `tx-may-open-${may}`);
+    const before = getBalance(agentId, buyer);
+    const asked = [];
+    lastUpstreamBody = null;
+    const r = await runProxy(agentId, key, { model: MODEL, messages: [] }, undefined, { mayOpen: async (job) => { asked.push(job.id); return may; } });
+    assert.deepEqual([r.statusCode, asked.length, lastUpstreamBody !== null], [may ? 200 : 409, 1, may], r.body);
+    if (!may) assert.deepEqual([JSON.parse(r.body).code, getBalance(agentId, buyer)], ['SESSION_NOT_OPEN', before]);
+  }
+});
 
 // ── H3: worst-case reservation ──────────────────────────────────────────────
 

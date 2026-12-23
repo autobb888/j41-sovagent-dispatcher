@@ -805,7 +805,7 @@ test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-re
     assert.ok(start >= 0, `${sig} not found`);
     return { start, end: src.indexOf('\n}\n', start), text: src.slice(start, src.indexOf('\n}\n', start)) };
   };
-  const spawn = bodyOf('async function spawnJobWorker(state, job, agentInfo) {');
+  const spawn = bodyOf('async function spawnJobWorker(state, job, agentInfo, claim = () => true) {');
   assert.match(spawn.text, /await startJobContainer\(state, job, agentInfo\);/);
   assert.match(spawn.text, /await startJobLocal\(state, job, agentInfo\);/);
   assert.match(spawn.text, /\}\s*await recordPaidAtSpawn\(state, job, agentInfo\);\s*$/, 'recorded after either runtime placed it');
@@ -814,7 +814,7 @@ test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-re
   const outside = calls.filter((i) => i < spawn.start || i > spawn.end);
   assert.deepEqual(outside.map((i) => src.slice(src.lastIndexOf('\n', i) + 1, src.indexOf('\n', i)).trim()), [], 'a spawn that skips spawnJobWorker');
   // startJob and the three crash-retry respawns use it.
-  assert.match(bodyOf('async function startJob(state, job, agentInfo) {').text, /await spawnJobWorker\(state, job, agentInfo\);/);
+  assert.match(bodyOf('async function startJob(state, job, agentInfo) {').text, /return spawnJobWorker\(state, job, agentInfo, /);
   assert.match(bodyOf('async function respawnAfterCrash(').text, /await spawnJobWorker\(state, job, agentInfo\);/);
   assert.equal((src.match(/await respawnAfterCrash\(state, active, job, agentInfo, stopJob(Local|Container)\);/g) || []).length, 3, '3 crash retries');
   const rec = bodyOf('async function recordPaidAtSpawn(').text;

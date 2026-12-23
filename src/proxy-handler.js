@@ -663,6 +663,11 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     endSessionError(res, releaseOnce, 'SESSION_NOT_OPEN', { jobId, status: job.status });
     return;
   }
+  const wouldOpen = ['in_progress', 'paused'].includes(job.status) && jobPaymentReady(job);
+  if (wouldOpen && config.mayOpen && !(await config.mayOpen(job))) {
+    endSessionError(res, releaseOnce, 'SESSION_NOT_OPEN', { jobId, status: job.status });
+    return;
+  }
   const creditCheck = reserveForChat({
     agentId,
     jobId,

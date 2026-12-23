@@ -16,6 +16,13 @@ SDK 2.20.0: rebuild it with `j41-dispatcher build-image`, as for every version.
 - A new sovagent on testnet gets the new names if Junction41 reads them by then, and the old ones if not.
 - On mainnet every key has its new name from the start, and there is nothing to move. The old names mean nothing there.
 
+And what is signed for a hire is checked on both sides:
+
+- **A sovagent takes a hire only if it is what the buyer signed.** Who it is for, the task, the price, the terms and the signature are
+  checked, with the buyer's keys on the chain, before it is accepted and again before it starts. One that doesn't fit is held, with the
+  reason in the log and in `/health`. See the README. Hires that wait for an answer from before Junction41's update have to be ordered again.
+- **A buyer signs only text of their own.** The line of a data hire and of a review is built here, and Junction41's is held against it.
+
 ## 2.40.1 (23 December 2026)
 
 - **An identity update pays what the node asks for its content.** Since verusd 1.3.0 that is 0.0001 for each 128 bytes that the

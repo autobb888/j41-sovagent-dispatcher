@@ -1,0 +1,167 @@
+'use strict';
+/**
+ * Is a hire the one that its buyer signed? Junction41 says who ordered what, and for how much. The buyer signed one line that
+ * has all of it, and the line comes with the job: `job.hire`, {text, signature, form}. Before this sovagent signs for a hire,
+ * and again before anything is started for it, both of these must hold:
+ *
+ *  - the line is for this sovagent, and what Junction41 shows of the job is what the line says. So the task that a worker
+ *    gets is the text that was signed;
+ *  - the signature over the line is the buyer's, by the keys that the identity has on the chain. The Verus node of [chain] and
+ *    Junction41 must agree on those, as for the sale of data. Where no node is set, which only mainnet allows, Junction41's
+ *    answer counts, and the log says so once.
+ *
+ * Once a hire is taken here, its note says for which line (`asked` in job-parties.js: only the line's hash, because the
+ * buyer's words go when the job's data goes). A start is then held against the note, not the chain: a buyer may have changed
+ * their keys since.
+ *
+ * What isn't as it should be is held (held-hires.js): nothing is signed or started, and the next poll asks again. A signature
+ * that doesn't fit is looked at for some blocks more, and a source that doesn't answer is asked for a day. After that a hire
+ * isn't taken any more. One that is paid for is asked about as long as it is there.
+ */
+const { createHash } = require('node:crypto');
+const { parseJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { createKeyChecker, j41Source, verifyIdentitySig } = require('./access-contract-keycheck');
+const { sameCurrency } = require('./dataset-price');
+const { datasetTermsHash } = require('./dataset-terms');
+const { partyOf } = require('./job-parties');
+
+/** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
+const SIGNATURE_BLOCKS = 4;
+const PATIENCE_MS = 24 * 3600 * 1000;
+/** Who didn't answer isn't asked about the next hire at once: a question may take its 10 seconds, and the other jobs wait. */
+const AWAY_MS = 30 * 1000;
+/** So many signatures are remembered. */
+const MOST = 2000;
+const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/** The hash of the line that the buyer signed for this job, for the job's note. Undefined if Junction41 gives none. */
+const lineHashOf = (job) => (typeof job.hire?.text === 'string' ? sha256(job.hire.text) : undefined);
+
+/** The hash of a job, as Junction41 calculates it (generateJobHash). `datasetTermsHash` only for data. */
+function jobHashOf(buyer, seller, { description, amount, timestamp, datasetTermsHash: terms }) {
+  return sha256([buyer, seller, description, Number(amount), timestamp, ...(terms ? [terms] : [])].join(':')).slice(0, 32);
+}
+
+/** "Shop.agentplatform@" and "shop.agentplatform.vrsctest@" are one name. */
+const plainName = (name) => String(name).toLowerCase().replace(/@$/, '').replace(/\.(?:vrsctest|vrsc)$/, '');
+const isOwnName = (to, { iAddress, identity }) => to === iAddress || (Boolean(identity) && plainName(to) === plainName(identity));
+
+const no = (code, message) => ({ ok: false, code, message });
+const missing = () => no('HIRE_TEXT_MISSING', 'Junction41 doesn\'t give the text that the buyer signed for it, so nobody can say what was ordered. The buyer can order it again');
+const unchecked = (detail) => no('HIRE_SIGNATURE_UNCHECKED', `the buyer's signature can't be checked on the chain yet (${detail}), so it is tried again with every poll. If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`);
+/** The code of an answer, if it may be shown. */
+const shownCode = (code) => (/^[A-Za-z0-9_]{1,60}$/.test(String(code)) ? String(code) : 'no answer');
+
+/** The hash of the data's terms, if everything that Junction41 says of them is the same. Undefined where the job has none, else null. */
+function termsHashOf(terms) {
+  if (!terms) return undefined;
+  const hash = sha256(String(terms.canonical));
+  return terms.hash === hash && (terms.v === 2 || datasetTermsHash(terms) === hash) ? hash : null;
+}
+
+/** Null if what Junction41 shows of the job is what the line says, and the line is for this sovagent. Otherwise which of it differs. */
+function differs(agentInfo, job) {
+  const signed = parseJobRequestMessage(job.hire.text);
+  if (!signed) return no('HIRE_NOT_AS_SIGNED', 'what the buyer signed for it isn\'t the text of a hire');
+  const fits = {
+    seller: isOwnName(signed.sellerVerusId, agentInfo),
+    description: signed.description === job.description,
+    amount: signed.amount === Number(job.amount).toFixed(4),
+    currency: sameCurrency(signed.currency, job.currency),
+    'terms of the data': signed.datasetTermsHash === termsHashOf(job.datasetTerms),
+    'job hash': job.jobHash === jobHashOf(job.buyerVerusId, agentInfo.iAddress, { ...signed, amount: job.amount }),
+  };
+  const wrong = Object.keys(fits).filter((name) => !fits[name]);
+  return wrong.length ? no('HIRE_NOT_AS_SIGNED', `what Junction41 shows of it isn't what the buyer signed (${wrong.join(', ')})`) : null;
+}
+
+/**
+ * @param {object} o
+ * @param {string} o.dir - the dispatcher's folder, with the notes of the jobs that were taken
+ * @param {string} o.network - 'verustest' or 'verus'
+ * @param {() => object} o.chain - the chain source of the config (chainSourceFromConfig)
+ * @param {(agentInfo: object) => object} o.client - Junction41's client, signed in as this sovagent
+ * @returns {{atAccept, atStart}} each (agentInfo, job) => {ok: true} or {ok: false, code, message}
+ */
+function createHireChecks({ dir, network, chain, client, log = (line) => console.log(line), now = () => Date.now() }) {
+  const checkers = new Map(); // by sovagent
+  const tried = new Map(); // by what was signed: {awaySince?, refusedAt?, end?}. `end` is what every later look gives
+  const told = new Set();
+  let away = { until: 0, detail: '' };
+  const tell = (key, line) => { if (!told.has(key)) { told.add(key); log(`[Hire] ${line}`); } };
+
+  function checkerOf(agentInfo) {
+    if (!checkers.has(agentInfo.id)) {
+      const j41 = client(agentInfo);
+      const ours = j41Source(j41);
+      const node = chain();
+      const isAlone = node.describe().state === 'not_configured';
+      if (isAlone) tell('alone', 'No Verus node is set ([chain] rpc_url). Whether a buyer signed a hire is checked with the keys that Junction41 gives.');
+      checkers.set(agentInfo.id, createKeyChecker({ j41: ours, chainvue: isAlone ? ours : node, client: j41, state: null, network }));
+    }
+    return checkers.get(agentInfo.id);
+  }
+
+  /** Is it the buyer's signature? The same signature isn't asked about again once that is settled. */
+  async function signature(agentInfo, { id, buyerVerusId, hire }, { patience }) {
+    const key = sha256(JSON.stringify([id, buyerVerusId, hire.text, hire.signature, hire.form]));
+    const look = tried.get(key) || {};
+    if (look.end) return look.end;
+    if (now() - look.awaySince > patience) return no('HIRE_SIGNATURE_GIVEN_UP', 'the buyer\'s signature couldn\'t be checked for a day, so it isn\'t looked at any more. The buyer can order it again');
+    tried.set(key, look);
+    if (tried.size > MOST) tried.delete(tried.keys().next().value);
+    const wait = (detail) => { look.awaySince ??= now(); return unchecked(detail); };
+    const noAnswer = (detail) => { away = { until: now() + AWAY_MS, detail }; return wait(detail); };
+    if (now() < away.until) return wait(away.detail);
+    let identity;
+    try { identity = await checkerOf(agentInfo).checkIdentity(buyerVerusId); } catch (e) { return noAnswer(`Junction41: ${shownCode(e.code)}`); }
+    if (identity.reason === 'chainvue_unreachable') return noAnswer('the Verus node doesn\'t answer');
+    if (!identity.ok && identity.reason !== 'revoked') return wait(identity.reason);
+    let isSigned = false;
+    try {
+      isSigned = identity.ok && verifyIdentitySig(identity.state, hire.text, hire.signature, hire.form, { signerIAddress: buyerVerusId, network });
+    } catch { /* what can't be read is no signature */ }
+    if (isSigned) { look.end = { ok: true }; return look.end; }
+    const { atHeight } = identity.state;
+    look.refusedAt ??= atHeight;
+    if (atHeight >= look.refusedAt + SIGNATURE_BLOCKS) {
+      look.end = no('HIRE_SIGNATURE_WRONG', 'the signature isn\'t the buyer\'s, by the keys that the buyer has on the chain');
+      return look.end;
+    }
+    return no('HIRE_SIGNATURE_NOT_YET', `the buyer's signature doesn't fit the keys that the buyer has on the chain. They may have changed just now, so it is looked at for ${SIGNATURE_BLOCKS} more blocks`);
+  }
+
+  /** May this sovagent sign for the hire? */
+  async function atAccept(agentInfo, job) {
+    if (!job.hire) {
+      if (!job.bountyId) return missing();
+      // Whoever posted a bounty signed its title and its price, and later who gets it. That isn't the line of a hire.
+      tell(job.id, `Job ${job.id} comes from a bounty. What its buyer signed isn't given with it, so that isn't checked.`);
+      return { ok: true };
+    }
+    return differs(agentInfo, job) || signature(agentInfo, job, { patience: PATIENCE_MS });
+  }
+
+  /** May anything be started for it? It is paid for by then, and may have been taken somewhere else, or by an earlier version. */
+  async function atStart(agentInfo, job) {
+    const note = partyOf(dir, 'taken', job.id);
+    const isTaken = Boolean(note && !note.broken);
+    let { hire } = job;
+    if (!hire && !job.bountyId && (note?.asked || !isTaken)) {
+      // A list may leave it out.
+      try { ({ hire } = await client(agentInfo).getJob(job.id)); } catch (e) { return unchecked(`Junction41: ${shownCode(e.code)}`); }
+    }
+    if (note?.asked && (!hire || lineHashOf({ hire }) !== note.asked)) return no('HIRE_NOT_AS_TAKEN', 'Junction41 shows another order than the one that was taken here');
+    if (!hire) {
+      if (!job.bountyId && !isTaken) return missing();
+      if (!job.bountyId) tell(job.id, `Job ${job.id} was taken by an earlier version, which didn't check what its buyer signed.`);
+      return { ok: true };
+    }
+    const said = { ...job, hire };
+    return differs(agentInfo, said) || (note?.asked ? { ok: true } : signature(agentInfo, said, { patience: Infinity }));
+  }
+
+  return { atAccept, atStart };
+}
+
+module.exports = { createHireChecks, lineHashOf, jobHashOf, isOwnName, SIGNATURE_BLOCKS };

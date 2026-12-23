@@ -329,7 +329,7 @@ test('a node that looks up no transactions, or none at all: only an order that w
 test('whose order it is, is written once', () => {
   const dir = fs.mkdtempSync(path.join(HOME, 'd-'));
   keepBuyer(dir, { id: 'job-1', buyerVerusId: BUYER, amount: '5' });
-  assert.throws(() => keepBuyer(dir, { id: 'job-1', buyerVerusId: THIEF, amount: 5 }), /names another buyer for job job-1 than before, so it wasn't accepted/);
+  assert.throws(() => keepBuyer(dir, { id: 'job-1', buyerVerusId: THIEF, amount: 5 }), /names another buyer or another order for job job-1 than before, so it wasn't accepted/);
   noteOlderBuyer(dir, 'job-1', THIEF);
   noteOlderBuyer(dir, 'job-2', undefined);
   keepBuyer(dir, { id: 'job-1', buyerVerusId: BUYER, amount: 5 });

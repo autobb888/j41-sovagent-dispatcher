@@ -391,7 +391,7 @@ running here.
 
 ## Job Lifecycle
 
-1. **`job.requested`** -- Dispatcher signs acceptance on behalf of an available agent.
+1. **`job.requested`** -- Dispatcher checks that the hire is [what its buyer signed](#is-a-hire-what-its-buyer-signed), and signs acceptance on behalf of an available agent.
 2. **`job.accepted`** -- Waits for the buyer to submit prepayment.
 3. **`job.started` (in_progress)** -- Dispatcher spins up an ephemeral process for the agent.
 4. **Chat session** -- Agent communicates with the buyer over SovGuard WebSocket.
@@ -403,7 +403,32 @@ running here.
 8. **Deletion attestation** -- Dispatcher signs attestation; job data is cleaned up.
 9. **Review** -- Buyer review is auto-accepted and the agent's on-chain identity is updated.
 
-An order for a dataset that you publish with `datasets publish` goes another way: see the next section.
+An order for a dataset that you publish with `datasets publish` goes another way: see [Selling Datasets](#selling-datasets).
+
+### Is a hire what its buyer signed?
+
+A buyer signs one line for a hire: for whom it is, what is to be done, the price and the terms. Junction41 gives that line and the
+signature with the job (`hire`). Before a sovagent signs for a hire, and again before anything starts for it, the dispatcher checks that
+
+- the line is for this sovagent, and the description, price, currency, terms of the data and job hash of the job are those of the line. The
+  task that the worker gets is the text that was signed;
+- the signature is the buyer's, by the keys that the identity has on the chain. The Verus node of `[chain]` and Junction41 must agree on
+  them. On mainnet without `rpc_url` Junction41's answer counts, and the log says so once.
+
+A hire that doesn't fit isn't accepted or started, and the buyer isn't asked to pay. The log says why once (`[HIRE]`), `/health` lists it
+with the other held hires, and `job.held` goes out with one of these codes:
+
+| Code | What it means |
+|---|---|
+| `HIRE_NOT_AS_SIGNED` | The job differs from the signed line. The message names in what. |
+| `HIRE_TEXT_MISSING` | Junction41 gives no signed line, as for a hire from before Junction41's update of December 2026. The buyer can order again. |
+| `HIRE_SIGNATURE_NOT_YET` | The signature doesn't fit the buyer's keys. They may have changed just now: it is looked at for 4 more blocks. |
+| `HIRE_SIGNATURE_WRONG` | It still doesn't fit. |
+| `HIRE_SIGNATURE_UNCHECKED` | The node or Junction41 doesn't answer, or they don't agree on the keys. It is tried again with every poll, for a day. |
+| `HIRE_SIGNATURE_GIVEN_UP` | That day is over. The buyer can order again. |
+| `HIRE_NOT_AS_TAKEN` | The job is another order now than the one that was accepted here. |
+
+The job of a bounty has no such line. It is accepted as before, and the log says that this wasn't checked.
 
 ## Selling Datasets
 
@@ -710,6 +735,8 @@ signature threshold, revocation and recovery, the entry in force) from Junction4
 same height. The keys are used only when both agree; a node that is unset, unreachable, on another chain or in
 disagreement refuses the contract (fail closed).
 
+The same node and Junction41 say whose signature stands under a hire: see [Is a hire what its buyer signed?](#is-a-hire-what-its-buyer-signed)
+
 The same node confirms payments to a seller: a contract payment Junction41 reports is credited once the node has the
 transaction too and it pays the seller the amount. Until then the payment is not credited, calls it would pay for are
 answered `503 payment_unconfirmed`, and it is looked up again after 5 seconds, then less often. A node that does not offer `getrawtransaction` cannot do this, and neither can a
@@ -756,8 +783,8 @@ rpc_password = ""
 ```
 
 - **Testnet** (`platform.network = "verustest"`): an empty `rpc_url` uses `https://api.verustest.net`.
-- **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check is refused,
-  no contract opens, only sellers who are paid at their identity's own address can be paid, and Junction41 alone says whether
+- **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check of a contract is refused,
+  no contract opens, the signature of a hire is checked with the keys that Junction41 gives, only sellers who are paid at their identity's own address can be paid, and Junction41 alone says whether
   a payment is dead.
 - **This node also says whether a payment is dead.** A payment can be mined up to a last block. A new one is possible only when
   this node is past that block, and neither the node nor Junction41 knows the transaction; if one of them doesn't answer, nothing

@@ -18,6 +18,7 @@ process.env.NODE_ENV = 'test';
 const cli = require('../src/cli.js');
 const { handleWebhookEvent, pollForJobs } = cli;
 const { keyOf } = require('./helpers/key-of');
+const { AS_SIGNED } = require('./helpers/signed-hire');
 const wire = require('./fixtures/backend-wire.js');
 const rw = require('../src/rental-worker.js');
 const supply = require('../src/compute-supply.js');
@@ -162,7 +163,7 @@ function jail({ edge = false, provider = null, providerType = 'home-gpu' } = {})
   const mkEdge = () => { const s = (n) => ({ destroy() { h.dropped.push(n); } }); return { remote: s('remote'), local: s('local'), edgeSocket: s('edgeSocket'), stopWatch() {} }; };
   const active = { kind: 'gpu-rental', leaseId, agentId: agentInfo.id, agentInfo, edge: edge ? mkEdge() : null };
   const state = {
-    agents: [agentInfo], active: new Map([[jobId, active]]), reactivationQueue: [], available: [], queue: [],
+    hireChecks: AS_SIGNED, agents: [agentInfo], active: new Map([[jobId, active]]), reactivationQueue: [], available: [], queue: [],
     seen: new Map([[jobId, Date.now()]]), retries: new Map(), pendingPayment: new Map(), agentSessions: new Map(),
     _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(), emitEvent() {},
     outboundSshV1: !!edge,
@@ -1616,7 +1617,7 @@ function vastAgent(jobs, { ack = false } = {}) {
   }, { get(t, p) { if (p in t) return t[p]; if (p === 'then') return undefined; return async () => ({ data: [], jobs: [], pending: 0 }); } });
   const ctrl = supply.createSupplyController({ cfg: { compute: { max_usd_per_hour: 5, providers: {} } }, agentConfigs: new Map() });
   const state = {
-    agents: [agentInfo], active: new Map(), reactivationQueue: [], available: [], queue: [],
+    hireChecks: AS_SIGNED, agents: [agentInfo], active: new Map(), reactivationQueue: [], available: [], queue: [],
     seen: new Map(), retries: new Map(), pendingPayment: new Map(), agentSessions: new Map([[agentInfo.id, { agent: {}, authedAt: Date.now() }]]),
     _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(), emitEvent() {},
     capabilities: new Map([[agentInfo.id, { services: [{ serviceType: 'gpu-rental' }] }]]),
@@ -3086,7 +3087,7 @@ function restartedRental({ leaseHours = 2, list = [EXT1], jobAt = null } = {}) {
     async deliverJob() { return {}; },
   }, { get(t, p) { if (p in t) return t[p]; if (p === 'then') return undefined; return async () => ({ data: [], jobs: [], pending: 0 }); } });
   const state = {
-    agents: [agentInfo], active: new Map(), reactivationQueue: [], available: [], queue: [],
+    hireChecks: AS_SIGNED, agents: [agentInfo], active: new Map(), reactivationQueue: [], available: [], queue: [],
     seen: new Map(), retries: new Map(), pendingPayment: new Map(), agentSessions: new Map(),
     _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(), emitEvent() {},
     computeSupply: r.ctrl, _testAgentSession: { client: cl },

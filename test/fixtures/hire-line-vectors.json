@@ -1,0 +1,450 @@
+{
+ "_note": "Made by j41-sovagent-sdk/scripts/make-hire-line-vectors.mjs with the functions of junction41 b4920678: generateJobHash, generateJobRequestMessage, generateReviewMessage, generateApiSessionReviewMessageV2.",
+ "buyer": "iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x",
+ "seller": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+ "hires": [
+  {
+   "name": "an ordinary one",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "the seller by name",
+   "asked": {
+    "sellerVerusId": "shop.agentplatform@",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:shop.agentplatform@|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "mainnet",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSC",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSC|Fee:0.1250 VRSC|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "nothing to pay",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 0,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:0.0000 VRSCTEST|Fee:0.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "d438901f38e72e3c7868c917b3862dcd"
+  },
+  {
+   "name": "the smallest amount",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 0.0001,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:0.0001 VRSCTEST|Fee:0.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "09452048f8f748edb50ead27ed54646f"
+  },
+  {
+   "name": "an amount whose fee is rounded",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 0.01,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:0.0100 VRSCTEST|Fee:0.0005 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "d5d5333f94d65d1ba6a02fc9c229d71a"
+  },
+  {
+   "name": "a third",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 0.3333,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:0.3333 VRSCTEST|Fee:0.0167 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "4fe22bd2f5dcde00141e7c1912d5e9fe"
+  },
+  {
+   "name": "four decimals",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 1234567.8901,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:1234567.8901 VRSCTEST|Fee:61728.3945 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "1d8c8eb2a38ef827420021fe7bb838c2"
+  },
+  {
+   "name": "a whole number",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 20000,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:20000.0000 VRSCTEST|Fee:1000.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "31ef50ef09ce122a3edf6677a7b8c4d6"
+  },
+  {
+   "name": "line breaks and spaces around it",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "  Two\nlines\r\nand a tab\t \n",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:  Two\nlines\r\nand a tab\t \n|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "d006365e8a1cedee403a159729931e3c"
+  },
+  {
+   "name": "other writing, and a mark that turns it",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Δεδομένα 剧情 🍎 ‮dne",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Δεδομένα 剧情 🍎 ‮dne|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "eae2ee6f1128a352766c1c7f1bb9d5f2"
+  },
+  {
+   "name": "colons and bars",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "a:b|c|Amt:5.0000 VRSC|Deadline:x|Ts:1|",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:a:b|c|Amt:5.0000 VRSC|Deadline:x|Ts:1||Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "5ed885a391a156e9aee476c1e9092ae9"
+  },
+  {
+   "name": "the longest description",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "67fb987cea31743e5d5bd0a5c472a271"
+  },
+  {
+   "name": "a deadline",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "deadline": "2026-12-31"
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:2026-12-31|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "an empty deadline",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "deadline": ""
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "a deadline that looks like the end",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "deadline": "soon|Ts:1|I request this job and agree to pay upon delivery."
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:soon|Ts:1|I request this job and agree to pay upon delivery.|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "the longest deadline",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "deadline": "|yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:|yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "a time with a fraction",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600.25
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600.25|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "cecc2f86f30a2f7e2d94c1198638d269"
+  },
+  {
+   "name": "SovGuard asked for",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "sovguardEnabled": true
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "SovGuard off",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "sovguardEnabled": false
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "the usual data terms, written out",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "dataTerms": {
+     "retention": "none",
+     "allowTraining": false,
+     "allowThirdParty": false,
+     "requireDeletionAttestation": true
+    }
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "no data terms named",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "dataTerms": {}
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "one data term",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "dataTerms": {
+     "allowTraining": true
+    }
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:yes|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "every data term another way",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "dataTerms": {
+     "retention": "30-days",
+     "allowTraining": true,
+     "allowThirdParty": true,
+     "requireDeletionAttestation": false
+    }
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:30-days|Train:yes|3rdParty:yes|DelAttest:no|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "kept for the job",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "dataTerms": {
+     "retention": "job-duration"
+    }
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:job-duration|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "paid later",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "paymentTerms": "postpay"
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:postpay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upon delivery.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "paid in two parts",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "paymentTerms": "split"
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:split|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to split payment (50% upfront, 50% on delivery).",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "no fee",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "fee": 0
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.0000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "a fee of its own",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "fee": 0.1
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "a fee that is written another way",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Translate a page",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "fee": 1.5e+300
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Translate a page|Amt:2.5000 VRSCTEST|Fee:1.5e+300 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "b94935ea07301b82e718cba854d2fe06"
+  },
+  {
+   "name": "data",
+   "asked": {
+    "sellerVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "description": "Dataset hire",
+    "amount": 2.5,
+    "currency": "VRSCTEST",
+    "timestamp": 1765929600,
+    "datasetTermsHash": "47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4"
+   },
+   "text": "J41-JOB|To:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Desc:Dataset hire|Amt:2.5000 VRSCTEST|Fee:0.1250 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:47f9b84e231f0e704e963fe18466bceeed422b2c264a01867f6366b98f9afbb4|Deadline:None|Ts:1765929600|I request this job and agree to pay upfront before work begins.",
+   "jobHash": "89d1451eecd53621054115a7623bef7a"
+  }
+ ],
+ "reviews": [
+  {
+   "name": "with words",
+   "asked": {
+    "agentVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "rating": 4,
+    "message": "Good work|Rating:1\n🍎",
+    "timestamp": 1765929600
+   },
+   "jobHash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "sessionId": "s-41",
+   "ofJob": "J41-REVIEW|Agent:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Job:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|Rating:4|Msg:Good work|Rating:1\n🍎|Ts:1765929600|I submit this review for a completed job.",
+   "ofSession": "J41-REVIEW-SESSION|Agent:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Session:s-41|Rating:4|Msg:Good work|Rating:1\n🍎|Ts:1765929600|I submit this review for an API session."
+  },
+  {
+   "name": "without words",
+   "asked": {
+    "agentVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "rating": 4,
+    "message": "",
+    "timestamp": 1765929600
+   },
+   "jobHash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "sessionId": "s-41",
+   "ofJob": "J41-REVIEW|Agent:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Job:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|Rating:4|Msg:|Ts:1765929600|I submit this review for a completed job.",
+   "ofSession": "J41-REVIEW-SESSION|Agent:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Session:s-41|Rating:4|Msg:|Ts:1765929600|I submit this review for an API session."
+  },
+  {
+   "name": "no words named",
+   "asked": {
+    "agentVerusId": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "rating": 4,
+    "timestamp": 1765929600
+   },
+   "jobHash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "sessionId": "s-41",
+   "ofJob": "J41-REVIEW|Agent:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Job:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|Rating:4|Msg:|Ts:1765929600|I submit this review for a completed job.",
+   "ofSession": "J41-REVIEW-SESSION|Agent:iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq|Session:s-41|Rating:4|Msg:|Ts:1765929600|I submit this review for an API session."
+  }
+ ]
+}

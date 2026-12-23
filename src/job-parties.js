@@ -19,31 +19,36 @@ const fileOf = (dir, side, jobId) => {
   return path.join(dir, side, `${oneSpelling(jobId)}.json`);
 };
 
-/** {who, name, amount, at} of a job (`at`: when it was noted, in ms; null where that was later than it was settled); null if nothing is noted; {broken: true, file} if it is there and can't be read. */
+/**
+ * {who, name, amount, at, asked?} of a job; null if nothing is noted; {broken: true, file} if it is there and can't be read.
+ * `at`: when it was noted, in ms; null where that was later than it was settled. `asked`: the hash of the line that the buyer
+ * signed for it, as it was then; not there where Junction41 gave none.
+ */
 function partyOf(dir, side, jobId) {
   const file = fileOf(dir, side, jobId);
   let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? null : { broken: true, file }; }
   try {
-    const { v, who, name, amount, at, isLate } = JSON.parse(text);
-    if (v === 1 && isIAddress(who)) return { who, name: typeof name === 'string' ? name : null, amount: Number.isFinite(amount) ? amount : null, at: isLate ? null : Date.parse(at) };
+    const { v, who, name, amount, at, isLate, asked } = JSON.parse(text);
+    if (v === 1 && isIAddress(who)) return { who, name: typeof name === 'string' ? name : null, amount: Number.isFinite(amount) ? amount : null, at: isLate ? null : Date.parse(at), ...(asked && { asked }) };
   } catch { /* below */ }
   return { broken: true, file };
 }
 
 /**
- * Notes who it is. True if the job's note says this identity afterwards; false if another one was settled before, and that
- * stays. `isLate`: it was settled some time ago. A note that can't be read is only replaced where a person has just said who it is (`isSaid`). Throws when it can't be written.
+ * Notes who it is. True if the job's note says this identity afterwards; false if another one, or another order of theirs
+ * (`asked`), was settled before, and that stays. `isLate`: it was settled some time ago. A note that can't be read is only
+ * replaced where a person has just said who it is (`isSaid`). Throws when it can't be written.
  */
-function keepParty(dir, side, jobId, { who, name = null, amount = null, isLate }, { isSaid = false } = {}) {
+function keepParty(dir, side, jobId, { who, name = null, amount = null, isLate, asked }, { isSaid = false } = {}) {
   if (!isIAddress(who)) throw new Error('Not an identity');
   const file = fileOf(dir, side, jobId);
-  const text = JSON.stringify({ v: 1, who, name, amount, at: new Date().toISOString(), isLate });
+  const text = JSON.stringify({ v: 1, who, name, amount, at: new Date().toISOString(), isLate, asked });
   makeFolder(path.dirname(file));
   if (create(file, text)) return true;
   const is = partyOf(dir, side, jobId);
   if (is && is.broken && isSaid) { replace(file, text, { tmp: ownTmp(file) }); return true; }
-  return Boolean(is) && is.who === who;
+  return Boolean(is) && is.who === who && !(asked && is.asked && is.asked !== asked);
 }
 
 module.exports = { partyOf, keepParty, isIAddress };

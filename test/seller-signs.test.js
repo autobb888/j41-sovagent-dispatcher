@@ -23,6 +23,7 @@ const { buildAcceptMessage, buildDeliverMessage } = require('@junction41/sovagen
 const { datasetSalesOf, handleWebhookEvent, pollForJobs, readoptLiveRentals, resumeJobFromPaymentHold, setInactiveAtStop } = require('../src/cli.js');
 const { datasetDeliveryHash } = require('../src/dataset-terms');
 const { BUYER } = require('./helpers/refund-fits');
+const { AS_SIGNED } = require('./helpers/signed-hire');
 const { keyOf } = require('./helpers/key-of');
 const g = require('./helpers/signing-goldens');
 
@@ -47,7 +48,7 @@ function world(t, { sign, acceptJob = async () => {}, answersAfter = () => 5, ki
   const job = { id: JOB, status: 'requested', jobHash: 'ab'.repeat(32), buyerVerusId: BUYER, serviceType: 'agent', serviceId: 'svc-1', amount: 2, currency: 'VRSCTEST', ...more };
   const events = [];
   const state = {
-    agents: [agentInfo], active: new Map(), seen: new Map(), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
+    hireChecks: AS_SIGNED, agents: [agentInfo], active: new Map(), seen: new Map(), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
     capabilities: new Map([['agent-1', { services: [{ id: 'svc-1', serviceType: 'agent', price: 2, verusId: 'iSeller' }] }]]),
     emitEvent: (type, data) => events.push({ type, data }),
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },

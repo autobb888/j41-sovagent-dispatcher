@@ -14,10 +14,10 @@ const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
 const { generateKeypair } = require('../../src/keygen');
+const { newBuyer, signedJob, chainOf, BUYER } = require('./signed-hire');
 
 const SRC = path.resolve(__dirname, '..', '..', 'src');
 const PRELOAD = path.join(__dirname, 'standin-preload.js');
-const BUYER = 'iBuyerStandinxxxxxxxxxxxxxxxxxxxxx';
 
 const SERVICE = { id: 'svc-1', name: 'Writing', serviceType: 'agent', price: 5, currency: 'VRSCTEST', status: 'active' };
 
@@ -45,6 +45,8 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
   const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, backendBad: false };
+  const buyer = newBuyer(); // signs every hire of addJob
+  const { client: chainByJ41, nodeAnswer } = chainOf(buyer);
   let seq = 0;
   let last = 0;
 
@@ -60,6 +62,8 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   }
 
   const rpc = {
+    getChainInfo: () => chainByJ41.getChainInfo(),
+    getIdentityHistory: (who, [o]) => chainByJ41.getIdentityHistory(o),
     authenticate: () => ({}),
     connectChat: () => ({ seq }),
     chatSocket: (who, [after]) => st.chat.filter((e) => e.seq > after && e.message.senderVerusId !== who),
@@ -109,11 +113,12 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       if (event.event === 'job_started') return send(200, { sessionId: 'their-session', message: 'Hello from the backend' });
       return send(200, event.message ? { message: `Answer to: ${event.message.content}` } : {});
     }
+    if (req.url.endsWith('/chain')) return send(200, await nodeAnswer(JSON.parse(body))); // the Verus node of the testnet
     if (!req.url.endsWith('/rpc')) return send(404, { error: 'not here' });
     const { role, who, method, args } = JSON.parse(body);
     if (st.down) return send(503, { error: 'Service Unavailable' });
-    if (!['chatSocket', 'getMyJobs'].includes(method)) st.calls.push({ role, who, method, args });
-    try { send(200, { result: rpc[method](who, args) }); } catch (e) { send(e.status || 500, { error: e.message }); }
+    if (!['chatSocket', 'getMyJobs', 'getChainInfo', 'getIdentityHistory'].includes(method)) st.calls.push({ role, who, method, args });
+    try { send(200, { result: await rpc[method](who, args) }); } catch (e) { send(e.status || 500, { error: e.message }); }
   });
   // `docker`: { image, url } — the workers are containers. They may not reach this host (a firewall
   // drops that on many machines), so the server listens on a socket file and `url` puts it on the bridge.
@@ -177,9 +182,9 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   }
 
   function addJob(id, over = {}) {
+    const { sellerVerusId: seller = recs[0].iAddress, description = 'Write a haiku about rain', amount = 5 } = over;
     const j = {
-      id, status: 'in_progress', jobHash: `hash-${id}`, sellerVerusId: recs[0].iAddress, buyerVerusId: BUYER,
-      buyerPayAddress: 'RBuyerStandin', description: 'Write a haiku about rain', amount: 5, currency: 'VRSCTEST',
+      ...signedJob({ buyer, seller, order: { description, amount } }), id, status: 'in_progress', buyerPayAddress: 'RBuyerStandin',
       createdAt: pgTime(Date.now() - clockBehindMs), payment: { verified: true, status: 'confirmed' }, session: null, delivery: null, ...over,
     };
     st.jobs.set(id, j);

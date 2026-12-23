@@ -13,6 +13,7 @@ fs.mkdirSync(path.join(HOME, '.j41', 'dispatcher'), { recursive: true });
 fs.writeFileSync(path.join(HOME, '.j41', 'dispatcher', 'config.json'), JSON.stringify({ runtime: 'local' }));
 const { _cleanupCompletedJobs } = require('../src/cli.js');
 const { takesNoDelivery } = require('../src/job-agent.js');
+const { AS_SIGNED } = require('./helpers/signed-hire');
 
 const JOB = '11111111-1111-4111-8111-111111111111';
 
@@ -30,6 +31,7 @@ test('a worker that died is started again only while its job is still open', asy
   const after = async (status) => {
     const agentInfo = { id: 'a-1', identity: 'a-1@' };
     const state = {
+      hireChecks: AS_SIGNED,
       agents: [agentInfo], available: [], queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), emitEvent() {},
       _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(),
       active: new Map([[JOB, { agentId: 'a-1', agentInfo, process: { exitCode: 1 } }]]),
