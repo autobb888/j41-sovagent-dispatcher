@@ -1,0 +1,76 @@
+'use strict';
+/**
+ * A dispute about a sealed hire, on the seller's side: the answer, and the refund that follows from it. Both work without the
+ * keys of the hire: then the answer goes without words.
+ *
+ * What is signed for Junction41 names the answer and not its numbers, and Junction41 could show another percentage to each side. So
+ * the numbers stand at the head of the sealed words, and what was answered is written down here before it goes (orders-book.js). A
+ * refund is only sure when Junction41 says the same as that and as the line that the buyer signed.
+ */
+const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { sameCurrency } = require('../dataset-price');
+const { satsOf } = require('./order-check');
+
+/** The hire, or null where nobody here can open it any more. */
+function hireOf(seller, ref) {
+  try { return seller.sealed.open(ref); } catch (e) {
+    if (e.code === 'HIRE_KEYS_LOST_HERE' || e.code === 'HIRE_FOLDER_DAMAGED') return null;
+    throw e;
+  }
+}
+
+/** Which dispute of the hire this is: a hire can have a second one after a rework. */
+const numberOf = (hire) => Object.values(hire.kept().steps ?? {}).filter((s) => s.what === 'answer' && s.isDone && !s.code).length + 1;
+
+/**
+ * @param {object} o
+ * @param {object} o.seller - seller.js
+ * @param {object} o.job - its view
+ * @param {'refund'|'rework'|'rejected'} o.action
+ * @param {number} [o.refundPercent]
+ * @param {number|string} [o.reworkCost]
+ * @param {string} o.words
+ * @returns {Promise<{isDone: boolean, isWordless: boolean, code: string|null, why?: string}>}
+ */
+async function answerDispute({ seller, job, action, refundPercent = null, reworkCost = null, words }) {
+  const { steps } = seller;
+  const ref = job.jobHash;
+  const hire = hireOf(seller, ref);
+  if (!hire) {
+    await steps.answerWithoutWords({ ref, jobId: job.id, action, refundPercent, reworkCost });
+    return { isDone: true, isWordless: true, code: null };
+  }
+  const { currency } = hire.facts();
+  const head = steps.ANSWERS[action]({ refundPercent, reworkCost, currency });
+  const is = await steps.take(hire, `answer-${numberOf(hire)}`, { what: 'answer', action, refundPercent, reworkCost, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } });
+  return { isWordless: false, ...is };
+}
+
+/** Takes back a dispute that this sovagent opened. */
+async function withdrawDispute({ seller, job }) {
+  const hire = hireOf(seller, job.jobHash);
+  if (!hire) { await seller.steps.withdrawWithoutWords({ ref: job.jobHash, jobId: job.id }); return { isDone: true, code: null }; }
+  return seller.steps.take(hire, `withdrawal-${job.sealed?.last ?? 0}`, { what: 'withdrawal', words: null });
+}
+
+const amountOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
+
+/**
+ * What the buyer gets back for an answered dispute: { isSure, code, amount, percent, to }. Not sure: a person has to look, and nothing
+ * is paid by itself. An order whose signed line isn't there any more, or that another computer answered, isn't sure either.
+ */
+function refundOwed({ seller, job, dispute }) {
+  const said = seller.book.answer(job.jobHash);
+  let line = null;
+  try { line = jobRef(job.hire.text) === job.jobHash ? parseHireLine(job.hire.text) : null; } catch { /* not the line of this hire */ }
+  const percent = Number(dispute?.refund_percent ?? dispute?.refundPercent);
+  if (!line || said?.action !== 'refund' || said.refundPercent !== percent || job.buyerVerusId !== line.from || line.to !== seller.me.iAddress || !sameCurrency(job.currency, line.currency)) {
+    return { isSure: false, code: 'HIRE_REFUND_DIFFERS', amount: null, percent: said?.refundPercent ?? null, to: line?.from ?? null };
+  }
+  const hire = hireOf(seller, job.jobHash);
+  const all = [line.amount, ...(hire ? seller.paidBeside(hire) : [])].reduce((sum, a) => sum + satsOf(a), 0n);
+  if (satsOf(job.amount) !== all) return { isSure: false, code: 'HIRE_REFUND_DIFFERS', amount: null, percent, to: line.from };
+  return { isSure: true, code: null, amount: amountOf((all * BigInt(percent) + 50n) / 100n), percent, to: line.from };
+}
+
+module.exports = { answerDispute, withdrawDispute, refundOwed };

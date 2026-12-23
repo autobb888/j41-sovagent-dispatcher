@@ -1,0 +1,129 @@
+'use strict';
+/**
+ * More money in a hire, both ways: what the buyer offers to pay for more work (an extension, a budget), and what became of what
+ * the worker asked for.
+ *
+ * Junction41 has the request with its amount, and the other side's sealed and signed message has the same amount with the reason.
+ * Junction41 can't be believed about the first alone. So a request is approved only when there is such a message for it that nobody
+ * used yet, with the same amount, currency and tokens. Is there none, or another amount, or had the buyer not seen the last
+ * messages from here when they wrote it, it waits for a person, and with another amount a person can't approve it either.
+ */
+const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { HireError, codeOf } = require('./errors');
+const { fateOf } = require('./junction41');
+
+const KINDS = { extension_reason: 'extension', budget_reason: 'budget' };
+const same = (shown, said) => { try { return hireAmount(shown) === hireAmount(said); } catch { return false; } };
+const NEVER = new Set(['rejected', 'expired', 'closed']);
+
+/** @param {{client: () => object, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no'}} o */
+function createAsks({ client, mayExtend, now }) {
+  const jobPath = (hire) => `/v1/jobs/${hire.jobId}`;
+
+  async function rowsOf(hire) {
+    const extensions = await client().getExtensions(hire.jobId);
+    const budgets = (await client().request('GET', `${jobPath(hire)}/budget-requests`))?.data;
+    const { from, to, currency } = hire.facts();
+    return [
+      ...(Array.isArray(extensions) ? extensions : []).filter((r) => r?.kind !== 'rework').map((r) => ({
+        what: 'extension', id: r.id, by: { [from]: 'buyer', [to]: 'seller' }[r.requester] ?? null, amount: r.amount, currency, tokens: r.estimatedTokens ?? null, status: r.status,
+      })),
+      ...(Array.isArray(budgets) ? budgets : []).map((r) => ({
+        what: 'budget', id: r?.id, by: { buyer: 'buyer', agent: 'seller' }[r?.requester] ?? null, amount: r?.amount, currency: r?.currency ?? currency, tokens: null, status: r?.status,
+      })),
+    ].filter((r) => typeof r.id === 'string' && /^[0-9a-zA-Z-]{1,64}$/.test(r.id));
+  }
+
+  /** Is this what the buyer wrote? The currency of a row is Junction41's, of a hire the line's. */
+  const isSame = (row, ask) => row.what === ask.what && same(row.amount, ask.amount) && row.currency === ask.currency && (row.tokens ?? null) === (ask.tokens ?? null);
+  const asksOf = (hire) => Object.entries(hire.kept().asks ?? {}).map(([commit, ask]) => ({ commit, ...ask }));
+
+  /** The buyer's message for this row: the one that was kept for it, else the oldest one that fits and is free. `code`: why there is none. */
+  function askFor(hire, row) {
+    const asks = asksOf(hire);
+    const its = asks.find((a) => a.rowId === row.id);
+    if (its) return isSame(row, its) ? { ask: its } : { code: 'HIRE_AMOUNT_DIFFERS' };
+    const free = asks.filter((a) => !a.rowId && a.what === row.what).sort((a, b) => a.no - b.no);
+    const ask = free.find((a) => isSame(row, a));
+    if (ask) return { ask };
+    return { code: free.length ? 'HIRE_AMOUNT_DIFFERS' : 'HIRE_ASK_NONE' };
+  }
+
+  async function answer(hire, row, ask, isYes) {
+    // Which message it was is on the disk before the answer goes: it is used up by this row, also after a crash.
+    if (ask) await hire.change((kept) => { Object.assign(kept.asks[ask.commit], { rowId: row.id, said: isYes ? 'yes' : 'no', at: now() }); });
+    const verb = row.what === 'budget' ? { true: 'approve', false: 'decline' }[isYes] : { true: 'approve', false: 'reject' }[isYes];
+    await client().request('POST', `${jobPath(hire)}/${row.what === 'budget' ? 'budget-request' : 'extensions'}/${row.id}/${verb}`, {});
+  }
+
+  return {
+    /** The buyer's reason for a request came. The words are the hire's; here stand its numbers. */
+    keep: (hire, { kind, commit, no, about, unseen }) => hire.change((kept) => {
+      kept.asks ??= {};
+      kept.asks[commit] ??= { what: KINDS[kind], no, amount: about.amount, currency: about.currency, tokens: about.tokens ?? null, unseen, at: now() };
+    }),
+    isReason: (kind) => Object.hasOwn(KINDS, kind),
+    /** Is there anything that Junction41 has to be asked about? */
+    isOpen: (hire) => asksOf(hire).some((a) => !a.isSettled) || Object.values(hire.kept().steps ?? {}).some((s) => ['extension', 'budget'].includes(s.what) && s.isDone && !s.code && !s.isSettled),
+
+    /**
+     * Answers what can be answered by itself. Gives `waits`: [{ code, rowId, amount, currency }] for a person, `isLater`: some of it is
+     * tried again, and `news`: what the worker has to hear of ({ key, step }). `told(news)` after it has.
+     */
+    async settle(hire) {
+      const rows = await rowsOf(hire);
+      const waits = [];
+      const news = [];
+      let isLater = false;
+      for (const row of rows.filter((r) => r.by === 'buyer')) {
+        const { ask, code } = askFor(hire, row);
+        const about = { rowId: row.id, what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
+        if (ask?.said === 'yes' && row.status !== 'pending') {
+          if (!ask.isSettled && row.status === 'paid') news.push({ key: `more-${row.id}`, ask: ask.commit, step: { what: 'more', by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: ask.tokens } });
+          continue;
+        }
+        if (row.status !== 'pending') continue;
+        if (code) { waits.push({ ...about, code }); continue; }
+        if (ask.unseen > 0 && ask.said !== 'yes') { waits.push({ ...about, code: 'HIRE_ASK_UNSEEN' }); continue; }
+        const may = ask.said === 'yes' ? 'yes' : mayExtend(hire, about);
+        if (may === 'later') { isLater = true; continue; }
+        try { await answer(hire, row, ask, may === 'yes'); } catch (e) {
+          if (fateOf(e) === 'later') isLater = true;
+          else waits.push({ ...about, code: codeOf(e) });
+        }
+      }
+      // What was asked for from here. An approved budget is a new row of its own, so it is known by its amount.
+      const steps = Object.entries(hire.kept().steps ?? {}).filter(([, s]) => ['extension', 'budget'].includes(s.what) && s.isDone && !s.code);
+      const taken = new Set(steps.map(([, s]) => s.paidRow ?? s.rowId));
+      for (const [id, s] of steps) {
+        if (s.isSettled) continue;
+        const row = rows.find((r) => r.by === 'seller' && r.what === 'extension' && (s.what === 'extension' ? r.id === s.rowId : !taken.has(r.id) && same(r.amount, s.amount)));
+        if (!row) continue;
+        if (!same(row.amount, s.amount)) { waits.push({ rowId: row.id, what: s.what, amount: String(row.amount), currency: row.currency, code: 'HIRE_AMOUNT_DIFFERS' }); continue; }
+        taken.add(row.id);
+        const about = { by: 'seller', id, amount: s.amount, currency: s.currency, tokens: s.tokens ?? null };
+        if (row.status === 'paid') news.push({ key: `more-${row.id}`, own: id, paidRow: row.id, step: { what: 'more', ...about } });
+        else if (NEVER.has(row.status)) news.push({ key: `nomore-${row.id}`, own: id, paidRow: row.id, isRefused: true, step: { what: 'no_more', ...about } });
+      }
+      return { waits, isLater, news };
+    },
+    /** The worker has heard of it (it lies in its inbox): it isn't told again. */
+    told: (hire, { ask, own, paidRow, isRefused = false }) => hire.change((kept) => {
+      if (ask) kept.asks[ask].isSettled = true;
+      if (own) Object.assign(kept.steps[own], { isSettled: true, paidRow, isRefused });
+    }),
+    /** What was paid in this hire beside its price, as both sides wrote it. */
+    paid: (hire) => [...asksOf(hire).filter((a) => a.isSettled && a.said === 'yes'), ...Object.values(hire.kept().steps ?? {}).filter((s) => s.isSettled && s.paidRow && !s.isRefused)].map((a) => a.amount),
+
+    /** A person answers a request of the buyer's. Yes only where the buyer wrote the same. */
+    async decide(hire, rowId, isYes) {
+      const row = (await rowsOf(hire)).find((r) => r.id === rowId && r.by === 'buyer' && r.status === 'pending');
+      if (!row) throw new HireError('HIRE_ASK_NONE');
+      const { ask, code } = askFor(hire, row);
+      if (isYes && code) throw new HireError(code === 'HIRE_ASK_NONE' ? 'HIRE_AMOUNT_DIFFERS' : code);
+      await answer(hire, row, ask, isYes);
+    },
+  };
+}
+
+module.exports = { createAsks };

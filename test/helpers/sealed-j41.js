@@ -6,10 +6,13 @@
  * It can lie. `lie.page(entries, { jobId, by, after })` gives the entries of a page as Junction41 would like them; `lie.meta` the
  * numbers beside them; `lie.answer({ method, path, by, stage })` ends a request before ('before') or after ('after') it counted:
  * 'cut' closes the connection, { status, code, message, retryAfter } or { status, data } answers so; `lie.bytes(buffer, { stored })` changes what a file has.
+ * `lie.view(view, { by })` changes what it shows of a job.
  */
 const crypto = require('node:crypto');
 const http = require('node:http');
 const { checkFrameSignature, hireFrameHash, jobRef, parseHireFrame, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+
+const { createSteps } = require('./sealed-j41-steps');
 
 const FRAME_MAX = 32_768;
 const PART = 8_388_608;
@@ -49,6 +52,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   }
   const add = (job, entry) => { job.entries.push({ no: ++job.last, at: at(), ...entry }); return job.last; };
 
+  const steps = createSteps({ No, add, now, checkSigned });
+
   /** takeFrame of the backend. */
   function takeFrame(job, who, wire, hash, h) {
     const mine = job.entries.filter((e) => e.header && e.by === who && e.header.device === h.device);
@@ -74,10 +79,23 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const fileView = (f) => ({
     stored: f.stored, bytes: f.bytes, sha256: f.sha256, by: f.by, at: f.at, complete: f.complete, partBytes: PART, parts: Math.ceil(f.bytes / PART), have: [...f.parts.keys()].sort((a, b) => a - b),
   });
-  const view = (job, isWhole) => ({
-    id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, description: '',
-    sealed: { v: 2, accepted: job.accepted, last: job.last, ...(isWhole ? { order: job.order, accept: job.accept, delivery: job.delivery ?? null } : {}) },
-  });
+  const view = (job, isWhole, by) => {
+    const { line } = job;
+    const is = {
+      id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, description: '', createdAt: job.at,
+      ...(line && {
+        serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
+        hire: { text: job.text, signature: job.signature, form: 'signmessage', amount: Number(line.amount) }, dataTerms: line.dataTerms,
+        payment: { address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.paid ? 'f'.repeat(64) : null, verified: Boolean(job.paid) },
+        reworkCost: job.reworkCost ?? null, reworkInvoice: job.reworkInvoice ?? null, session: { minutes: 60 },
+      }),
+      sealed: {
+        v: 2, accepted: job.accepted, last: job.last, ...(line && { sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } }),
+        ...(isWhole ? { order: job.order, accept: job.accept, delivery: job.delivery ?? null } : {}),
+      },
+    };
+    return lie.view?.(structuredClone(is), { by, isWhole }) ?? is;
+  };
 
   async function route(method, url, who, body, headers) {
     const p = url.pathname;
@@ -86,21 +104,23 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       const [limit, offset] = [Math.min(Number(url.searchParams.get('limit') ?? 20), 100), Number(url.searchParams.get('offset') ?? 0)];
       const mine = [...jobs.values()].filter((j) => who === j.buyer || who === j.seller);
       const count = (side) => mine.filter((j) => j[side] === who).reduce((n, j) => ({ ...n, [j.status]: (n[j.status] ?? 0) + 1 }), {});
-      const data = mine.filter((j) => !wanted.length || wanted.includes(j.status)).slice(offset, offset + limit).map((j) => view(j));
+      const data = mine.filter((j) => !wanted.length || wanted.includes(j.status)).slice(offset, offset + limit).map((j) => view(j, false, who));
       return [200, { data, meta: { asBuyer: count('buyer'), asSeller: count('seller') } }];
     }
     if (method === 'POST' && p === '/v1/jobs') { // a hire: the same line again is the same job (its other checks aren't this stand-in's)
       const { line, signature, v, ...order } = body;
       const ref = jobRef(line);
       const before = [...jobs.values()].find((j) => j.ref === ref);
-      const job = before ?? api.addJob({ ref, buyer: who, seller: parseHireLine(line).to, order });
-      return [before ? 200 : 201, { data: { ...view(job, true), ...(before ? { existing: true } : {}) } }];
+      const job = before ?? api.addJob({ ref, buyer: who, seller: parseHireLine(line).to, order, text: line, signature });
+      return [before ? 200 : 201, { data: { ...view(job, true, who), ...(before ? { existing: true } : {}) } }];
     }
     const [, id, rest = ''] = /^\/v1\/jobs\/([0-9a-f-]{36})(\/.*)?$/.exec(p) ?? [];
+    const step = await steps.route({ method, path: p, rest, job: id && partyJob(id, who), who, body, view: (j, isWhole) => view(j, isWhole, who) });
+    if (step) return step;
     if (!id) throw new No(404, 'NOT_FOUND');
     const job = partyJob(id, who);
     const role = who === job.buyer ? 'buyer' : 'seller';
-    if (method === 'GET' && rest === '') return [200, { data: view(job, true) }];
+    if (method === 'GET' && rest === '') return [200, { data: view(job, true, who) }];
 
     if (method === 'POST' && rest === '/frames') {
       if (!within(`${id} ${who}`, perHire) || !within(who, inAll)) throw new No(429, 'RATE_LIMITED', 60);
@@ -253,6 +273,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       if (!res.headersSent) end(e.status, { error: { code: e.code, message: 'no' } }, e.retryAfter === undefined ? {} : { 'retry-after': String(e.retryAfter) });
     }
   });
+  server.keepAliveTimeout = 0; // on a busy machine it ran out just as the next request came
   await new Promise((ready) => { server.listen(0, '127.0.0.1', ready); });
 
   const api = {
@@ -261,9 +282,23 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     hits,
     seen,
     lie,
+    bindings: steps.bindings,
+    identities: steps.identities,
+    /** The buyer paid: the hire, an extension's row, or the rework. */
+    pay(id, row = null) {
+      const job = jobs.get(id);
+      if (row) { row.status = 'paid'; job.amount += Number(row.amount); } else if (job.reworkInvoice?.status === 'pending') job.reworkInvoice.status = 'paid';
+      else Object.assign(job, { paid: true, status: 'in_progress' });
+    },
+    /** The buyer opened a dispute (or Junction41 did: `by` null). */
+    dispute(id, by, signature = 'platform-auto') {
+      const job = jobs.get(id);
+      Object.assign(job, { dispute: { by, before: job.status, action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });
+    },
     /** POST /v1/jobs and what the checks there leave. */
-    addJob({ ref, buyer, seller, order, id = crypto.randomUUID() }) {
-      const job = { id, ref, buyer, seller, order, accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
+    addJob({ ref, buyer, seller, order, text = null, signature = null, id = crypto.randomUUID() }) {
+      const line = text && parseHireLine(text);
+      const job = { id, ref, buyer, seller, order, text, signature, line, at: at(), amount: line && Number(line.amount), currency: line?.currency, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
       jobs.set(id, job);
       return job;
     },
