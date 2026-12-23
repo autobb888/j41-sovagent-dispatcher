@@ -127,12 +127,12 @@ function createSealedService({
   });
 
   /** What a person sees of one hire. No text, no key and no name of a file. */
-  function shown({ job, ...is }) {
-    const { sealed = {} } = job;
-    const sovguard = { toBuyer: sealed.sovguard?.toBuyer ?? null, toSeller: sealed.sovguard?.toSeller ?? null };
+  function shown({ job, line, ...is }) {
+    const sovguard = line && { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller };
+    const timeOf = (s) => (s ? new Date(s * 1000).toISOString() : null);
     return {
       ...is, sealed: true, buyer: job.buyerVerusId ?? null, status: job.status ?? null, paid: jobPaymentReady(job), amount: job.amount ?? null, currency: job.currency ?? null,
-      orderedAt: job.timestamps?.created ?? null, deadline: job.deadline ?? null, sovguard, stands: standsAt(is), readBy: readBy(sovguard),
+      orderedAt: timeOf(line?.ts), deadline: timeOf(line?.deadline), sovguard, stands: standsAt(is), readBy: readBy(sovguard),
     };
   }
 

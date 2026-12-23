@@ -44,6 +44,7 @@ const keystore = require('../src/keystore');
 const { APP } = require('../src/app-id');
 const { invalidateConfigCache } = require('../src/config-loader');
 const { listHeldHires } = require('../src/held-hires');
+const { textAdditions } = require('../src/onchain-listing');
 const { clearJobTimeout } = require('../src/job-lifetime');
 const { partyOf } = require('../src/job-parties');
 const { createSealedHires } = require('../src/sealed-hires');
@@ -228,7 +229,7 @@ test('today\'s rules hold for a sealed hire: who may order, and whether the sova
   const before = fs.readFileSync(file);
   t.after(() => fs.writeFileSync(file, before));
   const w = await world(t);
-  const invite = identityOf([LISTING], { iAddress: SELLER, more: require('../src/onchain-listing').textAdditions('listing.status', 'invite', { network: 'verustest', form: 'new' }) });
+  const invite = identityOf([LISTING], { iAddress: SELLER, more: textAdditions('listing.status', 'invite', { network: 'verustest', form: 'new' }) });
   Object.assign(w.j41.identities.get(SELLER), { contentmultimap: invite.contentmultimap });
   const { job } = await w.buy();
   await w.poll();
@@ -280,4 +281,78 @@ test('a refund that isn\'t what was answered here waits for a person', async (t)
   await cli.sweepDisputesForRefund(w.state);
   const entry = cli.loadPendingRefunds()[job.id];
   assert.deepEqual([entry.status, /HIRE_REFUND_DIFFERS/.test(entry.reason)], ['needs_review', true]);
+});
+
+/** `j41-dispatcher …` as a program of its own over the same home, signed in at the stand-in through a server that answers the login. */
+async function asCommand(t, w, { policy = null } = {}) {
+  const http = require('node:http');
+  const login = http.createServer((req, res) => {
+    const send = (body, headers = {}) => { res.writeHead(200, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify({ data: body })); };
+    if (req.url === '/auth/consent/challenge') { send({ challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() }); return; }
+    if (req.url === '/auth/consent/verify') { req.resume(); send({ success: true }, { 'set-cookie': `verus_session=${SELLER}; Path=/` }); return; }
+    if (req.url === '/v1/me/identity' && policy) { send({ contentmultimap: textAdditions('terms.dispute', JSON.stringify(policy), { network: 'verustest', form: 'new' }) }); return; }
+    if (req.url === '/v1/chain/info') { send({ blockHeight: 5000 }); return; }
+    const on = http.request(w.j41.url + req.url, { method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+    on.on('error', () => res.destroy());
+    req.pipe(on);
+  });
+  await new Promise((go) => { login.listen(0, '127.0.0.1', go); });
+  const keysFile = path.join(agentDir, 'keys.json');
+  const masterFile = path.join(dispatcherDir, 'master-key.json');
+  fs.writeFileSync(keysFile, JSON.stringify({ wif: g.goldenWif(), address: g.GOLDEN_ADDRESS, pubkey: '', network: 'verustest', identity: 'shop.agentplatform@', iAddress: SELLER }), { mode: 0o600 });
+  fs.copyFileSync(path.join(w.root, 'master-key.json'), masterFile);
+  t.after(() => { login.closeAllConnections(); login.close(); fs.rmSync(keysFile, { force: true }); fs.rmSync(masterFile, { force: true }); });
+  return (...args) => new Promise((resolve) => {
+    const { NODE_ENV: _, ...env } = process.env; // with NODE_ENV=test, cli.js is a module and runs nothing
+    const child = spawn(process.execPath, [path.join(__dirname, '../src/cli.js'), ...args], { env: { ...env, HOME, J41_API_URL: `http://127.0.0.1:${login.address().port}`, J41_ALLOW_INSECURE: '1', J41_KEYS_PASSPHRASE: 'a passphrase for a test' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { out += c; });
+    child.on('close', (code) => resolve({ code, out }));
+  });
+}
+const wordsOf = async (mine) => { const got = []; await mine.receive({ message: async (m) => { got.push(m); }, event: async () => {}, notice: async () => {} }); return got; };
+/** A hire that is paid and disputed by its buyer. */
+async function disputed(w) {
+  const { mine, job } = await w.buy();
+  await w.poll();
+  await until(() => job.accepted);
+  await mine.accepted((({ text, swrap, sellerSigKey, confirm }) => ({ text, swrap, sellerSigKey, confirm }))(job.accept));
+  w.j41.pay(job.id);
+  w.j41.dispute(job.id, BUYER, 'signed');
+  return { mine, job };
+}
+
+test('respond-dispute: the words and the numbers go sealed, and the refund that is owed is held against them', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w);
+  const { mine, job } = await disputed(w);
+  const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', 'refund', '--refund-percent', '40', '--message', 'Sorry about the secret.', '--yes');
+  assert.equal(code, 0, out);
+  assert.deepEqual([job.dispute.action, job.dispute.refund_percent], ['refund', 40]);
+  assert.equal((await wordsOf(mine)).find((m) => m.kind === 'dispute_response').text, 'Refund: 40 %.\n\nSorry about the secret.');
+  assert.equal(w.j41.seen.some((s) => /secret/i.test(s)), false, 'Junction41 gets no word of it');
+  await cli.sweepDisputesForRefund(w.state);
+  const entry = cli.loadPendingRefunds()[job.id];
+  assert.deepEqual([entry.status, entry.refundAmount], ['pending_approval', 0.4]);
+});
+
+test('respond-dispute, with no rework left in the policy: the buyer is told in the hire, and nothing is offered', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w, { policy: { maxReworkCycles: 0 } });
+  const { mine, job } = await disputed(w);
+  const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', 'rework', '--message', 'Once more.', '--yes');
+  assert.deepEqual([code, job.dispute.action], [1, 'pending'], out);
+  assert.match((await wordsOf(mine)).find((m) => m.kind === 'chat').text, /not able to take another rework/);
+  assert.equal(w.j41.seen.some((s) => s.includes('another rework')), false);
+});
+
+test('sealed show, as a program: the order on this terminal, and in no log', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w);
+  const { job } = await w.buy({ text: 'A secret order.' });
+  await w.poll();
+  await until(() => job.accepted);
+  const { code, out } = await run('sealed', 'show', job.id);
+  assert.deepEqual([code, /A secret order\./.test(out)], [0, true], out);
+  assert.doesNotMatch(w.said.join('\n'), /secret/);
 });

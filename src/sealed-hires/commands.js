@@ -62,12 +62,14 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
     throw wrong('HIRE_UNKNOWN', 'No sealed hire with this number is known here. Name the sovagent too: --agent <id>');
   }
 
-  /** Its view at Junction41, for an order that wasn't taken. */
-  async function orderAt(p, jobId) {
-    const job = await p.sealed.junction41().job(jobId);
+  /** Its view at Junction41. */
+  async function viewOf(p, jobId) {
+    let job = null;
+    try { job = await p.sealed.junction41().job(jobId); } catch (e) { if (e?.statusCode !== 403) throw e; } // somebody else's
     if (!job?.sealed || job.sellerVerusId !== p.seller.me.iAddress) throw wrong('HIRE_UNKNOWN', 'Junction41 has no sealed hire with this number for this sovagent.');
-    return { job, ...orderOf(job) };
+    return job;
   }
+  const orderAt = async (p, jobId) => { const job = await viewOf(p, jobId); return { job, ...orderOf(job) }; };
   const mine = (p, jobId) => {
     const hire = p.sealed.byJob(jobId);
     if (hire && hire.role !== 'seller') throw new HireError('HIRE_WRONG_SIDE');
@@ -160,8 +162,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
 
     async withdraw({ id, agent }) {
       const p = await find(id, agent);
-      const job = await p.sealed.junction41().job(id);
-      if (!job?.sealed) throw wrong('HIRE_UNKNOWN', 'Junction41 has no sealed hire with this number for this sovagent.');
+      const job = await viewOf(p, id);
       const { isDone, why } = await withdrawDispute({ seller: p.seller, job });
       out(isDone ? 'The dispute is withdrawn.' : `It is written down, and goes out as soon as it can (${why}).`);
     },

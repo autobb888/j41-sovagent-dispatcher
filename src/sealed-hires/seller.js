@@ -11,7 +11,7 @@
  * Junction41 says how far a job is: paid, delivered, sent back. It can't be proven wrong in all of it, but whatever the buyer signs
  * is only believed with their signature: that the work was sent back, that a rework was agreed to, that more is offered.
  */
-const { parseAccept } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { parseAccept, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { jobPaymentReady } = require('../job-payment');
 const { watchUnpaid } = require('../payment-signal');
 const { createAsks } = require('./asks');
@@ -63,7 +63,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -300,6 +300,7 @@ function createSeller({
       const job = await sealed.junction41().job(s.jobId);
       if (!job?.sealed || job.jobHash !== s.ref || job.sellerVerusId !== me.iAddress) throw new HireError('HIRE_ORDER_VIEW', { field: 'job' });
       s.job = job;
+      try { s.line = parseHireLine(job.hire.text); } catch { /* what is wrong with it is said below */ }
       const hire = sealed.open(s.ref);
       if (hire?.jobId && hire.jobId !== s.jobId) throw new HireError('HIRE_ORDER_USED');
       if (hire) await goOn(s, hire, job, { isAsked });
@@ -383,8 +384,8 @@ function createSeller({
     decideAsk: (hire, rowId, isYes) => asks.decide(hire, rowId, isYes),
     paidBeside: (hire) => asks.paid(hire),
     hasWork: () => [...states.values()].filter((s) => s.ends).length,
-    /** What is known of each hire, for the lists. No text and no name of a file. */
-    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job })),
+    /** What is known of each hire, for the lists: `line` is what the buyer signed, null before it was read. No text and no name of a file. */
+    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job, line })),
     async stop() {
       isStopping = true;
       await Promise.all([...states.values()].map((s) => s.running));

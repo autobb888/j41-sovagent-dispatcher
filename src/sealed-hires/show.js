@@ -13,8 +13,10 @@ const STAGES = {
 
 const minute = (t) => { const at = new Date(t ?? NaN); return Number.isNaN(at.getTime()) ? null : `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`; };
 
-/** Whose SovGuard reads what. `toSeller` is what the buyer sends, `toBuyer` what the sovagent sends. */
-function readBy({ toBuyer = null, toSeller = null } = {}) {
+/** Whose SovGuard reads what. `toSeller` is what the buyer sends, `toBuyer` what the sovagent sends. Null: the order wasn't read yet. */
+function readBy(sovguard) {
+  if (!sovguard) return 'not looked at yet';
+  const { toBuyer, toSeller } = sovguard;
   const what = [toSeller === 'j41' && 'what the buyer sends', toBuyer === 'j41' && 'what your sovagent sends'].filter(Boolean);
   return what.length ? `Junction41's SovGuard reads ${what.join(' and ')}` : 'no server reads it';
 }
@@ -47,7 +49,7 @@ const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untruste
   : `doesn't take sealed hires: ${{ OFF: 'this version has them switched off', NOTHING_FOR_SALE: 'it has no listing for its work that is on' }[a.code] ?? SENTENCES[a.code] ?? 'its key isn\'t at Junction41 yet'}`}`);
 
 /** For a job in a list that Junction41 gives: what stands in the place of its description. */
-const sealedNote = (job) => (job?.sealed ? `sealed; ${readBy(job.sealed.sovguard)}` : null);
+const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${readBy(job.sealed.sovguard)}` : ''}` : null);
 
 /** What the other side wrote, as it may go to a terminal: its lines stay, and nothing in it can move the cursor or hide. */
 const plain = (text) => String(text ?? '').split(/\r\n|\r|\n/).map((line) => untrusted(line.replace(/\t/g, '    '), Infinity)).join('\n');
