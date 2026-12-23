@@ -34,7 +34,7 @@ const { sameCurrency } = require('./dataset-price');
 const { datasetTermsHash } = require('./dataset-terms');
 const { create, ifThere, makeFolder } = require('./disk-files');
 const { oneSpelling } = require('./job-id');
-const { partyOf } = require('./job-parties');
+const { partyOf, lineHashOf } = require('./job-parties');
 const { untrusted } = require('./untrusted');
 
 /** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
@@ -45,9 +45,6 @@ const AWAY_MS = 30 * 1000;
 /** So many signatures are remembered. */
 const MOST = 2000;
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
-
-/** The hash of the line that the buyer signed for this job, for the job's note. Undefined if Junction41 gives none. */
-const lineHashOf = (job) => (typeof job.hire?.text === 'string' ? sha256(job.hire.text) : undefined);
 
 /** The hash of a job, as Junction41 calculates it (generateJobHash). `datasetTermsHash` only for data. */
 function jobHashOf(buyer, seller, { description, amount, timestamp, datasetTermsHash: terms }) {
@@ -207,4 +204,4 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
   return { atAccept, atStart };
 }
 
-module.exports = { createHireChecks, lineHashOf, jobHashOf, isOwnName, SIGNATURE_BLOCKS };
+module.exports = { createHireChecks, jobHashOf, isOwnName, SIGNATURE_BLOCKS };

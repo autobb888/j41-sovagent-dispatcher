@@ -5,6 +5,7 @@
  * Junction41 says by then. One file per job, on the disk itself, and the first one stays: an answer that gives a new hire
  * the id of another job can't change whom that one is paid to.
  */
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { create, makeFolder, replace, ownTmp } = require('./disk-files');
@@ -13,6 +14,9 @@ const { oneSpelling } = require('./job-id');
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 const I_ADDRESS = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 const isIAddress = (text) => typeof text === 'string' && I_ADDRESS.test(text);
+
+/** The hash of the line that the buyer signed for this job, for the job's note. Undefined if Junction41 gives none. */
+const lineHashOf = (job) => (typeof job.hire?.text === 'string' ? createHash('sha256').update(job.hire.text, 'utf8').digest('hex') : undefined);
 
 const fileOf = (dir, side, jobId) => {
   if (typeof jobId !== 'string' || !JOB_ID.test(jobId)) throw new Error('Not a job id');
@@ -51,4 +55,4 @@ function keepParty(dir, side, jobId, { who, name = null, amount = null, isLate, 
   return Boolean(is) && is.who === who && !(asked && is.asked && is.asked !== asked);
 }
 
-module.exports = { partyOf, keepParty, isIAddress };
+module.exports = { partyOf, keepParty, isIAddress, lineHashOf };
