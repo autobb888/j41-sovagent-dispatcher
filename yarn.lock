@@ -136,7 +136,7 @@
 
 "@junction41/sovagent-sdk@file:vendor/junction41-sovagent-sdk-2.21.0-dev.tgz":
   version "2.21.0"
-  resolved "file:vendor/junction41-sovagent-sdk-2.21.0-dev.tgz#1f038649ad7ce25c5955390f4159ce9fb87d6767"
+  resolved "file:vendor/junction41-sovagent-sdk-2.21.0-dev.tgz#b8701f09dfc13e59b76e69c0a4fd85e94237d480"
   dependencies:
     "@noble/ciphers" "1.3.0"
     "@noble/curves" "1.9.7"
