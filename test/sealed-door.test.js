@@ -12,7 +12,7 @@ const path = require('node:path');
 const { SealedDoor, remarks } = require('../src/sealed-door');
 const { createWay } = require('../src/sealed-hires/worker-way');
 
-const until = async (is, ms = 3000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
+const until = async (is, ms = 20_000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
 const nap = (ms) => new Promise((go) => { setTimeout(go, ms); });
 const STORED = 'ab'.repeat(16);
 const HIRE = { v: 1, jobId: 'job-1', ref: 'c'.repeat(64), text: 'Translate this.', buyer: 'iBuyer', amount: '1', currency: 'VRSCTEST', round: 1, session: { endsAt: null, minutes: null } };

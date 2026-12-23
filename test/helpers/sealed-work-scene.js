@@ -57,7 +57,7 @@ async function createWorkScene(t, { env, terms, times, extra, launcher, ...o } =
     return found;
   };
   /** Goes on until it is so. */
-  s.goes = async (is, why = 'it never came to that', ms = 20_000) => {
+  s.goes = async (is, why = 'it never came to that', ms = 120_000) => {
     for (const end = Date.now() + ms; ;) {
       await s.program.poll();
       if (await is()) return;

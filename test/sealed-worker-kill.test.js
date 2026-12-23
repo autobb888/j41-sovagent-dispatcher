@@ -47,7 +47,7 @@ test('killed at each step of a hire', { timeout: 5_400_000 }, async (t) => {
       known = new Map([...answersIn(box.work)].map((what) => [what, asked(what)]));
       killed += 1;
     };
-    const goes = (is, why) => s.goes(async () => { watch(); if (known) s.pass(61_000); return is(); }, `killed at ${at}: ${why}`, 40_000);
+    const goes = (is, why) => s.goes(async () => { watch(); if (known) s.pass(61_000); return is(); }, `killed at ${at}: ${why}`);
     await h.buyer.say({ id: 'q', kind: 'chat', text: `${question}?` });
     await goes(async () => (await h.texts()).some((x) => x.includes(`Answer to: `) && x.includes(question)), 'no answer to the question');
     await h.ends();

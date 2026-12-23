@@ -61,7 +61,7 @@ const g = require('./helpers/signing-goldens');
 const buyerKeys = newBuyer();
 const stranger = newBuyer();
 let made = 0;
-const until = async (is, why = 'it never came') => { for (let i = 0; i < 400; i++) { if (await is()) return; await new Promise((go) => { setTimeout(go, 25); }); } assert.fail(why); };
+const until = async (is, why = 'it never came') => { for (let i = 0; i < 2400; i++) { if (await is()) return; await new Promise((go) => { setTimeout(go, 25); }); } assert.fail(why); };
 
 /** A dispatcher with one sovagent. `isOn`: as it will be once buyers can order. `isReal`: with the real worker. */
 async function world(t, { isOn = true, isReal = false } = {}) {

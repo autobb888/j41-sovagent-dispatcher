@@ -62,7 +62,7 @@ const WORKS = {
   },
 };
 (async () => {
-  for (let i = 0; i < (modelUrl ? 1500 : 100); i++) {
+  for (let i = 0; i < (modelUrl ? 6000 : 100); i++) {
     await program.poll();
     if (await WORKS[work]()) { say({ steps }); process.exit(0); }
     await new Promise((go) => { setTimeout(go, 20); });

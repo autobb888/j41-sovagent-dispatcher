@@ -47,8 +47,8 @@ test('a whole hire: the order, a question, a file, the work, sent back, done aga
   await s.goes(() => h.job.status === 'delivered', 'it never delivered');
   const [first] = await h.delivered();
   assert.match(first.text, /MARKER/);
-  await s.goes(() => box.isEnded, 'it stayed after its delivery');
-  assert.deepEqual([s.program.seller.workingOn(), stateOf(s, h).stage, stateOf(s, h).code], [[], 'delivered', null]);
+  await s.goes(() => box.isEnded && s.program.seller.workingOn().length === 0, 'it stayed after its delivery');
+  assert.deepEqual([stateOf(s, h).stage, stateOf(s, h).code], ['delivered', null]);
 
   await h.buyer.say({ id: 'no', kind: 'rejection_reason', text: 'Too short, MARKER-WHY.', about: { delivery: first.hash } });
   await s.asBuyer(h.job, 'reject-delivery');

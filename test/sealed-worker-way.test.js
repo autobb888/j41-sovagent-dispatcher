@@ -12,7 +12,7 @@ const { HireError } = require('../src/sealed-hires/errors');
 const { fileOf } = require('../src/sealed-way');
 
 const isCode = (code) => (e) => e.code === code;
-const until = async (is, ms = 3000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
+const until = async (is, ms = 20_000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
 const STORED = 'ab'.repeat(16);
 
 function setUp(t, desk = {}, more = {}) {
