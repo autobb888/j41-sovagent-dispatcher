@@ -456,7 +456,8 @@ already: with `only = true` a hire for work that Junction41 can read is held (`S
 | `sealed take-over <agent>` | Have orders sealed for this dispatcher, if another one did it before |
 
 What the keys of a hire need is in `agents/<id>/sealed-hires/`, encrypted with your passphrase. **Without that folder nobody can open the
-hire any more**, so keep it when you move the dispatcher. If it is gone, the buyer is told so and can end the hire.
+hire any more**, so keep it when you move the dispatcher, and `sealed-orders.json` beside it, which says what was taken. If the folder is gone, the buyer
+is told so and can end the hire.
 
 ## Selling Datasets
 

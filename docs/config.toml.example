@@ -140,6 +140,11 @@ chat = false                # enables [chat] event log when true (privacy-sensit
 # none; a review that comes due while this is false is never sent later.
 public_reviews = true
 
+[seal]
+# true: a hire for work that Junction41 can read is held (SEALED_ONLY) and nothing is done for it. Leave it false until this
+# version says that sealed hires are on: before that nobody can order one.
+only = false
+
 # ── Compute-provider seam (S5). Disabled by default; enabling changes nothing
 #    until at least one [compute.providers.*] is declared. See docs/superpowers/
 #    plans/2026-08-18-s5-compute-provider-seam.md. ──
