@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const {
   HireFrames, hireFrameHash, jobKeys, openAccept, openPacketWithKey, packetKey, parseHireFrame, parseHireLine,
 } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
 const { createFiles } = require('./files');
 const { askAbout, heldBack } = require('./look-at');
@@ -95,7 +96,7 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
   /** One entry to look at. Nothing is marked by it. `isHeldToo`: also what SovGuard holds back, for the person who decides about it. */
   async function shown(e, notes, { isHeldToo = false } = {}) {
     const place = { no: e.no, at: e.at };
-    if (!e.frame) return { ...place, by: h.sideOf(e.by), event: e.event, text: e.text, signature: e.signature };
+    if (!e.frame) return { ...place, by: h.sideOf(e.by), event: e.event, text: e.text, signature: e.signature, ...(isAway(e) ? { away: awayLine(e.text) } : {}) };
     try {
       const { sender: by, kind, text, about, files: list, ts, hash } = framesOf().read(e.frame);
       const { commit } = parseHireFrame(e.frame).header;

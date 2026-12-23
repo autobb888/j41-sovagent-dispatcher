@@ -86,6 +86,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
   const WHO = { buyer: 'the buyer', seller: 'your sovagent' };
   function showEntry(e) {
     const who = WHO[e.by] ?? 'Junction41';
+    if (e.away) { out(`\n── ${e.no}. ${e.away} ──`); return; }
     if (e.event) { out(`\n── ${e.no}. ${who}: ${plain(e.event).replace(/_/g, ' ')} ──`); return; }
     if (e.code) { out(`\n── ${e.no}. ${who}: ${e.code}: ${sentenceOf({ code: e.code })} ──`); if (e.hash) out(`   Its number: ${e.hash}`); return; }
     const price = e.about?.amount ? `, ${plain(e.about.amount)} ${plain(e.about.currency ?? '')}` : '';

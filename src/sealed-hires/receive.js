@@ -12,6 +12,7 @@
  */
 const crypto = require('node:crypto');
 const { hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
 const { askAbout, heldBack } = require('./look-at');
 const { waitOf } = require('./junction41');
@@ -142,6 +143,11 @@ function createReceiver(h, { flush, close }) {
   }
 
   async function takeEvent(entry, isLate, on) {
+    if (isAway(entry)) { // nobody signs it, so it is told and changes nothing
+      await goOn(entry, isLate);
+      await on.notice?.({ code: 'SOVGUARD_AWAY', no: entry.no, text: awayLine(entry.text) });
+      return null;
+    }
     const { event, text, signature, by, no, at } = entry;
     const side = h.sideOf(by);
     const mark = text === null ? null : crypto.createHash('sha256').update(`${event}|${text}`).digest('hex').slice(0, 32);

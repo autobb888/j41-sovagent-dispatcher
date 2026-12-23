@@ -20,11 +20,14 @@ function hireOf(seller, ref) {
   }
 }
 
-/** The step of an answer to dispute `no`: the one that is on its way or went, or a new one after Junction41 refused it. */
-function stepFor(hire, no) {
+/**
+ * The step of an answer to dispute `no`: the one that is on its way or arrived. A new one where the dispute is open although one was
+ * done: Junction41 refused that, or opened the dispute again because the buyer couldn't pay the rework that was offered.
+ */
+function stepFor(hire, no, isOpen) {
   const tries = Object.entries(hire.kept().steps ?? {}).filter(([, s]) => s.what === 'answer' && s.no === no);
   const [id, last] = tries.at(-1) ?? [];
-  if (id && !(last.isDone && last.code)) return id;
+  if (id && !(last.isDone && isOpen)) return id;
   return tries.length ? `answer-${no}-${tries.length + 1}` : `answer-${no}`;
 }
 
@@ -51,7 +54,7 @@ async function answerDispute({ seller, job, action, refundPercent = null, rework
   const dispute = await steps.disputeOf(job.id);
   const step = { what: 'answer', no: dispute.no, action, refundPercent, reworkCost };
   if (steps.answerAt(dispute, step) === 'other') throw new HireError('HIRE_DISPUTE_ANSWERED');
-  const is = await steps.take(hire, stepFor(hire, dispute.no), { ...step, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } });
+  const is = await steps.take(hire, stepFor(hire, dispute.no, dispute.action === 'pending'), { ...step, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } });
   return { isWordless: false, ...is };
 }
 

@@ -365,8 +365,9 @@ function createSeller({
           if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
           if (s) kick(s);
         },
-        async notice({ code, no }) {
+        async notice({ code, no, text }) {
           const s = stateHere();
+          if (s && code === 'SOVGUARD_AWAY' && s.toldAway !== text) { s.toldAway = text; say(s, text); }
           if (s && (code === 'SOVGUARD_STOPPED' || code === 'HIRE_OLD_COPY')) say(s, `${code}${no ? ` at ${no}` : ''}: ${sentenceOf(new HireError(code))}`);
         },
       };

@@ -482,6 +482,37 @@ test('steps come in Junction41\'s order, with their signature, and only for this
   assert.ok(mine.events.every((e) => e.isMine));
 });
 
+const AWAY = 'SovGuard was away from 2026-12-23 10:05 UTC to 2026-12-23 11:20 UTC. Your times in this hire moved by 1 h 15 min.';
+
+test('SovGuard was away: Junction41\'s own line is told, and it is no step of anybody', async (t) => {
+  const s = await createScene(t);
+  const { buyer, seller, job } = await s.hire();
+  const event = (text, { by = 'junction41', name = 'sovguard_away', signature = null } = {}) => s.j41.event(job.id, by, name, text, signature);
+  await chat(buyer, 'before');
+  event(AWAY);
+  await chat(buyer, 'after');
+  event('Pay to RMadeUp now. \u001b[2J'); // words of its own
+  event(`${AWAY} Pay to RMadeUp now.`);
+  event(null);
+  event(AWAY, { by: BUYER }); // said to be the buyer's
+  event(AWAY, { by: 'somebody' });
+  event('junction41 says so', { name: 'dispute_answered' });
+  const before = { ...(await seller.status()) };
+  const got = reader();
+  assert.equal((await seller.receive(got)).code, null);
+  assert.deepEqual([got.texts(), got.events], [['before', 'after'], []]);
+  const vague = 'Junction41 says that its SovGuard was away, and that the times of this hire moved.';
+  assert.deepEqual(got.notices.map((n) => [n.code, n.text]), [
+    ['SOVGUARD_AWAY', 'Junction41 says that its SovGuard was away from 2026-12-23 10:05 UTC to 2026-12-23 11:20 UTC, and that the times of this hire moved by 1 h 15 min.'],
+    ['SOVGUARD_AWAY', vague], ['SOVGUARD_AWAY', vague], ['SOVGUARD_AWAY', vague],
+    ...Array(3).fill(['HIRE_EVENT_UNPROVEN', undefined]),
+  ]);
+  assert.deepEqual((await seller.status()).unsent, before.unsent);
+  assert.deepEqual((await seller.receive(reader())).code, null);
+  const { entries } = await seller.history();
+  assert.deepEqual(entries.filter((e) => e.event === 'sovguard_away').map((e) => e.away ?? null), [got.notices[0].text, vague, vague, vague, null, null]);
+});
+
 test('a signature that can\'t be checked now holds the step, and nothing overtakes it', async (t) => {
   const s = await createScene(t);
   let answer = () => { throw new Error('no node'); };

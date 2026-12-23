@@ -65,7 +65,9 @@ test('show: the order and the messages, with nothing in them that moves the curs
   const { mine, job } = await taken(d, 'A secret order.\nIts second line.\x1b[2J');
   await mine.say({ id: 'm1', kind: 'chat', text: 'A secret question?\x1b]0;x\x07' });
   await d.service.of(d.sovagents[0]).sealed.byJob(job.id).say({ id: 'chat-1', kind: 'chat', text: 'A secret answer.' });
+  d.j41.event(job.id, 'junction41', 'sovguard_away', 'SovGuard was away from 2026-12-23 10:05 UTC to 2026-12-23 10:06 UTC. Your times in this hire moved by 55 s.');
   const text = await p.do('show', { id: job.id });
+  assert.match(text, /\n── \d+\. Junction41 says that its SovGuard was away from 2026-12-23 10:05 UTC to 2026-12-23 10:06 UTC, and that the times of this hire moved by 55 s\. ──/);
   assert.match(text, /listing translate, 1 VRSCTEST[^]*── the order ──\nA secret order\.\nIts second line\. \[2J[^]*the buyer: chat ──\nA secret question\?[^]*your sovagent: chat ──\nA secret answer\./);
   // eslint-disable-next-line no-control-regex -- that is what it is about
   assert.doesNotMatch(text, /[\x00-\x09\x0b-\x1f\x7f]/);
