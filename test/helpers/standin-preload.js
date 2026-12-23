@@ -27,7 +27,7 @@ async function rpc(who, method, args) {
 const { fetch: fetchReally } = globalThis;
 globalThis.fetch = (to, ...rest) => fetchReally(String(to).startsWith('https://api.verustest.net') ? `${URL_}/chain` : to, ...rest);
 
-const FORWARD = ['getChainInfo', 'getIdentityHistory', 'getJob', 'getMyJobs', 'getChatMessages', 'acceptJob', 'deliverJob', 'confirmWorkerAttached',
+const FORWARD = ['getChainInfo', 'getIdentityHistory', 'getJob', 'getDispute', 'getMyJobs', 'getChatMessages', 'acceptJob', 'deliverJob', 'confirmWorkerAttached',
   'reportWorkerAttachFailed', 'submitAttestation', 'getMyServices', 'getAgentServices', 'registerCanary', 'getCanaries', 'deleteCanary'];
 const responses = {};
 for (const m of FORWARD) responses[m] = (args, { agentRec }) => rpc(agentRec && agentRec.iAddress, m, args);

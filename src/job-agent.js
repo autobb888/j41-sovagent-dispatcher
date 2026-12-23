@@ -465,8 +465,8 @@ function jobTimeoutWarningDue(now, holdUntilMs) {
  * last up to 7 days plus paid extensions, far past JOB_TIMEOUT_MS; the session clock ends it.
  */
 function workerClockHoldUntil(holds) {
-  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs };
-  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0);
+  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs, reworkUntilMs: _afterDelivery.reworkUntilMs() };
+  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0, Number(h.reworkUntilMs) || 0);
 }
 
 /**
@@ -770,6 +770,7 @@ let _paused = false;
 let _skipDelivery = false;
 let _lastActivityAt = Date.now();
 let _postDeliveryHandler = null;
+const _afterDelivery = require('./after-delivery.js').createAfterDelivery({ jobMs: TIMEOUT_MS });
 let _workspaceConnected = false;
 let _workspaceTools = [];
 let _workspaceMode = 'supervised';
@@ -1382,6 +1383,7 @@ async function main() {
       agent, signer, job, fullJob, content: result.content, canary: CANARY_TOKEN,
     });
     result.hash = published.hash;
+    _afterDelivery.delivered();
     log.info('Job delivered', { jobId: JOB_ID, hash: published.hash });
     // Both 86-hex seals: the zip is the delivery. Do not add a plaintext upload line.
     if (!published.bothSeals) {
@@ -2525,6 +2527,7 @@ process.on('SIGTERM', async () => {
     await leaveSetAside();
     return;
   }
+  if (_afterDelivery.isLeaving()) return; // it cleans up already, and leaves by itself
   log.warn('SIGTERM received, shutting down', { jobId: JOB_ID });
   try {
     // Clean up executor
@@ -2565,7 +2568,7 @@ process.on('SIGTERM', async () => {
   } catch (e) {
     console.error('SIGTERM cleanup error:', e.message);
   }
-  process.exit(130);
+  process.exit(_afterDelivery.isWorking() ? 130 : 0);
 });
 
 // Soft timeout warning — fires at 90% of timeout (min 1 min before hard kill)
@@ -2579,6 +2582,7 @@ const _warningRemainingMs = Math.round((TIMEOUT_MS - _warningMs) / 60000);
 // still firing when the process stays alive (normal job-agent runtime).
 if (require.main === module) {
   setTimeout(() => {
+    if (!_afterDelivery.isWorking()) return; // the buyer has the work
     if (!jobTimeoutWarningDue(Date.now(), workerClockHoldUntil())) {
       console.log('⏳ Job clock warning skipped — an open dispute or a live hire session is holding this worker');
       return;
@@ -2603,9 +2607,14 @@ if (require.main === module) {
     const deferMs = jobClockDeferMs(workerClockHoldUntil(), Date.now());
     if (deferMs > 0) {
       const remaining = workerClockHoldUntil() - Date.now();
-      console.log(`⏰ Job timeout reached, but an open dispute or a live hire session is being held for another ` +
+      console.log(`⏰ Job timeout reached, but an open dispute, a rework or a live hire session is being held for another ` +
         `${Math.round(remaining / 60000)} min — deferring exit.`);
       setTimeout(_hardTimeout, deferMs);
+      return;
+    }
+    const again = _afterDelivery.clockRanOut();
+    if (again !== null) {
+      if (again) setTimeout(_hardTimeout, again);
       return;
     }
     console.error('⏰ Job timeout! Signing deletion attestation and exiting.');
@@ -2858,6 +2867,10 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
     let currentSafetyMs = safetyMs;
 
     const onSafetyTimeout = () => {
+      if (_afterDelivery.isWorking()) { // on a rework, which has its own time
+        safetyTimer = setTimeout(onSafetyTimeout, 60_000);
+        return;
+      }
       console.log(`⚠️  Post-delivery safety timeout reached (${Math.round(currentSafetyMs / 60000)} min) — exiting; ` +
         'the dispatcher owns this job from here and will respawn a worker if it is needed');
       safeResolve({ reason: 'timeout' });
@@ -2997,6 +3010,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
             break;
           }
 
+          _afterDelivery.reworks();
           try {
             // Get buyer's rejection reason as rework instructions
             let reworkContext = 'Please rework the delivery.';
@@ -3047,6 +3061,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
               agent, signer, job, fullJob, content: reworkResult.content, canary: CANARY_TOKEN,
             });
             console.log('✅ Rework delivered — new review window started\n');
+            _afterDelivery.waits();
             resetSafetyTimer();
           } catch (e) {
             console.error('❌ Rework failed:', e.message);
@@ -3056,16 +3071,20 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
       }
     }
 
+    _afterDelivery.waits((why) => {
+      clearTimeout(safetyTimer);
+      console.log('⏰ The work is delivered and the job clock has run out: this worker is done. What the buyer asks for later starts another one');
+      safeResolve(why);
+    });
+
     // Drain any messages that arrived before we started listening
     for (const queued of ipcQueue) {
       handleMessage(queued);
     }
     ipcQueue.length = 0;
 
-    // Listen for future IPC messages (remove previous listener to prevent stacking)
-    if (_postDeliveryHandler) process.removeListener('message', _postDeliveryHandler);
+    // What comes later is handed on by handleIpcMessage. A listener of its own heard everything a second time, and did a rework twice.
     _postDeliveryHandler = handleMessage;
-    process.on('message', handleMessage);
   });
 }
 
@@ -3073,6 +3092,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
  * Final cleanup: attestation, file deletion, identity update, exit.
  */
 async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) {
+  _afterDelivery.leaves();
   log.info('Performing final cleanup', { jobId: JOB_ID, signer: signer?.mode });
 
   // Cumulative usage story (audit fix #6): recorded in the attestation

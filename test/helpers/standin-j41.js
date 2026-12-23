@@ -41,7 +41,7 @@ function freePort() {
   });
 }
 
-async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null } = {}) {
+async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
   const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, backendBad: false, socketDown: false };
@@ -87,6 +87,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       j.status = 'delivered'; j.delivery = { hash, message: content };
       return j;
     },
+    getDispute: (who, [id]) => st.jobs.get(id).dispute || null,
     getMyServices: () => ({ data: [SERVICE] }), getAgentServices: () => ({ data: [SERVICE] }),
     confirmWorkerAttached: () => ({}), reportWorkerAttachFailed: () => ({}), submitAttestation: () => ({}),
     registerCanary: () => ({}), getCanaries: () => ({ data: [] }), deleteCanary: () => ({}),
@@ -150,13 +151,14 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   const running = new Set();
   /** Start a real dispatcher in this HOME. `out` grows with everything it and its workers print. */
   async function start({ ready = true, places = maxConcurrent } = {}) {
+    const healthPort = await freePort();
     fs.writeFileSync(path.join(dir, 'config.toml'), [
       '[platform]', `api_url = "${url}"`, 'network = "verustest"',
-      '[runtime]', `health_port = ${await freePort()}`, `control_api_port = ${await freePort()}`,
+      '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${await freePort()}`,
       'require_finalize = false', `max_concurrent = ${places}`, `mode = "${docker ? 'docker' : 'local'}"`,
       '[poll]', 'interval_ms = 1000', '',
     ].join('\n'), { mode: 0o600 });
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: docker ? 'docker' : 'local' }));
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: docker ? 'docker' : 'local', ...config }));
     const child = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), 'start', ...(docker ? [] : ['--dev-unsafe'])], {
       cwd: home,
       detached: true, // its own process group, as under a service manager
@@ -170,6 +172,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     const d = { child, out: '', exited: null };
     for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { d.out += c; });
     d.exit = new Promise((r) => child.on('exit', (code, signal) => { d.exited = { code, signal }; running.delete(d); r(d.exited); }));
+    d.health = async () => (await fetch(`http://127.0.0.1:${healthPort}/health`)).json();
     d.stop = async (signal = 'SIGTERM') => { child.kill(signal); return d.exit; };
     running.add(d);
     if (ready) {
