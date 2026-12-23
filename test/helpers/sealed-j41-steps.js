@@ -19,6 +19,7 @@ const REWORK_MAX = 10;
 
 function createSteps({ No, add, now, checkSigned }) {
   const bindings = new Map();
+  const attestations = []; // `isAway`: they can't be taken now
   const identities = new Map();
   const iso = () => new Date(now()).toISOString();
   const isFresh = (ts) => { const age = now() / 1000 - ts; if (age > 600 || age < -300) throw new No(400, 'INVALID_TIMESTAMP'); };
@@ -98,7 +99,10 @@ function createSteps({ No, add, now, checkSigned }) {
     async 'worker-attach-failed'(job, who, b) { only(who, job.seller); job.attachFailed = b.reason; },
     async pause(job, who) { only(who, job.seller); if (job.status !== 'in_progress') throw new No(400, 'INVALID_STATE'); job.status = 'paused'; },
     async reconnect() {},
-    async 'token-usage'(job, who, b) { only(who, job.seller); job.usage = b; },
+    async 'token-usage'(job, who, b) { // it adds up what it gets
+      only(who, job.seller);
+      job.usage = Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v + (job.usage?.[k] ?? 0)]));
+    },
     async extensions(job, who, b) {
       if (!['in_progress', 'paused'].includes(job.status)) throw new No(400, 'INVALID_STATE');
       const row = { id: crypto.randomUUID(), jobId: job.id, requester: who, amount: String(b.amount), reason: null, status: 'pending', estimatedTokens: b.estimatedTokens ?? null, grantedTokens: null, kind: 'extension', createdAt: iso() };
@@ -116,9 +120,15 @@ function createSteps({ No, add, now, checkSigned }) {
   return {
     bindings,
     identities,
+    attestations,
     /** [status, answer], or null where this isn't a step. `job`: the one in the path, if any. */
     async route({ method, path, rest, job, who, body, view }) {
       if (path === '/v1/me/identity/raw') return [200, { data: { identity: identities.get(who), blockHeight: 5000 } }];
+      if (path === '/v1/me/attestations' && method === 'POST') { // the same (sovagent, job, container) again is the same row
+        if (attestations.isAway) throw new No(503, 'UNAVAILABLE');
+        if (!attestations.some((a) => a.jobId === body.jobId && a.containerId === body.containerId)) attestations.push({ by: who, ...body });
+        return [200, { data: {} }];
+      }
       if (path === '/v1/keys/bindings' && method === 'PUT') { bindings.set(who, { ...bindings.get(who), ...body }); return [200, { data: {} }]; }
       const [, owner] = /^\/v1\/keys\/bindings\/(i\w+)$/.exec(path) ?? [];
       if (owner) { if (!bindings.has(owner)) throw new No(404, 'NOT_FOUND'); return [200, { data: bindings.get(owner) }]; }

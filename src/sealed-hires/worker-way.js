@@ -94,6 +94,8 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
   const lying = new Map(); // key -> number of an item that the worker hasn't taken yet
   let isOver = false;
   let running = null;
+  let beat = null; // what the worker wrote last to show that it still turns
+  let still = 0; // so many looks it has been the same
   const waits = new Map(); // number of an ask -> { until, tries }
   const beside = new Map(); // number -> a file that is fetched now
   const asked = []; // when the last asks were looked at
@@ -236,6 +238,17 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     try { return readAsk(theirs.read(['asks'], fileOf(n), LIMITS.ask)).what === 'file'; } catch { return false; }
   }
 
+  /** It takes nothing, and says nothing either. Counted in looks and not by the clock: a machine that slept isn't a worker that hangs. */
+  function listen() {
+    let is = beat;
+    try { is = theirs.read([], 'alive', 50)?.toString('utf8') ?? null; } catch { /* a link, or a folder: no sign of life */ }
+    still = is === beat ? still + 1 : 0;
+    beat = is;
+    if (still * lookMs <= stuckMs) return;
+    still = 0;
+    onStuck();
+  }
+
   async function lookSafely() {
     try { await look(); } catch (e) { tell(codeOf(e, 'HIRE_DISK')); }
   }
@@ -244,11 +257,12 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     /** The folders of a worker that starts now. What an earlier one asked for still counts. */
     start({ soul = '', ...facts }) {
       isOver = false;
+      still = 0;
       for (const folder of [root, ours, at('items'), at('done'), at('files')]) makeFolder(folder);
       last = ifThere(() => JSON.parse(fs.readFileSync(at('last.json'), 'utf8')).n) ?? 0;
       for (const n of numbersIn(at('items'))) drop('items', fileOf(n)); // each of them comes again, with its key
       lying.clear();
-      replace(at('SOUL.md'), soul);
+      if (soul) replace(at('SOUL.md'), soul); else drop('SOUL.md'); // without one the worker has a sentence of its own
       // `run`: a worker that was left over from before reads that this hire isn't its own any more, and leaves.
       replace(at('hire.json'), JSON.stringify({ run: crypto.randomBytes(8).toString('hex'), ...facts }));
       return { work: root, way: ours };
@@ -256,7 +270,7 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     give,
     run() {
       running ??= (async () => {
-        while (!isOver) { await lookSafely(); if (!isOver) await nap(); }
+        while (!isOver) { await lookSafely(); if (!isOver) { listen(); await nap(); } }
       })();
     },
     /** The worker has ended. All that it asked for and that can be done now is done before this resolves. */
@@ -273,9 +287,21 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
   };
 }
 
-/** Everything that a worker had of a hire. */
+/** Makes the folders in a worker's folder ours again: it may have closed one, and a closed folder can't be deleted. No link is followed. */
+function openUp(folder) {
+  fs.chmodSync(folder, 0o700);
+  for (const e of fs.readdirSync(folder, { withFileTypes: true })) if (e.isDirectory()) openUp(path.join(folder, e.name));
+}
+/** Everything that a worker had of a hire. The worker has ended. */
 function clearWork(dir) {
-  for (const name of [WORK, WAY, TO_SEND]) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  for (const name of [WORK, WAY, TO_SEND]) {
+    const folder = path.join(dir, name);
+    try { fs.rmSync(folder, { recursive: true, force: true }); } catch (e) {
+      if (!['EACCES', 'EPERM', 'ENOTEMPTY'].includes(e.code)) throw e;
+      openUp(folder);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  }
 }
 const hasWork = (dir) => [WORK, WAY, TO_SEND].some((name) => fs.existsSync(path.join(dir, name)));
 

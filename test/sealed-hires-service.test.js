@@ -56,6 +56,27 @@ test('a new start of the dispatcher goes on with what was there, each once', asy
   assert.deepEqual([d.starts.map((h) => h.isAgain), job.accept, d.j41.seen.filter((s) => s.includes('/accept')).length], [[false, true], accept, 1]);
 });
 
+test('Junction41 is away at the end of a hire: the attestation goes later, also when no list has the hire any more', async (t) => {
+  const d = await dispatcher(t);
+  const [one] = d.sovagents;
+  const job = await d.buy(one, 'For one.');
+  await d.poll();
+  await until(() => job.accepted);
+  d.j41.pay(job.id);
+  await d.poll();
+  await until(() => d.starts.length === 1);
+  job.status = 'completed';
+  d.j41.attestations.isAway = true;
+  await d.service.heard(one, 'job.completed', job.id, { sealed: true });
+  assert.deepEqual([d.j41.attestations.length, d.service.list()[0].stage, d.service.list()[0].code], [0, 'over', 'HIRE_STEP_LATER']);
+  d.j41.attestations.isAway = false;
+  d.ahead += 31 * 60_000;
+  d.service.poll(one, []);
+  await until(() => d.j41.attestations.length === 1);
+  await until(() => d.service.list()[0].code === null);
+  assert.equal(d.j41.attestations[0].jobId, job.id);
+});
+
 test('the lists say what a person needs, and no word of the order', async (t) => {
   const d = await dispatcher(t);
   const job = await d.buy(d.sovagents[0], 'A secret text.');
@@ -146,4 +167,16 @@ test('what is over goes from the lists after a day, and is still known as sealed
   d.ahead = 25 * 3600 * 1000;
   d.service.poll(one, []);
   assert.deepEqual([d.service.list(), d.service.isSealed(one, job.id)], [[], true]);
+});
+
+test('workers of an earlier run that can\'t be ended: no hire goes on beside them, that is said once, and it goes on when they are gone', async (t) => {
+  let isStuck = true;
+  const d = await dispatcher(t, { clearOld: async () => { if (isStuck) throw Object.assign(new Error('/var/run/docker.sock'), { code: 'ECONNREFUSED' }); } });
+  const job = await d.buy(d.sovagents[0], 'For one.');
+  for (let i = 0; i < 3; i++) await d.poll();
+  await until(() => d.lines.some((l) => l.includes('can\'t be ended')));
+  assert.deepEqual([job.accepted, d.lines.filter((l) => l.includes('can\'t be ended')).length, d.lines.join().includes('docker.sock')], [false, 1, false]);
+  isStuck = false;
+  await d.poll();
+  await until(() => job.accepted);
 });

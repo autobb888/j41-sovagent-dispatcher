@@ -52,6 +52,7 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
   const agentDir = path.join(root, core.me.id);
   const client = new J41Client({ app: APP, apiUrl: url, sessionToken: core.me.iAddress, maxRetries: 1 });
   const sign = async (text) => signedBy(core.me.iAddress, text);
+  const attest = async (facts) => ({ ...facts, signature: signedBy(core.me.iAddress, JSON.stringify(facts)) });
   const log = (line) => { lines.push(line); };
   const published = createPublished({ me: core.me, network: NETWORK, node: () => o.node, client: () => client, now });
   const announcer = createAnnouncer({
@@ -60,10 +61,10 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
   });
   const book = createOrdersBook({ agentDir, now });
   const seller = createSeller({
-    sealed: core, book, announcer, published, client: () => client, sign, checkSigned,
+    sealed: core, book, announcer, published, client: () => client, sign, attest, checkSigned,
     checkBuyer: async (job) => (o.checkBuyer ? o.checkBuyer(job) : { ok: await checkSigned({ by: job.buyerVerusId, text: job.hire.text, signature: job.hire.signature }), code: 'HIRE_SIGNATURE_WRONG', message: 'the signature isn\'t the buyer\'s' }),
     rules: async (job, line) => o.rules?.(job, line) ?? null, hasRoom: () => o.hasRoom?.() ?? true, mayExtend: (...a) => o.mayExtend?.(...a) ?? 'yes',
-    startWork: worker.start, notePayer: (x) => o.payers.push(x), takesOrders: () => o.takesOrders ?? true, emit: (type, data) => o.events.push([type, data]), log, now,
+    startWork: o.startWork ?? worker.start, notePayer: (x) => o.payers.push(x), takesOrders: () => o.takesOrders ?? true, emit: (type, data) => o.events.push([type, data]), log, now,
   });
   const loop = createLoop({ sovagents: () => [core], handlers: (hire) => seller.handlers(hire), log, now, firstWaitMs: 20 });
   return {
@@ -83,7 +84,8 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
 
 /** @param {object} [o] - `services`: the listings; the other fields go to sellerProgram and may be changed while it runs */
 async function createSellerScene(t, { services = [LISTING], start = Date.now(), ...more } = {}) {
-  const clock = { at: start };
+  let ahead = 0;
+  const clock = more.isRealTime ? { get at() { return Date.now() + ahead; }, set at(v) { ahead = v - Date.now(); } } : { at: start };
   const now = () => clock.at;
   const s = await createScene(t, { now, perHire: 1e6, inAll: 1e6, reads: 1e6, sellerLooks: more.sellerLooks, buyerLooks: more.buyerLooks });
   const chain = { [SELLER]: identityOf(services) };

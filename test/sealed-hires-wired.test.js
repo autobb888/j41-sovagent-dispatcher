@@ -28,10 +28,11 @@ test.after(async () => {
 });
 
 const workers = [];
+let isRealWorker = false;
 const childProcess = require('node:child_process');
 const { spawn } = childProcess;
 childProcess.spawn = (command, args, options) => {
-  if (!String(args?.[0]).endsWith('job-agent.js')) return spawn(command, args, options);
+  if (isRealWorker || !String(args?.[0]).endsWith('job-agent.js')) return spawn(command, args, options);
   workers.push(path.basename(options.env.J41_JOB_DIR));
   return Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 1, exitCode: null, send: () => true, kill: () => true });
 };
@@ -53,6 +54,7 @@ const { createSealedJ41 } = require('./helpers/sealed-j41');
 const { unlock } = require('./helpers/sealed-scene');
 const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
 const { keyOf } = require('./helpers/key-of');
+const { madeUpModel } = require('./helpers/made-up-model');
 const { newBuyer, signedJob, chainOf, BUYER, SELLER } = require('./helpers/signed-hire');
 const g = require('./helpers/signing-goldens');
 
@@ -61,8 +63,8 @@ const stranger = newBuyer();
 let made = 0;
 const until = async (is, why = 'it never came') => { for (let i = 0; i < 400; i++) { if (await is()) return; await new Promise((go) => { setTimeout(go, 25); }); } assert.fail(why); };
 
-/** A dispatcher with one sovagent. `isOn`: as it will be once task 4c is in. */
-async function world(t, { isOn = true } = {}) {
+/** A dispatcher with one sovagent. `isOn`: as it will be once buyers can order. `isReal`: with the real worker. */
+async function world(t, { isOn = true, isReal = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-w-'));
   unlock(root);
   const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6 });
@@ -92,7 +94,7 @@ async function world(t, { isOn = true } = {}) {
     emitEvent: (type, data) => w.events.push({ type, ...data }), chainSource: chain.node,
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },
     _devUnsafe: true, _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client },
-    _sealedHiresOn: isOn, _startSealedWork: async (hire, desk) => { w.starts.push({ hire, desk }); return { message: async () => {}, step: async () => {}, stop: async () => {} }; },
+    _sealedHiresOn: isOn, _startSealedWork: isReal ? undefined : async (hire, desk) => { w.starts.push({ hire, desk }); return { message: async () => {}, step: async () => {}, stop: async () => {} }; },
   };
   for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => w.said.push(a.join(' ')));
   t.after(async () => {
@@ -140,10 +142,49 @@ async function anyKey() {
   const { generateSealKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
   return generateSealKeys(crypto.randomBytes(32), { fromIAddr: SELLER, toIAddr: SELLER, index: 0 });
 }
+
+test('the real worker, started by the dispatcher as it runs: it answers, delivers and leaves, with the settings of this sovagent and its own words', async (t) => {
+  const model = await madeUpModel(t);
+  const file = path.join(agentDir, 'agent-config.json');
+  const before = fs.readFileSync(file);
+  isRealWorker = true;
+  t.after(() => { fs.writeFileSync(file, before); fs.rmSync(path.join(agentDir, 'SOUL.md'), { force: true }); isRealWorker = false; });
+  fs.writeFileSync(file, JSON.stringify({ executor: 'local-llm', llmProvider: 'custom', llmBaseUrl: model.url, llmModel: 'made-up', llmApiKey: 'key-of-the-model' }));
+  fs.writeFileSync(path.join(agentDir, 'SOUL.md'), 'You are the shop.');
+  const w = await world(t, { isReal: true });
+  const { mine, job } = await w.buy({ text: 'A secret order.' });
+  await w.poll();
+  await until(() => job.accepted, w.said.join('\n'));
+  await mine.accepted((({ text, swrap, sellerSigKey, confirm }) => ({ text, swrap, sellerSigKey, confirm }))(job.accept));
+  w.j41.pay(job.id);
+  await w.poll();
+  await until(() => model.asked('A secret order.') === 1, w.said.join('\n'));
+  assert.match(model.prompts.at(-1).messages[0].content, /You are the shop\./);
+  assert.deepEqual([w.service.working(), w.service.workingOn(), w.state.active.size], [1, [job.id], 0]);
+
+  // The buyer asks for a JailBox: there is none, in this hire's own words, and no worker hears of it.
+  await w.webhook('workspace.ready', job.id, { sessionId: 's', permissions: { read: true }, mode: 'standard' });
+  await w.webhook('workspace.ready', job.id, { sessionId: 's', permissions: { read: true }, mode: 'standard' });
+  assert.equal(w.state._pendingWorkspace.size, 0);
+  assert.equal(w.said.filter((l) => l.includes('HIRE_NO_JAILBOX')).length, 1);
+  await until(async () => (await wordsOf(mine)).some((m) => m.kind === 'chat' && m.text.startsWith('This hire is sealed, so it has no JailBox')));
+
+  await w.webhook('job.end_session_request', job.id);
+  await until(() => job.status === 'delivered', w.said.join('\n'));
+  await until(() => w.service.working() === 0);
+  job.status = 'completed';
+  await w.poll();
+  await until(() => w.j41.attestations.length === 1, w.said.join('\n'));
+  assert.equal(w.j41.attestations[0].attestedBy, SELLER);
+  assert.equal(fs.existsSync(path.join(agentDir, 'sealed-hires', job.ref, 'worker')), false);
+  assert.doesNotMatch(w.said.join('\n'), /secret/i);
+  assert.equal(w.j41.seen.some((x) => /secret order|You are the shop|key-of-the-model/.test(x)), false);
+});
+
 const paid = { status: 'accepted', payment: { verified: true, txid: 'ab'.repeat(32) } };
 
 test('as it is shipped: nothing is announced, and a sealed hire that comes all the same goes no way, neither its own nor a readable one\'s', async (t) => {
-  assert.equal(SEALED_HIRES_ANNOUNCED, false, 'task 4c switches it on, with the worker');
+  assert.equal(SEALED_HIRES_ANNOUNCED, false, 'it goes on when buyers can order one');
   const w = await world(t, { isOn: SEALED_HIRES_ANNOUNCED });
   assert.equal(w.j41.bindings.size, 0);
   const { job } = await w.buy();

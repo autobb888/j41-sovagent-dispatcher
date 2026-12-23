@@ -9414,7 +9414,7 @@ program
 
     // Stage 1C Task 7: a per-job slot whose job left the active map by a path that missed releaseJob is released here.
     safeInterval(() => {
-      require('./access-contract-admission').sweepJobHolds(new Set(state.active.keys()));
+      require('./access-contract-admission').sweepJobHolds(new Set([...state.active.keys(), ...(state.sealedHires?.workingOn() ?? [])]));
     }, 60000, 'JobSlotSweep');
 
     // ── Profile sync — detect on-chain changes and re-register with platform ──
@@ -10009,8 +10009,8 @@ program
       // seller a sealed 503 seller_stopping). Those running finish below (finishContractCalls), and the contract stores
       // are written last: written first, they missed every call served while the agents were being marked offline.
       refuseContractWork(state);
-      // Sealed hires lie in folders of their own and go on from there. Their workers end here, whichever way the others do.
-      const sealedDone = Promise.resolve(state.sealedHires?.stop()).catch((e) => console.error(`   ⚠️  Sealed hires: ${e.message}`));
+      // Sealed hires lie in folders of their own and go on from there. Their workers end here, and with --finish they deliver first.
+      const sealedDone = Promise.resolve(state.sealedHires?.stop({ isFinish: finishing, onWait: () => kickWatchdog('ending the workers of sealed hires') })).catch((e) => console.error(`   ⚠️  Sealed hires: ${e.message}`));
 
       // Watchdog: shutdown MUST terminate the process.
       //
@@ -16463,8 +16463,7 @@ function sealedHiresOf(state) {
         const { queueEmpty, slotsOpen, cpuOk, memOk } = roomForMore(state, cfg);
         return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
       },
-      // Task 4c puts the worker here. Until then nothing is announced, so no hire gets this far.
-      startWork: (process.env.NODE_ENV === 'test' && state._startSealedWork) || (async () => { throw Object.assign(new Error('this version has no worker for sealed hires'), { code: 'WORKER_NOT_BUILT' }); }),
+      ...sealedWorkersOf(state),
       keepPayer: (agentInfo, { jobId, who, amount, line }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line } }),
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
       isStopping: () => Boolean(state.shuttingDown), emit: (type, data) => state.emitEvent?.(type, data),
@@ -16472,6 +16471,34 @@ function sealedHiresOf(state) {
     });
   }
   return state.sealedHires;
+}
+
+/** Their workers: in containers with the same walls as every other, or beside this program where that is allowed. */
+function sealedWorkersOf(state) {
+  const { createStartWork } = require('./sealed-hires/worker');
+  const { inContainers, besideUs } = require('./sealed-hires/launch');
+  const { sealedEnv } = require('./sealed-hires/worker-env');
+  const { ifThere } = require('./disk-files');
+  const admission = require('./access-contract-admission');
+  const settings = ({ jobId, agentId, session, lifecycle }, at) => {
+    const agentInfo = state.agents.find((a) => a.id === agentId);
+    const all = withExecutorEnv(buildContainerEnv({ id: jobId, session, lifecycle }, agentInfo, loadAgentConfig(agentId), '', '', ''), agentInfo);
+    const env = sealedEnv(all, { jobId, agentId, ...at });
+    const token = crypto.randomBytes(32).toString('hex');
+    if (RUNTIME === 'docker') {
+      state.egressProxy?.register(token, deriveAllowedHosts(env)); // Junction41 isn't among them
+      for (const line of egressEnv(state, token)) env[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
+    }
+    admission.holdJob(jobId, env.J41_LLM_BASE_URL);
+    return { env, leave: () => { state.egressProxy?.revoke(token); admission.releaseJob(jobId); } };
+  };
+  const launcher = RUNTIME === 'docker'
+    ? inContainers({ docker, image: JOB_IMAGE, home: crypto.createHash('sha256').update(DISPATCHER_DIR).digest('hex').slice(0, 16), hostConfig: jobHostConfig, settings })
+    : besideUs({ settings, isAllowed: () => Boolean(state._devUnsafe) });
+  const termsOf = (agentId) => ({
+    soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy: state.disputePolicy?.get(agentId) || null, agentMarkup: state.agentMarkup?.get(agentId) || null,
+  });
+  return { startWork: (process.env.NODE_ENV === 'test' && state._startSealedWork) || createStartWork({ launcher, termsOf }), clearOld: launcher.clearOld };
 }
 
 /**
@@ -23782,7 +23809,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sealedHiresOf, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { sealedHiresOf, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

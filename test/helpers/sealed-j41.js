@@ -283,6 +283,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     seen,
     lie,
     bindings: steps.bindings,
+    attestations: steps.attestations,
     identities: steps.identities,
     /** The buyer paid: the hire, an extension's row, or the rework. */
     pay(id, row = null) {

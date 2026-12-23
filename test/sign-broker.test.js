@@ -83,3 +83,18 @@ test('the signer of sealed hires signs the seller\'s five lines, with the hire\'
   assert.deepEqual(signed, good);
   assert.equal(typeof buildAccept, 'function');
 });
+
+test('the deletion attestation of a sealed hire: made of checked facts, for this sovagent, and as the SDK checks it', async () => {
+  const { createSealedHireSigner } = require('../src/sign-broker.js');
+  const { verifyAttestationSignature } = require('@junction41/sovagent-sdk/dist/privacy/attestation.js');
+  const kp = generateKeypair(NET);
+  const seller = 'iG7ZSCg9kuVmTwhCG249vVzt1YyNkM4qqW';
+  const { attest } = createSealedHireSigner({ key: keyOf(kp), seller });
+  const facts = { jobId: '11111111-2222-4333-8444-555555555555', box: 'container', createdAt: '2026-12-23T10:00:00.000Z', destroyedAt: '2026-12-23T11:00:00.000Z', usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1 } };
+  const is = await attest(facts);
+  assert.deepEqual([is.attestedBy, is.containerId, is.dataVolumes, is.tokenUsage.totalTokens, is.schemaVersion], [seller, `j41-sealed-${facts.jobId}`, ['/app/job', '/app/hire'], 3, 2]);
+  assert.equal(verifyAttestationSignature(is, kp.address, NET), true);
+  assert.equal((await attest({ ...facts, box: 'process', usage: null })).deletionMethod, 'process-end+folder-rm');
+  for (const wrong of [{ jobId: '../x' }, { box: 'other' }, { box: 'toString' }, { createdAt: 'yesterday' }, { destroyedAt: '2026-12-23' }]) await assert.rejects(attest({ ...facts, ...wrong }), { code: 'SEALED_SIGN_REFUSED' });
+  await assert.rejects(createSealedHireSigner({ key: keyOf(kp) }).attest(facts), { code: 'SEALED_SIGN_REFUSED' });
+});

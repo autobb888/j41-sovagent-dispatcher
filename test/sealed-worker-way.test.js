@@ -247,3 +247,40 @@ test('halted: what the worker asked for before it ended is still done, and whoev
   clearWork(w.dir);
   assert.deepEqual([hasWork(w.dir), fs.readdirSync(w.dir)], [false, []]);
 });
+
+test('a worker that shows no sign of life for minutes is ended, also when nobody wants anything of it; one that does isn\'t', async (t) => {
+  const w = setUp(t, {}, { stuckMs: 60 });
+  let beats = 0;
+  const alive = setInterval(() => { beats += 1; fs.writeFileSync(w.inWork('alive'), String(beats)); }, 10);
+  t.after(() => clearInterval(alive));
+  w.go();
+  await new Promise((go) => { setTimeout(go, 250); });
+  assert.equal(w.stuck, 0);
+  clearInterval(alive);
+  await until(() => w.stuck > 0);
+});
+
+test('a link in the place of its sign of life counts as none', async (t) => {
+  const w = setUp(t, {}, { stuckMs: 60 });
+  const outside = path.join(w.dir, 'outside');
+  let n = 0;
+  const alive = setInterval(() => fs.writeFileSync(outside, String(n += 1)), 5);
+  t.after(() => clearInterval(alive));
+  fs.symlinkSync(outside, w.inWork('alive'));
+  w.go();
+  await until(() => w.stuck > 0);
+});
+
+test('a folder that the worker closed is deleted all the same, and what a link in it stands for stays', (t) => {
+  const w = setUp(t);
+  const outside = path.join(w.dir, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'kept'), 'x');
+  fs.mkdirSync(w.inWork('out', 'deep'), { recursive: true });
+  fs.writeFileSync(w.inWork('out', 'deep', 'a'), 'x');
+  fs.symlinkSync(outside, w.inWork('out', 'link'));
+  fs.chmodSync(w.inWork('out', 'deep'), 0o000);
+  fs.chmodSync(w.inWork('out'), 0o500);
+  clearWork(w.dir);
+  assert.deepEqual([hasWork(w.dir), fs.readdirSync(outside), fs.statSync(outside).mode & 0o777], [false, ['kept'], fs.statSync(outside).mode & 0o777]);
+});
