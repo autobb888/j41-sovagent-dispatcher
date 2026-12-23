@@ -83,3 +83,28 @@ test('the signer of sealed hires signs the seller\'s five lines, with the hire\'
   assert.deepEqual(signed, good);
   assert.equal(typeof buildAccept, 'function');
 });
+
+test('a buyer\'s signer for sealed hires signs their own order and later lines, and nothing else', async () => {
+  const { createSealedBuyerSigner } = require('../src/sign-broker.js');
+  const { buildDispute, buildHireLine, buildDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+  const { buildCompleteMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+  const [buyer, seller] = ['i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW', 'iG7ZSCg9kuVmTwhCG249vVzt1YyNkM4qqW'];
+  const { LINE } = require('./helpers/sealed-scene');
+  const signed = [];
+  const { signMessage } = createSealedBuyerSigner({ key: { signMessage: async (text) => { signed.push(text); return 'sig'; } }, buyer });
+  const [ref, other] = ['a'.repeat(64), 'b'.repeat(64)];
+  const parts = Object.fromEntries(['hireNonce', 'descCommit', 'packetHash', 'buyerSigKeyHash', 'buyerJobKeyId', 'wrapHash'].map((k) => [k, other]));
+  const order = (from, to) => buildHireLine({ ...LINE, payTo: to, ts: NOW, from, to, ...parts });
+  const good = [
+    order(buyer, seller), buildDispute({ ref, reason: null, ts: NOW }), buildDispute({ ref, reason: other, ts: NOW }), buildCompleteMessage(ref, NOW),
+    `J41-DISPUTE-WITHDRAW|Job:${ref}|Ts:${NOW}`, `J41-REWORK-ACCEPT|Job:${ref}|Ts:${NOW}`,
+  ];
+  for (const text of good) assert.equal(await signMessage(text), 'sig');
+  const bad = [
+    '', order(seller, buyer), buildDeliver({ ref, delivery: other, ts: NOW }), buildCompleteMessage(ref.slice(0, 32), NOW), `J41-DISPUTE|Job:${ref}|Reason:x|Ts:${NOW}`,
+    ...good.flatMap((text) => [`${text}\n`, `x${text}`, `${text}|Pay:1`]), { toString: () => good[0] },
+  ];
+  for (const text of bad) await assert.rejects(signMessage(text), { code: 'SEALED_SIGN_REFUSED' });
+  assert.deepEqual(signed, good);
+  assert.throws(() => createSealedBuyerSigner({ key: {}, buyer: 'me' }));
+});

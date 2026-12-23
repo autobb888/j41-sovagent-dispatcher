@@ -79,7 +79,11 @@ function createSteps({ No, add, now, checkSigned }) {
       const text = `J41-REWORK-ACCEPT|Job:${job.ref}|Ts:${b.timestamp}`;
       await isBy(who, text, b.signature);
       job.status = 'rework';
-      if (job.reworkCost > 0) job.reworkInvoice = { status: 'pending', amount: job.reworkCost };
+      if (job.reworkCost > 0) {
+        const row = { id: crypto.randomUUID(), jobId: job.id, requester: job.seller, amount: String(job.reworkCost), reason: null, status: 'approved', estimatedTokens: null, grantedTokens: null, kind: 'rework', createdAt: iso() };
+        job.extensions.push(row);
+        job.reworkInvoice = { status: 'pending', amount: job.reworkCost, fee: Number((job.reworkCost * 0.05).toFixed(8)), extensionId: row.id };
+      }
       add(job, { by: who, event: 'rework_accepted', text, signature: b.signature });
     },
     async 'dispute/withdraw'(job, who, b) {

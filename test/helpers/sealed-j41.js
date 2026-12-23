@@ -10,11 +10,15 @@
  */
 const crypto = require('node:crypto');
 const http = require('node:http');
+const bs58check = require('bs58check').default || require('bs58check');
 const { checkFrameSignature, hireFrameHash, jobRef, parseHireFrame, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 
+const { createBuyerRoutes } = require('./sealed-j41-buyer');
 const { createSteps } = require('./sealed-j41-steps');
 
 const FRAME_MAX = 32_768;
+/** Junction41's own address, for its fee. */
+const FEES_TO = bs58check.encode(Buffer.concat([Buffer.from([60]), Buffer.alloc(20, 5)]));
 const PART = 8_388_608;
 const FILE_MAX = 104_883_224;
 const OPEN_FILES = 50;
@@ -53,6 +57,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const add = (job, entry) => { job.entries.push({ no: ++job.last, at: at(), ...entry }); return job.last; };
 
   const steps = createSteps({ No, add, now, checkSigned });
+  const histories = new Map(); // of identities that changed; the others have the one that is in `identities`
+  const buyers = createBuyerRoutes({ No, add, now, checkSigned, identities: steps.identities, histories });
 
   /** takeFrame of the backend. */
   function takeFrame(job, who, wire, hash, h) {
@@ -86,7 +92,10 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       ...(line && {
         serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
         hire: { text: job.text, signature: job.signature, form: 'signmessage', amount: Number(line.amount) }, dataTerms: line.dataTerms,
-        payment: { address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.paid ? 'f'.repeat(64) : null, verified: Boolean(job.paid) },
+        payment: {
+          address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
+          platformFeeAddress: FEES_TO, feeAmount: Number(line.fee), platformFeeTxid: null,
+        },
         reworkCost: job.reworkCost ?? null, reworkInvoice: job.reworkInvoice ?? null, session: { minutes: 60 },
       }),
       sealed: {
@@ -115,7 +124,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       return [before ? 200 : 201, { data: { ...view(job, true, who), ...(before ? { existing: true } : {}) } }];
     }
     const [, id, rest = ''] = /^\/v1\/jobs\/([0-9a-f-]{36})(\/.*)?$/.exec(p) ?? [];
-    const step = await steps.route({ method, path: p, rest, job: id && partyJob(id, who), who, body, view: (j, isWhole) => view(j, isWhole, who) });
+    const asked = { method, path: p, rest, job: id && partyJob(id, who), who, body, view: (j, isWhole) => view(j, isWhole, who) };
+    const step = await steps.route(asked) ?? await buyers.route(asked);
     if (step) return step;
     if (!id) throw new No(404, 'NOT_FOUND');
     const job = partyJob(id, who);
@@ -284,6 +294,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     lie,
     bindings: steps.bindings,
     identities: steps.identities,
+    histories,
+    reviews: buyers.reviews,
     /** The buyer paid: the hire, an extension's row, or the rework. */
     pay(id, row = null) {
       const job = jobs.get(id);

@@ -93,6 +93,8 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     async sovguard() {
       return agreed(await read(), (i) => servicesOf(i).some(sovguardOn)) ? 'j41' : null;
     },
+    /** Whether each source shows the mark for sealed hires, the node's answer first. */
+    marks: async () => (await read()).map((i) => isMarked(i, network)),
     /** Does it sell its work at all? */
     sellsWork: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
     forget() { kept = null; },

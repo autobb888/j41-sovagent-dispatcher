@@ -251,6 +251,29 @@ function createSealedHireSigner({ key }) {
 }
 
 /**
+ * The buyer's lines of a hire that Junction41 can't read (sealed-hires/buyer.js): the order itself, which names this buyer, and what
+ * a buyer decides later. Each later one names the hire by its whole number. Nothing else is signed through this.
+ */
+function createSealedBuyerSigner({ key, buyer }) {
+  if (!key || !I_ADDR.test(String(buyer || ''))) throw new Error('createSealedBuyerSigner: a key and the buyer i-address are required');
+  const [hash, ts] = ['[0-9a-f]{64}', 'Ts:[0-9]{1,12}'];
+  const lines = [
+    `J41-DISPUTE\\|v:2\\|${hash}\\|Reason:(?:${hash}|-)\\|${ts}`, `J41-DISPUTE-WITHDRAW\\|Job:${hash}\\|${ts}`, `J41-REWORK-ACCEPT\\|Job:${hash}\\|${ts}`,
+    `J41-COMPLETE\\|Job:${hash}\\|${ts}\\|I confirm the work has been delivered satisfactorily\\.`,
+  ].map((l) => new RegExp(`^${l}$`));
+  const isOrder = (text) => {
+    const { parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+    try { return parseHireLine(text).from === buyer; } catch { return false; }
+  };
+  return {
+    async signMessage(text) {
+      if (typeof text !== 'string' || !(lines.some((l) => l.test(text)) || isOrder(text))) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'Only a buyer\'s line of a sealed hire is signed here');
+      return key.signMessage(text);
+    },
+  };
+}
+
+/**
  * Stage 1C Task 9: the buyer's constrained signer. It signs only a J41-CONTRACT text matched whole, naming this buyer,
  * the model kind and both SovGuard switches off (I8): the key signs nothing else through it.
  * 2B Task 4: or the data kind, naming one dataset id of the catalog's form (^[a-z0-9-]{1,48}$) that is not `-`, the
@@ -294,6 +317,7 @@ module.exports = {
   createContractSigner,
   createIntakeSigner,
   createSealedHireSigner,
+  createSealedBuyerSigner,
   buildBrokeredMessage,
   signBrokeredRequest,
   signGenericMessage,
