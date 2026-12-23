@@ -182,6 +182,17 @@ test('a hire that isn\'t this program\'s is taken away for good', async (t) => {
   assert.equal(await s.seller.drop(seller.ref), true);
 });
 
+test('the opened keys of a hire that is taken away don\'t stay in memory either', async (t) => {
+  require('node:v8').setFlagsFromString('--expose-gc');
+  const gc = require('node:vm').runInNewContext('gc');
+  const s = await createScene(t);
+  const held = await (async () => { const { seller } = await s.hire(); return { ref: seller.ref, hire: new WeakRef(seller) }; })();
+  const isThere = async () => { await new Promise((r) => { setTimeout(r, 20); }); gc(); return held.hire.deref() !== undefined; };
+  assert.equal(await isThere(), true, 'as long as it is here there is one object for it');
+  assert.equal(await s.seller.drop(held.ref), true);
+  assert.equal(await isThere(), false);
+});
+
 test('a hire that another program works on isn\'t taken away', async (t) => {
   let time = Date.now();
   const s = await createScene(t, { now: () => time });
