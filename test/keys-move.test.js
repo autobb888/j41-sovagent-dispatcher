@@ -223,7 +223,7 @@ test('it shows what changes, asks, sends one transaction, waits for its block an
   assert.match(toldFirst, /agentplatform::agent\.status +→ {2}agentplatform\.vrsctest::listing\.status/);
   assert.match(toldFirst, /new names \(3\)/);
   assert.match(toldFirst, new RegExp(`stay as they are \\(1\\): ${FOREIGN}`));
-  assert.match(toldFirst, /costs 0\.0001 VRSCTEST/);
+  assert.match(toldFirst, /costs 0\.0007 VRSCTEST/);
   assert.match(toldFirst, /no way back[^]*2\.41\.0 or newer: an older one takes no hires for\sit/);
   assert.match(m.text(), /✅ maple: moved, and read back from the chain\.$/);
   assert.equal(chain.blocks.length, 1);
@@ -243,7 +243,7 @@ test('what keeps it from sending: no feature, an older dispatcher, a write on it
     [{ writing: async () => 'the dispatcher wrote on it just now.' }, /maple: the dispatcher wrote on it just now\. Nothing was changed/],
     [{ coins: async () => ({ no: 'another command is using its wallet.' }) }, /using its wallet\. Nothing was changed/],
     [{ confirm: async () => false }, /Nothing was changed\.$/],
-    [{ clientOf: async (a, chain) => ({ ...chain.client, getUtxos: async () => ({ utxos: [] }) }) }, /no coins to pay the 0\.0001/],
+    [{ clientOf: async (a, chain) => ({ ...chain.client, getUtxos: async () => ({ utxos: [] }) }) }, /no coins to pay the 0\.000\d with/],
     [{ clientOf: async (a, chain) => ({ ...chain.client, getIdentityRaw: async () => { throw new Error('no answer'); } }) }, /maple: no answer/],
   ];
   for (const [over, why] of cases) {

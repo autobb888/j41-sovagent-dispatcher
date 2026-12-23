@@ -11,6 +11,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const utxolib = require('@bitgo/utxo-lib');
 const idUpdate = require('../src/identity-update');
 const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor, PARENT } = require('./helpers/real-identity');
@@ -163,4 +164,25 @@ test('daemon-written bytes (21-key fixture): decode, re-encode and carry are byt
   json.contentmultimap[STATUS] = [Buffer.from('replaced').toString('hex')];
   assert.doesNotThrow(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [STATUS] }));
   assert.throws(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [] }), /contentmultimap:/);
+});
+
+test('an update pays 0.0001 for each 128 bytes of content that begin: verusd takes no less since 1.3.0', () => {
+  const key = testKey();
+  const plain = realIdentityData({}, key);
+  const { Identity, IdentityScript } = require('verus-typescript-primitives');
+  const size = (json) => { const j = { ...json }; delete j.identityaddress; return Identity.fromJson(j).toBuffer().length; };
+  const coins = (...satoshis) => satoshis.map((n, i) => ({ txid: `${i + 2}${i + 2}`.repeat(32), vout: 0, satoshis: n, address: key.address }));
+  const build = (utxos, more = {}) => idUpdate.buildIdentityUpdateTx({
+    wif: key.wif, identityData: realIdentityData({ [REVIEW]: [makeSubDD(REVIEW, 'r'.repeat(1200))] }, key), utxos, network: 'verustest', vdxfAdditions: { [STATUS]: [makeSubDD(STATUS, 'inactive')] }, ...more,
+  });
+  const tx = utxolib.Transaction.fromHex(build(coins(60_000, 90_000, 30_000)), utxolib.networks.verustest);
+  const written = new IdentityScript(); written.fromBuffer(tx.outs[0].script);
+  const content = size(written.getIdentity().toJson()) - size(plain.identity);
+  assert.ok(content > 1280 && content <= 1408, `${content} bytes`);
+  assert.equal(tx.ins.length, 3, 'two coins and the identity');
+  assert.equal(150_000 - tx.outs[1].value, 110_000);
+  assert.throws(() => build(coins(109_999)), /0\.0011.*0\.00109999/);
+  assert.throws(() => build([{ ...coins(50_000)[0], address: PARENT }]), /at least 0\.0011 VRSCTEST/);
+  const other = utxolib.Transaction.fromHex(build(coins(150_000), { fee: 130_000 }), utxolib.networks.verustest);
+  assert.equal(150_000 - other.outs[1].value, 130_000, 'a fee that is given');
 });

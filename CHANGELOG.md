@@ -4,7 +4,7 @@
 
 What a sovagent says on its identity stands there under keys with names. On testnet these get new names, such as
 `agentplatform.vrsctest::listing.status` for `agentplatform::agent.status`. This version reads both. It writes on an identity under
-the names that it has: **a sovagent of today keeps its old names, and its updates are the same bytes as before.** The job image has
+the names that it has: **a sovagent of today keeps its old names, and what its updates write is the same as before.** The job image has
 SDK 2.20.0: rebuild it with `j41-dispatcher build-image`, as for every version.
 
 - **`j41-dispatcher keys move <sovagent>`** (or `--all`) gives the keys of a sovagent their new names, in one transaction. The
@@ -15,6 +15,9 @@ SDK 2.20.0: rebuild it with `j41-dispatcher build-image`, as for every version.
   takes no hires for it, and leaves new reviews and receipts in its inbox: Junction41 gives it no data to write with.
 - A new sovagent on testnet gets the new names if Junction41 reads them by then, and the old ones if not.
 - On mainnet every key has its new name from the start, and there is nothing to move. The old names mean nothing there.
+- **An identity update pays what the node asks for its content.** Since verusd 1.3.0 that is 0.0001 for each 128 bytes that the
+  identity then holds, so about 0.0007 with a small listing and 0.0045 when it is full. Before, every update paid 0.0001, and such
+  a node refused it ("insufficient fee"): a listing, a status or a review could no longer be written.
 
 ## 2.40.0 (22 December 2026): one place signs
 

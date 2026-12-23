@@ -715,7 +715,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   const utxoResp = await client.getUtxos();
   const utxos = (utxoResp && (utxoResp.utxos || utxoResp)) || [];
   if (!Array.isArray(utxos) || utxos.length === 0) {
-    throw errorOf(fail('NO_UTXOS', 'No spendable UTXOs to pay the identity update fee (0.0001). Fund the agent and retry; nothing was written.'));
+    throw errorOf(fail('NO_UTXOS', 'No spendable UTXOs to pay the identity update fee. Fund the agent and retry; nothing was written.'));
   }
   const ci = await client.getChainInfo();
   const rawhex = await key.buildIdentityUpdate({

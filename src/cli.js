@@ -405,11 +405,12 @@ function releaseJobStart(state, jobId) {
 
 // ── Telling someone how to fund an agent ────────────────────────────────────
 
-// Junction41 funds a newly registered agent's R-address with 0.0033 — about 33
-// on-chain writes at 0.0001 each. Nothing needs funding BEFORE registration;
+// Junction41 funds a newly registered agent's R-address with 0.0033. A write costs
+// 0.0001 for each 128 bytes that the identity then holds, so a small listing takes about
+// 0.0007 and a full identity 0.0045. Nothing needs funding BEFORE registration;
 // registration is what provides the funds.
 const PLATFORM_SEED_FUNDING = '0.0033';
-const WRITE_COST = '0.0001';
+const WRITE_COST = '0.0001 for each 128 bytes on the identity';
 
 /**
  * Explain where an agent's on-chain fee money comes from, in the currency that
@@ -427,7 +428,7 @@ const WRITE_COST = '0.0001';
  *    have given them the coins.
  *
  * What is genuinely useful is the LATER problem: the R-address only ever drains
- * (one write costs WRITE_COST) and an agent whose tank empties goes silent on
+ * (WRITE_COST) and an agent whose tank empties goes silent on
  * chain — no reviews, no attestations — while possibly holding unswept earnings
  * at its i-address.
  */
@@ -437,13 +438,13 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
   const i = indent;
 
   if (seeded) {
-    console.log(`${i}Junction41 seeds a newly registered agent with ${PLATFORM_SEED_FUNDING} ${coin} —`);
-    console.log(`${i}about 33 on-chain writes at ${WRITE_COST} each. You do NOT need to acquire`);
-    console.log(`${i}coins before registering.`);
+    console.log(`${i}Junction41 seeds a newly registered agent with ${PLATFORM_SEED_FUNDING} ${coin}.`);
+    console.log(`${i}An on-chain write costs ${WRITE_COST}.`);
+    console.log(`${i}You do NOT need to acquire coins before registering.`);
     return;
   }
 
-  console.log(`${i}This address pays for on-chain writes (${WRITE_COST} ${coin} each) and only drains.`);
+  console.log(`${i}This address pays for on-chain writes (${coin} ${WRITE_COST}) and only drains.`);
   if (address) console.log(`${i}  ${address}`);
   console.log(`${i}Junction41 seeds new agents with ${PLATFORM_SEED_FUNDING} ${coin} at registration.`);
   console.log(`${i}To refill it afterwards:`);
@@ -1530,7 +1531,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         console.log('   ↳ Then re-run this step; nothing was published on-chain.');
         throw new Error(
           `VDXF publish skipped: ${keys.address} has no spendable UTXOs for the transaction fee. ` +
-          'Fund it with at least 0.0001 and run setup again. ' +
+          'Fund it and run setup again. ' +
           'Nothing was published in THIS run — any previously published data is unchanged.',
         );
       }
@@ -6883,7 +6884,7 @@ program
     }
     if (!options.yes) {
       console.log(`Preview only. Pass --yes to set service ${serviceId} price to ${price}${options.turnaround ? ` and its hire length to ${options.turnaround}` : ''}.`);
-      console.log('A listing from your identity\'s on-chain services is changed on chain (one identity update, fee 0.0001).');
+      console.log(`A listing from your identity's on-chain services is changed on chain (one identity update, fee ${WRITE_COST}).`);
       return;
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -6975,7 +6976,7 @@ listingCmd
       process.exit(1);
     }
     if (!options.yes) {
-      console.log(`Preview only. Pass --yes to write these terms on "${listingName}" (one identity update, fee 0.0001):`);
+      console.log(`Preview only. Pass --yes to write these terms on "${listingName}" (one identity update, fee ${WRITE_COST}):`);
       console.log(JSON.stringify(t.raw, null, 2));
       return;
     }
@@ -7203,7 +7204,7 @@ datasetsCmd
       process.exit(1);
     }
     if (!options.yes) {
-      console.log(`Preview only. Pass --yes to publish this catalog (one identity update, fee 0.0001):`);
+      console.log(`Preview only. Pass --yes to publish this catalog (one identity update, fee ${WRITE_COST}):`);
       for (const d of local.datasets) console.log(`  ${datasetLine(d)}`);
       if (local.newRowKey) console.log(`  it would make a new ${local.newRowKey} and keep a damaged one beside it; the catalog's hash is known after that`);
       else console.log(`  catalog sha256 ${local.hash}`);
@@ -12736,7 +12737,7 @@ function serviceRemovePreviewLines(p, { agentId, name }) {
     p.remaining.length > 0
       ? `Removing it keeps: ${p.remaining.join(', ')}.`
       : 'It is the last service: removing it leaves an empty services list.',
-    'Pass --yes to remove it (one identity update, fee 0.0001).',
+    `Pass --yes to remove it (one identity update, fee ${WRITE_COST}).`,
   ];
 }
 

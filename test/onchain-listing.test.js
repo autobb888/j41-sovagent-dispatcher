@@ -269,7 +269,7 @@ function stubClient(identityData, over = {}) {
   const client = {
     calls,
     getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: identityData }; },
-    getUtxos: async () => { calls.push('getUtxos'); return { utxos: [{ txid: '22'.repeat(32), vout: 1, satoshis: 50000 }] }; },
+    getUtxos: async () => { calls.push('getUtxos'); return { utxos: [{ txid: '22'.repeat(32), vout: 1, satoshis: 5_000_000 }] }; },
     getChainInfo: async () => { calls.push('getChainInfo'); return { blockHeight: 500 }; },
     broadcast: async (hex) => { calls.push(`broadcast:${hex}`); return { txid: 'ab'.repeat(32) }; },
     ...over,

@@ -35,7 +35,6 @@ const assertContentmultimapValueSizes = typeof sdkVdxf.assertContentmultimapValu
   ? sdkVdxf.assertContentmultimapValueSizes
   : () => {};
 
-const DEFAULT_FEE = 10000; // 0.0001 in satoshis, as the SDK
 const SATS_PER_COIN = 100000000;
 const IDENTITY_EXPIRY_DELTA = 200;
 
@@ -210,7 +209,9 @@ function verifyIdentityWrite({ identityData, txHex, vdxfAdditions, network, revo
   assertIdentityCarried(prev, next, { ownedKeys, revocationauthority, recoveryauthority });
 }
 
-function selectUtxos(utxos, target) {
+const inCoins = (satoshis, network) => `${satoshis / SATS_PER_COIN} ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}`;
+
+function selectUtxos(utxos, target, network) {
   const sorted = [...utxos].sort((a, b) => b.satoshis - a.satoshis);
   const selected = [];
   let total = 0;
@@ -219,7 +220,7 @@ function selectUtxos(utxos, target) {
     total += u.satoshis;
     if (total >= target) break;
   }
-  if (total < target) throw new Error(`Insufficient funds: need ${target} satoshis, have ${total}`);
+  if (total < target) throw new Error(`Insufficient funds: this identity update costs ${inCoins(target, network)}, and the address that pays has ${inCoins(total, network)}`);
   return { selected, total };
 }
 
@@ -229,11 +230,12 @@ function selectUtxos(utxos, target) {
  *
  * `vdxfAdditions` can have a key under either name: it is written under the one that the identity uses. `firstNames` ('new' or
  * 'before') counts for an identity that has none of our keys yet. `clearContentmultimap` does one thing here and nothing else:
- * `vdxfAdditions` is the whole content with our old keys under their new names (the SDK's moveToNewKeys).
+ * `vdxfAdditions` is the whole content with our old keys under their new names (the SDK's moveToNewKeys). Without a `fee` it
+ * pays what the node asks for the content (the SDK's identityUpdateFee).
  */
 function buildIdentityUpdateTx(params) {
   const {
-    wif, identityData, utxos, network = 'verustest', fee = DEFAULT_FEE, firstNames = 'before',
+    wif, identityData, utxos, network = 'verustest', firstNames = 'before',
     revocationauthority, recoveryauthority, clearContentmultimap = false,
   } = params || {};
   const given = (params && params.vdxfAdditions) || {};
@@ -275,6 +277,7 @@ function buildIdentityUpdateTx(params) {
   if (recoveryauthority) nextJson.recoveryauthority = recoveryauthority;
   const next = Identity.fromJson(nextJson);
   const idOutputScript = IdentityScript.fromIdentity(next).toBuffer();
+  const fee = params.fee ?? sdkUpdate.identityUpdateFee(next);
   if (clearContentmultimap) {
     const planned = decodeIdentityScriptHex(idOutputScript.toString('hex')).toJson().contentmultimap || {};
     const wrong = [...changedByMove(held, planned, network), ...(revocationauthority || recoveryauthority ? ['an authority'] : [])];
@@ -294,9 +297,9 @@ function buildIdentityUpdateTx(params) {
     }
     const rUtxos = utxos.filter((u) => u.satoshis > 0 && (!u.address || u.address === agentAddress));
     if (rUtxos.length === 0) {
-      throw new Error(`No spendable R-address UTXOs for fee. Fund ${agentAddress} with at least 0.0001 VRSC.`);
+      throw new Error(`No spendable R-address UTXOs for fee. Fund ${agentAddress} with at least ${inCoins(fee, network)}.`);
     }
-    const { selected, total } = selectUtxos(rUtxos, fee);
+    const { selected, total } = selectUtxos(rUtxos, fee, network);
 
     const txb = new utxolib.TransactionBuilder(net);
     txb.setVersion(4);

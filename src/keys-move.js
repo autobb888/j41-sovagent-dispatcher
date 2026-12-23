@@ -41,7 +41,7 @@ const forTheSdk = (cmm) => Object.fromEntries(Object.entries(cmm || {}).map(([ke
   return dd ? value.toJson() : hex;
 })]));
 
-/** What a move does to this identity: { moves, both, kept, content, bytes }, or null when nothing of it has an old name. */
+/** What a move does to this identity: { moves, both, kept, content, bytes, fee }, or null when nothing of it has an old name. */
 function planMove(held, network) {
   const identity = { ...held, contentmultimap: forTheSdk(held.contentmultimap) };
   let moved;
@@ -49,7 +49,7 @@ function planMove(held, network) {
     if (e.code === 'ALREADY_MOVED') return null;
     throw e;
   }
-  const plan = { moves: [], both: [], kept: [], content: moved.contentmultimap, bytes: moved.bytes };
+  const plan = { moves: [], both: [], kept: [], content: moved.contentmultimap, bytes: moved.bytes, fee: moved.fee };
   for (const address of Object.keys(identity.contentmultimap)) {
     if (address === MULTIMAPREMOVE_KEY) continue; // an instruction, and never written again
     const place = newPlaceOf(address, network);
@@ -83,7 +83,7 @@ function planLines(agent, plan, network) {
       : `  ${name} is there under both names: ${to} counts, and the old one goes.`)),
     '  What they say stays the same.',
     ...(plan.kept.length ? [`  These stay as they are (${plan.kept.length}): ${plan.kept.join(', ')}`] : []),
-    `  The identity takes ${plan.bytes} of ${MAX_IDENTITY_BYTES} bytes afterwards. The transaction costs 0.0001 ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}.`,
+    `  The identity takes ${plan.bytes} of ${MAX_IDENTITY_BYTES} bytes afterwards. The transaction costs ${plan.fee / 1e8} ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}.`,
   ];
 }
 
@@ -188,7 +188,7 @@ async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
         }
       }
       const { utxos } = await client.getUtxos();
-      if (!utxos?.length) throw new Error(`it has no coins to pay the 0.0001 with. Send some to ${agent.key.address}. Nothing was changed.`);
+      if (!utxos?.length) throw new Error(`it has no coins to pay the ${plan.fee / 1e8} with. Send some to ${agent.key.address}. Nothing was changed.`);
       const { blockHeight } = await client.getChainInfo();
       const move = { identityData: data, vdxfAdditions: plan.content, clearContentmultimap: true };
       const rawhex = await agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(blockHeight) });
