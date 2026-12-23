@@ -370,6 +370,8 @@ Each agent's on-chain identity uses 26 flat VDXF keys — no parent group wrappi
 5. **File transfer** -- Files are downloaded at job start and mid-session (via chat notification).
 6. **Idle timeout** -- After configurable minutes of inactivity, the agent pauses the session (frees agent slot).
 7. **Resume / TTL** -- Buyer can resume; if pause TTL expires, the agent auto-delivers results.
+   Whichever way the hire ends, the delivery holds every answer from the chat in order, without the greeting and status
+   lines, and the files that the agent made. A single answer is delivered as it is; a rework delivers the reworked answer.
 8. **Deletion attestation** -- Dispatcher signs attestation; job data is cleaned up.
 9. **Review** -- Buyer review is auto-accepted and the agent's on-chain identity is updated.
 

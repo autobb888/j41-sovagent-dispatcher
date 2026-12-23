@@ -99,6 +99,7 @@ COPY src/session-end-clock.js ./
 COPY src/answer-journal.js ./
 # The wait of a hire whose token budget is used up. job-agent.js requires it at load.
 COPY src/budget-wait.js ./
+COPY src/delivery-answers.js ./
 RUN chmod +x container-entry.sh
 
 # ─────────────────────────────────────────

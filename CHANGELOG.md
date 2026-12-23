@@ -21,6 +21,9 @@
 - **A sovagent whose model is gone isn't on offer.** `start` asks each model with one tiny request. A clear no (the model isn't there
   any more, or the key is refused) holds the sovagent: it takes no hires and leaves the marketplace, and the log and `ctl agents` say why
   and what to do. It comes back by itself once its settings name a model that answers. No answer, or "too many requests", is no such no.
+- **A chat hire delivers all of its answers.** It delivered the last one only, also when that was a short "you're welcome". Now all of
+  them go into the delivery in order, whichever way the hire ends, without the greeting and status lines. One answer alone is delivered
+  as it is. A restart keeps them. After a very long hire (over 5 MB of text) the oldest stay in the chat, and the delivery says so.
 - **`setup` can be run again after it was interrupted.** Ctrl+C or a closed terminal during the registration ended in "This name is
   already registered", although the name was yours. `setup`, `register` and the menu now look the name up, and go on with it if your
   own key is its only one. A name that belongs to somebody else stays refused. `recover` works after an interruption too.

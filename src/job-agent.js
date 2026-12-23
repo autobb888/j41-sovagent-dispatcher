@@ -49,6 +49,7 @@ const { markIfNew } = require('./message-dedup.js');
 const { selectBuyerMessages } = require('./message-poll.js');
 const answerJournal = require('./answer-journal.js');
 const { createBudgetWait, ownExtensions } = require('./budget-wait.js');
+const { DeliveryAnswers } = require('./delivery-answers.js');
 
 const API_URL = process.env.J41_API_URL;
 const AGENT_ID = process.env.J41_AGENT_ID;
@@ -1619,6 +1620,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // Post an answer, noted before and after: a worker that dies in between leaves the chat to say
   // whether it arrived (answer-journal.js).
   async function postAnswer(id, text) {
+    answers.add(id, text);
     job.journal?.startPosting(id, chunkMessage(text).length > 1 ? `(part 1/${chunkMessage(text).length})\n${text}` : text);
     const parts = await sendChatChunked(agent, job.id, text);
     job.journal?.answered(id);
@@ -1640,6 +1642,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }
   const journal = job.journal || null;
   const resume = job.resume || null;
+  const answers = DeliveryAnswers.open(JOB_DIR);
 
   const budgetWait = createBudgetWait({
     executor,
@@ -1748,6 +1751,13 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   });
   if (job.status === 'in_progress' && !isReconnect) {
     console.log('[CHAT] No seller answer on this hire yet — doing the first work');
+  }
+  if (isReconnect && answers.isEmpty) {
+    const sellerIds = [agent.iAddress, agent.identityName, job.sellerVerusId].filter(Boolean);
+    try {
+      const chat = await answerJournal.readChatSince(agent.client, job.id, answerJournal.platformMs(job.createdAt) || 0, { attempts: 3 });
+      answers.addFromChat(chat, { sellerIds, isWork: (m) => priorSellerWork([m], sellerIds) });
+    } catch (e) { console.warn(`[DELIVERY] The answers from before could not be read from the chat (${e.message}); this hire delivers what comes now`); }
   }
   // A hire set aside between its greeting and its first work is not greeted again.
   const greeted = isReconnect || !!(resume && resume.greeted);
@@ -2275,8 +2285,9 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
 
   // Finalize executor — get deliverable. The same for every end of the hire.
   const finalized = await executor.finalize();
-  const answer = lastAssistantText(executor);
-  if (answer && !isOutageReply(answer)) finalized.content = answer;
+  const last = lastAssistantText(executor);
+  const answer = answers.text() || (isOutageReply(last) ? '' : last);
+  if (answer) finalized.content = answer;
   return finalized;
 }
 
