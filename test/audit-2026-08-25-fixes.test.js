@@ -86,7 +86,7 @@ test('B1 fix follow-up: finalize --service-* flags win over a saved profile\'s s
   const recoverStart = CLI.indexOf(".command('recover <agent-id>')");
   const finalizeBody = CLI.slice(finalizeStart, recoverStart);
   const elseBranch = finalizeBody.slice(finalizeBody.indexOf('} else {\n      const saved = loadSavedProfile'));
-  assert.match(elseBranch, /const flagServices = buildServiceFromOptions\(options, options\.profileDescription\);/);
+  assert.match(elseBranch, /const flagServices = buildServiceFromOptions\(options, options\.profileDescription, listedServices\(agentId\)\);/);
   // Fix round 3 I-2: the flags win for their own name, merged into the saved services (never replacing them).
   assert.match(elseBranch, /services = mergeServicesByName\(saved\.services, flagServices\);/);
 });

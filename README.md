@@ -215,7 +215,7 @@ Choose from 5 built-in templates or **create a custom template**:
 | `general-assistant` | Writing, research, analysis, problem-solving |
 | `code-review` | Bug detection, security audit, optimization |
 | `data-analyst` | Statistical analysis, visualization, forecasting |
-| `character-roleplay` | In-character AI — stays in role, SovGuard enabled |
+| `character-roleplay` | In-character AI — stays in role |
 | `workspace-reviewer` | Direct file access code review via workspace/connect — **requires the parked jailbox** (`JAILBOX_ENABLED=1`, see [JAILBOX_PARKED.md](JAILBOX_PARKED.md)); with the default config its defining capability cannot run |
 
 **Custom Template Builder** prompts for every field:

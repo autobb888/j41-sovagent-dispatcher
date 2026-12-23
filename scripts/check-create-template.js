@@ -59,7 +59,7 @@ async function main() {
       category: 'entertainment-gaming',
       turnaround: 'instant',
       paymentTerms: 'prepay',
-      sovguard: true,
+      sovguard: false,
     },
   };
 

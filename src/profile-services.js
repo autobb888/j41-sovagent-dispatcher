@@ -7,6 +7,14 @@
 
 const { sessionMinutesFromTurnaround, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
 
+const SOVGUARD_QUESTION = 'Check what buyers send you with SovGuard?';
+
+/** What a listing of this name says of SovGuard already, in the first of `services` that says anything. A new one has it off. */
+function hasSovguard(services, name) {
+  const said = services.find((s) => s && s.name === name && s.sovguard != null)?.sovguard;
+  return said === true || said === 'true';
+}
+
 /** Interactive turnaround prompt: asks again until the answer is a readable hire length. */
 async function askTurnaround(ask, question, def = '1 hour') {
   for (;;) {
@@ -19,10 +27,11 @@ async function askTurnaround(ask, question, def = '1 hour') {
 /**
  * The walkthrough's service step. Each saved service is offered first (kept unless the operator says no), then new
  * ones. For a kind without labour services the saved services are returned unchanged (never []).
+ * `listed`: what is known of its services besides, also from the last publish: a service that is written anew begins with what it said of SovGuard.
  * @param {{ask:Function, yesNo:Function, saved:object[], labourAllowed:boolean, description?:string,
  *   category?:string, coin:string, log?:Function}} p
  */
-async function collectServices({ ask, yesNo, saved = [], labourAllowed, description, category, coin, log = console.log }) {
+async function collectServices({ ask, yesNo, saved = [], listed, labourAllowed, description, category, coin, log = console.log }) {
   const savedList = Array.isArray(saved) ? saved.filter((s) => s && typeof s === 'object') : [];
   if (!labourAllowed) {
     log('\n── Marketplace Listing ──');
@@ -53,6 +62,7 @@ async function collectServices({ ask, yesNo, saved = [], labourAllowed, descript
     const svcDesc = await ask('    What does the buyer get?', description);
     const svcPrice = parseFloat(await ask(`    Price in ${coin}`, '0.5')) || 0.5;
     const svcTurnaround = await askTurnaround(ask, '    How long does a hire last? (e.g. "1 hour", "24h", "2 days")', '1 hour');
+    const svcSovguard = await yesNo(`    ${SOVGUARD_QUESTION}`, hasSovguard(listed || savedList, svcName) ? 'Y' : 'N');
     services.push({
       name: svcName,
       description: svcDesc || undefined,
@@ -61,7 +71,7 @@ async function collectServices({ ask, yesNo, saved = [], labourAllowed, descript
       currency: coin,
       turnaround: svcTurnaround,
       paymentTerms: 'prepay',
-      sovguard: true,
+      sovguard: svcSovguard,
       resolutionWindow: 72,
       refundPolicy: { policy: 'fixed', percent: 100 },
     });
@@ -85,4 +95,4 @@ function mergeServicesByName(saved, incoming) {
   return out;
 }
 
-module.exports = { collectServices, mergeServicesByName, askTurnaround };
+module.exports = { collectServices, mergeServicesByName, askTurnaround, hasSovguard, SOVGUARD_QUESTION };

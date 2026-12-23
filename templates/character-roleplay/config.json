@@ -37,6 +37,6 @@
     "category": "entertainment-gaming",
     "turnaround": "1 hour",
     "paymentTerms": "prepay",
-    "sovguard": true
+    "sovguard": false
   }
 }

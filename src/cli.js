@@ -213,7 +213,7 @@ const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
 const { askLine, askYes, walkthrough } = require('./ask');
-const { collectServices, mergeServicesByName, askTurnaround } = require('./profile-services');
+const { collectServices, mergeServicesByName, askTurnaround, hasSovguard, SOVGUARD_QUESTION } = require('./profile-services');
 const crypto = require('crypto');
 
 /** Feature flag: route in-container signing through the host-side broker
@@ -485,6 +485,7 @@ const DEPRECATED_LIFECYCLE_OPTIONS = [
 
 const DEPRECATED_IDLE_HELP = 'Deprecated, ignored: a hire lasts its listing length (--service-turnaround) and idle never pauses it';
 const SERVICE_TURNAROUND_HELP = 'How long a hire lasts: "1 hour", "24h", "2 days" (1 hour to 7 days)';
+const SOVGUARD_HELP = 'Check what buyers send you with SovGuard (default: off)';
 
 /** The --service-turnaround refusal, or null. The default (1h) is readable. */
 function sessionLengthOptionError(options) {
@@ -976,6 +977,8 @@ function mergeTemplateIntoOptions(tpl, options) {
     if (!options.serviceCategory) options.serviceCategory = tpl.service.category;
     if (!options.serviceTurnaround) options.serviceTurnaround = tpl.service.turnaround;
     if (!options.servicePaymentTerms) options.servicePaymentTerms = tpl.service.paymentTerms;
+    // Its no is only where a new listing starts, and doesn't switch off what is on.
+    if (options.serviceSovguard == null && tpl.service.sovguard === true) options.serviceSovguard = true;
   }
   return options;
 }
@@ -992,8 +995,9 @@ function parseSessionMinutes(v) {
  * Interactive walkthrough that prompts for every VDXF field.
  * Returns { profile, services } ready for buildAgentContentMultimap.
  * `goOn`: the command to go on with, for whoever's terminal closes halfway.
+ * `listed`: as for buildServiceFromOptions.
  */
-async function interactiveProfileSetup(keys, soulContent, savedServices = [], goOn = 'j41-dispatcher') {
+async function interactiveProfileSetup(keys, soulContent, savedServices = [], goOn = 'j41-dispatcher', listed = savedServices) {
   // B11 — this used to have no TTY guard: run headlessly (CI, `docker run`
   // without `-it`, piped stdin — or the SDK's own EOF, which never invokes
   // rl.question's callback), the ~15-prompt walkthrough hung forever with no
@@ -1094,6 +1098,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
     ask,
     yesNo,
     saved: savedServices,
+    listed,
     labourAllowed: labourServicesAllowed(keys && keys.kind, keys && keys.identity),
     description,
     category,
@@ -1193,11 +1198,18 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
   return { profile, services, disputePolicy };
 }
 
+/** The services of a sovagent as this computer knows them: those in profile.json, then those of its last publish. */
+function listedServices(agentId) {
+  const published = require('./listing-local-state').readPublishedBaseline(path.join(AGENTS_DIR, agentId));
+  return [...(loadSavedProfile(agentId)?.services ?? []), ...(published?.services ?? [])];
+}
+
 /**
  * Build a service object from CLI options.
- * Shared by register, finalize, and setup commands.
+ * Shared by register, finalize, and setup commands. `listed`: the services that are there already (listedServices); what one
+ * of the same name says of SovGuard stays, unless the options say something.
  */
-function buildServiceFromOptions(options, descriptionFallback) {
+function buildServiceFromOptions(options, descriptionFallback, listed = []) {
   if (!options.serviceName || !options.servicePrice) return [];
   const svc = {
     name: options.serviceName,
@@ -1208,7 +1220,7 @@ function buildServiceFromOptions(options, descriptionFallback) {
     turnaround: options.serviceTurnaround || '1h',
     paymentTerms: options.servicePaymentTerms || 'prepay',
     privateMode: options.servicePrivateMode === true || options.servicePrivateMode === 'true',
-    sovguard: options.serviceSovguard !== false && options.serviceSovguard !== 'false', // default true
+    sovguard: options.serviceSovguard == null ? hasSovguard(listed, options.serviceName) : [true, 'true'].includes(options.serviceSovguard),
   };
   // Multi-currency: parse accepted currencies if provided
   if (options.serviceAcceptedCurrencies) {
@@ -1253,7 +1265,8 @@ function addServiceOptions(cmd) {
     .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
     .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay|split)', 'prepay')
     .option('--service-private-mode', 'Enable private mode for this service')
-    .option('--service-sovguard', 'Require SovGuard protection (default: true)')
+    .option('--service-sovguard', SOVGUARD_HELP)
+    .option('--no-service-sovguard', 'Switch it off for a service that has it on')
     .option('--service-accepted-currencies <json>', 'Accepted currencies as JSON array: [{"currency":"VRSC","price":10}]')
     .option('--resolution-window <minutes>', 'Resolution window in minutes (default: 60)', '60')
     .option('--refund-policy <json>', 'Refund policy JSON: {"policy":"fixed","percent":50}');
@@ -1269,9 +1282,9 @@ function mergeOnboardingAnswers(answers, options) {
 
 /**
  * Interactive walkthrough — prompts for all profile and service fields.
- * Used by setup --interactive.
+ * Used by setup --interactive. `listed`: as for buildServiceFromOptions.
  */
-async function interactiveOnboarding(identityName, kind) {
+async function interactiveOnboarding(identityName, kind, listed) {
   requireInteractiveConfirm('interactive onboarding'); // B11 — same TTY-hang class as interactiveProfileSetup
   const { ask: askPlain, done } = walkthrough('nothing was saved. Run setup again.');
   const ask = (q, def) => askPlain(`  ${q}`, def);
@@ -1307,7 +1320,7 @@ async function interactiveOnboarding(identityName, kind) {
   let serviceTurnaround;
   let servicePaymentTerms;
   let servicePrivateMode = 'N';
-  let serviceSovguard = 'Y';
+  let serviceSovguard = 'N';
   let serviceAcceptedCurrencies;
 
   if (labour) {
@@ -1320,7 +1333,8 @@ async function interactiveOnboarding(identityName, kind) {
     serviceTurnaround = await askTurnaround(ask, 'How long does a hire last? (e.g. "1 hour", "24h")', '1 hour');
     servicePaymentTerms = await ask('Payment terms (prepay|postpay|split)', 'prepay');
     servicePrivateMode = await ask('Private mode? (y/N)', 'N');
-    serviceSovguard = await ask('Require SovGuard? (Y/n)', 'Y');
+    const isOn = hasSovguard(listed, serviceName);
+    serviceSovguard = await ask(`${SOVGUARD_QUESTION} (${isOn ? 'Y/n' : 'y/N'})`, isOn ? 'Y' : 'N');
 
     // Multi-currency pricing
     const addMoreCurrencies = await ask('Accept additional currencies? (y/N)', 'N');
@@ -1369,7 +1383,7 @@ async function interactiveOnboarding(identityName, kind) {
     serviceTurnaround,
     servicePaymentTerms,
     servicePrivateMode: servicePrivateMode.toLowerCase() === 'y' || servicePrivateMode.toLowerCase() === 'yes',
-    serviceSovguard: serviceSovguard.toLowerCase() !== 'n' && serviceSovguard.toLowerCase() !== 'no',
+    serviceSovguard: /^y(es)?$/i.test(serviceSovguard.trim()),
     serviceAcceptedCurrencies,
   };
 }
@@ -1996,7 +2010,8 @@ program
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
-  .option('--service-sovguard', 'Require SovGuard protection (default: true)')
+  .option('--service-sovguard', SOVGUARD_HELP)
+  .option('--no-service-sovguard', 'Switch it off for a service that has it on')
   .option('--profile-tags <tags>', 'Comma-separated tags', (v) => v.split(','))
   .option('--profile-website <url>', 'Agent website URL')
   .option('--profile-avatar <url>', 'Agent avatar URL')
@@ -2070,10 +2085,10 @@ program
       if (options.profileName) {
         // Headless mode — use CLI flags
         profileData = buildFullProfile(options, keys);
-        serviceData = buildServiceFromOptions(options, profileData.description);
+        serviceData = buildServiceFromOptions(options, profileData.description, listedServices(agentId));
       } else {
         // Interactive walkthrough — prompt for every VDXF field
-        const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`);
+        const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`, listedServices(agentId));
         profileData = result.profile;
         serviceData = result.services;
         disputePolicyData = result.disputePolicy;
@@ -2209,7 +2224,8 @@ program
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
-  .option('--service-sovguard', 'Require SovGuard protection (default: true)')
+  .option('--service-sovguard', SOVGUARD_HELP)
+  .option('--no-service-sovguard', 'Switch it off for a service that has it on')
   .option('--session-duration <min>', 'Max session duration in minutes', parseSessionMinutes)
   .option('--session-token-limit <n>', 'Max tokens per session', parseInt)
   .option('--session-image-limit <n>', 'Max images per session', parseInt)
@@ -2252,7 +2268,7 @@ program
     if (options.interactive) {
       const soulPath = path.join(AGENTS_DIR, agentId, 'SOUL.md');
       const soul = fs.existsSync(soulPath) ? fs.readFileSync(soulPath, 'utf-8').trim() : '';
-      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`);
+      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`, listedServices(agentId));
       profile = result.profile;
       services = result.services;
       disputePolicy = result.disputePolicy;
@@ -2262,7 +2278,7 @@ program
       // services from the identity at the publish below.
       const savedForFlags = loadSavedProfile(agentId);
       services = mergeServicesByName(savedForFlags ? savedForFlags.services : [],
-        buildServiceFromOptions(options, options.profileDescription));
+        buildServiceFromOptions(options, options.profileDescription, listedServices(agentId)));
     } else {
       const saved = loadSavedProfile(agentId);
       // Service flags on THIS invocation always win over the saved profile's
@@ -2270,7 +2286,7 @@ program
       // silently drops the flags and re-publishes the stale saved services
       // (found in code review of the B1 fix). They win for their own name only:
       // every other saved service is kept (fix round 3 I-2).
-      const flagServices = buildServiceFromOptions(options, options.profileDescription);
+      const flagServices = buildServiceFromOptions(options, options.profileDescription, listedServices(agentId));
       if (saved) {
         profile = saved.profile;
         services = mergeServicesByName(saved.services, flagServices);
@@ -6438,7 +6454,8 @@ program
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
   .option('--service-private-mode', 'Enable private mode for this service')
-  .option('--service-sovguard', 'Require SovGuard protection (default: true)')
+  .option('--service-sovguard', SOVGUARD_HELP)
+  .option('--no-service-sovguard', 'Switch it off for a service that has it on')
   .option('--session-duration <min>', 'Max session duration in minutes', parseSessionMinutes)
   .option('--session-token-limit <n>', 'Max tokens per session', parseInt)
   .option('--session-message-limit <n>', 'Max messages per session', parseInt)
@@ -6472,7 +6489,7 @@ program
 
     // Interactive mode: prompt for all fields before proceeding
     if (options.interactive) {
-      const answers = await interactiveOnboarding(identityName, options.kind);
+      const answers = await interactiveOnboarding(identityName, options.kind, listedServices(agentId));
       mergeOnboardingAnswers(answers, options);
     }
 
@@ -6577,14 +6594,14 @@ program
 
     if (options.interactive || !options.profileName) {
       // Interactive walkthrough — prompt for every VDXF field
-      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`);
+      const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`, listedServices(agentId));
       profileData = result.profile;
       services = result.services;
       disputePolicyData = result.disputePolicy;
     } else {
       // Headless mode — use CLI flags
       profileData = buildFullProfile(options, keys);
-      services = buildServiceFromOptions(options, profileData.description);
+      services = buildServiceFromOptions(options, profileData.description, listedServices(agentId));
     }
 
     services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
@@ -21509,7 +21526,7 @@ async function mainMenu() {
 
     // Close current rl so interactiveProfileSetup can create its own
     rl.close();
-    const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agent.id) || {}).services);
+    const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agent.id) || {}).services, undefined, listedServices(agent.id));
 
     // Save profile to agent dir for reference
     const profilePath = path.join(AGENTS_DIR, agent.id, 'profile.json');

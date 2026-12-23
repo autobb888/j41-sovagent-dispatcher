@@ -33,6 +33,7 @@ const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboardin
 const { hasNewNames, labelOf, namesOf } = require('./key-names');
 const { untrusted, untrustedField } = require('./untrusted.js');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
+const { SOVGUARD_QUESTION } = require('./profile-services');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
 // service-pricing surface, which is the mainnet mirror of the bug the CLI had.
 const NATIVE_COIN = networkCurrency(loadDispatcherConfig().platform.network);
@@ -1206,7 +1207,7 @@ async function createCustomTemplate(inquirer, tplDir) {
   const svcCategory = await pickCategory(inquirer, profileCategory);
   const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: '1 hour', validate: turnaroundPromptValidate }]);
   const { svcPayment } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'svcPayment', message: 'Payment terms:', choices: ['prepay', 'postpay', 'split'], default: 'prepay' }]);
-  const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: 'Enable SovGuard?', default: true }]);
+  const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: SOVGUARD_QUESTION, default: false }]);
 
   // SOUL.md
   console.log('\n  ── Agent Personality (SOUL.md) ──\n');
@@ -1656,7 +1657,7 @@ async function configureServicesScreen(inquirer) {
       const { svcCurrency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcCurrency', message: 'Currency:', default: NATIVE_COIN }]);
       const svcCategory = await pickCategory(inquirer, 'development');
       const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: '1 hour', validate: turnaroundPromptValidate }]);
-      const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: 'Enable SovGuard?', default: true }]);
+      const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: SOVGUARD_QUESTION, default: false }]);
 
       try {
         const agent = await createAgent(keys);

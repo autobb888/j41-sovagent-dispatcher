@@ -98,11 +98,16 @@ const until = async (what, ms = 20_000) => {
   return true;
 };
 
-/** `start(...args)` runs the command; its waits of ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before'). */
-async function onboardingRig(t, { isQuick = false, form } = {}) {
+/**
+ * `start(...args)` runs the command; its waits of ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before').
+ * `answer(question)`: somebody sits at a terminal and types that.
+ */
+async function onboardingRig(t, { isQuick = false, form, answer } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-'));
   fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
   const quick = path.join(home, 'quick.js');
+  const terminal = path.join(home, 'terminal.js');
+  fs.writeFileSync(terminal, 'process.stdin.isTTY = true;');
   fs.writeFileSync(quick, 'const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 10_000 ? 20 : ms, ...a);');
   const j41 = await junction41({ form });
   const runs = [];
@@ -115,9 +120,15 @@ async function onboardingRig(t, { isQuick = false, form } = {}) {
   const start = (...args) => {
     const env = { ...process.env, HOME: home, J41_API_URL: j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1' };
     delete env.NODE_ENV;
-    const child = spawn(process.execPath, [...(isQuick ? ['-r', quick] : []), CLI, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const run = { out: '', child, code: undefined };
-    child.stdout.on('data', (d) => { run.out += d; });
+    const child = spawn(process.execPath, [...(isQuick ? ['-r', quick] : []), ...(answer ? ['-r', terminal] : []), CLI, ...args], { env, stdio: [answer ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    const run = { out: '', child, code: undefined, answered: 0 };
+    child.stdout.on('data', (d) => {
+      run.out += d;
+      if (!answer || !/[:?)] $/.test(run.out.slice(run.answered))) return;
+      const question = run.out.slice(run.answered).split('\n').at(-1);
+      run.answered = run.out.length;
+      child.stdin.write(`${answer(question)}\n`);
+    });
     child.stderr.on('data', (d) => { run.out += d; });
     run.done = new Promise((r) => { child.on('close', (code) => { run.code = code; r(code); }); });
     runs.push(run);

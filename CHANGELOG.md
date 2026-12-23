@@ -23,6 +23,8 @@ And what is signed for a hire is checked on both sides:
   reason in the log and in `/health`. See the README. Hires that wait for an answer from before Junction41's update have to be ordered again.
 - **A buyer signs only text of their own.** The line of a data hire and of a review is built here, and Junction41's is held against it.
 
+A new listing starts with SovGuard off. `setup` asks for it, and `--service-sovguard` switches it on; a listing that has it on keeps it until you say otherwise (`--no-service-sovguard`).
+
 ## 2.40.1 (23 December 2026)
 
 - **An identity update pays what the node asks for its content.** Since verusd 1.3.0 that is 0.0001 for each 128 bytes that the

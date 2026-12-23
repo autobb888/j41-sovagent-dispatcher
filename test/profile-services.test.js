@@ -71,7 +71,7 @@ test('every editor starts from the saved services; finalize merges its flags; pu
   assert.doesNotMatch(ips, /const services = \[\];/);
   assert.equal((cli.match(/interactiveProfileSetup\(keys, soul, \(loadSavedProfile\((agentId|agent\.id)\) \|\| \{\}\)\.services[,)]/g) || []).length, 4,
     'register, finalize, setup and Edit Profile pass the saved services');
-  assert.equal(cli.split('.services, `j41-dispatcher finalize ${agentId} --interactive`)').length - 1, 3, 'the first three say how to go on where the terminal closes halfway');
+  assert.equal(cli.split('.services, `j41-dispatcher finalize ${agentId} --interactive`, listedServices(agentId))').length - 1, 3, 'the first three say how to go on where the terminal closes halfway');
   const fin = cli.slice(cli.indexOf(".command('finalize <agent-id>')"), cli.indexOf(".command('recover <agent-id>')"));
   assert.equal((fin.match(/mergeServicesByName\(/g) || []).length, 2, 'both flag branches merge');
   assert.match(fin, /\.option\('--confirm-removals'/);

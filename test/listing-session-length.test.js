@@ -246,7 +246,7 @@ test('I2 setup: a flag still outranks the template and the answer; with none of 
 test('I2 wiring: setup merges the interactive answers through mergeOnboardingAnswers', () => {
   const setupAt = CLI_SRC.indexOf(".command('setup <agent-id>");
   const setup = CLI_SRC.slice(setupAt, CLI_SRC.indexOf(".command('start')", setupAt));
-  assert.match(setup, /const answers = await interactiveOnboarding\(identityName, options\.kind\);\n\s*mergeOnboardingAnswers\(answers, options\);/);
+  assert.match(setup, /const answers = await interactiveOnboarding\(identityName, options\.kind, listedServices\(agentId\)\);\n\s*mergeOnboardingAnswers\(answers, options\);/);
 });
 
 // ── Fix round 1, M5: finalize's refusal points at a fix that works; saved services lose the old fields ──
