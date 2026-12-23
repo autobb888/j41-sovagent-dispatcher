@@ -113,7 +113,7 @@ const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 function rpcChainSource(opts) {
   const rpc = createChainRpc(opts);
   const bad = (what) => chainRpcError('CHAIN_RPC_BAD_RESPONSE', `the chain source gave ${what}`);
-  /** {iAddress, name, state} of an identity at a height, or as it is now; null if the node knows none. */
+  /** {iAddress, name, state, identity} of an identity at a height, or as it is now; null if the node knows none. */
   async function readIdentity(iaddr, height = null) {
     let r;
     try {
@@ -131,7 +131,7 @@ function rpcChainSource(opts) {
     if (r.status === 'revoked') state.revoked = true;
     // The whole name, with those above it. `name` alone is only its first part.
     const name = [r.fullyqualifiedname, r.friendlyname].find((n) => typeof n === 'string' && n.endsWith('@')) || null;
-    return { iAddress: id.identityaddress, name, state };
+    return { iAddress: id.identityaddress, name, state, identity: id };
   }
   return {
     describe: () => rpc.describe(),
@@ -145,7 +145,7 @@ function rpcChainSource(opts) {
       const found = await readIdentity(iaddr, height);
       return found && found.state;
     },
-    /** As it is now, for one question: {iAddress, name, state}, or null. `who` may be a name. */
+    /** As it is now, for one question: {iAddress, name, state, identity}, or null. `who` may be a name. `identity` is the whole one, with its contentmultimap. */
     getIdentityNow: (who) => readIdentity(who),
     /** A transaction as the node holds it (contract-tx-check.js); null when it has none by that id. */
     async getTransaction(txid) {

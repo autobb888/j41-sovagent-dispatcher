@@ -17,8 +17,14 @@ const FEATURE = 'vdxf.key-names-v2';
 /** The network of an identity: the one given, or the one that it says itself. */
 const networkOf = (identity, network) => network || (identity?.systemid === DEFAULT_VERUS_CHAINID ? 'verus' : 'verustest');
 
-/** Every address where the values of a key may stand, the newest name first. */
-const addressesOf = (name, network) => [...new Set([keyAddress(name, network), keyAddress(name, network, 'before')])];
+/** Every address where the values of a key may stand, the newest name first. A key that came with the new names has only one. */
+function addressesOf(name, network) {
+  const addresses = [keyAddress(name, network)];
+  try { addresses.push(keyAddress(name, network, 'before')); } catch (e) {
+    if (e.code !== 'NO_OLD_NAME') throw e;
+  }
+  return [...new Set(addresses)];
+}
 
 /**
  * The names to write a key of this identity with. One that has none of our keys gets the old names here: `namesToWrite` asks

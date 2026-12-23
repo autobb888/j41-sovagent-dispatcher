@@ -26,7 +26,7 @@ const FOLDER = 'sealed-hires';
 const REF = /^[0-9a-f]{64}$/;
 const JOB_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ROLES = ['buyer', 'seller'];
-const LOCKS = ['receive', 'send', 'up', 'down', 'notes'];
+const LOCKS = ['receive', 'send', 'up', 'down', 'step', 'notes'];
 /** A change of the notes takes milliseconds, on a busy disk a second. */
 const NOTES_WAIT_MS = 30_000;
 /** Half-made and half-removed folders of a program that was killed. */

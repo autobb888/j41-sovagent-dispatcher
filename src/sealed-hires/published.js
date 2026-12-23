@@ -1,0 +1,113 @@
+'use strict';
+/**
+ * What this sovagent publishes on the chain now, as a sealed order is held against it: its listings, the addresses that are its
+ * own, and the mark that says it takes sealed hires.
+ *
+ * Two sources give it: the Verus node of [chain], and Junction41 (GET /v1/me/identity/raw). Both are asked, and what counts has to
+ * be the same in both. Junction41 alone could show an old listing with a lower price, to the buyer and here. Where no node is
+ * set, which only mainnet allows, Junction41's answer counts, as for a hire that it can read (hire-signature.js).
+ */
+const { listingOnChain, listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { sovguardOn } = require('../access-contract-terms');
+const { valuesOf } = require('../key-names');
+const { readOnChainServices, serviceTypeOf, valueText } = require('../onchain-listing');
+const { HireError } = require('./errors');
+
+const KEPT_MS = 60_000;
+/** A listing that was changed just now is asked about once more, but not with every order. */
+const AGAIN_MS = 5000;
+const MARK = 'hires-v2';
+
+/**
+ * @param {object} o
+ * @param {{iAddress: string, address?: string}} o.me - `address`: of the key that this dispatcher holds
+ * @param {'verus'|'verustest'} o.network
+ * @param {() => object} o.node - the chain source of the config
+ * @param {() => object} o.client - Junction41's, signed in as this sovagent
+ */
+function createPublished({ me, network, node, client, now = Date.now }) {
+  let kept = null;
+
+  async function ask() {
+    const source = node();
+    const isAlone = source.describe().state === 'not_configured';
+    const [ours, theirs] = await Promise.all([
+      isAlone ? null : source.getIdentityNow(me.iAddress),
+      client().getIdentityRaw(),
+    ]);
+    const shown = (theirs?.data ?? theirs)?.identity;
+    if (!shown || (!isAlone && !ours?.identity)) throw new HireError('HIRE_LISTING_UNREAD', { laterMs: AGAIN_MS });
+    if (shown.identityaddress && shown.identityaddress !== me.iAddress) throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
+    return { at: now(), identities: isAlone ? [shown] : [ours.identity, shown] };
+  }
+
+  /** The identity by each source, the node's first. */
+  async function read(maxAgeMs = KEPT_MS) {
+    if (!kept || now() - kept.at > maxAgeMs) {
+      try { kept = await ask(); } catch (e) {
+        if (e instanceof HireError) throw e;
+        throw new HireError('HIRE_LISTING_UNREAD', { why: /^[A-Z][A-Z0-9_]{1,59}$/.test(String(e?.code)) ? e.code : undefined, laterMs: AGAIN_MS });
+      }
+    }
+    return kept.identities;
+  }
+
+  /** The same from every source, or it doesn't count. */
+  function agreed(identities, look) {
+    const all = identities.map(look);
+    if (all.some((x) => JSON.stringify(x) !== JSON.stringify(all[0]))) throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
+    return all[0];
+  }
+
+  const servicesOf = (identity) => {
+    const services = readOnChainServices({ identity });
+    if (!services.ok) throw new HireError('HIRE_LISTING_UNREAD', { why: services.code, laterMs: KEPT_MS });
+    return services.services.filter((entry) => (entry.status ?? 'active') === 'active' && serviceTypeOf(entry, null) === 'agent');
+  };
+
+  /** The listing of a sovagent's work with that name, if it is on; else null. */
+  function entryOf(identity, name) {
+    let entry = null;
+    try { entry = listingOnChain(identity.contentmultimap, network, name); } catch (e) {
+      if (e?.code !== 'HIRE_LISTING') throw e;
+    }
+    return entry && servicesOf(identity).some((x) => listingTermsHash(x) === listingTermsHash(entry)) ? entry : null;
+  }
+
+  return {
+    /** { entry, payTo } of a listing that is on, or null. `termsHash`: the one that the order names; another one is asked about once more. */
+    async listing(name, { termsHash } = {}) {
+      const look = (identities) => {
+        const entry = agreed(identities, (i) => entryOf(i, name));
+        const keys = agreed(identities, ({ primaryaddresses = [], minimumsignatures, flags = 0 }) => (minimumsignatures === 1 && !(Number(flags) & 0x8000) ? [...primaryaddresses].sort() : []));
+        return entry && { entry, payTo: [me.iAddress, ...keys] };
+      };
+      const isFit = (found) => !termsHash || (found && listingTermsHash(found.entry) === termsHash);
+      let found = null;
+      try { found = look(await read()); } catch (e) {
+        if (e.code !== 'HIRE_LISTING_UNSURE') throw e;
+      }
+      return found && isFit(found) ? found : look(await read(AGAIN_MS));
+    },
+    /** Does a server of Junction41 read what comes to this sovagent? It is one answer for all its listings: one that asks for it is enough. */
+    async sovguard() {
+      return agreed(await read(), (i) => servicesOf(i).some(sovguardOn)) ? 'j41' : null;
+    },
+    /** Does it sell its work at all? */
+    sellsWork: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
+    /** Is the mark on the identity that says it takes sealed hires? By the node, or by Junction41 where there is none. */
+    async isMarked() {
+      const [identity] = await read(AGAIN_MS);
+      return isMarked(identity, network);
+    },
+    forget() { kept = null; },
+  };
+}
+
+/** The text of the mark under `listing.sealkeys`. */
+function isMarked(identity, network) {
+  const values = valuesOf(identity, 'listing.sealkeys', network) ?? [];
+  return values.length > 0 && valueText(values.at(-1)) === MARK;
+}
+
+module.exports = { createPublished, isMarked, MARK };

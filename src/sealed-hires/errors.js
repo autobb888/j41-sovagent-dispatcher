@@ -25,6 +25,40 @@ const SENTENCES = {
   HIRE_KEYS_HERE: 'The keys of this hire are here and can be read, so nobody was told that they are lost',
   TEXTS_REMOVED: 'The texts of this hire were removed 90 days after its end. Nothing more can be written in it',
   NO_CONNECTION: 'Junction41 can\'t be reached just now. What waits goes out once it can',
+  // A new order, before it is opened
+  HIRE_ORDER_MISSING: 'Junction41 doesn\'t give the whole order, so nobody can say what was ordered. It is asked for again',
+  HIRE_ORDER_VIEW: 'What Junction41 shows of this hire isn\'t what its buyer signed. It wasn\'t taken',
+  HIRE_ORDER_NOT_MINE: 'This order is for another sovagent, or its buyer is the sovagent itself. It wasn\'t taken',
+  HIRE_ORDER_LISTING: 'This sovagent has no listing with the name in the order that is on. Look at its listings: j41-dispatcher inspect',
+  HIRE_ORDER_TERMS: 'The listing isn\'t what it was when the buyer ordered. The buyer can order again',
+  HIRE_ORDER_PRICE: 'The order pays less than the listing asks, or in another currency. It wasn\'t taken',
+  HIRE_ORDER_PAYMENT: 'The order isn\'t paid before the work begins, and this sovagent takes no other. It wasn\'t taken',
+  HIRE_ORDER_PAYTO: 'The order names an address to pay that isn\'t this sovagent\'s. It wasn\'t taken',
+  HIRE_ORDER_SOVGUARD: 'The order says something else about SovGuard than this sovagent does now. The buyer can order again',
+  HIRE_ORDER_FEE: 'The fee in the order isn\'t Junction41\'s 5 %. It wasn\'t taken',
+  HIRE_ORDER_DATA: 'The buyer allows less or more with their data than this sovagent agrees to. It wasn\'t taken',
+  HIRE_ORDER_OLD: 'The order is older than a day, so it isn\'t taken any more. The buyer can order again',
+  HIRE_ORDER_AHEAD: 'The time in the order is still to come. Look at the clock of this computer. It is tried again',
+  HIRE_ORDER_DEADLINE: 'The day until which the buyer wanted the work is past. It wasn\'t taken',
+  HIRE_ORDER_USED: 'This order was here before, and each counts once. It wasn\'t taken. The buyer can order again',
+  HIRE_ORDER_REFUSED: 'You refused this order, so it isn\'t taken',
+  HIRE_ORDERS_DAMAGED: 'The list of the orders that were here can\'t be read, so no sealed hire is taken. Take sealed-orders.json in the sovagent\'s folder back from a copy, or delete it: then an order of the last day could count twice',
+  HIRE_LISTING_UNSURE: 'Junction41 and the Verus node don\'t say the same about this sovagent\'s listing. One of them may be some blocks behind. It is tried again',
+  HIRE_LISTING_UNREAD: 'This sovagent\'s listing can\'t be read from the chain just now. It is tried again',
+  HIRE_ELSEWHERE: 'Another dispatcher holds the key that this order was sealed for. The hire is left to it',
+  HIRE_ACCEPT_NOT_OURS: 'Junction41 shows an answer to this hire that this sovagent didn\'t sign. Nothing is started for it',
+  SEALED_ONLY: 'This dispatcher takes only sealed hires ([seal] only = true in config.toml), and this one can be read by Junction41. The buyer can order it again with a program that seals hires',
+  // Steps of a hire
+  HIRE_AMOUNT_DIFFERS: 'What Junction41 shows of this request isn\'t what the other side wrote in the hire. It wasn\'t approved',
+  HIRE_ASK_UNSEEN: 'When the other side asked for this, they hadn\'t seen the last messages from here. It isn\'t approved by itself. Read the hire and decide',
+  HIRE_ASK_NONE: 'There is no such request in this hire that waits for an answer',
+  HIRE_STEP_BUSY: 'The same step of this hire is under way already',
+  HIRE_STEP_LATER: 'It is kept, and Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',
+  HIRE_NOT_STARTED: 'The work hasn\'t begun, or it is over',
+  HIRE_REJECTION_UNPROVEN: 'Junction41 says that the buyer sent the work back, and the buyer\'s own message about it isn\'t here. Nothing is done again until it comes',
+  HIRE_REFUND_DIFFERS: 'What Junction41 says about the refund isn\'t what this sovagent agreed to. Nothing is paid until you have looked at it',
+  WORKER_NOT_STARTED: 'The worker for this hire didn\'t start. It is tried again',
+  WORKER_ENDED: 'The worker for this hire ended before the work was done. It is started again',
   // Messages
   HIRE_ID_USED: 'This number was used for another message of this hire. Nothing was sent',
   HIRE_NOT_SENT_YET: 'It is sealed and kept, but Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',
@@ -65,10 +99,11 @@ const codeOf = (e, otherwise = 'UNKNOWN') => (CODE.test(String(e?.code)) ? Strin
 class HireError extends Error {
   /**
    * @param {string} code - one of SENTENCES
-   * @param {{field?: string, why?: string, laterMs?: number}} [more] - `field`: the name of a value; `why`: the code of what is behind it; `laterMs`: when to try again
+   * @param {{field?: string, why?: string, laterMs?: number, sentence?: string}} [more] - `field`: the name of a value; `why`: the code of what is
+   *   behind it; `laterMs`: when to try again; `sentence`: for a code of another part of this program
    */
-  constructor(code, { field, why, laterMs } = {}) {
-    super(`${SENTENCES[code]}${field ? ` (${field})` : ''}${why ? ` (${why})` : ''}.`);
+  constructor(code, { field, why, laterMs, sentence = SENTENCES[code] } = {}) {
+    super(`${String(sentence).replace(/\.$/, '')}${field ? ` (${field})` : ''}${why ? ` (${why})` : ''}.`);
     this.name = 'HireError';
     this.code = code;
     if (field) this.field = field;

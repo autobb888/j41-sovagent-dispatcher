@@ -40,6 +40,8 @@ const { untrusted } = require('./untrusted');
 /** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
 const SIGNATURE_BLOCKS = 4;
 const PATIENCE_MS = 24 * 3600 * 1000;
+/** So many changes of an identity are looked at for an older key. */
+const EARLIER_STATES = 10;
 /** Who didn't answer isn't asked about the next hire at once: a question may take its 10 seconds, and the other jobs wait. */
 const AWAY_MS = 30 * 1000;
 /** So many signatures are remembered. */
@@ -113,7 +115,7 @@ function differs(agentInfo, job, hired) {
  * @param {string} o.network - 'verustest' or 'verus'
  * @param {() => object} o.chain - the chain source of the config (chainSourceFromConfig)
  * @param {(agentInfo: object) => object} o.client - Junction41's client, signed in as this sovagent
- * @returns {{atAccept, atStart}} each (agentInfo, job) => {ok: true} or {ok: false, code, message}
+ * @returns {{atAccept, atStart, ofBuyer, signedBy}} the first three: (agentInfo, job) => {ok: true} or {ok: false, code, message}
  */
 function createHireChecks({ dir, network, chain, client, log = (line) => console.log(line), now = () => Date.now() }) {
   const checkers = new Map(); // by sovagent
@@ -201,7 +203,28 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
     return settle(agentInfo, said, note?.amount ?? hire.amount ?? job.amount, async () => (note?.asked ? { ok: true } : signature(agentInfo, said, { patience: Infinity })));
   }
 
-  return { atAccept, atStart };
+  return {
+    atAccept,
+    atStart,
+    /** Only the signature under a hire's line, with the same patience: for a sealed hire, whose line has checks of its own (sealed-hires/order-check.js). */
+    ofBuyer: (agentInfo, job) => signature(agentInfo, job, { patience: PATIENCE_MS }),
+    /** Did that VerusID sign the text, by its keys now or by earlier ones? Null: it can't be said now. A step of a hire counts after a change of keys too. */
+    async signedBy(agentInfo, { by, text, signature: said }) {
+      const checker = checkerOf(agentInfo);
+      try {
+        const is = await checker.checkIdentity(by);
+        if (!is.ok && is.reason !== 'revoked') return null;
+        let { state } = is;
+        for (let earlier = 0; state; earlier++) {
+          let isIts = false;
+          try { isIts = verifyIdentitySig(state, text, said, 'signmessage', { signerIAddress: by, network }); } catch { /* what can't be read is no signature */ }
+          if (isIts) return true;
+          state = earlier < EARLIER_STATES ? await checker.stateBefore(by, state.height) : null;
+        }
+        return false;
+      } catch { return null; }
+    },
+  };
 }
 
 module.exports = { createHireChecks, jobHashOf, isOwnName, SIGNATURE_BLOCKS };

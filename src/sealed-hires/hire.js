@@ -9,7 +9,9 @@
  * have been handled before).
  */
 const crypto = require('node:crypto');
-const { HireFrames, hireFrameHash, jobKeys, openAccept, parseHireFrame, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const {
+  HireFrames, hireFrameHash, jobKeys, openAccept, openPacketWithKey, packetKey, parseHireFrame, parseHireLine,
+} = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { HireError, codeOf } = require('./errors');
 const { createFiles } = require('./files');
 const { askAbout, heldBack } = require('./look-at');
@@ -128,9 +130,21 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       if (role !== 'seller') throw new HireError('HIRE_WRONG_SIDE');
       return { v: 2, ...folder.facts().accept, signature: folder.facts().more.signature ?? null };
     },
+    /** The text of the order, out of the folder. It lies readable nowhere. */
+    orderText() {
+      const { order, kHire } = folder.facts();
+      return openPacketWithKey(line, order.packet, packetKey(bytes(kHire), line.hireNonce)).text;
+    },
+    /** What the line says, read. */
+    facts: () => ({ ...line, dataTerms: { ...line.dataTerms } }),
     /** What the caller wants to have again after a crash: plain JSON, kept encrypted. `signature` is this side's under its line. */
     keep: (more) => folder.change((facts) => { Object.assign(facts.more, more); }),
     kept: () => folder.facts().more,
+    /** One change of that, among all programs that work on the hire: `work(more)` changes it. Gives back what `work` gives. */
+    change: (work) => folder.change((facts) => work(facts.more)),
+    encrypted: folder.encrypted,
+    decrypted: folder.decrypted,
+    hold: folder.hold,
     /** The number that Junction41 gave this hire. */
     setJob: (jobId) => folder.change((facts, doc) => {
       if (doc.jobId !== null && doc.jobId !== jobId) throw new HireError('HIRE_OTHER_JOB');
