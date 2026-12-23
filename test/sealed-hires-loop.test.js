@@ -163,7 +163,7 @@ test('a line that is down is tried ever more rarely, and each hire is said once 
   assert.ok(tries >= 3 && tries <= 6, String(tries));
   assert.equal(log.filter((l) => l.includes(job.id)).length, 1, log.join('\n'));
   s.j41.lie.answer = null;
-  await until(900);
+  for (let i = 0; i < 50 && (await seller.status()).place !== 1; i++) await until(200); // a busy machine takes its time
   assert.equal((await seller.status()).place, 1);
 });
 

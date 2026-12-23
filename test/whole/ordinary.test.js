@@ -73,7 +73,10 @@ for (const contracts of ['', 'per_request,metered_term,pass']) {
         await step('chat after the start', () => ask('second question'));
         await step('the buyer ends the session', async () => { await (await buyer.client()).request('POST', `/v1/jobs/${jobId}/end-session`, { reason: 'enough' }); });
         await step('delivered', () => untilStatus(jobId, 'delivered', 'completed'));
-        await step('completed', async () => { await good(buyer, 'complete', 'ben', jobId, '--rating', '5'); await untilStatus(jobId, 'completed'); });
+        await step('completed, once the payment is in a block', async () => {
+          await until('the buyer\'s yes', () => good(buyer, 'complete', 'ben', jobId, '--rating', '5'), 120_000);
+          await untilStatus(jobId, 'completed');
+        });
         if (seller.code !== HERE) return;
         await step('the job\'s record is written to the seller\'s identity, once', () => until('the record', async () => {
           const { history } = rig.node.methods.getidentityhistory(seller.iAddress);
