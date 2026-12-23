@@ -152,6 +152,7 @@ let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
 const { modelGoneText } = require('./model-check.js');
+const { registerIdentity, whoseIdentity } = require('./register-identity.js');
 const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
@@ -2040,12 +2041,11 @@ program
     const agent = sessionOf({ key: keys.key });
 
     try {
-      const result = await agent.register(identityName, J41_NETWORK, { kind });
+      const result = await registerIdentity({
+        agent, name: identityName, preview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch),
+      });
 
-      // Save identity to keys file
-      saveKeyFacts(agentId, keys, { identity: result.identity, iAddress: result.iAddress, kind: result.kind || kind });
-
-      console.log(`\n✅ ${agentId} identity registered on-chain!`);
+      console.log(result.isTakenOver ? `\n✅ ${preview} was registered already, and it is yours.` : `\n✅ ${agentId} identity registered on-chain!`);
       console.log(`   Identity: ${result.identity}`);
       console.log(`   i-Address: ${result.iAddress}`);
 
@@ -2335,6 +2335,11 @@ program
       return;
     }
 
+    // Interrupted while it waited (register-identity.js): from here on it is the same as a wait that ran out.
+    if (!keys.identity && keys.pendingName) {
+      saveKeyFacts(agentId, keys, { identity: advertisedIdentity(keys.pendingName, keys.kind || 'agent'), registrationStatus: 'timeout', pendingName: undefined });
+    }
+
     if (!keys.identity) {
       console.error(`❌ No identity name saved in keys.json — cannot recover.`);
       console.error(`   If you know the identity name, add it to keys.json manually and retry.`);
@@ -2400,8 +2405,17 @@ program
     }
 
     // Strategy 2: Try to log in — if it works, the identity exists
-    console.log(`   Attempting login as ${keys.identity}...`);
     const agent = sessionOf({ key: keys.key, identity: keys.identity });
+    const found = await whoseIdentity(agent.client, keys.identity, keys.address);
+    if (found.whose === 'own') {
+      saveKeyFacts(agentId, keys, { iAddress: found.iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+      console.log(`\n✅ Recovery successful!`);
+      console.log(`   Identity: ${keys.identity}`);
+      console.log(`   i-Address: ${found.iAddress}`);
+      console.log(`\n   Next: j41-dispatcher finalize ${agentId}`);
+      return;
+    }
+    console.log(`   Attempting login as ${keys.identity}...`);
 
     try {
       await agent.authenticate();
@@ -6519,9 +6533,12 @@ program
 
       try {
         console.log(`  → Registering ${setupPreview} (kind=${kind}, this may take several minutes)...`);
-        const regResult = await agent.register(identityName, J41_NETWORK, { kind });
-        saveKeyFacts(agentId, keys, { identity: regResult.identity, iAddress: regResult.iAddress, kind: regResult.kind || kind, registrationStatus: undefined, onboardId: undefined });
-        console.log(`  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
+        const regResult = await registerIdentity({
+          agent, name: identityName, preview: setupPreview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch),
+        });
+        console.log(regResult.isTakenOver
+          ? `  ✓ ${regResult.identity} was registered already, and it is yours (${regResult.iAddress})`
+          : `  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
       } catch (e) {
         if (e.name === 'RegistrationTimeoutError' || (e.message && e.message.includes('timed out'))) {
           saveKeyFacts(agentId, keys, { identity: e.identityName || setupPreview, kind, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
@@ -21526,8 +21543,9 @@ async function mainMenu() {
     console.log(`  Registering ${preview} (kind=${kind})... (this may take several minutes)`);
     try {
       const a = sessionOf({ key: keys.key });
-      const result = await a.register(name, J41_NETWORK, { kind });
-      door.saveFacts(agent.id, { identity: result.identity, iAddress: result.iAddress, kind: result.kind || kind });
+      const result = await registerIdentity({
+        agent: a, name, preview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => door.saveFacts(agent.id, patch),
+      });
       console.log(`  Done: ${result.identity} (${result.iAddress})\n`);
     } catch (e) {
       console.error(`  Failed: ${e.message}\n`);
