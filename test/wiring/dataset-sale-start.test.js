@@ -17,6 +17,7 @@ const { test, after, beforeEach } = require('node:test');
 const cli = require('../../src/cli.js');
 const { keyOf } = require('../helpers/key-of');
 const { testKey } = require('../helpers/real-identity');
+const { AS_SIGNED } = require('../helpers/signed-hire');
 const world = require('../helpers/sale-world');
 
 const { handleWebhookEvent, pollForJobs, respawnReadyResumes, queueDisputedJobForRespawn, reconcileOrphanedDisputes } = cli;
@@ -61,7 +62,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
   const sales = { offered: [], sold: [], open: new Set(), tended: 0, tidied: [], notNow: [], woken: [], disputed: [] };
   const state = {
     agents: [agent], available: [], active: new Map(), queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), reactivationQueue: [],
-    _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), capabilities: new Map([[agent.id, { services }]]), webhookMode: true,
+    _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), capabilities: new Map([[agent.id, { services }]]), webhookMode: true, hireChecks: AS_SIGNED,
     emitEvent: (type, data) => events.push([type, data]),
     _testAgentSession: { client, authenticate: async () => {} },
     datasetSales: {
