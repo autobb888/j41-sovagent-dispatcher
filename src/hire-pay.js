@@ -3,6 +3,8 @@
 const { SWEEP_PENDING_BACKSTOP_MS } = require('./fee-tank');
 const { isSealedSale } = require('./job-payment');
 
+/** Of a hire that Junction41 can't read, to every other way of paying: its numbers are in what both sides signed. */
+const PAY_SEALED = 'This is a sealed hire. It is paid with `j41-dispatcher pay <buyer> <job>`, which first checks what the seller signed. Nothing was paid.';
 /** What every other way to pay says to an order of data. */
 const PAY_SEPARATELY = 'This is an order of data. It is paid with `j41-dispatcher pay <buyer> <job>`, which first checks what the seller stored. Nothing was paid.';
 
@@ -134,4 +136,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };
+module.exports = { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };

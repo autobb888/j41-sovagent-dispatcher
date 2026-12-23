@@ -830,7 +830,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
 
     // Sealed hires: where each stands, without a word of it (`j41-dispatcher sealed` shows more).
     case 'sealed':
-      return { hires: state.sealedHires?.list() ?? [], announced: state.sealedHires?.announced() ?? [] };
+      return { hires: state.sealedHires?.list() ?? [], bought: state.sealedHires?.bought() ?? [], announced: state.sealedHires?.announced() ?? [] };
 
     case 'sealed-take-over':
       return state.sealedHires ? state.sealedHires.takeOver(cmd.agentId) : { isAnnounced: false, code: 'OFF' };

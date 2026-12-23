@@ -240,7 +240,7 @@ test('CLI cancel/dispute/rework-accept are a thin rind over buyer-dispute', () =
   assert.match(rind, /cancelBuyerJob/);
   assert.match(rind, /disputeBuyerJob/);
   assert.match(rind, /acceptBuyerRework/);
-  assert.match(rind, /\.requiredOption\('--reason/);
+  assert.match(rind, /\.option\('--reason <text>'[^]*\.option\('--reason-file <file>'/); // without either: DISPUTE_NO_REASON, before anything is sent
   for (const act of ['disputeBuyerJob', 'acceptBuyerRework']) assert.match(rind, new RegExp(`${act}\\(\\{[^}]*\\n\\s+key: keys\\.key,\\n`), `${act} gets the key handle`);
   assert.doesNotMatch(rind, /client\.cancelJob\(/);
   assert.doesNotMatch(rind, /client\.disputeJob\(/);

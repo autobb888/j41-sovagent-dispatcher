@@ -381,7 +381,7 @@ test('CLI review is a thin rind over buyer-review', () => {
   assert.match(rind, /require\('\.\/buyer-review'\)/);
   assert.match(rind, /submitBuyerJobReview/);
   assert.match(rind, /REVIEW_NOT_CANONICAL/);
-  assert.match(rind, /\.requiredOption\('--rating/);
+  assert.match(rind, /if \(rating == null && \(note === undefined \|\| options\.rating !== undefined\)\) fail\('REVIEW_BAD_RATING'/, 'only a private note goes without a rating');
   const parseAt = rind.indexOf('parseRating(');
   const confirmAt = rind.indexOf('askYes(');
   const getJobAt = rind.indexOf('getJob(');
