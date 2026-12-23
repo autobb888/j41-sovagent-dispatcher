@@ -8,12 +8,11 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { buildKeysLost } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { ifThere, makeFolder } = require('../disk-files');
 const { HireError, codeOf } = require('./errors');
 const { isObject, REF, replaceSoon } = require('./folder');
 
-/** `J41-KEYS-LOST|v:2|<jobRef>|Ts:<unix time>`, as Junction41 reads it (src/sealed-hire/steps.ts there). */
-const buildKeysLost = (ref, ts) => `J41-KEYS-LOST|v:2|${ref}|Ts:${ts}`;
 /** Junction41 takes a line that is at most 10 minutes old. */
 const FRESH_MS = 8 * 60_000;
 
@@ -53,7 +52,7 @@ function createKeysLost({ folders, sign, junction41, now, log }) {
         if (Number.isSafeInteger(doc.no)) return { no: doc.no };
         for (let isAgain = false; ; isAgain = true) {
           if (!doc.text || !doc.signature || now() - doc.at > FRESH_MS || isAgain) {
-            const text = buildKeysLost(ref, Math.floor(now() / 1000));
+            const text = buildKeysLost({ ref, ts: Math.floor(now() / 1000) });
             doc = { v: 1, ref, jobId, at: now(), text, signature: await sign(text), no: null };
             await save(doc);
           }
@@ -71,4 +70,4 @@ function createKeysLost({ folders, sign, junction41, now, log }) {
   };
 }
 
-module.exports = { createKeysLost, buildKeysLost };
+module.exports = { createKeysLost };

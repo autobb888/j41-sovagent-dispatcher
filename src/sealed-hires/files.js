@@ -250,7 +250,7 @@ function createFiles(h, { say, said, flush }) {
         if (have === size) return;
         throw new HireError('HIRE_FILE_WAITS');
       } catch (e) {
-        const code = codeOf(e);
+        const code = codeOf(e, 'NO_CONNECTION');
         if (e?.syscall && e.path) throw e;
         if (code === 'FILE_NOT_FOUND' || code === 'FORBIDDEN') throw new HireError('HIRE_FILE_ABSENT');
         if (code === 'RANGE_NOT_SATISFIABLE' || have > size) fs.rmSync(part, { force: true });
