@@ -58,18 +58,6 @@ function descriptionCarriesFilter(text) {
   return /\b(?:color|kind|taste|q)\s*=/.test(String(text || ''));
 }
 
-/** Insert |DataFilter:<hash>| after DelAttest and before Deadline. */
-function jobLineWithDataFilter(message, hash) {
-  const line = String(message || '');
-  const needle = '|DelAttest:yes|';
-  const at = line.indexOf(needle);
-  if (at < 0) {
-    throw new Error('JOB_MESSAGE_SHAPE: dataset hire line has no DelAttest field');
-  }
-  const insertAt = at + needle.length;
-  return `${line.slice(0, insertAt)}DataFilter:${hash}|${line.slice(insertAt)}`;
-}
-
 module.exports = {
   TERM_KEYS,
   DATASET_TERMS_VERSION,
@@ -80,6 +68,5 @@ module.exports = {
   datasetDeliveryHash,
   hasDatasetFilter,
   descriptionCarriesFilter,
-  jobLineWithDataFilter,
   hireTerms,
 };

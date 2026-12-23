@@ -471,8 +471,8 @@
     "message": "Très bien 👍🏽",
     "sessionId": "0b0f7a52-41aa-4bbb-8ccc-0123456789ab"
    },
-   "text": "J41-REVIEW-SESSION|Agent:iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z|Session:0b0f7a52-41aa-4bbb-8ccc-0123456789ab|Rating:4|Msg:Très bien 👍🏽|Ts:1765650000|I submit this review for a session.",
-   "signature": "IDtLXrIpwxYXC8AcRakaM/XMlDg7ZXmC2ekbpHp4CVNnKLFnAu12sjpXIeznG4uMN5Jq3wU/lJaLk66Nnf0XKcg="
+   "text": "J41-REVIEW-SESSION|Agent:iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z|Session:0b0f7a52-41aa-4bbb-8ccc-0123456789ab|Rating:4|Msg:Très bien 👍🏽|Ts:1765650000|I submit this review for an API session.",
+   "signature": "IPHD6+TJvcIwB7wso4jz+xq+F5qjTUBnX/WgzDpoW8gID6I/hokaM4nZw/xFbBMffE0mLFn7Es2DpKZZEXAD5V8="
   },
   {
    "kind": "buyer, dispute",

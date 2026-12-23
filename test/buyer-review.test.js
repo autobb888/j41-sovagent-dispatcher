@@ -49,7 +49,7 @@ function baseClient(overrides = {}) {
   };
 }
 
-test('buyer-review source GETs J41-REVIEW| and never homemade template / getAttestations', () => {
+test('buyer-review source holds Junction41\'s text against its own, and never reads getAttestations', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/buyer-review.js'), 'utf8');
   assert.match(src, /submitReview/);
   assert.match(src, /J41-REVIEW\|/);
@@ -73,7 +73,7 @@ test('a delivered job can be reviewed and a requested job cannot', async () => {
     jobId: JOB.id,
     rating: 5,
     now: 1_700_000_222,
-    getReviewMessage: async () => ({ message: jobCanonical(), timestamp: 1_700_000_222 }),
+    getReviewMessage: async () => ({ message: jobCanonical({ ts: 1_700_000_222 }), timestamp: 1_700_000_222 }),
     key: keyOf(BUYER, { signMessage: async () => 'sig' }),
   });
   assert.equal(delivered.ok, true);
@@ -125,6 +125,7 @@ test('Junction41 Review is REVIEW_NOT_CANONICAL, never signs or POSTs', async ()
     keys: BUYER,
     jobId: JOB.id,
     rating: 5,
+    now: 1700000000,
     getReviewMessage: async () => ({
       message: 'Junction41 Review\nPlease sign this human block',
       timestamp: 1700000000,
@@ -207,6 +208,7 @@ test('J41-COMPLETE|Job:<hash>| containing rating is REVIEW_NOT_CANONICAL', async
     keys: BUYER,
     jobId: JOB.id,
     rating: 5,
+    now: 1700000000,
     getReviewMessage: async () => ({ message: complete, timestamp: 1700000000 }),
     key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
@@ -227,6 +229,7 @@ test('Rating:5 does not bind rating 1 via timestamp substring', async () => {
     keys: BUYER,
     jobId: JOB.id,
     rating: 1,
+    now: 1700000001,
     getReviewMessage: async () => ({ message, timestamp: 1700000001 }),
     key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
@@ -248,6 +251,7 @@ test('canonical J41-REVIEW| with Junction41 Review in Msg: is still signed', asy
     jobId: JOB.id,
     rating: 5,
     message: 'mentions Junction41 Review',
+    now: 1700000888,
     getReviewMessage: async () => ({ message: canonical, timestamp: 1700000888 }),
     key: keyOf(BUYER, { signMessage: async (message) => { signed.push(message); return 'sig'; } }),
   });
@@ -255,12 +259,15 @@ test('canonical J41-REVIEW| with Junction41 Review in Msg: is still signed', asy
   assert.equal(signed[0], canonical);
 });
 
-test('unbound hash/rating/missing Agent:/wrong seller is REVIEW_NOT_CANONICAL', async () => {
+test('another job, rating, seller, message or time, and anything added, is REVIEW_NOT_CANONICAL', async () => {
   const cases = [
     jobCanonical({ hash: 'zzz-not-our-hash', rating: 5 }),
     jobCanonical({ rating: 4 }),
     `J41-REVIEW|Job:${JOB.jobHash}|Rating:5|Msg:|Ts:1700000000|I submit this review for a completed job.`,
     jobCanonical({ agent: 'eve.agentplatform@', rating: 5 }),
+    jobCanonical({ text: 'I never wrote this' }),
+    jobCanonical({ ts: 1700000001 }),
+    `${jobCanonical()} And more.`,
   ];
   for (const message of cases) {
     let signed = 0;
@@ -272,6 +279,7 @@ test('unbound hash/rating/missing Agent:/wrong seller is REVIEW_NOT_CANONICAL', 
       keys: BUYER,
       jobId: JOB.id,
       rating: 5,
+      now: 1700000000,
       getReviewMessage: async () => ({ message, timestamp: 1700000000 }),
       key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
     });
@@ -310,6 +318,7 @@ test('2xx POST + throwing getInbox still { ok: true, inboxWarning }', async () =
     keys: BUYER,
     jobId: JOB.id,
     rating: 5,
+    now: 1700000666,
     getReviewMessage: async () => ({
       message: jobCanonical({ rating: 5, ts: 1700000666 }),
       timestamp: 1700000666,
@@ -330,6 +339,7 @@ test('2xx POST + empty getInbox is ok with BUYER_INBOX_EMPTY', async () => {
     keys: BUYER,
     jobId: JOB.id,
     rating: 5,
+    now: 1700000777,
     getReviewMessage: async () => ({
       message: jobCanonical({ rating: 5, ts: 1700000777 }),
       timestamp: 1700000777,

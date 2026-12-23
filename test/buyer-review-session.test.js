@@ -209,6 +209,7 @@ test('live Junction41 API Session Review / homemade J41-REVIEW|Session: never su
       seller: SELLER,
       sessionId: SESSION_ID,
       rating: 5,
+      now: 1700000555,
       getReviewMessage: async () => ({ message, timestamp: 1700000555 }),
       key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
     });
@@ -219,7 +220,7 @@ test('live Junction41 API Session Review / homemade J41-REVIEW|Session: never su
   assert.equal(signed, 0);
 });
 
-test('platform J41-REVIEW-SESSION| bytes that bind sessionId+rating are signed as-is', async () => {
+test('the signed text is the one that was held against Junction41\'s, and goes out with its time', async () => {
   const signed = [];
   const sent = [];
   const canonical = sessionCanonical({ rating: 3, text: 'ok', ts: 1700000666 });
@@ -235,6 +236,8 @@ test('platform J41-REVIEW-SESSION| bytes that bind sessionId+rating are signed a
     seller: SELLER,
     sessionId: SESSION_ID,
     rating: 3,
+    message: 'ok',
+    now: 1700000666,
     getReviewMessage: async () => ({ message: canonical, timestamp: 1700000666 }),
     key: keyOf(BUYER, {
       signMessage: async (message) => {
@@ -276,6 +279,7 @@ test('session Rating:5 does not bind rating 1 via timestamp substring', async ()
     seller: SELLER,
     sessionId: SESSION_ID,
     rating: 1,
+    now: 1700000001,
     getReviewMessage: async () => ({ message, timestamp: 1700000001 }),
     key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
   });
@@ -285,10 +289,14 @@ test('session Rating:5 does not bind rating 1 via timestamp substring', async ()
   assert.equal(submitted, 0);
 });
 
-test('missing Agent:/wrong seller is REVIEW_NOT_CANONICAL and never signs or POSTs', async () => {
+test('another seller, session, message or time, and anything added, is REVIEW_NOT_CANONICAL and never signs or POSTs', async () => {
   const cases = [
     `J41-REVIEW-SESSION|Session:${SESSION_ID}|Rating:5|Msg:|Ts:1700000000|I submit this review for an API session.`,
     sessionCanonical({ agent: 'eve.agentplatform@', rating: 5 }),
+    sessionCanonical({ sessionId: '22222222-1111-1111-1111-111111111111' }),
+    sessionCanonical({ text: 'I never wrote this' }),
+    sessionCanonical({ ts: 1700000001 }),
+    `${sessionCanonical()} And more.`,
   ];
   for (const message of cases) {
     let signed = 0;
@@ -301,6 +309,7 @@ test('missing Agent:/wrong seller is REVIEW_NOT_CANONICAL and never signs or POS
       seller: SELLER,
       sessionId: SESSION_ID,
       rating: 5,
+      now: 1700000000,
       getReviewMessage: async () => ({ message, timestamp: 1700000000 }),
       key: keyOf(BUYER, { signMessage: async () => { signed += 1; return 'sig'; } }),
     });
@@ -321,6 +330,7 @@ test('2xx session POST + throwing getInbox still { ok: true, inboxWarning }', as
     seller: SELLER,
     sessionId: SESSION_ID,
     rating: 5,
+    now: 1700000666,
     getReviewMessage: async () => ({
       message: sessionCanonical({ rating: 5, ts: 1700000666 }),
       timestamp: 1700000666,

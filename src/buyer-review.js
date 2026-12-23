@@ -1,13 +1,16 @@
 'use strict';
 /**
- * Buyer job review. Sign GET /v1/reviews/message?jobHash=…  J41-REVIEW|… only.
- * Homemade J41-REVIEW| or Junction41 Review is REVIEW_NOT_CANONICAL — never send it.
+ * Buyer job review. The signed text is the SDK's J41-REVIEW| line, built from what the buyer wrote. The one of
+ * GET /v1/reviews/message?jobHash=… is held against it: any other text is REVIEW_NOT_CANONICAL, and nothing is signed.
  * POST via client.submitReview (HTTP). Do not wrap the SDK agent helper
  * (it GETs again with its own timestamp). After 2xx, read the buyer inbox.
  * This module does not publish it. complete, review, and inbox do, through
  * the seller accept path.
  */
+const { buildReviewMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { buyerOwnsJob } = require('./hire-pay');
+
+const OTHER_TEXT = 'The text that Junction41 gave to sign isn\'t the one for this review, so nothing was signed or sent. Try again later. If it happens again, tell support.';
 
 function fail(code, message, extra = {}) {
   return { ok: false, code, message, ...extra };
@@ -41,16 +44,6 @@ function reviewNotOpenMessage(status) {
     return `Job status is ${status}. A review is not open on this status.`;
   }
   return `Job status is ${status}. A review is open once the job is delivered.`;
-}
-
-function isJobCanonical(message) {
-  return typeof message === 'string' && message.startsWith('J41-REVIEW|');
-}
-
-function canonicalNotBound(message, jobHash, rating, seller) {
-  return !message.includes(`Job:${jobHash}`)
-    || !message.includes(`Rating:${rating}`)
-    || !message.includes(`Agent:${seller}`);
 }
 
 function inboxItems(raw) {
@@ -159,30 +152,12 @@ async function submitBuyerJobReview({
   } catch (e) {
     return fail('REVIEW_FAILED', e.message || String(e), { jobId: job.id });
   }
-  const platformBytes = msgResult && msgResult.message;
-  if (!isJobCanonical(platformBytes)) {
-    return fail(
-      'REVIEW_NOT_CANONICAL',
-      'Platform review bytes are not J41-…; backend must emit J41-REVIEW|. Review on the website or retry after that fix. Dispatcher will not sign Junction41 Review.',
-      { jobId: job.id },
-    );
-  }
-  if (canonicalNotBound(platformBytes, jobHash, rating, seller)) {
-    return fail(
-      'REVIEW_NOT_CANONICAL',
-      'Refusing to sign review bytes that do not bind our jobHash + rating.',
-      { jobId: job.id },
-    );
-  }
-  const toSign = platformBytes;
-  let signedTimestamp = timestamp;
-  if (msgResult && Number.isFinite(Number(msgResult.timestamp))) {
-    signedTimestamp = Number(msgResult.timestamp);
-  }
+  const line = buildReviewMessage({ agentVerusId: seller, jobHash, rating, message: text, timestamp });
+  if (!msgResult || msgResult.message !== line) return fail('REVIEW_NOT_CANONICAL', OTHER_TEXT, { jobId: job.id });
 
   let signature;
   try {
-    signature = await key.signMessage(toSign);
+    signature = await key.signMessage(line);
   } catch (e) {
     return fail('REVIEW_FAILED', e.message || String(e), { jobId: job.id });
   }
@@ -196,7 +171,7 @@ async function submitBuyerJobReview({
     jobHash,
     rating,
     message: text,
-    timestamp: signedTimestamp,
+    timestamp,
     signature,
   };
 
@@ -204,15 +179,7 @@ async function submitBuyerJobReview({
   try {
     result = await client.submitReview(payload);
   } catch (e) {
-    const msg = String(e.message || e);
-    if (/do not start with J41-/i.test(msg) || /Junction41 Review/i.test(msg)) {
-      return fail(
-        'REVIEW_NOT_CANONICAL',
-        'Platform review bytes are not J41-…; backend must emit J41-REVIEW|. Review on the website or retry after that fix. Dispatcher will not sign Junction41 Review.',
-        { jobId: job.id },
-      );
-    }
-    return fail('REVIEW_FAILED', msg, { jobId: job.id });
+    return fail('REVIEW_FAILED', String(e.message || e), { jobId: job.id });
   }
 
   const inbox = await readBuyerReviewInbox(client);
@@ -222,12 +189,13 @@ async function submitBuyerJobReview({
     jobId: job.id,
     rating,
     result,
-    timestamp: signedTimestamp,
+    timestamp,
     ...inbox,
   };
 }
 
 module.exports = {
+  OTHER_TEXT,
   submitBuyerJobReview,
   parseRating,
   reviewableJobStatus,

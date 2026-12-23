@@ -9,6 +9,7 @@ const { createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const bs58check = require('bs58check').default || require('bs58check');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { outputScriptFor } = require('../../src/shield-live');
 const { keepSeller } = require('../../src/seller-address');
@@ -111,7 +112,7 @@ async function platform(s) {
       if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST' });
       if (at === 'GET /v1/jobs/message/request') {
         const p = new URL(req.url, 'http://x').searchParams;
-        return ok({ message: `J41-JOB|Buyer:buyer.agentplatform@|Seller:${p.get('sellerVerusId')}|Amount:${p.get('amount')} ${p.get('currency')}|Ts:${p.get('timestamp')}|DelAttest:yes|Deadline:none` });
+        return ok({ message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')) }) });
       }
       if (at === 'POST /v1/jobs') { s.ordered.push(JSON.parse(raw)); return send(201, { data: s.job }); }
       if (at === `POST /v1/jobs/${JOB}/cancel`) { s.job = { ...s.job, status: 'cancelled' }; return ok(s.job); }

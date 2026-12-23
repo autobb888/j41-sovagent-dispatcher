@@ -15,7 +15,7 @@ const utxolib = require('@bitgo/utxo-lib');
 const { Identity, IdentityScript } = require('verus-typescript-primitives');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { manifestHash } = require('@junction41/sovagent-sdk/sovdata');
-const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { buildDeliverMessage, buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const contractTexts = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { keyOf } = require('./key-of');
 const { expectedStatusMessage } = require('../../src/availability');
@@ -59,7 +59,7 @@ async function atTime(seconds, fn) {
 }
 
 /** Junction41's answers to a buyer that orders: the line to sign, and nothing else. */
-const jobLine = (o) => `J41-JOB|To:${o.sellerVerusId}|Desc:${o.description}|Amt:${Number(o.amount).toFixed(4)} ${o.currency}|Fee:0.0025 ${o.currency}|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:${o.timestamp}|I request this job and agree to pay upfront before work begins.`;
+const jobLine = (o) => buildJobRequestMessage(o);
 
 /** What a buyer does with a job that is there, by the code of the commands. `client` is Junction41. */
 const buyerActions = {
@@ -74,7 +74,7 @@ const buyerActions = {
 function junction41For({ jobHash, seller, buyer, timestamp }, take) {
   const job = { id: 'job-41', jobHash, sellerVerusId: seller, buyerVerusId: buyer, status: 'delivered' };
   const reviewLine = (q) => (q.get('sessionId')
-    ? `J41-REVIEW-SESSION|Agent:${q.get('agentVerusId')}|Session:${q.get('sessionId')}|Rating:${q.get('rating')}|Msg:${q.get('message')}|Ts:${timestamp}|I submit this review for a session.`
+    ? `J41-REVIEW-SESSION|Agent:${q.get('agentVerusId')}|Session:${q.get('sessionId')}|Rating:${q.get('rating')}|Msg:${q.get('message')}|Ts:${timestamp}|I submit this review for an API session.`
     : `J41-REVIEW|Agent:${q.get('agentVerusId')}|Job:${q.get('jobHash')}|Rating:${q.get('rating')}|Msg:${q.get('message')}|Ts:${timestamp}|I submit this review for a completed job.`);
   return {
     getJob: async () => job,

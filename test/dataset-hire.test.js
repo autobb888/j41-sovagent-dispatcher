@@ -13,6 +13,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const goldens = require('./fixtures/dataset-terms-goldens.json');
 const {
   parseWhereFlags, planDatasetHire, createDatasetHire,
@@ -110,7 +111,7 @@ test('--where: an undeclared field, a missing op or value, or an unknown op is r
 
 // ── choosing the dataset ───────────────────────────────────────────────────────
 
-test('the hire of `default`: the platform\'s line with DataFilter in it is signed, the terms are posted without v', async () => {
+test('the hire of `default`: the line with DataFilter in it is signed, the terms are posted without v', async () => {
   const golden = goldens.hireLines.find((c) => !('v' in c.datasetTerms));
   const p = golden.params;
   const base = golden.line.replace(`DataFilter:${golden.termsHash}|`, '');
@@ -143,16 +144,22 @@ test('the hire of `default`: the platform\'s line with DataFilter in it is signe
   }]);
 });
 
-test('the hire of `default` signs no line that isn\'t a hire of this seller at this time', async () => {
+test('the hire of `default` signs nothing when Junction41\'s line isn\'t the one of this order, or its own could be read in two ways', async () => {
   const golden = goldens.hireLines.find((c) => !('v' in c.datasetTerms));
   const { params: p } = golden;
   const base = golden.line.replace(`DataFilter:${golden.termsHash}|`, '');
-  for (const message of [undefined, base.replace('J41-JOB', 'J41-ACCEPT'), base.replace(p.sellerVerusId, 'iSomebodyElse'), base.replace(String(p.timestamp), '1')]) {
-    const client = { getJobRequestMessage: async () => ({ message }), createJob: () => assert.fail('it was sent') };
-    await assert.rejects(createDatasetHire({
-      agent: { client }, ...p, terms: golden.datasetTerms, now: () => p.timestamp * 1000, key: keyOf({ wif: 'wif' }, { signMessage: () => assert.fail('it was signed') }),
-    }), /Refusing to sign/, message);
+  const hire = (order, client) => createDatasetHire({
+    agent: { client: { createJob: () => assert.fail('it was sent'), ...client } }, ...p, ...order, terms: golden.datasetTerms, now: () => p.timestamp * 1000,
+    key: keyOf({ wif: 'wif' }, { signMessage: () => assert.fail('it was signed') }),
+  });
+  for (const [message, field] of [
+    [undefined, 'kind of text'], [base.replace('J41-JOB', 'J41-ACCEPT'), 'kind of text'], [base.replace(p.sellerVerusId, 'iSomebodyElse'), 'seller'], [base.replace(`Ts:${p.timestamp}`, 'Ts:1'), 'time'],
+    [base.replace(/Amt:[^ ]+/, 'Amt:9.0000'), 'amount'], [base.replace(p.description, `${p.description} and more`), 'description'], [golden.line, 'dataset terms'],
+  ]) {
+    await assert.rejects(hire({}, { getJobRequestMessage: async () => ({ message }) }), (e) => e.code === 'HIRE_TEXT_DIFFERS' && e.message.includes(`It differs in: ${field}.`), field);
   }
+  const description = base.slice(base.indexOf('|Amt:'), base.indexOf('|Ts:'));
+  await assert.rejects(hire({ description }, { getJobRequestMessage: async (q) => ({ message: buildJobRequestMessage(q) }) }), { code: 'HIRE_LINE_UNCLEAR' });
 });
 
 test('the flags make a question, typed by the fields of the dataset that Junction41 lists', async () => {

@@ -1,16 +1,18 @@
 'use strict';
 
 const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
+const { buildJobRequestMessage, jobRequestDifference, parseJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const {
   normalizeDatasetTerms,
   postedDatasetTerms,
   hasDatasetFilter,
   hireTerms,
-  jobLineWithDataFilter,
 } = require('./dataset-terms');
 const { DATASET_ID_RE, DEFAULT_DATASET_ID, I_ADDRESS_RE, QUESTION_OPS } = require('./dataset-filter');
 const { chooseDataset, printableText } = require('./hire');
 
+/** An error that has all its words already, also for the purchase of data (readFailure in dataset-sale-buyer.js). */
+const refusal = (code, message) => Object.assign(new Error(message), { code, more: undefined });
 const refused = (message) => ({ ok: false, code: 'VALIDATION_ERROR', message });
 // A number as JSON writes one: no hex, no blanks, no Infinity or NaN. A value past a double's range is refused below.
 const NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
@@ -196,34 +198,28 @@ async function planDatasetHire(o = {}) {
 }
 
 /**
- * The line that a buyer signs for a dataset hire: Junction41's J41-JOB line, with the hash of the terms in it. The terms
- * themselves don't go to GET /v1/jobs/message/request.
+ * The line that a buyer signs for a dataset hire: the line of every hire (J41-JOB), with the hash of the terms in it. It is
+ * built here, from the order. Junction41's own is held against it first, without the terms: those don't go to
+ * GET /v1/jobs/message/request.
  * @param {{client: object, sellerVerusId: string, description: string, amount: number, currency: string}} order
  */
-async function hireLine({ client, sellerVerusId, description, amount, currency }, termsHash, now) {
-  const timestamp = Math.floor(now() / 1000);
-  const fetched = await client.getJobRequestMessage({
-    sellerVerusId,
-    description,
-    amount,
-    currency,
-    timestamp,
-  });
-  const base = fetched && fetched.message;
-  if (typeof base !== 'string' || !/^J41-JOB\|/.test(base)) {
-    throw new Error('Refusing to sign a dataset hire line that is not J41-JOB');
+async function hireLine({ client, sellerVerusId, description, amount, currency }, datasetTermsHash, now) {
+  const order = { sellerVerusId, description, amount, currency, timestamp: Math.floor(now() / 1000) };
+  const served = await client.getJobRequestMessage(order);
+  const other = jobRequestDifference(buildJobRequestMessage(order), served && served.message);
+  if (other) {
+    throw refusal('HIRE_TEXT_DIFFERS', `The text that Junction41 gave to sign isn't the one for this order, so nothing was signed. It differs in: ${other}. Try again later. If it happens again, tell support.`);
   }
-  if (!base.includes(sellerVerusId) || !base.includes(String(timestamp))) {
-    throw new Error('Refusing to sign a dataset hire line that does not bind seller and timestamp');
+  const message = buildJobRequestMessage({ ...order, datasetTermsHash });
+  if (!parseJobRequestMessage(message)) {
+    throw refusal('HIRE_LINE_UNCLEAR', 'The text of this order could be read in two ways, so nothing was signed. Use another --description.');
   }
-  return { timestamp, message: jobLineWithDataFilter(base, termsHash) };
+  return { timestamp: order.timestamp, message };
 }
 
 /**
- * The hire of a `default` dataset. The filter is datasetTerms on POST /v1/jobs, never on
- * GET /v1/jobs/message/request. The signed line is the platform J41-JOB
- * line plus |DataFilter:<hash>| after DelAttest and before Deadline.
- * The hash is SHA-256 of the JCS terms: the legacy filter with the server version v:1.
+ * The hire of a `default` dataset. The filter is datasetTerms on POST /v1/jobs, never on GET /v1/jobs/message/request, and
+ * its hash is in the signed line: SHA-256 of the JCS terms, the legacy filter with the server version v:1.
  */
 async function createDatasetHire({
   agent,
@@ -237,14 +233,12 @@ async function createDatasetHire({
   now = Date.now,
 }) {
   const { posted: datasetTerms, hash } = hireTerms(terms || {});
-  const { timestamp, message } = await hireLine({ client: agent.client, sellerVerusId, description, amount, currency }, hash, now);
+  const order = { sellerVerusId, description, amount, currency: currency || agent.defaultCurrency };
+  const { timestamp, message } = await hireLine({ client: agent.client, ...order }, hash, now);
   const signature = await key.signMessage(message);
   try {
     return await agent.client.createJob({
-      sellerVerusId,
-      description,
-      amount,
-      currency: currency || agent.defaultCurrency,
+      ...order,
       serviceId,
       timestamp,
       signature,

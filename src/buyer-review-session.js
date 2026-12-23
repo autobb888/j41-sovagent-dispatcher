@@ -1,12 +1,13 @@
 'use strict';
 /**
  * Buyer API-session review (model grants). Job `review` is src/buyer-review.js.
- * Sign GET /v1/reviews/message?sessionId=…  J41-REVIEW-SESSION|… only.
- * Homemade J41-REVIEW|Session: is a 401 — never send it.
+ * The signed text is the SDK's J41-REVIEW-SESSION| line, built from what the buyer wrote. The one of
+ * GET /v1/reviews/message?sessionId=… is held against it: any other text is REVIEW_NOT_CANONICAL, and nothing is signed.
  * Until reviews.j41-review-v2, GET cannot return that line → REVIEW_SESSION_UNSUPPORTED.
  */
+const { buildSessionReviewMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { loadAccessGrant, persistGrantSession } = require('./buyer-access');
-const { parseRating, readBuyerReviewInbox } = require('./buyer-review');
+const { OTHER_TEXT, parseRating, readBuyerReviewInbox } = require('./buyer-review');
 
 function fail(code, message, extra = {}) {
   return { ok: false, code, message, ...extra };
@@ -66,12 +67,6 @@ function resolveSessionId({ sessionId, grant, agentsDir, buyerId, seller }) {
     if (rec && rec.sessionId) raw = rec.sessionId;
   }
   return raw ? sessionTokenFromHeader(String(raw)) : '';
-}
-
-function canonicalNotBound(message, sessionId, rating, seller) {
-  return !message.includes(`Session:${sessionId}`)
-    || !message.includes(`Rating:${rating}`)
-    || !message.includes(`Agent:${seller}`);
 }
 
 async function submitBuyerApiSessionReview({
@@ -138,24 +133,16 @@ async function submitBuyerApiSessionReview({
   if (!isSessionCanonical(platformBytes)) {
     return fail(
       'REVIEW_SESSION_UNSUPPORTED',
-      'Platform session-review bytes are not J41-REVIEW-SESSION|. Homemade J41-REVIEW|Session: will 401. Gate on reviews.j41-review-v2.',
+      'Platform session-review bytes are not J41-REVIEW-SESSION|. Gate on reviews.j41-review-v2.',
       { seller, sessionId: sid },
     );
   }
-  if (canonicalNotBound(platformBytes, sid, rating, seller)) {
-    return fail(
-      'REVIEW_NOT_CANONICAL',
-      'Refusing to sign review bytes that do not bind our sessionId + rating.',
-      { seller, sessionId: sid },
-    );
-  }
-  const toSign = platformBytes;
-  let signedTimestamp = timestamp;
-  if (Number.isFinite(Number(msgResult.timestamp))) signedTimestamp = Number(msgResult.timestamp);
+  const line = buildSessionReviewMessage({ agentVerusId: seller, sessionId: sid, rating, message: text, timestamp });
+  if (platformBytes !== line) return fail('REVIEW_NOT_CANONICAL', OTHER_TEXT, { seller, sessionId: sid });
 
   let signature;
   try {
-    signature = await key.signMessage(toSign);
+    signature = await key.signMessage(line);
   } catch (e) {
     return fail('REVIEW_FAILED', e.message || String(e), { seller, sessionId: sid });
   }
@@ -169,7 +156,7 @@ async function submitBuyerApiSessionReview({
     sessionId: sid,
     rating,
     message: text,
-    timestamp: signedTimestamp,
+    timestamp,
     signature,
   };
   const model = rec && rec.models && rec.models[0];
@@ -205,7 +192,7 @@ async function submitBuyerApiSessionReview({
     sessionId: sid,
     rating,
     result,
-    timestamp: signedTimestamp,
+    timestamp,
     ...inbox,
   };
 }
