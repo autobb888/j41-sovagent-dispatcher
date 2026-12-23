@@ -9,7 +9,7 @@
  */
 const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sameCurrency } = require('../dataset-price');
-const { sentenceOf } = require('./errors');
+const { HireError, sentenceOf } = require('./errors');
 const { satsOf } = require('./order-check');
 
 /** The hire, or null where nobody here can open it any more. */
@@ -20,8 +20,13 @@ function hireOf(seller, ref) {
   }
 }
 
-/** Which dispute of the hire this is: a hire can have a second one after a rework. */
-const numberOf = (hire) => Object.values(hire.kept().steps ?? {}).filter((s) => s.what === 'answer' && s.isDone && !s.code).length + 1;
+/** The step of an answer to dispute `no`: the one that is on its way or went, or a new one after Junction41 refused it. */
+function stepFor(hire, no) {
+  const tries = Object.entries(hire.kept().steps ?? {}).filter(([, s]) => s.what === 'answer' && s.no === no);
+  const [id, last] = tries.at(-1) ?? [];
+  if (id && !(last.isDone && last.code)) return id;
+  return tries.length ? `answer-${no}-${tries.length + 1}` : `answer-${no}`;
+}
 
 /**
  * @param {object} o
@@ -31,7 +36,7 @@ const numberOf = (hire) => Object.values(hire.kept().steps ?? {}).filter((s) => 
  * @param {number} [o.refundPercent]
  * @param {number|string} [o.reworkCost]
  * @param {string} o.words
- * @returns {Promise<{isDone: boolean, isWordless: boolean, code: string|null, why?: string}>}
+ * @returns {Promise<{isDone: boolean, isWordless: boolean, code: string|null, why?: string}>} throws where Junction41 will never take it
  */
 async function answerDispute({ seller, job, action, refundPercent = null, reworkCost = null, words }) {
   const { steps } = seller;
@@ -43,15 +48,11 @@ async function answerDispute({ seller, job, action, refundPercent = null, rework
   }
   const { currency } = hire.facts();
   const head = steps.ANSWERS[action]({ refundPercent, reworkCost, currency });
-  const is = await steps.take(hire, `answer-${numberOf(hire)}`, { what: 'answer', action, refundPercent, reworkCost, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } });
+  const dispute = await steps.disputeOf(job.id);
+  const step = { what: 'answer', no: dispute.no, action, refundPercent, reworkCost };
+  if (steps.answerAt(dispute, step) === 'other') throw new HireError('HIRE_DISPUTE_ANSWERED');
+  const is = await steps.take(hire, stepFor(hire, dispute.no), { ...step, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } });
   return { isWordless: false, ...is };
-}
-
-/** Takes back a dispute that this sovagent opened. */
-async function withdrawDispute({ seller, job }) {
-  const hire = hireOf(seller, job.jobHash);
-  if (!hire) { await seller.steps.withdrawWithoutWords({ ref: job.jobHash, jobId: job.id }); return { isDone: true, code: null }; }
-  return seller.steps.take(hire, `withdrawal-${job.sealed?.last ?? 0}`, { what: 'withdrawal', words: null });
 }
 
 const amountOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
@@ -80,4 +81,4 @@ function refundEntry(entry, { isSure, code, amount, percent, to }) {
   return { ...entry, refundAmount: Number(amount), refundPercent: percent, buyerAddress: to, orphan: { ...entry.orphan, buyerPayAddress: to } };
 }
 
-module.exports = { refundEntry, answerDispute, withdrawDispute, refundOwed };
+module.exports = { refundEntry, answerDispute, refundOwed };

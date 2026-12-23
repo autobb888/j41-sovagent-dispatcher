@@ -129,4 +129,4 @@ async function createSellerScene(t, { services = [LISTING], start = Date.now(), 
   return s;
 }
 
-module.exports = { createSellerScene, identityOf, LISTING, KEY, NETWORK, BUYER, SELLER, signedBy, keyAddress, fs };
+module.exports = { createSellerScene, sellerProgram, identityOf, LISTING, KEY, NETWORK, BUYER, SELLER, signedBy, keyAddress, fs };

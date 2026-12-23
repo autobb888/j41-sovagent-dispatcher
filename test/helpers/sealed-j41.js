@@ -293,7 +293,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     /** The buyer opened a dispute (or Junction41 did: `by` null). */
     dispute(id, by, signature = 'platform-auto') {
       const job = jobs.get(id);
-      Object.assign(job, { dispute: { by, before: job.status, action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });
+      Object.assign(job, { dispute: { by, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });
     },
     /** POST /v1/jobs and what the checks there leave. */
     addJob({ ref, buyer, seller, order, text = null, signature = null, id = crypto.randomUUID() }) {

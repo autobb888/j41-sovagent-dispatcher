@@ -16,7 +16,9 @@ const LOCK_WAIT_MS = 5000;
 /** In these a step may still go on later; in all others of a hire that isn't open any more it never will. */
 const OVER = new Set(['completed', 'cancelled', 'resolved', 'resolved_rejected', 'failed']);
 /** Junction41's words for "not in this state of the job". */
-const NOT_NOW = new Set(['INVALID_STATUS', 'PAYMENT_REQUIRED', 'REWORK_UNPAID', 'DELIVERY_FRAME_MISSING', 'REASON_FRAME_MISSING', 'NO_DISPUTE', 'DISPUTE_NOT_FOUND']);
+const NOT_NOW = new Set(['INVALID_STATUS', 'INVALID_TIMESTAMP', 'PAYMENT_REQUIRED', 'REWORK_UNPAID', 'DELIVERY_FRAME_MISSING', 'REASON_FRAME_MISSING', 'NOT_DISPUTED', 'DISPUTE_NOT_PENDING', 'CONFLICT']);
+/** A request for money that isn't in its time isn't kept for another: it would come out of nowhere. */
+const ASKS = new Set(['extension', 'budget']);
 /** The words that stand at the head of an answer to a dispute. What is signed for Junction41 doesn't name the numbers, so they stand here too. */
 const ANSWERS = {
   refund: ({ refundPercent }) => `Refund: ${refundPercent} %.`,
@@ -35,6 +37,17 @@ function createSteps({ client, sign, book, now }) {
   const later = (code, laterMs = null) => ({ isDone: false, code: 'HIRE_STEP_LATER', why: code, laterMs });
   const note = (hire, id, more) => hire.change((kept) => { Object.assign(kept.steps[id], more); });
   const stepOf = (hire, id) => (Object.hasOwn(hire.kept().steps ?? {}, id) ? hire.kept().steps[id] : null);
+  /** A job has one dispute at a time, and Junction41 counts them. */
+  async function disputeOf(jobId) {
+    const d = await client().getDispute(jobId);
+    return { no: Number(d?.dispute_cycle) || 1, action: d?.action ?? 'pending', refundPercent: Number(d?.refund_percent) || 0, reworkCost: Number(d?.rework_cost) || 0 };
+  }
+  /** What became of an answer: 'open' it can go, 'this' Junction41 has it, 'other' its dispute was answered otherwise or is over. */
+  function answerAt(is, { no, action, refundPercent, reworkCost }) {
+    if (is.no !== no) return 'other';
+    if (is.action === 'pending') return 'open';
+    return is.action === action && (action !== 'refund' || is.refundPercent === Number(refundPercent)) && (action !== 'rework' || is.reworkCost === (Number(reworkCost) || 0)) ? 'this' : 'other';
+  }
   const viewOf = (hire) => client().request('GET', `/v1/jobs/${hire.jobId}`).then((r) => r?.data ?? {});
 
   /** A signed text, new when the one that was made is getting old. */
@@ -106,11 +119,6 @@ function createSteps({ client, sign, book, now }) {
       await respond({ ref: hire.ref, jobId: hire.jobId, action, refundPercent, reworkCost, timestamp: tsOf(text), signature });
       return {};
     },
-    async withdrawal(hire, id) {
-      const { text, signature } = await signed(hire, id, (ts) => `J41-DISPUTE-WITHDRAW|Job:${hire.ref}|Ts:${ts}`);
-      await client().request('POST', `/v1/jobs/${hire.jobId}/dispute/withdraw`, { timestamp: tsOf(text), signature });
-      return {};
-    },
   };
 
   /** The whole number of the job, as Junction41 wants it in a sealed hire: with it each side can prove what was answered for which hire. */
@@ -129,6 +137,15 @@ function createSteps({ client, sign, book, now }) {
       const step = stepOf(hire, id);
       if (step.isDone) return { isDone: true, code: step.code ?? null, ...step.result };
       const { what, words, files } = step;
+      if (what === 'answer') { // before its words: they would say what isn't so
+        let is;
+        try { is = answerAt(await disputeOf(hire.jobId), step); } catch (e) { return later(codeOf(e), waitOf(e)); }
+        if (is !== 'open') {
+          await finish(hire, id, { code: is === 'this' ? null : 'HIRE_DISPUTE_ANSWERED', result: {} });
+          if (is === 'other') throw new HireError('HIRE_DISPUTE_ANSWERED');
+          return { isDone: true, code: null };
+        }
+      }
       let manifest = null;
       if (files?.length) {
         const sent = await hire.sendFiles({ id: `${id}-files`, files });
@@ -152,7 +169,7 @@ function createSteps({ client, sign, book, now }) {
       try { result = await DO[what](hire, id); } catch (e) {
         const code = codeOf(e);
         if (e instanceof HireError || e?.name === 'SealedHireError' || e?.syscall) throw e;
-        if (fateOf(e) === 'later' || NOT_NOW.has(code)) return later(code, waitOf(e));
+        if (fateOf(e) === 'later' || (NOT_NOW.has(code) && !ASKS.has(what))) return later(code, waitOf(e));
         await finish(hire, id, { code, result: {} }); // Junction41 will never take it
         throw e;
       }
@@ -163,8 +180,8 @@ function createSteps({ client, sign, book, now }) {
 
   /** What was said stands in the hire; here only what became of the step stays. */
   const finish = (hire, id, { code, result }) => hire.change((kept) => {
-    const { what, at, round, amount, currency, tokens, rowId } = kept.steps[id];
-    kept.steps[id] = { what, at, round, amount, currency, tokens, rowId: result.rowId ?? rowId, isDone: true, code, result };
+    const { what, at, no, round, amount, currency, tokens, rowId } = kept.steps[id];
+    kept.steps[id] = { what, at, no, round, amount, currency, tokens, rowId: result.rowId ?? rowId, isDone: true, code, result };
   });
 
   return {
@@ -196,14 +213,12 @@ function createSteps({ client, sign, book, now }) {
     },
     open: (hire) => Object.entries(hire.kept().steps ?? {}).filter(([, s]) => !s.isDone).map(([id, { what, at }]) => ({ id, what, at })),
     ANSWERS,
+    disputeOf,
+    answerAt,
     /** The same answer where the keys of the hire are lost: without words. */
     async answerWithoutWords({ ref, jobId, action, refundPercent = null, reworkCost = null }) {
       const text = respondText({ ref, action, ts: seconds() });
       await respond({ ref, jobId, action, refundPercent, reworkCost, timestamp: tsOf(text), signature: await sign(text) });
-    },
-    async withdrawWithoutWords({ ref, jobId }) {
-      const ts = seconds();
-      await client().request('POST', `/v1/jobs/${jobId}/dispute/withdraw`, { timestamp: ts, signature: await sign(`J41-DISPUTE-WITHDRAW|Job:${ref}|Ts:${ts}`) });
     },
   };
 }

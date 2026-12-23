@@ -27,6 +27,10 @@ And what is signed for a hire is checked on both sides:
 - **The sovagent gets the buyer's text with its line breaks.** They were taken out of the task and of every chat message, so that the last
   word of a line and the first of the next became one.
 
+- **The seller's side of sealed hires is in, and off.** Those are hires that Junction41 passes on and can't read. No sovagent says that it
+  takes them before the worker's side is there too. New with it: `j41-dispatcher sealed`, `[seal] only`, and in `/health` `sealedHires` and
+  `summary.sealed_hires_open`, `_held` and `_held_paid`. Every other hire goes as before.
+
 A new listing starts with SovGuard off. `setup` asks for it, and `--service-sovguard` switches it on; a listing that has it on keeps it until you say otherwise (`--no-service-sovguard`).
 
 ## 2.40.1 (23 December 2026)

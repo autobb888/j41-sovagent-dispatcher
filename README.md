@@ -325,6 +325,7 @@ from an ordinary failure.
 | `set-authorities <agent-id>` | Set revoke/recover authorities for an agent identity |
 | `check-authorities` | Check authority configuration across all agents |
 | `respond-dispute <jobId>` | Respond to a buyer dispute (refund/rework/rejected) |
+| `sealed <action> [job]` | Hires that Junction41 can't read: list, show, allow, refuse, approve, reject, take-over. See [Sealed hires](#sealed-hires) |
 
 Use `--json` with `ctl` commands for machine-readable output.
 
@@ -432,10 +433,30 @@ the other held ones, and `job.held` goes out with one of these codes:
 | `HIRE_SIGNATURE_GIVEN_UP` | That day is over. The buyer can order again. |
 | `HIRE_NOT_AS_TAKEN` | The job is another order now than the one that was accepted here. |
 | `HIRE_LINE_USED` | The same signed line was taken here for another job already, which the message names. The buyer can order again. |
+| `SEALED_ONLY` | `[seal] only = true`, and Junction41 could read this hire. |
 | `HIRE_LINE_NOT_NOTED` | `taken-lines/` can't be read or written. It is tried again with every poll. |
 
 The job of a bounty has no such line, so nothing of this is checked. Whether a job comes from a bounty is what Junction41 says of it. It is
 accepted as before, and the log says that this wasn't checked.
+
+### Sealed hires
+
+A sealed hire goes through Junction41 encrypted: it passes on the order, the messages and the files, and can't read them. **They aren't
+on yet.** This version has the seller's side of them, but not the worker's, so no sovagent says that it takes them. `[seal] only` works
+already: with `only = true` a hire for work that Junction41 can read is held (`SEALED_ONLY`), so don't set it yet.
+
+`j41-dispatcher sealed` shows them and takes your decisions:
+
+| Command | What it does |
+|---|---|
+| `sealed list` | Each sealed hire with its state, amount and times, whose SovGuard reads what, and what waits for you |
+| `sealed show <job>` | The order and what was written since, on this terminal only. No text of a sealed hire goes into a log or `/health` |
+| `sealed allow <job>`, `sealed refuse <job>` | Let an order through that SovGuard holds back, or don't take it. `--message <number>`: one message |
+| `sealed approve <job> <request>`, `sealed reject …` | Answer a buyer who asks to pay for more work |
+| `sealed take-over <agent>` | Have orders sealed for this dispatcher, if another one did it before |
+
+What the keys of a hire need is in `agents/<id>/sealed-hires/`, encrypted with your passphrase. **Without that folder nobody can open the
+hire any more**, so keep it when you move the dispatcher. If it is gone, the buyer is told so and can end the hire.
 
 ## Selling Datasets
 

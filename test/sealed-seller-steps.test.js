@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildDispute, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { answerDispute, refundOwed } = require('../src/sealed-hires/disputes');
 const { createSellerScene, BUYER, SELLER, signedBy } = require('./helpers/sealed-seller-scene');
 const { reader } = require('./helpers/sealed-scene');
 
@@ -288,8 +289,7 @@ test('a dispute: the answer names its numbers in its sealed words, is signed for
   await s.worker.desk.deliver({ text: 'Done.' });
   s.j41.dispute(h.job.id, BUYER, 'signed');
   await s.program.poll();
-  const { answerDispute } = require('../src/sealed-hires/disputes');
-  const o = { seller: s.program.seller, job: await s.program.client.getJob(h.job.id), dispute: h.job.dispute };
+  const o = { seller: s.program.seller, job: await s.program.client.getJob(h.job.id) };
   const is = await answerDispute({ ...o, action: 'refund', refundPercent: 40, words: 'Sorry about that.' });
   assert.equal(is.isDone, true);
   assert.deepEqual([h.job.dispute.action, h.job.dispute.refund_percent], ['refund', 40]);
@@ -301,14 +301,81 @@ test('a dispute: the answer names its numbers in its sealed words, is signed for
   assert.equal(s.program.book.answer(h.hire.ref).refundPercent, 40);
 });
 
+test('a line that got too old on its way is signed anew, and the delivery isn\'t lost', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  let old = null;
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'before' && p.endsWith('/deliver') && !old && (old = { status: 400, code: 'INVALID_TIMESTAMP' });
+  assert.equal((await s.worker.desk.deliver({ text: 'Done.' })).isDone, false);
+  s.pass(31 * MIN);
+  await s.program.poll();
+  assert.deepEqual([h.job.status, h.job.deliveries], ['delivered', 1]);
+});
+
+test('an answer that arrived, but not the news of it, is done; and the next dispute gets an answer of its own', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  await s.worker.desk.deliver({ text: 'Done.' });
+  s.j41.dispute(h.job.id, BUYER, 'signed');
+  await s.program.poll();
+  const answer = async (o) => answerDispute({ seller: s.program.seller, job: await s.program.client.getJob(h.job.id), ...o });
+  const waits = () => s.program.seller.steps.open(s.program.seller.sealed.byJob(h.job.id)).map((w) => w.id);
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'after' && p.endsWith('/dispute/respond') && 'cut';
+  const cut = await answer({ action: 'rework', reworkCost: 0, words: 'I do it again.' });
+  assert.deepEqual([cut.isDone, h.job.dispute.action, waits()], [false, 'rework', ['answer-1']]);
+  s.j41.lie.answer = null;
+  s.pass(31 * MIN);
+  await s.program.poll();
+  assert.deepEqual([waits(), stateOf(s, h.job).code], [[], null]);
+
+  h.job.status = 'delivered'; // it was redone
+  s.j41.dispute(h.job.id, BUYER, 'signed again');
+  const second = await answer({ action: 'refund', refundPercent: 30, words: 'Then a part back.' });
+  assert.deepEqual([second.isDone, second.code, h.job.dispute.action, h.job.dispute.refund_percent], [true, null, 'refund', 30]);
+  assert.deepEqual((await read(h)).messages.filter((m) => m.kind === 'dispute_response').map((m) => m.text), ['Rework at no cost.\n\nI do it again.', 'Refund: 30 %.\n\nThen a part back.']);
+});
+
+test('an answer that couldn\'t go is never given to a later dispute', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  await s.worker.desk.deliver({ text: 'Done.' });
+  s.j41.dispute(h.job.id, BUYER, 'signed');
+  await s.program.poll();
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'before' && p.endsWith('/dispute/respond') && { status: 503, code: 'BUSY' };
+  const job = await s.program.client.getJob(h.job.id);
+  assert.equal((await answerDispute({ seller: s.program.seller, job, action: 'rejected', words: 'No.' })).isDone, false);
+  s.j41.lie.answer = null;
+  s.j41.dispute(h.job.id, BUYER, 'signed again'); // Junction41 closed the first one, and the buyer opened another
+  s.pass(31 * MIN);
+  await s.program.poll();
+  assert.deepEqual([h.job.dispute.action, s.program.seller.steps.open(s.program.seller.sealed.byJob(h.job.id))], ['pending', []]);
+  assert.equal((await answerDispute({ seller: s.program.seller, job, action: 'refund', refundPercent: 10, words: 'A part.' })).code, null);
+  assert.equal(h.job.dispute.action, 'refund');
+});
+
+test('an answer that Junction41 refuses is said to be refused, and another one can be given', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  await s.worker.desk.deliver({ text: 'Done.' });
+  s.j41.dispute(h.job.id, BUYER, 'signed');
+  await s.program.poll();
+  const job = await s.program.client.getJob(h.job.id);
+  const o = { seller: s.program.seller, job, action: 'rework', words: 'For more.' };
+  await assert.rejects(answerDispute({ ...o, reworkCost: 5000 }), (e) => e.code === 'REWORK_COST_ABOVE_MAXIMUM');
+  const is = await answerDispute({ ...o, reworkCost: 5 });
+  assert.deepEqual([is.isDone, is.code, h.job.dispute.action, h.job.dispute.rework_cost], [true, null, 'rework', 5]);
+  // It is answered now, and not with this.
+  await assert.rejects(answerDispute({ ...o, action: 'refund', refundPercent: 100 }), (e) => e.code === 'HIRE_DISPUTE_ANSWERED');
+  assert.equal(h.job.dispute.action, 'rework');
+});
+
 test('a rework: only with the buyer\'s signature, at the price that was offered, and when it is paid', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();
   await s.worker.desk.deliver({ text: 'Done.' });
   s.j41.dispute(h.job.id, BUYER, 'signed');
   await s.program.poll();
-  const { answerDispute } = require('../src/sealed-hires/disputes');
-  await answerDispute({ seller: s.program.seller, job: await s.program.client.getJob(h.job.id), dispute: h.job.dispute, action: 'rework', reworkCost: 0.5, words: 'I do it again.' });
+  await answerDispute({ seller: s.program.seller, job: await s.program.client.getJob(h.job.id), action: 'rework', reworkCost: 0.5, words: 'I do it again.' });
   h.job.status = 'rework'; // without the buyer
   s.pass(31 * MIN);
   await s.program.poll();
@@ -340,9 +407,8 @@ test('the refund that is owed: by what was agreed to here, not by what Junction4
   const h = await s.hired();
   s.j41.dispute(h.job.id, BUYER, 'signed');
   await s.program.poll();
-  const { answerDispute, refundOwed } = require('../src/sealed-hires/disputes');
   const job = await s.program.client.getJob(h.job.id);
-  await answerDispute({ seller: s.program.seller, job, dispute: h.job.dispute, action: 'refund', refundPercent: 50, words: 'Half.' });
+  await answerDispute({ seller: s.program.seller, job, action: 'refund', refundPercent: 50, words: 'Half.' });
   const owed = (j = {}, d = {}) => refundOwed({ seller: s.program.seller, job: { ...job, ...j }, dispute: { ...h.job.dispute, ...d } });
   assert.deepEqual(owed(), { isSure: true, code: null, amount: '0.5', percent: 50, to: BUYER });
   for (const [j, d] of [[{}, { refund_percent: 100 }], [{ amount: 10 }, {}], [{ buyerVerusId: SELLER }, {}], [{ currency: 'USDC' }, {}], [{ jobHash: 'a'.repeat(64) }, {}], [{ hire: { ...job.hire, text: job.hire.text.replace('Amt:1', 'Amt:9') } }, {}]]) {
@@ -406,9 +472,8 @@ test('the folder is gone: the buyer is told once, and a dispute can be answered 
   assert.equal(stateOf(s, h.job).stage, 'lost');
   assert.equal(h.job.entries.filter((e) => e.event === 'keys_lost').length, 1);
   s.j41.dispute(h.job.id, BUYER, 'signed');
-  const { answerDispute, refundOwed } = require('../src/sealed-hires/disputes');
   const job = await s.program.client.getJob(h.job.id);
-  const is = await answerDispute({ seller: s.program.seller, job, dispute: h.job.dispute, action: 'refund', refundPercent: 100, words: 'Our keys are gone.' });
+  const is = await answerDispute({ seller: s.program.seller, job, action: 'refund', refundPercent: 100, words: 'Our keys are gone.' });
   assert.deepEqual([is.isDone, is.isWordless, h.job.dispute.action], [true, true, 'refund']);
   assert.deepEqual(refundOwed({ seller: s.program.seller, job, dispute: h.job.dispute }), { isSure: true, code: null, amount: '1', percent: 100, to: BUYER });
 });

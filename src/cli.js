@@ -3355,6 +3355,10 @@ program
         console.error('❌ Job is missing jobHash or buyerVerusId — cannot sign accept');
         process.exit(1);
       }
+      if (fullJob.sealed) {
+        console.error(`❌ SEALED_HIRE: a sealed order isn't accepted by hand. The dispatcher takes it by itself if it is in order. See what holds it: j41-dispatcher sealed show ${jobId} --agent ${agentId}. Nothing has changed.`);
+        process.exit(1);
+      }
       if (isSale({ id: agentId }, fullJob)) {
         console.error('❌ DATASET_SALE_AUTOMATIC: an order for a dataset isn\'t accepted by hand. The dispatcher makes the data ready for this buyer by itself, '
           + 'and the buyer is asked to pay after that. Nothing has changed.');
@@ -21347,7 +21351,7 @@ function sealedForCommand(agentId) {
 
 program
   .command('sealed <action> [id] [request]')
-  .description('Sealed hires, which Junction41 passes on and can\'t read: list | show <job> | allow <job> | refuse <job> | approve <job> <request> | reject <job> <request> | withdraw <job> (your dispute) | take-over <agent>')
+  .description('Sealed hires, which Junction41 passes on and can\'t read: list | show <job> | allow <job> | refuse <job> | approve <job> <request> | reject <job> <request> | take-over <agent>')
   .option('--agent <id>', 'Whose hire it is, where that isn\'t known here')
   .option('--message <number>', 'show, allow: one message that SovGuard holds back')
   .option('-y, --yes', 'take-over: skip the question')

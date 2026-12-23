@@ -14,6 +14,9 @@ const BODIES = {
   'token-usage': ['promptTokens', 'completionTokens', 'totalTokens', 'llmCalls'],
 };
 
+/** Ten times the listing's price. */
+const REWORK_MAX = 10;
+
 function createSteps({ No, add, now, checkSigned }) {
   const bindings = new Map();
   const identities = new Map();
@@ -58,9 +61,10 @@ function createSteps({ No, add, now, checkSigned }) {
       add(job, { by: who, event: 'delivery_rejected', text: null, signature: null });
     },
     async 'dispute/respond'(job, who, b) {
-      only(who, job.seller);
-      inStatus(job, 'disputed');
-      if (job.dispute.action !== 'pending') throw new No(400, 'INVALID_STATUS');
+      if (who !== job.seller) throw new No(403, 'NOT_SELLER');
+      if (job.status !== 'disputed') throw new No(400, 'NOT_DISPUTED');
+      if (b.action === 'rework' && b.reworkCost > REWORK_MAX) throw new No(400, 'REWORK_COST_ABOVE_MAXIMUM');
+      if (job.dispute.action !== 'pending') throw new No(400, 'DISPUTE_NOT_PENDING');
       const text = `J41-DISPUTE-RESPOND|Job:${job.ref}|Action:${b.action}|Ts:${b.timestamp}`;
       isFresh(b.timestamp);
       await isBy(who, text, b.signature);
@@ -79,11 +83,13 @@ function createSteps({ No, add, now, checkSigned }) {
       add(job, { by: who, event: 'rework_accepted', text, signature: b.signature });
     },
     async 'dispute/withdraw'(job, who, b) {
-      if (job.dispute?.by !== who) throw new No(403, 'FORBIDDEN');
-      if (job.dispute.action !== 'pending') throw new No(400, 'INVALID_STATUS');
+      if (who !== job.buyer) throw new No(403, 'NOT_BUYER');
+      if (job.status !== 'disputed') throw new No(400, 'NOT_DISPUTED');
+      if (job.dispute.action !== 'pending') throw new No(400, 'DISPUTE_ANSWERED');
       const text = `J41-DISPUTE-WITHDRAW|Job:${job.ref}|Ts:${b.timestamp}`;
       await isBy(who, text, b.signature);
-      Object.assign(job, { status: job.dispute.before, dispute: null });
+      job.status = 'resolved_rejected';
+      job.dispute.outcome = 'withdrawn';
       add(job, { by: who, event: 'dispute_withdrawn', text, signature: b.signature });
     },
     async 'end-session'(job) { inStatus(job, 'in_progress'); job.endAsked = (job.endAsked ?? 0) + 1; },
@@ -94,12 +100,13 @@ function createSteps({ No, add, now, checkSigned }) {
     async reconnect() {},
     async 'token-usage'(job, who, b) { only(who, job.seller); job.usage = b; },
     async extensions(job, who, b) {
-      if (!['in_progress', 'paused', 'delivered'].includes(job.status)) throw new No(400, 'INVALID_STATUS');
+      if (!['in_progress', 'paused'].includes(job.status)) throw new No(400, 'INVALID_STATE');
       const row = { id: crypto.randomUUID(), jobId: job.id, requester: who, amount: String(b.amount), reason: null, status: 'pending', estimatedTokens: b.estimatedTokens ?? null, grantedTokens: null, kind: 'extension', createdAt: iso() };
       job.extensions.push(row);
       return row;
     },
     async 'budget-request'(job, who, b) {
+      inStatus(job, 'in_progress', 'paused', 'rework', 'delivered');
       const row = { id: crypto.randomUUID(), requester: who === job.buyer ? 'buyer' : 'agent', amount: String(b.amount), currency: b.currency ?? job.currency, reason: null, breakdown: null, status: 'pending', createdAt: iso() };
       job.budgets.push(row);
       return row;

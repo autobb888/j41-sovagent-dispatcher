@@ -346,6 +346,16 @@ test('respond-dispute, with no rework left in the policy: the buyer is told in t
   assert.equal(w.j41.seen.some((s) => s.includes('another rework')), false);
 });
 
+test('accept-job doesn\'t take a sealed order: that is for `sealed allow`', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w);
+  const { job } = await w.buy({ text: 'A secret order.' });
+  const { code, out } = await run('accept-job', 'agent-1', job.id);
+  assert.equal(code, 1);
+  assert.match(out, new RegExp(`SEALED_HIRE: .*j41-dispatcher sealed show ${job.id}`));
+  assert.deepEqual([job.status, w.j41.hits.some((h) => h.path.endsWith('/accept'))], ['requested', false]);
+});
+
 test('sealed show, as a program: the order on this terminal, and in no log', async (t) => {
   const w = await world(t);
   const run = await asCommand(t, w);
