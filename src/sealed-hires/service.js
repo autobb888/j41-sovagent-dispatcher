@@ -48,6 +48,7 @@ const ASKS = /extension|budget/;
  * @param {() => boolean} o.hasRoom
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<object>} o.startWork - see desk.js
+ * @param {() => Promise<void>} [o.clearOld] - ends the workers that a killed dispatcher left; nothing is done for a hire before
  * @param {(agentInfo: object, o: object) => void} [o.keepPayer]
  * @param {(jobId: string, o: {who: string, amount: number}) => boolean} [o.keepSeller] - whom a sovagent ordered from (seller-address.js)
  * @param {string} [o.sellersIn] - the folder with what is known of sellers who take sealed hires
@@ -55,7 +56,8 @@ const ASKS = /extension|budget/;
  * @param {() => boolean} [o.isStopping]
  */
 function createSealedService({
-  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, needsContracts = () => false,
+  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null,
+  needsContracts = () => false,
   isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask,
 }) {
   const parts = new Map(); // sovagent id -> its parts
@@ -63,6 +65,8 @@ function createSealedService({
   const running = new Set();
   const waiting = [];
   let isStopped = false;
+  let cleared = null;
+  let isClearTold = false;
 
   function make(agentInfo) {
     const { id, iAddress, address, key } = agentInfo;
@@ -70,7 +74,7 @@ function createSealedService({
     const dir = agentDir(id);
     const j41 = clientOf(agentInfo);
     const client = () => j41;
-    const { signMessage: sign } = createSealedHireSigner({ key });
+    const { signMessage: sign, attest } = createSealedHireSigner({ key, seller: iAddress });
     const checkSigned = (o) => checks().signedBy(agentInfo, o);
     const lookAt = createLookAt({ ask, isOn: ({ role, line }) => (role === 'buyer' ? line.sovguardToBuyer : line.sovguardToSeller) === 'j41' });
     const sealed = createSealedHires({ agentDir: dir, me, keystore, client, sign, checkSigned, lookAt, log, now });
@@ -82,7 +86,7 @@ function createSealedService({
     });
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
-      sealed, book, announcer, published, client, sign, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line),
+      sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line),
       hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, log, now });
@@ -108,6 +112,16 @@ function createSealedService({
   const all = () => sovagents().map(of).filter(Boolean);
   const partsOf = (sealed) => parts.get(sealed.me.id);
 
+  /** Two workers must not have one hire, so nothing goes on before those of an earlier run are gone. */
+  async function isCleared() {
+    try { await (cleared ??= clearOld()); return true; } catch (e) {
+      cleared = null;
+      if (!isClearTold) log(`[Sealed hire] ${codeOf(e)}: the workers that an earlier run left can't be ended, so no sealed hire goes on. It is tried again.`);
+      isClearTold = true;
+      return false;
+    }
+  }
+
   /** At most so many at once, and one that is under way isn't begun again: it looks for itself whether there is more to do. */
   function look(p, job, o = {}) {
     const key = `${p.sealed.me.id} ${job.id}`;
@@ -116,7 +130,7 @@ function createSealedService({
     running.add(key);
     return (async () => {
       if (running.size > AT_ONCE) await new Promise((go) => { waiting.push(go); });
-      try { await p.seller.look(job, o); } catch (e) { log(`[HIRE] ${job.id} ${codeOf(e)}`); } finally {
+      try { if (await isCleared()) await p.seller.look(job, o); } catch (e) { log(`[HIRE] ${job.id} ${codeOf(e)}`); } finally {
         running.delete(key);
         waiting.shift()?.();
       }
@@ -160,7 +174,7 @@ function createSealedService({
       if (!p || isStopped) return;
       const mine = jobs.filter(isSealed);
       p.seller.forgetOver();
-      for (const job of mine) look(p, job);
+      for (const job of [...mine, ...p.seller.lastSteps()]) look(p, job);
       if (mine.length) loop.heard(p.sealed, mine).catch((e) => log(`[Sealed hire] ${agentInfo.id} ${codeOf(e)}`));
     },
 
@@ -170,6 +184,7 @@ function createSealedService({
       const p = of(agentInfo);
       if (!p || isStopped) return true;
       if (event === 'message.new') { await loop.news({ jobId }); return true; }
+      if (/^(?:workspace|jailbox)\./.test(event)) { await p.seller.noJailbox(jobId); return true; }
       try {
         const job = await p.sealed.junction41().job(jobId);
         if (!isSealed(job)) return true;
@@ -215,7 +230,8 @@ function createSealedService({
     },
 
     /** How many hires have a worker now. */
-    working: () => [...parts.values()].reduce((sum, p) => sum + p.seller.hasWork(), 0),
+    working: () => [...parts.values()].reduce((sum, p) => sum + p.seller.workingOn().length, 0),
+    workingOn: () => [...parts.values()].flatMap((p) => p.seller.workingOn()),
     list: rows,
     /** The hires that these sovagents bought, as their folders have them. */
     bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
@@ -238,10 +254,11 @@ function createSealedService({
         open: open.length, held: held.length, heldPaid: heldPaid.length,
       };
     },
-    async stop() {
+    /** @param {{isFinish?: boolean, onWait?: () => void}} [o] - see seller.js */
+    async stop(o) {
       isStopped = true;
       for (const go of waiting.splice(0)) go();
-      await Promise.all([loop.stop(), ...[...parts.values()].map((p) => p.seller.stop())]);
+      await Promise.all([loop.stop(), ...[...parts.values()].map((p) => p.seller.stop(o))]);
     },
   };
 }

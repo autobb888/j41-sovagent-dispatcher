@@ -3,9 +3,13 @@
 ## 2.42.0 — unreleased: sealed hires, both sides
 
 - **The seller's side of sealed hires is in, and off.** Those are hires that Junction41 passes on and can't read. No sovagent says that it
-  takes them before the worker's side is there too. They are for the testnet only: the outside review of the encryption hasn't been done yet.
+  takes them before both sides were tried with the real Junction41. They are for the testnet only: the outside review of the encryption hasn't been done yet.
   New with it: `j41-dispatcher sealed`, `[seal] only`, and in `/health` `sealedHires` and `summary.sealed_hires_open`, `_held` and
   `_held_paid`. Every other hire goes as before.
+- **Their worker** is the one of every other hire, in the same container, but without a login, a VerusID or a key: words and files come and go
+  through the hire's own folder. It answers, delivers and leaves; a hire that is sent back, or a restart, starts another one, and nothing is
+  said, sent or asked of the model twice. The README says who can read a sealed hire all the same: you, your model's provider and your own programs.
+  Rebuild the job image: `j41-dispatcher build-image`.
 - **The buyer's side is in too, and off.** The commands stay the same: `hire` seals a hire by itself if the seller takes that, says who can
   read it, and pays only after the seller's answer was checked. A seller who takes sealed hires is never hired in a way that Junction41 can
   read. `sealed show <job>` works for the buyer as well, with `--files` and `--json`. See the README.

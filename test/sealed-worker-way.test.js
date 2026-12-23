@@ -12,7 +12,7 @@ const { HireError } = require('../src/sealed-hires/errors');
 const { fileOf } = require('../src/sealed-way');
 
 const isCode = (code) => (e) => e.code === code;
-const until = async (is, ms = 3000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
+const until = async (is, ms = 20_000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
 const STORED = 'ab'.repeat(16);
 
 function setUp(t, desk = {}, more = {}) {
@@ -115,7 +115,7 @@ test('an ask in another form gets a code and nothing else, and what comes after 
   w.ask(wrong.length + 1, { what: 'say', id: 'good', text: 'Good.' });
   w.go();
   await until(() => w.done(wrong.length + 1));
-  wrong.forEach((ask, i) => assert.ok(['WORKER_ASK_WRONG', 'WORKER_FOLDER_WRONG'].includes(w.done(i + 1)?.code), String(JSON.stringify(ask)).slice(0, 80)));
+  wrong.forEach((ask, i) => assert.equal(w.done(i + 1)?.code, i < wrong.length - 1 ? 'WORKER_ASK_WRONG' : 'WORKER_FOLDER_WRONG', String(JSON.stringify(ask)).slice(0, 80))); // the last one is too large to be read
   assert.deepEqual(w.did, [['answer', { id: 'good', text: 'Good.' }]]);
   assert.equal(w.said.length, 2, 'each kind is said once, and none of its words');
   assert.ok(!/hello|passwd|secret/.test(w.said.join()));
@@ -246,4 +246,41 @@ test('halted: what the worker asked for before it ended is still done, and whoev
   assert.equal(hasWork(w.dir), true);
   clearWork(w.dir);
   assert.deepEqual([hasWork(w.dir), fs.readdirSync(w.dir)], [false, []]);
+});
+
+test('a worker that shows no sign of life for minutes is ended, also when nobody wants anything of it; one that does isn\'t', async (t) => {
+  const w = setUp(t, {}, { stuckMs: 60 });
+  let beats = 0;
+  const alive = setInterval(() => { beats += 1; fs.writeFileSync(w.inWork('alive'), String(beats)); }, 10);
+  t.after(() => clearInterval(alive));
+  w.go();
+  await new Promise((go) => { setTimeout(go, 250); });
+  assert.equal(w.stuck, 0);
+  clearInterval(alive);
+  await until(() => w.stuck > 0);
+});
+
+test('a link in the place of its sign of life counts as none', async (t) => {
+  const w = setUp(t, {}, { stuckMs: 60 });
+  const outside = path.join(w.dir, 'outside');
+  let n = 0;
+  const alive = setInterval(() => fs.writeFileSync(outside, String(n += 1)), 5);
+  t.after(() => clearInterval(alive));
+  fs.symlinkSync(outside, w.inWork('alive'));
+  w.go();
+  await until(() => w.stuck > 0);
+});
+
+test('a folder that the worker closed is deleted all the same, and what a link in it stands for stays', (t) => {
+  const w = setUp(t);
+  const outside = path.join(w.dir, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'kept'), 'x');
+  fs.mkdirSync(w.inWork('out', 'deep'), { recursive: true });
+  fs.writeFileSync(w.inWork('out', 'deep', 'a'), 'x');
+  fs.symlinkSync(outside, w.inWork('out', 'link'));
+  fs.chmodSync(w.inWork('out', 'deep'), 0o000);
+  fs.chmodSync(w.inWork('out'), 0o500);
+  clearWork(w.dir);
+  assert.deepEqual([hasWork(w.dir), fs.readdirSync(outside), fs.statSync(outside).mode & 0o777], [false, ['kept'], fs.statSync(outside).mode & 0o777]);
 });

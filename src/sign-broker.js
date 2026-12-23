@@ -24,6 +24,7 @@ const {
   assertNotProtocolMessage,
 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { assertSignature } = require('@junction41/sovagent-sdk/dist/identity/signature-form.js');
+const { isValidJobId } = require('./job-id');
 
 const MAX_TS_SKEW_S = 300;
 const HEX64 = /^[0-9a-f]{64}$/i;
@@ -231,11 +232,19 @@ function createContractSigner({ key, seller }) {
   };
 }
 
+/** What was deleted of a sealed hire's worker, and how. Its folders by the names that the worker knew: no path of this machine. */
+const SEALED_BOXES = {
+  container: { id: (jobId) => `j41-sealed-${jobId}`, dataVolumes: ['/app/job', '/app/hire'], deletionMethod: 'container-destroy+volume-rm' },
+  process: { id: (jobId) => `local-${jobId}`, dataVolumes: ['worker', 'for-worker'], deletionMethod: 'process-end+folder-rm' },
+};
+const isIsoTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+
 /**
  * The seller's lines of a hire that Junction41 can't read (sealed-hires/): taken, delivered, the answer to a dispute, a dispute
- * taken back, and that its keys are lost. Each names the hire by its whole number, and nothing else is signed through this.
+ * taken back, and that its keys are lost. Each names the hire by its whole number. And `attest`: that what its worker had is deleted.
+ * Nothing else is signed through this.
  */
-function createSealedHireSigner({ key }) {
+function createSealedHireSigner({ key, seller = null }) {
   if (!key) throw new Error('createSealedHireSigner: a key is required');
   const [hash, ts] = ['[0-9a-f]{64}', 'Ts:[0-9]{1,12}'];
   const lines = [
@@ -246,6 +255,15 @@ function createSealedHireSigner({ key }) {
     async signMessage(text) {
       if (typeof text !== 'string' || !lines.some((l) => l.test(text))) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'Only a line of a sealed hire is signed here');
       return key.signMessage(text);
+    },
+    /** The text is made here, out of facts that are checked: nobody hands one in. */
+    async attest({ jobId, box, createdAt, destroyedAt, usage = null }) {
+      const is = Object.hasOwn(SEALED_BOXES, String(box)) ? SEALED_BOXES[box] : null;
+      if (!is || !isValidJobId(jobId) || !I_ADDR.test(String(seller || '')) || !isIsoTime(createdAt) || !isIsoTime(destroyedAt)) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'This is no deletion attestation of a sealed hire');
+      const { generateAttestationPayload, signAttestationWith } = require('@junction41/sovagent-sdk/dist/privacy/attestation.js');
+      const { dataVolumes, deletionMethod } = is;
+      const payload = generateAttestationPayload({ jobId, containerId: is.id(jobId), createdAt, destroyedAt, dataVolumes, deletionMethod, attestedBy: seller, ...(usage ? { tokenUsage: usage } : {}) });
+      return signAttestationWith(payload, (text) => key.signMessage(text));
     },
   };
 }

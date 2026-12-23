@@ -21,11 +21,14 @@ const { createInbox } = require('./inbox');
 const { partsOf, waitOf } = require('./junction41');
 const { checkOrder, checkView, orderOf } = require('./order-check');
 const { createSteps, OVER } = require('./steps');
+const { endWork } = require('./worker-end');
 
 const FIRST_WAIT_MS = 60_000;
 const LONGEST_WAIT_MS = 30 * 60_000;
 const ASK_AGAIN_MS = 5 * 60_000;
 const DAY_MS = 24 * 3600 * 1000;
+/** To the buyer, who asked for one. */
+const NO_JAILBOX = 'This hire is sealed, so it has no JailBox: what goes through a JailBox passes Junction41 readable. Send me the files in this chat instead.';
 /** Nothing more is to be done here for a hire in these. */
 const IS_DONE = new Set(['over', 'elsewhere', 'not_taken']);
 /** The worker's part is over in these too, until the buyer sends the work back. */
@@ -41,6 +44,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {object} o.published - published.js
  * @param {() => object} o.client
  * @param {(text: string) => Promise<string>} o.sign
+ * @param {(facts: object) => Promise<object>} o.attest - signs that what a worker had is deleted (sign-broker.js)
  * @param {(o: {by: string, text: string, signature: string}) => Promise<boolean|null>} o.checkSigned
  * @param {(job: object) => Promise<{ok: boolean, code?: string, message?: string, laterMs?: number}>} o.checkBuyer - the buyer's signature under
  *   the line, at both sources (hire-signature.js)
@@ -52,7 +56,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
-  sealed, book, announcer, published, client, sign, checkSigned, checkBuyer, rules, hasRoom, mayExtend, startWork, notePayer = () => {},
+  sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, hasRoom, mayExtend, startWork, notePayer = () => {},
   takesOrders = () => true, emit = () => {}, log = (line) => console.log(line), now = Date.now,
 }) {
   const { me } = sealed;
@@ -222,7 +226,7 @@ function createSeller({
       s.ends = await startWork({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
         buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ?? null,
-        lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: round.reworks ?? 0, isAgain,
+        lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: round.reworks ?? 0, isAgain,
         flagged: Boolean(hire.kept().isUnsure),
       }, desk);
       s.endsAt = job.session?.endsAt ?? null;
@@ -231,17 +235,17 @@ function createSeller({
       if (!isAgain) await client().reportWorkerAttachFailed(s.jobId, 'WORKER_NOT_STARTED').catch(() => {});
       throw new HireError('WORKER_NOT_STARTED', { why: codeOf(e) });
     }
-    await hire.keep({ hasWorked: true });
+    await hire.change((kept) => { kept.hasWorked = true; kept.box ??= { kind: startWork.box ?? 'container', since: new Date(now()).toISOString() }; });
     if (!isAgain) await client().request('POST', `/v1/jobs/${s.jobId}/worker-attached`, {}).catch(() => {}); // the work goes on without it
     s.stage = 'working';
     tell(s, `working ${round.no}`, isAgain ? 'the work goes on.' : 'paid, and the work has begun.');
     emit('job.started', { jobId: s.jobId, agentId: me.id, sealed: true });
   }
 
-  async function stopWork(s, why) {
+  async function stopWork(s, why, o) {
     const { ends } = s;
     s.ends = null;
-    if (ends) await ends.stop(why);
+    if (ends) await ends.stop(why, o);
   }
 
   /** Requests for more money, on both sides. */
@@ -267,6 +271,7 @@ function createSeller({
       await steps.goOn(hire, status);
       await stopWork(s, status);
       s.stage = 'over';
+      await endWork({ hire, jobId: s.jobId, client, attest, now });
       tell(s, status, `over (${status}).`);
       return;
     }
@@ -352,6 +357,8 @@ function createSeller({
       if (!job?.sealed || typeof job.jobHash !== 'string' || job.sellerVerusId !== me.iAddress) return;
       await run(stateOf(job), { isForced, isAsked });
     },
+    /** Hires that are over here and at Junction41, so in no list of its any more, and where a last step is due again. */
+    lastSteps: () => [...states.values()].filter((s) => s.stage === 'over' && s.until > 0 && s.until <= now()).map((s) => s.job),
     /** What nothing happens in any more goes from the lists after a day. Its folder stays. */
     forgetOver() {
       for (const [key, s] of states) if (IS_DONE.has(s.stage) && !s.running && !s.ends && s.viewAt < now() - DAY_MS) { states.delete(key); inboxes.delete(s.ref); }
@@ -402,16 +409,27 @@ function createSeller({
       await tellWorker(hire, s.job, `end-${hire.kept().round?.no ?? 0}`, { what: 'end' });
       await run(s, { isForced: true });
     },
+    /** The buyer wants a JailBox for this hire. There is none, and they hear why. */
+    async noJailbox(jobId) {
+      const s = [...states.values()].find((x) => x.jobId === jobId);
+      const hire = s && sealed.open(s.ref);
+      if (!hire || hire.jobId !== jobId || s.isJailboxTold) return;
+      s.isJailboxTold = true;
+      say(s, `HIRE_NO_JAILBOX: ${sentenceOf(new HireError('HIRE_NO_JAILBOX'))}`);
+      if (AT_WORK.has(s.job.status)) await hire.say({ id: 'no-jailbox', kind: 'chat', text: NO_JAILBOX }).catch((e) => say(s, `${codeOf(e)}: the buyer couldn't be told about the JailBox.`));
+    },
     /** A person's answer to a request for more. */
     decideAsk: (hire, rowId, isYes) => asks.decide(hire, rowId, isYes),
     paidBeside: (hire) => asks.paid(hire),
-    hasWork: () => [...states.values()].filter((s) => s.ends).length,
+    /** The hires that have a worker now. */
+    workingOn: () => [...states.values()].filter((s) => s.ends).map((s) => s.jobId),
     /** What is known of each hire, for the lists: `line` is what the buyer signed, null before it was read. No text and no name of a file. */
     list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job, line })),
-    async stop() {
+    /** `isFinish`: each worker brings its work first. Without it they leave, and the hires go on at the next start. `onWait`: called while that takes. */
+    async stop({ isFinish = false, onWait } = {}) {
       isStopping = true;
       await Promise.all([...states.values()].map((s) => s.running));
-      await Promise.all([...states.values()].map((s) => stopWork(s, 'dispatcher_stops').catch(() => {})));
+      await Promise.all([...states.values()].map((s) => stopWork(s, isFinish && !s.isResting ? 'finish' : 'dispatcher_stops', { onWait }).catch(() => {})));
     },
   };
 }

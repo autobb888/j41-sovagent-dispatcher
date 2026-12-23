@@ -3,7 +3,7 @@
  * What a worker may ask of its sealed hire. The worker has no key of the hire, no login at Junction41 and no VerusID: it has these
  * functions, and `startWork` is what the dispatcher calls to begin.
  *
- *   startWork(hire, sealed) → Promise<{ message(m), step(e), stop(why) }>     (task 4c; throws when the worker can't start)
+ *   startWork(hire, sealed) → Promise<{ message(m), step(e), stop(why) }>     (worker.js; throws when the worker can't start)
  *
  *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, lifecycle,
  *              round, by ('paid', or why it is done again: 'rejected', 'rework'), reworks (how many the buyer agreed to), isAgain, flagged }

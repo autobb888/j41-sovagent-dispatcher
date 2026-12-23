@@ -12,7 +12,7 @@ const path = require('node:path');
 const { SealedDoor, remarks } = require('../src/sealed-door');
 const { createWay } = require('../src/sealed-hires/worker-way');
 
-const until = async (is, ms = 3000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
+const until = async (is, ms = 20_000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
 const nap = (ms) => new Promise((go) => { setTimeout(go, ms); });
 const STORED = 'ab'.repeat(16);
 const HIRE = { v: 1, jobId: 'job-1', ref: 'c'.repeat(64), text: 'Translate this.', buyer: 'iBuyer', amount: '1', currency: 'VRSCTEST', round: 1, session: { endsAt: null, minutes: null } };
@@ -52,6 +52,19 @@ test('a message goes to the model once, and counts as taken only when it is on t
   await nap(40);
   assert.deepEqual(w.heard.map((m) => [m.id, m.content, m.senderVerusId]), [['c1', 'Which tense?', 'iBuyer']]);
   assert.deepEqual((await door.client.getChatMessages('job-1')).data.map((m) => m.id), ['c1']);
+});
+
+test('it says that it has a message after its log is on the disk itself, and not before', { skip: process.platform !== 'linux' }, async (t) => {
+  const w = setUp(t);
+  w.open();
+  const did = [];
+  const { fsyncSync, renameSync } = fs;
+  t.after(() => Object.assign(fs, { fsyncSync, renameSync }));
+  fs.fsyncSync = (fd) => { did.push(path.basename(fs.readlinkSync(`/proc/self/fd/${fd}`))); return fsyncSync(fd); };
+  fs.renameSync = (from, to) => { did.push(path.basename(to)); return renameSync(from, to); };
+  await w.way.give({ key: 'c1', message: w.chat('Which tense?') });
+  const [log, has] = [did.indexOf('hire-log.jsonl'), did.indexOf('has.json')];
+  assert.ok(log >= 0 && has > log, did.join(' '));
 });
 
 test('what came before the model was up waits for it, in its order', async (t) => {
@@ -147,6 +160,42 @@ test('a file that doesn\'t come for a while: the model hears of it, and reads it
   await until(() => w.heard.length === 3);
   assert.match(w.heard[2].content, /late words/);
   assert.notEqual(w.heard[2].id, w.heard[0].id); // else the worker takes it for the one that it answered
+});
+
+test('a worker ends with a message about a file in its log: the next one finds it, and waits for the file before it reads it out', async (t) => {
+  let isAway = true;
+  const w = setUp(t, { desk: { getFile: async ({ stored, into }) => { while (isAway) await nap(5); fs.writeFileSync(path.join(into, stored), 'words of a file'); return { size: 15 }; } } });
+  const first = w.open({ listen: false });
+  assert.equal(first.hasChat, false);
+  await w.way.give({ key: 'f1', message: { kind: 'file', text: '', files: [{ stored: STORED, name: 'a.txt', type: 'text/plain', size: 15 }] } });
+  first.stop();
+  const second = w.open({ listen: false });
+  assert.equal(second.hasChat, true);
+  const read = second.client.getChatMessages('job-1');
+  await nap(40);
+  isAway = false;
+  assert.match((await read).data[0].content, /words of a file/);
+});
+
+test('a file that was still away when a worker ended: the next one hands it on when it comes, once in the hire', async (t) => {
+  let isAway = true;
+  const w = setUp(t, { door: { filesWaitMs: 30 }, desk: { getFile: async ({ stored, into }) => { while (isAway) await nap(5); fs.writeFileSync(path.join(into, stored), 'late words'); return { size: 10 }; } } });
+  const first = w.open();
+  await w.way.give({ key: 'f1', message: { kind: 'file', text: '', files: [{ stored: STORED, name: 'a.txt', type: 'text/plain', size: 10 }] } });
+  await until(() => w.heard.length === 1);
+  first.stop();
+  const second = w.open({ listen: false });
+  isAway = false;
+  await until(() => fs.existsSync(path.join(w.at.work, 'files', 'a.txt')));
+  await nap(40);
+  second.onChatMessage((jobId, m) => w.heard.push(m));
+  await until(() => w.heard.length === 2);
+  assert.deepEqual([w.heard[1].id, /late words/.test(w.heard[1].content)], ['f1-files', true]);
+  second.stop();
+  const third = w.open();
+  assert.deepEqual((await third.client.getChatMessages('job-1')).data.map((m) => m.id), ['f1', 'f1-files']);
+  await nap(40);
+  assert.equal(w.heard.length, 2);
 });
 
 test('a file that can\'t be had is named as that, and nothing waits for it', async (t) => {

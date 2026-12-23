@@ -237,8 +237,8 @@ test('the proxy handler and the CLI take and release slots', () => {
   assert.match(proxy, /\}\)\.finally\(slot\);\n\}\n/, 'the slot is released when the gated call ends, however it ends');
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   assert.equal((cli.match(/holdJob\(job\.id, /g) || []).length, 2, 'both spawn paths hold a slot');
-  assert.equal((cli.match(/releaseJob\(jobId\)/g) || []).length, 3, 'every active.delete releases it');
-  assert.match(cli, /sweepJobHolds\(new Set\(state\.active\.keys\(\)\)\)/);
+  assert.equal((cli.match(/releaseJob\(jobId\)/g) || []).length, 4, 'every active.delete releases it, and so does the end of a sealed hire\'s worker');
+  assert.match(cli, /sweepJobHolds\(new Set\(\[\.\.\.state\.active\.keys\(\), \.\.\.\(state\.sealedHires\?\.workingOn\(\) \?\? \[\]\)\]\)\)/);
 });
 
 test('review 2: running jobs never take the last slot, so proxy and contract calls are still served', async () => {
