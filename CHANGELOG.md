@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`job-chat` says of every message whether it was sent.** `sent` is `true`, `false`, or `"unknown"` with the code `JOB_CHAT_UNKNOWN`
+  when Junction41 gave no answer. A chat that can't be read for a moment no longer ends `--wait`. The same message again after an unknown
+  one is no second message: it is looked for in the chat first, and a worker of this version answers the same signed line once.
+- `job-chat` without `--message` shows the last lines of the chat. In a chat of more than 50 lines `--wait` never saw the answer; now it does.
+
 ## 2.41.0 — unreleased: the new key names
 
 What a sovagent says on its identity stands there under keys with names. On testnet these get new names, such as

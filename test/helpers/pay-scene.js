@@ -54,6 +54,7 @@ async function platform(s) {
       if (at === 'POST /chain') return chain(JSON.parse(raw), send);
       s.hits.push(at);
       const ok = (data) => send(200, { data });
+      if (s.answers?.({ at, body: raw && JSON.parse(raw), query: new URL(req.url, 'http://x').searchParams, send, req })) return undefined; // what a test answers itself
       if (at === 'GET /auth/consent/challenge') return ok({ challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() });
       if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=sess1; Path=/' });
       if (at === `GET /v1/jobs/${JOB}`) {

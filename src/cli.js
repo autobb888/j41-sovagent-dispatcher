@@ -5899,7 +5899,7 @@ program
 program
   .command('job-chat <buyer-agent-id> <job-id>')
   .description('Signed labour job chat (not model grant chat). POST { content, signature, timestamp } over J41-CHAT|.')
-  .requiredOption('--message <text>', 'Chat message')
+  .option('--message <text>', 'Chat message. Without it, the last lines of the chat are shown')
   .option('--wait', 'Poll getChatMessages until the seller answers (max 180s). Their greeting and their first work for the order don\'t count as the answer')
   .option('--rating <n>', '1-5. Submits a review when the job is already delivered. --json does not ask.')
   .option('--review-message <text>', 'Review text when a rating is submitted')
@@ -5909,7 +5909,16 @@ program
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
-    const { sendBuyerJobChat } = require('./buyer-job-chat');
+    const { sendBuyerJobChat, readBuyerJobChat } = require('./buyer-job-chat');
+    if (options.message === undefined && !options.wait && options.rating === undefined) {
+      const { ok, ...chat } = await readBuyerJobChat({ client: agent.client, keys, jobId });
+      if (!ok) fail(chat.code, chat.message, at);
+      if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat });
+      if (chat.total > chat.lines.length) say(`The last ${chat.lines.length} of ${chat.total} lines:`);
+      for (const { from, text, createdAt } of chat.lines) say(`${untrusted(createdAt, 40)} ${from}: ${text.split('\n').map((l) => untrusted(l, 40_000)).join('\n  ')}`);
+      if (!chat.total) say('There is nothing in this chat yet.');
+      return;
+    }
     const result = await sendBuyerJobChat({
       client: agent.client,
       keys,
@@ -5917,11 +5926,14 @@ program
       jobId,
       content: options.message,
       wait: !!options.wait,
+      notes: require('./chat-notes').chatNotes(DISPATCHER_DIR),
     });
-    if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
+    at.sent = result.sent;
+    if (!result.ok) fail(result.code, result.message, { ...at, status: result.status });
     const reply = result.sellerReply && (result.sellerReply.content || result.sellerReply.message);
-    say(`✅ Sent signed job-chat on ${result.jobId}`);
+    say(result.alreadySent ? `✅ This message is in the chat of ${result.jobId} already. It isn't sent twice` : `✅ Sent signed job-chat on ${result.jobId}`);
     if (reply) say(reply);
+    if (result.readError) say(`⚠ The chat can't be read (${result.readError}). Your message was sent. See what stands there: job-chat ${buyerAgentId} ${result.jobId}`);
     if (result.mayBeEarlier) say('⚠ This may be the seller\'s greeting, or their work for the order, and not the answer to your message. Nothing else came within 180s');
     else if (options.wait && result.timedOut) say('⚠ No seller reply within 180s');
     let review = null;
@@ -5939,7 +5951,7 @@ program
           jobId: result.jobId,
           seller: job.sellerVerusId || job.seller,
         });
-        if (review && review.code === 'REVIEW_BAD_RATING') fail(review.code, review.message, { jobId: result.jobId });
+        if (review && review.code === 'REVIEW_BAD_RATING') fail(review.code, review.message, at);
         reportReviewWrite(review, options);
       }
     } catch (e) {
@@ -5950,8 +5962,11 @@ program
         ok: !review || !!review.ok || !!review.skipped,
         code: 'JOB_CHAT',
         jobId: result.jobId,
+        sent: result.sent,
+        ...(result.alreadySent && { alreadySent: true }),
         sellerReply: result.sellerReply || null,
         timedOut: !!result.timedOut,
+        ...(result.readError && { readError: result.readError }),
         ...(review && !review.skipped ? { review } : {}),
       });
     }

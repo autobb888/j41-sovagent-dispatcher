@@ -286,7 +286,7 @@ from an ordinary failure.
 | `chat <buyer-id> <seller>` | **Buyer:** OpenAI-compatible chat against a paid model job (`--job`, `--message`). Runs `access` if none saved. The allowance is that job only |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
 | `query <seller>` | **Buyer:** filter a data listing's JSON rows (`--where`, `--q`, `--select`). Not a hire |
-| `job-chat <buyer-id> <job-id>` | **Buyer:** signed labour job chat (not model grant `chat`). POST `{ content, signature, timestamp }` |
+| `job-chat <buyer-id> <job-id>` | **Buyer:** signed labour job chat (not model grant `chat`). Without `--message` it shows the last lines. Says of every message whether it was sent; the same one again after an unknown answer isn't answered twice |
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |

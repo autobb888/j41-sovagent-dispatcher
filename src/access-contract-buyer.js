@@ -3087,5 +3087,5 @@ function unreportedPayments(rec) {
 
 module.exports = {
   createBuyerEngine, createCheckpointBarrier, signsUnlessStopped, dataCeiling, spendUnreceipted, QUIET_WAIT_MS, feeOf, effectiveEnd, switchAt, unknownPayments, unreportedPayments, KIND_OF_SERVICE, SWITCH_DRAIN_S, RESOLUTIONS, DISPUTABLE, sellerCountGap,
-  freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS,
+  freshMeasure, measureCall, measureSummary, RATING_WINDOW_MS, neverConnected,
 };
