@@ -79,7 +79,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
   }
 
   /** What is published and what isn't, brought up to date. Throws when Junction41 or the chain doesn't answer: the timer comes again. */
-  async function tick({ isTakeover = false } = {}) {
+  async function publish({ isTakeover = false } = {}) {
     const { caps, code } = await wanted();
     if (code && code !== 'OFF') {
       tell(code, code === 'NOTHING_FOR_SALE' ? 'has no listing for its work that is on, so it takes no sealed hires.' : `doesn't announce sealed hires. ${sentenceOf({ code })}`);
@@ -118,8 +118,14 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
     return state;
   }
 
+  let running = Promise.resolve();
   return {
-    tick,
+    /** One at a time: contracts and hires share the keys, and each may ask for this. */
+    tick(o) {
+      const is = running.then(() => publish(o));
+      running = is.catch(() => {});
+      return is;
+    },
     state: () => state,
     /** What the signed binding says about SovGuard: a new order has to say the same. */
     sovguard: () => ((store.epochs().at(-1)?.caps ?? '').split(',').includes('sovguard-j41') ? 'j41' : null),

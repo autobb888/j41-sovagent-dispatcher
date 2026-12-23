@@ -259,7 +259,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       if (raw.length < 100_000) seen.push(`${req.method} ${req.url} ${JSON.stringify(req.headers)} ${raw}`);
       if (await lies('before')) return;
       if (!who) throw new No(401, 'UNAUTHORIZED');
-      const body = req.method === 'PUT' ? raw : raw.length ? JSON.parse(raw.toString('utf8')) : null;
+      const body = req.method === 'PUT' && url.pathname !== '/v1/keys/bindings' ? raw : raw.length ? JSON.parse(raw.toString('utf8')) : null;
       const [status, answer, headers] = await route(req.method, url, who, body, req.headers);
       if (await lies('after')) return;
       if (answer.half) { // cut in the middle of the bytes

@@ -18,11 +18,9 @@ const NEVER = new Set(['rejected', 'expired', 'closed']);
 
 /** @param {{client: () => object, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no'}} o */
 function createAsks({ client, mayExtend, now }) {
-  const jobPath = (hire) => `/v1/jobs/${hire.jobId}`;
-
   async function rowsOf(hire) {
     const extensions = await client().getExtensions(hire.jobId);
-    const budgets = (await client().request('GET', `${jobPath(hire)}/budget-requests`))?.data;
+    const budgets = (await client().request('GET', `/v1/jobs/${hire.jobId}/budget-requests`))?.data;
     const { from, to, currency } = hire.facts();
     return [
       ...(Array.isArray(extensions) ? extensions : []).filter((r) => r?.kind !== 'rework').map((r) => ({
@@ -52,8 +50,9 @@ function createAsks({ client, mayExtend, now }) {
   async function answer(hire, row, ask, isYes) {
     // Which message it was is on the disk before the answer goes: it is used up by this row, also after a crash.
     if (ask) await hire.change((kept) => { Object.assign(kept.asks[ask.commit], { rowId: row.id, said: isYes ? 'yes' : 'no', at: now() }); });
-    const verb = row.what === 'budget' ? { true: 'approve', false: 'decline' }[isYes] : { true: 'approve', false: 'reject' }[isYes];
-    await client().request('POST', `${jobPath(hire)}/${row.what === 'budget' ? 'budget-request' : 'extensions'}/${row.id}/${verb}`, {});
+    if (row.what === 'extension') await (isYes ? client().approveExtension(hire.jobId, row.id) : client().rejectExtension(hire.jobId, row.id));
+    else if (isYes) await client().request('POST', `/v1/jobs/${hire.jobId}/budget-request/${row.id}/approve`, {});
+    else await client().request('POST', `/v1/jobs/${hire.jobId}/budget-request/${row.id}/decline`, {});
   }
 
   return {
