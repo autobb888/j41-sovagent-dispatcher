@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.41.1 — unreleased: what the report from daily use found
 
 - **`job-chat` says of every message whether it was sent.** `sent` is `true`, `false`, or `"unknown"` with the code `JOB_CHAT_UNKNOWN`
   when Junction41 gave no answer. A chat that can't be read for a moment no longer ends `--wait`. The same message again after an unknown
@@ -20,6 +20,9 @@
 - A worker that crashes leaves its notes to the next one: nobody is greeted twice, and no message is answered twice.
 - "No API key configured" stood in every log, also where each sovagent has its own key. `start` now names the sovagents that really have none.
 - The log of a job container had stray letters at the start of lines, and broken characters. Both are gone.
+- **A `hire` that breaks off says whether there is a job.** With `--json`, `ordered` is `true`, `false` or `"unknown"` in every failure, and the
+  code is `HIRE_NOT_MADE`, `HIRE_UNKNOWN` or `HIRE_NOT_FINISHED` where it was `HIRE_FAILED` (for data from a catalog it stays that). If only
+  Junction41's answer got lost, `hire` finds the job and goes on with it. New: `inspect <buyer> --orders` lists what a buyer has ordered.
 
 ## 2.41.0 — unreleased: the new key names
 

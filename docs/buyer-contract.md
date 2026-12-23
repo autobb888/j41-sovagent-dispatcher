@@ -229,11 +229,22 @@ The same object is stored at `~/.j41/dispatcher/agents/<buyer>/receipts/<jobId>.
 
 | Command | Retry |
 |---|---|
-| `hire` | Not idempotent. A second call creates a second job. If stdout never showed a `jobId`, run `inspect` before hiring again. Only the hire of a dataset goes on with its order. |
+| `hire` | Not idempotent. A second call creates a second job. `ordered` says whether the first one did, see below. If it was stopped and said nothing, look with `inspect <buyer> --orders` before you hire again. Only the hire of a dataset goes on with its order. |
 | `pay` | Safe to repeat. If it was stopped, or ended with `PAY_UNKNOWN`, run the same command again: it looks for the transaction, sends that same one again if the network doesn't have it, and reports it. It never makes a second one by itself. |
 | `complete` | Already completed returns the stored receipt. Exit `0`, code `COMPLETE_ALREADY`. |
 | `artifacts` | Safe to repeat while the platform still has the files. |
 | `extend` | Run again, it first finishes a payment that was cut off, as `pay` does. After that it is a new payment on the open window. `EXTEND_NOT_OPEN` once the window is closed. |
+
+Every `hire` that ends without `ok: true` has `ordered`: `true` with the `jobId`, `false`, or `"unknown"`. (For data from a catalog
+`step` says it instead, see "Hiring a dataset".) Without a more exact code it is one of these:
+
+| Code | `ordered` | What to do |
+|---|---|---|
+| `HIRE_NOT_MADE` | `false` | There is no job, and nothing was paid. The message says why. Hire again when that is put right. |
+| `HIRE_UNKNOWN` | `"unknown"` | Junction41 gave no answer to the order, and the job wasn't among this buyer's orders in the six seconds after that. Nothing was paid. Don't hire again before you have looked with the command in `next`: `inspect <buyer> --orders`. With `--json` that is `ORDERS` with `orders`, the newest first, each with `jobId`, `jobHash`, `status`, `seller`, `amount`, `currency` and `createdAt`. The order that you look for has the `jobHash` of this answer. |
+| `HIRE_NOT_FINISHED` | `true` | There is a job, and then something failed. Don't hire again. `next` pays it, or finds the payment if there is one. |
+
+If only the answer to the order got lost and the job is there, `hire` goes on with it: that is no failure.
 
 How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 

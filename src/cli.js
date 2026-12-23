@@ -3418,12 +3418,13 @@ program
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway (same as wallet --force)')
   .option('--yes', 'Skip the interactive confirmation (--pay on mainnet still requires a TTY retype)')
   .option('--json', 'Emit the result as one JSON object on stdout. Non-interactive, so it requires --yes.')
-  .action(buyerAction('HIRE_FAILED', async (at, buyerAgentId, seller, options) => {
+  .action(buyerAction('HIRE_NOT_MADE', async (at, buyerAgentId, seller, options) => {
+    at.ordered = false; // and `jobId`: what became of the order (order-outcome.js), in every failure
     // The machine-driven path. Every exit emits exactly one JSON object on stdout carrying a
     // stable `code`, so a caller branches on the code instead of pattern-matching prose — and the
     // FULL txid is reported, which the human line truncates to 16 chars and therefore loses.
     const fail = (code, message, extra = {}) => {
-      if (options.json) emitBuyerJson({ ok: false, code, message, ...extra });
+      if (options.json) emitBuyerJson({ ok: false, code, message, ...at, ...extra });
       else console.error(`❌ ${message}`);
       process.exitCode = 1;
       process.exit(1);
@@ -3462,6 +3463,8 @@ program
 
     // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
     const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
+    const { noteOrder, brokeOff } = require('./order-outcome');
+    if (isSale) delete at.ordered; // its `step` says it
     const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
     // An i-address that was typed is the seller, whatever the listing says.
     const flags = { ...options, client: agent.client, seller: I_ADDRESS_RE.test(seller) ? seller : null };
@@ -3543,6 +3546,7 @@ program
         if (trouble) fail(trouble.code, trouble.message);
       }
       if (datasetPlan && datasetPlan.version === 2) {
+        delete at.ordered;
         let agreed = false;
         const { buyData } = require('./dataset-sale-buyer');
         const { record, question, notes } = datasetPlan;
@@ -3659,6 +3663,7 @@ program
       }
 
       const sellerVerusId = typed.ok ? typed.who : listed || seller;
+      noteOrder(agent.client, at, { buyer: keys.iAddress });
       let job;
       if (datasetHire) {
         const { createDatasetHire } = require('./dataset-hire');
@@ -3681,7 +3686,6 @@ program
           serviceId: options.service,
         });
       }
-      at.jobId = job.id;
       say(`✅ Job ${job.id} created (status=${job.status})`);
       if (typed.ok && !keepSeller(DISPATCHER_DIR, job.id, { ...typed, amount })) {
         fail('PAY_OTHER_JOB', `Junction41 gave this order the number of an earlier one of yours, ${job.id}, from another seller. Nothing was paid. Don't pay for it, and tell support.`, { jobId: job.id });
@@ -3760,6 +3764,7 @@ program
           fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });
         }
         txid = paid.txid;
+        at.txid = txid;
         say(`✅ Payment broadcast ${String(txid).substring(0, 16)}… (${outputs.length} output${outputs.length === 1 ? '' : 's'})`);
         if (options.wait) {
           const waited = await waitWalletPendingUnlink(agent.client, buyerAgentId, {
@@ -3808,8 +3813,9 @@ program
       // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
       // every failure to HIRE_FAILED.
       const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');
-      if (m) fail(m[1], m[2], at);
-      fail('HIRE_FAILED', e.message, at);
+      if (m) fail(m[1], m[2]);
+      const { code, message, ...more } = brokeOff(at, e.message, buyerAgentId);
+      fail(code, message, more);
     }
   }));
 
@@ -6146,6 +6152,7 @@ program
   .command('inspect <agent-id> [job-id]')
   .description('Show full agent state, or with <job-id> print that job status / dispute / refund_txid. A delivered job asks for a review.')
   .option('--json', 'Output raw JSON instead of formatted text')
+  .option('--orders', 'Print what this identity has ordered, the newest first')
   .option('--rating <n>', '1-5. Submits a review when this buyer owns a delivered job. --json does not ask.')
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--yes', 'Skip confirmation when --rating submits a review')
@@ -6153,6 +6160,14 @@ program
     at.jobId = jobId;
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
+
+    if (options.orders) {
+      const { agent } = await loadBuyerSession(agentId, options);
+      const orders = await require('./order-outcome').newestOrders(agent.client);
+      if (options.json) emitBuyerJson({ ok: true, code: 'ORDERS', orders });
+      else console.log(orders.map((o) => `  ${o.jobId}  ${o.createdAt}  ${o.status}  ${o.amount} ${o.currency}  ${o.seller}`).map((line) => untrusted(line, 200)).join('\n') || '  No orders.');
+      return;
+    }
 
     if (jobId) {
       const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);

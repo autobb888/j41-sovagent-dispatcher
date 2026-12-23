@@ -1279,7 +1279,7 @@ test('an outage before the price is told the same way, and for \'default\' as ev
   for (const what of ['agent', 'dataset']) {
     world.j41.before = async (w) => (w === what ? { status: 502 } : undefined);
     const { stdout } = await run(world, ['--color', 'red', '--amount', '1', '--json', '--yes'], { dataset: ['--dataset', 'default'] });
-    assert.deepEqual(JSON.parse(stdout), { ok: false, code: what === 'agent' ? 'HIRE_FAILED' : 'HTTP_ERROR', message: 'HTTP 502', contractVersion: JSON.parse(stdout).contractVersion }, what);
+    assert.deepEqual(JSON.parse(stdout), { ok: false, ...(what === 'agent' ? { code: 'HIRE_NOT_MADE', message: 'HTTP 502. No job was made.' } : { code: 'HTTP_ERROR', message: 'HTTP 502' }), ordered: false, contractVersion: JSON.parse(stdout).contractVersion }, what);
   }
 });
 
