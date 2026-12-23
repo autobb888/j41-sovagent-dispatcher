@@ -111,27 +111,20 @@ test('the reworked answer is posted to chat so the buyer knows rework happened',
   assert.equal(agent.sent.filter((line) => line.includes('Concrete hazards')).length, 1);
 });
 
-test('a genuinely budget-gated rework falls back to the transcript rather than delivering nothing', async () => {
-  // No grant at all (tokenBudget null) and an already-exhausted executor: the
-  // guard must catch the budget-gate reply, not ship it as the deliverable.
+test('a genuinely budget-gated rework delivers nothing: neither the status line nor the conversation is a rework', async () => {
   const ex = makeExecutor({ alreadyUsed: 5000 });
   ex.setBudget(1000);
   const agent = makeAgent();
 
-  const result = await resumeJob(JOB, agent, 'soul', ex, () => {}, REWORK, null);
-
-  assert.equal(result.hash, 'transcript-hash', 'must fall back');
-  assert.ok(!/token budget/i.test(result.content), 'the budget-gate line must never be the deliverable');
+  await assert.rejects(resumeJob(JOB, agent, 'soul', ex, () => {}, REWORK, null), /nothing came back/);
   assert.equal(agent.sent.some((line) => /token budget/i.test(line)), false, 'the budget-gate line is not posted');
 });
 
-test('an empty rework reply falls back rather than delivering an empty artifact', async () => {
+test('an empty rework reply delivers nothing, and the conversation isn\'t handed in as the rework', async () => {
   const ex = makeExecutor({ alreadyUsed: 0, answer: '   ' });
   const agent = makeAgent();
 
-  const result = await resumeJob(JOB, agent, 'soul', ex, () => {}, REWORK, 1080);
-
-  assert.equal(result.hash, 'transcript-hash');
+  await assert.rejects(resumeJob(JOB, agent, 'soul', ex, () => {}, REWORK, 1080), /nothing came back/);
   assert.equal(agent.sent.some((line) => line.trim() === ''), false);
   assert.equal(agent.sent.filter((line) => /sinkholes|Concrete hazards/.test(line)).length, 0);
 });

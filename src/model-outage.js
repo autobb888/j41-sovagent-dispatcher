@@ -7,7 +7,7 @@
 function isDegenerateModelText(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  const alnum = s.replace(/[^A-Za-z0-9]/g, '').length;
+  const alnum = s.replace(/[^\p{L}\p{M}\p{N}]/gu, '').length; // the letters of every script
   // Punctuation alone is not an answer, at any length. A short real word stays.
   if (alnum === 0) return true;
   if (s.length < 12) return false;
@@ -23,6 +23,22 @@ function isModelOutageText(text) {
     || isDegenerateModelText(s);
 }
 
+/** Our own lines for the chat, where the model or the seller's backend said nothing. */
+const GOT_IT = 'I received your message and am processing it.';
+const ONE_MOMENT = 'I received your message — one moment while I finish my current thought.';
+const NOTHING_CAME = 'I could not generate a response.';
+const NO_WORK = 'I have no result for this job, so I deliver nothing. It is tried again by itself. If no work comes, you can open a dispute.';
+const OWN_LINES = new Set([GOT_IT, ONE_MOMENT, NOTHING_CAME, NO_WORK,
+  // An older worker wrote these, and a hire can outlive its worker.
+  'I reached the maximum number of tool-calling rounds. Please try rephrasing your request.',
+  'I reached the maximum number of tool-calling rounds. Here is what I found so far — please ask a more specific question.',
+  'I explored the project structure. What would you like me to focus on?', 'No response generated.',
+]);
+const isOwnLine = (text) => OWN_LINES.has(String(text ?? '').trim());
+
+/** Did the model or the backend make this? Only that is ever delivered as the work. */
+const isAnswer = (text) => typeof text === 'string' && text.trim() !== '' && !isModelOutageText(text) && !isOwnLine(text);
+
 /** What the buyer may see as the greeting. An outage sentence becomes the template. */
 function buyerGreeting(modelText, template) {
   const text = typeof modelText === 'string' ? modelText.trim() : '';
@@ -31,14 +47,7 @@ function buyerGreeting(modelText, template) {
 }
 
 function reworkAnswerUsable(response, { budgetGateHit = false } = {}) {
-  if (typeof response !== 'string') return false;
-  const trimmed = response.trim();
-  if (!trimmed) return false;
-  if (trimmed === 'I received your message — one moment while I finish my current thought.') return false;
-  if (budgetGateHit) return false;
-  if (/^I've reached the token budget for this job/.test(trimmed)) return false;
-  if (isModelOutageText(trimmed)) return false;
-  return true;
+  return isAnswer(response) && !budgetGateHit && !/^I've reached the token budget for this job/.test(response.trim());
 }
 
 /**
@@ -51,6 +60,7 @@ function holdOpenForModelOutage({ hireAnswered = false, outage = false } = {}) {
 }
 
 module.exports = {
+  GOT_IT, ONE_MOMENT, NOTHING_CAME, NO_WORK, isOwnLine, isAnswer,
   isModelOutageText,
   buyerGreeting,
   reworkAnswerUsable,

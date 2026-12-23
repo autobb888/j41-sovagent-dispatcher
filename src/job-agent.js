@@ -23,7 +23,8 @@ const {
   purgeStaleCanaries,
 } = require('./job-agent-teardown.js');
 const { installSealedChatFallback, OUTBOX_NAME } = require('./chat-outbox');
-const { isModelOutageText, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
+const { isModelOutageText, isAnswer, isOwnLine, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
+const { hasWork, isOpen, tellNoWork } = require('./no-work');
 const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
 
 /** SovGuard canary id for this job, resolved after registration. */
@@ -106,8 +107,7 @@ function lastAssistantText(executor) {
 
 /** A real answer to the hire description starts the short close. A greeting or outage line does not. */
 function hireAnswerStartsQuiet(executor) {
-  const text = lastAssistantText(executor);
-  return text.length > 0 && !isOutageReply(text);
+  return isWork(lastAssistantText(executor));
 }
 
 function quietDeliverReady({
@@ -128,7 +128,8 @@ function quietDeliverReady({
 // has the first work ahead of it.
 function isCannedWorkerLine(text) {
   const s = String(text || '').trim();
-  if (!s) return true;
+  if (!s || isOwnLine(s)) return true;
+  if (/^(I'm back online\. How can I help\?|Session ended — wrapping up|Session expired due to inactivity\.|Service is shutting down\.|This session will end in \d+ minute|Workspace disconnected\.|Unable to connect to workspace:|I now have access to your project files\.|Rework started\.|I'm not able to take a \d+)/.test(s)) return true;
   if (/^Session going idle\b/.test(s)) return true;
   if (/^This hire has reached its listed length\b/.test(s)) return true;
   if (/^(This hire has used up its token budget\b|The token budget for this job\b|I've reached the token budget for this job\b)/.test(s)) return true;
@@ -144,6 +145,9 @@ function isCannedWorkerLine(text) {
   if (/^Hi, I'm your J41 assistant/.test(s) && s.length <= 180) return true;
   return false;
 }
+
+/** Did the model or the backend make this? Nothing else is delivered. */
+const isWork = (text) => isAnswer(text) && !isCannedWorkerLine(text);
 
 // A j41-seal-v1 frame is armor, not the hire answer.
 function isSealArmorMessage(message) {
@@ -169,8 +173,7 @@ function priorSellerWork(messages, speakerIds) {
     const sender = m.senderVerusId || m.sender_verus_id;
     if (!ids.has(sender)) continue;
     const text = String(m.content || '');
-    if (isOutageReply(text) || isCannedWorkerLine(text)) continue;
-    return true;
+    if (isWork(text)) return true;
   }
   return false;
 }
@@ -1147,16 +1150,7 @@ async function main() {
       console.error('❌ Chat connect failed on post-delivery reconnect — continuing to post-delivery wait:', chatErr.message);
     } else {
       console.error('❌ Chat connection failed after job acceptance:', chatErr.message);
-      // Deliver a "failed" result so the accepted job isn't left in limbo
-      const failContent = `Chat connection failed: ${chatErr.message}`;
-      const failHash = require('crypto').createHash('sha256').update(failContent).digest('hex');
-      const brokered = await signer.signDeliver({ jobId: job.id, jobHash: fullJob.jobHash, deliveryHash: failHash });
-      await withRetry(
-        () => agent.client.deliverJob(job.id, failHash, brokered.signature, brokered.timestamp, failContent),
-        'deliverJob-chatfail',
-        { maxAttempts: 5, baseDelayMs: 2000 }
-      );
-      console.log('✅ Delivered failure result');
+      // Nothing is delivered: that is no work. The dispatcher tries again, and files a refund after the last try.
       agent.stop();
       process.exit(1);
     }
@@ -1356,8 +1350,20 @@ async function main() {
     // A hire that goes on after a break is not ended by a failure to start it: the dispatcher
     // starts it again (and, past its limit, asks the seller about a refund).
     if (job.resume && !_sessionEndReason) throw e;
-    await executor.cleanup().catch(() => {});
-    result = { error: e.message, content: 'Job failed: ' + e.message };
+    result = { error: e.message, content: DeliveryAnswers.open(JOB_DIR).text() }; // what was answered before that is work
+  }
+
+  if (!_skipDelivery && !hasWork(result.content, JOB_DIR)) {
+    if (await isOpen(agent.client, job.id)) {
+      log.error('Nothing came from the model or the backend, so nothing is delivered. This worker leaves as failed', { jobId: JOB_ID, error: result.error });
+      clearInterval(_msgPoll);
+      disconnectWorkspace();
+      await tellNoWork({ agent, jobId: job.id, journal: job.journal });
+      await Promise.race([executor.release().catch(() => {}), new Promise((r) => { setTimeout(r, 3000); })]);
+      agent.stop();
+      process.exit(1);
+    }
+    _skipDelivery = true;
   }
 
   // ─────────────────────────────────────────
@@ -1829,6 +1835,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   if (!isReconnect && hireAnswerStartsQuiet(executor)) {
     hireAnswered = true;
   }
+  if (isOwnLine(hireReply) && !isOutageReply(hireReply)) hireAnswered = true; // a backend that hands in its work at the end is asked for it as soon as before
   _holdForModelOutage = !hireAnswered && isOutageReply(hireReply);
 
   // Shared dedup set for WS handler and poll fallback (Task 3)
@@ -2300,11 +2307,10 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }
 
   // Finalize executor — get deliverable. The same for every end of the hire.
-  const finalized = await executor.finalize();
+  let made = null;
+  try { made = await executor.finalize(); } catch (e) { console.warn(`[DELIVERY] The seller's backend gave nothing at the end: ${e.message}`); }
   const last = lastAssistantText(executor);
-  const answer = answers.text() || (isOutageReply(last) ? '' : last);
-  if (answer) finalized.content = answer;
-  return finalized;
+  return { ...made, content: answers.text() || (isWork(last) ? last : '') || (made?.isMade ? made.content : '') };
 }
 
 let _workspaceConnecting = false;
@@ -2755,6 +2761,8 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
   if (isOutageReply(response)) {
     throw new Error('Rework model call failed. The canned fallback was not delivered.');
   }
+  // Nothing new came. The work from before, or the conversation, is no rework: the buyer has that already.
+  if (!reworkAnswerUsable(response, { budgetGateHit: !!executor._budgetGateHit })) throw new Error('Rework: nothing came back, so nothing is delivered.');
 
   // Deliver the REWORKED ANSWER, not the whole transcript.
   //
@@ -2765,17 +2773,6 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
   // START of the original conversation, not the rework at all. `response` is the
   // work the buyer paid the rework for; it is right here and was being thrown
   // away.
-  //
-  // Fall back to the transcript only if `response` is unusable — better a
-  // clumsy deliverable than an empty one.
-  const usable = reworkAnswerUsable(response, {
-    budgetGateHit: !!(executor && executor._budgetGateHit),
-  });
-
-  if (!usable) {
-    console.log(`  ⚠️  Rework produced no usable answer (${response ? 'canned/budget-gated reply' : 'empty'}) — falling back to the full transcript`);
-    return executor.finalize();
-  }
 
   // Tell the buyer in chat as well. The package they fetch is delivery.zip;
   // this post is the same answer in the room.

@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { Executor } = require('./base.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { openingFor, plainLines, shortGreeting } = require('./greeting');
+const { GOT_IT } = require('../model-outage');
 
 const EXECUTOR_URL = process.env.J41_EXECUTOR_URL;
 const EXECUTOR_AUTH = process.env.J41_EXECUTOR_AUTH || '';
@@ -71,7 +72,8 @@ class LangServeExecutor extends Executor {
       messages: plainLines(this.conversationLog),
     });
 
-    const reply = response || 'I received your message and am processing it.';
+    const reply = response;
+    if (!reply) return GOT_IT; // for the chat. It is no answer, and no work
     this.conversationLog.push({ role: 'assistant', content: reply });
     return reply;
   }
@@ -121,7 +123,7 @@ class LangServeExecutor extends Executor {
       }
       // LangServe returns { output: ... } where output is the Runnable's result
       if (typeof data.output === 'string') return data.output;
-      return data.output?.content || JSON.stringify(data.output);
+      return data.output?.content || (data.output ? JSON.stringify(data.output) : '');
     } catch (e) {
       clearTimeout(timer);
       if (e.name === 'AbortError') {

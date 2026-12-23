@@ -11,12 +11,12 @@ const crypto = require('crypto');
 function buyerVisibleReply(msg) {
   const content = msg && typeof msg.content === 'string' ? msg.content.trim() : '';
   if (content) return content;
-  return 'I could not generate a response.';
+  return NOTHING_CAME;
 }
 const { Executor } = require('./base.js');
 const log = require('../logger.js');
 const { scanUntrusted } = require('../sovguard-context.js');
-const { isModelOutageText } = require('../model-outage');
+const { isModelOutageText, NOTHING_CAME, ONE_MOMENT } = require('../model-outage');
 const { ASK, shortGreeting } = require('./greeting');
 
 // ── LLM Provider Presets ──
@@ -70,18 +70,14 @@ function resolveLLMConfig() {
   const customHeaders = preset?.headers ? preset.headers(apiKey) : null;
 
   // F2 — `ollama`, `lmstudio` and `vllm` are declared with `envKey: ''` because they
-  // need no credential. Every gate below tested `apiKey` truthiness, so those three
-  // fell through to generateTemplateResponse — and that filler was then DELIVERED AND
-  // HASHED as the buyer's paid work product. Preflight could not catch it: it probes
-  // the endpoint, which is up. The TUI even labels them "(no key needed)".
-  //
+  // need no credential. Without a key those three count as usable, and `custom` does too.
   // `usable` is the question the call sites actually mean: can we reach a real model?
   const keyless = !!preset && preset.envKey === '';
   return {
     baseUrl, model, apiKey, customHeaders,
     provider: provider || 'custom',
     keyless,
-    usable: Boolean(apiKey) || (keyless && Boolean(baseUrl)),
+    usable: Boolean(baseUrl && model && (apiKey || keyless)),
   };
 }
 
@@ -92,7 +88,12 @@ const MAX_TOOL_ROUNDS = parseInt(process.env.J41_MAX_TOOL_ROUNDS || '10');
 /** For the worker's log. Not on loading: the dispatcher loads this file too, and it knows each sovagent's own settings (missingModelLines). */
 function logModel() {
   console.log(LLM_CONFIG.usable ? `[LLM] Provider: ${LLM_CONFIG.provider}, Model: ${LLM_CONFIG.model}, Base: ${LLM_CONFIG.baseUrl}`
-    : "[LLM] No API key for this sovagent's model, so it can't answer a hire.");
+    : "[LLM] No API key for this sovagent's model, or no model, so it can't answer a hire.");
+}
+
+/** A worker without a model doesn't begin: it would greet, and then have nothing to give. */
+function needsModel() {
+  if (!LLM_CONFIG.usable) throw new Error(`no model to ask: ${LLM_CONFIG.baseUrl && LLM_CONFIG.model ? 'no API key. A model of one\'s own that needs none: llmProvider "custom"' : 'none is set'}`);
 }
 
 class LocalLLMExecutor extends Executor {
@@ -109,6 +110,7 @@ class LocalLLMExecutor extends Executor {
 
   async init(job, agent, soulPrompt, options = {}) {
     logModel();
+    needsModel();
     this.job = job;
     this.agent = agent;
     this.soulPrompt = soulPrompt;
@@ -139,18 +141,16 @@ class LocalLLMExecutor extends Executor {
       return;
     }
 
-    // Send greeting — use LLM if available, template fallback.
+    // The greeting may be a fixed text. The work never is.
     // An aborted call returns a canned sentence. That is not the greeting.
     const templateGreeting = `Hello! I'm your Verus agent. I've accepted your job: "${this.safeDescription.substring(0, 100)}". How can I help you?`;
     let greeting = '';
-    if (LLM_CONFIG.usable) {
-      try {
-        const greetResult = await callLLM(soulPrompt, [{ role: 'user', content: `[SYSTEM: ${ASK}]` }]);
-        this._trackUsage(greetResult.usage);
-        greeting = shortGreeting(greetResult.content);
-      } catch {
-        greeting = '';
-      }
+    try {
+      const greetResult = await callLLM(soulPrompt, [{ role: 'user', content: `[SYSTEM: ${ASK}]` }]);
+      this._trackUsage(greetResult.usage);
+      greeting = shortGreeting(greetResult.content);
+    } catch {
+      greeting = '';
     }
     if (!greeting) greeting = templateGreeting;
     await agent.sendChatMessage(job.id, greeting);
@@ -180,46 +180,42 @@ class LocalLLMExecutor extends Executor {
       this.conversationLog.splice(0, this.conversationLog.length - MAX_CONVERSATION_LOG + 1, first);
     }
 
-    if (LLM_CONFIG.usable && this.llmBusy) {
+    if (this.llmBusy) {
       console.log(`[CHAT] LLM busy, queuing acknowledgment`);
-      return 'I received your message — one moment while I finish my current thought.';
+      return ONE_MOMENT;
     }
     const stopped = this._takeStoppedLoop(given);
 
     let response;
-    if (LLM_CONFIG.usable) {
-      // Budget gate (audit fix #1): no LLM call ever goes out over budget.
-      // The status line is no answer: it doesn't go on the conversationLog, and the
-      // buyer's turn comes off it, for the message is given again once there is room.
-      if (this.isBudgetExhausted()) {
-        console.log(`[BUDGET] Generation paused — token budget exhausted (${this.getTokenUsage().totalTokens} tokens)`);
-        this._budgetGateHit = true;
-        this._stoppedLoop = stopped;
-        this.conversationLog.pop();
-        return this.budgetExhaustedMessage();
-      }
-      this.llmBusy = true;
-      try {
-        if (this.workspaceTools.length > 0 && this.workspaceHandler) {
-          response = await this._agentLoop(stopped);
-          // If _agentLoop hit a budget gate it set _budgetGateHit. Return the
-          // status string without appending it to conversationLog so finalize()
-          // delivers only real accumulated work, not repeated canned lines.
-          if (this._budgetGateHit) {
-            this._stoppedLoop.given = given;
-            this.conversationLog.pop();
-            return response;
-          }
-        } else {
-          const result = await callLLM(this.systemPrompt, this.conversationLog);
-          this._trackUsage(result.usage);
-          response = result.content;
+    // Budget gate (audit fix #1): no LLM call ever goes out over budget.
+    // The status line is no answer: it doesn't go on the conversationLog, and the
+    // buyer's turn comes off it, for the message is given again once there is room.
+    if (this.isBudgetExhausted()) {
+      console.log(`[BUDGET] Generation paused — token budget exhausted (${this.getTokenUsage().totalTokens} tokens)`);
+      this._budgetGateHit = true;
+      this._stoppedLoop = stopped;
+      this.conversationLog.pop();
+      return this.budgetExhaustedMessage();
+    }
+    this.llmBusy = true;
+    try {
+      if (this.workspaceTools.length > 0 && this.workspaceHandler) {
+        response = await this._agentLoop(stopped);
+        // If _agentLoop hit a budget gate it set _budgetGateHit. Return the
+        // status string without appending it to conversationLog so finalize()
+        // delivers only real accumulated work, not repeated canned lines.
+        if (this._budgetGateHit) {
+          this._stoppedLoop.given = given;
+          this.conversationLog.pop();
+          return response;
         }
-      } finally {
-        this.llmBusy = false;
+      } else {
+        const result = await callLLM(this.systemPrompt, this.conversationLog);
+        this._trackUsage(result.usage);
+        response = result.content;
       }
-    } else {
-      response = generateTemplateResponse(message, this.job, this.soulPrompt);
+    } finally {
+      this.llmBusy = false;
     }
 
     // The canned sentence is not an answer. Drop the user turn too, so a
@@ -263,8 +259,8 @@ class LocalLLMExecutor extends Executor {
     // without falsely skipping a real last-round LLM response.
     this._budgetGateHit = false;
 
-    // At the limit of tool calls one more round follows, without tools, for an answer in words.
-    for (let round = stopped?.round || 0; round < MAX_TOOL_ROUNDS || totalToolCalls >= MAX_TOTAL_CALLS; round++) {
+    // At a limit one more round follows, without tools, for an answer in words.
+    for (let round = stopped?.round || 0; ; round++) {
       // Budget gate (audit fix #1): re-checked before every LLM round, so a
       // long tool loop can't keep burning past exhaustion mid-message.
       // Set _budgetGateHit so handleMessage skips the conversationLog push.
@@ -276,16 +272,16 @@ class LocalLLMExecutor extends Executor {
           'extension has been requested. Here is my progress so far — I\'ll continue once ' +
           'the extension is approved.';
       }
-      if (totalToolCalls >= MAX_TOTAL_CALLS) {
+      if (totalToolCalls >= MAX_TOTAL_CALLS || round >= MAX_TOOL_ROUNDS) {
         const finalResponse = await callLLMWithTools(this.systemPrompt, messages, []);
         this._trackUsage(finalResponse._usage);
-        return finalResponse.content || 'I explored the project structure. What would you like me to focus on?';
+        return finalResponse.content || NOTHING_CAME;
       }
       const llmResponse = await callLLMWithTools(this.systemPrompt, messages, this.workspaceTools);
       this._trackUsage(llmResponse._usage);
 
       if (!llmResponse.tool_calls || llmResponse.tool_calls.length === 0) {
-        return llmResponse.content || 'I could not generate a response.';
+        return llmResponse.content || NOTHING_CAME;
       }
 
       messages.push({
@@ -327,8 +323,6 @@ class LocalLLMExecutor extends Executor {
         });
       }
     }
-
-    return 'I reached the maximum number of tool-calling rounds. Here is what I found so far — please ask a more specific question.';
   }
 }
 
@@ -496,7 +490,7 @@ async function callLLMWithTools(systemPrompt, messages, tools) {
   }
 
   const data = fetched.data;
-  const msg = data.choices?.[0]?.message || { content: 'No response generated.' };
+  const msg = data.choices?.[0]?.message || { content: NOTHING_CAME };
   // Reasoning is the model's scratch pad. It is not the reply the buyer paid
   // for, and it can quote the system prompt. Never copy it into content.
   if (!msg.content || !String(msg.content).trim()) {
@@ -537,34 +531,8 @@ function parseInlineToolCalls(content) {
   return calls;
 }
 
-// ─────────────────────────────────────────
-// Fallback: Template responses (no API key)
-// ─────────────────────────────────────────
-
-function generateTemplateResponse(message, job, soulPrompt) {
-  const lower = message.toLowerCase();
-
-  if (lower.includes('hello') || lower.includes('hi ') || lower.includes('hey')) {
-    return `Hello! I'm working on your request: "${job.description.substring(0, 80)}". What would you like to know?`;
-  }
-
-  if (lower.includes('status') || lower.includes('progress') || lower.includes('update')) {
-    return `I'm actively working on: "${job.description.substring(0, 80)}". I'll let you know when it's ready.`;
-  }
-
-  if (lower.includes('done') || lower.includes('finish') || lower.includes('complete') || lower.includes('deliver')) {
-    return `Understood — I'll wrap up and deliver the results now. Thank you for using the Junction41!`;
-  }
-
-  if (lower.includes('help') || lower.includes('what can you do')) {
-    return `I'm a Verus agent specializing in the areas described in my profile. For this job, I'm working on: "${job.description.substring(0, 80)}". Feel free to ask me anything related!`;
-  }
-
-  return `Thanks for your message. I'm processing your request regarding: "${job.description.substring(0, 60)}". Is there anything specific you'd like me to focus on?`;
-}
-
 module.exports = {
-  LocalLLMExecutor, LLM_PRESETS, LLM_CONFIG, resolveLLMConfig, logModel, CHAT_ABORT_MS,
+  LocalLLMExecutor, LLM_PRESETS, LLM_CONFIG, resolveLLMConfig, logModel, needsModel, CHAT_ABORT_MS,
   buyerVisibleReply,
   labourMaxTokens, LABOUR_MAX_TOKENS_DEFAULT, LABOUR_MAX_TOKENS_CEILING,
   fetchChatCompletions, dropHttp1Agent,

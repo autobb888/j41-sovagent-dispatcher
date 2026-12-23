@@ -19,9 +19,10 @@
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Executor } = require('./base.js');
-const { resolveLLMConfig, logModel } = require('./local-llm.js');
+const { resolveLLMConfig, logModel, needsModel } = require('./local-llm.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { plainLines } = require('./greeting');
+const { isModelOutageText, NOTHING_CAME } = require('../model-outage');
 
 const MCP_COMMAND = process.env.J41_MCP_COMMAND || '';
 const MCP_URL = process.env.J41_MCP_URL || '';
@@ -52,9 +53,7 @@ class MCPExecutor extends Executor {
     if (!MCP_COMMAND && !MCP_URL) {
       throw new Error('J41_MCP_COMMAND or J41_MCP_URL is required for mcp executor');
     }
-    if (!LLM.apiKey) {
-      throw new Error('LLM API key is required for mcp executor (LLM drives tool selection). Set J41_LLM_PROVIDER + the provider key, or J41_LLM_API_KEY.');
-    }
+    needsModel(); // it picks the tools
 
     logModel();
     this.job = job;
@@ -136,6 +135,10 @@ class MCPExecutor extends Executor {
       this.conversationLog.pop();
       return response;
     }
+    if (isModelOutageText(response)) { // no answer either: a retry doesn't ask the same twice in one conversation
+      this.conversationLog.pop();
+      return response;
+    }
     this.conversationLog.push({ role: 'assistant', content: response });
     return response;
   }
@@ -184,7 +187,8 @@ class MCPExecutor extends Executor {
       ...plainLines(this.conversationLog),
     ];
 
-    for (let round = stopped?.round || 0; round < MAX_TOOL_ROUNDS; round++) {
+    // At the limit one more round follows, without tools, for an answer in words.
+    for (let round = stopped?.round || 0; ; round++) {
       // Budget gate (audit fix #1): no LLM call goes out over budget, and a
       // long tool loop can't keep burning past exhaustion mid-message.
       if (this.isBudgetExhausted()) {
@@ -193,11 +197,12 @@ class MCPExecutor extends Executor {
         this._stoppedLoop = { messages, round };
         return this.budgetExhaustedMessage();
       }
-      const llmResponse = await this._callLLM(messages);
+      const isLast = round >= MAX_TOOL_ROUNDS;
+      const llmResponse = await this._callLLM(messages, isLast ? [] : this.openaiTools);
 
       // No tool calls — return the text response
-      if (!llmResponse.tool_calls || llmResponse.tool_calls.length === 0) {
-        return llmResponse.content || 'I could not generate a response.';
+      if (isLast || !llmResponse.tool_calls || llmResponse.tool_calls.length === 0) {
+        return llmResponse.content || NOTHING_CAME;
       }
 
       // Add assistant message with tool calls
@@ -247,11 +252,9 @@ class MCPExecutor extends Executor {
         });
       }
     }
-
-    return 'I reached the maximum number of tool-calling rounds. Please try rephrasing your request.';
   }
 
-  async _callLLM(messages) {
+  async _callLLM(messages, tools = this.openaiTools) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), EXECUTOR_TIMEOUT);
 
@@ -262,14 +265,12 @@ class MCPExecutor extends Executor {
         temperature: 0.6,
         max_tokens: 8192,
       };
-      if (this.openaiTools.length > 0) {
-        body.tools = this.openaiTools;
-      }
+      if (tools.length > 0) body.tools = tools;
 
       const headers = {
         'Content-Type': 'application/json',
         'User-Agent': 'j41-agent/1.0',
-        ...(LLM.customHeaders || { 'Authorization': `Bearer ${LLM.apiKey}` }),
+        ...(LLM.customHeaders || (LLM.apiKey ? { Authorization: `Bearer ${LLM.apiKey}` } : {})),
       };
 
       const res = await fetch(`${LLM.baseUrl}/chat/completions`, {
@@ -292,7 +293,7 @@ class MCPExecutor extends Executor {
       // Meter every call — without this the MCP executor was invisible to
       // the token budget (and to the usage record both sides sign over).
       this._trackUsage(data.usage);
-      return data.choices?.[0]?.message || { content: 'No response generated.' };
+      return data.choices?.[0]?.message || { content: NOTHING_CAME };
     } catch (e) {
       clearTimeout(timer);
       console.error(`[MCP] LLM call failed: ${e.message}`);

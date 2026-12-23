@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const { Executor } = require('./base.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { plainLines } = require('./greeting');
+const { GOT_IT, isAnswer } = require('../model-outage');
 
 const EXECUTOR_URL = process.env.J41_EXECUTOR_URL;
 const EXECUTOR_AUTH = process.env.J41_EXECUTOR_AUTH || '';
@@ -103,8 +104,8 @@ class WebhookExecutor extends Executor {
     };
 
     const response = await this._post(payload);
-    const reply = response?.message || response?.content || 'I received your message and am processing it.';
-
+    const reply = response?.message || response?.content;
+    if (!reply) return GOT_IT; // for the chat. It is no answer, and no work
     this.conversationLog.push({ role: 'assistant', content: reply });
     return reply;
   }
@@ -119,13 +120,13 @@ class WebhookExecutor extends Executor {
 
     const response = await this._post(payload);
 
-    // Webhook can return structured deliverable
-    const content = response?.deliverable || response?.content ||
-      this.conversationLog.map(m => `${m.role}: ${m.content}`).join('\n\n');
+    // It may hand in the work here, at the end
+    const made = [response?.deliverable, response?.content].find(isAnswer);
+    const content = made || this.conversationLog.map(m => `${m.role}: ${m.content}`).join('\n\n');
     const hash = response?.hash ||
       crypto.createHash('sha256').update(content).digest('hex');
 
-    return { content, hash };
+    return { content, hash, isMade: !!made };
   }
 
   async cleanup() {

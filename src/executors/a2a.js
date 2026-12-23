@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const { Executor } = require('./base.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { openingFor, shortGreeting } = require('./greeting');
+const { GOT_IT, isAnswer } = require('../model-outage');
 
 const EXECUTOR_URL = process.env.J41_EXECUTOR_URL;
 const EXECUTOR_AUTH = process.env.J41_EXECUTOR_AUTH || '';
@@ -108,7 +109,8 @@ class A2AExecutor extends Executor {
     });
     this._historyOwed = false;
 
-    const reply = result.text || 'I received your message and am processing it.';
+    const reply = result.text;
+    if (!reply) return GOT_IT; // for the chat. It is no answer, and no work
     this.conversationLog.push({ role: 'assistant', content: reply });
     return reply;
   }
@@ -122,12 +124,14 @@ class A2AExecutor extends Executor {
       if (artifacts.length > 0) {
         content = artifacts
           .map(a => a.parts?.map(p => p.text || JSON.stringify(p)).join('\n'))
+          .filter((text) => isAnswer(text) && !this.conversationLog.some((m) => m.greeting && m.content.trim() === text.trim()))
           .join('\n\n');
       }
     } catch {
       // Fall back to conversation log
     }
 
+    const isMade = !!content;
     if (!content) {
       content = this.conversationLog
         .map(m => `${m.role}: ${m.content}`)
@@ -135,7 +139,7 @@ class A2AExecutor extends Executor {
     }
 
     const hash = crypto.createHash('sha256').update(content).digest('hex');
-    return { content, hash };
+    return { content, hash, isMade };
   }
 
   async cleanup() {

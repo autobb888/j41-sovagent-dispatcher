@@ -103,6 +103,12 @@ class AnswerJournal {
     this._write();
   }
 
+  /** Noted as answered, and there is nothing of it: the next worker does it. */
+  again(id) {
+    this.answeredIds = this.answeredIds.filter((x) => x !== id);
+    this.take(id);
+  }
+
   _write() {
     try {
       const tmp = `${this.file}.tmp`;

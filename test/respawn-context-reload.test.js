@@ -8,7 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-// Require the executor; suppress the LLM-config console log from module load.
+Object.assign(process.env, { J41_LLM_PROVIDER: 'custom', J41_LLM_BASE_URL: 'http://127.0.0.1:9/v1', J41_LLM_MODEL: 'nobody-home' }); // without one it doesn't begin
 const { LocalLLMExecutor } = require('../src/executors/local-llm.js');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

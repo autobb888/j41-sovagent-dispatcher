@@ -7,18 +7,12 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { isAnswer } = require('./model-outage');
 
 const ANSWERS_NAME = 'answers.jsonl';
 const BETWEEN = '\n\n---\n\n';
 /** Far more than a hire's tokens write, and far less than a delivery may weigh (25 MB, with the files from out/). */
 const MAX_BYTES = 5 * 1024 * 1024;
-/** What executors answer without the model or the backend having said anything. */
-const NO_ANSWER = new Set([
-  'I received your message — one moment while I finish my current thought.',
-  'I received your message and am processing it.',
-  'I could not generate a response.',
-]);
-
 class DeliveryAnswers {
   constructor(file, maxBytes) {
     this.file = file;
@@ -40,7 +34,7 @@ class DeliveryAnswers {
 
   add(id, text) {
     const answer = String(text ?? '').trim();
-    if (!answer || NO_ANSWER.has(answer)) return;
+    if (!isAnswer(answer)) return;
     this.byId.set(id, answer);
     // The line break goes first: it ends a line that was torn.
     try { fs.appendFileSync(this.file, `\n${JSON.stringify({ id, text: answer })}`, { mode: 0o600 }); } catch (e) {

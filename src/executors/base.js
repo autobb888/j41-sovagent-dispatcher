@@ -146,8 +146,9 @@ class Executor {
   }
 
   /**
-   * Called when the session ends. Return the final deliverable.
-   * @returns {Promise<{content: string, hash: string}>} Final result
+   * Called when the session ends. The work is what handleMessage returned; `isMade` says that `content` is work too, which the
+   * seller's backend hands in only now. Without either nothing is delivered.
+   * @returns {Promise<{content: string, hash: string, isMade?: boolean}>} Final result
    */
   async finalize() {
     throw new Error('Executor.finalize() not implemented');
@@ -239,7 +240,7 @@ class Executor {
    * No greeting and no "begin work": the buyer had both.
    */
   async _continueHire(job, agent, options = {}) {
-    await this._seedHistoryFromPlatform(job.id, agent, { ...options, greetingOnly: false });
+    await this._seedHistoryFromPlatform(job.id, agent, options);
     return this._recallSession();
   }
 

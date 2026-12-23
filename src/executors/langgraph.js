@@ -12,7 +12,8 @@
 const crypto = require('crypto');
 const { Executor } = require('./base.js');
 const { scanUntrusted } = require('../sovguard-context.js');
-const { openingFor, shortGreeting } = require('./greeting');
+const { ASK, openingFor, shortGreeting } = require('./greeting');
+const { GOT_IT, isAnswer } = require('../model-outage');
 
 const EXECUTOR_URL = process.env.J41_EXECUTOR_URL;
 const EXECUTOR_AUTH = process.env.J41_EXECUTOR_AUTH || '';
@@ -88,7 +89,8 @@ class LangGraphExecutor extends Executor {
     this._historyOwed = false;
     this._systemOwed = null;
 
-    const reply = result || 'I received your message and am processing it.';
+    const reply = result;
+    if (!reply) return GOT_IT; // for the chat. It is no answer, and no work
     this.conversationLog.push({ role: 'assistant', content: reply });
     return reply;
   }
@@ -96,12 +98,17 @@ class LangGraphExecutor extends Executor {
   async finalize() {
     // Retrieve final thread state
     let content;
+    let made = [];
     try {
       const state = await this._request('GET', `/threads/${this.threadId}/state`);
       const messages = state.values?.messages || [];
       content = messages
         .map(m => `${m.type || m.role}: ${m.content}`)
         .join('\n\n');
+      // An answer that came after this worker had stopped to wait for it. What came to our opening line is the greeting.
+      const from = messages.findIndex((m) => ['human', 'user'].includes(m.type || m.role) && !String(m.content).includes(ASK));
+      if (from >= 0) made = messages.slice(from).filter((m) => ['ai', 'assistant'].includes(m.type || m.role) && isAnswer(m.content));
+      if (made.length) content = made.map((m) => m.content).join('\n\n---\n\n');
     } catch {
       content = this.conversationLog
         .map(m => `${m.role}: ${m.content}`)
@@ -109,7 +116,7 @@ class LangGraphExecutor extends Executor {
     }
 
     const hash = crypto.createHash('sha256').update(content).digest('hex');
-    return { content, hash };
+    return { content, hash, isMade: made.length > 0 };
   }
 
   async cleanup() {
