@@ -150,7 +150,7 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
 test('the buyer wants more: the reason goes sealed, and the same request again asks and pays once', async (t) => {
   const x = await createCliScene(t);
   const { id, job } = await x.hired();
-  const args = ['extend', 'one', id, '--amount', '0.5', '--reason', 'Also the letter of Tomas.', '--request-id', 'e-1', '--pay'];
+  const args = ['extend', 'one', id, '--amount', '0.5', '--reason', 'Also the yellow letter.', '--request-id', 'e-1', '--pay'];
   x.j41.lie.view = (v) => ({ ...structuredClone(v), payment: { ...v.payment, address: x.me.address } });
   const lied = await x.run(args);
   assert.deepEqual([lied.out.code, job.extensions.length], ['HIRE_VIEW_DIFFERS', 0], JSON.stringify(lied.out));
@@ -168,7 +168,7 @@ test('the buyer wants more: the reason goes sealed, and the same request again a
   x.block();
   await x.run(args);
   assert.deepEqual([job.extensions.length, x.broadcasts.length], [1, 2]);
-  assert.ok(!seen(x).includes('Tomas'));
+  assert.ok(!seen(x).includes('yellow'));
 });
 
 test('two requests for the same amount: each number asks and pays its own, and never the other one', async (t) => {
