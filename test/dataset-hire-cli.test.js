@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 const SPY = path.join(__dirname, 'fixtures', 'sign-spy.js');
@@ -94,8 +95,7 @@ const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res, raw) => {
   }
   if (req.method === 'GET' && u.pathname === '/v1/jobs/message/request') {
     const p = u.searchParams;
-    const message = `J41-JOB|Buyer:buyer.agentplatform@|Seller:${p.get('sellerVerusId')}|Amount:${p.get('amount')} ${p.get('currency')}|Ts:${p.get('timestamp')}|DelAttest:yes|Deadline:none`;
-    send(res, 200, { data: { message } });
+    send(res, 200, { data: { message: buildJobRequestMessage(Object.fromEntries(p)) } });
     return;
   }
   if (req.method === 'POST' && u.pathname === '/v1/jobs') {
@@ -173,7 +173,7 @@ test('control: a good quote is signed (J41-JOB with its DataFilter) and posted, 
   const { signature, timestamp, ...body } = post.body;
   assert.deepEqual(body, { sellerVerusId: SELLER, description: 'Dataset hire', amount: 0.0002, currency: 'VRSCTEST', serviceId: 'svc-orchard', datasetTerms: { color: 'red' } });
   assert.equal(typeof signature, 'string');
-  assert.equal(jobLines[0], `J41-JOB|Buyer:buyer.agentplatform@|Seller:${SELLER}|Amount:0.0002 VRSCTEST|Ts:${timestamp}|DelAttest:yes|DataFilter:${RED_HASH}|Deadline:none`);
+  assert.equal(jobLines[0], buildJobRequestMessage({ ...body, timestamp, datasetTermsHash: RED_HASH }));
   assert.deepEqual([run.out.code, run.out.datasetId, run.out.termsHash, run.out.amount], ['HIRED', 'default', RED_HASH, 0.0002]);
   assert.deepEqual(run.doorHits.map((h) => h.url), [`/j41/datasets/orchard-apples.json?quote=1&color=red&seller=${SELLER}`]);
 });
