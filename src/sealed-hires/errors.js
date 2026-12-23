@@ -84,6 +84,7 @@ const SENTENCES = {
   HIRE_ASK_UNSEEN: 'When the other side asked for this, they hadn\'t seen the last messages from here. It isn\'t approved by itself. Read the hire and decide',
   HIRE_ASK_NONE: 'There is no such request in this hire that waits for an answer',
   HIRE_STEP_LATER: 'It is kept, and Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',
+  HIRE_STEP_BEFORE: 'An earlier step like this was on its way still, so that one goes first, and this one wasn\'t sent. Look at the hire, and do it again if it is needed still',
   HIRE_REJECTION_UNPROVEN: 'Junction41 says that the buyer sent the work back, and the buyer\'s own message about it isn\'t here. Nothing is done again until it comes',
   HIRE_ANSWER_WAITS: 'Another answer to this dispute was given here already, and goes out as soon as it can. This one wasn\'t taken',
   HIRE_DISPUTE_ANSWERED: 'This dispute is over, or was answered already, and not with this answer. Nothing was sent',

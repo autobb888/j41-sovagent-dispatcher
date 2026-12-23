@@ -51,7 +51,7 @@ function standInWorker() {
 function sellerProgram({ root, url, core, now, lines, worker, o }) {
   const agentDir = path.join(root, core.me.id);
   const client = new J41Client({ app: APP, apiUrl: url, sessionToken: core.me.iAddress, maxRetries: 1 });
-  const sign = async (text) => signedBy(core.me.iAddress, text);
+  const sign = o.sign ?? (async (text) => signedBy(core.me.iAddress, text));
   const log = (line) => { lines.push(line); };
   const published = createPublished({ me: core.me, network: NETWORK, node: () => o.node, client: () => client, now });
   const announcer = createAnnouncer({
@@ -60,8 +60,8 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
   });
   const book = createOrdersBook({ agentDir, now });
   const seller = createSeller({
-    sealed: core, book, announcer, published, client: () => client, sign, checkSigned,
-    checkBuyer: async (job) => (o.checkBuyer ? o.checkBuyer(job) : { ok: await checkSigned({ by: job.buyerVerusId, text: job.hire.text, signature: job.hire.signature }), code: 'HIRE_SIGNATURE_WRONG', message: 'the signature isn\'t the buyer\'s' }),
+    sealed: core, book, announcer, published, client: () => client, sign, checkSigned: o.checkSigned ?? checkSigned,
+    checkBuyer: async (job) => (o.checkBuyer ? o.checkBuyer(job) : { ok: await (o.checkSigned ?? checkSigned)({ by: job.buyerVerusId, text: job.hire.text, signature: job.hire.signature }), code: 'HIRE_SIGNATURE_WRONG', message: 'the signature isn\'t the buyer\'s' }),
     rules: async (job, line) => o.rules?.(job, line) ?? null, hasRoom: () => o.hasRoom?.() ?? true, mayExtend: (...a) => o.mayExtend?.(...a) ?? 'yes',
     startWork: worker.start, notePayer: (x) => o.payers.push(x), takesOrders: () => o.takesOrders ?? true, emit: (type, data) => o.events.push([type, data]), log, now,
   });
@@ -85,7 +85,7 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
 async function createSellerScene(t, { services = [LISTING], start = Date.now(), ...more } = {}) {
   const clock = { at: start };
   const now = () => clock.at;
-  const s = await createScene(t, { now, perHire: 1e6, inAll: 1e6, reads: 1e6, sellerLooks: more.sellerLooks, buyerLooks: more.buyerLooks });
+  const s = await createScene(t, { now, perHire: 1e6, inAll: 1e6, reads: 1e6, sellerLooks: more.sellerLooks, buyerLooks: more.buyerLooks, ...(more.checkSigned && { checkSigned: more.checkSigned }) });
   const chain = { [SELLER]: identityOf(services) };
   s.j41.identities.set(SELLER, chain[SELLER]);
   const o = {

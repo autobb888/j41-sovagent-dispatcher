@@ -1,0 +1,163 @@
+'use strict';
+/**
+ * The buyer's commands of j41-dispatcher, for a hire that Junction41 can't read. cli.js calls them in the place of its own way, which
+ * would send words that Junction41 reads. The work is done by buyer.js; here it gets lines for a person and one object for a program.
+ *
+ * Each gives { code, jobId, sealed: true, … } once it is done, and throws a HireError where it isn't.
+ */
+const path = require('node:path');
+const { HireError, sentenceOf } = require('./errors');
+const { saveFiles, saveText } = require('./save-files');
+const { plain, whoReads } = require('./show');
+const { createEntries, dataOf, entriesOf } = require('./show-hire');
+
+const WAIT_MS = 180_000;
+const EVERY_MS = 3000;
+
+/** What a buyer hears before they order. */
+const orderLines = ({ isSealed, sovguard, isSovguardOther }) => [
+  `  Who reads it: ${whoReads({ isSealed, sovguard })}.`,
+  ...(isSealed ? ['  In a dispute either side can show single messages of it, with the proof of who wrote them.'] : []),
+  ...(isSovguardOther ? ['  The seller has a SovGuard of their own look at what you send.'] : []),
+];
+
+/**
+ * @param {object} o
+ * @param {object} o.buyer - buyer.js
+ * @param {string} o.agentId - as the commands name this sovagent
+ * @param {(line: string) => void} o.say - silent for a program
+ */
+function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
+  const { showEntry } = createEntries('buyer', say);
+  /** A step that is written down and hasn't got there: the same command again goes on with it, and so does a running dispatcher. */
+  function done(is) {
+    if (!is.isDone) throw new HireError('HIRE_STEP_LATER', { why: is.why, laterMs: is.laterMs ?? undefined });
+    return is;
+  }
+  const result = (hire, code, more = {}) => ({ code, jobId: hire.jobId, sealed: true, ...more });
+  const statusOf = async (hire) => (await buyer.view(hire)).status;
+
+  /** What a person has to know of a hire before its words: what is wrong, and what waits for them. */
+  function sayState(is) {
+    const lines = [
+      is.keysLost && sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')), is.alarm && sentenceOf(new HireError(is.alarm)), is.code && sentenceOf(new HireError(is.code)),
+      is.delivery?.code && (is.delivery.sentence ?? sentenceOf(new HireError(is.delivery.code))), is.dispute?.code && (is.dispute.sentence ?? sentenceOf(new HireError(is.dispute.code))),
+    ].filter(Boolean);
+    for (const line of new Set(lines)) say(`⚠️  ${line}`);
+    if (is.dispute?.action && is.dispute.action !== 'pending') say(`The seller's answer to your dispute: ${{ refund: `${is.dispute.refundPercent} % of the money back`, rework: Number(is.dispute.reworkCost) > 0 ? `the work again for ${is.dispute.reworkCost} ${plain(is.dispute.currency)}` : 'the work again, for free', rejected: 'they reject it' }[is.dispute.action] ?? plain(is.dispute.action)}.`);
+    for (const a of is.asks) {
+      say(`The seller asks for ${plain(a.amount)} ${plain(a.currency)} more. ${a.code ? sentenceOf(new HireError(a.code)) : `Agree and pay: j41-dispatcher extend ${agentId} ${is.jobId} --request ${a.rowId}`}`
+        + `   No: j41-dispatcher sealed reject ${is.jobId} ${a.rowId} --agent ${agentId}`);
+    }
+  }
+
+  return {
+    orderLines,
+
+    /**
+     * Sends what there is to send, then shows the hire from `after` on. `out`: also gets the seller's files of what is shown. `wait`:
+     * until the seller writes after this message, at most three minutes.
+     */
+    async chat(hire, { text, files = [], after = 0, out, wait = false, requestId }) {
+      const sent = [];
+      if (files.length) sent.push(await buyer.sendFiles(hire, files, requestId && { id: `${requestId}-files` }));
+      if (text !== undefined) sent.push(await buyer.say(hire, text, requestId && { id: requestId }));
+      const waits = sent.find((x) => !x.sent);
+      if (waits) throw new HireError('HIRE_NOT_SENT_YET', { why: waits.why, laterMs: waits.laterMs ?? undefined });
+      const from = sent.at(-1)?.no ?? null;
+      const until = now() + (wait ? WAIT_MS : 0);
+      let state;
+      let messages;
+      let reply;
+      for (;;) {
+        state = await buyer.state(hire, await buyer.view(hire));
+        messages = [];
+        for await (const e of entriesOf(hire, Math.max(0, after))) messages.push(e);
+        reply = from === null ? null : messages.find((e) => e.by === 'seller' && e.no > from && (e.kind === 'chat' || e.kind === 'delivery')) ?? null;
+        if (reply || now() >= until) break;
+        await sleep(EVERY_MS);
+      }
+      sayState(state);
+      messages.forEach(showEntry);
+      const theirs = messages.filter((e) => e.by === 'seller').flatMap((e) => e.files ?? []);
+      const saved = out === undefined ? null : await saveFiles(hire, theirs, out);
+      for (const f of saved ?? []) say(f.path ? `Saved ${f.path}` : `⚠️  ${plain(f.name)}: ${f.sentence}`);
+      return result(hire, 'JOB_CHAT', {
+        status: state.status, sent: from === null ? null : { no: from, hash: sent.at(-1).hash }, messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state,
+        ...(saved ? { saved } : {}), ...(wait ? { sellerReply: reply && { no: reply.no, content: reply.text ?? null }, timedOut: !reply } : {}),
+      });
+    },
+
+    /** How the hire stands, without its words. */
+    async state(hire) {
+      const is = await buyer.state(hire, await buyer.view(hire));
+      sayState(is);
+      return is;
+    },
+
+    /** The delivery that counts, its words and its files. */
+    async artifacts(hire, { out }) {
+      const job = await buyer.view(hire);
+      await buyer.catchUp(hire, job);
+      const d = await buyer.delivery(hire, job);
+      if (d.code) throw new HireError(d.code);
+      const files = await saveFiles(hire, d.files, out);
+      const notice = d.text ? await saveText(d.text, out, 'notice.txt') : null; // as with a hire that Junction41 can read
+      if (d.text) say(plain(d.text));
+      for (const f of files) say(f.path ? `Saved ${f.path}` : `⚠️  ${plain(f.name)}: ${f.sentence}`);
+      const bad = files.find((f) => f.code);
+      if (bad) throw new HireError(bad.code, { sentence: bad.sentence });
+      return result(hire, 'ARTIFACTS_WRITTEN', {
+        isOpen: true, status: job.status, out: path.resolve(out), deliveryHash: d.hash, files: [...files, ...(notice ? [notice] : [])], noticeFile: notice && path.basename(notice.path), text: d.text, ...(d.flagged ? { flagged: true } : {}),
+      });
+    },
+
+    async sendBack(hire, reason) {
+      done(await buyer.sendBack(hire, reason));
+      say('✅ Sent back to the seller, with your reason.');
+      return result(hire, 'SENT_BACK', { status: await statusOf(hire) });
+    },
+    async end(hire, reason) {
+      done(await buyer.end(hire, reason));
+      say('✅ The seller was asked to end the session and to bring what there is.');
+      return result(hire, 'END_ASKED', { status: await statusOf(hire) });
+    },
+    async accept(hire) {
+      done(await buyer.accept(hire));
+      return result(hire, 'COMPLETED', { status: 'completed' });
+    },
+    async dispute(hire, reason) {
+      done(await buyer.openDispute(hire, reason));
+      say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why.`);
+      return result(hire, 'DISPUTED', { status: 'disputed' });
+    },
+    async withdraw(hire) {
+      done(await buyer.withdraw(hire));
+      say('✅ The dispute is withdrawn. It was the only one that this job can have.');
+      return result(hire, 'WITHDRAWN', { status: await statusOf(hire) });
+    },
+    async cancel(hire) {
+      done(await buyer.cancel(hire));
+      say(`✅ Job ${hire.jobId} cancelled.`);
+      return result(hire, 'CANCELLED', { status: 'cancelled' });
+    },
+    async note(hire, text) {
+      const is = await buyer.note(hire, text);
+      if (!is.sent) throw new HireError('HIRE_NOT_SENT_YET', { why: is.why, laterMs: is.laterMs ?? undefined });
+      say('✅ Your private note is with the seller. Nobody else can read it. A public review stays public, and isn\'t part of it.');
+      return result(hire, 'NOTE_SENT', { hash: is.hash });
+    },
+
+    /**
+     * The same where the keys of the hire aren't here. `what`: 'accept' | 'dispute' | 'cancel' | 'withdraw'. No words can go with it, and
+     * nobody can look at the delivery.
+     */
+    async withoutKeys(what, jobId) {
+      await buyer.withoutKeys[what](jobId);
+      say('✅ Done, without words: the keys of this hire aren\'t here.');
+      return { code: { accept: 'COMPLETED', dispute: 'DISPUTED', cancel: 'CANCELLED', withdraw: 'WITHDRAWN' }[what], jobId, sealed: true, isWordless: true };
+    },
+  };
+}
+
+module.exports = { createBuyerCommands, orderLines };

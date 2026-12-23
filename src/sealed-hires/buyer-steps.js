@@ -83,19 +83,25 @@ const buyerDo = (client) => ({ signed, stepOf, viewOf }) => {
 function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
   const isAt = (what, status) => PLACES[what].at.includes(status);
 
-  /** The step that waits still, else a new one. With words that say something else than the one that waits, it is refused by its number. */
-  function idFor(hire, what) {
+  /**
+   * The number of this step: the one that waits still, if it says the same, else a new one. One that waits and says something else goes
+   * first. It may have counted long ago, with only the answer lost; then this one can follow. `isAfter`: there was such a one.
+   */
+  async function idFor(hire, what, { words }) {
     const all = Object.entries(hire.kept().steps ?? {}).filter(([, s]) => s.what === what);
-    const [open] = all.filter(([, s]) => !s.isDone).at(-1) ?? [];
-    return open ?? `${what}-${all.length + 1}`;
+    const [open, was] = all.filter(([, s]) => !s.isDone).at(-1) ?? [];
+    if (open && JSON.stringify(was.words) === JSON.stringify(words)) return { id: open };
+    if (open && !(await steps.take(hire, open, was)).isDone) throw new HireError('HIRE_STEP_BEFORE');
+    return { id: `${what}-${all.length + 1}`, isAfter: Boolean(open) };
   }
 
   /** `check(job)`: what else has to be right before anything of it goes. One that is on its way goes on: whether it counts shows there. */
-  async function take(hire, what, step, { id = idFor(hire, what), check = async () => {} } = {}) {
+  async function take(hire, what, step, { id: given, check = async () => {} } = {}) {
+    const { id, isAfter } = given ? { id: given } : await idFor(hire, what, step);
     const isOpen = Object.hasOwn(hire.kept().steps ?? {}, id);
     if (!isOpen) {
       const job = await orders.view(hire);
-      if (!isAt(what, job.status)) throw new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(job.status).toUpperCase() }) });
+      if (!isAt(what, job.status)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(job.status).toUpperCase() }) });
       if (what !== 'cancel' && !await orders.look(hire, job)) throw new HireError('HIRE_NOT_ACCEPTED');
       await check(job);
     }
@@ -111,9 +117,10 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
    * only what Junction41 says.
    */
   async function reworkOffer(hire, { isAsShown = false } = {}) {
-    await reading.catchUp(hire, await orders.view(hire));
+    const stopped = await reading.catchUp(hire, await orders.view(hire));
     const { action, reworkCost, code } = await reading.dispute(hire);
     if (action !== 'rework') throw new HireError('HIRE_ANSWER_NONE');
+    if (code === 'HIRE_ANSWER_UNPROVEN' && stopped) throw new HireError(stopped); // the answer may be behind what can't be read now
     if (code && !(isAsShown && code === 'HIRE_ANSWER_WORDLESS')) throw new HireError(code);
     return { cost: hireAmount(reworkCost) };
   }
@@ -136,8 +143,14 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
   return {
     /** Back to the seller, with a reason. Only the delivery that is there now. */
     async sendBack(hire, text) {
-      const [, open] = Object.entries(hire.kept().steps ?? {}).find(([, s]) => s.what === 'send_back' && !s.isDone) ?? [];
-      const hash = open?.words.about.delivery ?? (await reading.delivery(hire, await orders.view(hire))).hash;
+      const [id, open] = Object.entries(hire.kept().steps ?? {}).find(([, s]) => s.what === 'send_back' && !s.isDone) ?? [];
+      const job = await orders.view(hire);
+      let { hash } = open && job.status !== 'delivered' ? {} : await reading.delivery(hire, job);
+      if (open && hash !== undefined && hash !== open.words.about.delivery && open.words.text === text) {
+        await steps.take(hire, id, open); // the same command again, and the seller has delivered since: nobody has read that yet
+        throw new HireError('HIRE_STEP_BEFORE');
+      }
+      if (open) hash ??= open.words.about.delivery;
       return take(hire, 'send_back', { words: words('rejection_reason', text, { delivery: hash }) });
     },
     /** The work is good. Without a delivery that the seller signed and sent there is nothing to accept. */

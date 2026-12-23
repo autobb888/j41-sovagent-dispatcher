@@ -111,6 +111,30 @@ test('the answer to a send-back is lost, and the seller delivers again: the new 
   assert.equal((await s.me.sendBack(hire, 'And page three.')).isDone, true, 'the next one is a step of its own');
 });
 
+test('the same, and no program ran in between: the next send-back finishes the old one, and is about the new work', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'after' && p.endsWith('/reject-delivery') && 'cut';
+  await s.me.sendBack(hire, 'Page two is missing.');
+  s.j41.lie.answer = null;
+  await s.program.poll();
+  await s.worker.desk.deliver({ text: 'With page two.' });
+  await assert.rejects(s.me.sendBack(hire, 'Page two is missing.'), { code: 'HIRE_STEP_BEFORE' }, 'the same command again is about the old work');
+  assert.deepEqual([job.status, s.me.waiting(hire)], ['delivered', []]);
+  assert.equal((await s.me.sendBack(hire, 'Page two is missing.')).isDone, true);
+  assert.deepEqual([job.status, s.me.waiting(hire), job.entries.filter((e) => e.header?.kind === 'rejection_reason').length], ['in_progress', [], 2]);
+});
+
+test('the same with other words: they are about the new work, and go behind the old ones', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'after' && p.endsWith('/reject-delivery') && 'cut';
+  await s.me.sendBack(hire, 'Page two is missing.');
+  s.j41.lie.answer = null;
+  await s.program.poll();
+  await s.worker.desk.deliver({ text: 'With page two.' });
+  assert.equal((await s.me.sendBack(hire, 'And page three.')).isDone, true);
+  assert.deepEqual([job.status, s.me.waiting(hire), hire.kept().sentBack.length], ['in_progress', [], 2]);
+});
+
 test('a dispute with its reason; Junction41 has only the mark of the words, and the whole number of the hire is signed', async (t) => {
   const { s, hire, job } = await delivered(t);
   assert.equal((await s.me.openDispute(hire, 'It is in German.')).isDone, true);
@@ -313,7 +337,10 @@ test('Junction41 is away at each step: it waits, and goes out once by itself', a
     assert.deepEqual([is.isDone, is.code, job.status], [false, 'HIRE_STEP_LATER', 'delivered']);
   }
   s.j41.lie.answer = null;
-  await assert.rejects(s.me.sendBack(hire, 'Something else.'), { code: 'HIRE_ID_USED' });
+  s.j41.lie.answer = ({ path: p }) => p.endsWith('/reject-delivery') && { status: 503, code: 'SERVICE_UNAVAILABLE' };
+  await assert.rejects(s.me.sendBack(hire, 'Something else.'), { code: 'HIRE_STEP_BEFORE' });
+  assert.equal(job.status, 'delivered');
+  s.j41.lie.answer = null;
   s.me = s.makeBuyer(); // the program starts anew
   await s.me.goOn({ id: job.id, jobHash: hire.ref, buyerVerusId: BUYER, status: 'delivered', sealed: { accepted: true } });
   assert.deepEqual([job.status, job.entries.filter((e) => e.header?.kind === 'rejection_reason').length], ['in_progress', 1]);

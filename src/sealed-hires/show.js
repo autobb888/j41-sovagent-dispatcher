@@ -21,6 +21,14 @@ function readBy(sovguard) {
   return what.length ? `Junction41's SovGuard reads ${what.join(' and ')}` : 'no server reads it';
 }
 
+/** The same for whoever orders: one of the three lines that say who can read a hire. */
+function whoReads({ isSealed, sovguard }) {
+  if (!isSealed) return 'Junction41 can read this hire';
+  const { toBuyer, toSeller } = sovguard ?? {};
+  const who = [toBuyer && toSeller && 'both sides', toBuyer && 'the buyer', toSeller && 'the seller'].find(Boolean);
+  return who ? `Junction41's SovGuard reads what comes in to ${who}` : 'No server of Junction41 can read this hire';
+}
+
 const standsAt = ({ stage, code }) => STAGES[stage] ?? (stage ? untrusted(stage, 20) : code ? 'waits' : 'new');
 
 /** One hire, as service.js gives it: a line, and what is wrong or waits for a person under it. */
@@ -54,4 +62,4 @@ const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${r
 /** What the other side wrote, as it may go to a terminal: its lines stay, and nothing in it can move the cursor or hide. */
 const plain = (text) => String(text ?? '').split(/\r\n|\r|\n/).map((line) => untrusted(line.replace(/\t/g, '    '), Infinity)).join('\n');
 
-module.exports = { announcedLines, hireLines, plain, readBy, sealedLines, sealedNote, standsAt };
+module.exports = { announcedLines, hireLines, plain, readBy, sealedLines, sealedNote, standsAt, whoReads };

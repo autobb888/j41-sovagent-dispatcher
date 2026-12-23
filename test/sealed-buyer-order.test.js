@@ -7,6 +7,8 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { listingTermsHash, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const path = require('node:path');
+const { createRequests } = require('../src/hire-requests');
 const { createBuyerScene, SELLER, BUYER, LISTING } = require('./helpers/sealed-buyer-scene');
 
 const posts = (s) => s.j41.hits.filter((h) => h.method === 'POST' && h.path === '/v1/jobs').length;
@@ -47,6 +49,17 @@ test('the same request again is the same hire, and another wish with its number 
   assert.equal(both[0].hire.ref, both[1].hire.ref);
   assert.equal(s.j41.jobs.size, 2);
   await assert.rejects(s.orders({ requestId: 'a b' }), { code: 'HIRE_VALUE' });
+});
+
+test('a readable order was begun with this number: it isn\'t made for a seller who takes sealed ones by now, and goes on for one who doesn\'t', async (t) => {
+  const s = await createBuyerScene(t);
+  // as hire-requests.js leaves it when the program ends in between
+  await createRequests(path.join(s.root, 'buyer')).hold('r', async () => createRequests(path.join(s.root, 'buyer')).write('r', { order: 'a'.repeat(64), before: [] }));
+  await assert.rejects(s.me.plan({ ...s.wish, requestId: 'r' }), { code: 'REQUEST_ID_USED' });
+  assert.equal(posts(s), 0);
+  const open = await createBuyerScene(t, { isMarked: false, isOn: false });
+  await createRequests(path.join(open.root, 'buyer')).hold('r', async () => createRequests(path.join(open.root, 'buyer')).write('r', { order: 'a'.repeat(64), before: [] }));
+  assert.equal((await open.me.plan({ ...open.wish, requestId: 'r' })).isSealed, false);
 });
 
 test('the answer to an order gets lost: the same bytes go again, and there is one hire', async (t) => {
@@ -106,6 +119,20 @@ test('nothing is payable before the seller took it; waiting ends when they do', 
   s.onSleep = async () => { if (++n === 3) await s.program.poll(); };
   assert.equal((await s.me.payable(hire, { waitMs: 120_000 })).status, 'accepted');
   assert.equal(n, 3);
+});
+
+test('back a day later, with a new program over the same folder: the hire is found, checked and payable', async (t) => {
+  const s = await createBuyerScene(t);
+  const { hire, job } = await s.orders();
+  await s.program.poll();
+  s.pass(86_400_000);
+  const later = s.makeBuyer();
+  const mine = await later.find(job.id, await s.client.getJob(job.id));
+  assert.deepEqual([mine.ref, mine.isAccepted], [hire.ref, false], 'the seller took it while nobody was here');
+  const paid = await later.payable(mine);
+  assert.deepEqual([paid.payment.address, String(paid.amount), mine.isAccepted], [SELLER, parseHireLine(hire.line).amount, true]);
+  const said = await later.say(mine, 'I am back.');
+  assert.ok(said.sent);
 });
 
 test('a hire that ended without an answer isn\'t waited for', async (t) => {

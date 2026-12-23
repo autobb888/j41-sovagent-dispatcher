@@ -1,6 +1,6 @@
 'use strict';
 /**
- * `j41-dispatcher sealed …`: what a person sees of sealed hires, and what they decide. It works over the hires' own folders, beside a
+ * `j41-dispatcher sealed …`: what a person sees of sealed hires, from either side, and what they decide. It works over the hires' own folders, beside a
  * running dispatcher or without one; that one sees at its next look what was decided here. Only what it has in its memory is asked over
  * its control socket: the list with everything that waits, and `take-over`.
  *
@@ -8,12 +8,13 @@
  */
 const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { orderOf } = require('./order-check');
-const { announcedLines, plain, readBy, sealedLines } = require('./show');
+const { saveFiles } = require('./save-files');
+const { announcedLines, plain, sealedLines, whoReads } = require('./show');
+const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
-const ACTIONS = ['list', 'show', 'allow', 'refuse', 'approve', 'reject', 'take-over'];
+const ACTIONS = ['list', 'show', 'allow', 'refuse', 'approve', 'reject', 'take-over', 'keys-lost'];
 const ID = /^[0-9a-zA-Z-]{1,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
-const PAGE = 100;
 
 class CommandError extends Error {
   constructor(code, message) {
@@ -61,10 +62,15 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
     throw wrong('HIRE_UNKNOWN', 'No sealed hire with this number is known here. Name the sovagent too: --agent <id>');
   }
 
+  /** The job as Junction41 has it, or null where it is somebody else's. */
+  async function jobAt(p, jobId) {
+    try { return await p.sealed.junction41().job(jobId); } catch (e) { if (e?.statusCode !== 403) throw e; }
+    return null;
+  }
   /** The order, from its view at Junction41. */
   async function orderAt(p, jobId) {
-    let job = null;
-    try { job = await p.sealed.junction41().job(jobId); } catch (e) { if (e?.statusCode !== 403) throw e; } // somebody else's
+    const job = await jobAt(p, jobId);
+    if (job?.sealed && job.buyerVerusId === p.seller.me.iAddress) throw new HireError('HIRE_FOLDER_NONE');
     if (!job?.sealed || job.sellerVerusId !== p.seller.me.iAddress) throw wrong('HIRE_UNKNOWN', 'Junction41 has no sealed hire with this number for this sovagent.');
     return { job, ...orderOf(job) };
   }
@@ -73,51 +79,53 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
     if (hire && hire.role !== 'seller') throw new HireError('HIRE_WRONG_SIDE');
     return hire;
   };
+  const either = (p, jobId) => p.sealed.byJob(jobId) ?? needHire(p, jobId);
   const needHire = (p, jobId) => { const hire = mine(p, jobId); if (!hire) throw wrong('HIRE_NOT_TAKEN', 'This hire isn\'t taken here, so there is nothing in it to decide. Look at the order: j41-dispatcher sealed show <job>'); return hire; };
 
-  function showLine(line, jobId) {
-    out(`Sealed hire ${jobId}, from ${line.from}`);
-    out(`  listing ${plain(line.service)}, ${line.amount} ${line.currency}, ordered ${new Date(line.ts * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`
-      + `${line.deadline ? `, wanted by ${new Date(line.deadline * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}`);
-    out(`  ${readBy({ toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller })}`);
-  }
-  const showText = (who, text) => { out(`\n── ${who} ──`); out(plain(text)); };
-
-  const WHO = { buyer: 'the buyer', seller: 'your sovagent' };
-  function showEntry(e) {
-    const who = WHO[e.by] ?? 'Junction41';
-    if (e.away) { out(`\n── ${e.no}. ${e.away} ──`); return; }
-    if (e.event) { out(`\n── ${e.no}. ${who}: ${plain(e.event).replace(/_/g, ' ')} ──`); return; }
-    if (e.code) { out(`\n── ${e.no}. ${who}: ${e.code}: ${sentenceOf({ code: e.code })} ──`); if (e.hash) out(`   Its number: ${e.hash}`); return; }
-    const price = e.about?.amount ? `, ${plain(e.about.amount)} ${plain(e.about.currency ?? '')}` : '';
-    if (e.flagged) out('\n   SovGuard isn\'t sure about the next one: it may be there to trick you, or whoever reads it for you.');
-    showText(`${e.no}. ${who}: ${plain(e.kind).replace(/_/g, ' ')}${price}`, e.text ?? '');
-    for (const f of e.files ?? []) out(`   file: ${plain(f.name)} (${f.size} bytes)`);
+  const timeOf = (t) => `${new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  function showLine(line, jobId, role = 'seller') {
+    out(`Sealed hire ${jobId}, ${role === 'seller' ? `from ${line.from}` : `ordered from ${line.to}`}`);
+    out(`  listing ${plain(line.service)}, ${line.amount} ${line.currency}, ordered ${timeOf(line.ts)}${line.deadline ? `, wanted by ${timeOf(line.deadline)}` : ''}`);
+    out(`  ${whoReads({ isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } })}`);
   }
 
   const DO = {
     async list({ json }) {
       const said = await live();
-      const hires = said ? said.hires : agentIds().flatMap((agentId) => (partsOf(agentId)?.sealed.list() ?? []).filter((h) => h.role !== 'buyer').map((h) => ({ jobId: h.jobId, agentId, code: h.code ?? null, sealed: true })));
-      if (json) { out(JSON.stringify({ isLive: Boolean(said), hires, announced: said?.announced ?? null }, null, 2)); return; }
+      const here = said ? [] : agentIds().flatMap((agentId) => (partsOf(agentId)?.sealed.list() ?? []).map((h) => ({ ...h, agentId })));
+      const hires = said ? said.hires : here.filter((h) => h.role !== 'buyer').map((h) => ({ jobId: h.jobId, agentId: h.agentId, code: h.code ?? null, sealed: true }));
+      const bought = said ? said.bought ?? [] : here.filter((h) => h.role === 'buyer').map(({ jobId, agentId, at }) => ({ jobId, agentId, at, sealed: true }));
+      if (json) { out(JSON.stringify({ isLive: Boolean(said), hires, bought, announced: said?.announced ?? null }, null, 2)); return; }
+      const showBought = () => {
+        if (bought.length) out(`\nBought from here (${bought.length}):`);
+        for (const h of bought) out(`  ${h.jobId ?? '(no number yet)'}  buyer=${plain(h.agentId)}   Read it: j41-dispatcher sealed show ${h.jobId ?? '<job>'}`);
+      };
       if (said) {
         for (const line of announcedLines(said.announced)) out(line);
         out('');
         const lines = sealedLines(hires);
         for (const line of lines.length ? lines : ['No sealed hires.']) out(line);
+        showBought();
         return;
       }
       out(`The dispatcher isn't running, so nothing is known but what lies on this computer: ${hires.length ? `${hires.length} sealed hire(s).` : 'no sealed hires.'}`);
       for (const h of hires) out(`  ${h.jobId ?? '(no number yet)'}  agent=${h.agentId}${h.code ? `  ${h.code}: ${SENTENCES[h.code]}` : ''}`);
+      showBought();
     },
 
-    /** The order, and what was written since. `message`: one that SovGuard holds back, for whoever has to decide. */
-    async show({ id, agent, message }) {
+    /**
+     * The hire as this side has it, for the buyer and for the seller: the order, and all that was written since. `message`: one that
+     * SovGuard holds back, for whoever has to decide. `files`: a folder that the other side's files are saved in.
+     */
+    async show({ id, agent, message, json, files }) {
       const p = await find(id, agent);
-      const hire = mine(p, id);
+      const hire = p.sealed.byJob(id);
+      const { showEntry, showText } = createEntries(hire?.role ?? 'seller', json ? () => {} : out);
+      const say = json ? () => {} : out;
       if (!hire) {
         const { text, order, line } = await orderAt(p, id);
         const opened = await p.sealed.openOrder({ line: text, order, intakeKeys: await p.announcer.keys(), isAllowed: true });
+        if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: 'seller', isTaken: false, line, text: opened.text, entries: [] }, null, 2)); return; }
         showLine(line, id);
         out('  It isn\'t taken. What the buyer writes here was sealed for this sovagent, and nobody has checked it for you.');
         showText('the order', opened.text);
@@ -128,25 +136,28 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
         if (!HASH.test(message)) throw new HireError('HIRE_VALUE', { field: 'message' });
         const e = await hire.find(message, { isHeldToo: true });
         if (!e) throw new HireError('HIRE_MESSAGE_NONE');
+        if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, entries: [dataOf(e)] }, null, 2)); return; }
         showEntry(e);
         out(`\nLet it through: j41-dispatcher sealed allow ${id} --message ${message}`);
         return;
       }
-      showLine(hire.facts(), id);
-      showText('the order', hire.orderText());
-      for (let after = 0, more = true; more;) {
-        const page = await hire.history({ after, limit: PAGE });
-        page.entries.forEach(showEntry);
-        more = page.more && page.next > after;
-        after = page.next;
-      }
+      const line = hire.facts();
+      if (!json) { showLine(line, id, hire.role); showText('the order', hire.orderText()); }
+      const entries = [];
+      if (hire.isAccepted) for await (const e of entriesOf(hire)) { entries.push(e); showEntry(e); }
+      else say(`\n${hire.role === 'buyer' ? 'The seller hasn\'t taken it yet, or their answer wasn\'t checked here yet.' : 'It has no messages yet.'}`);
+      const theirs = entries.filter((e) => e.by && e.by !== hire.role).flatMap((e) => e.files ?? []);
+      const saved = files === undefined ? null : await saveFiles(hire, theirs, files);
+      for (const f of saved ?? []) say(f.path ? `Saved ${f.path}` : `${plain(f.name)}: ${f.sentence}`);
+      if (json) out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, isTaken: hire.isAccepted, line, text: hire.orderText(), entries: entries.map(dataOf), ...(saved ? { saved } : {}) }, null, 2));
     },
 
     async allow({ id, agent, message }) {
       const p = await find(id, agent);
       if (message !== undefined) {
-        await needHire(p, id).allow(message);
-        out('It goes through. A running dispatcher hands it on at its next look.');
+        const hire = either(p, id);
+        await hire.allow(message);
+        out(hire.role === 'buyer' ? 'It goes through. The next look at this hire shows it.' : 'It goes through. A running dispatcher hands it on at its next look.');
         return;
       }
       await decide(p, id, 'allow');
@@ -159,6 +170,21 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
 
     approve: (o) => answerAsk(o, true),
     reject: (o) => answerAsk(o, false),
+
+    /** Tells the seller of a hire that was bought here that its keys are lost. It can't be taken back, so it is only done when a person says so. */
+    async 'keys-lost'({ id, agent, yes }) {
+      needId(id);
+      if (!agent) throw wrong('HIRE_VALUE', 'Name the sovagent that bought it: --agent <id>');
+      const p = needParts(agent);
+      const job = await jobAt(p, id);
+      if (!job?.sealed || job.buyerVerusId !== p.sealed.me.iAddress) throw wrong('HIRE_UNKNOWN', 'This sovagent didn\'t buy a sealed hire with this number.');
+      if (!yes && !await askYes('\n  The seller is told that the keys of this hire are lost here. From then on nothing can be read or written in it from this side, also if the folder comes back.\n  Tell them? (y/N) ')) {
+        out('Nothing was sent.');
+        return;
+      }
+      await p.sealed.lose({ ref: job.jobHash, jobId: id });
+      out('The seller knows it now. The hire can still be accepted, disputed and refunded, without words (--without-keys).');
+    },
 
     async 'take-over'({ id, yes }) {
       needParts(id);
@@ -182,6 +208,18 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
 
   async function answerAsk({ id, row, agent }, isYes) {
     const p = await find(id, agent);
+    const bought = p.sealed.byJob(id);
+    if (bought?.role === 'buyer') {
+      await p.buyer.catchUp(bought, await p.buyer.view(bought));
+      if (isYes) {
+        const { amount, currency } = await p.buyer.agree(bought, needId(row, 'request'));
+        out(`Agreed: ${amount} ${currency} more. Pay it: j41-dispatcher extend ${p.agentInfo.id} ${id} --request ${row}`);
+      } else {
+        await p.buyer.decline(bought, needId(row, 'request'));
+        out('Rejected: the seller doesn\'t get more money.');
+      }
+      return;
+    }
     const { amount, currency } = await p.seller.decideAsk(needHire(p, id), needId(row, 'request'), isYes);
     out(isYes ? `Approved: the buyer can pay ${amount} ${currency} for more work now.` : `Rejected: the buyer's ${amount} ${currency} for more work isn't taken.`);
   }

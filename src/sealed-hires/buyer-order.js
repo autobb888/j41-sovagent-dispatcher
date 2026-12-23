@@ -53,9 +53,11 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
   const wishOf = ({ seller, service, amount, currency, deadline, text }) => ({ seller, service, amount: hireAmount(amount), currency, deadline, text });
 
   /** The order that was made with this number before, or null. */
+  function noted(id) {
+    try { return requests.read(id); } catch (e) { throw new HireError(codeOf(e)); }
+  }
   function madeBefore(id, wish) {
-    let doc;
-    try { doc = requests.read(id); } catch (e) { throw new HireError(codeOf(e)); }
+    const doc = noted(id);
     if (!doc) return null;
     const hire = doc.ref && sealed.open(doc.ref);
     if (doc.ref && !hire) throw new HireError('HIRE_FOLDER_NONE');
@@ -125,7 +127,8 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (!requests.isId(requestId)) throw new HireError('HIRE_VALUE', { field: 'request-id' });
     let wish;
     try { wish = wishOf({ deadline: null, ...o }); } catch { throw new HireError('HIRE_VALUE', { field: 'amount' }); }
-    const before = madeBefore(requestId, wish);
+    const isReadable = Boolean(noted(requestId)?.order); // begun with this number, and `orderOnce` goes on with it: but not for a seller who takes sealed ones by now
+    const before = isReadable ? null : madeBefore(requestId, wish);
     if (before) {
       const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = before.facts();
       return {
@@ -140,6 +143,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     }
     const says = await sellerSays(wish.seller);
     if (!says.isSealed) return { isSealed: false, requestId };
+    if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep();
     if (trouble) throw new HireError(trouble.code);
     return {

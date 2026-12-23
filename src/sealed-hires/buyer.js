@@ -76,6 +76,8 @@ function createBuyer(o) {
     ...does,
     openDispute: open,
     paying,
+    /** The extension that was asked for with this number of the caller's, or null. */
+    askedAs: (hire, id) => hire.kept().steps?.[id]?.rowId ?? null,
     asks: (hire) => asks.open(hire),
     /** Yes to what the seller asks for. Gives what is paid for it, see asks.js. */
     agree: (hire, rowId) => asks.agree(hire, rowId),
