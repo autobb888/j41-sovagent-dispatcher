@@ -54,6 +54,19 @@ test('a message goes to the model once, and counts as taken only when it is on t
   assert.deepEqual((await door.client.getChatMessages('job-1')).data.map((m) => m.id), ['c1']);
 });
 
+test('it says that it has a message after its log is on the disk itself, and not before', { skip: process.platform !== 'linux' }, async (t) => {
+  const w = setUp(t);
+  w.open();
+  const did = [];
+  const { fsyncSync, renameSync } = fs;
+  t.after(() => Object.assign(fs, { fsyncSync, renameSync }));
+  fs.fsyncSync = (fd) => { did.push(path.basename(fs.readlinkSync(`/proc/self/fd/${fd}`))); return fsyncSync(fd); };
+  fs.renameSync = (from, to) => { did.push(path.basename(to)); return renameSync(from, to); };
+  await w.way.give({ key: 'c1', message: w.chat('Which tense?') });
+  const [log, has] = [did.indexOf('hire-log.jsonl'), did.indexOf('has.json')];
+  assert.ok(log >= 0 && has > log, did.join(' '));
+});
+
 test('what came before the model was up waits for it, in its order', async (t) => {
   const w = setUp(t);
   const door = w.open({ listen: false });

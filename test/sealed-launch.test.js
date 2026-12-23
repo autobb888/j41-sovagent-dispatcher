@@ -83,6 +83,7 @@ test('"local" needs its own permission; there it has a home of its own and nothi
   process.env.J41_KEYS_PASSPHRASE = 'secret';
   t.after(() => { delete process.env.J41_KEYS_PASSPHRASE; });
   const box = await launch({ hire: HIRE, work, way: work });
+  t.after(() => box.end());
   const file = path.join(work, 'env.json');
   for (let i = 0; i < 400 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await new Promise((go) => { setTimeout(go, 20); });
   const env = JSON.parse(fs.readFileSync(file, 'utf8'));

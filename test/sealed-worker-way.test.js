@@ -115,7 +115,7 @@ test('an ask in another form gets a code and nothing else, and what comes after 
   w.ask(wrong.length + 1, { what: 'say', id: 'good', text: 'Good.' });
   w.go();
   await until(() => w.done(wrong.length + 1));
-  wrong.forEach((ask, i) => assert.ok(['WORKER_ASK_WRONG', 'WORKER_FOLDER_WRONG'].includes(w.done(i + 1)?.code), String(JSON.stringify(ask)).slice(0, 80)));
+  wrong.forEach((ask, i) => assert.equal(w.done(i + 1)?.code, i < wrong.length - 1 ? 'WORKER_ASK_WRONG' : 'WORKER_FOLDER_WRONG', String(JSON.stringify(ask)).slice(0, 80))); // the last one is too large to be read
   assert.deepEqual(w.did, [['answer', { id: 'good', text: 'Good.' }]]);
   assert.equal(w.said.length, 2, 'each kind is said once, and none of its words');
   assert.ok(!/hello|passwd|secret/.test(w.said.join()));

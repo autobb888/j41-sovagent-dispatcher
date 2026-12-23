@@ -175,7 +175,7 @@ test('workers of an earlier run that can\'t be ended: no hire goes on beside the
   const job = await d.buy(d.sovagents[0], 'For one.');
   for (let i = 0; i < 3; i++) await d.poll();
   await until(() => d.lines.some((l) => l.includes('can\'t be ended')));
-  assert.deepEqual([job.accepted, d.lines.filter((l) => l.includes('can\'t be ended')).length, d.lines.join().includes('docker.sock')], [false, 1, false]);
+  assert.deepEqual([job.accepted, d.service.list(), d.lines.filter((l) => l.includes('can\'t be ended')).length, d.lines.join().includes('docker.sock')], [false, [], 1, false]);
   isStuck = false;
   await d.poll();
   await until(() => job.accepted);

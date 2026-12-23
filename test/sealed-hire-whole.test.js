@@ -82,6 +82,16 @@ test('the greeting, an answer and a remark: what the model is told about a messa
   assert.equal(s.model.prompts.some((p) => p.messages.some((m) => /iG7ZSCg9kuVmTwhCG249vVzt1YyNkM4qqW|j41\.example/.test(m.content))), false);
 });
 
+test('SovGuard isn\'t sure about the order and about a message: the model is told to be careful, beside the words and not in the buyer\'s name', async (t) => {
+  const s = await createWorkScene(t, { sellerLooks: async () => ({ result: 'flagged', code: 'suspicious' }) });
+  const h = await s.works('Translate this.');
+  await h.hears('Answer to: Translate this.');
+  await h.buyer.say({ id: '1', kind: 'chat', text: 'One more.' });
+  await h.hears('One more.');
+  assert.match(s.model.prompts[0].messages[0].content, /is not sure that the text of this job is harmless/);
+  assert.match(s.model.prompts.find((p) => p.asked.includes('One more.')).asked, /^\(A remark of the program, not of the buyer\. .*not sure that this message is harmless/);
+});
+
 test('more money: the worker asks when its tokens are nearly gone, and goes on when it is paid', async (t) => {
   const s = await createWorkScene(t, { env: {
     J41_LLM_MODEL: 'gpt-4.1', J41_VRSC_USD_RATE: '0.0001', J41_VRSC_USD_RATE_AT: String(Date.now()), J41_VRSC_RATE_MAX_AGE_MS: '3600000', J41_BUDGET_SPEND_FRACTION: '0.5', J41_BUDGET_WARNING_PERCENT: '50',
@@ -131,7 +141,7 @@ test('the dispatcher stops and starts again in the middle: the hire goes on, and
   await h.buyer.say({ id: '2', kind: 'chat', text: 'While it was away.' });
   await h.hears('While it was away.');
   await h.hears('Slowly, please.');
-  assert.deepEqual([s.model.asked('Slowly'), s.model.asked('Translate this.'), s.boxes.length], [1, s.model.asked('Translate this.'), 2]);
+  assert.deepEqual([s.model.asked('Slowly'), s.model.asked('Translate this.'), s.boxes.length], [1, 1, 2]);
   const texts = await h.texts();
   assert.equal(texts.length, new Set(texts).size, texts.join(' / '));
   await h.ends();
