@@ -59,6 +59,10 @@ const SENTENCES = {
   HIRE_REFUND_DIFFERS: 'What Junction41 says about the refund isn\'t what this sovagent agreed to. Nothing is paid until you have looked at it',
   WORKER_NOT_STARTED: 'The worker for this hire didn\'t start. It is tried again',
   WORKER_ENDED: 'The worker for this hire ended before the work was done. It is started again',
+  WORKER_STUCK: 'The worker for this hire took nothing for minutes, so it was ended. It is started again',
+  WORKER_ASK_WRONG: 'The worker for this hire asked for something in a form that isn\'t taken. It got nothing for that, and the hire goes on',
+  WORKER_FOLDER_WRONG: 'In the folder of this hire\'s worker lies something else than a plain file, or one that is too large. It isn\'t read',
+  HIRE_NO_JAILBOX: 'A sealed hire has no JailBox: all that goes through a JailBox passes Junction41 readable. The buyer can send files in the hire',
   // Messages
   HIRE_ID_USED: 'This number was used for another message of this hire. Nothing was sent',
   HIRE_NOT_SENT_YET: 'It is sealed and kept, but Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',

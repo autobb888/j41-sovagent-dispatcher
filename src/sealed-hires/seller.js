@@ -211,7 +211,13 @@ function createSeller({
     if (!hasRoom()) { s.stage = 'queued'; tell(s, 'queued', 'paid. It begins when a place for a worker is free.'); return; }
     const facts = hire.facts();
     const isAgain = Boolean(hire.kept().hasWorked);
-    const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, kick: () => { kick(s); }, gone: () => { if (s.ends) { s.ends = null; later(s, new HireError('WORKER_ENDED')); } } });
+    const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, kick: () => { kick(s); }, gone: ({ code = 'WORKER_ENDED' } = {}) => {
+        if (!s.ends) return;
+        s.ends = null;
+        const { round: at, delivery } = hire.kept();
+        // After a delivery it may leave. What the buyer sends back later starts another one.
+        if (delivery?.round === at?.no) kick(s); else later(s, new HireError(code));
+      } });
     try {
       s.ends = await startWork({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
@@ -280,7 +286,7 @@ function createSeller({
       }
     } else s.stage = status;
     const isResting = status === 'paused';
-    if (s.ends && isResting !== Boolean(s.isResting)) { await s.ends.step({ key: `${isResting ? 'rest' : 'go-on'}`, what: isResting ? 'paused' : 'resumed' }); }
+    if (s.ends && isResting !== Boolean(s.isResting)) { await s.ends.step({ key: `${isResting ? 'rest' : 'go-on'}-${now()}`, what: isResting ? 'paused' : 'resumed' }); }
     s.isResting = isResting;
     const { endsAt = null, minutes = null } = job.session ?? {};
     if (s.ends && endsAt !== s.endsAt && Number.isFinite(Date.parse(endsAt))) {
@@ -361,7 +367,10 @@ function createSeller({
           if (asks.isReason(kind)) await asks.keep(hire, m);
           if (kind === 'rejection_reason') await hire.change((kept) => { (kept.rejections ??= {})[about.delivery] ??= { no, commit }; });
           if (FOR_WORKER.has(kind)) {
-            const { at, ts, text, files, hash, unseen, missing, repeated, flagged } = m;
+            const { at, ts, text, hash, unseen, missing, repeated, flagged } = m;
+            // What opens a file stays here: whoever does the work gets the file, and no key.
+            if (m.files?.length) await hire.change((kept) => { for (const f of m.files) (kept.files ??= {})[f.stored] = f; });
+            const files = m.files?.map(({ stored, name, type, size }) => ({ stored, name, type, size }));
             await inboxOf(hire).put({ no, key: commit, message: { no, at, ts, kind, text, about, files, hash, commit, unseen, missing, repeated, flagged } });
           }
           if (kind === 'dispute_reason' && s) say(s, `the buyer wrote why they opened a dispute. Read it: j41-dispatcher sealed show ${s.jobId}`);

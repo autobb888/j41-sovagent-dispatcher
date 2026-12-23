@@ -1,0 +1,270 @@
+'use strict';
+/**
+ * The dispatcher's end of the way to the worker of one sealed hire (../sealed-way.js says what lies where).
+ *
+ *   start(facts)      the folders, and hire.json for a worker that begins now
+ *   give(item)        a message or a step: resolves when the worker has it on its disk
+ *   run(), halt()     what the worker asks for is done, as it comes, through the desk (desk.js); `halt` resolves after one last look
+ *   clear()           the hire is over: nothing of it stays here
+ *
+ * What the worker writes is checked before anything is done with it: its form, its size, how much of it. What it calls a file is a
+ * word, and never a path. An ask that isn't as it has to be gets a code for an answer, and the hire goes on.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { isFileName, isFileType } = require('@junction41/sovagent-sdk/dist/sealed-hire/manifest.js');
+const { ifThere, makeFolder, replace } = require('../disk-files');
+const { fileOf, LIMITS, NUMBER_MAX, numberOf, WAY, WORK } = require('../sealed-way');
+const { HireError, SENTENCES, codeOf } = require('./errors');
+const { isObject } = require('./folder');
+const { fateOf, waitOf } = require('./junction41');
+const { theirFolder } = require('./their-folder');
+
+const TO_SEND = 'to-send';
+const LOOK_MS = 300;
+/** Whoever takes nothing for so long is stuck: a worker looks every second, whatever its model does. */
+const STUCK_MS = 3 * 60_000;
+const AGAIN_MS = { first: 5000, most: 5 * 60_000 };
+const MINUTE = 60_000;
+
+/** What a worker may say about itself. The sentence is ours: no word of its own gets into a log. */
+const NOTES = {
+  MODEL_AWAY: 'the model doesn\'t answer. It is tried again',
+  BUDGET_USED: 'the tokens of this hire are used up. It waits for the buyer, or delivers what there is',
+  CANARY: 'an answer had a part of its own instructions in it, so it wasn\'t sent',
+  FILE_AWAY: 'a file of the buyer isn\'t here yet',
+  FAILED: 'it couldn\'t do its work, and says so to the buyer',
+  REWORKS_USED: 'the buyer wants more reworks than the terms allow. Answer them: this needs you',
+};
+
+/** These may go later, though the desk has a code of its own for them. */
+const LATER = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG', 'HIRE_BUSY', 'HIRE_NOT_ACCEPTED', 'HIRE_FILE_WAITS', 'HIRE_FILE_ABSENT', 'SOVGUARD_NOT_CHECKED', 'SOVGUARD_STOPPED', 'HIRE_DISK']);
+const isForGood = (e) => (e?.name === 'SealedHireError' || e?.name === 'HireError' ? !LATER.has(e.code) : !e?.syscall && fateOf(e) !== 'later');
+
+const ID = /^[\x21-\x7e]{1,120}$/;
+const STORED = /^[0-9a-f]{32}$/;
+const AMOUNT = /^(?=.*[1-9])\d{1,9}(?:\.\d{1,8})?$/;
+const isCount = (v, most = 1e12) => Number.isInteger(v) && v >= 0 && v <= most;
+const isText = (v, most) => typeof v === 'string' && v.trim() !== '' && Buffer.byteLength(v) <= most;
+
+/** Each ask with its fields. All of them have to be there and to fit, and there may be no others. */
+const FORMS = {
+  say: { id: (v) => typeof v === 'string' && ID.test(v), text: (v) => isText(v, LIMITS.text) },
+  file: { stored: (v) => typeof v === 'string' && STORED.test(v) },
+  deliver: { round: (v) => isCount(v, 1000) && v > 0, text: (v) => isText(v, LIMITS.text), files: (v) => Array.isArray(v) && v.length <= LIMITS.files && v.every(isFile) },
+  more: { id: (v) => typeof v === 'string' && ID.test(v), amount: (v) => typeof v === 'string' && AMOUNT.test(v), tokens: (v) => v === null || isCount(v, 1e9), why: (v) => isText(v, LIMITS.why) },
+  pause: {},
+  usage: { promptTokens: isCount, completionTokens: isCount, totalTokens: isCount, llmCalls: isCount },
+  note: { code: (v) => Object.hasOwn(NOTES, String(v)) },
+};
+const hasOnly = (o, keys) => isObject(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
+const isFile = (f) => hasOnly(f, ['name', 'type']) && isFileName(f.name) && isFileType(f.type);
+
+/** What the worker asks, or an error for what is no ask. */
+function readAsk(bytes) {
+  let ask = null;
+  try { ask = JSON.parse(bytes.toString('utf8')); } catch { /* none */ }
+  const form = isObject(ask) && Object.hasOwn(FORMS, String(ask.what)) ? FORMS[ask.what] : null;
+  if (!form || !hasOnly(ask, ['what', ...Object.keys(form)]) || !Object.entries(form).every(([k, fits]) => fits(ask[k]))) throw new HireError('WORKER_ASK_WRONG');
+  return ask;
+}
+
+/**
+ * @param {object} o
+ * @param {string} o.dir - the hire's folder
+ * @param {object} o.sealed - its desk
+ * @param {(line: string) => void} o.say - a line about this hire for the log
+ * @param {() => void} [o.onStuck]
+ */
+function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookMs = LOOK_MS, stuckMs = STUCK_MS }) {
+  const ours = path.join(dir, WAY);
+  const root = path.join(dir, WORK);
+  const theirs = theirFolder(root);
+  const at = (...parts) => path.join(ours, ...parts);
+  const nap = () => new Promise((go) => { setTimeout(go, lookMs); });
+  const numbersIn = (folder) => (ifThere(() => fs.readdirSync(folder)) ?? []).map(numberOf).filter((n) => n !== null).sort((a, b) => a - b);
+  const drop = (...parts) => fs.rmSync(at(...parts), { force: true });
+
+  let last = 0; // the number of the newest item
+  const lying = new Map(); // key -> number of an item that the worker hasn't taken yet
+  let isOver = false;
+  let running = null;
+  const waits = new Map(); // number of an ask -> { until, tries }
+  const beside = new Map(); // number -> a file that is fetched now
+  const asked = []; // when the last asks were looked at
+  const told = new Set();
+  const tell = (code, more = '') => { if (!told.has(code)) { told.add(code); say(`${code}: ${SENTENCES[code]}.${more}`); } };
+
+  /** What the worker says it has, or 0. */
+  function has() {
+    try {
+      const n = JSON.parse(theirs.read([], 'has.json', 100)?.toString('utf8') ?? '{}')?.n;
+      return isCount(n, last) ? n : 0;
+    } catch (e) {
+      if (e.code === 'WORKER_FOLDER_WRONG') tell(e.code);
+      return 0;
+    }
+  }
+
+  async function give({ key, ...item }) {
+    let n = lying.get(key);
+    if (!n) {
+      if (last >= NUMBER_MAX) throw new HireError('WORKER_STUCK');
+      n = last + 1;
+      replace(at('last.json'), JSON.stringify({ n })); // before the item: a number is never used twice
+      last = n;
+      replace(at('items', fileOf(n)), JSON.stringify({ n, key, ...item }));
+      lying.set(key, n);
+    }
+    for (const from = now(); has() < n; await nap()) {
+      if (isOver) throw new HireError('WORKER_ENDED');
+      if (now() - from > stuckMs) { onStuck(); throw new HireError('WORKER_STUCK'); }
+    }
+    drop('items', fileOf(n));
+    lying.delete(key);
+  }
+
+  // ── what the worker asks for ────────────────────────────────────────────────
+
+  /** Its files, copied out of its folder once: what is sealed later is the copy, whatever it does with its own. */
+  async function copied(n, files) {
+    const folder = path.join(dir, TO_SEND);
+    makeFolder(folder);
+    const list = path.join(folder, fileOf(n));
+    const places = files.map((f, i) => ({ path: path.join(folder, `${n}-${i}`), name: f.name, type: f.type }));
+    if (fs.existsSync(list)) return places;
+    let bytes = 0;
+    for (const [i, { path: to }] of places.entries()) bytes += (await theirs.copy(['send'], `${n}-${i}`, to, LIMITS.bytes - bytes)).size;
+    replace(list, '{}');
+    return places;
+  }
+  const dropCopies = (n) => {
+    const folder = path.join(dir, TO_SEND);
+    for (const name of ifThere(() => fs.readdirSync(folder)) ?? []) if (name === fileOf(n) || name.startsWith(`${n}-`)) fs.rmSync(path.join(folder, name), { force: true });
+  };
+
+  /** Each gives { isDone, result }. Not done: it is asked for once more, `laterMs` from now. */
+  const DO = {
+    async say({ id, text }) { await sealed.answer({ id, text }); return { isDone: true }; }, // kept is enough: then it goes by itself
+    async file({ stored }) {
+      const into = at('files');
+      makeFolder(into);
+      const { size } = await sealed.getFile({ stored, into });
+      return { isDone: true, result: { stored, size } };
+    },
+    async deliver({ round, text, files }, n) {
+      if (round !== sealed.round()) throw new HireError('WORKER_ASK_WRONG');
+      const is = await sealed.deliver({ text, files: files.length ? await copied(n, files) : [] });
+      if (is.isDone) dropCopies(n);
+      return is;
+    },
+    more: ({ id, amount, tokens, why }) => sealed.askMore({ id, amount, tokens, why }),
+    async pause() { await sealed.pause(); return { isDone: true }; },
+    async usage({ what: _, ...counts }) { await sealed.usage(counts); return { isDone: true }; },
+    async note({ code }) { say(`its worker says that ${NOTES[code]}.`); return { isDone: true }; },
+  };
+
+  const finish = (n, code, result = {}) => { replace(at('done', fileOf(n)), JSON.stringify({ n, code, ...result })); waits.delete(n); };
+
+  /** One ask. False when it has to come again: what comes behind it waits then too. */
+  async function handle(n) {
+    let ask = null;
+    try {
+      const bytes = theirs.read(['asks'], fileOf(n), LIMITS.ask);
+      if (!bytes) return true; // it took it back
+      ask = readAsk(bytes);
+      const is = await DO[ask.what](ask, n);
+      if (is.isDone) { finish(n, is.code ?? null, is.result); return true; }
+      return again(n, is.laterMs);
+    } catch (e) {
+      if (!isForGood(e)) return again(n, waitOf(e));
+      if (e.code === 'WORKER_ASK_WRONG' || e.code === 'WORKER_FOLDER_WRONG') tell(e.code);
+      else say(`${codeOf(e)}: what its worker wanted (${ask.what}) can't be done. ${SENTENCES[codeOf(e)] ?? ''}`);
+      dropCopies(n);
+      finish(n, codeOf(e));
+      return true;
+    }
+  }
+  function again(n, laterMs) {
+    const tries = (waits.get(n)?.tries ?? 0) + 1;
+    waits.set(n, { tries, until: now() + Math.max(1000, Math.min(laterMs ?? AGAIN_MS.first * 2 ** (tries - 1), AGAIN_MS.most)) });
+    return false;
+  }
+
+  /** The numbers of the asks that lie there and aren't done. What was done and is gone from the worker's folder is forgotten here. */
+  function open() {
+    const lie = theirs.names(['asks'], (name) => numberOf(name) !== null).map(numberOf);
+    const done = new Set(numbersIn(at('done')));
+    for (const n of done) {
+      if (lie.includes(n)) continue;
+      const { stored } = JSON.parse(fs.readFileSync(at('done', fileOf(n)), 'utf8'));
+      if (stored) drop('files', stored); // it has its own copy
+      drop('done', fileOf(n));
+    }
+    return lie.filter((n) => !done.has(n));
+  }
+
+  const isFull = () => { while (asked.length && asked[0] <= now() - MINUTE) asked.shift(); return asked.length >= LIMITS.asksInAMinute; };
+
+  /** One look at all that lies there. A file is fetched beside the rest: it may take minutes, and an answer doesn't wait for it. */
+  async function look() {
+    for (const n of open()) {
+      if (beside.has(n)) continue;
+      const wait = waits.get(n);
+      const isFetch = wait?.isFetch ?? isFileAsk(n);
+      if (wait?.until > now()) { if (isFetch) continue; return; }
+      if (isFull()) return;
+      asked.push(now());
+      if (isFetch) {
+        beside.set(n, handle(n).then((isDone) => { if (!isDone) waits.get(n).isFetch = true; }).finally(() => { beside.delete(n); }));
+        continue;
+      }
+      if (!await handle(n)) return;
+    }
+  }
+  function isFileAsk(n) {
+    try { return readAsk(theirs.read(['asks'], fileOf(n), LIMITS.ask)).what === 'file'; } catch { return false; }
+  }
+
+  async function lookSafely() {
+    try { await look(); } catch (e) { tell(codeOf(e, 'HIRE_DISK')); }
+  }
+
+  return {
+    /** The folders of a worker that starts now. What an earlier one asked for still counts. */
+    start(facts) {
+      isOver = false;
+      for (const folder of [root, ours, at('items'), at('done'), at('files')]) makeFolder(folder);
+      last = ifThere(() => JSON.parse(fs.readFileSync(at('last.json'), 'utf8')).n) ?? 0;
+      for (const n of numbersIn(at('items'))) drop('items', fileOf(n)); // each of them comes again, with its key
+      lying.clear();
+      replace(at('hire.json'), JSON.stringify(facts));
+      return { work: root, way: ours };
+    },
+    give,
+    run() {
+      running ??= (async () => {
+        while (!isOver) { await lookSafely(); if (!isOver) await nap(); }
+      })();
+    },
+    /** The worker has ended. All that it asked for and that can be done now is done before this resolves. */
+    async halt() {
+      isOver = true;
+      await running;
+      running = null;
+      await lookSafely();
+      await Promise.all(beside.values());
+    },
+    /** Does something of it still wait to be done? */
+    isWaiting: () => { try { return open().length > 0; } catch { return false; } },
+    clear() { clearWork(dir); },
+  };
+}
+
+/** Everything that a worker had of a hire. */
+function clearWork(dir) {
+  for (const name of [WORK, WAY, TO_SEND]) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+}
+const hasWork = (dir) => [WORK, WAY, TO_SEND].some((name) => fs.existsSync(path.join(dir, name)));
+
+module.exports = { createWay, clearWork, hasWork, NOTES };

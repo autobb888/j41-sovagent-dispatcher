@@ -1,0 +1,249 @@
+'use strict';
+/** The dispatcher's end of the way to the worker of a sealed hire. The worker here is this test: it writes what a worker could write, good and bad. */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createWay, clearWork, hasWork } = require('../src/sealed-hires/worker-way');
+const { HireError } = require('../src/sealed-hires/errors');
+const { fileOf } = require('../src/sealed-way');
+
+const isCode = (code) => (e) => e.code === code;
+const until = async (is, ms = 3000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
+const STORED = 'ab'.repeat(16);
+
+function setUp(t, desk = {}, more = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-way-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const w = { dir, did: [], said: [], stuck: 0, clock: 1_000_000 };
+  const note = (what, result = { isDone: true }) => async (x) => { w.did.push([what, x]); return result; };
+  w.sealed = {
+    round: () => 1, answer: note('answer', { sent: true }), deliver: note('deliver'), askMore: note('askMore'), pause: note('pause'), usage: note('usage'),
+    getFile: async ({ stored, into }) => { w.did.push(['getFile', stored]); fs.writeFileSync(path.join(into, stored), 'words'); return { path: path.join(into, stored), name: 'a', type: 'text/plain', size: 5 }; },
+    ...desk,
+  };
+  w.make = () => createWay({ dir, sealed: w.sealed, say: (line) => w.said.push(line), onStuck: () => { w.stuck += 1; }, lookMs: 5, ...more });
+  w.end = w.make();
+  t.after(() => w.end.halt());
+  const { work, way } = w.end.start({ v: 1, text: 'Translate this.' });
+  const inWork = (...p) => path.join(work, ...p);
+  w.has = (n) => fs.writeFileSync(inWork('has.json'), JSON.stringify({ n }));
+  w.ask = (n, ask) => { fs.mkdirSync(inWork('asks'), { recursive: true }); fs.writeFileSync(inWork('asks', fileOf(n)), typeof ask === 'string' ? ask : JSON.stringify(ask)); };
+  w.take = (n) => fs.rmSync(inWork('asks', fileOf(n)));
+  w.file = (name, content) => { fs.mkdirSync(inWork('send'), { recursive: true }); fs.writeFileSync(inWork('send', name), content); };
+  w.done = (n) => { try { return JSON.parse(fs.readFileSync(path.join(way, 'done', fileOf(n)), 'utf8')); } catch { return null; } };
+  w.items = () => fs.readdirSync(path.join(way, 'items')).sort();
+  w.go = () => w.end.run();
+  return Object.assign(w, { way, inWork });
+}
+
+test('an item is given once the worker says that it has it, and not sooner; both folders are closed to others', async (t) => {
+  const w = setUp(t);
+  let isGiven = false;
+  const given = w.end.give({ key: 'c1', message: { text: 'hello' } }).then(() => { isGiven = true; });
+  await until(() => w.items().length === 1);
+  await new Promise((go) => { setTimeout(go, 40); });
+  assert.equal(isGiven, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.way, 'items', fileOf(1)), 'utf8')), { n: 1, key: 'c1', message: { text: 'hello' } });
+  for (const folder of ['worker', 'for-worker']) assert.equal(fs.statSync(path.join(w.dir, folder)).mode & 0o777, 0o700);
+  w.has(1);
+  await given;
+  assert.deepEqual(w.items(), []);
+});
+
+test('the same item again while the first still lies there is the same one, and after a restart it gets a new number', async (t) => {
+  const w = setUp(t);
+  const both = [w.end.give({ key: 'c1', message: {} }), w.end.give({ key: 'c1', message: {} })];
+  await until(() => w.items().length > 0);
+  assert.equal(w.items().length, 1);
+  const again = w.make(); // the dispatcher was killed and starts anew
+  again.start({ v: 1 });
+  assert.deepEqual(w.items(), []);
+  const given = again.give({ key: 'c1', message: {} });
+  await until(() => w.items().length === 1);
+  assert.deepEqual(w.items(), [fileOf(2)]);
+  w.has(2);
+  await given;
+  await w.end.halt();
+  await Promise.allSettled(both);
+});
+
+test('what the worker says it has counts only as far as something was given', async (t) => {
+  const w = setUp(t, {}, { stuckMs: 40 });
+  for (const wrong of [{ n: 99 }, { n: '1' }, { n: 1.5 }, { n: -1 }, [1], null]) {
+    fs.writeFileSync(w.inWork('has.json'), JSON.stringify(wrong));
+    await assert.rejects(w.end.give({ key: 'c1', message: {} }), isCode('WORKER_STUCK'), JSON.stringify(wrong));
+  }
+  assert.equal(w.stuck, 6);
+});
+
+test('what it asks for is done in its order, once, and the traces go when it has taken the answer', async (t) => {
+  const w = setUp(t);
+  w.go();
+  w.ask(1, { what: 'say', id: 'm1-1', text: 'One.' });
+  w.ask(2, { what: 'more', id: 'x', amount: '0.5', tokens: 900, why: 'It is long.' });
+  w.ask(3, { what: 'usage', promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1 });
+  w.ask(4, { what: 'pause' });
+  await until(() => w.done(4));
+  assert.deepEqual(w.did, [['answer', { id: 'm1-1', text: 'One.' }], ['askMore', { id: 'x', amount: '0.5', tokens: 900, why: 'It is long.' }], ['usage', { promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1 }], ['pause', undefined]]);
+  assert.deepEqual(w.done(1), { n: 1, code: null });
+  await new Promise((go) => { setTimeout(go, 40); });
+  assert.equal(w.did.length, 4);
+  w.take(1);
+  await until(() => !w.done(1));
+  assert.ok(w.done(2));
+});
+
+test('an ask in another form gets a code and nothing else, and what comes after it goes on', async (t) => {
+  const w = setUp(t);
+  const text = 'x';
+  const wrong = [
+    'no json', '[]', 'null', '7', {}, { what: 'constructor' }, { what: 'toString' }, { what: 'say' }, { what: 'say', id: 'a', text: '' }, { what: 'say', id: 'a', text: '  \n' }, { what: 'say', id: 'a b', text },
+    { what: 'say', id: 'a'.repeat(121), text }, { what: 'say', id: ['a'], text }, { what: 'say', id: 'a', text: ['x'] }, { what: 'say', id: 'a', text, waitMs: 1e9 }, { what: 'say', id: 'a', text: 'é'.repeat(30_001) },
+    { what: 'file', stored: '../../keys.json' }, { what: 'file', stored: STORED.toUpperCase() }, { what: 'file', stored: [STORED] },
+    { what: 'file', stored: STORED, into: '/tmp' }, { what: 'end', why: 'x' }, { what: 'answer', action: 'refund' }, { what: 'note', code: 'the buyer said hello' }, { what: 'note', code: 'FAILED', text },
+    { what: 'more', id: 'a', amount: 1, tokens: null, why: 'x' }, { what: 'more', id: 'a', amount: '0', tokens: null, why: 'x' }, { what: 'more', id: 'a', amount: '1e9', tokens: null, why: 'x' }, { what: 'more', id: 'a', amount: '-1', tokens: null, why: 'x' },
+    { what: 'more', id: 'a', amount: '1', tokens: -1, why: 'x' }, { what: 'more', id: 'a', amount: '1', tokens: 5, why: 'x'.repeat(2001) }, { what: 'more', id: 'a', amount: '1', why: 'x' },
+    { what: 'usage', promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: -1 }, { what: 'usage', promptTokens: '1', completionTokens: 2, totalTokens: 3, llmCalls: 1 }, { what: 'usage', promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1, model: 'secret' },
+    { what: 'deliver', round: 2, text, files: [] }, { what: 'deliver', round: 1, text, files: {} }, { what: 'deliver', round: 1, text, files: [{ name: '../x', type: 'a/b' }] }, { what: 'deliver', round: 1, text, files: [{ name: 'x', type: 'a/b', path: '/etc/passwd' }] },
+    { what: 'deliver', round: 1, text, files: Array.from({ length: 51 }, () => ({ name: 'x', type: 'a/b' })) }, JSON.stringify({ what: 'say', id: 'a', text }).padEnd(400_000, ' '),
+  ];
+  wrong.forEach((ask, i) => w.ask(i + 1, ask));
+  w.ask(wrong.length + 1, { what: 'say', id: 'good', text: 'Good.' });
+  w.go();
+  await until(() => w.done(wrong.length + 1));
+  wrong.forEach((ask, i) => assert.ok(['WORKER_ASK_WRONG', 'WORKER_FOLDER_WRONG'].includes(w.done(i + 1)?.code), String(JSON.stringify(ask)).slice(0, 80)));
+  assert.deepEqual(w.did, [['answer', { id: 'good', text: 'Good.' }]]);
+  assert.equal(w.said.length, 2, 'each kind is said once, and none of its words');
+  assert.ok(!/hello|passwd|secret/.test(w.said.join()));
+});
+
+test('no link and no pipe in its folder is followed or read, whichever part of the path it is', async (t) => {
+  const w = setUp(t);
+  const secret = path.join(w.dir, 'secret');
+  fs.mkdirSync(secret);
+  const ask = JSON.stringify({ what: 'say', id: 'of-another-hire', text: 'Their words.' });
+  fs.writeFileSync(path.join(secret, fileOf(1)), ask);
+  fs.writeFileSync(path.join(secret, '5-0'), 'a key');
+  w.go();
+
+  fs.symlinkSync(secret, w.inWork('asks'));
+  await new Promise((go) => { setTimeout(go, 40); });
+  fs.rmSync(w.inWork('asks'));
+
+  fs.mkdirSync(w.inWork('asks'));
+  fs.symlinkSync(path.join(secret, fileOf(1)), w.inWork('asks', fileOf(2)));
+  execFileSync('mkfifo', [w.inWork('asks', fileOf(3))]);
+  fs.mkdirSync(w.inWork('asks', fileOf(4)));
+  await until(() => w.done(4));
+  assert.deepEqual([2, 3, 4].map((n) => w.done(n).code), Array(3).fill('WORKER_FOLDER_WRONG'));
+
+  const deliver = { what: 'deliver', round: 1, text: 'Here.', files: [{ name: 'a', type: 'text/plain' }] };
+  fs.symlinkSync(secret, w.inWork('send')); // the folder is the link
+  w.ask(5, deliver);
+  await until(() => w.done(5));
+  fs.rmSync(w.inWork('send'));
+  fs.mkdirSync(w.inWork('send'));
+  fs.symlinkSync(path.join(secret, '5-0'), w.inWork('send', '6-0')); // the file is
+  w.ask(6, deliver);
+  await until(() => w.done(6));
+  w.ask(7, deliver); // and it isn't there at all
+  await until(() => w.done(7));
+  assert.deepEqual([5, 6, 7].map((n) => w.done(n).code), Array(3).fill('WORKER_FOLDER_WRONG'));
+
+  fs.writeFileSync(path.join(secret, 'has.json'), '{"n":1}');
+  fs.symlinkSync(path.join(secret, 'has.json'), w.inWork('has.json'));
+  let isGiven = false;
+  const given = w.end.give({ key: 'k', message: {} }).then(() => { isGiven = true; }, () => {});
+  await new Promise((go) => { setTimeout(go, 40); });
+  assert.deepEqual([isGiven, w.did], [false, []]);
+  assert.deepEqual(fs.readdirSync(path.join(w.dir, 'to-send')), []);
+  assert.deepEqual(fs.readdirSync(secret).length, 3, 'and nothing was deleted there');
+  await w.end.halt();
+  await given;
+});
+
+test('a delivery is copied once: what the worker does with its files after that changes nothing', async (t) => {
+  let isDone = false;
+  const seen = [];
+  const w = setUp(t, { deliver: async ({ text, files }) => { seen.push([text, files.map((f) => [f.name, f.type, fs.readFileSync(f.path, 'utf8')])]); return isDone ? { isDone: true } : { isDone: false, laterMs: 1 }; } });
+  w.file('1-0', 'the work');
+  w.file('1-1', 'more');
+  w.ask(1, { what: 'deliver', round: 1, text: 'Here.', files: [{ name: 'a.txt', type: 'text/plain' }, { name: 'b', type: 'a/b' }] });
+  w.go();
+  await until(() => seen.length === 1);
+  w.file('1-0', 'something else');
+  isDone = true;
+  await until(() => w.done(1));
+  const all = ['Here.', [['a.txt', 'text/plain', 'the work'], ['b', 'a/b', 'more']]];
+  assert.deepEqual(seen, [all, all]);
+  assert.deepEqual(fs.readdirSync(path.join(w.dir, 'to-send')), []);
+});
+
+test('the files of one delivery have a limit together, and nothing of what is over it stays', async (t) => {
+  const w = setUp(t);
+  for (const i of [0, 1]) { fs.mkdirSync(w.inWork('send'), { recursive: true }); fs.writeFileSync(w.inWork('send', `1-${i}`), ''); fs.truncateSync(w.inWork('send', `1-${i}`), 60 * 1024 * 1024); }
+  w.ask(1, { what: 'deliver', round: 1, text: 'Here.', files: [{ name: 'a', type: 'a/b' }, { name: 'b', type: 'a/b' }] });
+  w.go();
+  await until(() => w.done(1), 20_000);
+  assert.deepEqual([w.done(1).code, w.did, fs.readdirSync(path.join(w.dir, 'to-send'))], ['WORKER_FOLDER_WRONG', [], []]);
+});
+
+test('a file of the buyer: by its number only; while SovGuard holds it back answers go on', async (t) => {
+  let no = new HireError('SOVGUARD_NOT_CHECKED', { laterMs: 1 });
+  const w = setUp(t);
+  const { getFile } = w.sealed;
+  w.sealed.getFile = async (o) => { if (no) throw no; return getFile(o); };
+  w.go();
+  w.ask(1, { what: 'file', stored: STORED });
+  w.ask(2, { what: 'say', id: 'a', text: 'Hello.' });
+  await until(() => w.done(2));
+  assert.equal(w.done(1), null);
+  no = null;
+  await until(() => w.done(1));
+  assert.deepEqual(w.done(1), { n: 1, code: null, stored: STORED, size: 5 });
+  assert.equal(fs.readFileSync(path.join(w.way, 'files', STORED), 'utf8'), 'words');
+  w.take(1);
+  await until(() => !w.done(1));
+  assert.deepEqual(fs.readdirSync(path.join(w.way, 'files')), []);
+});
+
+test('what can\'t go now comes again and holds up what follows it; what can never go gets its code', async (t) => {
+  const errors = [Object.assign(new Error('x'), { statusCode: 503, laterMs: 1 }), new HireError('NO_CONNECTION', { laterMs: 1 })];
+  const w = setUp(t, { askMore: async (x) => { w.did.push(['askMore', x.id]); const e = errors.shift(); if (e) throw e; throw Object.assign(new Error('the buyer\'s words'), { code: 'EXTENSIONS_OFF', statusCode: 409 }); } });
+  w.go();
+  w.ask(1, { what: 'more', id: 'a', amount: '1', tokens: null, why: 'x' });
+  w.ask(2, { what: 'say', id: 'b', text: 'After it.' });
+  await until(() => w.done(2), 5000);
+  assert.deepEqual(w.did.map(([what]) => what), ['askMore', 'askMore', 'askMore', 'answer']);
+  assert.equal(w.done(1).code, 'EXTENSIONS_OFF');
+  assert.ok(!w.said.join().includes('words'));
+});
+
+test('more asks than a worker needs wait in its folder', async (t) => {
+  const clock = { at: 1_000_000 };
+  const w = setUp(t, {}, { now: () => clock.at });
+  for (let n = 1; n <= 200; n++) w.ask(n, { what: 'say', id: `a${n}`, text: 'x' });
+  w.go();
+  await until(() => w.did.length >= 120);
+  await new Promise((go) => { setTimeout(go, 60); });
+  assert.equal(w.did.length, 120);
+  clock.at += 61_000;
+  await until(() => w.did.length === 200);
+});
+
+test('halted: what the worker asked for before it ended is still done, and whoever waits for it hears that it ended', async (t) => {
+  const w = setUp(t);
+  w.go();
+  const given = assert.rejects(w.end.give({ key: 'k', message: {} }), isCode('WORKER_ENDED'));
+  w.ask(1, { what: 'say', id: 'last', text: 'Until later.' });
+  await w.end.halt();
+  await given;
+  assert.deepEqual(w.did, [['answer', { id: 'last', text: 'Until later.' }]]);
+  assert.equal(hasWork(w.dir), true);
+  clearWork(w.dir);
+  assert.deepEqual([hasWork(w.dir), fs.readdirSync(w.dir)], [false, []]);
+});

@@ -12,7 +12,7 @@
  *            asks once more and nothing goes twice. They give { isDone or sent, code, why, laterMs } and throw what can never go.
  *
  *   message(m)   resolves once the worker has it on its disk. { no, at, ts, kind: 'chat'|'file'|'end_reason'|'rejection_reason'|'dispute_reason', text, about,
- *                files, hash, commit, unseen, missing, repeated, flagged }. `commit` is its number: the same one may come twice. `unseen` > 0: when
+ *                files ({ stored, name, type, size }), hash, commit, unseen, missing, repeated, flagged }. `commit` is its number: the same one may come twice. `unseen` > 0: when
  *                they wrote it they hadn't seen the last messages from here, so it is no answer to those. `flagged`: SovGuard isn't sure about it
  *   step(e)      { key, what, … }, the same way: 'again' { round, by: 'rejected'|'rework' }, 'agreed' { by, amount, currency, tokens, id } not paid yet,
  *                'more' (the same, paid for), 'no_more' { id }, 'end' (the buyer ends it: bring what there is), 'paused', 'resumed', 'time' { endsAt, minutes }
@@ -30,8 +30,14 @@ function createDesk({ hire, steps, client, round, kick, gone }) {
     /** An answer or a question to the buyer. */
     answer: ({ id, text, waitMs }) => hire.say({ id: `chat-${need(id)}`, kind: 'chat', text, waitMs }),
     sendFiles: ({ id, files }) => hire.sendFiles({ id: `files-${need(id)}`, files }),
-    /** A file that a message named: it lies at `path` in `into` when this resolves, whole and checked. Never make a path of its `name`. */
-    getFile: ({ file, into }) => hire.getFile({ file, into }),
+    /** A file that a message named, by its `stored`: it lies at `path` in `into` when this resolves, whole and checked. Never make a path of its `name`. */
+    getFile: async ({ stored, into }) => {
+      const file = Object.hasOwn(hire.kept().files ?? {}, stored) ? hire.kept().files[stored] : null;
+      if (!file) throw new HireError('HIRE_FILE_NONE');
+      return hire.getFile({ file, into });
+    },
+    /** The round that is worked on: it goes with a delivery, so that one of an earlier round never counts for this one. */
+    round,
     /** The work is done: its text and its files, one delivery in each round. The files stay where they are until `isDone`. */
     deliver: ({ text, files = [] }) => take(`delivery-${round()}`, { what: 'delivery', round: round(), files, words: { kind: 'delivery', text } }),
     /** The worker needs more money to go on. When it is paid, `step({ what: 'more', id })` says so. */
@@ -41,7 +47,7 @@ function createDesk({ hire, steps, client, round, kick, gone }) {
     end: ({ why }) => take(`end-${round()}`, { what: 'end', words: why ? { kind: 'end_reason', text: why } : null }),
     /** The hire rests. Junction41 takes it at most three times. */
     pause: async () => { await client().pauseJob(hire.jobId); kick(); },
-    /** The worker ended without having been told to: it is started again. */
+    /** The worker ended without having been told to. Started again if there is work left, else when there is some. */
     gone,
     /** Counts only: { promptTokens, completionTokens, totalTokens, llmCalls }. The model isn't named to Junction41. */
     usage: async ({ promptTokens, completionTokens, totalTokens, llmCalls }) => { await client().request('POST', `/v1/jobs/${hire.jobId}/token-usage`, { promptTokens, completionTokens, totalTokens, llmCalls }); },
