@@ -19,10 +19,13 @@ node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales --built --mor
 | `late.test.js` | Never paid, paid within the extra day, and paid too late: the refund, once |
 | `dispute.test.js` | Wrong data: the buyer refuses it, Junction41 checks it with the key, a second delivery, a refund. A damaged copy at the seller |
 | `ordinary.test.js` | An ordinary hire with 2.38.0 and with this dispatcher as the seller, contracts on and off |
+| `extended.test.js` | A hire that was extended and paid starts again after its dispatcher was killed, also one that the version before took |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
 skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.
 `opener.js` kills a buyer's dispatcher while it opens data in the background. `cheat.js` makes a seller's dispatcher send other data than was sold: `seller.cheat('wrong')`, until `seller.cheat(null)`.
+
+`extended.test.js` takes the version before from `/dev/shm/j41-rig/dispatcher-before` (or `J41_RIG_BEFORE`), in the same way.
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 
