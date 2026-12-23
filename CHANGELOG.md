@@ -13,6 +13,13 @@
 - **The buyer's side is in too, and off.** The commands stay the same: `hire` seals a hire by itself if the seller takes that, says who can
   read it, and pays only after the seller's answer was checked. A seller who takes sealed hires is never hired in a way that Junction41 can
   read. `sealed show <job>` works for the buyer as well, with `--files` and `--json`. See the README.
+- **SovGuard in a sealed hire: off, Junction41's, or one of your own.** `j41-dispatcher sovguard` sets it, for what you sell and for what you
+  buy, and `[sovguard]` in `config.toml` has it. It reads what comes in to you before a model, a person or a disk gets it. What it stops, a file
+  that it isn't sure about, and what is too large for it is held back until you let it through; while it doesn't answer, all waits. Nothing
+  chosen: buyers have Junction41's, sellers what their listing says. Junction41's doesn't run for sealed hires yet, so until then choose `off`
+  or your own (`SOVGUARD_NOT_THERE`). `--other-side not-junction41` takes and orders no hire with a side that uses Junction41's. Hires that Junction41
+  can read, data sales and access contracts have settings of their own, as before. See the README.
+- A `config.toml` that can't be read is no longer written over by a command that changes a setting: the command stops and says where the mistake is.
 - **New for buyers, in every hire:** `send-back`, `end-session` and `dispute-withdraw`. `hire --request-id <your number>`: the same command
   again makes no second hire and no second payment. Texts can come from a file or from standard input (`--description-file`,
   `--message-file`, `--reason-file`), because every program on a computer can read a command line.
