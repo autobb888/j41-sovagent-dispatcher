@@ -112,6 +112,7 @@ class MCPExecutor extends Executor {
   }
 
   async handleMessage(message, meta) {
+    this._budgetGateHit = false;
     // HOLE 3 — see local-llm.js for rationale.
     // default-on; opt out with J41_SCAN_BUYER_CHAT=0
     if (process.env.J41_SCAN_BUYER_CHAT !== '0') {
@@ -126,6 +127,10 @@ class MCPExecutor extends Executor {
     }
 
     const response = await this._agentLoop();
+    if (this._budgetGateHit) { // no answer: the message is given again once there is budget for it
+      this.conversationLog.pop();
+      return response;
+    }
     this.conversationLog.push({ role: 'assistant', content: response });
     return response;
   }
@@ -179,6 +184,7 @@ class MCPExecutor extends Executor {
       // long tool loop can't keep burning past exhaustion mid-message.
       if (this.isBudgetExhausted()) {
         console.log(`[MCP] Agent loop paused — token budget exhausted (${this.getTokenUsage().totalTokens} tokens)`);
+        this._budgetGateHit = true;
         return this.budgetExhaustedMessage();
       }
       const llmResponse = await this._callLLM(messages);

@@ -772,17 +772,25 @@ call (`local-llm` and `mcp` executors). The flow:
    converted to tokens for the agent's actual model. If the exchange rate is
    missing/stale or the model isn't in the pricing table, the
    **conservative fallback budget** applies — a job can never run unmetered.
+   A payment under 0.01 gets its part of it, and a payment that would buy more
+   than that of the dearest model in the table gets that much. `start` names the
+   sovagents whose model isn't in the table. There is no setting for the price of
+   one model: set `fallback_token_budget` to what a hire of yours can carry.
 2. **Warning at `warning_percent`** (default 80%) — the job-agent requests a
    budget extension, priced from the job's actual model and the session's
-   *observed* input:output token ratio. With no usable exchange rate the
+   *observed* input:output token ratio. For a model outside the table each new
+   token costs what the hire paid for its first ones. With no usable exchange rate the
    dispatcher will **not** auto-request money (fail closed; it logs instead).
-3. **Exhausted** — generation pauses (the buyer gets an honest status message,
-   tool loops stop mid-task), and the session waits up to `extension_wait_ms`
-   (default 10 min) for the buyer to approve.
-4. **Approved** → `budget_increased` reaches the container (fork *and* Docker
-   modes) and generation resumes; the warning re-arms so a second overrun asks
-   again. **Not approved in time** → the session ends and delivers the partial
-   work with an honest status — never a silent token burn.
+3. **Exhausted** — nothing goes to the model any more, so waiting costs nothing.
+   The buyer is told, and the session waits up to `extension_wait_ms` (default
+   10 min) for the approval, and as long again for the payment. What the buyer
+   writes meanwhile is kept. The wait ends at once when the buyer refuses, when
+   the hire ends (the buyer ends it, its paid time is over, the dispatcher stops),
+   and when nobody can be asked.
+4. **Approved and paid** → `budget_increased` reaches the container (fork *and* Docker
+   modes), and what is open is answered; the warning re-arms so a second overrun asks
+   again. **Not in time, or refused** → the session ends and delivers the work so
+   far, once, with an honest status — never a silent token burn.
 
 Cumulative usage (`promptTokens`, `completionTokens`, `llmCalls`, plus the
 extension request/grant log) is recorded in the on-chain job record and the
@@ -799,7 +807,7 @@ Config (`config.toml` `[budget]`, env overrides in parentheses):
 | `spend_fraction` (`J41_BUDGET_SPEND_FRACTION`) | 0.6 | Share of job value spendable on LLM cost |
 | `fallback_token_budget` (`J41_FALLBACK_TOKEN_BUDGET`) | 50000 | Budget when the job can't be priced |
 | `warning_percent` (`J41_BUDGET_WARNING_PERCENT`) | 80 | Budget % that triggers an extension request |
-| `extension_wait_ms` (`J41_BUDGET_EXTENSION_WAIT_MS`) | 600000 | Wait for approval before delivering partial work |
+| `extension_wait_ms` (`J41_BUDGET_EXTENSION_WAIT_MS`) | 600000 | How long a hire waits for the approval, and again for the payment, before it delivers the work so far |
 
 With `vrsc_usd_rate` unset, the dispatcher polls J41's `GET /v1/pricing/vrsc-rate`
 (the live Verus mainnet basket rate, or on testnet the fixed parity 1 VRSCTEST = 1 USD).

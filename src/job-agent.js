@@ -48,6 +48,7 @@ const { scanUntrusted } = require('./sovguard-context.js');
 const { markIfNew } = require('./message-dedup.js');
 const { selectBuyerMessages } = require('./message-poll.js');
 const answerJournal = require('./answer-journal.js');
+const { createBudgetWait, ownExtensions } = require('./budget-wait.js');
 
 const API_URL = process.env.J41_API_URL;
 const AGENT_ID = process.env.J41_AGENT_ID;
@@ -128,6 +129,7 @@ function isCannedWorkerLine(text) {
   if (!s) return true;
   if (/^Session going idle\b/.test(s)) return true;
   if (/^This hire has reached its listed length\b/.test(s)) return true;
+  if (/^(This hire has used up its token budget\b|The token budget for this job\b|I've reached the token budget for this job\b)/.test(s)) return true;
   if (answerJournal.isSetAsideLine(s)) return true;
   if (/^📎 Uploaded file:/.test(s) || /^Uploaded file:/.test(s)) return true;
   if (s.startsWith('⚠️')) return true;
@@ -1460,38 +1462,50 @@ async function currentLabourStatus(agent, job) {
   return job && job.status;
 }
 
-async function requestBudgetExtension(job, agent, executor, usage, budget) {
-  if (executor._extensionRequested) return; // one ask in flight; re-armed when granted
+/**
+ * Resolves to 'asked' (this budget's request is with the buyer), 'later' (it couldn't be made now) or 'no' (nobody can
+ * be asked: no rate to price it with, a hire that isn't in progress, or Junction41 refuses the request).
+ */
+function requestBudgetExtension(job, agent, executor, usage, budget) {
+  executor._extensionAsking ??= askForExtension(job, agent, executor, usage, budget).finally(() => { executor._extensionAsking = null; });
+  return executor._extensionAsking;
+}
+
+async function askForExtension(job, agent, executor, usage, budget) {
+  if (executor._extensionRequested) return 'asked'; // one ask in flight; re-armed when granted
+  if (executor._extensionRefused) return 'no';
   const status = await currentLabourStatus(agent, job);
   if (labourExtensionClosed(status)) {
     if (!executor._extensionClosedLogged) {
       executor._extensionClosedLogged = true;
       console.warn(`[BUDGET] Job ${job && job.id} is still accepted — the platform will not take an extension until it is in_progress. Not asking.`);
     }
-    return;
+    return 'no';
   }
   const now = Date.now();
-  if (executor._lastExtensionAttemptAt && now - executor._lastExtensionAttemptAt < EXTENSION_RETRY_INTERVAL_MS) return;
+  if (executor._lastExtensionAttemptAt && now - executor._lastExtensionAttemptAt < EXTENSION_RETRY_INTERVAL_MS) return 'later';
   executor._lastExtensionAttemptAt = now;
   executor._extensionRequested = true;
 
   const { priceExtension } = require('./token-budget.js');
   const { resolveLLMConfig } = require('./executors/local-llm.js');
   const model = resolveLLMConfig().model;
-  const additionalTokens = Math.max(budget - usage.totalTokens, Math.floor(budget * 0.5));
+  // Half the budget again, on top of what the last answer went over it: else the buyer pays and has no room.
+  const additionalTokens = Math.max(budget - usage.totalTokens, Math.floor(budget * 0.5) + Math.max(0, usage.totalTokens - budget));
   const pct = budget > 0 ? Math.round((usage.totalTokens / budget) * 100) : 0;
 
-  const pricing = priceExtension({ model, usage, additionalTokens, markupPercent: _agentMarkup });
+  const pricing = priceExtension({ model, usage, additionalTokens, markupPercent: _agentMarkup, hireVrsc: job.amount });
   if (!pricing || pricing.amountVrsc == null) {
     console.error('[BUDGET] Cannot price extension — no VRSC/USD rate available. ' +
       'Set [budget].vrsc_usd_rate in config.toml. Not auto-requesting money; ' +
-      'the session will deliver partial work if the budget stays exhausted.');
+      'the session delivers the work so far when the budget is used up.');
     executor._extensionRequested = false;
-    return;
+    executor._extensionRefused = true;
+    return 'no';
   }
 
   const reason = `Token budget at ${pct}% — need ~${additionalTokens} more tokens`;
-  const breakdown = `${pricing.model}${pricing.assumedModel ? ' (assumed — configured model not in pricing table)' : ''}: ` +
+  const breakdown = `${pricing.model}${pricing.assumedModel ? ' (not in the price table: at what this hire paid for each token)' : ''}: ` +
     `${usage.promptTokens} prompt + ${usage.completionTokens} completion tokens across ${usage.llmCalls} calls`;
 
   _extensionLog.push({
@@ -1504,6 +1518,11 @@ async function requestBudgetExtension(job, agent, executor, usage, budget) {
   });
 
   console.log(`[BUDGET] ${breakdown}`);
+  executor._extensionAmount = pricing.amountVrsc;
+  // What was asked before this one is no answer to it. The list is only read, so without it the hire still asks.
+  try {
+    executor._extensionsBefore = new Set(ownExtensions(await agent.client.getExtensions(job.id), sellerIdsOf(agent, job)).map((e) => e.id));
+  } catch { executor._extensionsBefore = new Set(); }
   if (process.send) {
     // Local (fork) mode — the dispatcher host submits the platform request
     process.send({
@@ -1523,25 +1542,23 @@ async function requestBudgetExtension(job, agent, executor, usage, budget) {
       console.log(`[BUDGET] Extension requested: ${pricing.amountVrsc} VRSC for ~${additionalTokens} tokens`);
     } catch (e) {
       console.warn(`[BUDGET] Extension request failed: ${e.message}`);
-      executor._extensionRequested = false; // allow a retry on the next warning edge
+      executor._extensionRequested = false; // the budget timer asks again
+      _extensionLog.pop();
+      const code = Number(e.statusCode ?? e.status);
+      if (!(code >= 400 && code < 500) || code === 408 || code === 429) return 'later';
+      executor._extensionRefused = true;
+      return 'no';
     }
   }
+  return 'asked';
 }
 
-/**
- * Deliver accumulated work the first time budget is exhausted (deliver-once).
- * Extracted as a testable helper — deps are injected so tests can stub them.
- *
- * @param {import('./executors/base').Executor} executor
- * @param {{ deliver: (out: {content:string,hash:string}) => Promise<void>,
- *           endSession: (reason: string) => Promise<void> }} deps
- */
-async function handleBudgetDelivery(executor, { deliver, endSession }) {
-  if (!executor.shouldDeliverOnBudget()) return;
-  executor.markBudgetDelivered();
-  const out = await executor.finalize();
-  await deliver(out);
-  await endSession('budget-exhausted');
+const sellerIdsOf = (agent, job) => [agent && agent.iAddress, agent && agent.identityName, job && job.sellerVerusId];
+
+/** This budget's request as Junction41 has it now, or null while it isn't there. */
+async function extensionAnswer(job, agent, executor) {
+  const own = ownExtensions(await agent.client.getExtensions(job.id), sellerIdsOf(agent, job));
+  return own.filter((e) => !(executor._extensionsBefore && executor._extensionsBefore.has(e.id))).at(-1) || null;
 }
 
 /**
@@ -1594,6 +1611,9 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   let _holdForModelOutage = false;
   let _hireBackoffTimer = null;
   let _hireRetry = null;
+  const HIRE_BACKOFF_TRIES = 3;
+  const HIRE_BACKOFF_MS = 60_000;
+  let hireBackoffLeft = 0;
   let messageQueue = Promise.resolve(); // J4: Serialize handleMessage calls
 
   // Post an answer, noted before and after: a worker that dies in between leaves the chat to say
@@ -1621,12 +1641,36 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   const journal = job.journal || null;
   const resume = job.resume || null;
 
-  // Budget-delivery closures — used by handleBudgetDelivery inside the message loop.
-  // `deliver` stores the finalize result so main() picks it up without a second
-  // finalize() call; `endSession` resolves the session promise immediately.
-  let _budgetDeliveryResult = null;
-  const deliver = async (out) => { _budgetDeliveryResult = out; };
-  const endSession = async (reason) => { resolveSession(reason); };
+  const budgetWait = createBudgetWait({
+    executor,
+    waitMs: BUDGET_EXTENSION_WAIT_MS,
+    ask: () => requestBudgetExtension(job, agent, executor, executor.getTokenUsage(), executor._budgetTokens),
+    answer: () => extensionAnswer(job, agent, executor),
+    onWait: () => {
+      log.info('Token budget used up — waiting for the buyer', { jobId: job.id, waitMin: BUDGET_EXTENSION_WAIT_MS / 60000 });
+      Promise.resolve().then(() => agent.sendChatMessage(job.id, 'This hire has used up its token budget, so I pause here. I asked you for an '
+        + `extension of ${executor._extensionAmount} ${job.currency || 'VRSC'}. Once it is approved and paid, I go on where we are. If you refuse it, or if `
+        + `nobody answers within ${Math.round(BUDGET_EXTENSION_WAIT_MS / 60000)} minutes, I deliver the work so far. The pause costs nothing.`)).catch(() => {});
+    },
+    onGiveUp: (why) => {
+      log.warn('Token budget used up — delivering the work so far', { jobId: job.id, why });
+      const line = { timeout: 'ran out and no extension was approved and paid in time', refused: 'is used up and the extension was not approved', 'nobody-to-ask': 'is used up' }[why];
+      Promise.resolve().then(() => agent.sendChatMessage(job.id, `The token budget for this job ${line}. Delivering the work completed so far.`)).catch(() => {});
+      resolveSession('budget-exhausted');
+    },
+  });
+  executor.onBudgetRaised = () => { _lastActivityAt = Date.now(); budgetWait.raised(); };
+  sessionPromise.then(() => budgetWait.stop());
+
+  /** The executor's answer, once the budget has room for it. Null when the hire ended before that. */
+  async function answerWithinBudget(text, meta) {
+    while (await budgetWait.room()) {
+      if (_setAside.requested) return null;
+      const response = await executor.handleMessage(text, meta);
+      if (!executor._budgetGateHit) return response;
+    }
+    return null;
+  }
 
   // Check for files attached to the job (buyer may have uploaded before session)
   let jobFiles = [];
@@ -1720,11 +1764,15 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // the worker. Answer the description before the 90s close, or the zip
   // is that introduction. One call already waits through three 120s aborts.
   // A second try stays in this container. The canned sentence is not posted.
+  // A greeting that left no budget: the first work waits for the buyer in the message queue, where an end of the hire
+  // is seen (below).
+  let firstWorkWaits = false;
   const HIRE_INLINE_ATTEMPTS = 2;
   if (!isReconnect && job.description && String(job.description).trim()) {
     const description = String(job.description);
     for (let attempt = 1; attempt <= HIRE_INLINE_ATTEMPTS; attempt++) {
       if (_setAside.requested) break; // the next worker does it
+      if (budgetWait.waiting()) { firstWorkWaits = true; break; }
       _answeringHire = true;
       try {
         hireReply = await executor.handleMessage(description, {
@@ -1739,6 +1787,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         _lastActivityAt = Date.now();
       }
       if (_setAside.leaving) break;
+      if (executor._budgetGateHit) { hireReply = ''; firstWorkWaits = true; break; }
       if (hireReply && checkCanaryLeak(hireReply)) {
         await sendChatChunked(agent, job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
         journal?.answered(answerJournal.FIRST_WORK);
@@ -1815,10 +1864,11 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     messageQueue = messageQueue.then(async () => {
       if (_setAside.requested) return; // not begun: the next worker answers it
       try {
-        const response = await executor.handleMessage(buyerMessage, {
+        const response = await answerWithinBudget(buyerMessage, {
           senderVerusId: msg.senderVerusId,
           jobId: msg.jobId,
         });
+        if (response === null) return; // the hire ended while it waited: open for the next worker, if there is one
         if (_setAside.leaving) return; // too late for this worker: the next one answers it
         let told = true;
 
@@ -1841,9 +1891,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         }
         if (told) journal?.answered(msg.id);
 
-        // After each message: if budget is exhausted and not yet delivered, deliver
-        // accumulated work once and end the session (instead of stalling to TTL).
-        await handleBudgetDelivery(executor, { deliver, endSession });
+        // Used up now: ask the buyer and wait. The next message waits for room; this one is done.
+        budgetWait.check().catch((e) => console.warn(`[BUDGET] ${e.message}`));
       } catch (e) {
         console.error(`[CHAT] Executor error: ${e.message}`);
         // While it leaves (its way out may be cut already) the message stays open for the next worker, and
@@ -1853,6 +1902,23 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         journal?.answered(msg.id);
       }
     });
+  }
+
+  if (firstWorkWaits) {
+    messageQueue = messageQueue.then(async () => {
+      const reply = await answerWithinBudget(String(job.description), { jobId: job.id, senderVerusId: job.buyer });
+      if (reply === null || _setAside.leaving) return;
+      if (isOutageReply(reply)) { _holdForModelOutage = true; hireBackoffLeft = HIRE_BACKOFF_TRIES; scheduleHireBackoff(); return; }
+      if (checkCanaryLeak(reply)) {
+        await sendChatChunked(agent, job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
+        journal?.answered(answerJournal.FIRST_WORK);
+        return;
+      }
+      await postAnswer(answerJournal.FIRST_WORK, reply);
+      hireAnswered = hireAnswerStartsQuiet(executor);
+      _lastActivityAt = Date.now();
+      budgetWait.check().catch((e) => console.warn(`[BUDGET] ${e.message}`));
+    }).catch((e) => console.warn(`[CHAT] Hire answer failed: ${e.message}`));
   }
 
   // Handle incoming messages — delegate to executor (J4: serialized via queue)
@@ -2012,9 +2078,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // Later tries are spaced. Each one is another three-abort wait, so the
   // count stays small. While the hire is still an outage, do not pause:
   // this job may already have two pauses, and a third starts the dispute clock.
-  const HIRE_BACKOFF_TRIES = 3;
-  const HIRE_BACKOFF_MS = 60_000;
-  let hireBackoffLeft = _holdForModelOutage ? HIRE_BACKOFF_TRIES : 0;
+  hireBackoffLeft = _holdForModelOutage ? HIRE_BACKOFF_TRIES : 0;
   function scheduleHireBackoff() {
     if (hireBackoffLeft <= 0 || sessionEnded || _paused || hireAnswered || !_holdForModelOutage) return;
     _hireBackoffTimer = setTimeout(() => {
@@ -2024,11 +2088,12 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       _answeringHire = true;
       _lastActivityAt = Date.now();
       _hireRetry = Promise.resolve()
-        .then(() => executor.handleMessage(String(job.description), {
+        .then(() => answerWithinBudget(String(job.description), {
           jobId: job.id,
           senderVerusId: job.buyer,
         }))
         .then(async (reply) => {
+          if (reply === null) return; // the hire ended
           hireReply = reply || '';
           if (_setAside.leaving) return;
           if (hireReply && checkCanaryLeak(hireReply)) {
@@ -2110,6 +2175,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     if (_answeringHire || holdOpenForModelOutage({ hireAnswered, outage: _holdForModelOutage })) {
       return;
     }
+    if (budgetWait.waiting()) return; // it waits for the buyer, and that wait has its own end
     const idleMs = Date.now() - _lastActivityAt;
     if (_idlePauseUnsupported) return;
     if (quietDeliverReady({
@@ -2183,28 +2249,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     }
   }, 10000);
 
-  // Budget watchdog (audit fix #1): an exhausted budget pauses generation;
-  // if no extension is approved within BUDGET_EXTENSION_WAIT_MS, hard-stop
-  // the session and deliver partial work with an honest status. While
-  // waiting, retry the extension ask if a previous attempt failed to send.
-  const budgetCheck = setInterval(() => {
-    const since = executor.budgetExhaustedSince?.();
-    if (!since || sessionEnded) return;
-    if (!executor._extensionRequested) {
-      requestBudgetExtension(job, agent, executor, executor.getTokenUsage(), executor._budgetTokens)
-        .catch(e => console.warn(`[BUDGET] Extension retry failed: ${e.message}`));
-    }
-    if (Date.now() - since >= BUDGET_EXTENSION_WAIT_MS) {
-      log.warn('Budget exhausted with no approved extension — ending session', {
-        jobId: job.id, waitedMs: Date.now() - since,
-      });
-      try {
-        agent.sendChatMessage(job.id, 'The token budget for this job ran out and no extension was ' +
-          'approved in time. Delivering the work completed so far.');
-      } catch {}
-      resolveSession('budget-exhausted');
-    }
-  }, 10000);
+  // The wait of a used-up budget (budget-wait.js): the buyer's answer, its own end, and asking again after a failure.
+  const budgetCheck = setInterval(() => { budgetWait.check().catch((e) => console.warn(`[BUDGET] ${e.message}`)); }, 10000);
 
   // Wait for session end or idle timeout
   _sessionEndReason = await sessionPromise;
@@ -2227,10 +2273,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     return { setAside: true };
   }
 
-  // Finalize executor — get deliverable.
-  // If handleBudgetDelivery already called finalize() and stored the result,
-  // use it directly to avoid a redundant call and to keep the content stable.
-  if (_budgetDeliveryResult !== null) return _budgetDeliveryResult;
+  // Finalize executor — get deliverable. The same for every end of the hire.
   const finalized = await executor.finalize();
   const answer = lastAssistantText(executor);
   if (answer && !isOutageReply(answer)) finalized.content = answer;
@@ -3097,7 +3140,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { handleBudgetDelivery, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
+  module.exports = { nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
     processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

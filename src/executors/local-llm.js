@@ -163,6 +163,7 @@ class LocalLLMExecutor extends Executor {
   }
 
   async handleMessage(message, meta) {
+    this._budgetGateHit = false;
     // HOLE 3 (post-2.6.0 review): scan the buyer's live chat message before
     // pushing it into conversationLog. Default-on; operators running a
     // seller agent who trust their specific buyer population can set
@@ -189,12 +190,12 @@ class LocalLLMExecutor extends Executor {
     let response;
     if (LLM_CONFIG.usable) {
       // Budget gate (audit fix #1): no LLM call ever goes out over budget.
-      // The extension ask is handled by the setBudget warning callback;
-      // here we pause generation and tell the buyer honestly.
-      // Do NOT push the status line to conversationLog — finalize() must deliver
-      // the real accumulated work, not a repeated canned budget message.
+      // The status line is no answer: it doesn't go on the conversationLog, and the
+      // buyer's turn comes off it, for the message is given again once there is room.
       if (this.isBudgetExhausted()) {
         console.log(`[BUDGET] Generation paused — token budget exhausted (${this.getTokenUsage().totalTokens} tokens)`);
+        this._budgetGateHit = true;
+        this.conversationLog.pop();
         return this.budgetExhaustedMessage();
       }
       this.llmBusy = true;
@@ -205,6 +206,7 @@ class LocalLLMExecutor extends Executor {
           // status string without appending it to conversationLog so finalize()
           // delivers only real accumulated work, not repeated canned lines.
           if (this._budgetGateHit) {
+            this.conversationLog.pop();
             return response;
           }
         } else {

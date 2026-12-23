@@ -10,6 +10,12 @@
   Now the dispatcher uses the copy in the SDK's package. Job records that failed: `j41-dispatcher ctl inbox-redrive`.
 - `tar-stream` is a dependency of its own. The GPU rental used it without saying so.
 - When the coins don't suffice, the message says what the update costs and what the address has.
+- **A model outside the price table no longer counts as the most expensive one.** A hire of 0.05 got 1200 tokens that way and was over
+  after one answer. It gets the fallback budget now (50,000 tokens, `[budget] fallback_token_budget`), as the README always said, and
+  more tokens cost the buyer what the hire paid for each. `start` names the sovagents with such a model.
+- **A hire that has used up its tokens waits for the buyer.** It asked for an extension and delivered in the same second. Now it
+  waits up to `extension_wait_ms` (10 minutes) for the approval and as long again for the payment, at no cost, and then answers what is
+  open. A refusal, the end of the hire or a stop of the dispatcher ends the wait at once.
 
 ## 2.40.0 (22 December 2026): one place signs
 

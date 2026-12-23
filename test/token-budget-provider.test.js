@@ -25,13 +25,13 @@ test('unknownModelCost → most-expensive (o3) for openai', () => {
 });
 
 // initialTokenBudget: unknown model + self-hosted provider ≫ conservative
-test('unknown model on kimi-nvidia yields a much larger budget than on openai', () => {
+test('unknown model on kimi-nvidia yields a much larger budget than on openai (the fallback)', () => {
   const args = { model: 'openai/gpt-oss-120b', amountVrsc: 100, spendFraction: 0.5 };
   const baseEnv = { J41_VRSC_USD_RATE: '0.01', J41_VRSC_USD_RATE_AT: Date.now().toString() };
   const selfHosted = tb.initialTokenBudget(args, { ...baseEnv, J41_LLM_PROVIDER: 'kimi-nvidia' });
   const metered   = tb.initialTokenBudget(args, { ...baseEnv, J41_LLM_PROVIDER: 'openai' });
   assert.match(selfHosted.basis, /priced-selfhosted:self-hosted-70b/);
-  assert.match(metered.basis, /priced-conservative:o3/);
+  assert.equal(metered.basis, 'fallback:unknown-model');
   assert.ok(selfHosted.tokens > metered.tokens * 5, `expected ≫ budget: ${selfHosted.tokens} vs ${metered.tokens}`);
 });
 

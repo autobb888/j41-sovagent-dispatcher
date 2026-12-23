@@ -96,6 +96,8 @@ COPY src/session-end-clock.js ./
 # Which buyer messages were answered, for a hire that goes on after a restart. job-agent.js and
 # the executor require it at load. Omitting it crashes every container with MODULE_NOT_FOUND.
 COPY src/answer-journal.js ./
+# The wait of a hire whose token budget is used up. job-agent.js requires it at load.
+COPY src/budget-wait.js ./
 RUN chmod +x container-entry.sh
 
 # ─────────────────────────────────────────
