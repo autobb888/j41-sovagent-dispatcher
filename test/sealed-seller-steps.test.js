@@ -324,9 +324,11 @@ test('the worker asks for more: the words go first, the request once, also after
   await s.worker.desk.askBudget({ id: 'b', amount: '4', breakdown: 'two hours', why: 'And this.' });
   h.job.budgets[0].status = 'approved';
   h.job.extensions.push({ id: '00000000-0000-4000-8000-000000000001', requester: SELLER, amount: '4', status: 'expired', kind: 'extension' });
+  h.job.extensions[0].status = 'expired'; // it was paid, and the worker knows: Junction41 can't take that back
   s.pass(31 * MIN);
   await s.program.poll();
-  assert.deepEqual(s.worker.got.filter(([w]) => w === 'step').map(([, e]) => [e.what, e.id]).at(-1), ['no_more', 'more-b']);
+  assert.deepEqual(s.worker.got.filter(([w]) => w === 'step').map(([, e]) => [e.what, e.id]), [['more', 'more-a'], ['no_more', 'more-b']]);
+  assert.deepEqual(s.program.seller.paidBeside(h.hire), ['3']);
 });
 
 test('a dispute: the answer names its numbers in its sealed words, is signed for this hire whole, and is kept', async (t) => {
