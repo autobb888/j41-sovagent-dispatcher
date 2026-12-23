@@ -60,7 +60,12 @@ async function rig(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-'));
   fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
   const j41 = await junction41();
-  t.after(() => { j41.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const runs = [];
+  t.after(async () => {
+    for (const run of runs) { run.child.kill('SIGKILL'); await run.done; } // else one still writes while its folder goes
+    j41.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
   const keysFile = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1', 'keys.json');
   const facts = () => JSON.parse(fs.readFileSync(keysFile, 'utf8'));
   const start = (...args) => {
@@ -71,7 +76,7 @@ async function rig(t) {
     child.stdout.on('data', (d) => { run.out += d; });
     child.stderr.on('data', (d) => { run.out += d; });
     run.done = new Promise((r) => { child.on('close', (code) => { run.code = code; r(code); }); });
-    t.after(() => child.kill('SIGKILL'));
+    runs.push(run);
     return run;
   };
   return { j41, facts, start };
