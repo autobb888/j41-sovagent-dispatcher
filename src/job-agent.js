@@ -950,15 +950,16 @@ async function sendKeptAnswers(agent, job, journal) {
 
 /**
  * A hire that had a worker before (set aside by a stop, or paused with its folder kept): read what
- * was answered and what was not. Null for a hire that starts now. Throws when the chat cannot be
- * read: the dispatcher starts this worker again, and nothing is answered twice on a guess.
+ * was answered and what was not. Null for a hire that starts now; a sealed one has begun as soon as a worker
+ * heard anything. Throws when the chat cannot be read: the dispatcher starts this worker again, and nothing is
+ * answered twice on a guess.
  */
 async function planHireResume(agent, job) {
   const lastWorkerAt = answerJournal.journalWrittenAt(JOB_DIR);
   _journal = answerJournal.AnswerJournal.open(JOB_DIR);
   if (agent.isSealed) await sendKeptAnswers(agent, job, _journal);
   const setAsideAt = Number(process.env.J41_SET_ASIDE_AT) || null;
-  if (!_journal.existed && !setAsideAt) return null;
+  if (!_journal.existed && !setAsideAt && !agent.hasChat) return null;
   const sinceMs = agent.isSealed ? 0 : answerJournal.resumeSince({ journal: _journal, setAsideAt, lastWorkerAt, hireFrom: answerJournal.platformMs(job.createdAt) });
   const messages = await answerJournal.readChatSince(agent.client, job.id, sinceMs);
   const first = await withRetry(() => agent.client.getChatMessages(job.id, { limit: 100 }), 'getChatMessages', { maxAttempts: 5, baseDelayMs: 2000 });

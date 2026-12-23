@@ -162,6 +162,42 @@ test('a file that doesn\'t come for a while: the model hears of it, and reads it
   assert.notEqual(w.heard[2].id, w.heard[0].id); // else the worker takes it for the one that it answered
 });
 
+test('a worker ends with a message about a file in its log: the next one finds it, and waits for the file before it reads it out', async (t) => {
+  let isAway = true;
+  const w = setUp(t, { desk: { getFile: async ({ stored, into }) => { while (isAway) await nap(5); fs.writeFileSync(path.join(into, stored), 'words of a file'); return { size: 15 }; } } });
+  const first = w.open({ listen: false });
+  assert.equal(first.hasChat, false);
+  await w.way.give({ key: 'f1', message: { kind: 'file', text: '', files: [{ stored: STORED, name: 'a.txt', type: 'text/plain', size: 15 }] } });
+  first.stop();
+  const second = w.open({ listen: false });
+  assert.equal(second.hasChat, true);
+  const read = second.client.getChatMessages('job-1');
+  await nap(40);
+  isAway = false;
+  assert.match((await read).data[0].content, /words of a file/);
+});
+
+test('a file that was still away when a worker ended: the next one hands it on when it comes, once in the hire', async (t) => {
+  let isAway = true;
+  const w = setUp(t, { door: { filesWaitMs: 30 }, desk: { getFile: async ({ stored, into }) => { while (isAway) await nap(5); fs.writeFileSync(path.join(into, stored), 'late words'); return { size: 10 }; } } });
+  const first = w.open();
+  await w.way.give({ key: 'f1', message: { kind: 'file', text: '', files: [{ stored: STORED, name: 'a.txt', type: 'text/plain', size: 10 }] } });
+  await until(() => w.heard.length === 1);
+  first.stop();
+  const second = w.open({ listen: false });
+  isAway = false;
+  await until(() => fs.existsSync(path.join(w.at.work, 'files', 'a.txt')));
+  await nap(40);
+  second.onChatMessage((jobId, m) => w.heard.push(m));
+  await until(() => w.heard.length === 2);
+  assert.deepEqual([w.heard[1].id, /late words/.test(w.heard[1].content)], ['f1-files', true]);
+  second.stop();
+  const third = w.open();
+  assert.deepEqual((await third.client.getChatMessages('job-1')).data.map((m) => m.id), ['f1', 'f1-files']);
+  await nap(40);
+  assert.equal(w.heard.length, 2);
+});
+
 test('a file that can\'t be had is named as that, and nothing waits for it', async (t) => {
   const w = setUp(t, { desk: { getFile: async () => { throw Object.assign(new Error('x'), { name: 'SealedHireError', code: 'FILE_HASH' }); } } });
   w.open();

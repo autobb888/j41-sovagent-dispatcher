@@ -86,6 +86,8 @@ class SealedDoor extends EventEmitter {
     this.paid = []; // { key, amount, tokens, round }
     this.deliveries = new Map(); // round -> { code } once it is known, else null
     this.lost = new Set(); // files that will never come
+    this.away = new Set(); // messages that the model has without their files
+    this.waits = new Map(); // message -> the wait for its files
     this.round = 1;
     this.endedIn = 0;
     this.againIn = new Set();
@@ -102,6 +104,7 @@ class SealedDoor extends EventEmitter {
 
     for (const folder of ['asks', 'send', 'files']) makeFolder(this.at(folder));
     this.#readLog();
+    this.hasChat = this.chat.length > 0; // an earlier worker had something of this hire: said, or only heard
     this.#readAsks();
     this.counts = readJson(this.at('counts.json')) ?? { usage: null, base: null };
     this.client = this.#client();
@@ -142,6 +145,10 @@ class SealedDoor extends EventEmitter {
       if (kind === 'chat' || kind === 'file') this.chat.push({ id: line.key, at: line.at, message: line.message });
       if (REASONS.has(kind)) this.reason = line.message;
       if (kind === 'end_reason') this.endedIn = this.round;
+    } else if (line.away) this.away.add(line.away);
+    else if (line.came) { // the files of a message that the model has already: a message of its own, so that it is answered
+      this.away.delete(line.came);
+      this.chat.push({ id: `${line.came}-files`, at: line.at, message: this.chat.find((m) => m.id === line.came).message });
     } else if (line.step) this.#applyStep(line.key, line.step, line.at);
     else if (line.said) {
       this.said.add(line.said);
@@ -284,6 +291,7 @@ class SealedDoor extends EventEmitter {
       getChatMessages: async (jobId, { since = null, limit = 50, offset = 0 } = {}) => {
         const from = since ? platformMs(since) : 0;
         const rows = this.chat.filter((m) => m.at >= from);
+        await Promise.all(rows.map((m) => this.#withFiles(m)));
         return { data: rows.slice(offset, offset + limit).map((m) => this.#row(m)), meta: { total: rows.length } };
       },
       getExtensions: async () => [...this.asks.values()],
@@ -337,6 +345,7 @@ class SealedDoor extends EventEmitter {
   #standing() {
     const { round } = this.hire;
     for (const { message } of this.chat) this.#want(message?.files ?? []);
+    for (const id of this.away) this.#later(this.chat.find((m) => m.id === id));
     if (this.hasDelivered) return;
     if (round > 1 && this.againIn.has(round)) this.events.push({ type: 'dispute.rework_accepted', data: {} });
     if (this.endedIn === round) this.events.push({ type: 'end_session_request' });
@@ -382,7 +391,7 @@ class SealedDoor extends EventEmitter {
     if (kind !== 'chat' && kind !== 'file') return;
     this.#want(files ?? []);
     const entry = this.chat.find((m) => m.id === line.key);
-    if (this.hears) this.#hand(entry); else this.waiting.push(entry);
+    this.#hand(entry);
   }
 
   #told({ what, round, why, finishMs }) {
@@ -397,19 +406,38 @@ class SealedDoor extends EventEmitter {
     else { this.over = why; this.events.push({ type: 'over' }); }
   }
 
-  /** One message after the other to whoever listens. One about files waits for them a while. */
+  /** One message after the other to whoever listens, or will. */
   #hand(entry) {
+    if (!this.hears) { this.waiting.push(entry); return; }
     this.handing = this.handing.then(async () => {
       await new Promise(setImmediate); // what is left from before this start comes first
-      const files = entry.message.files ?? [];
-      const isHere = () => files.every((f) => this.lost.has(f.stored) || fs.existsSync(this.at('files', this.names.get(f.stored))));
-      const isThere = async (until) => { while (!isHere() && !this.isStopped && this.now() < until) await new Promise((go) => { setTimeout(go, this.lookMs); }); return isHere(); };
-      const hears = this.hears;
-      if (await isThere(this.now() + this.filesWaitMs)) { hears(this.hire.jobId, this.#row(entry)); return; }
-      this.note('FILE_AWAY');
-      hears(this.hire.jobId, this.#row(entry));
-      isThere(Infinity).then((isIt) => isIt && hears(this.hire.jobId, { ...this.#row(entry), id: `${entry.id}-files`, createdAt: new Date(this.now()).toISOString() }));
+      await this.#withFiles(entry);
+      this.hears(this.hire.jobId, this.#row(entry));
     }).catch((e) => console.warn(`[SEALED] A message couldn't be handed on (${e.message}).`));
+  }
+
+  /** Resolves when the files of a message are here, or after a while without them: the model hears that then, and they come after it. */
+  #withFiles(entry) {
+    if (this.#hasFiles(entry) || this.away.has(entry.id)) return Promise.resolve();
+    if (!this.waits.has(entry.id)) {
+      this.waits.set(entry.id, this.#until(entry, this.now() + this.filesWaitMs).then((isThere) => {
+        if (isThere || this.isStopped) return;
+        this.note('FILE_AWAY');
+        this.#note({ away: entry.id });
+        this.#later(entry);
+      }));
+    }
+    return this.waits.get(entry.id);
+  }
+  #hasFiles({ message }) { return (message?.files ?? []).every((f) => this.lost.has(f.stored) || fs.existsSync(this.at('files', this.names.get(f.stored)))); }
+  async #until(entry, until) {
+    while (!this.#hasFiles(entry) && !this.isStopped && this.now() < until) await new Promise((go) => { setTimeout(go, this.lookMs); });
+    return this.#hasFiles(entry);
+  }
+  async #later(entry) {
+    if (!await this.#until(entry, Infinity) || this.isStopped) return;
+    this.#note({ came: entry.id });
+    this.#hand(this.chat.find((m) => m.id === `${entry.id}-files`));
   }
 
   #want(files) {

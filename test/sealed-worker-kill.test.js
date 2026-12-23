@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createWorkScene, nap } = require('./helpers/sealed-work-scene');
 
-/** `KILL_EVERY=1` for each step; as it is every ninth, so that it takes a minute or two. */
+/** `KILL_EVERY=1` for each step; as it is every ninth, so that it takes a minute or two. `KILL_FROM`: the first one (at 4 it has a message in its log, and nothing else). */
 const EVERY = Number(process.env.KILL_EVERY) || 9;
 
 /** Every answer of the model that is on the worker's disk now. */
@@ -31,7 +31,7 @@ test('killed at each step of a hire', { timeout: 5_400_000 }, async (t) => {
   const s = await createWorkScene(t, { extra: () => ({ NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'helpers', 'kill-at.js'))}`, KILL_AT: String(killAt), KILL_STEPS_IN: count.file }) });
   count.file = path.join(s.root, 'steps');
   let killed = 0;
-  for (let n = 1, at = 1; ; n += 1, at += EVERY) {
+  for (let n = 1, at = Number(process.env.KILL_FROM) || 4; ; n += 1, at += EVERY) {
     const [order, question] = [`Order ${n}`, `Question ${n}`];
     fs.rmSync(count.file, { force: true });
     killAt = at;
