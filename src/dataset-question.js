@@ -29,7 +29,9 @@ const tooSlow = () => refusal('DATASET_QUESTION_TOO_SLOW', 'This question takes 
 function turns(clock, maxMs) {
   let since;
   let worked = 0;
-  const begin = () => { since = clock(); };
+  // Counted on its own: a piece from the disk may come without a turn for others, and then `begin` alone would start the time anew.
+  let lastTurn;
+  const begin = () => { since = clock(); lastTurn ??= since; };
   function count(now) {
     worked += now - since;
     if (worked > maxMs) throw tooSlow();
@@ -40,9 +42,9 @@ function turns(clock, maxMs) {
     /** @returns {null|Promise<void>} null, or a promise to wait for when other work has waited long enough */
     next() {
       const now = clock();
-      if (now - since < TURN_MS) return null;
+      if (now - lastTurn < TURN_MS) return null;
       count(now);
-      return yieldToLoop().then(begin);
+      return yieldToLoop().then(() => { lastTurn = undefined; begin(); });
     },
   };
 }

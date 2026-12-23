@@ -292,7 +292,7 @@ async function longestWait(work) {
 }
 
 test('other work gets its turn by time, also when the disk answers at once', async (t) => {
-  const lines = rowsTo(120000, (n) => ({ n: (n * 7919) % 100003, text: `Some words that nobody looks for ${n}` }));
+  const lines = rowsTo(400000, (n) => ({ n: (n * 7919) % 100003, text: `Some words that nobody looks for ${n}` }));
   const edition = plainCopy(t, `${lines.join('\n')}\n`);
   // A read that is answered before anything else runs, so that only the turns given on purpose count.
   const fileSystem = withRead(([fd, buffer, offset, length, position, done]) => {
@@ -305,6 +305,22 @@ test('other work gets its turn by time, also when the disk answers at once', asy
     assert.ok(took > 100, `${took} ms prove nothing`);
     assert.ok(longest < took / 3, `other work waited ${longest} of ${took} ms`);
   }
+});
+
+test('pieces that each take less than the time of a turn: the turns come all the same', async (t) => {
+  const edition = plainCopy(t, `${rowsTo(80, (n) => ({ n, text: 'x'.repeat(40000) })).join('\n')}\n`); // six rows to a piece
+  const fileSystem = withRead(([fd, buffer, offset, length, position, done]) => {
+    const n = fs.readSync(fd, buffer, offset, length, position);
+    process.nextTick(() => done(null, n, buffer));
+  });
+  let ms = 0; // each look at the clock is 1 ms later: a row takes 1 ms
+  let turnsTaken = 0;
+  let running = true;
+  const look = () => { turnsTaken++; if (running) setImmediate(look); };
+  setImmediate(look);
+  await ask(edition, { q: 'not there' }, { fileSystem, clock: () => { ms += 1; return ms; } });
+  running = false;
+  assert.ok(turnsTaken >= 5, `${turnsTaken} turns in ${ms} ms`);
 });
 
 test('putting 20,000 rows in order gives other work its turns as well', async (t) => {

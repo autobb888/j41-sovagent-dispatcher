@@ -25,6 +25,7 @@
   Junction41's answer got lost, `hire` finds the job and goes on with it. New: `inspect <buyer> --orders` lists what a buyer has ordered.
 - **`complete` ends well when the job is done and only its record is still to come**: `ok: true`, exit code 0, `COMPLETE_RECORD_PENDING`, with what
   is still to come and the command for it. It was a failure with a code of the inbox. The id of a transaction that went out is kept in the receipt.
+- A question about data with long rows lets other work have its turn every 10 ms, also when the disk answers at once.
 
 ## 2.41.0 — unreleased: the new key names
 
