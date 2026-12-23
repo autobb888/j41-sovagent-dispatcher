@@ -45,9 +45,9 @@ function keepBuyer(dir, job) {
   throw new Error(`Junction41 names another buyer or another order for job ${job.id} than before, so it wasn't accepted. Tell support.`);
 }
 
-/** The same for an order that was taken before there were such notes. What is there stays. */
-function noteOlderBuyer(dir, jobId, buyer) {
-  if (isIAddress(buyer)) keepParty(dir, SIDE, jobId, { who: buyer, isLate: true });
+/** The same for an order that ran here and has no note: it was taken somewhere else, or before there were such notes. What is there stays. `asked`: the hash of its line, where this program checked it. */
+function noteOlderBuyer(dir, jobId, buyer, asked) {
+  if (isIAddress(buyer)) keepParty(dir, SIDE, jobId, { who: buyer, isLate: true, asked });
 }
 
 // ── what went back already ────────────────────────────────────────────────

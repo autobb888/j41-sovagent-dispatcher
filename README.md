@@ -411,14 +411,16 @@ A buyer signs one line for a hire: for whom it is, what is to be done, the price
 signature with the job (`hire`). Before a sovagent signs for a hire, and again before anything starts for it, the dispatcher checks that
 
 - the line is for this sovagent, and the description, price, currency, terms of the data and job hash of the job are those of the line. The
-  task that the worker gets is the text that was signed;
+  task that the worker gets is the text that was signed. The price is the one that the job was hired for: what was paid for more later
+  is on top of it;
 - the signature is the buyer's, by the keys that the identity has on the chain. The Verus node of `[chain]` and Junction41 must agree on
-  them. On mainnet without `rpc_url` Junction41's answer counts, and the log says so once;
+  them. Without `rpc_url` the keys come from Junction41 alone, and the log says so once. On mainnet a dispatcher starts out that way: set it;
 - the line counts for no other job here. One signature orders one job: `~/.j41/dispatcher/taken-lines/` has the hash of each line and the
   job that it was taken for. Keep that folder when you move the dispatcher to another computer. Nothing in it expires.
 
-A hire that doesn't fit isn't accepted or started, and the buyer isn't asked to pay. The log says why once (`[HIRE]`), `/health` lists it
-with the other held hires, and `job.held` goes out with one of these codes:
+A hire that doesn't fit is held. A new one isn't accepted, and the buyer isn't asked to pay. One that is to be started is paid already:
+then nothing is started for it, and the log says how you can give the money back. It says why once (`[HIRE]`), `/health` lists the hire with
+the other held ones, and `job.held` goes out with one of these codes:
 
 | Code | What it means |
 |---|---|
@@ -432,7 +434,8 @@ with the other held hires, and `job.held` goes out with one of these codes:
 | `HIRE_LINE_USED` | The same signed line was taken here for another job already, which the message names. The buyer can order again. |
 | `HIRE_LINE_NOT_NOTED` | `taken-lines/` can't be read or written. It is tried again with every poll. |
 
-The job of a bounty has no such line. It is accepted as before, and the log says that this wasn't checked.
+The job of a bounty has no such line, so nothing of this is checked. Whether a job comes from a bounty is what Junction41 says of it. It is
+accepted as before, and the log says that this wasn't checked.
 
 ## Selling Datasets
 

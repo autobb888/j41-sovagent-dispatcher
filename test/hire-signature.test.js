@@ -58,8 +58,6 @@ for (const [what, words, change] of [
   ['is for another sovagent', /seller\)/, { order: elsewhere }],
   ['has another description', /description\)/, { description: 'Translate two pages' }],
   ['has a description with a blank more', /description\)/, { description: 'Translate a page ' }],
-  ['has another amount', /amount, job hash\)/, { amount: 1 }],
-  ['has an amount that is signed as the same, but isn\'t', /\(job hash\)/, { amount: 2.00001 }],
   ['has another currency', /\(currency\)/, { currency: 'Bridge.vETH' }],
   ['has another buyer', /\(job hash\)/, { buyerVerusId: SELLER }],
   ['has the hash of another job', /\(job hash\)/, { jobHash: 'ab'.repeat(16) }],
@@ -79,6 +77,21 @@ for (const [what, words, change] of [
     assert.equal(w.chain.asked, 0); // and nobody is asked about the signature
   });
 }
+
+test('a hire is taken for the amount that was signed, and started for the one it was hired for, whatever was paid since', async (t) => {
+  const w = world(t);
+  const job = signedJob({ buyer });
+  const hiredFor = (amount) => ({ hire: { ...job.hire, amount } });
+  for (const [wrong, words] of [[1, /\(amount, job hash\)/], [2.00001, /\(job hash\)/], [NaN, /amount/], [null, /amount/]]) { // the second is signed as 2.0000 too
+    refused(await w.accept({ ...job, amount: wrong }), 'HIRE_NOT_AS_SIGNED', words);
+    if (wrong) refused(await w.start({ ...job, amount: 5, ...hiredFor(wrong) }), 'HIRE_NOT_AS_SIGNED', words);
+  }
+  refused(await w.accept({ ...job, amount: 3, ...hiredFor(2) }), 'HIRE_NOT_AS_SIGNED', /amount/);
+  for (const less of [1, 1.99999, NaN, undefined]) refused(await w.start({ ...job, amount: less }), 'HIRE_NOT_AS_SIGNED', /\(amount\)/);
+  assert.equal(w.chain.asked, 0);
+  // 2 + 0.3 - 0.3 is a little less than 2 as a computer adds.
+  for (const amount of [2, 2 + 1, 2.00001, 2 - 4e-16]) assert.deepEqual(await w.start({ ...job, amount }), OK, String(amount));
+});
 
 test('a text that isn\'t the line of a hire isn\'t taken', async (t) => {
   const w = world(t);

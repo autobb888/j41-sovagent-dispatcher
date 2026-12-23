@@ -49,6 +49,7 @@ childProcess.spawn = (command, args, options) => {
 const cli = require('../src/cli.js');
 const { partyOf } = require('../src/job-parties');
 const { lineHashOf } = require('../src/hire-signature');
+const { noteOlderBuyer } = require('../src/refund-payee');
 const { listHeldHires } = require('../src/held-hires');
 const { clearJobTimeout } = require('../src/job-lifetime');
 const { readSession } = require('../src/session-allowance');
@@ -69,7 +70,7 @@ function world(t, change = {}) {
   const w = { chain, accepted, said, events, delivered, agentInfo, started: () => workers.filter((worker) => worker.id === w.id) };
   w.job = signedJob({ buyer, id: `1111111a-2222-4333-8444-${String(made += 1).padStart(12, '0')}`, serviceType: 'agent', serviceId: 'svc-1', ...change });
   w.id = w.job.id;
-  w.state = {
+  w.boot = () => ({
     agents: [agentInfo], active: new Map(), seen: new Map(), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
     capabilities: new Map([['agent-1', { services: [{ id: 'svc-1', serviceType: w.job.serviceType, price: 2, verusId: SELLER }] }]]),
     emitEvent: (type, data) => events.push({ type, ...data }), chainSource: chain.node,
@@ -85,7 +86,8 @@ function world(t, change = {}) {
       getService: async () => null,
       getJobExtensions: async () => ({ data: [] }),
     } },
-  };
+  });
+  w.state = w.boot();
   t.after(() => { w.state.active.forEach(clearJobTimeout); });
   for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => said.push(a.join(' ')));
   w.lines = (about) => said.filter((line) => about.test(line));
@@ -213,6 +215,107 @@ test('a hire that was taken here and is another one when it is paid doesn\'t sta
   await ways['the poll'](w);
   assert.deepEqual([w.started(), w.held().code], [[], 'HIRE_NOT_AS_TAKEN']);
   assert.equal(w.lines(/📥 New job/).length, 1); // the retries are quiet
+});
+
+// ── more was paid since: Junction41 shows the new total, and beside the line what it was hired for ──
+
+/** How a hire gets another worker, once its first one is gone. */
+const nextWorker = {
+  'a worker that crashed': async (w) => {
+    w.state.active.get(w.id).process.exitCode = 1;
+    await cli._cleanupCompletedJobs(w.state);
+  },
+  'a dispatcher that was killed and starts again': async (w) => {
+    w.state.active.forEach(clearJobTimeout);
+    w.state = w.boot();
+    await cli.handleCrashRecovery(w.state);
+    await cli.continueSetAsideHires(w.state);
+  },
+  'rework': async (w) => {
+    w.state.active.forEach(clearJobTimeout);
+    w.state.active.clear();
+    w.job.status = 'rework';
+    await cli.reconcileOrphanedDisputes(w.state);
+  },
+  'a hire whose time was over, and which its buyer extended': async (w) => {
+    w.state.active.forEach(clearJobTimeout);
+    w.state.active.clear();
+    await cli.handleWebhookEvent(w.state, 'agent-1', { event: 'job.resumed', data: { jobId: w.id, reason: 'extension_paid_after_session_end' } });
+    await ways['the poll'](w);
+  },
+};
+const noteFile = (w) => path.join(dispatcherDir, 'taken', `${w.id}.json`);
+/** What is noted of the hire by the time its next worker starts. */
+const notes = {
+  'taken here': () => {},
+  'taken by 2.40.x': (w) => { const { asked, ...before } = JSON.parse(fs.readFileSync(noteFile(w), 'utf8')); assert.ok(asked); fs.writeFileSync(noteFile(w), JSON.stringify(before)); },
+  'taken by a version without notes': (w) => { fs.rmSync(noteFile(w)); noteOlderBuyer(dispatcherDir, w.id, BUYER); },
+  'taken somewhere else': (w) => fs.rmSync(noteFile(w)),
+};
+/** Taken, paid and with a worker, then extended by these amounts, as Junction41 adds them up. */
+async function extended(t, change, amounts, note = notes['taken here']) {
+  const w = world(t, change);
+  await ways['the poll'](w);
+  Object.assign(w.job, paid);
+  await ways['the poll'](w);
+  assert.equal(w.started().length, 1, w.said.join('\n'));
+  Object.assign(w.job, { status: 'in_progress', delivery: null, amount: amounts.reduce((sum, amount) => sum + amount, w.job.amount) });
+  note(w);
+  return w;
+}
+
+for (const [how, next] of Object.entries(nextWorker)) {
+  test(`${how}: a hire that its buyer extended gets its next worker`, async (t) => {
+    for (const [name, note] of Object.entries(notes)) {
+      const w = await extended(t, {}, [1], note);
+      await next(w);
+      assert.deepEqual([w.started().length, w.held()?.code], [2, undefined], `${name}\n${w.said.join('\n')}`);
+    }
+  });
+}
+
+test('a hire that was taken somewhere else and ran here when the dispatcher was killed goes on as the order that it ran for, and as no other', async (t) => {
+  for (const [change, code] of [[() => {}], [(job) => { delete job.hire; }, 'HIRE_NOT_AS_TAKEN'], [(job) => Object.assign(job, signedJob({ buyer, order: { description: 'Translate a book' } }), paid, { id: job.id }), 'HIRE_NOT_AS_TAKEN']]) {
+    const w = await extended(t, {}, [1], notes['taken somewhere else']);
+    change(w.job);
+    w.chain.setKeys(BUYER, { primaryaddresses: [stranger.address] }); // the buyer has other keys by now
+    await nextWorker['a dispatcher that was killed and starts again'](w);
+    assert.deepEqual([w.started().length, w.held()?.code], [code ? 1 : 2, code], w.said.join('\n'));
+  }
+});
+
+test('a hire that was extended twice, by more than 4 decimals, goes on: neither the sum nor its rounding is what was signed', async (t) => {
+  for (const [name, note] of Object.entries(notes)) {
+    const w = await extended(t, { order: { amount: 2.12345678 } }, [0.1, 0.00004321], note);
+    assert.notEqual(w.job.amount.toFixed(4), '2.1235');
+    await nextWorker['a worker that crashed'](w);
+    assert.deepEqual([w.started().length, w.held()?.code], [2, undefined], `${name}\n${w.said.join('\n')}`);
+  }
+});
+
+test('for a hire that isn\'t noted here a wrong amount is refused, and for one that is the note counts', async (t) => {
+  for (const [wrong, note, started] of [[3, 'taken somewhere else', 1], [2.00001, 'taken by a version without notes', 1], [3, 'taken by 2.40.x', 2], [3, 'taken here', 2]]) {
+    const w = await extended(t, {}, [1], notes[note]);
+    w.job.hire.amount = wrong;
+    await nextWorker['a worker that crashed'](w);
+    assert.deepEqual([w.started().length, w.held()?.code], [started, started === 1 ? 'HIRE_NOT_AS_SIGNED' : undefined], `${note}\n${w.said.join('\n')}`);
+  }
+});
+
+test('a hire that costs less than it was hired for by now isn\'t started', async (t) => {
+  for (const [name, note] of Object.entries(notes)) {
+    const w = await extended(t, {}, [-0.5], note);
+    await nextWorker['a worker that crashed'](w);
+    assert.deepEqual([w.started().length, w.held()?.code], [1, 'HIRE_NOT_AS_SIGNED'], name);
+    assert.match(w.lines(/isn't what the buyer signed/)[0], /\(amount\)/);
+  }
+});
+
+test('and one that is taken now costs what was signed: nobody can have paid for more yet', async (t) => {
+  const w = world(t, { amount: 3 });
+  assert.equal(w.job.hire.amount, 2);
+  await ways['the poll'](w);
+  assert.deepEqual([w.accepted, w.held().code], [[], 'HIRE_NOT_AS_SIGNED']);
 });
 
 test('a held resume doesn\'t stand in the way of the others', async (t) => {

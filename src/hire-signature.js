@@ -10,6 +10,10 @@
  *    Junction41 must agree on those, as for the sale of data. Where no node is set, which only mainnet allows, Junction41's
  *    answer counts, and the log says so once.
  *
+ * What a job costs grows with each extension that its buyer pays, and the line stays. So the line is held against the amount that
+ * the job was hired for: when the hire is taken that is what it costs. At a start it is the one in the note, else the one that
+ * Junction41 gives beside the line (`job.hire.amount`), and what the job costs by then may not be less.
+ *
  * Once a hire is taken here, its note says for which line (`asked` in job-parties.js: only the line's hash, because the
  * buyer's words go when the job's data goes). A start is then held against the note, not the chain: a buyer may have changed
  * their keys since.
@@ -87,17 +91,20 @@ function termsHashOf(terms) {
   return terms.hash === hash && (terms.v === 2 || datasetTermsHash(terms) === hash) ? hash : null;
 }
 
-/** Null if what Junction41 shows of the job is what the line says, and the line is for this sovagent. Otherwise which of it differs. */
-function differs(agentInfo, job) {
+/** What was paid for more and then taken off again leaves a sum of floats a little beside the first amount. */
+const LESS_THAN_A_COIN_HAS = 5e-9;
+
+/** Null if what Junction41 shows of the job is what the line says, and the line is for this sovagent. Otherwise which of it differs. `hired`: the amount it was hired for. */
+function differs(agentInfo, job, hired) {
   const signed = parseJobRequestMessage(job.hire.text);
   if (!signed) return no('HIRE_NOT_AS_SIGNED', 'what the buyer signed for it isn\'t the text of a hire');
   const fits = {
     seller: isOwnName(signed.sellerVerusId, agentInfo),
     description: signed.description === job.description,
-    amount: signed.amount === Number(job.amount).toFixed(4),
+    amount: signed.amount === Number(hired).toFixed(4) && Number(job.amount) >= hired - LESS_THAN_A_COIN_HAS,
     currency: sameCurrency(signed.currency, job.currency),
     'terms of the data': signed.datasetTermsHash === termsHashOf(job.datasetTerms),
-    'job hash': job.jobHash === jobHashOf(job.buyerVerusId, agentInfo.iAddress, { ...signed, amount: job.amount }),
+    'job hash': job.jobHash === jobHashOf(job.buyerVerusId, agentInfo.iAddress, { ...signed, amount: hired }),
   };
   const wrong = Object.keys(fits).filter((name) => !fits[name]);
   return wrong.length ? no('HIRE_NOT_AS_SIGNED', `what Junction41 shows of it isn't what the buyer signed (${wrong.join(', ')})`) : null;
@@ -160,8 +167,8 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
   }
 
   /** The line fits the job, counts for no other, and is the buyer's. Then it counts for this one from now on. */
-  async function settle(agentInfo, job, isSigned) {
-    const wrong = differs(agentInfo, job) || usedLine(dir, job);
+  async function settle(agentInfo, job, hired, isSigned) {
+    const wrong = differs(agentInfo, job, hired) || usedLine(dir, job);
     if (wrong) return wrong;
     const signed = await isSigned();
     return (signed.ok && usedLine(dir, job, { keep: true })) || signed;
@@ -175,7 +182,7 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
       tell(job.id, `Job ${job.id} comes from a bounty. What its buyer signed isn't given with it, so that isn't checked.`);
       return { ok: true };
     }
-    return settle(agentInfo, job, () => signature(agentInfo, job, { patience: PATIENCE_MS }));
+    return settle(agentInfo, job, job.amount, () => signature(agentInfo, job, { patience: PATIENCE_MS }));
   }
 
   /** May anything be started for it? It is paid for by then, and may have been taken somewhere else, or by an earlier version. */
@@ -194,7 +201,7 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
       return { ok: true };
     }
     const said = { ...job, hire };
-    return settle(agentInfo, said, async () => (note?.asked ? { ok: true } : signature(agentInfo, said, { patience: Infinity })));
+    return settle(agentInfo, said, note?.amount ?? hire.amount ?? job.amount, async () => (note?.asked ? { ok: true } : signature(agentInfo, said, { patience: Infinity })));
   }
 
   return { atAccept, atStart };

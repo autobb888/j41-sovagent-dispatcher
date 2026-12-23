@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { lineHashOf } = require('./hire-signature');
 
 const DISPATCHER_DIR = path.join(os.homedir(), '.j41', 'dispatcher');
 const CONFIG_PATH = path.join(DISPATCHER_DIR, 'config.json');
@@ -81,6 +82,7 @@ function keptCrashOrphanIds() {
 }
 
 function activeJobRow(active) {
+  const asked = active.asked || (active.job && lineHashOf(active.job)); // which order it is, for the hire's note after a crash
   return {
     agentId: active.agentId,
     pid: active.pid || null,
@@ -92,6 +94,7 @@ function activeJobRow(active) {
     currency: active.currency || null,
     agentInfoId: active.agentInfoId || null,
     reworkCount: active.reworkCount || 0,
+    ...(asked ? { asked } : {}),
     ...(active.kind ? { kind: active.kind } : {}), // a rental is not started again as a worker
   };
 }

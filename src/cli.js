@@ -15825,8 +15825,8 @@ async function promoteCrashRefunds(state) {
 async function handleCrashRecovery(state) {
   await promoteCrashRefunds(state);
   const orphanedJobs = loadActiveJobs();
-  // Taken by a version that didn't note whose order it was.
-  for (const [jobId, row] of Object.entries(orphanedJobs)) { try { noteOlderBuyer(DISPATCHER_DIR, jobId, row && row.buyerVerusId); } catch { /* its refund is held, and says so */ } }
+  // Taken somewhere else, or by a version that didn't note whose order it was.
+  for (const [jobId, row] of Object.entries(orphanedJobs)) { try { noteOlderBuyer(DISPATCHER_DIR, jobId, row && row.buyerVerusId, row && row.asked); } catch { /* its refund is held, and says so */ } }
   const jobIds = Object.keys(orphanedJobs);
   if (jobIds.length === 0) return;
 

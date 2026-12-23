@@ -32,7 +32,7 @@ function signedJob({ buyer, seller = SELLER, form = 'signmessage', signer = buye
     : signMessage(signer.wif, text, NETWORK);
   return {
     id: 'job-1', status: 'requested', buyerVerusId: buyer.iAddress, sellerVerusId: seller, description: asked.description, amount: asked.amount, currency: asked.currency,
-    jobHash: jobHashOf(buyer.iAddress, seller, asked), hire: { text, signature, form }, ...more,
+    jobHash: jobHashOf(buyer.iAddress, seller, asked), hire: { text, signature, form, amount: asked.amount }, ...more,
   };
 }
 
