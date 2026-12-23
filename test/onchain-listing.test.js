@@ -491,7 +491,11 @@ test('finalize: the agent handed to the SDK treats CHAIN_SOURCED as already list
   withChainListedServices(agent, (l) => lines.push(l));
   assert.deepEqual(await agent.registerService({ name: 'A' }), { alreadyListed: true });
   assert.equal(agent.calls, 1, 'the original POST ran once, with the agent as this');
-  assert.match(lines[0], /"A" is already listed/);
+  assert.match(lines[0], /already listed from your identity's on-chain services: A/);
+
+  // The step before this one registered it: J41 answers this for the seller's own listings only.
+  const twice = { async registerService() { throw Object.assign(new Error('twice'), { statusCode: 409, code: 'DUPLICATE_LISTING_NAME' }); } };
+  assert.deepEqual(await withChainListedServices(twice, () => {}).registerService({ name: 'A' }), { alreadyListed: true });
 
   const failing = { async registerService() { throw Object.assign(new Error('nope'), { statusCode: 400, code: 'VALIDATION_ERROR' }); } };
   withChainListedServices(failing, () => {});
@@ -501,9 +505,10 @@ test('finalize: the agent handed to the SDK treats CHAIN_SOURCED as already list
 test('finalize and the setup flows route service registration through the CHAIN_SOURCED tolerance', () => {
   const fs = require('node:fs');
   const cli = fs.readFileSync('src/cli.js', 'utf8');
-  const fin = cli.slice(cli.indexOf(".command('finalize <agent-id>')"), cli.indexOf(".command('recover <agent-id>')"));
-  const wrap = fin.indexOf('withChainListedServices(agent)');
-  assert.ok(wrap > 0 && wrap < fin.indexOf('finalizeOnboarding({'), 'wrapped before the SDK finalize runs');
+  // Each agent that the SDK's finalize gets is wrapped: `agent` of the finalize command where it is made, the others in place.
+  assert.match(cli, /const agent = withChainListedServices\(sessionOf\(keys\)\);/);
+  const given = [...cli.matchAll(/finalizeOnboarding\(\{\s*agent(?:: ([^\n]*))?,/g)].map((m) => m[1] || 'agent');
+  assert.deepEqual(given.map((g) => g.split('(')[0]).sort(), ['agent', 'withChainListedServices', 'withChainListedServices']);
   assert.equal((cli.match(/await profileAgent\.registerService\(svc\)/g) || []).length, 0, 'setup flows use registerServiceOrChainListed');
   assert.equal((cli.match(/registerServiceOrChainListed\(profileAgent, svc\)/g) || []).length, 2);
 });

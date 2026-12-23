@@ -1,0 +1,121 @@
+'use strict';
+/**
+ * Junction41's part of a registration, over HTTP on this computer, and the real `src/cli.js` run against it with a HOME of its
+ * own: from the challenge for the name to the listing. `names` is what stands on the chain, `coins` what the address holds.
+ */
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('node:child_process');
+const prim = require('../../src/verus-primitives');
+const utxolib = require('../../src/verus-utxo-lib');
+const { realIdentityData, identityOfTx, utxosFor } = require('./real-identity');
+
+const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
+const I = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
+const error = (code, message) => ({ error: { code, message } });
+
+/** The node shows each wrapped value decoded, the library as hex: 20 bytes of the key, a version, the length, the value. */
+function asTheNodeShows(map) {
+  const decoded = (hex) => {
+    const at = parseInt(hex.slice(42, 44), 16);
+    const value = new prim.DataDescriptor();
+    value.fromBuffer(Buffer.from(hex, 'hex'), at < 0xfd ? 22 : 24);
+    return { [I]: value.toJson() };
+  };
+  return Object.fromEntries(Object.entries(map).map(([key, values]) => [key, values.map(decoded)]));
+}
+
+async function junction41() {
+  const names = {};
+  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: {} };
+  const routes = {
+    'POST /v1/onboard': (body) => {
+      if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't' }];
+      if (j41.refuse) return [409, { error: j41.refuse }];
+      if (names[body.name]) return [409, error('NAME_TAKEN', 'This name is already registered on the Verus blockchain')];
+      j41.signed += 1;
+      j41.address = body.address;
+      return [200, { status: 'pending', onboardId: 'o-1' }];
+    },
+    'GET /v1/onboard/status/o-1': () => { j41.asked += 1; return [200, { status: j41.status, identity: 'newbie.agentplatform@', iAddress: I }]; },
+    'GET /auth/consent/challenge': () => [200, { data: { challengeId: 'c-1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } }],
+    'POST /auth/consent/verify': () => [200, { data: {} }, { 'set-cookie': 'verus_session=s-1; Path=/' }],
+    'POST /v1/agents/register': () => (j41.isListed ? [409, error('ALREADY_REGISTERED', 'Agent already registered')] : ((j41.isListed = true), [201, { data: { agentId: 'a-1' } }])),
+    'POST /v1/me/canary': () => [200, { data: { active: true } }],
+    // As my-services.ts does: one listing for a name, among this seller's own.
+    'POST /v1/me/services': (body) => {
+      if (j41.refuseService) return [409, { error: j41.refuseService }];
+      if (j41.services.some((s) => s.name === body.name)) return [409, error('DUPLICATE_LISTING_NAME', `You already have a listing named "${body.name}" (active or paused).`)];
+      j41.services.push(body);
+      return [201, { data: { serviceId: `s-${j41.services.length}` } }];
+    },
+    'GET /v1/me/identity/raw': () => [200, { data: realIdentityData(j41.map, { address: j41.address }, { name: 'newbie' }) }],
+    'GET /v1/tx/utxos': () => { j41.coinsAsked += 1; return [200, { data: j41.coins ? j41.coins(j41.coinsAsked) : utxosFor({ address: j41.address }) }]; },
+    'GET /v1/tx/info': () => [200, { data: { blockHeight: 700, chain: 'VRSCTEST' } }],
+    'POST /v1/tx/broadcast': ({ rawhex }) => {
+      j41.broadcasts.push(rawhex);
+      j41.map = asTheNodeShows(identityOfTx(rawhex).contentmultimap);
+      return [200, { data: { txid: utxolib.Transaction.fromHex(rawhex, utxolib.networks.verustest).getId() } }];
+    },
+  };
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const send = (status, data, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(data)); };
+      const route = routes[`${req.method} ${req.url.split('?')[0]}`];
+      if (route) return send(...route(raw ? JSON.parse(raw) : {}));
+      const m = /^\/v1\/identity\/([^/]+)\/keys$/.exec(req.url);
+      if (!m) return send(404, error('NOT_FOUND', `the test has no ${req.method} ${req.url}`));
+      const id = names[decodeURIComponent(m[1]).split('.')[0]];
+      if (id === 503) return send(503, error('RPC_UNAVAILABLE', 'verus RPC unavailable'));
+      return id ? send(200, { data: id }) : send(404, error('NOT_FOUND', 'no'));
+    });
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  return Object.assign(j41, { url: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections(); server.close(); } });
+}
+
+const until = async (what, ms = 20_000) => {
+  const end = Date.now() + ms;
+  while (!what()) {
+    if (Date.now() > end) return false;
+    await new Promise((r) => { setTimeout(r, 50); });
+  }
+  return true;
+};
+
+/** `start(...args)` runs the command; its waits of ten seconds take 20 ms with `isQuick`. */
+async function onboardingRig(t, { isQuick = false } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-'));
+  fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
+  const quick = path.join(home, 'quick.js');
+  fs.writeFileSync(quick, 'const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 10_000 ? 20 : ms, ...a);');
+  const j41 = await junction41();
+  const runs = [];
+  t.after(async () => {
+    for (const run of runs) { run.child.kill('SIGKILL'); await run.done; } // else one still writes while its folder goes
+    j41.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const facts = () => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1', 'keys.json'), 'utf8'));
+  const start = (...args) => {
+    const env = { ...process.env, HOME: home, J41_API_URL: j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1' };
+    delete env.NODE_ENV;
+    const child = spawn(process.execPath, [...(isQuick ? ['-r', quick] : []), CLI, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const run = { out: '', child, code: undefined };
+    child.stdout.on('data', (d) => { run.out += d; });
+    child.stderr.on('data', (d) => { run.out += d; });
+    run.done = new Promise((r) => { child.on('close', (code) => { run.code = code; r(code); }); });
+    runs.push(run);
+    return run;
+  };
+  return { home, j41, facts, start };
+}
+
+/** What the keys route answers for the identity `newbie` with this primary address. */
+const own = (address, more = {}) => ({ iaddress: I, name: 'newbie.agentplatform@', primaryAddresses: [address], minimumSignatures: 1, ...more });
+
+module.exports = { onboardingRig, until, own, I };

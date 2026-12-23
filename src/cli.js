@@ -206,7 +206,7 @@ const {
   clearSalesStatusCache,
 } = require('./buyer-allowlist');
 // Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
-const { refreshListing, registerServiceOrChainListed } = require('./onchain-listing');
+const { refreshListing, registerServiceOrChainListed, withChainListedServices, listedLine } = require('./onchain-listing');
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
@@ -1496,6 +1496,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       // and a service field takes the file's value only when the operator changed it since the last publish.
       const { runProfilePublish, publishSummaryLines, removalConfirmer } = require('./profile-publish');
       let published;
+      await require('./starting-money').waitForStartingMoney({ client: agent.client, address: keys.address });
       try {
         published = await runProfilePublish({
           client: agent.client,
@@ -2103,10 +2104,8 @@ program
           if (serviceData.length > 0) {
             for (const svc of serviceData) {
               try {
-                const listed = await registerServiceOrChainListed(profileAgent, svc);
-                console.log(listed.listed === 'chain'
-                  ? `✅ Service already listed from your identity's on-chain services: ${svc.name}`
-                  : `✅ Service registered: ${svc.name}`);
+                const { listed } = await registerServiceOrChainListed(profileAgent, svc);
+                console.log(`✅ ${listedLine(listed, svc)}`);
               } catch (svcErr) {
                 console.error(`⚠️  Service "${svc.name}" registration failed: ${svcErr.message}`);
               }
@@ -2130,7 +2129,7 @@ program
         console.log(`\n→ Finalizing onboarding (${options.interactive ? 'interactive' : 'headless'})...`);
         try {
           const finalizeResult = await finalizeOnboarding({
-            agent,
+            agent: withChainListedServices(sessionOf(keys)),
             statePath: finalizeStatePath,
             mode: options.interactive ? 'interactive' : 'headless',
             profile: profileData,
@@ -2228,11 +2227,7 @@ program
     checkListingOptions(options, { kind: keys.kind || options.kind, identity: keys.identity });
 
     const { finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { withChainListedServices } = require('./onchain-listing');
-    const agent = sessionOf(keys);
-    // The publish step lists the services on chain first; J41 may then answer the service POST with 409
-    // CHAIN_SOURCED (it already lists that name from the identity). That is "already listed", not a failure.
-    withChainListedServices(agent);
+    const agent = withChainListedServices(sessionOf(keys));
 
     const finalizeStatePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
     console.log(`\n→ Finalizing ${agentId} (${options.interactive ? 'interactive' : 'headless'})...`);
@@ -6595,10 +6590,8 @@ program
         console.log(`  ✓ Profile registered (${profileAttempt.result.agentId || 'ok'})`);
         for (const svc of services) {
           try {
-            const listed = await registerServiceOrChainListed(profileAgent, svc);
-            console.log(listed.listed === 'chain'
-              ? `  ✓ Service already listed from your identity's on-chain services: ${svc.name}`
-              : `  ✓ Service registered: ${svc.name}`);
+            const { listed } = await registerServiceOrChainListed(profileAgent, svc);
+            console.log(`  ✓ ${listedLine(listed, svc)}`);
           } catch (svcErr) {
             console.error(`  ⚠️  Service "${svc.name}": ${svcErr.message}`);
           }
@@ -6631,7 +6624,7 @@ program
 
     try {
       const finalizeResult = await finalizeOnboarding({
-        agent: profileAgent,
+        agent: withChainListedServices(profileAgent), // step 3 has registered the services already
         statePath: finalizeStatePath,
         mode: 'headless',
         profile: profile || profileData,

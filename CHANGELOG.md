@@ -24,6 +24,9 @@
 - **`setup` can be run again after it was interrupted.** Ctrl+C or a closed terminal during the registration ended in "This name is
   already registered", although the name was yours. `setup`, `register` and the menu now look the name up, and go on with it if your
   own key is its only one. A name that belongs to somebody else stays refused. `recover` works after an interruption too.
+- **The first `setup` runs to its end.** It wrote on the identity before Junction41's starting money had arrived, and ended in "Setup
+  INCOMPLETE". Now it says that it waits for that money, 10 minutes at most. After that it registered the service of the step before
+  a second time and failed on the refusal; a service of yours that is there already now counts as registered.
 
 ## 2.40.0 (22 December 2026): one place signs
 

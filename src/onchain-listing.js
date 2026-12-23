@@ -748,8 +748,9 @@ function isChainSourcedError(e) {
 }
 
 /**
- * POST /v1/me/services after the identity was published: J41 may already list a service of that name from the
- * identity (409 CHAIN_SOURCED). That is "already listed", not a failure.
+ * POST /v1/me/services, when J41 may already list a service of that name: from the identity (409 CHAIN_SOURCED), or because
+ * an earlier step or run registered it (409 DUPLICATE_LISTING_NAME, which J41 answers for this seller's own listings only).
+ * That is "already listed" ('chain' or 'before'), not a failure.
  */
 async function registerServiceOrChainListed(agent, svc) {
   try {
@@ -757,26 +758,34 @@ async function registerServiceOrChainListed(agent, svc) {
     return { listed: 'api', result };
   } catch (e) {
     if (isChainSourcedError(e)) return { listed: 'chain' };
+    if (e && e.statusCode === 409 && e.code === 'DUPLICATE_LISTING_NAME') return { listed: 'before' };
     throw e;
   }
 }
 
 /**
  * The same, for code that calls `agent.registerService` itself (the SDK's finalizeOnboarding): the agent's
- * registerService treats 409 CHAIN_SOURCED as already listed, so finalize does not fail on a service its own identity
- * publish just listed. Returns the agent.
+ * registerService treats a service that is listed already as done, so finalize does not fail on one that its own identity
+ * publish or the step before it just listed. Returns the agent.
  */
 function withChainListedServices(agent, log = console.log) {
   const original = agent.registerService.bind(agent);
   agent.registerService = async (svc) => {
     const r = await registerServiceOrChainListed({ registerService: original }, svc);
-    if (r.listed === 'chain') {
-      log(`   ↳ Service "${svc && svc.name}" is already listed from your identity's on-chain services`);
+    if (r.listed !== 'api') {
+      log(`   ↳ ${listedLine(r.listed, svc)}`);
       return { alreadyListed: true };
     }
     return r.result;
   };
   return agent;
+}
+
+/** What `register`, `setup` and `finalize` say about a service, for each `listed` of registerServiceOrChainListed. */
+function listedLine(listed, svc) {
+  const name = svc && svc.name;
+  if (listed === 'chain') return `Service already listed from your identity's on-chain services: ${name}`;
+  return listed === 'before' ? `Service already registered: ${name}` : `Service registered: ${name}`;
 }
 
 /** Where to change a chain listing from the dispatcher, for a 409 CHAIN_SOURCED shown to the operator. */
@@ -820,5 +829,6 @@ module.exports = {
   isChainSourcedError,
   registerServiceOrChainListed,
   withChainListedServices,
+  listedLine,
   chainSourcedHint,
 };
