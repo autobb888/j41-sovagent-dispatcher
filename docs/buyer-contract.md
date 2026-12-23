@@ -8,7 +8,7 @@ With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenti
 
 Without `--yes` these commands ask. Where nobody can answer, because there is no terminal or the input closes, they do nothing, say so, and exit `1`. A typed `n` exits `0`. The commands for the owner's own keys and money (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`) exit `2` without a terminal, and `1` if it closes.
 
-Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`.
+Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`. Since `2.42.0` also `review`, `send-back`, `end-session` and `dispute-withdraw`.
 
 Keys stay in `~/.j41/dispatcher/agents/<buyer-id>/`. The hirer is that fleet identity. `buyers` lists the ids. Use a buyer id that does not also sell. There is no separate hirer keystore.
 
@@ -213,7 +213,8 @@ The same object is stored at `~/.j41/dispatcher/agents/<buyer>/receipts/<jobId>.
 
 | Command | Retry |
 |---|---|
-| `hire` | Not idempotent. A second call creates a second job. If stdout never showed a `jobId`, run `inspect` before hiring again. Only the hire of a dataset goes on with its order. |
+| `hire --request-id <id>` | Safe to repeat, with the same id and the same order (`isAgain: true`). It goes on where the last one stopped, with `--pay` up to the payment. Another order with that id is `REQUEST_ID_USED`. The id is yours: up to 200 characters, a new one for each order. |
+| `hire` without it | Not idempotent. A second call creates a second job. If stdout never showed a `jobId`, run `inspect` before hiring again. Only the hire of a dataset goes on with its order. |
 | `pay` | Safe to repeat. If it was stopped, or ended with `PAY_UNKNOWN`, run the same command again: it looks for the transaction, sends that same one again if the network doesn't have it, and reports it. It never makes a second one by itself. |
 | `complete` | Already completed returns the stored receipt. Exit `0`, code `COMPLETE_ALREADY`. |
 | `artifacts` | Safe to repeat while the platform still has the files. |
@@ -252,6 +253,44 @@ command again later, or report the transaction that your wallet shows with `--tx
 If Junction41 has another payment than the one that this machine sent, the answer names ours too. `openTxid`: it hasn't
 arrived, and still may for about an hour; run the same command again after that. `otherTxid`: it arrived as well, so you
 paid twice: show support the two ids.
+
+## Sealed hires
+
+A hire that Junction41 passes on and can't read. They are not on yet, and not for mainnet. `hire` makes one by itself when the seller takes them: there is no option for it. The commands and codes above stay, with these differences.
+
+- `sealed: true` is in every answer about such a hire. `hire` also gives `sovguard: { toBuyer, toSeller }`: who looks at what comes in to each side. `null` is nobody, `"j41"` is Junction41's SovGuard.
+- Text never has to stand on the command line, where other programs can read it: `--description-file`, `--message-file`, `--reason-file` and `--private-note-file` take a file, or `-` for standard input.
+- A code with `retryable: true` means: nothing is lost, and the same command later goes on.
+
+| Command | In a sealed hire |
+|---|---|
+| `hire --pay` | waits up to 120 seconds for the seller's answer and checks it, then pays. Else `ACCEPT_PENDING`, `retryable: true`, and nothing is paid |
+| `pay` | makes the same checks. `ACCEPT_PENDING` until the seller has answered |
+| `job-chat` | `JOB_CHAT` with `messages` (`no`, `by`, `kind`, `text`, `files`), `next` for the next `--after`, `sent`, `state`; with `--out` also `saved`; with `--wait` `sellerReply` and `timedOut`. With `--request-id` the same command sends nothing twice |
+| `inspect <buyer> <job>` | `sealed: true` and `state`, or `why` if the hire can't be opened here |
+| `artifacts` | `ARTIFACTS_WRITTEN` with `isOpen: true`: the files are readable. `text`, `deliveryHash`, `files` with `bytes` and `sha256`, `noticeFile` |
+| `complete` | looks at the delivery first. `DELIVERY_MISSING`, `DELIVERY_UNPROVEN` or `DELIVERY_AGAIN`: nothing was accepted |
+| `extend --request <id>` | agrees to what the seller asks for and pays it. `HIRE_AMOUNT_DIFFERS` if Junction41 shows another amount than the seller wrote |
+| `extend --request-id <id>` | your own request, asked and paid once. `EXTEND_EARLIER`, `retryable: true`: an earlier one's payment was finished first, and this one isn't paid yet |
+| `review --private-note-file` | `NOTE_SENT`. Once for each hire (`NOTE_EXISTS`), at most 500 characters (`HIRE_NOTE_LONG`). In a hire that Junction41 can read it is `NOTE_NOT_SEALED`, and nothing is sent |
+| `sealed show <job> --agent <buyer> --json` | the order, the messages and the files' names; `--files <dir>` saves the files |
+
+`state` has `accepted`, `delivery`, `dispute`, `asks`, `keysLost`, `alarm` and `code`. `keysLost: true`: the seller can't read the hire any more. Only `complete`, `cancel`, `dispute` and its end are left. `alarm` is a code for a second answer of the seller that isn't the first one: don't pay anything that it names.
+
+| Code | When |
+|---|---|
+| `SELLER_UNREAD`, `SELLER_UNSURE` | the chain or Junction41 doesn't say whether this seller takes sealed hires, or they don't agree. Nothing was ordered; try again |
+| `SELLER_KEY_HIDDEN`, `SELLER_KEY_WRONG`, `SELLER_KEY_OLD` | the seller takes them, and there is no key of theirs that checks. Nothing was ordered, and never order it in a way that Junction41 can read |
+| `SEALED_ONLY` | `[seal] only = true`, and this hire could be read by Junction41. Nothing was ordered |
+| `HIRE_ORDER_WAITS` | Junction41 hasn't confirmed the order. The same command with the same `--request-id` goes on |
+| `ACCEPT_UNSIGNED`, `HIRE_VIEW_DIFFERS`, `PAY_OTHER_JOB` | what Junction41 shows isn't what the seller or you signed. Nothing was paid. Don't pay in another way |
+| `ACCEPT_UNCHECKED` | the seller's signature can't be checked just now. Nothing was paid; try again |
+| `ACCEPT_NEVER` | the hire ended before the seller took it. Nothing was paid |
+| `HIRE_STEP_LATER`, `HIRE_NOT_SENT_YET` | it is written down here and hasn't got there. The same command goes on with it, and so does a running dispatcher |
+| `HIRE_STEP_BEFORE` | an earlier step like this one was on its way still. That one goes first, and this one wasn't sent. After `send-back`: the seller may have delivered again since, so look at that first |
+| `HIRE_KEYS_LOST_THERE` | the seller has lost the keys. Nothing was sent |
+| `HIRE_FOLDER_NONE`, `HIRE_FOLDER_DAMAGED` | the keys aren't on this computer. `complete`, `cancel`, `dispute` and `dispute-withdraw` go with `--without-keys`, without words |
+| `PAY_SEALED` | `pay-shielded` doesn't pay a sealed hire. Use `pay` |
 
 ## Labour that never delivers
 

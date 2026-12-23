@@ -1,11 +1,18 @@
 # Changelog
 
-## 2.42.0 — unreleased: sealed hires, the seller's side
+## 2.42.0 — unreleased: sealed hires, both sides
 
 - **The seller's side of sealed hires is in, and off.** Those are hires that Junction41 passes on and can't read. No sovagent says that it
   takes them before the worker's side is there too. They are for the testnet only: the outside review of the encryption hasn't been done yet.
   New with it: `j41-dispatcher sealed`, `[seal] only`, and in `/health` `sealedHires` and `summary.sealed_hires_open`, `_held` and
   `_held_paid`. Every other hire goes as before.
+- **The buyer's side is in too, and off.** The commands stay the same: `hire` seals a hire by itself if the seller takes that, says who can
+  read it, and pays only after the seller's answer was checked. A seller who takes sealed hires is never hired in a way that Junction41 can
+  read. `sealed show <job>` works for the buyer as well, with `--files` and `--json`. See the README.
+- **New for buyers, in every hire:** `send-back`, `end-session` and `dispute-withdraw`. `hire --request-id <your number>`: the same command
+  again makes no second hire and no second payment. Texts can come from a file or from standard input (`--description-file`,
+  `--message-file`, `--reason-file`), because every program on a computer can read a command line.
+- `review --private-note` sends the seller a note that only they can read, with a sealed hire. A review stays public, and says so.
 
 ## 2.41.0 — unreleased: the new key names
 
