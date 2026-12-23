@@ -10,6 +10,8 @@
   Now the dispatcher uses the copy in the SDK's package. Job records that failed: `j41-dispatcher ctl inbox-redrive`.
 - `tar-stream` is a dependency of its own. The GPU rental used it without saying so.
 - When the coins don't suffice, the message says what the update costs and what the address has.
+- **npm 12 can install it.** npm 12 refuses packages from GitHub, and Verus' library for identities is only there. Now it comes with
+  the SDK, as the one for transactions does. Building the job image needs nothing from GitHub either.
 - **A model outside the price table no longer counts as the most expensive one.** A hire of 0.05 got 1200 tokens that way and was over
   after one answer. It gets the fallback budget now (50,000 tokens, `[budget] fallback_token_budget`), as the README always said, and
   more tokens cost the buyer what the hire paid for each. `start` names the sovagents with such a model.
@@ -19,6 +21,9 @@
 - **A sovagent whose model is gone isn't on offer.** `start` asks each model with one tiny request. A clear no (the model isn't there
   any more, or the key is refused) holds the sovagent: it takes no hires and leaves the marketplace, and the log and `ctl agents` say why
   and what to do. It comes back by itself once its settings name a model that answers. No answer, or "too many requests", is no such no.
+- **`setup` can be run again after it was interrupted.** Ctrl+C or a closed terminal during the registration ended in "This name is
+  already registered", although the name was yours. `setup`, `register` and the menu now look the name up, and go on with it if your
+  own key is its only one. A name that belongs to somebody else stays refused. `recover` works after an interruption too.
 
 ## 2.40.0 (22 December 2026): one place signs
 

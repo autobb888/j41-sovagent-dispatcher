@@ -61,7 +61,7 @@ async function main() {
   const env = { PATH: `${path.join(prefix, 'bin')}:${process.env.PATH}`, HOME: home, npm_config_prefix: prefix, npm_config_cache: path.join(dir, 'cache') };
   let server;
   try {
-    const packed = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', dir], { cwd: ROOT, env, encoding: 'utf8' }))[0];
+    const [packed] = Object.values(JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', dir], { cwd: ROOT, env, encoding: 'utf8' }))); // a list, and an object since npm 12
     if (withFiles.length) {
       server = await registryOf(withFiles);
       env.npm_config_registry = `http://127.0.0.1:${server.address().port}`;

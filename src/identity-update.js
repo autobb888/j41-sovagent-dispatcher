@@ -20,8 +20,7 @@
  */
 
 const utxolib = require('./verus-utxo-lib');
-const { Identity, IdentityScript } = require('verus-typescript-primitives');
-const { fromBase58Check } = require('verus-typescript-primitives/dist/utils/address.js');
+const { Identity, IdentityScript, fromBase58Check } = require('./verus-primitives');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
 const MULTIMAPREMOVE_KEY = 'i5Zkx5Z7tEfh42xtKfwbJ5LgEWE9rEgpFY'; // vrsc::identity.multimapremove

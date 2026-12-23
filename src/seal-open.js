@@ -25,7 +25,7 @@ function loadViewingKey(agentDir, jobId) {
 }
 
 function readDescriptor(buf) {
-  const { DataDescriptor } = require('verus-typescript-primitives');
+  const { DataDescriptor } = require('./verus-primitives');
   const dd = new DataDescriptor();
   dd.fromBuffer(buf);
   if (!dd.hasEncryptedData() || !dd.hasEPK() || dd.ivk || dd.ssk) {

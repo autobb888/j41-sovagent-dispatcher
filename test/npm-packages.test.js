@@ -57,3 +57,17 @@ test("the transaction library is the SDK's own copy, with Verus' networks", () =
   assert.ok(lib.networks.verus && lib.networks.verustest);
   assert.equal(pkg.dependencies['@bitgo/utxo-lib'], undefined, 'a second one, asked of npm, is the one without them');
 });
+
+test("the library that reads and writes identities is the SDK's own copy too", () => {
+  const lib = require('../src/verus-primitives');
+  const sdk = createRequire(require.resolve('@junction41/sovagent-sdk'));
+  assert.equal(lib.Identity, sdk('verus-typescript-primitives').Identity);
+  assert.equal(lib.fromBase58Check, sdk('verus-typescript-primitives/dist/utils/address.js').fromBase58Check);
+});
+
+test('everything comes from npm: npm 12 refuses packages from GitHub', () => {
+  const image = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.docker.json'), 'utf8'));
+  for (const [file, list] of [['package.json', { ...pkg.dependencies, ...pkg.optionalDependencies }], ['package.docker.json', image.dependencies]]) {
+    for (const [name, asked] of Object.entries(list)) assert.match(asked, /^[\^~]?\d/, `${file} asks for ${name} as "${asked}"`);
+  }
+});

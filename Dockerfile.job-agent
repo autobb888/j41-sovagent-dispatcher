@@ -40,8 +40,9 @@ COPY src/job-agent.js ./
 # Finished-job zip. job-agent.js requires this when it delivers.
 COPY src/delivery-package.js ./
 # Labour seal. seal-package.js loads the vendored encrypt bundle and
-# verus-typescript-primitives (pinned in package.docker.json; not an npm package).
+# verus-primitives.js, which takes Verus' library out of the SDK.
 COPY src/seal-package.js ./
+COPY src/verus-primitives.js ./
 COPY src/vendor/veruszsupportlib/index.mjs ./vendor/veruszsupportlib/index.mjs
 # Egress-proxy client — required by job-agent.js (installed before the SDK
 # require) to route all fetch through the host egress proxy via undici.

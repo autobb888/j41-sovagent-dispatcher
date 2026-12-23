@@ -23,7 +23,7 @@ assert.deepEqual(missing, [], 'packages or files that an installation does not h
 const { buildIdentityUpdateTx } = from('./src/identity-update.js');
 assert.equal(from('@junction41/sovagent-sdk/dist/identity/update.js').buildIdentityUpdateTx, buildIdentityUpdateTx, "the SDK's own writes go through the dispatcher's builder");
 const utxolib = from('./src/verus-utxo-lib.js');
-const { Identity, IdentityScript } = from('verus-typescript-primitives');
+const { Identity, IdentityScript } = from('./src/verus-primitives.js');
 const parent = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
 const review = 'iK7a5JNJnbeuYWVHCDRpJosj3irGJ5Qa8c';
 for (const network of ['verus', 'verustest']) {

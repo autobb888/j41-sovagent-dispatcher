@@ -45,6 +45,7 @@ cp "$DISPATCHER_DIR/src/delivery-package.js" .build-temp/src/
 # Labour seal. The image recipe must copy these or the worker cannot encrypt.
 mkdir -p .build-temp/src/vendor/veruszsupportlib
 cp "$DISPATCHER_DIR/src/seal-package.js" .build-temp/src/
+cp "$DISPATCHER_DIR/src/verus-primitives.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/vendor/veruszsupportlib/index.mjs" .build-temp/src/vendor/veruszsupportlib/
 cp "$DISPATCHER_DIR/src/sign-attestation.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/container-entry.sh" .build-temp/src/

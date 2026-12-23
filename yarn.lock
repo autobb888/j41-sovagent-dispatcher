@@ -136,10 +136,9 @@
 
 "@junction41/sovagent-sdk@2.19.1":
   version "2.19.1"
-  resolved "https://registry.yarnpkg.com/@junction41/sovagent-sdk/-/sovagent-sdk-2.19.1.tgz#88fc7d321de8a67a851872880177e803546716ec"
-  integrity sha512-DRiaJ7/TnT1nifQhpaGuChkjaKrHf4DefN+2LgbEbSOkAUd63tD1eA2HIygDQq9AjBNkIWe53XQgTtpqWCVMbA==
+  resolved "https://registry.yarnpkg.com/@junction41/sovagent-sdk/-/sovagent-sdk-2.19.1.tgz#0ea9405b76c95575c377956937a75a54fa5af3d6"
+  integrity sha512-4qBH57os7MnkOwzLjWq/i3bv9Am5KYMREEzC2QsL+NOaAO8OYJIKrwpHdcwkS1nmM3BDc168bDwCEHBIVQ/b9g==
   dependencies:
-    "@bitgo/utxo-lib" "github:VerusCoin/BitGoJS#5e82f4fda2975ca1af7f2b01590093b4a1439dc9"
     "@noble/ciphers" "1.3.0"
     "@noble/curves" "1.9.7"
     "@noble/hashes" "1.8.0"
@@ -148,7 +147,6 @@
     bs58check "2.0.0"
     json-canonicalize "2.0.0"
     socket.io-client "^4.8.3"
-    verus-typescript-primitives "github:VerusCoin/verus-typescript-primitives#27e6c076def4416c20a568e31e4c406b10612807"
 
 "@noble/ciphers@1.3.0":
   version "1.3.0"

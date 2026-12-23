@@ -64,8 +64,7 @@
     "inquirer": "^9",
     "json-canonicalize": "2.0.0",
     "tar-stream": "^2.1.4",
-    "undici": "5",
-    "verus-typescript-primitives": "github:VerusCoin/verus-typescript-primitives#27e6c076def4416c20a568e31e4c406b10612807"
+    "undici": "5"
   },
   "optionalDependencies": {
     "@junction41/secure-setup": "0.3.0"
@@ -85,6 +84,7 @@
   "packageManager": "yarn@1.22.22",
   "devDependencies": {
     "@bitgo/utxo-lib": "github:VerusCoin/BitGoJS#5e82f4fda2975ca1af7f2b01590093b4a1439dc9",
-    "acorn": "^8.18.0"
+    "acorn": "^8.18.0",
+    "verus-typescript-primitives": "github:VerusCoin/verus-typescript-primitives#27e6c076def4416c20a568e31e4c406b10612807"
   }
 }

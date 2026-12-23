@@ -53,7 +53,7 @@ async function sealChatArmor(addressHex, plaintext) {
 
 async function openChatArmor(armor, ivk) {
   const raw = Buffer.from(String(armor || ''), 'base64');
-  const P = require('verus-typescript-primitives');
+  const P = require('./verus-primitives');
   const dd = new P.DataDescriptor();
   dd.fromBuffer(raw);
   if (!dd.hasEncryptedData() || !dd.hasEPK() || (dd.ivk && dd.ivk.length) || (dd.ssk && dd.ssk.length)) {

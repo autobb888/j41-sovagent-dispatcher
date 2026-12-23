@@ -22,8 +22,9 @@ test('seal-open is registered and writes only after --yes', () => {
   assert.equal(/say\([^)]*ivk/.test(block), false);
 });
 
-test('package.json pins verus-typescript-primitives to the SDK commit', () => {
+test("the tests' own verus-typescript-primitives is the SDK's commit; src/ uses the SDK's copy", () => {
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-  assert.equal(pkg.dependencies['verus-typescript-primitives'], PIN);
+  assert.equal(pkg.devDependencies['verus-typescript-primitives'], PIN);
+  assert.equal(pkg.dependencies['verus-typescript-primitives'], undefined);
   assert.equal(fs.existsSync('package-lock.json'), false);
 });
