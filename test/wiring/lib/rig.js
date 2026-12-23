@@ -19,7 +19,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // W3 (M8): a port is one rig's until it closes, in every run on this machine: a file named after it is made first (made
 // once, whoever is first). The range is below the ports the system gives to outgoing connections. A file an hour old was
 // left by a run that was killed.
-const PORTS = path.join(os.tmpdir(), 'j41-wiring-ports');
+// Not in os.tmpdir(): a run with a TMPDIR of its own would see nobody else's.
+const PORTS = path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'j41-wiring-ports');
 const [PORT_LOW, PORT_HIGH] = [20000, 32000];
 const free = (port) => new Promise((r) => { const s = net.createServer(); s.once('error', () => r(false)); s.listen(port, '127.0.0.1', () => s.close(() => r(true))); });
 async function freePort() {
@@ -115,7 +116,12 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
   };
   r.until = async (fn, ms = 20000, what = 'condition') => { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (r.exited && what === 'boot') throw new Error(`dispatcher exited ${JSON.stringify(r.exited)}\n${r.out.slice(-3000)}`); if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}\n${r.out.slice(-2500)}`); await sleep(50); } };
   r.kill = async (sig = 'SIGKILL') => { if (!r.child || r.exited) return; r.child.kill(sig); await r.until(() => r.exited, 180000, 'exit'); };
-  r.call = (method, p, token, body) => httpCall(ports.api, method, p, token, body);
+  /** Nobody listens: that is a dispatcher that has ended (it says so at the start if its port is taken). Killed for want of memory it leaves no word. */
+  r.call = (method, p, token, body) => httpCall(ports.api, method, p, token, body).catch(async (e) => {
+    for (let i = 0; i < 20 && !r.exited; i += 1) await sleep(50);
+    e.message += `; the dispatcher ${r.exited ? `has ended: ${JSON.stringify(r.exited)}` : 'still runs'}\n${r.out.slice(-2500)}`;
+    throw e;
+  });
   r.cli = (...args) => new Promise((resolve) => {
     const c = spawn(process.execPath, ['-r', path.join(__dirname, 'preload.js'), path.join(DISP, 'src/cli.js'), ...args], { cwd: home, env: { PATH: `${path.join(__dirname, 'bin')}:${process.env.PATH}`, HOME: home, J41_ALLOW_INSECURE: '1', J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: MODES }, stdio: ['ignore', 'pipe', 'pipe'] });
     let o = ''; c.stdout.on('data', (x) => { o += x; }); c.stderr.on('data', (x) => { o += x; });
@@ -167,4 +173,4 @@ async function rig(name, { who = ['model', 'data', 'buyer'], webhook = true, dra
   };
   return r;
 }
-module.exports = { rig, sleep, I, F, DISP, freePort, releasePorts, httpCall };
+module.exports = { rig, sleep, I, F, DISP, freePort, releasePorts, httpCall, PORTS };
