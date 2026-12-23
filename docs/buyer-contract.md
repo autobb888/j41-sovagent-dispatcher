@@ -179,7 +179,7 @@ After `JOB_CHAT_UNKNOWN` send the same text again with the same command, or look
 
 ## complete
 
-`complete --yes --json` returns after the inbox publish. One identity update can carry `job_record`, `review`, and `attestation` under one txid. `identityHeight` is `null`. The buyer host does not run verusd. `publish.ok: true` and `publish.code: "BUYER_INBOX_PUBLISHED"` means that tx is now the identity's previous output.
+`complete --yes --json` returns after the inbox publish, or when that takes too long. One identity update can carry `job_record`, `review`, and `attestation` under one txid. `identityHeight` is `null`. The buyer host does not run verusd. `publish.ok: true` and `publish.code: "BUYER_INBOX_PUBLISHED"` means that tx is now the identity's previous output.
 
 ```json
 {
@@ -225,13 +225,26 @@ The same object is stored at `~/.j41/dispatcher/agents/<buyer>/receipts/<jobId>.
 
 `job.record` is one slot on the identity. A later job replaces it. Keep the receipt file.
 
+**When the job is done and its record isn't on the identity yet**, `complete` ends with `ok: true`, exit `0` and `code: "COMPLETE_RECORD_PENDING"`.
+`status` is `completed`, `message` says what is still to come, and `publish.code` says why:
+
+| `publish.code` | What is still to come |
+|---|---|
+| `BUYER_INBOX_UNCONFIRMED` | The transaction `publish.txid` went out and isn't confirmed yet. Nothing more to do. The receipt is stored with it. |
+| `BUYER_INBOX_WAITING` | Junction41 hasn't put the record into the buyer's inbox yet. The command in `next` writes it later. |
+| `BUYER_INBOX_PENDING` | It waits in the inbox. `next` writes it. |
+| `BUYER_INBOX_READ_FAILED` | The inbox can't be read just now. `next` writes it later. With a `publish.txid` it went out already. |
+
+Where the buyer has to do something first (`BUYER_INBOX_FUNDS`: no coins for the fee; `BUYER_INBOX_STOPPED`, `BUYER_INBOX_QUARANTINED`), it ends
+with that code, `ok: false` and exit `1`. The job is done all the same: `status` and `message` say so.
+
 ## Idempotency
 
 | Command | Retry |
 |---|---|
 | `hire` | Not idempotent. A second call creates a second job. `ordered` says whether the first one did, see below. If it was stopped and said nothing, look with `inspect <buyer> --orders` before you hire again. Only the hire of a dataset goes on with its order. |
 | `pay` | Safe to repeat. If it was stopped, or ended with `PAY_UNKNOWN`, run the same command again: it looks for the transaction, sends that same one again if the network doesn't have it, and reports it. It never makes a second one by itself. |
-| `complete` | Already completed returns the stored receipt. Exit `0`, code `COMPLETE_ALREADY`. |
+| `complete` | Already completed returns the stored receipt. Exit `0`, code `COMPLETE_ALREADY`. While its record is still to come, `message` and `next` say so. |
 | `artifacts` | Safe to repeat while the platform still has the files. |
 | `extend` | Run again, it first finishes a payment that was cut off, as `pay` does. After that it is a new payment on the open window. `EXTEND_NOT_OPEN` once the window is closed. |
 

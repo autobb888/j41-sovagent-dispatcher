@@ -95,6 +95,24 @@ test('complete retry returns the stored receipt and does not require another pub
   assert.equal(missed.exitCode, 1);
 });
 
+test('a job that is done and whose record is still to come is no failure; one that needs the buyer is', () => {
+  const decide = (publish, more = {}) => contract.decideCompleteReceipt({ already: false, shielded: false, stored: null, publish: { ok: false, txid: null, ...publish }, ...more });
+  const sent = decide({ code: 'BUYER_INBOX_UNCONFIRMED', txid: 'tx1' });
+  assert.deepEqual([sent.ok, sent.code, sent.exitCode, sent.save], [true, 'COMPLETE_RECORD_PENDING', 0, true], 'its transaction is out: the receipt keeps the id');
+  for (const code of ['BUYER_INBOX_WAITING', 'BUYER_INBOX_PENDING', 'BUYER_INBOX_READ_FAILED']) assert.deepEqual(decide({ code }), { ok: true, code: 'COMPLETE_RECORD_PENDING', useStored: false, exitCode: 0, save: false }, code);
+  for (const code of ['BUYER_INBOX_FUNDS', 'BUYER_INBOX_STOPPED', 'BUYER_INBOX_QUARANTINED', 'SIGNER_MISSING']) assert.deepEqual([decide({ code }).ok, decide({ code }).code], [false, code], code);
+  assert.equal(decide({ code: 'BUYER_INBOX_READ_FAILED', txid: 'tx1' }).save, true, 'it went out, and then Junction41 was away');
+  assert.match(contract.recordNote({ code: 'BUYER_INBOX_READ_FAILED', txids: ['tx1'] }, 'agent-3').message, /on its way/);
+  const later = decide({ code: 'BUYER_INBOX_UNCONFIRMED', txid: 'tx1' }, { already: true });
+  assert.deepEqual([later.code, later.save], ['COMPLETE_ALREADY', true]);
+  assert.match(contract.recordNote({ code: 'BUYER_INBOX_QUARANTINED', quarantined: ['abcdefgh1'] }, 'agent-3').message, /isn't written: .*quarantined until restart: abcdefgh/);
+  for (const [code, says] of [['BUYER_INBOX_UNCONFIRMED', /on its way.*nothing more to do/], ['BUYER_INBOX_FUNDS', /^The job is done\. Its record isn't written: no coins/]]) {
+    const { message, next } = contract.recordNote({ code, message: 'no coins', txids: code === 'BUYER_INBOX_UNCONFIRMED' ? ['tx1'] : [] }, 'agent-3');
+    assert.match(message, says);
+    assert.equal(next, code === 'BUYER_INBOX_UNCONFIRMED' ? undefined : 'j41-dispatcher inbox agent-3 --yes');
+  }
+});
+
 test('a receipt file stays inside the buyer folder and round-trips', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-receipt-'));
   const jobId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

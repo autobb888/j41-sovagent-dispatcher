@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { drainMessage } = require('./buyer-inbox');
 const { oneSpelling } = require('./job-id');
 
 const CONTRACT_VERSION = 1;
@@ -115,6 +116,27 @@ function publishView({ result, jobId, jobHash } = {}) {
   };
 }
 
+/** The job is done, and its record comes later: no failure of `complete`. What it says of each. */
+const STILL_COMES = {
+  BUYER_INBOX_UNCONFIRMED: 'it is on its way to the chain and isn\'t confirmed yet. There is nothing more to do',
+  BUYER_INBOX_WAITING: 'Junction41 hasn\'t put it into this buyer\'s inbox yet',
+  BUYER_INBOX_PENDING: 'it waits in this buyer\'s inbox',
+  BUYER_INBOX_READ_FAILED: 'this buyer\'s inbox can\'t be read just now',
+};
+const stillComes = (code) => Object.hasOwn(STILL_COMES, code || '');
+/** Its transaction went out, and whether it is confirmed wasn't seen. */
+const isOut = (code, txid) => ['BUYER_INBOX_UNCONFIRMED', 'BUYER_INBOX_READ_FAILED'].includes(code) && Boolean(txid);
+
+/** What `complete` says of a record that isn't on the buyer's identity yet: `message`, and `next` where a command writes it. */
+function recordNote(result, buyerId) {
+  const isSent = isOut(result.code, result.txids?.length);
+  const comes = isSent ? STILL_COMES.BUYER_INBOX_UNCONFIRMED : STILL_COMES[result.code];
+  const words = comes ? `Its record for your identity is still to come: ${comes}.` : `Its record isn't written: ${drainMessage(result)}`;
+  if (isSent) return { message: `The job is done. ${words}` };
+  const next = `j41-dispatcher inbox ${buyerId} --yes`;
+  return { message: `The job is done. ${words} This writes it: ${next}`, next };
+}
+
 function decideCompleteReceipt({ already, shielded, publish, stored } = {}) {
   const published = !!(publish && publish.ok && publish.code === 'BUYER_INBOX_PUBLISHED' && publish.txid);
   const shieldedOk = !!(shielded && publish && publish.ok && publish.code === 'BUYER_INBOX_SHIELDED');
@@ -131,8 +153,9 @@ function decideCompleteReceipt({ already, shielded, publish, stored } = {}) {
       save: true,
     };
   }
-  if (already) {
-    return { ok: true, code: 'COMPLETE_ALREADY', useStored: false, exitCode: 0, save: false };
+  if (already || stillComes(publish?.code)) {
+    // With `save` the id of its transaction is kept: a later run doesn't see it any more.
+    return { ok: true, code: already ? 'COMPLETE_ALREADY' : 'COMPLETE_RECORD_PENDING', useStored: false, exitCode: 0, save: isOut(publish?.code, publish?.txid) };
   }
   return {
     ok: false,
@@ -191,6 +214,8 @@ module.exports = {
   presentWitness,
   publishView,
   decideCompleteReceipt,
+  recordNote,
+  stillComes,
   receiptPath,
   readReceipt,
   writeReceipt,

@@ -214,6 +214,11 @@ async function drainBuyerInbox({
     buyerId,
   });
 
+  /** Junction41 may be away after a write went out: `soFar` keeps what is known of it. */
+  async function look() {
+    try { return await fetchPending(); } catch (e) { throw Object.assign(e, { soFar: finish('BUYER_INBOX_READ_FAILED', false) }); }
+  }
+
   async function waitConfirmed() {
     if (txids.length === 0) return true;
     const t0 = now();
@@ -235,7 +240,7 @@ async function drainBuyerInbox({
   }
 
   while (cycles < maxCycles && !timedOut()) {
-    pending = actionableItems(await fetchPending());
+    pending = actionableItems(await look());
     if (needWatch && watchedStillPending(pending, watch)) sawWatch = true;
 
     if (pending.length === 0) {
@@ -305,7 +310,7 @@ async function drainBuyerInbox({
     }
     if (!(res && res.deferredAgent)) cycles += 1;
 
-    pending = actionableItems(await fetchPending());
+    pending = actionableItems(await look());
     if (needWatch && watchedStillPending(pending, watch)) sawWatch = true;
     const watchClear = !needWatch || !watchedStillPending(pending, watch);
     if (watchClear && (pending.length === 0 || needWatch)) {
@@ -321,7 +326,7 @@ async function drainBuyerInbox({
     await sleep(intervalMs);
   }
 
-  pending = actionableItems(await fetchPending());
+  pending = actionableItems(await look());
   if (needWatch && watchedStillPending(pending, watch)) sawWatch = true;
   if (pending.length === 0 && (!needWatch || sawWatch)) {
     if (shieldedWatch && !wroteAny(accepted)) {

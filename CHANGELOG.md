@@ -23,6 +23,8 @@
 - **A `hire` that breaks off says whether there is a job.** With `--json`, `ordered` is `true`, `false` or `"unknown"` in every failure, and the
   code is `HIRE_NOT_MADE`, `HIRE_UNKNOWN` or `HIRE_NOT_FINISHED` where it was `HIRE_FAILED` (for data from a catalog it stays that). If only
   Junction41's answer got lost, `hire` finds the job and goes on with it. New: `inspect <buyer> --orders` lists what a buyer has ordered.
+- **`complete` ends well when the job is done and only its record is still to come**: `ok: true`, exit code 0, `COMPLETE_RECORD_PENDING`, with what
+  is still to come and the command for it. It was a failure with a code of the inbox. The id of a transaction that went out is kept in the receipt.
 
 ## 2.41.0 — unreleased: the new key names
 

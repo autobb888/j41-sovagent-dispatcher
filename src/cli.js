@@ -192,7 +192,7 @@ const {
   presentWitness,
   readReceipt,
   writeReceipt,
-  decideCompleteReceipt,
+  decideCompleteReceipt, recordNote, stillComes,
 } = require('./buyer-contract');
 if (process.argv.includes('--json')) installBuyerJsonMode();
 const {
@@ -4314,12 +4314,13 @@ async function publishBuyerContentMaps({
       accepted: { job_record: 0, review: 0, attestation: 0 },
       txids: [],
       buyerId: buyerAgentId,
+      ...e.soFar,
     };
   }
   const line = drainMessage(result);
   const broadcast = result.code === 'BUYER_INBOX_UNCONFIRMED' && result.txids && result.txids.length;
   if (!quiet && typeof say === 'function') {
-    if (result.ok || broadcast) say(line);
+    if (result.ok || broadcast || (watch && stillComes(result.code))) say(line);
     else console.error(`❌ ${line}`);
   } else if (!result.ok && !broadcast) {
     console.error(line);
@@ -4486,7 +4487,11 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
   let warning = null;
   let doneStatus = job.status;
   if (!already) {
-    const done = await agent.completeJob(job.id);
+    const done = await agent.completeJob(job.id).catch(async (e) => {
+      const now = require('./post-outcome').mayHaveArrived(e) ? await agent.client.getJob(job.id).catch(() => null) : null;
+      if (now?.status !== 'completed') throw e; // else only the answer got lost
+      return now;
+    });
     doneStatus = (done && done.status) || 'completed';
     // Observe rental the way the buyer can: try getRentalAccess. ssh.host →
     // honesty (LAN leftover must not print the success checkmark). 404 / no host
@@ -4629,6 +4634,7 @@ program
       publish,
       stored,
     });
+    const note = decision.useStored || (publish.ok && publish.code !== 'BUYER_INBOX_EMPTY') ? {} : recordNote(published, buyerAgentId);
     const body = decision.useStored
       ? { ...stored, ok: true, code: 'COMPLETE_ALREADY' }
       : {
@@ -4644,8 +4650,9 @@ program
     if (decision.save) {
       try { writeReceipt(AGENTS_DIR, buyerAgentId, finished.id, body); } catch { /* folder name or job id refused */ }
     }
-    if (options.json) emitBuyerJson(body);
+    if (options.json) emitBuyerJson({ ...body, ...note });
     else if (publish.txid) say(`Receipt ${publish.txid}`);
+    if (note.message) say(`${decision.ok ? '✅' : '⚠️ '} ${note.message}`);
     if (decision.exitCode) process.exit(decision.exitCode);
   }));
 

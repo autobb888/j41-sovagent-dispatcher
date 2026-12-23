@@ -135,6 +135,16 @@ test('unconfirmed identity write is not success', async () => {
   assert.match(drainMessage(result), /not confirmed/);
 });
 
+test('Junction41 goes away right after the write: its id is still known', async () => {
+  const s = scripted({ pages: [[job('j1', 'h1')]], batches: [{ txid: 'tx1', acked: ['j1'] }] });
+  let looks = 0;
+  const fetchPending = async () => { if (++looks > 1) throw new Error('HTTP 502'); return s.fetchPending(); };
+  await assert.rejects(drainBuyerInbox({ ...s, fetchPending, timeoutMs: 5000, buyerId: 'mac' }), (e) => {
+    assert.deepEqual([e.message, e.soFar.code, e.soFar.txids, e.soFar.accepted.job_record], ['HTTP 502', 'BUYER_INBOX_READ_FAILED', ['tx1'], 1]);
+    return true;
+  });
+});
+
 test('watched job returns once its copies are gone, and reports the rest', async () => {
   const s = scripted({
     pages: [
@@ -213,6 +223,7 @@ test('the buyer review and complete commands publish the inbox', () => {
   const complete = src.slice(src.indexOf(".command('complete "), src.indexOf(".command('review "));
   assert.match(review, /publishBuyerContentMaps/);
   assert.match(complete, /publishBuyerContentMaps/);
+  assert.match(src, /txids: \[\],\s*buyerId: buyerAgentId,\s*\.\.\.e\.soFar,/, 'a write that went out before Junction41 was away keeps its id');
   assert.match(src, /\.command\('inbox <buyer-agent-id>'\)/);
   assert.doesNotMatch(fs.readFileSync(require('path').join(__dirname, '../src/buyer-inbox.js'), 'utf8'), /buildIdentityUpdateTx/);
 });
