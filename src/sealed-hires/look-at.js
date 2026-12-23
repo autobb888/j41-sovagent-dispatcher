@@ -6,6 +6,7 @@
  *   lookAt({ hire, what: 'order' | 'message' | 'delivery', words: [text, …] })       every text that the other side wrote in it
  *   lookAt({ hire, what: 'file', name, type, size, read: () => the opened bytes })   the file still lies in the hire's folder
  *     → 'passed'        SovGuard read all of it and found nothing
+ *       'flagged'       it read all of it and isn't sure: a text goes on, and whoever gets it hears of that; a file is held back
  *       'stopped'       it found something: held back until a person lets it through
  *       'not_checked'   nobody could say: it waits, and is asked for again
  *       'off'           whoever runs this sovagent doesn't want SovGuard for it
@@ -28,17 +29,18 @@ const createLookAt = ({ isOn, ask }) => async (question) => {
 };
 
 /**
- * The answer for this one: null when it may go on, else { code, why, laterMs }. An error, or a word that isn't one of the
- * four, is no yes.
+ * The answer for this one: `no` is null when it may go on, else { code, why, laterMs }. `isUnsure`: it goes on, with a warning. An error,
+ * or a word that isn't one of these, is no yes.
  */
-async function heldBack(lookAt, question) {
+async function lookedAt(lookAt, question) {
   let said = null;
   try { said = await lookAt(question); } catch { /* not checked */ }
   const result = typeof said === 'string' ? said : said?.result;
-  if (result === 'passed' || result === 'off') return null;
+  if (result === 'passed' || result === 'off') return { no: null, isUnsure: false };
+  if (result === 'flagged' && question.what !== 'file') return { no: null, isUnsure: true };
   const why = typeof said?.code === 'string' && /^[a-z0-9_]{1,40}$/.test(said.code) ? said.code : null;
-  if (result === 'stopped') return { code: 'SOVGUARD_STOPPED', why, laterMs: null };
-  return { code: 'SOVGUARD_NOT_CHECKED', why, laterMs: Number.isFinite(said?.retryAfter) && said.retryAfter > 0 ? Math.min(said.retryAfter, 3600) * 1000 : NOT_CHECKED_MS };
+  if (result === 'stopped' || result === 'flagged') return { no: { code: 'SOVGUARD_STOPPED', why, laterMs: null } };
+  return { no: { code: 'SOVGUARD_NOT_CHECKED', why, laterMs: Number.isFinite(said?.retryAfter) && said.retryAfter > 0 ? Math.min(said.retryAfter, 3600) * 1000 : NOT_CHECKED_MS } };
 }
 
 /** The question for a message: its words, those of its price, and what its files are called. */
@@ -48,4 +50,4 @@ const askAbout = (hire, { kind, text, about, files }) => ({
   words: [text, about?.breakdown, ...(files || []).map((f) => f.name)].filter((w) => typeof w === 'string' && w !== ''),
 });
 
-module.exports = { createLookAt, heldBack, askAbout };
+module.exports = { createLookAt, lookedAt, askAbout };

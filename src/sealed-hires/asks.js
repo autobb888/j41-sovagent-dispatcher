@@ -78,7 +78,9 @@ function createAsks({ client, mayExtend, now }) {
         const { ask, code } = askFor(hire, row);
         const about = { rowId: row.id, what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
         if (ask?.said === 'yes' && row.status !== 'pending') {
-          if (!ask.isSettled && row.status === 'paid') news.push({ key: `more-${row.id}`, ask: ask.commit, step: { what: 'more', by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: ask.tokens } });
+          const step = { by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: ask.tokens };
+          if (!ask.isSettled && row.status === 'paid') news.push({ key: `more-${row.id}`, ask: ask.commit, step: { what: 'more', ...step } });
+          if (!ask.isSettled && !ask.isAgreed && row.status === 'approved') news.push({ key: `agreed-${row.id}`, ask: ask.commit, isAgreed: true, step: { what: 'agreed', ...step } });
           continue;
         }
         if (row.status !== 'pending') continue;
@@ -102,12 +104,14 @@ function createAsks({ client, mayExtend, now }) {
         taken.add(row.id);
         const about = { by: 'seller', id, amount: s.amount, currency: s.currency, tokens: s.tokens ?? null };
         if (row.status === 'paid') news.push({ key: `more-${row.id}`, own: id, paidRow: row.id, step: { what: 'more', ...about } });
+        else if (row.status === 'approved' && !s.isAgreed) news.push({ key: `agreed-${row.id}`, own: id, isAgreed: true, step: { what: 'agreed', ...about } });
         else if (NEVER.has(row.status)) news.push({ key: `nomore-${row.id}`, own: id, paidRow: row.id, isRefused: true, step: { what: 'no_more', ...about } });
       }
       return { waits, isLater, news };
     },
     /** The worker has heard of it (it lies in its inbox): it isn't told again. */
-    told: (hire, { ask, own, paidRow, isRefused = false }) => hire.change((kept) => {
+    told: (hire, { ask, own, paidRow, isRefused = false, isAgreed = false }) => hire.change((kept) => {
+      if (isAgreed) { (ask ? kept.asks[ask] : kept.steps[own]).isAgreed = true; return; }
       if (ask) kept.asks[ask].isSettled = true;
       if (own) Object.assign(kept.steps[own], { isSettled: true, paidRow, isRefused });
     }),

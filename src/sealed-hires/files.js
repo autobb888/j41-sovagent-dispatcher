@@ -18,7 +18,7 @@ const { cleanUp, flushFolder, ifThere, isMissing, makeFolder } = require('../dis
 const { HireError, codeOf } = require('./errors');
 const { replaceSoon } = require('./folder');
 const { fateOf, waitOf, PART_BYTES } = require('./junction41');
-const { heldBack } = require('./look-at');
+const { lookedAt } = require('./look-at');
 const { clearTrouble } = require('./notes');
 const { isOurs } = require('./send');
 
@@ -317,7 +317,7 @@ function createFiles(h, { say, said, flush }) {
       try {
         const { name, type, size, stored } = file;
         const { allowed } = await h.folder.notes();
-        const no = allowed.includes(stored) ? null : await heldBack(h.lookAt, { hire: h.about(), what: 'file', name, type, size, read: () => fs.createReadStream(plain) });
+        const { no } = allowed.includes(stored) ? {} : await lookedAt(h.lookAt, { hire: h.about(), what: 'file', name, type, size, read: () => fs.createReadStream(plain) });
         if (no) {
           await h.batch((frames, notes) => h.note(notes, no.code));
           throw new HireError(no.code, { why: no.why ?? undefined, laterMs: no.laterMs ?? undefined });

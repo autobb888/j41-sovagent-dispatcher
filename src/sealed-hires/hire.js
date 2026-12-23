@@ -15,7 +15,7 @@ const {
 const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
 const { createFiles } = require('./files');
-const { askAbout, heldBack } = require('./look-at');
+const { askAbout, lookedAt } = require('./look-at');
 const { lineFor, lookAgain, noteTrouble } = require('./notes');
 const { createReceiver } = require('./receive');
 const { createSender } = require('./send');
@@ -104,9 +104,9 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       const isHeld = notes.held.some((x) => x.hash === hash);
       const wasPassed = by === role || notes.allowed.includes(hash) || (!isHeld && e.no <= notes.place && !notes.look.some((l) => l.no === e.no));
       if (isHeld && !isHeldToo) return { ...message, code: 'SOVGUARD_STOPPED' };
-      const no = wasPassed || isHeldToo ? null : await heldBack(lookAt, askAbout(h.about(), { kind, text, about, files: list }));
+      const { no, isUnsure } = wasPassed || isHeldToo ? { isUnsure: notes.unsure.includes(e.no) } : await lookedAt(lookAt, askAbout(h.about(), { kind, text, about, files: list }));
       if (no) return { ...message, code: no.code };
-      return { ...message, text, about, files: list };
+      return { ...message, text, about, files: list, ...(isUnsure ? { flagged: true } : {}) };
     } catch (err) {
       if (err?.name !== 'SealedHireError') throw err;
       return { ...place, code: codeOf(err) };

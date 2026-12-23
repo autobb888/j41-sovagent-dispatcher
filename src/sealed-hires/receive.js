@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 const { hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
-const { askAbout, heldBack } = require('./look-at');
+const { askAbout, lookedAt } = require('./look-at');
 const { waitOf } = require('./junction41');
 const { clearTrouble, keepIn, lookAgain, noteSent } = require('./notes');
 
@@ -106,7 +106,7 @@ function createReceiver(h, { flush, close }) {
     }
 
     const { kind } = m;
-    const no = isAllowed ? null : await heldBack(h.lookAt, askAbout(h.about(), m));
+    const { no, isUnsure = false } = isAllowed ? {} : await lookedAt(h.lookAt, askAbout(h.about(), m));
     if (no?.code === 'SOVGUARD_NOT_CHECKED') return stay(entry, no.code, { ...no, hash, kind });
     if (no) {
       await goOn(entry, isLate, async (frames, notes) => {
@@ -121,7 +121,7 @@ function createReceiver(h, { flush, close }) {
     const { oldUntil } = await h.folder.notes();
     const { ts, text, about, files, commit, missing, broken, unseen } = m;
     try {
-      await on.message({ no: entry.no, at: entry.at, ts, kind, text, about, files, hash, commit, frame: entry.frame, repeated: m.repeated || entry.no <= oldUntil, isLate, missing, broken, unseen, codes });
+      await on.message({ no: entry.no, at: entry.at, ts, kind, text, about, files, hash, commit, frame: entry.frame, repeated: m.repeated || entry.no <= oldUntil, isLate, missing, broken, unseen, flagged: isUnsure, codes });
     } catch (e) {
       return stay(entry, 'HIRE_NOT_HANDLED', { hash, kind, laterMs: waitOf(e) });
     }
@@ -130,6 +130,7 @@ function createReceiver(h, { flush, close }) {
       notes.allowed = notes.allowed.filter((x) => x !== hash);
       if (!(await frames.status()).missing) clearTrouble(notes, 'HIRE_MISSING');
       if (!unseen) clearTrouble(notes, 'HIRE_UNSEEN');
+      if (isUnsure) keepIn(notes.unsure, entry.no);
     });
     return null;
   }

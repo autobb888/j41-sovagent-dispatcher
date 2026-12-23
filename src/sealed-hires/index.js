@@ -13,7 +13,7 @@ const { createFolders } = require('./folder');
 const { createHire, text64 } = require('./hire');
 const { createJunction41, partsOf } = require('./junction41');
 const { createKeysLost } = require('./keys-lost');
-const { heldBack } = require('./look-at');
+const { lookedAt } = require('./look-at');
 
 /** As long as Junction41 keeps the texts of a hire after its end. */
 const KEPT_MS = 90 * 24 * 3600 * 1000;
@@ -85,13 +85,14 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
       if (trouble) throw trouble;
       if (parseHireLine(line).to !== me.iAddress) throw new HireError('HIRE_VALUE', { field: 'To' });
       const { ref, text, kHire, line: read } = await openHirePacket({ line, ...order }, intakeKeys);
-      const no = isAllowed ? null : await heldBack(lookAt, { hire: { ref, jobId: null, role: 'seller', line: read }, what: 'order', words: [text] });
+      const { no, isUnsure = false } = isAllowed ? {} : await lookedAt(lookAt, { hire: { ref, jobId: null, role: 'seller', line: read }, what: 'order', words: [text] });
       if (no) throw new HireError(no.code, { why: no.why ?? undefined, laterMs: no.laterMs ?? undefined });
       const { packet, wrap, buyerJobKey, buyerSigKey } = order;
       return {
         ref,
         line: read,
         text,
+        isUnsure,
         async take({ jobId, ts = Math.floor(now() / 1000) }) {
           const before = open(ref);
           if (before) { await before.setJob(jobId); return before; }

@@ -30,8 +30,8 @@ const DAY_MS = 24 * 3600 * 1000;
 const IS_DONE = new Set(['over', 'elsewhere', 'not_taken']);
 /** The worker's part is over in these too, until the buyer sends the work back. */
 const AT_WORK = new Set(['in_progress', 'accepted', 'rework']);
-/** For the worker: messages that are its business. The others are for the program or a person. */
-const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason']);
+/** For the worker: messages that are its business. The others are for the program or a person. What a dispute is about tells it what to do better in a rework. */
+const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'dispute_reason']);
 
 /**
  * @param {object} o
@@ -63,7 +63,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -109,7 +109,7 @@ function createSeller({
     await book.note(entry);
     const opened = await sealed.openOrder({ line: text, order, intakeKeys: await announcer.keys(), isAllowed });
     const hire = await opened.take({ jobId: s.jobId });
-    await hire.keep({ buyerSignature: job.hire.signature });
+    await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure });
     await answer(s, hire);
   }
 
@@ -216,7 +216,9 @@ function createSeller({
       s.ends = await startWork({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
         buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ?? null, round: round.no, isAgain,
+        flagged: Boolean(hire.kept().isUnsure),
       }, desk);
+      s.endsAt = job.session?.endsAt ?? null;
     } catch (e) {
       // The buyer's refund hangs on it, so it is said, and only as a code: an error may hold the words of the order.
       if (!isAgain) await client().reportWorkerAttachFailed(s.jobId, 'WORKER_NOT_STARTED').catch(() => {});
@@ -280,13 +282,18 @@ function createSeller({
     const isResting = status === 'paused';
     if (s.ends && isResting !== Boolean(s.isResting)) { await s.ends.step({ key: `${isResting ? 'rest' : 'go-on'}`, what: isResting ? 'paused' : 'resumed' }); }
     s.isResting = isResting;
+    const { endsAt = null, minutes = null } = job.session ?? {};
+    if (s.ends && endsAt !== s.endsAt && Number.isFinite(Date.parse(endsAt))) {
+      await s.ends.step({ key: `time-${Date.parse(endsAt)}`, what: 'time', endsAt, minutes });
+      s.endsAt = endsAt;
+    }
     await drain(s, hire);
     const stuck = waiting.find((w) => w.code);
     if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined });
   }
 
   /** What of a job's view has to change before it is looked at again. */
-  const markOf = (job) => JSON.stringify([job.status, job.sealed.last, job.sealed.accepted, jobPaymentReady(job), watchUnpaid(job), Number(job.amount), job.reworkInvoice?.status ?? null]);
+  const markOf = (job) => JSON.stringify([job.status, job.sealed.last, job.sealed.accepted, jobPaymentReady(job), watchUnpaid(job), Number(job.amount), job.reworkInvoice?.status ?? null, job.session?.endsAt ?? null]);
 
   async function once(s, { isForced, isAsked }) {
     const said = book.said(s.ref);
@@ -354,9 +361,10 @@ function createSeller({
           if (asks.isReason(kind)) await asks.keep(hire, m);
           if (kind === 'rejection_reason') await hire.change((kept) => { (kept.rejections ??= {})[about.delivery] ??= { no, commit }; });
           if (FOR_WORKER.has(kind)) {
-            const { at, ts, text, files, hash, unseen, missing, repeated } = m;
-            await inboxOf(hire).put({ no, key: commit, message: { no, at, ts, kind, text, about, files, hash, commit, unseen, missing, repeated } });
-          } else if (kind === 'dispute_reason' && s) say(s, `the buyer wrote why they opened a dispute. Read it: j41-dispatcher sealed show ${s.jobId}`);
+            const { at, ts, text, files, hash, unseen, missing, repeated, flagged } = m;
+            await inboxOf(hire).put({ no, key: commit, message: { no, at, ts, kind, text, about, files, hash, commit, unseen, missing, repeated, flagged } });
+          }
+          if (kind === 'dispute_reason' && s) say(s, `the buyer wrote why they opened a dispute. Read it: j41-dispatcher sealed show ${s.jobId}`);
           if (s) kick(s);
         },
         async event({ event, isMine, no }) {
@@ -367,7 +375,10 @@ function createSeller({
         },
         async notice({ code, no, text }) {
           const s = stateHere();
-          if (s && code === 'SOVGUARD_AWAY' && s.toldAway !== text) { s.toldAway = text; say(s, text); }
+          if (s && code === 'SOVGUARD_AWAY') {
+            if (s.toldAway !== text) { s.toldAway = text; say(s, text); }
+            kick(s); // its times moved
+          }
           if (s && (code === 'SOVGUARD_STOPPED' || code === 'HIRE_OLD_COPY')) say(s, `${code}${no ? ` at ${no}` : ''}: ${sentenceOf(new HireError(code))}`);
         },
       };

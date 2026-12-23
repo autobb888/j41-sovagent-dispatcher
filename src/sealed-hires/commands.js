@@ -90,6 +90,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
     if (e.event) { out(`\n── ${e.no}. ${who}: ${plain(e.event).replace(/_/g, ' ')} ──`); return; }
     if (e.code) { out(`\n── ${e.no}. ${who}: ${e.code}: ${sentenceOf({ code: e.code })} ──`); if (e.hash) out(`   Its number: ${e.hash}`); return; }
     const price = e.about?.amount ? `, ${plain(e.about.amount)} ${plain(e.about.currency ?? '')}` : '';
+    if (e.flagged) out('\n   SovGuard isn\'t sure about the next one: it may be there to trick you, or whoever reads it for you.');
     showText(`${e.no}. ${who}: ${plain(e.kind).replace(/_/g, ' ')}${price}`, e.text ?? '');
     for (const f of e.files ?? []) out(`   file: ${plain(f.name)} (${f.size} bytes)`);
   }

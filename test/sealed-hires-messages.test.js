@@ -610,3 +610,19 @@ test('SovGuard: a person can let through what waits unchecked, and an order that
   await seller.receive(got);
   assert.deepEqual(got.texts(), ['1', '2']);
 });
+
+test('SovGuard isn\'t sure: a text goes on and says so, a file is held back until a person lets it through', async (t) => {
+  const s = await createScene(t, { sellerLooks: async (q) => (q.what === 'order' || q.words?.includes('odd') ? { result: 'flagged', code: 'suspicious' } : 'passed'), buyerLooks: async () => 'flagged' });
+  const { buyer, seller } = await s.hire();
+  const got = reader();
+  await buyer.say({ id: 'a', kind: 'chat', text: 'odd' });
+  await buyer.say({ id: 'b', kind: 'chat', text: 'fine' });
+  await seller.receive(got);
+  assert.deepEqual(got.messages.map((m) => [m.text, m.flagged]), [['odd', true], ['fine', false]]);
+  assert.deepEqual((await seller.status()).held, []);
+  assert.deepEqual((await seller.history()).entries.map((e) => e.flagged), [true, undefined], 'whoever reads it later sees it too');
+
+  const said = await seller.say({ id: 'c', kind: 'chat', text: 'an answer' });
+  const { text, flagged } = await buyer.find(said.hash);
+  assert.deepEqual([text, flagged], ['an answer', true]);
+});

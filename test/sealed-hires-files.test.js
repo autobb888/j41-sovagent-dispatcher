@@ -209,6 +209,8 @@ test('SovGuard looks at the opened file, before it has its place', async (t) => 
   await assert.rejects(w.buyer.getFile({ file, into: w.into }), isCode('SOVGUARD_STOPPED'));
   say = 'not_checked';
   await assert.rejects(w.buyer.getFile({ file, into: w.into }), (e) => isCode('SOVGUARD_NOT_CHECKED')(e) && e.laterMs > 0);
+  say = 'flagged';
+  await assert.rejects(w.buyer.getFile({ file, into: w.into }), isCode('SOVGUARD_STOPPED'), 'not sure is no yes for a file');
   assert.deepEqual(asked[0], { name: 'a', type: 'text/plain', size: 5, content: 'words', there: 0 });
   assert.deepEqual([fs.readdirSync(w.into), inDown(w.buyer).filter((n) => n.endsWith('.open'))], [[], []]);
   assert.equal(w.j41.hits.filter(isDownload).length, 1, 'the sealed bytes stay for the next try');

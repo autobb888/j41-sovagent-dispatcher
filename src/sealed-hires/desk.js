@@ -5,17 +5,18 @@
  *
  *   startWork(hire, sealed) → Promise<{ message(m), step(e), stop(why) }>     (task 4c; throws when the worker can't start)
  *
- *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, round, isAgain }
- *            `text` is the order, opened, checked and looked at by SovGuard. `dir`: the hire's own folder; what is written there goes
+ *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, round, isAgain, flagged }
+ *            `text` is the order, opened, checked and looked at by SovGuard; `flagged`: SovGuard isn't sure about it. `dir`: the hire's own folder; what is written there goes
  *            with it. `isAgain`: a worker began on it before, so it goes on with what lies in its folder.
  *   sealed   the functions below. Each needs an `id` of the worker's own: the same id again is the same thing, so after a crash it
  *            asks once more and nothing goes twice. They give { isDone or sent, code, why, laterMs } and throw what can never go.
  *
- *   message(m)   resolves once the worker has it on its disk. { no, at, ts, kind: 'chat'|'file'|'end_reason'|'rejection_reason', text, about,
- *                files, hash, commit, unseen, missing, repeated }. `commit` is its number: the same one may come twice. `unseen` > 0: when
- *                they wrote it they hadn't seen the last messages from here, so it is no answer to those
- *   step(e)      { key, what, … }, the same way: 'again' { round, by: 'rejected'|'rework' }, 'more' { by, amount, currency, tokens } paid for,
- *                'no_more' { id }, 'end' (the buyer ends it: bring what there is), 'paused', 'resumed'
+ *   message(m)   resolves once the worker has it on its disk. { no, at, ts, kind: 'chat'|'file'|'end_reason'|'rejection_reason'|'dispute_reason', text, about,
+ *                files, hash, commit, unseen, missing, repeated, flagged }. `commit` is its number: the same one may come twice. `unseen` > 0: when
+ *                they wrote it they hadn't seen the last messages from here, so it is no answer to those. `flagged`: SovGuard isn't sure about it
+ *   step(e)      { key, what, … }, the same way: 'again' { round, by: 'rejected'|'rework' }, 'agreed' { by, amount, currency, tokens, id } not paid yet,
+ *                'more' (the same, paid for), 'no_more' { id }, 'end' (the buyer ends it: bring what there is), 'paused', 'resumed', 'time' { endsAt, minutes }
+ *                (the session ends then: it was set, or moved because more was paid for or SovGuard was away)
  *   stop(why)    the hire is over, or the dispatcher stops: resolves when the worker has ended
  */
 const { HireError } = require('./errors');
