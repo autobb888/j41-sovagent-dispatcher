@@ -44,7 +44,7 @@ function freePort() {
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, backendBad: false };
+  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, backendBad: false, socketDown: false };
   const buyer = newBuyer(); // signs every hire of addJob
   const { client: chainByJ41, nodeAnswer } = chainOf(buyer);
   let seq = 0;
@@ -54,9 +54,9 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     identity: `${a.id}.agentplatform@`, iAddress: `iSeller${i}Standinxxxxxxxxxxxxxxxxxx`, chainStatus: 'active', platformStatus: 'active', ...a,
   }));
 
-  function say(jobId, senderVerusId, content) {
+  function say(jobId, senderVerusId, content, signature = null) {
     last = Math.max(Date.now() - clockBehindMs, last + 1); // two lines never share a time
-    const message = { id: `m${++seq}`, jobId, senderVerusId, content, createdAt: pgTime(last), type: 'text' };
+    const message = { id: `m${++seq}`, jobId, senderVerusId, content, signed: !!signature, signature, createdAt: pgTime(last), type: 'text' };
     st.chat.push({ seq, jobId, message });
     return message;
   }
@@ -66,7 +66,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     getIdentityHistory: (who, [o]) => chainByJ41.getIdentityHistory(o),
     authenticate: () => ({}),
     connectChat: () => ({ seq }),
-    chatSocket: (who, [after]) => st.chat.filter((e) => e.seq > after && e.message.senderVerusId !== who),
+    chatSocket: (who, [after]) => st.chat.filter((e) => !st.socketDown && e.seq > after && e.message.senderVerusId !== who),
     sendChatMessage: (who, [jobId, text]) => say(jobId, who, text),
     getChatMessages: (who, [jobId, { since, limit = 50, offset = 0 } = {}]) => {
       const all = st.chat.filter((e) => e.jobId === jobId).map((e) => e.message);
@@ -205,7 +205,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
 
   return {
     home, dir, st, url, start, cli, addJob, recs, until,
-    buyerSays: (jobId, text) => say(jobId, BUYER, text),
+    buyerSays: (jobId, text, signature) => say(jobId, BUYER, text, signature),
     /** What the seller's side said in a hire. */
     seller: (jobId) => st.chat.filter((e) => e.jobId === jobId && e.message.senderVerusId !== BUYER).map((e) => e.message.content),
     calls: (method, jobId) => st.calls.filter((c) => c.method === method && (!jobId || c.args[0] === jobId)),

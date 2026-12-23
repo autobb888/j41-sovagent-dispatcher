@@ -45,7 +45,7 @@ function _tokenUsageOrNull() {
 const { SignChannelClient } = require('./sign-channel-client.js');
 const log = require('./logger.js');
 const { scanUntrusted } = require('./sovguard-context.js');
-const { markIfNew } = require('./message-dedup.js');
+const { isNewMessage, namesOf } = require('./message-dedup.js');
 const { selectBuyerMessages } = require('./message-poll.js');
 const answerJournal = require('./answer-journal.js');
 const { createBudgetWait, ownExtensions } = require('./budget-wait.js');
@@ -888,7 +888,8 @@ async function planHireResume(agent, job) {
   const newest = messages.length ? answerJournal.platformMs(messages[messages.length - 1].createdAt) : 0;
   console.log(`[RESUME] This hire goes on: first work ${plan.firstWorkDone ? 'done' : 'still to do'}, ${plan.unanswered.length} message(s) to answer`);
   // The poll goes one overlap further back than its mark; everything there has been judged here.
-  return { ...plan, pollFromMs: Math.max(newest || 0, sinceMs + OVERLAP_MS) };
+  const settledIds = messages.filter((m) => plan.settledIds.includes(m.id)).flatMap(namesOf);
+  return { ...plan, settledIds, pollFromMs: Math.max(newest || 0, sinceMs + OVERLAP_MS) };
 }
 
 async function main() {
@@ -1832,7 +1833,11 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   async function processBuyerMessage(msg) {
     if (_setAside.requested) return; // left for the worker that continues this hire
     // Dedup first — a message delivered by both the WS and the poll is handled once.
-    if (!markIfNew(_processedMsgIds, msg.id)) return;
+    const wasHere = _processedMsgIds.has(msg.id);
+    if (!isNewMessage(_processedMsgIds, msg)) {
+      if (!wasHere) journal?.answered(msg.id); // the same line a second time: answered with the first one
+      return;
+    }
     journal?.saw(msg.createdAt);
 
     // A genuinely-new buyer message while paused means the buyer is resuming. In
@@ -1993,6 +1998,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
             content: m.content,
             contentEncoding: m.contentEncoding || m.content_encoding,
             createdAt: m.createdAt,
+            signed: m.signed,
+            signature: m.signature,
           });
         }
       }
