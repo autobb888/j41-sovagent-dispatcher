@@ -258,7 +258,7 @@ paid twice: show support the two ids.
 
 A hire that Junction41 passes on and can't read. They are not on yet, and not for mainnet. `hire` makes one by itself when the seller takes them: there is no option for it. The commands and codes above stay, with these differences.
 
-- `sealed: true` is in every answer about such a hire. `hire` also gives `sovguard: { toBuyer, toSeller }`: who looks at what comes in to each side. `null` is nobody, `"j41"` is Junction41's SovGuard.
+- `sealed: true` and `sovguard: { toBuyer, toSeller }` are in every answer about such a hire, also where it is a refusal. `sovguard` says who looks at what comes in to each side: `null` is nobody, `"j41"` is Junction41's SovGuard. `sovguard: null`: the keys of the hire aren't here, so nobody can say. Without `sealed: true` Junction41 can read the hire.
 - Text never has to stand on the command line, where other programs can read it: `--description-file`, `--message-file`, `--reason-file` and `--private-note-file` take a file, or `-` for standard input.
 - A code with `retryable: true` means: nothing is lost, and the same command later goes on.
 
@@ -275,7 +275,7 @@ A hire that Junction41 passes on and can't read. They are not on yet, and not fo
 | `review --private-note-file` | `NOTE_SENT`. Once for each hire (`NOTE_EXISTS`), at most 500 characters (`HIRE_NOTE_LONG`). In a hire that Junction41 can read it is `NOTE_NOT_SEALED`, and nothing is sent |
 | `sealed show <job> --agent <buyer> --json` | the order, the messages and the files' names; `--files <dir>` saves the files |
 
-`state` has `accepted`, `delivery`, `dispute`, `asks`, `keysLost`, `alarm` and `code`. `keysLost: true`: the seller can't read the hire any more. Only `complete`, `cancel`, `dispute` and its end are left. `alarm` is a code for a second answer of the seller that isn't the first one: don't pay anything that it names.
+`state` has `accepted`, `delivery`, `dispute`, `asks`, `isSellerAway`, `keysLost`, `alarm` and `code`. `isSellerAway: true`: whoever did the work has left, after a delivery for example. What you write is read once the work is sent back, and `--wait` doesn't wait. `keysLost: "seller"`: the seller can't read the hire any more. Only `complete`, `cancel`, `dispute` and its end are left. `alarm` is a code for a second answer of the seller that isn't the first one: don't pay anything that it names.
 
 | Code | When |
 |---|---|

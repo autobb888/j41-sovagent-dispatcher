@@ -148,7 +148,10 @@ class HireError extends Error {
   }
 }
 
+/** What a sealed hire refused keeps its code on the ways of paying that every hire goes. All else has theirs. */
+const hireCode = (e, otherwise) => (e instanceof HireError || e?.name === 'SealedHireError' ? e.code : otherwise);
+
 /** One sentence for this error that holds nothing of what was read or sent. */
 const sentenceOf = (e) => (e instanceof HireError || e?.name === 'SealedHireError' ? e.message : `${SENTENCES[codeOf(e)] || 'It didn\'t work'} (${codeOf(e)}).`);
 
-module.exports = { HireError, codeOf, sentenceOf, SENTENCES };
+module.exports = { HireError, codeOf, hireCode, sentenceOf, SENTENCES };

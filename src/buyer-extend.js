@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid } = require('./hire-pay');
+const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
 const { makeFolder, replace } = require('./disk-files');
@@ -161,7 +162,7 @@ async function runBuyerExtend({
   try {
     job = await client.getJob(jobId);
   } catch (e) {
-    return fail('EXTEND_FAILED', e.message || String(e));
+    return fail(hireCode(e, 'EXTEND_FAILED'), e.message || String(e));
   }
   if (!job || !job.id) return fail('EXTEND_NOT_OPEN', `Job ${jobId} not found.`);
   if (!buyerOwnsJob(keys, job)) return fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
@@ -316,7 +317,7 @@ async function runBuyerExtend({
     try {
       ext = unwrapExtension(await client.requestExtension(job.id, amt, reason));
     } catch (e) {
-      return refuse('EXTEND_FAILED', e.message || String(e));
+      return refuse(hireCode(e, 'EXTEND_FAILED'), e.message || String(e));
     }
     if (!ext || !ext.id) return refuse('EXTEND_FAILED', 'Platform did not return an extension id.');
     ext = { ...ext, amount: ext.amount ?? amt };
@@ -367,7 +368,7 @@ async function runBuyerExtend({
 function refuseThrown(refuse, e, ext) {
   const text = (e && e.message) || String(e);
   const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(text);
-  return refuse(m ? m[1] : 'EXTEND_FAILED', m ? m[2] : text, ext);
+  return refuse(m ? m[1] : hireCode(e, 'EXTEND_FAILED'), m ? m[2] : text, ext);
 }
 
 /** The spend gate, for a run nobody confirms. null = go ahead. */

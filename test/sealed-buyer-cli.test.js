@@ -18,7 +18,7 @@ test('a whole hire with the same commands as today: Junction41 reads no word of 
   const { status, out } = await x.run(x.hireArgs(['--description-file', order, '--request-id', 'r-1']));
   assert.deepEqual([status, out.code, out.sealed, out.sovguard, out.requestId, out.paid], [0, 'HIRED', true, { toBuyer: null, toSeller: null }, 'r-1', false]);
   const early = await x.run(['pay', 'one', out.jobId]);
-  assert.deepEqual([early.status, early.out.code, early.out.retryable, x.broadcasts.length], [1, 'ACCEPT_PENDING', true, 0]);
+  assert.deepEqual([early.status, early.out.code, early.out.retryable, early.out.sealed, early.out.sovguard, x.broadcasts.length], [1, 'ACCEPT_PENDING', true, true, { toBuyer: null, toSeller: null }, 0]);
 
   await x.program.poll();
   const pay = await x.run(['pay', 'one', out.jobId]);
@@ -201,10 +201,23 @@ test('a dispute with its reason, and the rework that the seller offers: its pric
   const lied = await x.run(['rework-accept', 'one', id]);
   assert.deepEqual([lied.out.code, job.status], ['HIRE_ANSWER_DIFFERS', 'disputed'], JSON.stringify(lied.out));
   assert.equal((await x.run(['rework-accept', 'one', id, '--as-shown'])).out.code, 'HIRE_ANSWER_DIFFERS', 'not either when the person takes what is shown: the seller wrote another number');
-  Object.assign(job, { reworkCost: 0.25, dispute: { ...job.dispute, rework_cost: 0.25 } });
+  Object.assign(job, { reworkCost: 2, dispute: { ...job.dispute, rework_cost: 0.25 } });
   const agreed = await x.run(['rework-accept', 'one', id]);
   assert.deepEqual([agreed.out.ok, agreed.out.jobId, job.status !== 'disputed'], [true, id, true], JSON.stringify(agreed.out));
   assert.ok(!seen(x).includes('missing') && !seen(x).includes('again'));
+
+  // The bill is for more than what was agreed to, or its fee is.
+  x.block();
+  const { reworkInvoice: bill } = job;
+  assert.equal(bill.amount, 2);
+  assert.deepEqual([(await x.run(['pay-rework', 'one', id])).out.code, x.broadcasts.length], ['HIRE_AMOUNT_DIFFERS', 1]);
+  Object.assign(bill, { amount: 0.25, fee: 0.2 });
+  Object.assign(job.extensions[0], { amount: '0.25' });
+  const fee = await x.run(['pay-rework', 'one', id]);
+  assert.deepEqual([fee.out.ok, x.broadcasts.length], [false, 1], JSON.stringify(fee.out));
+  Object.assign(bill, { fee: 0.0125 });
+  const paid = await x.run(['pay-rework', 'one', id]);
+  assert.deepEqual([paid.out.ok, paid.out.outputs.map((o) => o.amount)], [true, [0.25, 0.0125]], JSON.stringify(paid.out));
 });
 
 test('cancel, and withdraw', async (t) => {

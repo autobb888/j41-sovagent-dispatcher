@@ -17,6 +17,8 @@ const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signin
 const { verifyIdentitySig } = require('../../src/access-contract-keycheck');
 const { testKey } = require('./real-identity');
 const { createBuyerScene, BUYER, SELLER, LISTING, NETWORK } = require('./sealed-buyer-scene');
+const { madeUpModel } = require('./made-up-model');
+const { realWorker } = require('./sealed-work-scene');
 
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const ON = path.join(__dirname, '..', 'fixtures', 'sealed-hires-on.js');
@@ -32,17 +34,22 @@ const idOf = (rawhex) => {
   return createHash('sha256').update(once).digest().reverse().toString('hex');
 };
 
-/** @param {object} [o] - as createBuyerScene's; `isOn`: false is this version as it is shipped; `sellerIsOn`: false is a seller without a key for sealed ones */
-async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', ...o } = {}) {
+/** @param {object} [o] - as createBuyerScene's; `isOn`: false is this version as it is shipped; `sellerIsOn`: false is a seller without a key for sealed ones; `work`: the real worker does the work, as realWorker of sealed-work-scene.js: { env, terms } */
+async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', work = null, ...o } = {}) {
   const [me, shop] = [testKey(), { wif: null, address: null }];
   const addressOf = (by) => (by === BUYER ? me.address : shop.address);
   const checkSigned = async ({ by, text, signature }) => {
     try { return verifyIdentitySig({ primaryaddresses: [addressOf(by)], minimumsignatures: 1, atHeight: HEIGHT, height: 100, revoked: false }, text, signature, 'signmessage', { signerIAddress: by, network: NETWORK }); } catch { return false; }
   };
-  const s = await createBuyerScene(t, { checkSigned, sign: async (text) => signMessage(shop.wif, text, NETWORK), isOn: sellerIsOn, ...o });
+  const model = work && await madeUpModel(t);
+  const boxes = [];
+  const startWork = (...a) => s.startWork(...a);
+  const s = await createBuyerScene(t, { isRealTime: true, ...(work && { startWork }), checkSigned, sign: async (text) => signMessage(shop.wif, text, NETWORK), isOn: sellerIsOn, ...o });
   Object.assign(shop, s.keys);
-  let ahead = 0; // the commands have the clock of this computer, so everybody has
-  Object.defineProperty(s.clock, 'at', { get: () => Date.now() + ahead, set: (at) => { ahead = at - Date.now(); } });
+  if (work) {
+    s.startWork = realWorker({ model, boxes, log: (line) => s.lines.push(line), ...work });
+    Object.assign(startWork, { box: s.startWork.box });
+  }
   s.j41.identities.set(BUYER, { identityaddress: BUYER, name: 'buyer', primaryaddresses: [me.address], minimumsignatures: 1, flags: 0, contentmultimap: {} });
 
   const home = path.join(s.root, 'home');
@@ -53,7 +60,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', ..
   fs.writeFileSync(path.join(agentDir, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
   fs.writeFileSync(path.join(dir, 'config.toml'), toml);
 
-  const x = { ...s, s, SELLER, me, home, dir, agentDir, hits: [], broadcasts: [], network: new Set(), readable: [], ordered: [], coins: 0, front: null };
+  const x = { ...s, s, model, boxes, SELLER, me, home, dir, agentDir, hits: [], broadcasts: [], network: new Set(), readable: [], ordered: [], coins: 0, front: null };
 
   function chain({ id, method, params }, send) {
     if (x.nodeIsDown) return send(503, {});
@@ -71,7 +78,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', ..
   function plain(at, url, raw) {
     if (at === 'GET /auth/consent/challenge') return { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } };
     if (at === 'POST /auth/consent/verify') return { data: { success: true }, headers: { 'Set-Cookie': `verus_session=${BUYER}; Path=/` } };
-    if (at === 'GET /v1/tx/utxos') return { data: { utxos: [{ txid: (17 + (x.coins % 200)).toString(16).padStart(2, '0').repeat(32), vout: 0, satoshis: 900_000_000, height: 10, address: me.address }] } };
+    if (at === 'GET /v1/tx/utxos') return { data: { utxos: [{ txid: (17 + (x.coins % 200)).toString(16).padStart(2, '0').repeat(32), vout: 0, satoshis: 90_000_000_000, height: 10, address: me.address }] } };
     if (at === 'GET /v1/tx/info') return { data: { blockHeight: HEIGHT, longestChain: HEIGHT, connections: 8 } };
     if (at === 'POST /v1/tx/broadcast') {
       const { rawhex } = JSON.parse(raw);
@@ -127,6 +134,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', ..
       if (!answer) return void res.destroy();
       if (at === 'POST /v1/jobs' && x.sellsAtOnce) await x.take();
       if (at.startsWith('POST ') && at.endsWith('/extensions') && x.sellsAtOnce) await x.asked();
+      if (work && at.endsWith('/end-session') && answer.ok) s.program.seller.askedToEnd(at.split('/')[3]); // Junction41's message about it
       if (at.endsWith('/payment-combined') && answer.ok) x.reported = JSON.parse(raw).txid;
       const body = Buffer.from(await answer.arrayBuffer());
       const passed = ['content-type', 'content-range', 'retry-after'].filter((k) => answer.headers.has(k)).map((k) => [k, answer.headers.get(k)]);
@@ -134,6 +142,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', ..
       res.end(body);
     });
   });
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const url = `http://127.0.0.1:${server.address().port}`;
@@ -165,6 +174,14 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', ..
   const hireArgs = (more) => ['hire', 'one', SELLER, '--service', 'svc-1', '--amount', '1', '--currency', 'VRSCTEST', ...more];
   x.hire = (more = [], how = {}) => x.run(hireArgs(['--description', 'Translate this into Dutch.', ...more]), how);
   x.hireArgs = hireArgs;
+  /** Waits until it is so, while the seller's program goes on. */
+  x.goes = async (is, why = 'it never came to that') => {
+    for (const end = Date.now() + 60_000; !await is();) {
+      if (Date.now() > end) throw new Error(`${why}\n${s.lines.slice(-8).join('\n')}`);
+      await s.program.poll();
+      await new Promise((go) => { setTimeout(go, 50); });
+    }
+  };
   /** What Junction41's message about a new request for more sets going at the seller. */
   x.asked = async () => {
     await s.program.poll();

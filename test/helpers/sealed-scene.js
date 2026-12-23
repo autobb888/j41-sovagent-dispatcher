@@ -43,7 +43,7 @@ function unlock(root) {
  * Both sides, the stand-in, and `hire()`: an order that was taken. `buyer` and `seller` can be made anew over the same
  * folders (`again('seller')`), as after a restart.
  */
-async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, ...o } = {}) {
+async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerSigns, ...o } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-'));
   unlock(root);
   const j41 = await createSealedJ41({ now, checkSigned, ...o });
@@ -54,7 +54,7 @@ async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, ...o } 
     fs.rmSync(root, { recursive: true, force: true });
   });
   const lines = [];
-  const make = (name) => sideOf({ root, name, iAddress: name === 'buyer' ? BUYER : SELLER, url: j41.url, now, lines, lookAt: name === 'buyer' ? buyerLooks : sellerLooks });
+  const make = (name) => sideOf({ root, name, iAddress: name === 'buyer' ? BUYER : SELLER, url: j41.url, now, lines, lookAt: name === 'buyer' ? buyerLooks : sellerLooks, ...(o.checkSigned && { checkSigned: o.checkSigned }), ...(sellerSigns && name === 'seller' && { sign: sellerSigns }) });
   const intake = await generateSealKeys(crypto.randomBytes(32), { fromIAddr: SELLER, toIAddr: SELLER, index: 0 });
   const scene = { root, j41, lines, now, intake, buyer: make('buyer'), seller: make('seller'), again(name) { scene[name] = make(name); return scene[name]; } };
 

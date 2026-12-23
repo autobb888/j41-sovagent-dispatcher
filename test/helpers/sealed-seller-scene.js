@@ -87,7 +87,7 @@ async function createSellerScene(t, { services = [LISTING], start = Date.now(), 
   let ahead = 0;
   const clock = more.isRealTime ? { get at() { return Date.now() + ahead; }, set at(v) { ahead = v - Date.now(); } } : { at: start };
   const now = () => clock.at;
-  const s = await createScene(t, { now, perHire: 1e6, inAll: 1e6, reads: 1e6, sellerLooks: more.sellerLooks, buyerLooks: more.buyerLooks, ...(more.checkSigned && { checkSigned: more.checkSigned }) });
+  const s = await createScene(t, { now, perHire: 1e6, inAll: 1e6, reads: 1e6, sellerLooks: more.sellerLooks, buyerLooks: more.buyerLooks, ...(more.checkSigned && { checkSigned: more.checkSigned, sellerSigns: more.sign }) });
   const chain = { [SELLER]: identityOf(services) };
   s.j41.identities.set(SELLER, chain[SELLER]);
   const o = {

@@ -180,7 +180,9 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     askMore: (hire, { what = 'extension', amount, tokens = null, text, id }) => {
       const { currency } = hire.facts();
       const money = { amount: hireAmount(amount), currency };
-      return take(hire, what, { ...money, tokens, words: words(`${what}_reason`, text, what === 'extension' ? { ...money, tokens } : { ...money, breakdown: null }) }, id ? { id } : undefined);
+      return take(hire, what, { ...money, tokens, words: words(`${what}_reason`, text, what === 'extension' ? { ...money, tokens } : { ...money, breakdown: null }) }, {
+        id, check: (job) => reading.catchUp(hire, job), // whoever asks without having what the seller wrote last isn't answered by a program
+      });
     },
 
     say: (hire, text, { id = randomUUID() } = {}) => hire.say({ id, kind: 'chat', text }),

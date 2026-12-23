@@ -284,6 +284,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     }
   });
   server.keepAliveTimeout = 0; // on a busy machine it ran out just as the next request came
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((ready) => { server.listen(0, '127.0.0.1', ready); });
 
   const api = {

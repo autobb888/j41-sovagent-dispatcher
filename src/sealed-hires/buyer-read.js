@@ -137,6 +137,7 @@ function createReading({ orders, asks, steps, checkSigned, log }) {
       delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? null } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null,
       asks: isAnswered && !OVER.has(job.status) ? await orCode(async () => await asks.open(hire)).then((a) => (Array.isArray(a) ? a : [])) : [],
+      isSellerAway: isDelivered || job.status === 'disputed' || OVER.has(job.status), // whoever did the work has left: what is written now is read once the work is sent back
       keysLost: isLostThere ? 'seller' : null, alarm: hire.kept().alarm?.code ?? null, code: stopped.code ?? null,
       waits: steps.open(hire), held: held.map(({ hash, kind }) => ({ hash, kind })), stopsAt: waits, missing, troubles: troubles.map((x) => x.code),
     };

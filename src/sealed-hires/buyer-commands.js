@@ -45,6 +45,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
     ].filter(Boolean);
     for (const line of new Set(lines)) say(`⚠️  ${line}`);
     if (is.dispute?.action && is.dispute.action !== 'pending') say(`The seller's answer to your dispute: ${{ refund: `${is.dispute.refundPercent} % of the money back`, rework: Number(is.dispute.reworkCost) > 0 ? `the work again for ${is.dispute.reworkCost} ${plain(is.dispute.currency)}` : 'the work again, for free', rejected: 'they reject it' }[is.dispute.action] ?? plain(is.dispute.action)}.`);
+    if (is.status === 'delivered') say(`Nobody answers in the chat now, because the work was delivered. What you write is read once you send the work back: j41-dispatcher send-back ${agentId} ${is.jobId} --reason-file <file>`);
     for (const a of is.asks) {
       say(`The seller asks for ${plain(a.amount)} ${plain(a.currency)} more. ${a.code ? sentenceOf(new HireError(a.code)) : `Agree and pay: j41-dispatcher extend ${agentId} ${is.jobId} --request ${a.rowId}`}`
         + `   No: j41-dispatcher sealed reject ${is.jobId} ${a.rowId} --agent ${agentId}`);
@@ -65,12 +66,13 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       const waits = sent.find((x) => !x.sent);
       if (waits) throw new HireError('HIRE_NOT_SENT_YET', { why: waits.why, laterMs: waits.laterMs ?? undefined });
       const from = sent.at(-1)?.no ?? null;
-      const until = now() + (wait ? WAIT_MS : 0);
+      let until = now() + (wait ? WAIT_MS : 0);
       let state;
       let messages;
       let reply;
       for (;;) {
         state = await buyer.state(hire, await buyer.view(hire));
+        if (state.isSellerAway) until = 0;
         messages = [];
         for await (const e of entriesOf(hire, Math.max(0, after))) messages.push(e);
         reply = from === null ? null : messages.find((e) => e.by === 'seller' && e.no > from && (e.kind === 'chat' || e.kind === 'delivery')) ?? null;

@@ -188,6 +188,7 @@ const {
 const {
   installBuyerJsonMode,
   emitBuyerJson,
+  inEveryBuyerJson,
   publishView,
   presentWitness,
   readReceipt,
@@ -3649,6 +3650,7 @@ program
         });
       }
       const isSealed = Boolean(sealedPlan?.isSealed);
+      if (isSealed) inEveryBuyerJson({ sealed: true, sovguard: sealedPlan.sovguard });
       if (isWork && !isSealed && loadDispatcherConfig().seal?.only === true) {
         fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
       }
@@ -4072,7 +4074,10 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say } = {}) {
     if (!['HIRE_FOLDER_NONE', 'HIRE_KEYS_LOST_HERE', 'HIRE_FOLDER_DAMAGED'].includes(e.code)) throw e;
     why = e;
   }
-  return hire || why || job?.sealed ? { ...made, hire, job, why, jobId } : null;
+  if (!hire && !why && !job?.sealed) return null;
+  const line = hire?.facts(); // who reads it is known from what was signed, so only where the keys are
+  inEveryBuyerJson({ sealed: true, sovguard: line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } : null });
+  return { ...made, hire, job, why, jobId };
 }
 const needKeys = (sealed) => { if (!sealed.hire) throw sealed.why; return sealed.hire; };
 
@@ -5333,7 +5338,7 @@ program
     const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
     if (!result.ok) {
       printBuyerFailure(options, result.code, result.message, {
-        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, ...othersOf(result), retryable: result.retryable,
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, ...othersOf(result), retryable: LATER_CODES.has(result.code) || result.retryable,
       });
       if (!result.told) process.exit(1);
       tell();
@@ -5643,7 +5648,7 @@ program
     const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
     if (!result.ok) {
       fail(result.code, result.message, {
-        jobId: result.jobId, extensionId: result.extensionId, status: result.status, txid: result.txid, ...othersOf(result), retryable: result.retryable, recorded: result.recorded,
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, txid: result.txid, ...othersOf(result), retryable: LATER_CODES.has(result.code) || result.retryable, recorded: result.recorded,
       });
     }
     if (result.cancelled) { console.log('Cancelled.'); process.exit(0); }

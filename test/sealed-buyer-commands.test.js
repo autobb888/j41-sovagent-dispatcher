@@ -75,6 +75,19 @@ test('job-chat --wait with no answer says so; and a Junction41 that takes nothin
   assert.deepEqual(s.worker.texts().filter((x) => x === 'Still there?'), ['Still there?']);
 });
 
+test('after a delivery nobody answers: that is said, nobody waits for it, and what was written is read once the work is sent back', async (t) => {
+  const { s, hire } = await hired(t);
+  await s.worker.desk.deliver({ text: 'Here it is.' });
+  const since = s.clock.at;
+  const is = await s.commands.chat(hire, { text: 'And the title?', wait: true });
+  assert.deepEqual([is.state.isSellerAway, is.timedOut, is.sent.no > 0, s.clock.at - since], [true, true, true, 0]);
+  assert.match(s.said.join('\n'), /Nobody answers in the chat now[^]*send-back one/);
+  s.said.length = 0;
+  await s.commands.sendBack(hire, 'The title is missing.');
+  assert.equal((await s.commands.chat(hire, {})).state.isSellerAway, false);
+  assert.doesNotMatch(s.said.join('\n'), /Nobody answers/);
+});
+
 test('artifacts, send-back, complete and the private note', async (t) => {
   const { s, hire, job } = await hired(t);
   const into = path.join(s.root, 'work');

@@ -135,6 +135,16 @@ test('the same with other words: they are about the new work, and go behind the 
   assert.deepEqual([job.status, s.me.waiting(hire), hire.kept().sentBack.length], ['in_progress', [], 2]);
 });
 
+test('more is asked for before the seller\'s last message was fetched: it is fetched first, so that the seller\'s program can say yes by itself', async (t) => {
+  const s = await createBuyerScene(t);
+  const { hire, job } = await s.hires();
+  await s.worker.desk.answer({ id: 'a', text: 'I need until Friday.' });
+  assert.equal((await s.me.askMore(hire, { amount: 0.5, text: 'Also the letter.' })).isDone, true);
+  await s.program.poll();
+  await s.program.seller.look(await s.program.client.getJob(job.id), { isAsked: true });
+  assert.equal(job.extensions[0].status, 'approved');
+});
+
 test('a dispute with its reason; Junction41 has only the mark of the words, and the whole number of the hire is signed', async (t) => {
   const { s, hire, job } = await delivered(t);
   assert.equal((await s.me.openDispute(hire, 'It is in German.')).isDone, true);
