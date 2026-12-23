@@ -196,6 +196,15 @@ test('every local module job-agent.js can load (the full require graph) is copie
   }
 });
 
+test('every file that the Dockerfile copies from src/ is staged by the build: docker build stops at one that is not there', () => {
+  const root = path.join(__dirname, '..');
+  const srcDir = path.join(root, 'src');
+  const stages = buildStages(fs.readFileSync(path.join(root, 'scripts/build-image.sh'), 'utf8'));
+  const files = dockerCopies(fs.readFileSync(path.join(root, 'Dockerfile.job-agent'), 'utf8')).filter(({ src }) => !fs.statSync(path.join(srcDir, src)).isDirectory());
+  assert.ok(files.length > 20);
+  assert.deepEqual(files.filter(({ src }) => !stagedByBuild(stages, src)).map(({ src }) => src), []);
+});
+
 test('the recipe check itself: comments never count, `../` / double quotes / transitive requires are followed, an unlisted dynamic load fails', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-recipe-'));
   const w = (rel, body) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); };
