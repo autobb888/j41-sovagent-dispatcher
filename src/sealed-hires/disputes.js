@@ -54,7 +54,8 @@ async function answerDispute({ seller, job, action, refundPercent = null, rework
   const dispute = await steps.disputeOf(job.id);
   const step = { what: 'answer', no: dispute.no, action, refundPercent, reworkCost };
   if (steps.answerAt(dispute, step) === 'other') throw new HireError('HIRE_DISPUTE_ANSWERED');
-  const is = await steps.take(hire, stepFor(hire, dispute.no, dispute.action === 'pending'), { ...step, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } });
+  const is = await steps.take(hire, stepFor(hire, dispute.no, dispute.action === 'pending'), { ...step, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } })
+    .catch((e) => { throw e.code === 'HIRE_ID_USED' ? new HireError('HIRE_ANSWER_WAITS') : e; });
   return { isWordless: false, ...is };
 }
 

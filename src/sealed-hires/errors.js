@@ -54,6 +54,7 @@ const SENTENCES = {
   HIRE_ASK_NONE: 'There is no such request in this hire that waits for an answer',
   HIRE_STEP_LATER: 'It is kept, and Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',
   HIRE_REJECTION_UNPROVEN: 'Junction41 says that the buyer sent the work back, and the buyer\'s own message about it isn\'t here. Nothing is done again until it comes',
+  HIRE_ANSWER_WAITS: 'Another answer to this dispute was given here already, and goes out as soon as it can. This one wasn\'t taken',
   HIRE_DISPUTE_ANSWERED: 'This dispute is over, or was answered already, and not with this answer. Nothing was sent',
   HIRE_REFUND_DIFFERS: 'What Junction41 says about the refund isn\'t what this sovagent agreed to. Nothing is paid until you have looked at it',
   WORKER_NOT_STARTED: 'The worker for this hire didn\'t start. It is tried again',

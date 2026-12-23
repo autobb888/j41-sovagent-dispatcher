@@ -344,6 +344,7 @@ test('an answer that couldn\'t go is never given to a later dispute', async (t) 
   s.j41.lie.answer = ({ path: p, stage }) => stage === 'before' && p.endsWith('/dispute/respond') && { status: 503, code: 'BUSY' };
   const job = await s.program.client.getJob(h.job.id);
   assert.equal((await answerDispute({ seller: s.program.seller, job, action: 'rejected', words: 'No.' })).isDone, false);
+  await assert.rejects(answerDispute({ seller: s.program.seller, job, action: 'refund', refundPercent: 10, words: 'Or a part.' }), (e) => e.code === 'HIRE_ANSWER_WAITS');
   s.j41.lie.answer = null;
   s.j41.dispute(h.job.id, BUYER, 'signed again'); // Junction41 closed the first one, and the buyer opened another
   s.pass(31 * MIN);

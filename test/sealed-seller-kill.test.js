@@ -21,6 +21,7 @@ const CHILD = path.join(__dirname, 'helpers', 'sealed-seller-child.js');
 const EVERY = Number(process.env.KILL_EVERY) || 12;
 
 async function run(s, job, work, killAt = 0) {
+  s.clock.at = Date.now(); // the program's clock is the real one, and Junction41 looks at the times in what it signs
   const child = spawn(process.execPath, [CHILD, JSON.stringify({ root: s.root, url: s.j41.url, jobId: job.id, work, killAt })], { stdio: ['ignore', 'pipe', 'inherit'] });
   let said = '';
   child.stdout.on('data', (x) => { said += x; });
