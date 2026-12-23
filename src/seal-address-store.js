@@ -4,7 +4,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { needsKey } = require('./data-purchase-files');
-const { ifThere, makeFolder, create } = require('./disk-files');
+const { create } = require('./disk-create');
+const { ifThere, makeFolder } = require('./disk-files');
 const keystore = require('./keystore');
 
 const SEED_NAME = 'seal-seed.json';

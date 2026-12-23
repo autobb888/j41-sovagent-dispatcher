@@ -23,6 +23,8 @@ const LOOK_MS = 500;
 /** So long a message about files waits for them. After that it goes to the model without, and they come after it. */
 const FILES_WAIT_MS = 60_000;
 const ANSWER_WAIT_MS = 20_000;
+/** So often the dispatcher is shown that this program still turns. */
+const BEAT_MS = 5000;
 /** So much of the files in one message is read to the model. */
 const SHOWN_BYTES = 40_000;
 
@@ -52,6 +54,14 @@ function textIn(file, most) {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, most), { stream: isCut });
     return text.includes('\0') ? null : { text, isCut };
   } catch { return null; }
+}
+
+/** By reading and writing: the call that copies a file is forbidden in a job container. */
+function copyFile(from, to) {
+  withFile(from, 'r', (source) => withFile(to, 'w', (fd) => {
+    const chunk = Buffer.alloc(1024 * 1024);
+    for (let n = fs.readSync(source, chunk); n > 0; n = fs.readSync(source, chunk)) fs.writeFileSync(fd, chunk.subarray(0, n));
+  }));
 }
 
 class SealedDoor extends EventEmitter {
@@ -96,6 +106,7 @@ class SealedDoor extends EventEmitter {
     this.counts = readJson(this.at('counts.json')) ?? { usage: null, base: null };
     this.client = this.#client();
     this.#standing();
+    this.beatAt = 0;
     this.timer = setInterval(() => this.look(), lookMs);
     this.look();
   }
@@ -332,6 +343,10 @@ class SealedDoor extends EventEmitter {
   }
 
   look() {
+    if (this.now() - this.beatAt >= BEAT_MS) {
+      this.beatAt = this.now();
+      try { fs.writeFileSync(this.at('alive'), String(this.beatAt), { mode: 0o600 }); } catch { /* a full disk: below it says so */ }
+    }
     try {
       if (readJson(path.join(this.way, 'hire.json'))?.run !== this.hire.run) { this.stop(); this.onReplaced(); return; }
       this.#takeItems();
@@ -411,7 +426,7 @@ class SealedDoor extends EventEmitter {
       if (!is) continue;
       if (ask.what === 'file' && !is.code) {
         const to = this.at('files', this.names.get(ask.stored));
-        fs.copyFileSync(path.join(this.way, 'files', ask.stored), `${to}.tmp`);
+        copyFile(path.join(this.way, 'files', ask.stored), `${to}.tmp`);
         fs.renameSync(`${to}.tmp`, to);
       }
       if (ask.what === 'file' && is.code) this.lost.add(ask.stored);
