@@ -48,7 +48,7 @@ childProcess.spawn = (command, args, options) => {
 
 const cli = require('../src/cli.js');
 const { partyOf } = require('../src/job-parties');
-const { lineHashOf } = require('../src/hire-signature');
+const { lineHashOf } = require('../src/job-parties');
 const { noteOlderBuyer } = require('../src/refund-payee');
 const { listHeldHires } = require('../src/held-hires');
 const { clearJobTimeout } = require('../src/job-lifetime');

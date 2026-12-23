@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { lineHashOf } = require('./hire-signature');
+const { lineHashOf } = require('./job-parties');
 
 const DISPATCHER_DIR = path.join(os.homedir(), '.j41', 'dispatcher');
 const CONFIG_PATH = path.join(DISPATCHER_DIR, 'config.json');

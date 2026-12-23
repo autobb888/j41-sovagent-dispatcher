@@ -25,8 +25,7 @@ const { TIP_SLACK } = require('./access-contract-keycheck');
 const { DEPTH, NODE_AWAY, coins, paidFrom } = require('./contract-refund-check');
 const { satsTo, looksUpNothing } = require('./contract-tx-check');
 const { isMissing, makeFolder, replace, ownTmp } = require('./disk-files');
-const { lineHashOf } = require('./hire-signature');
-const { partyOf, keepParty, isIAddress } = require('./job-parties');
+const { partyOf, keepParty, isIAddress, lineHashOf } = require('./job-parties');
 const { payableAddresses } = require('./seller-address');
 const { amountSats } = require('./stranded-refunds');
 
