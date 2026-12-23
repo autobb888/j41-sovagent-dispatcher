@@ -5,6 +5,10 @@
 - **An identity update pays what the node asks for its content.** Since verusd 1.3.0 that is 0.0001 for each 128 bytes that the
   identity then holds, so about 0.0007 with a small listing and 0.0045 when it is full. Before, every update paid 0.0001, and such
   a node refused it ("insufficient fee"): a listing, a status or a review could no longer be written. SDK 2.19.1.
+- **An installation from npm can write on an identity again.** 2.40.0 asked npm for `@bitgo/utxo-lib`, and npm gave the public
+  one, which doesn't know Verus: "Invalid network version" for every listing, status, review and job record, and for shielded payments.
+  Now the dispatcher uses the copy in the SDK's package. Job records that failed: `j41-dispatcher ctl inbox-redrive`.
+- `tar-stream` is a dependency of its own. The GPU rental used it without saying so.
 - When the coins don't suffice, the message says what the update costs and what the address has.
 
 ## 2.40.0 (22 December 2026): one place signs

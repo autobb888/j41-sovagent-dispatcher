@@ -24,7 +24,7 @@ const PARAM_NAMES = {
 };
 
 function outputScriptFor(rAddress, networkName) {
-  const utxolib = require('@bitgo/utxo-lib');
+  const utxolib = require('./verus-utxo-lib');
   const network = networkName === 'verus' ? utxolib.networks.verus : utxolib.networks.verustest;
   return utxolib.address.toOutputScript(rAddress, network).toString('hex');
 }

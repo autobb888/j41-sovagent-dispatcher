@@ -49,7 +49,6 @@
   ],
   "dependencies": {
     "@bitgo/blake2b": "3.0.1",
-    "@bitgo/utxo-lib": "1.9.6",
     "@chainvue/verus-sapling": "0.1.1",
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
@@ -62,6 +61,7 @@
     "dockerode": "5",
     "inquirer": "^9",
     "json-canonicalize": "2.0.0",
+    "tar-stream": "^2.1.4",
     "undici": "5",
     "verus-typescript-primitives": "github:VerusCoin/verus-typescript-primitives#27e6c076def4416c20a568e31e4c406b10612807"
   },
@@ -82,6 +82,7 @@
   "license": "MIT",
   "packageManager": "yarn@1.22.22",
   "devDependencies": {
+    "@bitgo/utxo-lib": "github:VerusCoin/BitGoJS#5e82f4fda2975ca1af7f2b01590093b4a1439dc9",
     "acorn": "^8.18.0"
   }
 }

@@ -297,7 +297,7 @@ function transparentSighash({
 }
 
 function signTransparentInputs({ hex, wif, networkName, prevouts }) {
-  const utxolib = require('@bitgo/utxo-lib');
+  const utxolib = require('./verus-utxo-lib');
   const network = networkName === 'verus' ? utxolib.networks.verus : utxolib.networks.verustest;
   let parsed;
   try {
