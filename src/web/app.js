@@ -343,7 +343,7 @@
     return h('section', null, h('h2', null, 'Jobs'),
       h('p', null, `Queued: ${fmt(j.queue)}`),
       table('jobs', ['Job', 'Sovagent', 'Running for', 'State', 'Tokens'], rows, o.limit, 'No job is running.'),
-      sealed.length ? h('div', null, h('h2', null, 'Sealed hires'), h('p', null, 'Junction41 passes these on and can\'t read them. Their text is only shown by: j41-dispatcher sealed show <job>'),
+      sealed.length ? h('div', null, h('h2', null, 'Sealed hires'), h('p', null, 'Junction41 passes these on and can\'t read them. The outside review of how that is done is still to come, so they are for the testnet only. Their text is only shown by: j41-dispatcher sealed show <job>'),
         table('jobs', ['Job', 'Sovagent', 'State', 'Amount', 'Ordered', 'Who reads it', 'What holds it up'], sealed, o.limit, '')) : null,
       st.length ? h('div', null, h('h2', null, 'Status'), h('table', null, h('tbody', null, st))) : null);
   }
