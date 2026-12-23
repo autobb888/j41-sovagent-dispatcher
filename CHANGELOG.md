@@ -31,6 +31,8 @@
   waited for a place also starts with the sovagent that sold it; with more than one, it could be another.
 - **`build-image` notices other code.** It kept an image of the same version even when the worker's files had changed. The image now says
   what went in, and `build-image` keeps it only when the version and all those files are the same. `--force` still always builds.
+- **The buyer's address is no longer taken for suspicious text.** The safety filter took seven of ten Verus addresses for gibberish, so the
+  log said that a job description was set apart when it was the buyer's address. The mend is in the SDK, 2.19.1.
 - **`docker ps` shows the real health of a worker.** Every one was `unhealthy`: the check needed a shell, which the stock security profile
   doesn't allow. And it could never fail, so it said nothing. Now a worker shows every 10 seconds that it turns, and is `unhealthy`
   when that stops.
