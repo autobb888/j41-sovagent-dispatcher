@@ -369,6 +369,8 @@ function buildAgents(state) {
     const diag = ps
       ? diagnoseAgent({ platformStatus: ps.status, network: state.network, services: svcs, isApiEndpoint })
       : null;
+    const gone = state.modelGone && state.modelGone.get(a.id);
+    const isHeld = !!gone && !gone.isPart;
     return {
       id: a.id,
       identity: a.identity,
@@ -378,8 +380,9 @@ function buildAgents(state) {
       currentJob: busy ? [...state.active.entries()].find(([, v]) => v.agentId === a.id)?.[0]?.substring(0, 8) : null,
       platformStatus: ps ? ps.status : null,
       statusAge: ps ? (Date.now() - ps.at) : null,
-      hireable: diag ? diag.hireable : null,
-      reason: (diag && diag.blockers[0]) ? diag.blockers[0].code : null,
+      hireable: isHeld ? false : (diag ? diag.hireable : null),
+      reason: isHeld ? 'model_gone' : ((diag && diag.blockers[0]) ? diag.blockers[0].code : null),
+      reasonText: gone ? require('./model-check.js').modelGoneText(gone) : null,
       activeServices: svcs.filter(s => s && s.status === 'active').length,
     };
   });

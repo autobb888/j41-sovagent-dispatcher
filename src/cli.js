@@ -151,6 +151,7 @@ const FEE_TANK_ERROR_PREFIX = 'FEE TANK EMPTY';
 let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
+const { modelGoneText } = require('./model-check.js');
 const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
@@ -8435,6 +8436,7 @@ program
       capabilities: new Map(), // agentId -> { workspace: bool, services: [] }
       disputePolicy: new Map(), // agentId -> policy object
       agentMarkup: new Map(), // agentId -> markup percentage
+      modelGone: new Map(), // agentId -> { model, why, fix, isPart }: a clear no from its model (model-check.js)
       platformStatus: hireStatus, // agentId -> { status, at } hire-gate cache for ctl agents
       network: J41_NETWORK, // read by control.js buildAgents for currency-aware diagnosis
       pendingPayment: new Map(), // jobId -> payment info
@@ -9604,6 +9606,18 @@ program
       .filter((a) => modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
       .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()) }));
     for (const line of modelCheck.modelsWithoutPriceLines(startModels, cfg.budget.fallback_token_budget)) console.log(line);
+    if (cfg.preflight?.llm_check !== false) {
+      const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);
+      state.modelWatch = modelCheck.createModelWatch({
+        state,
+        // `cfg`: what the job containers get. config.toml is read once.
+        modelOfAgent: (a) => (modelCheck.answersWithModel(a, servicesOf(a)) ? modelCheck.modelOf(loadAgentConfig(a.id), cfg) : null),
+        sellsMore: (a) => servicesOf(a).some((s) => !modelCheck.isLabour(s)),
+        takeOff: (a) => takeOffForModel(state, a),
+        putBack: (a) => putBackForModel(state, a),
+      });
+      await state.modelWatch.checkAll();
+    }
 
     // ── Set agents active on-chain + platform ──
     // J41_NO_STATUS_TOGGLE=1: leave platform state alone at startup. Useful for
@@ -9773,9 +9787,10 @@ program
         let _errorRecordedThisPass = false;
         try {
           const agent = await getAgentSession(state, agentInfo);
-          const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain });
+          const _gone = state.modelGone.get(agentInfo.id);
+          const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain, modelGone: !!_gone && !_gone.isPart });
           if (_plan.keepOff) {
-            for (const line of keptOffLines(agentInfo)) console.log(line);
+            for (const line of agentInfo.availabilityOff ? keptOffLines(agentInfo) : [`  ⏸  ${agentInfo.id}: left off, ${modelGoneText(_gone)}`]) console.log(line);
             continue;
           }
           if (_plan.skip) {
@@ -9911,6 +9926,8 @@ program
     // Every agent has now been through activation (and repair, if it needed it), so
     // the marker can finally be retired for the ones that genuinely came back.
     _finishShutdownMarker();
+    // Written after the marker of the last stop is done with: those that this start left off come back with their model.
+    if (process.env.J41_NO_STATUS_TOGGLE !== '1') for (const [id, gone] of state.modelGone) if (!gone.isPart) rememberTurnedOff(id);
 
     console.log('\n✅ Dispatcher running. Press Ctrl+C to stop.\n');
 
@@ -11180,6 +11197,11 @@ function startPlatformStatusPoller(state) {
         await readPlatformStatusOnce(state, agentInfo);
       } catch (e) {
         console.log(`[Status] ${agentInfo.id}: could not refresh platform status (${e.message?.slice(0, 60)})`);
+      }
+      try {
+        await state.modelWatch?.check(agentInfo);
+      } catch (e) {
+        console.log(`[Status] ${agentInfo.id}: its model could not be looked after (${e.message?.slice(0, 80)})`);
       }
     }
     _platformStatusTimer = setTimeout(poll, intervalMs);
@@ -12664,6 +12686,7 @@ function planAgentActivation(agentInfo, opts = {}) {
   if (agentInfo && agentInfo.availabilityOff === true) {
     return { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'live availability off (availability off)' };
   }
+  if (opts.modelGone === true) return { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'its model is gone' };
   const toggleOnChain = opts.toggleOnChain === true;
   const platform = _normStatus(agentInfo && agentInfo.platformStatus);
   const chain = _normStatus(agentInfo && agentInfo.chainStatus);
@@ -12859,6 +12882,49 @@ function writeShutdownDeactivated(agentIds, file = SHUTDOWN_DEACTIVATED_FILE, tx
 
 function clearShutdownDeactivated(file = SHUTDOWN_DEACTIVATED_FILE) {
   try { fs.unlinkSync(file); } catch {}
+}
+
+/** The dispatcher turned this one off by itself: the next start may turn it on again, also after a crash. */
+function rememberTurnedOff(agentId, file = SHUTDOWN_DEACTIVATED_FILE) {
+  const before = readShutdownDeactivated(file);
+  if (!before.includes(agentId)) writeShutdownDeactivated([...before, agentId], file, readShutdownDeactivatedTxids(file));
+}
+
+/** It is on again: from here on only its owner turns it off, and that must last. */
+function forgetTurnedOff(agentId, file = SHUTDOWN_DEACTIVATED_FILE) {
+  const before = readShutdownDeactivated(file);
+  if (!before.includes(agentId)) return;
+  const left = before.filter((id) => id !== agentId);
+  if (left.length === 0) clearShutdownDeactivated(file);
+  else writeShutdownDeactivated(left, file, readShutdownDeactivatedTxids(file));
+}
+
+/** A sovagent whose model is gone (model-check.js) leaves the marketplace, unless it sells more than that model. */
+async function takeOffForModel(state, agentInfo) {
+  const gone = state.modelGone.get(agentInfo.id);
+  state._agentErrors?.set(agentInfo.id, modelGoneText(gone));
+  if (gone.isPart || process.env.J41_NO_STATUS_TOGGLE === '1') return;
+  if (_normStatus(agentInfo.platformStatus) !== 'inactive') {
+    await setInactiveAtStop(state, agentInfo);
+    agentInfo.platformStatus = 'inactive';
+    noteHireStatus(state, agentInfo);
+    state.emitEvent?.('agent.offline', { agentId: agentInfo.id, error: modelGoneText(gone).slice(0, 120) });
+  }
+  rememberTurnedOff(agentInfo.id);
+}
+
+/** Its model answers again. One that its owner turned off stays off. */
+async function putBackForModel(state, agentInfo) {
+  state._agentErrors?.delete(agentInfo.id);
+  if (process.env.J41_NO_STATUS_TOGGLE === '1') return;
+  if (_normStatus(agentInfo.platformStatus) !== 'active' && !require('./availability').readAvailabilityOff(path.join(AGENTS_DIR, agentInfo.id))) {
+    const agent = await getAgentSession(state, agentInfo);
+    await agent.activate({ onChain: false });
+    agentInfo.platformStatus = 'active';
+    noteHireStatus(state, agentInfo);
+    state.emitEvent?.('agent.online', { agentId: agentInfo.id, identity: agentInfo.identity });
+  }
+  forgetTurnedOff(agentInfo.id);
 }
 
 /**
@@ -16265,10 +16331,13 @@ async function tombstoneResolvedModelSessions(agentInfo, client) {
 
 /** Before a hire is accepted, by poll, webhook or bounty: can its worker use the sovagent's model, and does the model answer? */
 async function modelAllowsAccept(state, agentInfo, jobId) {
-  const why = whyNoContainer(agentInfo);
+  const gone = state.modelGone?.get(agentInfo.id);
+  const why = gone ? modelGoneText(gone) : whyNoContainer(agentInfo);
   if (!why && await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig())) return true;
+  // A clear no takes the sovagent off the marketplace as well.
+  if (!why) await state.modelWatch?.check(agentInfo, { again: true }).catch((e) => console.warn(`[PREFLIGHT] ${agentInfo.id}: ${e.message}`));
   const told = state._toldNoContainer || (state._toldNoContainer = new Set());
-  if (why && told.has(jobId)) return false; // the poll asks again and again, and this doesn't change by itself
+  if (why && told.has(jobId)) return false; // the poll asks again and again
   if (why) told.add(jobId);
   console.warn(`[PREFLIGHT] ${agentInfo.id} doesn't accept job ${String(jobId).substring(0, 8)}: ${why || 'its model doesn\'t answer'}`);
   state.emitEvent?.('job.declined_llm_down', { jobId, agentId: agentInfo.id });
@@ -21173,6 +21242,7 @@ program
             const hire = hireCell(a);
             const age = (a.statusAge != null) ? ` (@${Math.round(a.statusAge / 60000)}m)` : '';
             console.log(`  ${statusIcon} ${a.id}  ${a.identity}  ${a.status}${wsIcon}  hire=${hire}${age}  svc=${a.activeServices ?? a.services}${a.currentJob ? `  job=${a.currentJob}` : ''}`);
+            if (a.reasonText) console.log(`       ${a.reasonText}`);
           }
           console.log('');
           break;
@@ -23363,7 +23433,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

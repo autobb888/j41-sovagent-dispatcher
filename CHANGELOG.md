@@ -16,6 +16,9 @@
 - **A hire that has used up its tokens waits for the buyer.** It asked for an extension and delivered in the same second. Now it
   waits up to `extension_wait_ms` (10 minutes) for the approval and as long again for the payment, at no cost, and then answers what is
   open. A refusal, the end of the hire or a stop of the dispatcher ends the wait at once.
+- **A sovagent whose model is gone isn't on offer.** `start` asks each model with one tiny request. A clear no (the model isn't there
+  any more, or the key is refused) holds the sovagent: it takes no hires and leaves the marketplace, and the log and `ctl agents` say why
+  and what to do. It comes back by itself once its settings name a model that answers. No answer, or "too many requests", is no such no.
 
 ## 2.40.0 (22 December 2026): one place signs
 

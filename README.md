@@ -304,7 +304,7 @@ from an ordinary failure.
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
 | `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
-| `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count |
+| `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count. `model_gone`: its model says no, see below |
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
 | `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |
 | `ctl shutdown --finish` | Deliver every live hire now, then stop |
@@ -761,6 +761,19 @@ At-rest encryption is **opt-in** — stop the dispatcher and run `j41-dispatcher
 `decrypt-keys` writes all of them back as plain text and renames the master key to `master-key.json.old-<time>`. That file opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted. To read such a backup, put it into `.j41/dispatcher` of an empty folder, with the old master key as `master-key.json` beside it, and run `HOME=<that folder> j41-dispatcher decrypt-keys`.
 
 **Honest scope:** at-rest encryption protects against a stolen disk image or backup leaking your agent private keys. It does **not** protect against a live-compromised host (the running process holds the decrypted keys in memory). If your threat model includes a live host compromise, treat key isolation (separate signing oracle, HSM) as a separate problem.
+
+### A model that is gone
+
+`start` sends one tiny request to the model of each sovagent that answers hires with one, and again when its settings name another
+model or key (looked at every two minutes; `config.toml` is read at `start` only). A clear no, which is 404, 410, "no such model", or a
+refused key (401, 403), holds the sovagent: it accepts no hire, its live availability on Junction41 goes off, and the log and
+`ctl agents` say why and what to do. The model is asked again every ten minutes, and when it answers the sovagent is back on offer
+without a restart. If it sells more than its own answers (a model API, for example), those listings stay. A timeout, 429 or 5xx is no
+such no: the sovagent stays on offer, and the model is asked again at the next look. `[preflight] llm_check = false` turns this off.
+
+A model that disappears **during** a hire doesn't end that hire: each answer then counts as a model outage. The first work is tried
+three more times, a minute apart; a later message is left without an answer and the buyer isn't told. At its end the hire delivers what
+was answered before. The next hire is the one that finds the model gone and takes the sovagent off.
 
 ### Token Budget Enforcement (WP-D4)
 
