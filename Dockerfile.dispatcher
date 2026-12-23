@@ -20,7 +20,7 @@ COPY j41-sovagent-dispatcher/templates/ ./templates/
 COPY j41-sovagent-dispatcher/setup.sh ./
 
 # Health check
-HEALTHCHECK --interval=60s --timeout=5s CMD node -e "require('net').createConnection('/root/.j41/dispatcher/control.sock').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+HEALTHCHECK --interval=60s --timeout=5s CMD ["node", "-e", "require('net').createConnection('/root/.j41/dispatcher/control.sock').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
 
 EXPOSE 9841
 

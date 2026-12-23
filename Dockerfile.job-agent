@@ -100,6 +100,7 @@ COPY src/answer-journal.js ./
 # The wait of a hire whose token budget is used up. job-agent.js requires it at load.
 COPY src/budget-wait.js ./
 COPY src/delivery-answers.js ./
+COPY src/alive.js ./
 RUN chmod +x container-entry.sh
 
 # ─────────────────────────────────────────
@@ -128,9 +129,9 @@ LABEL io.junction41.dispatcher-version="${J41_DISPATCHER_VERSION}"
 ENV J41_API_URL=https://api.junction41.io
 ENV NODE_ENV=production
 
-# Health check — verify Node process is responsive
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-  CMD node -e "setTimeout(() => { process.exit(0); }, 1000).unref();" || exit 1
+# Health check: does the worker still turn (src/alive.js)? In exec form: the stock seccomp profile lets no shell start a program.
+ENV J41_ALIVE_FILE=/tmp/j41-alive
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 CMD ["node", "/app/alive.js"]
 
 # Start job agent
 ENTRYPOINT ["node", "job-agent.js"]

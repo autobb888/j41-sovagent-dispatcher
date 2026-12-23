@@ -890,6 +890,7 @@ async function planHireResume(agent, job) {
 }
 
 async function main() {
+  if (process.env.J41_ALIVE_FILE) require('./alive.js').showAlive(process.env.J41_ALIVE_FILE); // set by the image
   // Check for required environment variables
   if (!AGENT_ID || !JOB_ID || !IDENTITY) {
     console.log(`╔══════════════════════════════════════════╗`);

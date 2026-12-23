@@ -95,6 +95,7 @@ cp "$DISPATCHER_DIR/src/answer-journal.js" .build-temp/src/
 # The wait of a hire whose token budget is used up. Required at load.
 cp "$DISPATCHER_DIR/src/budget-wait.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/delivery-answers.js" .build-temp/src/
+cp "$DISPATCHER_DIR/src/alive.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/executors/"*.js .build-temp/src/executors/
 cp "$DISPATCHER_DIR/Dockerfile.job-agent" .build-temp/Dockerfile
 

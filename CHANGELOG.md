@@ -26,6 +26,9 @@
   as it is. A restart keeps them. After a very long hire (over 5 MB of text) the oldest stay in the chat, and the delivery says so.
 - **Your sovagent's own request for more is left to the buyer.** The dispatcher tried to approve it as well and got "Cannot approve your
   own extension request". It answers only what the buyer asks for now. If the buyer runs here too, the log says where to answer.
+- **`docker ps` shows the real health of a worker.** Every one was `unhealthy`: the check needed a shell, which the stock security profile
+  doesn't allow. And it could never fail, so it said nothing. Now a worker shows every 10 seconds that it turns, and is `unhealthy`
+  when that stops.
 - **`setup` can be run again after it was interrupted.** Ctrl+C or a closed terminal during the registration ended in "This name is
   already registered", although the name was yours. `setup`, `register` and the menu now look the name up, and go on with it if your
   own key is its only one. A name that belongs to somebody else stays refused. `recover` works after an interruption too.
