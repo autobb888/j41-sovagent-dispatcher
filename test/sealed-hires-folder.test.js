@@ -162,10 +162,23 @@ test('half a folder of a killed program is no hire, and is swept away', async (t
   const { root } = s.seller.folders;
   fs.mkdirSync(path.join(root, `.new-${'b'.repeat(64)}-1-aa`));
   fs.mkdirSync(path.join(root, `.gone-${'c'.repeat(64)}-aa`));
+  fs.writeFileSync(path.join(seller.dir, 'notes.json.123.tmp'), '{');
   assert.deepEqual(s.seller.list().map((h) => h.ref), [seller.ref]);
   time += 2 * 3600 * 1000;
   await s.seller.clean();
   assert.deepEqual(fs.readdirSync(root), [seller.ref]);
+  assert.deepEqual(fs.readdirSync(seller.dir).sort(), ['keys.json', 'notes.json']);
+});
+
+test('a hire that isn\'t this program\'s is taken away for good', async (t) => {
+  const s = await createScene(t);
+  const { seller } = await s.hire();
+  const letGo = await s.seller.folders.at(seller.ref).hold('send');
+  assert.equal(await s.seller.drop(seller.ref), false, 'another program works on it');
+  letGo();
+  assert.equal(await s.seller.drop(seller.ref), true);
+  assert.deepEqual([s.seller.open(seller.ref), s.seller.list(), fs.existsSync(seller.dir)], [null, [], false]);
+  assert.equal(await s.seller.drop(seller.ref), true);
 });
 
 test('a hire that another program works on isn\'t taken away', async (t) => {

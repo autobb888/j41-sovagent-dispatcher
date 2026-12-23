@@ -143,6 +143,16 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
     lose: lost.lose,
     lost: () => lost.refs().map((ref) => { const { jobId = null, no = null } = lost.read(ref); return { ref, jobId, isTold: no !== null }; }),
 
+    /**
+     * Takes one hire away for good, with its keys: an order that Junction41 refused, or a hire that another dispatcher took first
+     * (409 ACCEPT_EXISTS, and `job.accept` isn't `answer()`). False while another program works on it.
+     */
+    async drop(ref) {
+      const isGone = await folders.remove(ref);
+      if (isGone) byRef.delete(ref);
+      return isGone;
+    },
+
     /** Takes away what is over: hires that ended 90 days ago, orders that never went out, and what killed programs left. */
     async clean() {
       folders.sweep();
@@ -156,7 +166,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
         } catch (e) {
           if (e.code !== 'HIRE_FOLDER_DAMAGED' && e.code !== 'HIRE_NOTES_DAMAGED') throw e; // a damaged one stays until its loss is old
         }
-        if (isOver && await folders.remove(ref)) byRef.delete(ref);
+        if (isOver) await this.drop(ref);
       }
       for (const ref of lost.refs()) {
         if ((lost.read(ref).at ?? 0) >= old) continue;

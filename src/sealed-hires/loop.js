@@ -30,7 +30,7 @@ const OWN_FAULTS = new Set(['HIRE_FOLDER_DAMAGED', 'HIRE_FOLDER_NONE', 'HIRE_NOT
  *   it is only sent, because a command takes this hire's messages
  */
 function createLoop({ sovagents, handlers, log = (line) => console.log(line), now = Date.now, atOnce = 4, firstWaitMs = FIRST_WAIT_MS }) {
-  const states = new Map(); // one per hire: { sealed, ref, jobId, running, isAgain, wait, until, timer, troubles, code }
+  const states = new Map(); // one per hire: { …, code: why the last pass stopped, noLook: why the folder can't be read }
   const pauses = new Map(); // sovagent id -> until when Junction41 wants no more requests
   const alone = new Map(); // sovagent id -> what is wrong with all of its hires
   const waiting = [];
@@ -40,9 +40,10 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
 
   const stateOf = (sealed, ref, jobId) => {
     const key = `${sealed.me.id} ${ref}`;
-    if (!states.has(key)) states.set(key, { sealed, ref, jobId, running: null, isAgain: false, wait: 0, until: 0, timer: null, troubles: [], code: null, damagedSince: null, lookedAt: 0 });
+    if (!states.has(key)) states.set(key, { sealed, ref, jobId, running: null, isAgain: false, wait: 0, until: 0, timer: null, troubles: [], code: null, noLook: null, damagedSince: null, lookedAt: 0 });
     const s = states.get(key);
     s.jobId ??= jobId;
+    s.sealed = sealed; // the sovagent may have been started anew
     return s;
   };
 
@@ -62,6 +63,9 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
     s.timer.unref();
   }
 
+  /** What is said of a hire while it goes on. After its end nobody can do anything about it any more. */
+  const troublesOf = (notes) => (notes.endedAt === null ? Object.values(notes.troubles) : []);
+
   async function once(s) {
     const hire = s.sealed.open(s.ref);
     if (!hire) return { code: null };
@@ -69,7 +73,7 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
     // First what came: it shows whether this folder is an old copy, before a number is used a second time.
     const came = on && hire.jobId ? await hire.receive(on) : { code: null };
     const went = await hire.push({ notice: on?.notice });
-    s.troubles = (await hire.status()).troubles;
+    s.troubles = troublesOf(await hire.notes());
     return went.code && went.code !== 'SESSION_PAUSED' ? went : came;
   }
 
@@ -112,18 +116,19 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
         const hire = sealed.open(job.jobHash);
         if (!hire) { states.delete(`${sealed.me.id} ${job.jobHash}`); continue; } // not made here, or gone: whoever takes orders looks (where, lose)
         s.damagedSince = null;
+        s.noLook = null;
         if (!hire.jobId) await hire.setJob(job.id);
         const notes = await hire.notes();
         const isOver = OVER.has(job.status);
         if (isOver !== (notes.endedAt !== null)) await hire.ended(isOver);
-        s.troubles = Object.values(notes.troubles);
+        s.troubles = isOver ? [] : troublesOf(notes);
         const isNews = Number(job.sealed.last) !== notes.place && handlers(hire, sealed) !== null;
         const isWaiting = Boolean(notes.frames?.unsent.length || notes.frames?.again.length || notes.look.some((l) => l.next <= now()) || hire.hasFilesToSend());
         if ((isNews || isWaiting) && s.until <= now()) due.push(s);
       } catch (e) {
-        s.code = codeOf(e);
-        if (s.code === 'HIRE_KEYS_LOST_HERE') await tell(sealed, job);
-        else if (s.code === 'HIRE_FOLDER_DAMAGED') {
+        s.noLook = codeOf(e);
+        if (s.noLook === 'HIRE_KEYS_LOST_HERE') await tell(sealed, job);
+        else if (s.noLook === 'HIRE_FOLDER_DAMAGED') {
           s.damagedSince ??= now();
           if (now() - s.damagedSince >= DAMAGED_MS && !OVER.has(job.status)) await tell(sealed, job);
         }
@@ -144,7 +149,9 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
     const refs = sealed.folders.refs();
     const trouble = refs.length ? sealed.canKeep() : null;
     alone.set(id, trouble?.code ?? null);
-    if ((refs.length === 0 && sealed.lost().length === 0) || trouble || (pauses.get(id) ?? 0) > now()) return;
+    const here = new Set([...refs, ...sealed.lost().map((x) => x.ref)]);
+    for (const [key, s] of states) if (s.sealed.me.id === id && !here.has(s.ref) && !s.running) { clearTimeout(s.timer); states.delete(key); }
+    if (here.size === 0 || trouble || (pauses.get(id) ?? 0) > now()) return;
     let jobs;
     try { jobs = await sealed.junction41().openJobs(); } catch (e) {
       const wait = waitOf(e);
@@ -195,7 +202,7 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
       const list = [];
       for (const [agentId, code] of alone) if (code) list.push({ agentId, jobId: null, code, no: null, count: 1, at: null });
       for (const s of states.values()) {
-        const own = s.code && !s.troubles.some((t) => t.code === s.code) ? [{ code: s.code, no: null, count: 1, at: null }] : [];
+        const own = [...new Set([s.noLook, s.code])].filter((code) => code && !s.troubles.some((t) => t.code === code)).map((code) => ({ code, no: null, count: 1, at: null }));
         for (const { code, no, count, at } of [...s.troubles, ...own]) list.push({ agentId: s.sealed.me.id, jobId: s.jobId, code, no, count, at });
       }
       return { isDegraded: list.some((t) => OWN_FAULTS.has(t.code)), troubles: list };

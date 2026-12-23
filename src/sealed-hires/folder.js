@@ -250,11 +250,12 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
         throw e;
       } finally { for (const letGo of held) letGo(); }
     },
-    /** What killed programs left while they made or removed a folder. */
+    /** What killed programs left: half a folder, half a file. */
     sweep() {
-      for (const name of ifThere(() => fs.readdirSync(root)) || []) {
-        if (!/^\.(new|gone)-/.test(name)) continue;
-        const at = path.join(root, name);
+      const below = (dir) => (ifThere(() => fs.readdirSync(dir)) || []).map((name) => path.join(dir, name));
+      const halves = [...below(root).filter((at) => /^\.(new|gone)-/.test(path.basename(at))),
+        ...below(root).filter((at) => REF.test(path.basename(at))).flatMap(below).filter((at) => at.endsWith('.tmp'))];
+      for (const at of halves) {
         const s = ifThere(() => fs.statSync(at));
         if (s && now() - s.mtimeMs > LEFT_BEHIND_MS) fs.rmSync(at, { recursive: true, force: true });
       }

@@ -1,7 +1,7 @@
 'use strict';
 /**
  * A sealed hire between two programs, over the stand-in for Junction41: each side with its own folder and its own signed-in
- * client. Signatures of VerusIDs are made up (`sig(<who>)<text>`); everything else is the real thing.
+ * client. Signatures of VerusIDs are made up, in the right form (`signedBy`); everything else is the real thing.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -19,7 +19,7 @@ const SELLER = 'iG7ZSCg9kuVmTwhCG249vVzt1YyNkM4qqW';
 /** What stands in the line beside the sealed parts. */
 const LINE = { service: 'translate', termsHash: 'a'.repeat(64), amount: 1, fee: 0.05, currency: 'VRSCTEST', payment: 'prepay', payTo: SELLER, sovguardToBuyer: 'j41', sovguardToSeller: 'j41', deadline: null };
 
-const signedBy = (who, text) => `sig(${who})${crypto.createHash('sha256').update(text).digest('base64')}`;
+const signedBy = (who, text) => Buffer.concat([Buffer.from([2, 1, 0, 0, 0, 0, 1, 65, 31]), crypto.createHash('sha512').update(`${who} ${text}`).digest()]).toString('base64');
 const checkSigned = async ({ by, text, signature }) => signature === signedBy(by, text);
 
 function sideOf({ root, name, iAddress, url, lookAt = async () => 'off', now, lines, ...more }) {

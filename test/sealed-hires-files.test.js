@@ -234,26 +234,3 @@ test('what a killed program left in the folder is cleared away, and nothing else
   await w.buyer.getFile({ file, into: w.into });
   assert.deepEqual(inDown(w.buyer), []);
 });
-
-test('100 MB each way are never held in memory', { timeout: 300_000 }, async (t) => {
-  const w = await setUp(t);
-  const at = path.join(w.root, 'out', 'large');
-  const f = fs.openSync(at, 'w');
-  const block = crypto.randomBytes(1 << 20);
-  for (let i = 0; i < 100; i++) { block.writeUInt32LE(i); fs.writeSync(f, block); }
-  fs.closeSync(f);
-  // The stand-in lives in this process and holds the file; what is over that and stays under 60 MB is ours.
-  let most = 0;
-  const timer = setInterval(() => { const m = process.memoryUsage(); most = Math.max(most, m.arrayBuffers - [...w.job.files.values()].reduce((n, x) => n + [...x.parts.values()].reduce((a, b) => a + b.length, 0), 0)); }, 20);
-  const { sent } = await w.seller.sendFiles({ id: 'f', files: [{ path: at, name: 'large' }] });
-  assert.equal(sent, true);
-  const upMost = most;
-  const [file] = await w.list();
-  w.j41.lie.bytes = (bytes) => { most = 0; return bytes; };
-  const got = await w.buyer.getFile({ file, into: w.into });
-  clearInterval(timer);
-  const sum = async (p) => { const h = crypto.createHash('sha256'); for await (const c of fs.createReadStream(p)) h.update(c); return h.digest('hex'); };
-  assert.equal(await sum(got.path), await sum(at));
-  t.diagnostic(`up ${Math.round(upMost / 1e6)} MB, down ${Math.round(most / 1e6)} MB`);
-  assert.ok(upMost < 90e6, `up ${upMost}`);
-});

@@ -5,11 +5,11 @@
  *
  * It can lie. `lie.page(entries, { jobId, by, after })` gives the entries of a page as Junction41 would like them; `lie.meta` the
  * numbers beside them; `lie.answer({ method, path, by, stage })` ends a request before ('before') or after ('after') it counted:
- * 'cut' closes the connection, { status, code, retryAfter } answers so; `lie.bytes(buffer, { stored })` changes what a file has.
+ * 'cut' closes the connection, { status, code, message, retryAfter } answers so; `lie.bytes(buffer, { stored })` changes what a file has.
  */
 const crypto = require('node:crypto');
 const http = require('node:http');
-const { checkFrameSignature, hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { checkFrameSignature, hireFrameHash, jobRef, parseHireFrame, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 
 const FRAME_MAX = 32_768;
 const PART = 8_388_608;
@@ -23,8 +23,8 @@ class No extends Error {
   constructor(status, code, retryAfter) { super(code); Object.assign(this, { status, code, retryAfter }); }
 }
 
-/** @param {{now?: () => number, checkSigned?: Function, perHire?: number, framesMax?: number}} [o] */
-async function createSealedJ41({ now = Date.now, checkSigned = async () => true, perHire = 60, framesMax = 100 * 1024 * 1024 } = {}) {
+/** @param {{now?: () => number, checkSigned?: Function, perHire?: number, inAll?: number, reads?: number, framesMax?: number}} [o] */
+async function createSealedJ41({ now = Date.now, checkSigned = async () => true, perHire = 60, inAll = 300, reads = 120, framesMax = 100 * 1024 * 1024 } = {}) {
   const jobs = new Map();
   const hits = [];
   const seen = []; // everything that a request held, for the search for markers
@@ -90,6 +90,13 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       const data = mine.filter((j) => !wanted.length || wanted.includes(j.status)).slice(offset, offset + limit).map((j) => view(j));
       return [200, { data, meta: { asBuyer: count('buyer'), asSeller: count('seller') } }];
     }
+    if (method === 'POST' && p === '/v1/jobs') { // a hire: the same line again is the same job (its other checks aren't this stand-in's)
+      const { line, signature, v, ...order } = body;
+      const ref = jobRef(line);
+      const before = [...jobs.values()].find((j) => j.ref === ref);
+      const job = before ?? api.addJob({ ref, buyer: who, seller: parseHireLine(line).to, order });
+      return [before ? 200 : 201, { data: { ...view(job, true), ...(before ? { existing: true } : {}) } }];
+    }
     const [, id, rest = ''] = /^\/v1\/jobs\/([0-9a-f-]{36})(\/.*)?$/.exec(p) ?? [];
     if (!id) throw new No(404, 'NOT_FOUND');
     const job = partyJob(id, who);
@@ -97,7 +104,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     if (method === 'GET' && rest === '') return [200, { data: view(job, true) }];
 
     if (method === 'POST' && rest === '/frames') {
-      if (!within(`${id} ${who}`, perHire) || !within(who, 300)) throw new No(429, 'RATE_LIMITED', 60);
+      if (!within(`${id} ${who}`, perHire) || !within(who, inAll)) throw new No(429, 'RATE_LIMITED', 60);
       const { frame } = body ?? {};
       if (typeof frame !== 'string' || frame.length > FRAME_MAX || Object.keys(body).length !== 1) throw new No(400, 'VALIDATION_ERROR');
       if (job.removedAt) throw new No(409, 'TEXTS_REMOVED');
@@ -117,7 +124,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       return [status, { data: { no, hash, missing } }];
     }
     if (method === 'GET' && rest === '/frames') {
-      if (!within(`GET ${who}`, 120)) throw new No(429, 'RATE_LIMITED', 60);
+      if (!within(`GET ${who}`, reads)) throw new No(429, 'RATE_LIMITED', 60);
       const [after, limit] = [Number(url.searchParams.get('after') ?? 0), Math.min(Number(url.searchParams.get('limit') ?? 100), 100)];
       const { last } = job;
       let entries = job.removedAt ? [] : job.entries.filter((e) => e.no > after).slice(0, limit)
@@ -222,7 +229,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       const say = await lie.answer?.({ ...about, stage });
       if (!say) return false;
       if (say === 'cut') req.socket.destroy();
-      else end(say.status, { error: { code: say.code, message: 'no' } }, say.retryAfter === undefined ? {} : { 'retry-after': String(say.retryAfter) });
+      else end(say.status, { error: { code: say.code, message: say.message ?? 'no' } }, say.retryAfter === undefined ? {} : { 'retry-after': String(say.retryAfter) });
       return true;
     };
     try {
@@ -248,7 +255,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   });
   await new Promise((ready) => { server.listen(0, '127.0.0.1', ready); });
 
-  return {
+  const api = {
     url: `http://127.0.0.1:${server.address().port}`,
     jobs,
     hits,
@@ -264,6 +271,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     event: (id, by, event, text = null, signature = null) => add(jobs.get(id), { by, event, text, signature }),
     close: () => new Promise((done) => { server.closeAllConnections(); server.close(done); }),
   };
+  return api;
 }
 
 module.exports = { createSealedJ41, PART };

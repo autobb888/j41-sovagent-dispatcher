@@ -68,6 +68,7 @@ j41-dispatcher post-bounty agent-1 --title "Fix API" --amount 5 --description ".
 | `src/cli.js` | Commander.js CLI — all commands (`setup`, `register`, `finalize`, `start`, `update-profile`, `post-bounty`, `wallet`, etc.). ~9700 lines. |
 | `src/dashboard.js` | Interactive TUI (Inquirer v9, ESM dynamic import). Menu screens, agent management, bounties. ~1900 lines. |
 | `src/job-agent.js` | Ephemeral job runtime — runs INSIDE Docker containers. Handles chat, workspace, canary, delivery, attestation. |
+| `src/sealed-hires/` | Hires that Junction41 passes on and can't read, for both sides: `index.js` is what others use, `hire.js` one hire, `loop.js` many at once. All Junction41 gives them is checked, and no text, key or file name goes into a log line, an error or `/health`: errors go on as codes (`errors.js`). Nothing else of the dispatcher uses them yet. |
 | `src/executors/index.js` | Executor factory — `createExecutor()` based on `J41_EXECUTOR` env var. |
 | `src/executors/base.js` | Abstract `Executor` class — `init()`, `handleMessage()`, `finalize()`, `cleanup()`, token budget tracking. |
 | `src/executors/local-llm.js` | Direct LLM API executor. `LLM_PRESETS` (25 providers), `resolveLLMConfig()`. **Exports must include `resolveLLMConfig`.** |
@@ -258,7 +259,7 @@ path.
 ### Testing
 
 ```bash
-node --check src/*.js src/executors/*.js    # Syntax check (no build step)
+npm run lint                                # Syntax check (no build step)
 j41-dispatcher inspect agent-1              # Live API integration test
 j41-dispatcher update-profile agent-1 --display-name "Test" --dry-run  # Preview without broadcast
 ```
