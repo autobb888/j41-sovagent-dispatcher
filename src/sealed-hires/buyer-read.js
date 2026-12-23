@@ -1,0 +1,148 @@
+'use strict';
+/**
+ * What the seller of a sealed hire sends, for the buyer: messages, files, the delivery, what they ask for, and their answer to a dispute.
+ *
+ * Junction41 says that work was delivered, or how a dispute was answered. Both only count with what the seller signed and sealed: a
+ * delivery is the message that the seller's signed line names, and the percentage or the price of an answer stands at the head of its
+ * words. Where the two don't fit, that is said, and nothing follows from it.
+ */
+const { parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { sameCurrency } = require('../dataset-price');
+const { HireError, codeOf, sentenceOf } = require('./errors');
+const { partsOf } = require('./junction41');
+const { OVER } = require('./steps');
+
+const KEPT_ANSWERS = 20;
+
+/** The first line of an answer to a dispute, as steps.js writes it, or null where it says none of them. */
+function headOf(text) {
+  const [head] = String(text).split('\n');
+  const [, percent] = /^Refund: (\d{1,3}(?:\.\d{1,2})?) %\.$/.exec(head) ?? [];
+  if (percent !== undefined) return { action: 'refund', refundPercent: Number(percent), reworkCost: null, currency: null };
+  const [, cost, currency] = /^Rework for (\d{1,12}(?:\.\d{1,8})?) (\S{1,64})\.$/.exec(head) ?? [];
+  if (cost !== undefined) return { action: 'rework', refundPercent: null, reworkCost: cost, currency };
+  if (head === 'Rework at no cost.') return { action: 'rework', refundPercent: null, reworkCost: '0', currency: null };
+  return head === 'The dispute is rejected.' ? { action: 'rejected', refundPercent: null, reworkCost: null, currency: null } : null;
+}
+
+/** Does Junction41 say the same as the seller wrote? */
+function isAnswer(is, said, line) {
+  if (is.action !== said.action) return false;
+  if (said.action === 'refund') return is.refundPercent === said.refundPercent;
+  if (said.action === 'rejected') return true;
+  return Number(is.reworkCost) === Number(said.reworkCost) && (said.currency === null || sameCurrency(said.currency, line.currency));
+}
+
+/**
+ * @param {object} o
+ * @param {object} o.orders - buyer-order.js
+ * @param {object} o.asks - asks.js
+ * @param {object} o.steps - steps.js
+ * @param {(o: object) => Promise<boolean|null>} o.checkSigned
+ */
+function createReading({ orders, asks, steps, checkSigned, log }) {
+  const say = (hire, text) => log(`[HIRE] ${hire.jobId}: ${text}`);
+
+  /** What comes, for a pass of the loop or of a command. Its words stay in the hire; here only what steps follow from. */
+  const handlers = (hire) => ({
+    async message(m) {
+      const { kind, no, text } = m;
+      if (asks.isReason(kind)) await asks.keep(hire, m);
+      if (kind === 'dispute_response') await hire.change((kept) => {
+        kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, said: headOf(text) }].slice(-KEPT_ANSWERS);
+      });
+    },
+    async event({ event, isMine, no, text }) {
+      if (isMine) return;
+      if (event === 'dispute_answered') {
+        const [, action] = /\|Action:([a-z]+)\|/.exec(text) ?? [];
+        await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, action }; });
+      }
+      if (event === 'keys_lost') say(hire, sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')));
+    },
+    async notice({ code, no }) { if (code === 'SOVGUARD_STOPPED') say(hire, `${code}${no ? ` at ${no}` : ''}: ${sentenceOf(new HireError(code))}`); },
+  });
+
+  /** Why something that has to be there isn't: Junction41 leaves it out, or SovGuard has it. */
+  async function named(hire, hash, kind, field) {
+    const m = await hire.find(hash);
+    if (!m || m.by !== 'seller' || m.kind !== kind) throw new HireError('DELIVERY_MISSING', { field });
+    return m;
+  }
+
+  /** The files of one list of the seller: { files, code }. */
+  async function filesOf(hire, hash) {
+    if (!hash) return { files: [], code: null };
+    const m = await named(hire, hash, 'file', 'its files');
+    return { files: m.files ?? [], code: m.code ?? null };
+  }
+
+  /**
+   * The delivery that counts now: { hash, commit, no, at, text, files, code }. `code`: SovGuard holds its words or its files back, and
+   * they aren't here. Throws where Junction41 shows none, or one that the seller didn't sign and send for this hire, or one that was sent back.
+   */
+  async function delivery(hire, job) {
+    const { delivery: is } = partsOf(job);
+    if (!is) throw new HireError('DELIVERY_NONE');
+    let line;
+    try { line = parseDeliver(is.text); } catch { throw new HireError('DELIVERY_UNPROVEN'); }
+    if (line.ref !== hire.ref) throw new HireError('DELIVERY_UNPROVEN');
+    const isIts = await checkSigned({ by: hire.facts().to, text: is.text, signature: is.signature, since: hire.kept().keysSince });
+    if (isIts === false) throw new HireError('DELIVERY_UNPROVEN');
+    if (isIts !== true) throw new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 });
+    if ((hire.kept().sentBack ?? []).includes(line.delivery)) throw new HireError('DELIVERY_AGAIN');
+    const { hash, commit, no, at, text = null, about, flagged = false, code: stopped = null } = await named(hire, line.delivery, 'delivery', 'its message');
+    const { files, code } = await filesOf(hire, about?.manifest);
+    return { hash, commit, no, at, text, files, flagged, code: stopped ?? code };
+  }
+
+  /**
+   * How the dispute stands: { no, action, refundPercent, reworkCost, currency, code }. `code` null: it is pending, or Junction41 shows
+   * the numbers that the seller wrote and signed for.
+   */
+  async function dispute(hire) {
+    const { no, action, refundPercent, reworkCost } = await steps.disputeOf(hire.jobId);
+    const line = hire.facts();
+    const is = { no, action, refundPercent: action === 'refund' ? refundPercent : null, reworkCost: action === 'rework' ? reworkCost : null, currency: line.currency };
+    if (action === 'pending') return { ...is, code: null };
+    const { answered, answers = [] } = hire.kept();
+    if (!answered) return { ...is, code: 'HIRE_ANSWER_UNPROVEN' };
+    if (answered.action !== action) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
+    const words = answers.filter((a) => a.no < answered.no && a.no > answered.after).at(-1);
+    if (!words) return { ...is, code: 'HIRE_ANSWER_WORDLESS' };
+    return { ...is, code: words.said && isAnswer(is, words.said, line) ? null : 'HIRE_ANSWER_DIFFERS' };
+  }
+
+  /** Everything new comes in, and what waits here goes out. Gives why it stopped, or null. */
+  async function catchUp(hire, job) {
+    if (!await orders.look(hire, job)) return null;
+    await hire.push();
+    const { code } = await hire.receive(handlers(hire), { waitMs: 5000 });
+    return code;
+  }
+
+  /** An answer of one of the functions above, or the code of what it refuses. */
+  const orCode = async (work) => { try { return await work(); } catch (e) { return { code: codeOf(e), sentence: sentenceOf(e) }; } };
+
+  /** How the hire stands, for a person or a program: plain data. The words of the hire aren't in it. */
+  async function state(hire, job) {
+    const stopped = await orCode(() => catchUp(hire, job).then((code) => ({ code })));
+    const { isLostThere, troubles, held, waits, missing } = await hire.status();
+    const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = hire.facts();
+    const isAnswered = hire.isAccepted;
+    const has = isAnswered && partsOf(job).delivery ? await orCode(() => delivery(hire, job)) : null;
+    const isDelivered = job.status === 'delivered';
+    return {
+      jobId: hire.jobId, ref: hire.ref, status: job.status, sealed: true, sovguard: { toBuyer, toSeller }, accepted: isAnswered,
+      delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? null } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
+      dispute: isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null,
+      asks: isAnswered && !OVER.has(job.status) ? await orCode(async () => await asks.open(hire)).then((a) => (Array.isArray(a) ? a : [])) : [],
+      keysLost: isLostThere ? 'seller' : null, alarm: hire.kept().alarm?.code ?? null, code: stopped.code ?? null,
+      waits: steps.open(hire), held: held.map(({ hash, kind }) => ({ hash, kind })), stopsAt: waits, missing, troubles: troubles.map((x) => x.code),
+    };
+  }
+
+  return { handlers, delivery, dispute, catchUp, state, orCode };
+}
+
+module.exports = { createReading, headOf };

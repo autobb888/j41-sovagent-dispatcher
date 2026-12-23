@@ -1,6 +1,7 @@
 'use strict';
 /**
- * The seller's steps in a hire that need more than one request: a delivery, a request for more, the end, an answer to a dispute.
+ * The steps in a hire that need more than one request: a delivery, a request for more, the end, an answer to a dispute. The buyer's own
+ * ones are in buyer-steps.js.
  *
  * What was decided is written into the hire before anything of it goes out (`steps` in what the hire keeps, encrypted). Then the
  * words go as a sealed message, and only when Junction41 has that the step itself: so the other side never has a step without
@@ -19,6 +20,8 @@ const OVER = new Set(['completed', 'cancelled', 'resolved', 'resolved_rejected',
 const NOT_NOW = new Set(['INVALID_STATUS', 'INVALID_TIMESTAMP', 'PAYMENT_REQUIRED', 'REWORK_UNPAID', 'DELIVERY_FRAME_MISSING', 'REASON_FRAME_MISSING', 'NOT_DISPUTED', 'DISPUTE_NOT_PENDING', 'CONFLICT']);
 /** A request for money that isn't in its time isn't kept for another: it would come out of nowhere. */
 const ASKS = new Set(['extension', 'budget']);
+/** And of what the buyer decides only these: the state of the job is looked at before they say a word. */
+const STILL = new Set(['INVALID_TIMESTAMP', 'REASON_FRAME_MISSING']);
 /** The words that stand at the head of an answer to a dispute. What is signed for Junction41 doesn't name the numbers, so they stand here too. */
 const ANSWERS = {
   refund: ({ refundPercent }) => `Refund: ${refundPercent} %.`,
@@ -30,9 +33,10 @@ const ANSWERS = {
  * @param {object} o
  * @param {() => object} o.client
  * @param {(text: string) => Promise<string>} o.sign
- * @param {object} o.book - orders-book.js
+ * @param {object} [o.book] - orders-book.js, for an answer to a dispute
+ * @param {(tools: object) => object} [o.more] - the buyer's steps: what each does once its words are there
  */
-function createSteps({ client, sign, book, now }) {
+function createSteps({ client, sign, book, now, more = () => ({}) }) {
   const seconds = () => Math.floor(now() / 1000);
   const later = (code, laterMs = null) => ({ isDone: false, code: 'HIRE_STEP_LATER', why: code, laterMs });
   const note = (hire, id, more) => hire.change((kept) => { Object.assign(kept.steps[id], more); });
@@ -100,12 +104,13 @@ function createSteps({ client, sign, book, now }) {
     },
     async extension(hire, id) {
       const { amount, tokens } = stepOf(hire, id);
-      const me = hire.facts().to;
+      const { from, to } = hire.facts();
+      const me = hire.role === 'buyer' ? from : to;
       return { rowId: await askOnce(hire, id, 'extension', (r) => r.requester === me, () => client().requestExtension(hire.jobId, Number(amount), undefined, tokens ?? undefined)) };
     },
     async budget(hire, id) {
       const { amount, currency } = stepOf(hire, id);
-      return { rowId: await askOnce(hire, id, 'budget', (r) => r.requester === 'agent', () => client().requestBudget(hire.jobId, { amount: Number(amount), currency })) };
+      return { rowId: await askOnce(hire, id, 'budget', (r) => r.requester === (hire.role === 'buyer' ? 'buyer' : 'agent'), () => client().requestBudget(hire.jobId, { amount: Number(amount), currency })) };
     },
     async end(hire) {
       try { await client().requestEndSession(hire.jobId); } catch (e) {
@@ -120,6 +125,8 @@ function createSteps({ client, sign, book, now }) {
       return {};
     },
   };
+
+  const MORE = more({ signed, stepOf, viewOf });
 
   /** The whole number of the job, as Junction41 wants it in a sealed hire: with it each side can prove what was answered for which hire. */
   const respondText = ({ ref, action, ts }) => `J41-DISPUTE-RESPOND|Job:${ref}|Action:${action}|Ts:${ts}`;
@@ -166,10 +173,10 @@ function createSteps({ client, sign, book, now }) {
         if (!sent.sent) return later(sent.why, sent.laterMs);
       }
       let result;
-      try { result = await DO[what](hire, id); } catch (e) {
+      try { result = await (DO[what] ?? MORE[what])(hire, id); } catch (e) {
         const code = codeOf(e);
         if (e instanceof HireError || e?.name === 'SealedHireError' || e?.syscall) throw e;
-        if (fateOf(e) === 'later' || (NOT_NOW.has(code) && !ASKS.has(what))) return later(code, waitOf(e));
+        if (fateOf(e) === 'later' || (Object.hasOwn(MORE, what) ? STILL : NOT_NOW).has(code) && !ASKS.has(what)) return later(code, waitOf(e));
         await finish(hire, id, { code, result: {} }); // Junction41 will never take it
         throw e;
       }

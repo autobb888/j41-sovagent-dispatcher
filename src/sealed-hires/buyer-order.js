@@ -91,13 +91,17 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
   }
 
   const viewOf = (hire) => client().getJob(hire.jobId);
+  /** The job as it is now, once it is sure that it is this hire. */
+  async function view(hire) {
+    const job = await viewOf(hire);
+    checkShown(hire, job);
+    return job;
+  }
 
   /** The order goes out, as the same bytes each time. */
   async function send(hire, id) {
     if (hire.jobId) { // it is there
-      const job = await viewOf(hire);
-      checkShown(hire, job);
-      return { hire, job, requestId: id };
+      return { hire, job: await view(hire), requestId: id };
     }
     let job;
     try { job = await client().createSealedHire(hire.order()); } catch (e) {
@@ -202,7 +206,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire;
   }
 
-  return { plan, payable, find, look, checkShown };
+  return { plan, payable, find, look, view };
 }
 
 module.exports = { createOrders, checkShown, coinsOf };

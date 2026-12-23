@@ -1,7 +1,7 @@
 'use strict';
 /**
- * The sealed hires of all sovagents of a running dispatcher: for each its keys, its orders and its hires (seller.js), and one loop for
- * the messages (loop.js). The rest of the dispatcher knows three things of it: which jobs are sealed (they never go the way of a
+ * The sealed hires of all sovagents of a running dispatcher: for each its keys, its orders and its hires (seller.js), what it bought
+ * (buyer.js), and one loop for the messages (loop.js). The rest of the dispatcher knows three things of it: which jobs are sealed (they never go the way of a
  * hire that Junction41 can read), what it heard of them (`heard`, `poll`), and what a person wants to see or decide.
  *
  * It runs also where sealed hires aren't announced: then no new one is taken, and one that is here goes on to its end.
@@ -10,6 +10,7 @@ const { createIntakeStore } = require('../access-contract-intake');
 const { j41Source } = require('../access-contract-keycheck');
 const { createIntakeSigner, createSealedHireSigner } = require('../sign-broker');
 const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
+const { buyerFor } = require('./buyer');
 const { codeOf } = require('./errors');
 const { createSealedHires } = require('./index');
 const { createLookAt } = require('./look-at');
@@ -48,11 +49,13 @@ const ASKS = /extension|budget/;
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<object>} o.startWork - see desk.js
  * @param {(agentInfo: object, o: object) => void} [o.keepPayer]
+ * @param {(jobId: string, o: {who: string, amount: number}) => boolean} [o.keepSeller] - whom a sovagent ordered from (seller-address.js)
+ * @param {string} [o.sellersIn] - the folder with what is known of sellers who take sealed hires
  * @param {(agentInfo: object) => boolean} [o.needsContracts] - it sells access by contract, which needs the same key
  * @param {() => boolean} [o.isStopping]
  */
 function createSealedService({
-  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, keepPayer = () => {}, needsContracts = () => false,
+  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, needsContracts = () => false,
   isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask,
 }) {
   const parts = new Map(); // sovagent id -> its parts
@@ -82,7 +85,8 @@ function createSealedService({
       sealed, book, announcer, published, client, sign, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line),
       hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), emit, log, now,
     });
-    return { agentInfo, sealed, published, announcer, book, seller, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, markAt: 0 };
+    const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, log, now });
+    return { agentInfo, sealed, published, announcer, book, seller, buyer, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, markAt: 0 };
   }
 
   /**
@@ -121,8 +125,8 @@ function createSealedService({
 
   const loop = createLoop({
     sovagents: () => (isStopped ? [] : all().map((p) => p.sealed)),
-    handlers: (hire, sealed) => partsOf(sealed)?.seller.handlers(hire) ?? null,
-    listed: (sealed, jobs) => { for (const job of jobs) look(partsOf(sealed), job); },
+    handlers: (hire, sealed) => partsOf(sealed)?.[hire.role].handlers(hire) ?? null,
+    listed: (sealed, jobs) => { for (const job of jobs) { look(partsOf(sealed), job); partsOf(sealed)?.buyer.goOn(job); } },
     log, now,
   });
 
@@ -213,6 +217,8 @@ function createSealedService({
     /** How many hires have a worker now. */
     working: () => [...parts.values()].reduce((sum, p) => sum + p.seller.hasWork(), 0),
     list: rows,
+    /** The hires that these sovagents bought, as their folders have them. */
+    bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
     /** What each sovagent says about sealed hires. */
     announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.sovguard() })),
     /** A person says that this dispatcher takes the sealed hires of that sovagent from now on, whoever did before. */

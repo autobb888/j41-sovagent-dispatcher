@@ -32,11 +32,12 @@ function createAsks({ client, mayExtend, now }) {
     ].filter((r) => typeof r.id === 'string' && /^[0-9a-zA-Z-]{1,64}$/.test(r.id));
   }
 
-  /** Is this what the buyer wrote? The currency of a row is Junction41's, of a hire the line's. */
+  const otherOf = (hire) => (hire.role === 'buyer' ? 'seller' : 'buyer');
+  /** Is this what the other side wrote? The currency of a row is Junction41's, of a hire the line's. */
   const isSame = (row, ask) => row.what === ask.what && same(row.amount, ask.amount) && row.currency === ask.currency && (row.tokens ?? null) === (ask.tokens ?? null);
   const asksOf = (hire) => Object.entries(hire.kept().asks ?? {}).map(([commit, ask]) => ({ commit, ...ask }));
 
-  /** The buyer's message for this row: the one that was kept for it, else the oldest one that fits and is free. `code`: why there is none. */
+  /** The other side's message for this row: the one that was kept for it, else the oldest one that fits and is free. `code`: why there is none. */
   function askFor(hire, row) {
     const asks = asksOf(hire);
     const its = asks.find((a) => a.rowId === row.id);
@@ -47,16 +48,16 @@ function createAsks({ client, mayExtend, now }) {
     return { code: free.length ? 'HIRE_AMOUNT_DIFFERS' : 'HIRE_ASK_NONE' };
   }
 
-  async function answer(hire, row, ask, isYes) {
+  async function answer(hire, row, ask, isYes, more = {}) {
     // Which message it was is on the disk before the answer goes: it is used up by this row, also after a crash.
-    if (ask) await hire.change((kept) => { Object.assign(kept.asks[ask.commit], { rowId: row.id, said: isYes ? 'yes' : 'no', at: now() }); });
+    if (ask) await hire.change((kept) => { Object.assign(kept.asks[ask.commit], { rowId: row.id, said: isYes ? 'yes' : 'no', at: now(), ...more }); });
     if (row.what === 'extension') await (isYes ? client().approveExtension(hire.jobId, row.id) : client().rejectExtension(hire.jobId, row.id));
     else if (isYes) await client().request('POST', `/v1/jobs/${hire.jobId}/budget-request/${row.id}/approve`, {});
     else await client().request('POST', `/v1/jobs/${hire.jobId}/budget-request/${row.id}/decline`, {});
   }
 
   return {
-    /** The buyer's reason for a request came. The words are the hire's; here stand its numbers. */
+    /** The other side's reason for a request came. The words are the hire's; here stand its numbers. */
     keep: (hire, { kind, commit, no, about, unseen }) => hire.change((kept) => {
       kept.asks ??= {};
       kept.asks[commit] ??= { what: KINDS[kind], no, amount: about.amount, currency: about.currency, tokens: about.tokens ?? null, unseen, at: now() };
@@ -118,14 +119,46 @@ function createAsks({ client, mayExtend, now }) {
     /** What was paid in this hire beside its price, as both sides wrote it. */
     paid: (hire) => [...asksOf(hire).filter((a) => a.isSettled && a.said === 'yes'), ...Object.values(hire.kept().steps ?? {}).filter((s) => s.isSettled && s.paidRow && !s.isRefused)].map((a) => a.amount),
 
-    /** A person answers a request of the buyer's. Yes only where the buyer wrote the same. */
+    /** What the other side asks for and nobody has answered: { rowId, what, amount, currency, tokens, code }. `code`: why it can't be agreed to. */
+    async open(hire) {
+      return (await rowsOf(hire)).filter((r) => r.by === otherOf(hire) && r.status === 'pending').map((row) => {
+        const { ask, code = null } = askFor(hire, row);
+        return { rowId: row.id, what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency, tokens: ask?.tokens ?? row.tokens, no: ask?.no ?? null, code };
+      });
+    },
+    /** A person answers a request of the other side. Yes only where that side wrote the same. */
     async decide(hire, rowId, isYes) {
-      const row = (await rowsOf(hire)).find((r) => r.id === rowId && r.by === 'buyer' && r.status === 'pending');
+      const row = (await rowsOf(hire)).find((r) => r.id === rowId && r.by === otherOf(hire) && r.status === 'pending');
       if (!row) throw new HireError('HIRE_ASK_NONE');
       const { ask, code } = askFor(hire, row);
       if (isYes && code) throw new HireError(code === 'HIRE_ASK_NONE' ? 'HIRE_AMOUNT_DIFFERS' : code);
       await answer(hire, row, ask, isYes);
       return { what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
+    },
+    /**
+     * Buyer: says yes to what the seller asks for, and gives the extension that is paid for it: { extensionId, amount, currency }, with the
+     * amount that the seller wrote. The same request again gives the same one.
+     */
+    async agree(hire, rowId) {
+      const rows = await rowsOf(hire);
+      const row = rows.find((r) => r.id === rowId && r.by === 'seller');
+      let ask = asksOf(hire).find((a) => a.rowId === rowId && a.said === 'yes');
+      if (row?.status === 'pending') {
+        const its = askFor(hire, row);
+        if (its.code) throw new HireError(its.code);
+        // An approved budget becomes an extension with another number: the one that wasn't there before.
+        await answer(hire, row, its.ask, true, { before: its.ask.before ?? rows.map((r) => r.id) });
+        ask = its.ask;
+      }
+      if (!ask) throw new HireError('HIRE_ASK_NONE');
+      const { before = [] } = hire.kept().asks[ask.commit];
+      const taken = asksOf(hire).filter((a) => a.commit !== ask.commit).map((a) => a.paidRow);
+      const made = (await rowsOf(hire)).filter((r) => r.what === 'extension' && r.by === 'seller');
+      const paid = ask.what === 'extension' ? made.find((r) => r.id === rowId) : made.find((r) => !before.includes(r.id) && !taken.includes(r.id));
+      if (!paid) throw new HireError('HIRE_ASK_NONE');
+      if (!same(paid.amount, ask.amount)) throw new HireError('HIRE_AMOUNT_DIFFERS');
+      await hire.change((kept) => { kept.asks[ask.commit].paidRow = paid.id; });
+      return { extensionId: paid.id, amount: ask.amount, currency: ask.currency };
     },
   };
 }

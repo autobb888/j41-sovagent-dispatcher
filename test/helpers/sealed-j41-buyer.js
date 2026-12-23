@@ -29,7 +29,7 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
       let line;
       try { line = parseDispute(b.text); } catch (e) { throw new No(400, e.code); }
       if (line.ref !== job.ref) throw new No(400, 'HIRE_LINE_OTHER_HIRE');
-      if (line.reason && !job.entries.some((e) => e.hash === line.reason && e.by === who && e.header.kind === 'dispute_reason')) throw new No(409, 'REASON_FRAME_MISSING');
+      if (line.reason && !job.entries.some((e) => e.by === who && e.header?.kind === 'dispute_reason' && e.header.commit === line.reason)) throw new No(409, 'REASON_FRAME_MISSING');
       isFresh(line.ts);
       await isBy(who, b.text, b.signature);
       Object.assign(job, { status: 'disputed', dispute: { by: who, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, action: 'pending', refund_percent: null, rework_cost: null, reason_signature: b.signature, text: b.text } });
