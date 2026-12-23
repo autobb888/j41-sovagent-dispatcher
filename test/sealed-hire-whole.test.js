@@ -7,6 +7,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { answerDispute } = require('../src/sealed-hires/disputes');
 const { createWorkScene, printed, nap } = require('./helpers/sealed-work-scene');
@@ -70,6 +71,34 @@ test('a whole hire: the order, a question, a file, the work, sent back, done aga
   assert.doesNotMatch(s.lines.join('\n'), /MARKER|short form|notes\.txt/);
   const texts = await h.texts();
   assert.equal(texts.length, new Set(texts).size, `nothing was said twice: ${texts.join(' / ')}`);
+});
+
+test('a program of the seller\'s own does the work instead of a model: the same way, also when the work comes back', async (t) => {
+  const asked = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const is = JSON.parse(body);
+    asked.push(is);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(is.event === 'job_started' ? { message: 'Hello from the program.', sessionId: 's1' } : { message: `Done: ${is.message?.content ?? is.event}` }));
+  });
+  await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const s = await createWorkScene(t, { env: { J41_EXECUTOR: 'webhook', J41_EXECUTOR_URL: `http://127.0.0.1:${server.address().port}/`, J41_EXECUTOR_AUTH: 'Bearer of-the-program' } });
+  const h = await s.works('Translate this.');
+  await h.hears('Hello from the program.');
+  await h.hears('Done: Translate this.');
+  await h.ends();
+  await s.goes(() => h.job.status === 'delivered');
+  const [first] = await h.delivered();
+  await h.buyer.say({ id: 'no', kind: 'rejection_reason', text: 'Too short.', about: { delivery: first.hash } });
+  await s.asBuyer(h.job, 'reject-delivery');
+  await s.goes(() => h.job.deliveries === 2, 'it was never done again');
+  assert.match((await h.delivered()).at(-1).text, /Too short\./);
+  assert.equal(asked.filter((x) => x.message?.content === 'Translate this.').length, 1);
+  assert.equal(JSON.stringify(asked).includes(SELLER), false, 'who the seller is isn\'t known to the worker');
+  assert.doesNotMatch(s.lines.join('\n'), /Too short|Translate|of-the-program/);
 });
 
 test('the greeting, an answer and a remark: what the model is told about a message, and what it isn\'t', async (t) => {

@@ -131,9 +131,11 @@ test('the same with the real worker: the dispatcher is killed at each step, its 
   s.j41.pay(job.id);
   await mine.say({ id: 'q', kind: 'chat', text: 'Which tone?' });
   const work = path.join(s.root, 'seller', 'sealed-hires', mine.ref, 'worker');
+  /** The worker lives a moment longer than its dispatcher: a file may go while this reads. */
+  const textOf = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };
   /** What the model said and is on the disk, whichever file it is in. */
   const isThere = (words) => fs.existsSync(work) && fs.readdirSync(work, { recursive: true, withFileTypes: true })
-    .some((e) => e.isFile() && !e.name.startsWith('worker.log') && fs.readFileSync(path.join(e.parentPath, e.name), 'utf8').includes(`Answer to: ${words}`));
+    .some((e) => e.isFile() && !e.name.startsWith('worker.log') && textOf(path.join(e.parentPath, e.name)).includes(`Answer to: ${words}`));
   let known = null;
   await killEverywhere(t, s, job, 'whole', async (why) => {
     const texts = [];
