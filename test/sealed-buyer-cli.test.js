@@ -151,6 +151,14 @@ test('the buyer wants more: the reason goes sealed, and the same request again a
   const x = await createCliScene(t);
   const { id, job } = await x.hired();
   const args = ['extend', 'one', id, '--amount', '0.5', '--reason', 'Also the letter of Tomas.', '--request-id', 'e-1', '--pay'];
+  x.j41.lie.view = (v) => ({ ...structuredClone(v), payment: { ...v.payment, address: x.me.address } });
+  const lied = await x.run(args);
+  assert.deepEqual([lied.out.code, job.extensions.length], ['HIRE_VIEW_DIFFERS', 0], JSON.stringify(lied.out));
+  x.j41.lie.view = null;
+  x.front = ({ at }) => (at === `POST /v1/jobs/${id}/extensions` ? { status: 503, code: 'AWAY' } : null);
+  const late = await x.run(args);
+  assert.deepEqual([late.out.code, late.out.retryable, job.extensions.length], ['HIRE_STEP_LATER', true, 0], JSON.stringify(late.out));
+  x.front = null;
   const first = await x.run(args);
   await x.program.poll();
   x.block();

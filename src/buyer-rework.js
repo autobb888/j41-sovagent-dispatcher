@@ -198,7 +198,7 @@ async function runBuyerPayRework({
     told: () => markTold(notesDir, id),
   });
   const thrown = (e, id, before = '') => (/^REWORK_/.test(e && e.code) ? refuse({ code: e.code, message: e.message, retryable: e.passes }, id)
-    : refuse({ code: hireCode(e, 'REWORK_PAY_FAILED'), message: `${before}${(e && e.message) || e}`, retryable: Boolean(e && e.passes) }, id));
+    : refuse({ code: 'REWORK_PAY_FAILED', message: `${before}${(e && e.message) || e}`, retryable: Boolean(e && e.passes) }, id));
 
   try {
     const blocked = await settleTold(partsOf(job.id, { legs: { agent: true, fee: true } }));

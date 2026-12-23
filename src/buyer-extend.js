@@ -368,7 +368,7 @@ async function runBuyerExtend({
 function refuseThrown(refuse, e, ext) {
   const text = (e && e.message) || String(e);
   const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(text);
-  return refuse(m ? m[1] : hireCode(e, 'EXTEND_FAILED'), m ? m[2] : text, ext);
+  return refuse(m ? m[1] : 'EXTEND_FAILED', m ? m[2] : text, ext);
 }
 
 /** The spend gate, for a run nobody confirms. null = go ahead. */
