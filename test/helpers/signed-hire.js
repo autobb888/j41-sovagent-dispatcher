@@ -19,9 +19,13 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
 const newBuyer = (iAddress = BUYER) => ({ ...testKey(), iAddress });
 
-/** The job of a hire: `order` is what the buyer signs, `more` is what else Junction41 says of it, or says instead. */
+/**
+ * The job of a hire: `order` is what the buyer signs, `more` is what else Junction41 says of it, or says instead. Two jobs are two
+ * orders, so each id has a time of its own.
+ */
 function signedJob({ buyer, seller = SELLER, form = 'signmessage', signer = buyer, order = {}, ...more }) {
-  const asked = { sellerVerusId: seller, description: 'Translate a page', amount: 2, currency: 'VRSCTEST', timestamp: 1765929600, ...order };
+  const timestamp = 1765929600 + (more.id ? parseInt(sha256(more.id).slice(0, 6), 16) : 0);
+  const asked = { sellerVerusId: seller, description: 'Translate a page', amount: 2, currency: 'VRSCTEST', timestamp, ...order };
   const text = buildJobRequestMessage(asked);
   const signature = form === 'signdata'
     ? signDatahashOffline({ wif: signer.wif, signerIAddress: signer.iAddress, datahashHex: sha256(text), blockHeight: TIP, network: NETWORK })

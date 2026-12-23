@@ -122,6 +122,22 @@ for (const [name, hear] of Object.entries(ways)) {
   });
 }
 
+for (const [name, hear] of Object.entries(ways)) {
+  test(`${name}: the line of a hire that was taken, given with a second job, is held, whether that is paid or not`, async (t) => {
+    const w = world(t);
+    await hear(w);
+    const second = world(t, { order: { timestamp: Number(/\|Ts:(\d+)\|/.exec(w.job.hire.text)[1]) } });
+    assert.equal(second.job.hire.text, w.job.hire.text);
+    await hear(second);
+    await ways['the poll'](second);
+    assert.deepEqual([second.accepted, second.held().code, second.held().stage, partyOf(dispatcherDir, 'taken', second.id)], [[], 'HIRE_LINE_USED', 'accept', null]);
+    Object.assign(second.job, paid);
+    await ways['the poll'](second);
+    assert.deepEqual([second.started(), second.held().code, second.held().stage, second.held().paid], [[], 'HIRE_LINE_USED', 'start', true]);
+    assert.ok(second.lines(/counts for job/).every((line) => line.includes(w.id)));
+  });
+}
+
 test('a hire without the text that was signed isn\'t taken. A bounty\'s job is', async (t) => {
   const w = world(t, { hire: undefined });
   await ways['the poll'](w);

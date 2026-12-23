@@ -14,16 +14,24 @@
  * buyer's words go when the job's data goes). A start is then held against the note, not the chain: a buyer may have changed
  * their keys since.
  *
+ * One line is one job, whatever number Junction41 gives it. Before this sovagent signs for a hire or starts one, `taken-lines/`
+ * says for which job its line counts, and for any other job that line is refused. A signature has no end, so neither has that.
+ *
  * What isn't as it should be is held (held-hires.js): nothing is signed or started, and the next poll asks again. A signature
  * that doesn't fit is looked at for some blocks more, and a source that doesn't answer is asked for a day. After that a hire
  * isn't taken any more. One that is paid for is asked about as long as it is there.
  */
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { parseJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { createKeyChecker, j41Source, verifyIdentitySig } = require('./access-contract-keycheck');
 const { sameCurrency } = require('./dataset-price');
 const { datasetTermsHash } = require('./dataset-terms');
+const { create, ifThere, makeFolder } = require('./disk-files');
+const { oneSpelling } = require('./job-id');
 const { partyOf } = require('./job-parties');
+const { untrusted } = require('./untrusted');
 
 /** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
 const SIGNATURE_BLOCKS = 4;
@@ -49,6 +57,26 @@ const isOwnName = (to, { iAddress, identity }) => to === iAddress || (Boolean(id
 const no = (code, message) => ({ ok: false, code, message });
 const missing = () => no('HIRE_TEXT_MISSING', 'Junction41 doesn\'t give the text that the buyer signed for it, so nobody can say what was ordered. The buyer can order it again');
 const unchecked = (detail) => no('HIRE_SIGNATURE_UNCHECKED', `the buyer's signature can't be checked on the chain yet (${detail}), so it is tried again with every poll. If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`);
+/** Every signed line that counts for a job already, by its hash. The buyer is part of it: two may order the same thing in the same second. */
+const lineFile = (dir, { buyerVerusId, hire }) => path.join(dir, 'taken-lines', sha256(JSON.stringify([buyerVerusId, hire.text])));
+
+/** Null if this hire's line counts for no other job. `keep` writes down that it counts for this one: on the disk itself, and only one of two at once can. */
+function usedLine(dir, job, { keep = false } = {}) {
+  const file = lineFile(dir, job);
+  const id = oneSpelling(job.id);
+  const first = () => ifThere(() => fs.readFileSync(file, 'utf8'));
+  try {
+    let is = first();
+    if (is === null && keep) {
+      makeFolder(path.dirname(file));
+      is = create(file, id) ? id : first();
+    }
+    return is === null || is === id ? null
+      : no('HIRE_LINE_USED', `the buyer signed this order once, and it counts for job ${untrusted(is, 80)} here. Each order needs a signature of its own. The buyer can order it again`);
+  } catch (e) {
+    return no('HIRE_LINE_NOT_NOTED', `whether the buyer's signature was used before can't be read or written down (${shownCode(e.code)}, ${file}), so it is tried again with every poll. Look at the disk, and at who owns that folder`);
+  }
+}
 /** The code of an answer, if it may be shown. */
 const shownCode = (code) => (/^[A-Za-z0-9_]{1,60}$/.test(String(code)) ? String(code) : 'no answer');
 
@@ -131,6 +159,14 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
     return no('HIRE_SIGNATURE_NOT_YET', `the buyer's signature doesn't fit the keys that the buyer has on the chain. They may have changed just now, so it is looked at for ${SIGNATURE_BLOCKS} more blocks`);
   }
 
+  /** The line fits the job, counts for no other, and is the buyer's. Then it counts for this one from now on. */
+  async function settle(agentInfo, job, isSigned) {
+    const wrong = differs(agentInfo, job) || usedLine(dir, job);
+    if (wrong) return wrong;
+    const signed = await isSigned();
+    return (signed.ok && usedLine(dir, job, { keep: true })) || signed;
+  }
+
   /** May this sovagent sign for the hire? */
   async function atAccept(agentInfo, job) {
     if (!job.hire) {
@@ -139,7 +175,7 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
       tell(job.id, `Job ${job.id} comes from a bounty. What its buyer signed isn't given with it, so that isn't checked.`);
       return { ok: true };
     }
-    return differs(agentInfo, job) || signature(agentInfo, job, { patience: PATIENCE_MS });
+    return settle(agentInfo, job, () => signature(agentInfo, job, { patience: PATIENCE_MS }));
   }
 
   /** May anything be started for it? It is paid for by then, and may have been taken somewhere else, or by an earlier version. */
@@ -158,7 +194,7 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
       return { ok: true };
     }
     const said = { ...job, hire };
-    return differs(agentInfo, said) || (note?.asked ? { ok: true } : signature(agentInfo, said, { patience: Infinity }));
+    return settle(agentInfo, said, async () => (note?.asked ? { ok: true } : signature(agentInfo, said, { patience: Infinity })));
   }
 
   return { atAccept, atStart };

@@ -413,7 +413,9 @@ signature with the job (`hire`). Before a sovagent signs for a hire, and again b
 - the line is for this sovagent, and the description, price, currency, terms of the data and job hash of the job are those of the line. The
   task that the worker gets is the text that was signed;
 - the signature is the buyer's, by the keys that the identity has on the chain. The Verus node of `[chain]` and Junction41 must agree on
-  them. On mainnet without `rpc_url` Junction41's answer counts, and the log says so once.
+  them. On mainnet without `rpc_url` Junction41's answer counts, and the log says so once;
+- the line counts for no other job here. One signature orders one job: `~/.j41/dispatcher/taken-lines/` has the hash of each line and the
+  job that it was taken for. Keep that folder when you move the dispatcher to another computer. Nothing in it expires.
 
 A hire that doesn't fit isn't accepted or started, and the buyer isn't asked to pay. The log says why once (`[HIRE]`), `/health` lists it
 with the other held hires, and `job.held` goes out with one of these codes:
@@ -427,6 +429,8 @@ with the other held hires, and `job.held` goes out with one of these codes:
 | `HIRE_SIGNATURE_UNCHECKED` | The node or Junction41 doesn't answer, or they don't agree on the keys. It is tried again with every poll, for a day. |
 | `HIRE_SIGNATURE_GIVEN_UP` | That day is over. The buyer can order again. |
 | `HIRE_NOT_AS_TAKEN` | The job is another order now than the one that was accepted here. |
+| `HIRE_LINE_USED` | The same signed line was taken here for another job already, which the message names. The buyer can order again. |
+| `HIRE_LINE_NOT_NOTED` | `taken-lines/` can't be read or written. It is tried again with every poll. |
 
 The job of a bounty has no such line. It is accepted as before, and the log says that this wasn't checked.
 

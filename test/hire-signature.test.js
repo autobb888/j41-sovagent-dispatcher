@@ -241,6 +241,83 @@ test('a hire that was taken here doesn\'t start as another one', async (t) => {
   refused(await w.start(signedJob({ buyer, description: 'Translate a book' })), 'HIRE_NOT_AS_SIGNED');
 });
 
+/** The same signed line, given with another job. */
+const again = (job, id = 'job-2') => ({ ...job, id });
+const linesOf = (w) => { try { return fs.readdirSync(path.join(w.dir, 'taken-lines')); } catch { return []; } };
+
+test('one signed line is one job: under a second number it is neither taken nor started, also after a restart', async (t) => {
+  const w = world(t);
+  const job = signedJob({ buyer });
+  assert.deepEqual(await w.accept(job), OK);
+  const { asked } = w.chain;
+  refused(await w.accept(again(job)), 'HIRE_LINE_USED', /signed this order once, and it counts for job job-1 here.*order it again/);
+  refused(await w.start(again(job)), 'HIRE_LINE_USED');
+  const restarted = createHireChecks({ dir: w.dir, network: NETWORK, chain: () => w.chain.node, client: () => w.chain.client, log: () => {} });
+  refused(await restarted.atAccept(AGENT, again(job)), 'HIRE_LINE_USED');
+  refused(await restarted.atStart(AGENT, again(job)), 'HIRE_LINE_USED');
+  assert.equal(w.chain.asked, asked); // and nobody is asked about it
+  // The job itself goes on: an accept that has to be tried again, its start, a restart, rework.
+  for (const checks of [w.checks, restarted]) assert.deepEqual([await checks.atAccept(AGENT, job), await checks.atStart(AGENT, job)], [OK, OK]);
+});
+
+test('and neither is one that was taken somewhere else and started here', async (t) => {
+  const w = world(t);
+  const job = signedJob({ buyer });
+  assert.deepEqual(await w.start(job), OK);
+  refused(await w.start(again(job)), 'HIRE_LINE_USED');
+  refused(await w.accept(again(job)), 'HIRE_LINE_USED');
+  assert.deepEqual(await w.start(job), OK);
+});
+
+test('a line under two numbers at the same moment counts for one of them', async (t) => {
+  const w = world(t);
+  const job = signedJob({ buyer });
+  const other = createHireChecks({ dir: w.dir, network: NETWORK, chain: () => w.chain.node, client: () => w.chain.client, log: () => {} });
+  const answers = await Promise.all([w.accept(job), w.accept(again(job)), other.atAccept(AGENT, again(job, 'job-3'))]);
+  assert.deepEqual(answers.map((a) => a.code || 'taken').sort(), ['HIRE_LINE_USED', 'HIRE_LINE_USED', 'taken']);
+});
+
+test('and so does one that another program on this computer takes in that moment', async (t) => {
+  const w = world(t);
+  const { linkSync } = fs;
+  t.mock.method(fs, 'linkSync', (from, to) => { fs.writeFileSync(to, 'job-0'); linkSync(from, to); });
+  refused(await w.accept(signedJob({ buyer })), 'HIRE_LINE_USED', /job job-0/);
+});
+
+test('the same text is ordered again: by the same buyer a second later, and by two buyers in the same second', async (t) => {
+  const w = world(t);
+  const other = newBuyer('iGjN4SwjfRqGLuWNGcB4kCKRrRkQVBzTfe');
+  w.chain.setKeys(other.iAddress, { primaryaddresses: [other.address], minimumsignatures: 1, revoked: false });
+  const at = (timestamp) => ({ order: { timestamp } });
+  for (const job of [signedJob({ buyer, id: 'a', ...at(1766000000) }), signedJob({ buyer, id: 'b', ...at(1766000001) }), signedJob({ buyer: other, id: 'c', ...at(1766000000) })]) {
+    assert.deepEqual(await w.accept(job), OK, job.id);
+  }
+  assert.equal(linesOf(w).length, 3);
+});
+
+test('a line that isn\'t taken counts for no job yet', async (t) => {
+  const w = world(t);
+  const job = signedJob({ buyer });
+  refused(await w.accept({ ...job, id: 'job-0', amount: 1 }), 'HIRE_NOT_AS_SIGNED');
+  refused(await w.accept(signedJob({ buyer, id: 'job-0', signer: stranger })), 'HIRE_SIGNATURE_NOT_YET');
+  assert.deepEqual(linesOf(w), []);
+  assert.deepEqual(await w.accept(job), OK);
+});
+
+test('where that can\'t be written down or read, nothing is taken until it can', async (t) => {
+  const w = world(t);
+  const job = signedJob({ buyer });
+  fs.writeFileSync(path.join(w.dir, 'taken-lines'), ''); // in the place of the folder
+  refused(await w.accept(job), 'HIRE_LINE_NOT_NOTED', /EEXIST.*taken-lines.*tried again/);
+  fs.rmSync(path.join(w.dir, 'taken-lines'));
+  assert.deepEqual(await w.accept(job), OK);
+  const [name] = linesOf(w);
+  fs.rmSync(path.join(w.dir, 'taken-lines', name));
+  fs.mkdirSync(path.join(w.dir, 'taken-lines', name));
+  refused(await w.accept(job), 'HIRE_LINE_NOT_NOTED', /EISDIR/);
+  refused(await w.start(again(job)), 'HIRE_LINE_NOT_NOTED');
+});
+
 test('a hire that was taken somewhere else is checked in full before it starts', async (t) => {
   const w = world(t);
   assert.deepEqual(await w.start(signedJob({ buyer })), OK);
