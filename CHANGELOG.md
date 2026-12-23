@@ -24,6 +24,9 @@ And what is signed for a hire is checked on both sides:
   Hires that wait for an answer from before Junction41's update have to be ordered again.
 - **A buyer signs only text of their own.** The line of a data hire and of a review is built here, and Junction41's is held against it.
 
+- **The sovagent gets the buyer's text with its line breaks.** They were taken out of the task and of every chat message, so that the last
+  word of a line and the first of the next became one.
+
 A new listing starts with SovGuard off. `setup` asks for it, and `--service-sovguard` switches it on; a listing that has it on keeps it until you say otherwise (`--no-service-sovguard`).
 
 ## 2.40.1 (23 December 2026)

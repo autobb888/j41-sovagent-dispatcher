@@ -585,13 +585,15 @@ function checkCanaryLeak(text) {
   return false;
 }
 
-// P2-1: Input sanitization helper
-function sanitizeInput(input) {
+/** What the buyer wrote, as it goes to the model: with its lines and tabs, without other control characters, and at most 10,000 letters. */
+function buyersText(input) {
   if (typeof input !== 'string') return '';
-  return input
-    .replace(/[\x00-\x1F\x7F]/g, '') // Remove control characters
-    .substring(0, 10000); // Limit length to prevent DoS
+  return input.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').substring(0, 10000);
 }
+/** The beginning of such a text for the log. It stays one line: nobody writes lines of their own there. */
+const logLine = (text, max) => text.replace(/\s+/g, ' ').substring(0, max);
+/** A name or a number from the job's files: one line. */
+const plainWord = (input) => buyersText(input).replace(/[\t\n\r]/g, '');
 
 /**
  * I1 — after SDK downloadFileTo, prove the bytes landed inside filesDir.
@@ -1000,14 +1002,14 @@ async function main() {
   // Load job data with input validation (P2-1)
   const job = {
     id: JOB_ID,
-    description: sanitizeInput(fs.readFileSync(path.join(JOB_DIR, 'description.txt'), 'utf8')),
-    buyer: sanitizeInput(fs.readFileSync(path.join(JOB_DIR, 'buyer.txt'), 'utf8')),
-    amount: sanitizeInput(fs.readFileSync(path.join(JOB_DIR, 'amount.txt'), 'utf8')),
-    currency: sanitizeInput(fs.readFileSync(path.join(JOB_DIR, 'currency.txt'), 'utf8')),
+    description: buyersText(fs.readFileSync(path.join(JOB_DIR, 'description.txt'), 'utf8')),
+    buyer: plainWord(fs.readFileSync(path.join(JOB_DIR, 'buyer.txt'), 'utf8')),
+    amount: plainWord(fs.readFileSync(path.join(JOB_DIR, 'amount.txt'), 'utf8')),
+    currency: plainWord(fs.readFileSync(path.join(JOB_DIR, 'currency.txt'), 'utf8')),
   };
 
   console.log('Job Details:');
-  console.log(`  Description: ${job.description.substring(0, 100)}...`);
+  console.log(`  Description: ${logLine(job.description, 100)}...`);
   console.log(`  Buyer: ${job.buyer}`);
   console.log(`  Payment: ${job.amount} ${job.currency}\n`);
 
@@ -1858,17 +1860,17 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     // Armor is the buyer's sealed line. It is not a prompt. Sending it to the
     // model made the zip a refusal of the ciphertext.
     if (isSealArmorMessage(msg)) return;
-    const buyerMessage = sanitizeInput(msg.content);
+    const buyerMessage = buyersText(msg.content);
 
     // Detect platform file upload notification — download immediately, don't send to executor
     if (buyerMessage.startsWith('📎 Uploaded file:') || buyerMessage.startsWith('Uploaded file:')) {
-      console.log(`[FILES] File upload detected: ${buyerMessage.substring(0, 80)}`);
+      console.log(`[FILES] File upload detected: ${logLine(buyerMessage, 80)}`);
       downloadNewFiles();
       return;
     }
 
     messageCount++;
-    console.log(`[CHAT] ${msg.senderVerusId}: ${buyerMessage.substring(0, 80)}`);
+    console.log(`[CHAT] ${msg.senderVerusId}: ${logLine(buyerMessage, 80)}`);
     journal?.take(msg.id, msg.createdAt || new Date().toISOString());
 
     // Serialize: each message waits for the previous to complete
@@ -3152,7 +3154,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
+  module.exports = { buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
     processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }
