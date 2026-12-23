@@ -11,7 +11,7 @@ const keystore = require('../src/keystore');
 const { createScene, reader, signedBy, unlock, SELLER, BUYER } = require('./helpers/sealed-scene');
 
 const idsOf = (s) => [Buffer.from(s.intake.pub.keyId).toString('hex'), s.intake.pub.keyId];
-const viewOf = (job) => ({ id: job.id, jobHash: job.ref, order: job.order });
+const viewOf = (job) => ({ id: job.id, jobHash: job.ref, sealed: { order: job.order } });
 
 test('a folder that is gone: the other side is told once, and both sides say what is the matter', async (t) => {
   const s = await createScene(t);
@@ -63,7 +63,7 @@ test('an order that was sealed for another dispatcher\'s key, or can\'t be seen,
   s.again('seller');
   const other = await generateSealKeys(crypto.randomBytes(32), { fromIAddr: SELLER, toIAddr: SELLER, index: 0 });
   assert.equal(s.seller.where(viewOf(job), [Buffer.from(other.pub.keyId).toString('hex')]), 'elsewhere');
-  for (const order of [null, { packet: '{' }, { packet: '{}' }]) assert.equal(s.seller.where({ ...viewOf(job), order }, idsOf(s)), 'elsewhere');
+  for (const order of [null, { packet: '{' }, { packet: '{}' }]) assert.equal(s.seller.where({ ...viewOf(job), sealed: { order } }, idsOf(s)), 'elsewhere');
 });
 
 test('the line is signed anew when it is too old, or Junction41\'s clock says so', async (t) => {

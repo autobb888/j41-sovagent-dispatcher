@@ -11,7 +11,7 @@ const {
 const { HireError } = require('./errors');
 const { createFolders } = require('./folder');
 const { createHire, text64 } = require('./hire');
-const { createJunction41 } = require('./junction41');
+const { createJunction41, partsOf } = require('./junction41');
 const { createKeysLost } = require('./keys-lost');
 const { heldBack } = require('./look-at');
 
@@ -123,7 +123,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
     }),
 
     /**
-     * Seller: where are the keys of this accepted hire? `job` is its view with `order`, `intakeKeyIds` are this sovagent's own.
+     * Seller: where are the keys of this accepted hire? `job` is its whole view, `intakeKeyIds` are this sovagent's own.
      *   here        go on with open(ref)
      *   lost        they were here and are gone: lose()
      *   elsewhere   the order was sealed for another dispatcher's key, and that one has the hire
@@ -136,7 +136,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
         return 'lost';
       }
       let keyId = null;
-      try { keyId = JSON.parse(job.order.packet).h.intakeKey; } catch { /* the order isn't there: nobody can say whose it was */ }
+      try { keyId = JSON.parse(partsOf(job).order.packet).h.intakeKey; } catch { /* the order isn't there: nobody can say whose it was */ }
       return intakeKeyIds.includes(keyId) ? 'lost' : 'elsewhere';
     },
     /** Tells the other side that the keys of this hire are lost, once. See keys-lost.js. */
@@ -145,7 +145,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
 
     /**
      * Takes one hire away for good, with its keys: an order that Junction41 refused, or a hire that another dispatcher took first
-     * (409 ACCEPT_EXISTS, and `job.accept` isn't `answer()`). False while another program works on it.
+     * (409 ACCEPT_EXISTS, and the accept in the job's view isn't `answer()`). False while another program works on it.
      */
     async drop(ref) {
       const isGone = await folders.remove(ref);

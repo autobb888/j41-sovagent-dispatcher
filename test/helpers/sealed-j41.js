@@ -76,8 +76,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   });
   const view = (job, isWhole) => ({
     id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, description: '',
-    sealed: { v: 2, accepted: job.accepted, last: job.last },
-    ...(isWhole ? { order: job.order, accept: job.accept } : {}),
+    sealed: { v: 2, accepted: job.accepted, last: job.last, ...(isWhole ? { order: job.order, accept: job.accept, delivery: job.delivery ?? null } : {}) },
   });
 
   async function route(method, url, who, body, headers) {

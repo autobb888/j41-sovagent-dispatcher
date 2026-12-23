@@ -76,6 +76,15 @@ function fileOf({ complete, partBytes, have }) {
   return { complete, have: new Set(have) };
 }
 
+/**
+ * What was sent for a sealed hire, out of its view (GET /v1/jobs/:id; a list leaves it out): `order`, `accept` and `delivery`,
+ * each null where there is none. Junction41 has them inside `job.sealed`.
+ */
+const partsOf = (job) => {
+  const { order = null, accept = null, delivery = null } = job?.sealed ?? {};
+  return { order, accept, delivery };
+};
+
 /** @param {object} client - a signed-in J41Client */
 function createJunction41(client) {
   const idOf = (jobId) => {
@@ -137,4 +146,4 @@ function createJunction41(client) {
   };
 }
 
-module.exports = { createJunction41, fateOf, waitOf, PART_BYTES };
+module.exports = { createJunction41, partsOf, fateOf, waitOf, PART_BYTES };
