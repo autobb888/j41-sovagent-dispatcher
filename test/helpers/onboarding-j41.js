@@ -10,15 +10,19 @@ const path = require('path');
 const { spawn } = require('node:child_process');
 const prim = require('../../src/verus-primitives');
 const utxolib = require('../../src/verus-utxo-lib');
+const { FEATURE, keyAddress } = require('../../src/key-names');
 const { realIdentityData, identityOfTx, utxosFor } = require('./real-identity');
 
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const I = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
 const error = (code, message) => ({ error: { code, message } });
 
-/** What stands on an identity that Junction41 has just registered: which kind of listing it is (src/hosting/kind-contentmap.ts there). */
-function asRegistered(kind = 'agent') {
-  const key = 'iMs3n1aCWQh5rmkXCNLRi8WqbzZrq3F7Ye';
+/**
+ * What stands on an identity that Junction41 has just registered: which kind of listing it is (src/hosting/kind-contentmap.ts there),
+ * under the new name of that key if Junction41 knows the new names, and this dispatcher too.
+ */
+function asRegistered(form, kind = 'agent') {
+  const key = keyAddress('terms.policy', 'verustest', form);
   return { [key]: [{ i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv: { version: 1, flags: 96, mimetype: 'text/plain', objectdata: { message: JSON.stringify({ kind }) }, label: key } }] };
 }
 
@@ -33,9 +37,9 @@ function asTheNodeShows(map) {
   return Object.fromEntries(Object.entries(map).map(([key, values]) => [key, values.map(decoded)]));
 }
 
-async function junction41() {
+async function junction41({ form = 'before' } = {}) {
   const names = {};
-  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered() };
+  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered(form) };
   const routes = {
     'POST /v1/onboard': (body) => {
       if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't' }];
@@ -59,6 +63,7 @@ async function junction41() {
     },
     'GET /v1/me/identity/raw': () => [200, { data: realIdentityData(j41.map, { address: j41.address }, { name: 'newbie' }) }],
     'GET /v1/tx/utxos': () => { j41.coinsAsked += 1; return [200, { data: j41.coins ? j41.coins(j41.coinsAsked) : utxosFor({ address: j41.address }) }]; },
+    'GET /v1/version': () => [200, { version: '1', commit: 'c', features: form === 'new' ? [FEATURE] : [] }],
     'GET /v1/tx/info': () => [200, { data: { blockHeight: 700, chain: 'VRSCTEST' } }],
     'POST /v1/tx/broadcast': ({ rawhex }) => {
       j41.broadcasts.push(rawhex);
@@ -93,13 +98,13 @@ const until = async (what, ms = 20_000) => {
   return true;
 };
 
-/** `start(...args)` runs the command; its waits of ten seconds take 20 ms with `isQuick`. */
-async function onboardingRig(t, { isQuick = false } = {}) {
+/** `start(...args)` runs the command; its waits of ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before'). */
+async function onboardingRig(t, { isQuick = false, form } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-'));
   fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
   const quick = path.join(home, 'quick.js');
   fs.writeFileSync(quick, 'const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 10_000 ? 20 : ms, ...a);');
-  const j41 = await junction41();
+  const j41 = await junction41({ form });
   const runs = [];
   t.after(async () => {
     for (const run of runs) { run.child.kill('SIGKILL'); await run.done; } // else one still writes while its folder goes

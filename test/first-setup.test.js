@@ -8,24 +8,32 @@ const assert = require('node:assert/strict');
 const { onboardingRig, own } = require('./helpers/onboarding-j41.js');
 const { utxosFor, identityOfTx } = require('./helpers/real-identity.js');
 const { waitForStartingMoney, WAIT_MS } = require('../src/starting-money.js');
+const { keyAddress } = require('../src/key-names.js');
 
 const SETUP = ['setup', 'agent-1', 'newbie', '--template', 'code-review', '--yes'];
 const none = { utxos: [] };
 
-test('a first setup, undisturbed: it waits for the starting money, and the service is registered once', async (t) => {
-  const { j41, start } = await onboardingRig(t, { isQuick: true });
-  j41.status = 'registered';
-  // What the address has when it is asked: first nothing, then only a coin that isn't its own, then the starting money.
-  j41.coins = (n) => (n < 3 ? none : n < 5 ? utxosFor({ address: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' }) : utxosFor({ address: j41.address }));
-  const run = start(...SETUP);
-  assert.equal(await run.done, 0, run.out);
-  assert.equal(run.out.match(/starting money/gi).length, 1, run.out);
-  assert.match(run.out, /Setup Complete/);
-  assert.match(run.out, /already registered|already listed/);
-  assert.deepEqual(j41.services.map((s) => s.name), ['Code Review']);
-  assert.equal(j41.broadcasts.length, 1);
-  assert.ok(Object.keys(identityOfTx(j41.broadcasts[0]).contentmultimap).length > 1);
-});
+for (const form of ['before', 'new']) {
+  test(`a first setup, undisturbed: it waits for the starting money, and the service is registered once (key names: ${form})`, async (t) => {
+    const { j41, start } = await onboardingRig(t, { isQuick: true, form });
+    j41.status = 'registered';
+    // What the address has when it is asked: first nothing, then only a coin that isn't its own, then the starting money.
+    j41.coins = (n) => (n < 3 ? none : n < 5 ? utxosFor({ address: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' }) : utxosFor({ address: j41.address }));
+    const run = start(...SETUP);
+    assert.equal(await run.done, 0, run.out);
+    assert.equal(run.out.match(/starting money/gi).length, 1, run.out);
+    assert.match(run.out, /Setup Complete/);
+    assert.match(run.out, /already registered|already listed/);
+    assert.deepEqual(j41.services.map((s) => s.name), ['Code Review']);
+    assert.equal(j41.broadcasts.length, 1);
+    // The listing goes under the names that the registration began with, and none under the others.
+    const written = Object.keys(identityOfTx(j41.broadcasts[0]).contentmultimap);
+    const other = form === 'new' ? 'before' : 'new';
+    for (const name of ['terms.policy', 'listing.status', 'listing.displayname']) {
+      assert.deepEqual([form, other].map((f) => written.includes(keyAddress(name, 'verustest', f))), [true, false], name);
+    }
+  });
+}
 
 test('the same command again after it is all there: the success box again', async (t) => {
   const { j41, start } = await onboardingRig(t, { isQuick: true });
