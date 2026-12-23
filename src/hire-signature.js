@@ -44,6 +44,9 @@ const PATIENCE_MS = 24 * 3600 * 1000;
 const EARLIER_STATES = 10;
 /** Who didn't answer isn't asked about the next hire at once: a question may take its 10 seconds, and the other jobs wait. */
 const AWAY_MS = 30 * 1000;
+/** A signature that a phone gave stands behind this mark: of the hash of the text (`signdata`), and not of the text. */
+const PHONE = 'dp1:';
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 /** So many signatures are remembered. */
 const MOST = 2000;
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -80,6 +83,14 @@ function usedLine(dir, job, { keep = false } = {}) {
     return no('HIRE_LINE_NOT_NOTED', `whether the buyer's signature was used before can't be read or written down (${shownCode(e.code)}, ${file}), so it is tried again with every poll. Look at the disk, and at who owns that folder`);
   }
 }
+/** The signature under a step of a hire, and which kind it is: Junction41 marks the ones from a phone. Null for what is no signature. */
+function readSignature(said) {
+  if (typeof said !== 'string') return null;
+  if (!said.startsWith(PHONE)) return { form: 'signmessage', signature: said };
+  const signature = said.slice(PHONE.length);
+  return BASE64.test(signature) ? { form: 'signdata', signature } : null;
+}
+
 /** The code of an answer, if it may be shown. */
 const shownCode = (code) => (/^[A-Za-z0-9_]{1,60}$/.test(String(code)) ? String(code) : 'no answer');
 
@@ -209,7 +220,9 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
     /** Only the signature under a hire's line, with the same patience: for a sealed hire, whose line has checks of its own (sealed-hires/order-check.js). */
     ofBuyer: (agentInfo, job) => signature(agentInfo, job, { patience: PATIENCE_MS }),
     /** Did that VerusID sign the text, by its keys now or by earlier ones? Null: it can't be said now. A step of a hire counts after a change of keys too. */
-    async signedBy(agentInfo, { by, text, signature: said }) {
+    async signedBy(agentInfo, { by, text, signature: shown }) {
+      const said = readSignature(shown);
+      if (!said) return false;
       const checker = checkerOf(agentInfo);
       try {
         const is = await checker.checkIdentity(by);
@@ -217,7 +230,7 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
         let { state } = is;
         for (let earlier = 0; state; earlier++) {
           let isIts = false;
-          try { isIts = verifyIdentitySig(state, text, said, 'signmessage', { signerIAddress: by, network }); } catch { /* what can't be read is no signature */ }
+          try { isIts = verifyIdentitySig(state, text, said.signature, said.form, { signerIAddress: by, network }); } catch { /* what can't be read is no signature */ }
           if (isIts) return true;
           state = earlier < EARLIER_STATES ? await checker.stateBefore(by, state.height) : null;
         }
