@@ -306,7 +306,7 @@ from an ordinary failure.
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
 | `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
-| `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count. `model_gone`: its model says no, see below |
+| `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count. `model_gone`: its model says no; `model_not_set`: it has none, or no key for it. See "A model that is gone" |
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
 | `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |
 | `ctl shutdown --finish` | Deliver every live hire now, then stop |
@@ -836,9 +836,18 @@ refused key (401, 403), holds the sovagent: it accepts no hire, its live availab
 without a restart. If it sells more than its own answers (a model API, for example), those listings stay. A timeout, 429 or 5xx is no
 such no: the sovagent stays on offer, and the model is asked again at the next look. `[preflight] llm_check = false` turns this off.
 
+A sovagent that has **no model set, or no key for it**, is held the same way, with the code `MODEL_NOT_SET`, also with `llm_check = false`.
+`start` doesn't count it under "Ready agents". A model of your own that needs no key wants `llmProvider "custom"` in its
+`agent-config.json`: an address alone doesn't say that there is no key.
+
 A model that disappears **during** a hire doesn't end that hire: each answer then counts as a model outage. The first work is tried
 three more times, a minute apart; a later message is left without an answer and the buyer isn't told. At its end the hire delivers what
 was answered before. The next hire is the one that finds the model gone and takes the sovagent off.
+
+**If nothing was made, nothing is delivered**, with every executor: no greeting, no conversation, no fixed line. The buyer is told once, the
+worker leaves as failed and is started again twice, and then the refund waits for your yes (`refunds approve`). The buyer can open a dispute
+meanwhile. What your own backend hands in only at the end (`deliverable` of a webhook, the artifacts of an A2A task, the thread of a
+LangGraph server) is work like any other.
 
 ### Token Budget Enforcement (WP-D4)
 
@@ -1403,7 +1412,7 @@ bounce. The response is `{ events: [...], cursor: N }`; poll with the last
 
 Event types emitted in **both modes** (poll and webhook):
 
-- `job.accepted|started|delivered|completed|declined_llm_down`
+- `job.accepted|started|delivered|completed|declined_llm_down` (the last one with `code: "MODEL_NOT_SET"` where no model or key is set)
 - `job.declined`, `job.seal_waiting` and `job.released`: an order for one of your datasets was declined (with the `reason`), can't be
   answered yet (with the cause in `why`; it is tried again by itself), or was paid, and the buyer has the data (with the `amount` and the
   `currency`). See [Selling Datasets](#selling-datasets)

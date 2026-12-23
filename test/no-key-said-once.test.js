@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { createStandin, until } = require('./helpers/standin-j41');
-const { missingModelLines, lacksModel } = require('../src/model-check');
+const { lacksModel } = require('../src/model-check');
 
 const ROOT = path.join(__dirname, '..');
 const cfg = (more = {}) => ({ executor: { type: 'local-llm' }, llm: {}, provider_keys: {}, ...more });
@@ -16,8 +16,8 @@ test('loading an executor says nothing: nobody\'s settings are known then', () =
 });
 
 test('a worker says which model it has, or that it has none', () => {
-  const start = "const { LocalLLMExecutor: E } = require('./src/executors/local-llm.js'); new E().init({ id: 'j', description: 'x', amount: 1 }, { iAddress: 'i', sendChatMessage: async () => {} }, 'soul', { isReconnect: true, greetingOnly: true });";
-  assert.match(node(start), /\[LLM\] No API key .*can't answer/);
+  const start = "const { LocalLLMExecutor: E } = require('./src/executors/local-llm.js'); new E().init({ id: 'j', description: 'x', amount: 1 }, { iAddress: 'i', sendChatMessage: async () => {} }, 'soul', { isReconnect: true, greetingOnly: true }).catch((e) => console.log(e.message));";
+  assert.match(node(start), /\[LLM\] No API key .*can't answer.*\n.*no model to ask/);
   const own = node(start, { J41_LLM_PROVIDER: 'openai', J41_LLM_API_KEY: 'key-of-its-own' });
   assert.match(own, /\[LLM\] Provider: openai/);
   assert.doesNotMatch(own, /No API key|key-of-its-own/);
@@ -31,10 +31,10 @@ test('who lacks what', () => {
   assert.equal(lacksModel({ executor: 'webhook' }, cfg()), '', 'has no model here');
   assert.equal(lacksModel({ llmProvider: 'openai' }, cfg({ provider_keys: { groq: 'k' } })), 'no API key for openai');
   assert.equal(lacksModel({ executor: 'mcp', llmProvider: 'openai' }, cfg()), 'no API key for openai', 'its model picks the tools');
-  assert.equal(lacksModel({ executor: 'mcp', llmProvider: 'ollama' }, cfg()), 'no API key for ollama', 'that worker asks for one in any case');
+  assert.equal(lacksModel({ executor: 'mcp', llmProvider: 'ollama' }, cfg()), '', 'needs no key there either');
+  assert.equal(lacksModel({ llmProvider: 'custom', llmBaseUrl: 'http://m/v1', llmModel: 'home' }, cfg()), '');
   assert.equal(lacksModel({ llmBaseUrl: 'http://m/v1', llmModel: 'home' }, cfg()), 'no API key for home');
   assert.equal(lacksModel({}, cfg()), 'no model');
-  assert.deepEqual(missingModelLines([{ id: 'labour-1', lacks: '' }]), []);
 });
 
 test('start says it for the sovagent that has none, and not for the one with a key of its own', async (t) => {

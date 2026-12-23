@@ -33,18 +33,18 @@ function lacksModel(agentCfg, dispatcherCfg) {
   if (!llm.baseUrl || !llm.model) return 'no model';
   const provider = agentCfg.llmProvider || dispatcherCfg.llm.provider || '';
   const { LLM_PRESETS } = require('./executors/local-llm.js');
-  return type !== 'mcp' && LLM_PRESETS[provider]?.envKey === '' ? '' : `no API key for ${provider || llm.model}`;
+  return LLM_PRESETS[provider]?.envKey === '' ? '' : `no API key for ${provider || llm.model}`;
 }
 
-/** The lines of `start` about sovagents that can't call a model. @param {Array<{id: string, lacks: string}>} agents */
-function missingModelLines(agents) {
-  const without = agents.filter((a) => a.lacks);
-  if (without.length === 0) return [];
-  return [
-    ...without.map((a) => `  ⚠️  ${a.id}: ${a.lacks}. It can't answer a hire.`),
-    '     Put it in with the dashboard (Configure Agent Executor), or the key under [provider_keys] in config.toml. A model of your own that',
-    '     needs no key: llmProvider "custom".',
-  ];
+const MODEL_NOT_SET = 'MODEL_NOT_SET';
+
+/** A sovagent whose worker would have no model to ask, as `state.modelGone` holds it, or null. It takes no hires. */
+function modelNotSet(agentCfg, dispatcherCfg) {
+  const why = lacksModel(agentCfg, dispatcherCfg);
+  return why ? {
+    code: MODEL_NOT_SET, why,
+    fix: 'put it in with the dashboard (Configure Agent Executor), or the key under [provider_keys] in config.toml. A model of your own that needs no key: llmProvider "custom"',
+  } : null;
 }
 
 /**
@@ -80,24 +80,32 @@ const RECHECK_GONE_MS = 10 * 60 * 1000;
 const modelKey = (m) => `${m.baseUrl}|${m.model}|${crypto.createHash('sha256').update(String(m.apiKey || '')).digest('hex')}`;
 
 /** For `ctl agents` and the log of a hire that isn't accepted. */
-const modelGoneText = (g) => `its model ${g.model} doesn't work (${g.why}). To do: ${g.fix}`;
+const modelGoneText = (g) => (g.code === MODEL_NOT_SET ? `${g.why}, so it can't answer a hire (${g.code}). To do: ${g.fix}` : `its model ${g.model} doesn't work (${g.why}). To do: ${g.fix}`);
 
 /**
  * Asks each sovagent's model once whether it is there: at `start`, when its settings name another model or key, and while it
- * isn't there, every ten minutes. `state.modelGone` (sovagent id → { model, why, fix, isPart }) holds those with a clear no:
- * they take no hires. No answer is no such no: the sovagent stays as it is, and is asked again at the next look.
+ * isn't there, every ten minutes. `state.modelGone` (sovagent id → { model, why, fix, isPart }) holds those with a clear no,
+ * and those that have none set ({ code: 'MODEL_NOT_SET' }): they take no hires. No answer is no such no: the sovagent stays as
+ * it is, and is asked again at the next look.
  *
  * @param {object} o
  * @param {(agentInfo) => object|null} o.modelOfAgent       its model now (modelOf), null for one that answers without
+ * @param {(agentInfo) => object|null} [o.notSet]           modelNotSet of it now
  * @param {(agentInfo) => Promise} o.takeOff                off the marketplace; called at every look while the model is gone
  * @param {(agentInfo) => Promise} o.putBack                its model answers again
  * @param {(agentInfo) => boolean} [o.sellsMore]            it has listings that don't need this model: those stay on offer
  */
-function createModelWatch({ state, modelOfAgent, takeOff, putBack, sellsMore = () => false, probe = probeLLM, now = Date.now, log = console.log }) {
+function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, putBack, sellsMore = () => false, probe = probeLLM, now = Date.now, log = console.log }) {
   const known = new Map(); // sovagent id → { key, is, at }
 
   async function check(agentInfo, { again = false, shared = new Map() } = {}) {
     const { id } = agentInfo;
+    const unset = notSet(agentInfo);
+    if (unset) {
+      known.delete(id);
+      await isGone(agentInfo, unset, state.modelGone.get(id)?.why !== unset.why);
+      return;
+    }
     const model = modelOfAgent(agentInfo);
     const last = known.get(id);
     if (!model) {
@@ -126,14 +134,18 @@ function createModelWatch({ state, modelOfAgent, takeOff, putBack, sellsMore = (
       }
       return;
     }
-    const gone = {
-      model: model.model, why: v.why, isPart: sellsMore(agentInfo),
+    await isGone(agentInfo, {
+      model: model.model, why: v.why,
       fix: v.key ? 'put in a key that works, in the dashboard (Configure Agent Executor) or under [provider_keys] in config.toml'
         : 'choose another model in the dashboard (Configure Agent Executor), or llmModel in its agent-config.json',
-    };
-    const isNews = !state.modelGone.has(id);
+    }, !state.modelGone.has(id) || !isSame);
+  }
+
+  async function isGone(agentInfo, found, isNews) {
+    const { id } = agentInfo;
+    const gone = { ...found, isPart: sellsMore(agentInfo) };
     state.modelGone.set(id, gone);
-    if (isNews || !isSame) {
+    if (isNews) {
       log(`  ⛔ ${id}: ${modelGoneText(gone)}. Until then it takes no hires${gone.isPart ? ' for its agent listing; its other listings stay' : ' and isn\'t on offer'}. `
         + 'Its own settings are read again every few minutes; config.toml only at a start.');
     }
@@ -151,5 +163,5 @@ function createModelWatch({ state, modelOfAgent, takeOff, putBack, sellsMore = (
 
 module.exports = {
   modelVerdict, createModelWatch, modelGoneText, RECHECK_GONE_MS, isLabour,
-  answersWithModel, modelOf, lacksModel, missingModelLines, modelsWithoutPriceLines,
+  answersWithModel, modelOf, lacksModel, modelNotSet, MODEL_NOT_SET, modelsWithoutPriceLines,
 };

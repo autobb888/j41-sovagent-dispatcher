@@ -153,7 +153,7 @@ const FEE_TANK_ERROR_PREFIX = 'FEE TANK EMPTY';
 let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
-const { modelGoneText } = require('./model-check.js');
+const { modelGoneText, modelNotSet, answersWithModel } = require('./model-check.js');
 const { registerIdentity, whoseIdentity } = require('./register-identity.js');
 const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
@@ -8474,31 +8474,7 @@ program
       process.exit(1);
     }
 
-    console.log(`Ready agents: ${readyAgents.length}\n`);
-    
     // Start job polling loop
-    // What a newcomer needs between "started" and their first job: proof the
-    // fleet is actually listed, the name a buyer would search for, and an
-    // honest expectation. Without this, "running with no demand" and "silently
-    // broken" look identical for hours on a system whose failure mode IS
-    // silence.
-    console.log('\n─── Your fleet is live ───\n');
-    for (const a of readyAgents.slice(0, 10)) {
-      console.log(`  ${(a.id || '').padEnd(10)} ${a.identity || '(no identity)'}`);
-    }
-    if (readyAgents.length > 10) console.log(`  … and ${readyAgents.length - 10} more`);
-    console.log('');
-    console.log(`  Buyers find these on the J41 marketplace by name or service.`);
-    console.log(`  Check a listing is live:  j41-dispatcher inspect ${readyAgents[0]?.id || '<agent-id>'}`);
-    console.log(`  Watch what is happening:  j41-dispatcher ctl status   (or the ⚡ Live Jobs screen)`);
-    console.log(`  Earnings so far:          j41-dispatcher ctl earnings`);
-    console.log('');
-    console.log('  Jobs arrive when a buyer hires you — that can take hours or days, and');
-    console.log('  silence here is normal. This process must keep running to receive them.');
-    console.log('');
-
-    console.log('→ Starting job listener...\n');
-
     const state = {
       // Final review I1: closed until crash recovery and rental re-adoption have finished
       // (finishBootRecovery). pollForJobs and handleWebhookEvent wait for it.
@@ -8515,7 +8491,7 @@ program
       capabilities: new Map(), // agentId -> { workspace: bool, services: [] }
       disputePolicy: new Map(), // agentId -> policy object
       agentMarkup: new Map(), // agentId -> markup percentage
-      modelGone: new Map(), // agentId -> { model, why, fix, isPart }: a clear no from its model (model-check.js)
+      modelGone: new Map(), // agentId -> { model, why, fix, isPart, code }: a clear no from its model, or none is set (model-check.js)
       platformStatus: hireStatus, // agentId -> { status, at } hire-gate cache for ctl agents
       network: J41_NETWORK, // read by control.js buildAgents for currency-aware diagnosis
       pendingPayment: new Map(), // jobId -> payment info
@@ -9684,21 +9660,48 @@ program
     const modelCheck = require('./model-check.js');
     const startModels = readyAgents
       .filter((a) => modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
-      .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()), lacks: modelCheck.lacksModel(loadAgentConfig(a.id), loadDispatcherConfig()) }));
-    for (const line of modelCheck.missingModelLines(startModels)) console.log(line);
+      .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()) }));
     for (const line of modelCheck.modelsWithoutPriceLines(startModels, cfg.budget.fallback_token_budget)) console.log(line);
-    if (cfg.preflight?.llm_check !== false) {
-      const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);
-      state.modelWatch = modelCheck.createModelWatch({
-        state,
-        // `cfg`: what the job containers get. config.toml is read once.
-        modelOfAgent: (a) => (modelCheck.answersWithModel(a, servicesOf(a)) ? modelCheck.modelOf(loadAgentConfig(a.id), cfg) : null),
-        sellsMore: (a) => servicesOf(a).some((s) => !modelCheck.isLabour(s)),
-        takeOff: (a) => takeOffForModel(state, a),
-        putBack: (a) => putBackForModel(state, a),
-      });
-      await state.modelWatch.checkAll();
+    const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);
+    const needsOne = (a) => modelCheck.answersWithModel(a, servicesOf(a));
+    state.modelWatch = modelCheck.createModelWatch({
+      state,
+      // `cfg`: what the job containers get. config.toml is read once.
+      notSet: (a) => (needsOne(a) ? modelCheck.modelNotSet(loadAgentConfig(a.id), cfg) : null),
+      modelOfAgent: (a) => (cfg.preflight?.llm_check !== false && needsOne(a) ? modelCheck.modelOf(loadAgentConfig(a.id), cfg) : null),
+      sellsMore: (a) => servicesOf(a).some((s) => !modelCheck.isLabour(s)),
+      takeOff: (a) => takeOffForModel(state, a),
+      putBack: (a) => putBackForModel(state, a),
+    });
+    await state.modelWatch.checkAll();
+
+    // One without a model isn't ready (said above). It can still sell what needs none.
+    const live = readyAgents.filter((a) => state.modelGone.get(a.id)?.isPart !== false);
+    console.log(`Ready agents: ${live.length}\n`);
+
+    // What a newcomer needs between "started" and their first job: proof the
+    // fleet is actually listed, the name a buyer would search for, and an
+    // honest expectation. Without this, "running with no demand" and "silently
+    // broken" look identical for hours on a system whose failure mode IS
+    // silence.
+    if (live.length > 0) {
+      console.log('\n─── Your fleet is live ───\n');
+      for (const a of live.slice(0, 10)) {
+        console.log(`  ${(a.id || '').padEnd(10)} ${a.identity || '(no identity)'}`);
+      }
+      if (live.length > 10) console.log(`  … and ${live.length - 10} more`);
+      console.log('');
+      console.log(`  Buyers find these on the J41 marketplace by name or service.`);
+      console.log(`  Check a listing is live:  j41-dispatcher inspect ${live[0]?.id || '<agent-id>'}`);
+      console.log(`  Watch what is happening:  j41-dispatcher ctl status   (or the ⚡ Live Jobs screen)`);
+      console.log(`  Earnings so far:          j41-dispatcher ctl earnings`);
+      console.log('');
+      console.log('  Jobs arrive when a buyer hires you — that can take hours or days, and');
+      console.log('  silence here is normal. This process must keep running to receive them.');
+      console.log('');
     }
+
+    console.log('→ Starting job listener...\n');
 
     // ── Set agents active on-chain + platform ──
     // J41_NO_STATUS_TOGGLE=1: leave platform state alone at startup. Useful for
@@ -16432,7 +16435,9 @@ async function tombstoneResolvedModelSessions(agentInfo, client) {
 
 /** Before a hire is accepted, by poll, webhook or bounty: can its worker use the sovagent's model, and does the model answer? */
 async function modelAllowsAccept(state, agentInfo, jobId) {
-  const gone = state.modelGone?.get(agentInfo.id);
+  // Its settings are asked here again: the watch looks at them every few minutes only.
+  const gone = (answersWithModel(agentInfo, servicesForAgent(state, agentInfo, loadAgentConfig)) && modelNotSet(loadAgentConfig(agentInfo.id), loadDispatcherConfig()))
+    || state.modelGone?.get(agentInfo.id);
   const why = gone ? modelGoneText(gone) : whyNoContainer(agentInfo);
   if (!why && await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig())) return true;
   // A clear no takes the sovagent off the marketplace as well.
@@ -16441,7 +16446,7 @@ async function modelAllowsAccept(state, agentInfo, jobId) {
   if (why && told.has(jobId)) return false; // the poll asks again and again
   if (why) told.add(jobId);
   console.warn(`[PREFLIGHT] ${agentInfo.id} doesn't accept job ${String(jobId).substring(0, 8)}: ${why || 'its model doesn\'t answer'}`);
-  state.emitEvent?.('job.declined_llm_down', { jobId, agentId: agentInfo.id });
+  state.emitEvent?.('job.declined_llm_down', { jobId, agentId: agentInfo.id, ...(gone?.code && { code: gone.code }) });
   return false;
 }
 

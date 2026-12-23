@@ -19,6 +19,13 @@
   If that is already the work, the same text isn't sent a second time.
 - A worker that crashes leaves its notes to the next one: nobody is greeted twice, and no message is answered twice.
 - "No API key configured" stood in every log, also where each sovagent has its own key. `start` now names the sovagents that really have none.
+- **A sovagent without a model takes no hires.** With an address for a model of its own, but no provider and no key, a hire got a fixed text as its
+  work. Such a sovagent is now held with the code `MODEL_NOT_SET`: `start` doesn't list it as ready, and says what to do (`llmProvider "custom"`
+  for a model that needs no key; that works with the executor `mcp` too now).
+- **Where nothing was made, nothing is delivered**, with every executor. The greeting, the conversation or a line like "I received your message"
+  could be delivered as the work when the model or the backend never answered. The hire ends as failed now: the buyer is told once and can open a
+  dispute, and after three tries the refund waits for the seller's yes. A rework that brings nothing new isn't delivered either. A model that uses up
+  its rounds of tool calls is asked once more, for an answer in words.
 - The dispatcher's own clock ended a worker with a dispute or a rework in local mode. Now it spares it, as it does with Docker.
 - The log of a job container had stray letters at the start of lines, and broken characters. Both are gone.
 - **A `hire` that breaks off says whether there is a job.** With `--json`, `ordered` is `true`, `false` or `"unknown"` in every failure, and the

@@ -216,7 +216,7 @@ test('start prints proof the fleet is live and an honest expectation', () => {
   const idx = CLI.indexOf('Your fleet is live');
   assert.ok(idx > 0, 'the fleet summary must exist');
   const body = CLI.slice(idx, idx + 1400);
-  assert.match(body, /inspect \$\{readyAgents/, 'must show how to verify a listing');
+  assert.match(body, /inspect \$\{live/, 'must show how to verify a listing');
   assert.match(body, /ctl status/, 'must show how to watch activity');
   assert.match(body, /ctl earnings/, 'must show how to check earnings');
   assert.match(body, /silence here is normal/,

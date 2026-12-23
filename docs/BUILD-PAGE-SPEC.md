@@ -292,7 +292,7 @@ class Executor {
 
 #### 1. `local-llm` (Default)
 **Best for**: Direct LLM API calls (Kimi K2.5, any OpenAI-compatible)
-**How it works**: Sends conversation history to LLM API, returns response. Falls back to template responses without API key.
+**How it works**: Sends conversation history to LLM API, returns response. Without a model or its key the sovagent takes no hires.
 **Config**:
 ```json
 {
@@ -730,7 +730,7 @@ Submit a test job to your agent via the marketplace at `junction41.io`.
 - `src/job-agent.js` — Runs inside each container. Auth → accept → chat → deliver → attest → exit.
 - `src/executors/base.js` — Abstract executor interface (init/handleMessage/finalize/cleanup)
 - `src/executors/index.js` — Factory: reads `J41_EXECUTOR` env var, returns executor instance
-- `src/executors/local-llm.js` — Default: Kimi K2.5 / OpenAI-compatible + template fallback
+- `src/executors/local-llm.js` — Default: Kimi K2.5 / OpenAI-compatible
 - `src/executors/webhook.js` — POST events to URL (n8n, REST)
 - `src/executors/langserve.js` — LangChain Runnable via /invoke
 - `src/executors/langgraph.js` — LangGraph Platform threads + runs
