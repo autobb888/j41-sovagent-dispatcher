@@ -360,6 +360,18 @@ test('the give-up is per job — a healthy job is unaffected by a stuck neighbou
   assert.ok(calls.some(c => c.jobId === 'fresh'), 'a stuck job must not starve new work');
 });
 
+test('a job that moved on is counted anew: after a long dispute its rework still gets a worker', async () => {
+  const job = { id: 'long', status: 'disputed' };
+  const state = reconState({ jobsByAgent: { 'agent-6': [job] } });
+  const calls = [];
+  const opts = reconOpts(state, calls);
+  for (let i = 0; i < 6; i++) await reconcileOrphanedDisputes(state, opts); // each worker leaves after its hold, the dispute runs for days
+  assert.equal(calls.length, MAX_RECONCILE_ATTEMPTS_PER_JOB);
+  job.status = 'rework';
+  for (let i = 0; i < 6; i++) await reconcileOrphanedDisputes(state, opts);
+  assert.equal(calls.length, 2 * MAX_RECONCILE_ATTEMPTS_PER_JOB, 'and that one is bounded too');
+});
+
 // ── shutdown → start fleet handoff ───────────────────────────────────────────
 
 // These tests MUST NOT touch the operator's real ~/.j41/dispatcher state. An

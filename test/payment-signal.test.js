@@ -819,6 +819,14 @@ test('I4: a paid rework with NO live worker respawns one and resets the reconcil
   assert.equal(state._reconcileAttempts.has(jobId), false);
 });
 
+test('poll: a delivery ends the count of workers that were started for the dispute before it', async () => {
+  const { state, jobId, current } = baseState({ job: { status: 'delivered' } });
+  state.active.get(jobId).process = { connected: true, send() {}, kill() {} };
+  state._reconcileAttempts = new Map([[jobId, { status: 'disputed', times: 3 }]]);
+  await pollForJobs(state);
+  assert.equal(state._reconcileAttempts.has(jobId), false);
+});
+
 test('I3: the held-queue reconcile reads the rework invoice: hold while open, resume when settled, responder when disputed', async () => {
   const a = baseState();
   a.current.job = reworkOpen;

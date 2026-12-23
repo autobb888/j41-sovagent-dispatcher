@@ -13149,11 +13149,13 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
 
       // Give up loudly on a job we cannot make progress on, rather than respawning
       // a container for it every poll cycle forever.
-      const priorAttempts = attempts.get(job.id) || 0;
+      // One that moved on since isn't stuck: the rework after a dispute of days gets its workers too.
+      const before = attempts.get(job.id);
+      const priorAttempts = before?.status === job.status ? before.times : 0;
       if (priorAttempts >= MAX_RECONCILE_ATTEMPTS_PER_JOB) {
         summary.stuck++;
         if (priorAttempts === MAX_RECONCILE_ATTEMPTS_PER_JOB) {
-          attempts.set(job.id, priorAttempts + 1); // log once, then stay quiet
+          attempts.set(job.id, { status: job.status, times: priorAttempts + 1 }); // log once, then stay quiet
           console.error(`[DisputeReconcile] ⛔ GIVING UP on ${job.id.substring(0, 8)} (${agentInfo.id}) after ` +
             `${MAX_RECONCILE_ATTEMPTS_PER_JOB} respawns — it reports "${job.status}" but never progresses. ` +
             'This usually means the platform has a job whose dispute record is missing or unresolvable. ' +
@@ -13175,7 +13177,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
         // `state.active` and sends the `rework`/`disputed` message — and because a
         // fresh container clears `_lastSentStatus`, that message is not suppressed
         // as "already sent" to the process that died.
-        attempts.set(job.id, priorAttempts + 1);
+        attempts.set(job.id, { status: job.status, times: priorAttempts + 1 });
         const r = await queueFn(state, job.id, { agentId: agentInfo.id, reason: job.dispute?.reason });
         if (r?.respawned || r?.forwarded) summary.respawned++;
       } catch (e) {
@@ -16903,6 +16905,7 @@ async function pollForJobs(state) {
           state.emitEvent?.('job.delivered', { jobId, kind: 'gpu-rental', expiresAt: activeInfo.expiresAt });
         } else if (sendToJobAgent(activeInfo, { type: 'end_session_request', jobId })) {
           console.log(`[Poll] Job ${jobId.substring(0, 8)} auto-delivered`);
+          state._reconcileAttempts?.delete(jobId); // the next dispute is counted from the start
           state.emitEvent?.('job.delivered', { jobId, agentId: activeInfo.agentInfo?.id });
           state._lastSentStatus.set(jobId, currentJob.status);
         }

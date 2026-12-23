@@ -6,6 +6,12 @@
   when Junction41 gave no answer. A chat that can't be read for a moment no longer ends `--wait`. The same message again after an unknown
   one is no second message: it is looked for in the chat first, and a worker of this version answers the same signed line once.
 - `job-chat` without `--message` shows the last lines of the chat. In a chat of more than 50 lines `--wait` never saw the answer; now it does.
+- **A worker that has delivered ends as done, whatever clock ends it.** The job clock (60 minutes by default) ended it as a crash, with
+  "Retrying job" in the log and the job as the last error in `/health`. A dispute or a rework that comes later finds a worker, as before.
+  A rework that begins late has the time of a whole job for itself. The buyer isn't told any more that the session ends when they have the work.
+- After a dispute that lasted for days (three workers, each up to six hours) its rework found no worker until the dispatcher was started
+  again. Now the count begins anew when the job moves on.
+- In local mode (`--dev-unsafe`) a worker heard of a rework twice, did it twice at once and delivered it twice. Now once.
 
 ## 2.41.0 — unreleased: the new key names
 
