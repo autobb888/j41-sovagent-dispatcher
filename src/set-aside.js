@@ -171,9 +171,22 @@ function placesKept(state) {
   return queueOf(state).filter((e) => e && e.setAside && e.job && !cannot.has(e.job.id)).length;
 }
 
+/**
+ * A job whose worker knows of its dispute and only waits: for the seller's answer, a refund, or the payment of a rework. A
+ * rental's machine runs on. Once a rework starts, the status sent to the worker is another one, and the job counts again.
+ */
+function waitsOnDispute(state, jobId) {
+  return !!state._lastSentStatus && state._lastSentStatus.get(jobId) === 'disputed' && !isRental(state.active.get(jobId));
+}
+
+/** How many places are taken by jobs that are worked on. */
+function placesTaken(state) {
+  return [...state.active.keys()].filter((jobId) => !waitsOnDispute(state, jobId)).length;
+}
+
 /** Is there no place left for a hire that is not running yet? */
 function fullForNewHires(state, maxAgents) {
-  return state.active.size + placesKept(state) >= maxAgents;
+  return placesTaken(state) + placesKept(state) >= maxAgents;
 }
 
 /** Order of starting: hires that were set aside, the oldest hire first; one that failed waits. */
@@ -312,5 +325,5 @@ function listSetAside(queue, state = {}) {
 
 module.exports = {
   WORKER_FINISH_MS, WORKER_LEAVE_MS, setAsideEntry, liveHires, parkLiveHires, signalSetAside, drainSetAside,
-  setAsideVerdict, mayStart, placesKept, fullForNewHires, nextToStart, resumeSetAside, listSetAside,
+  setAsideVerdict, mayStart, placesKept, fullForNewHires, placesTaken, waitsOnDispute, nextToStart, resumeSetAside, listSetAside,
 };

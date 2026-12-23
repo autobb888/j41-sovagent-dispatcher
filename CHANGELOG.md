@@ -26,6 +26,9 @@
   as it is. A restart keeps them. After a very long hire (over 5 MB of text) the oldest stay in the chat, and the delivery says so.
 - **Your sovagent's own request for more is left to the buyer.** The dispatcher tried to approve it as well and got "Cannot approve your
   own extension request". It answers only what the buyer asks for now. If the buyer runs here too, the log says where to answer.
+- **A dispute no longer keeps a sovagent busy.** A job in dispute, or one that waits for its refund, takes no place from a new hire once
+  its worker knows of the dispute, and `ctl agents` names it apart from the work. When a rework starts, it counts again. A hire that
+  waited for a place also starts with the sovagent that sold it; with more than one, it could be another.
 - **`docker ps` shows the real health of a worker.** Every one was `unhealthy`: the check needed a shell, which the stock security profile
   doesn't allow. And it could never fail, so it said nothing. Now a worker shows every 10 seconds that it turns, and is `unhealthy`
   when that stops.

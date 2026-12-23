@@ -11745,7 +11745,7 @@ async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
   const svcs = deps.services || servicesForAgent(state, agentInfo, loadAgentConfig);
   const rental = isGpuRentalJob(job, svcs) || (svcs || []).some((s) => s && s.serviceType === 'gpu-rental');
   const maxAgents = deps.maxAgents != null ? deps.maxAgents : MAX_AGENTS;
-  if (!rental && state.active.size >= maxAgents) {
+  if (!rental && setAside.placesTaken(state) >= maxAgents) {
     queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
   } else {
     // Round 4 (P-1): the webhook and the poll both restart a payment-queued job; one start.
@@ -12232,7 +12232,7 @@ async function respawnReadyResumes(state, deps = {}) {
     state._setAsideFails.set(entry.job.id, (state._setAsideFails.get(entry.job.id) || 0) + 1);
     return true;
   };
-  while (state.active.size < cap && !state.shuttingDown) {
+  while (setAside.placesTaken(state) < cap && !state.shuttingDown) {
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Reactivation] Low free memory — deferring respawn');
       break;
@@ -16173,7 +16173,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
   const minFreeMB = cfg.extensionMinFreeMB || 512;
 
   const queueEmpty = state.queue.length === 0;
-  const slotsOpen = state.active.size < MAX_AGENTS;
+  const slotsOpen = setAside.placesTaken(state) < MAX_AGENTS;
   const loadAvg1m = os.loadavg()[0];
   const cpuCount = os.cpus().length;
   const cpuOk = loadAvg1m < cpuCount * (maxCpuPct / 100);
@@ -16187,7 +16187,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     if (canApprove) {
       if (state._extensionQueued) state._extensionQueued.delete(extensionId);
       await agent.client.approveExtension(jobId, extensionId);
-      console.log(`[Extension] Auto-approved ${extensionId.substring(0, 8)} for job ${jobId.substring(0, 8)} (queue=0, slots=${MAX_AGENTS - state.active.size}, load=${loadAvg1m.toFixed(1)}/${cpuCount}, mem=${Math.round(freeMem / 1024 / 1024)}MB)`);
+      console.log(`[Extension] Auto-approved ${extensionId.substring(0, 8)} for job ${jobId.substring(0, 8)} (queue=0, slots=${MAX_AGENTS - setAside.placesTaken(state)}, load=${loadAvg1m.toFixed(1)}/${cpuCount}, mem=${Math.round(freeMem / 1024 / 1024)}MB)`);
       return { deferred: false };
     }
     const reasons = [];
@@ -16868,7 +16868,7 @@ async function pollForJobs(state) {
   // returned to in_progress — the webhook (job.resumed) path may be absent in poll
   // mode. Batched round-robin so 100 queued jobs don't hammer the platform.
   const RESUME_POLL_BATCH = 10;
-  if (state.reactivationQueue.length > 0 && state.active.size < MAX_AGENTS) {
+  if (state.reactivationQueue.length > 0 && setAside.placesTaken(state) < MAX_AGENTS) {
     const { pickResumeBatch } = require('./reactivation-poll.js');
     const { batch, nextCursor } = pickResumeBatch(state.reactivationQueue, state._resumeCursor || 0, RESUME_POLL_BATCH);
     state._resumeCursor = nextCursor;
@@ -17006,7 +17006,7 @@ async function pollForJobs(state) {
   await respawnReadyResumes(state);
 
   // Process queue if slots available (D3: re-queue on failure instead of dropping)
-  while (state.queue.length > 0 && !setAside.fullForNewHires(state, MAX_AGENTS) && state.available.length > 0) {
+  while (state.queue.length > 0 && !setAside.fullForNewHires(state, MAX_AGENTS)) {
     // I4: OOM valve — guard every spawn path, not just respawns.
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Scheduler] Low free memory — deferring new job start');
@@ -17023,7 +17023,9 @@ async function pollForJobs(state) {
       if (!state.active.has(queuedJob.id)) state.seen.delete(queuedJob.id);
       continue;
     }
-    const agent = state.available.pop();
+    // The one that sold it. It may have another job, so it needn't be in the pool of those that have none.
+    const agent = queuedJob.assignedAgent;
+    state.available = state.available.filter((a) => a.id !== agent.id);
     console.log(`   → Processing queued job ${queuedJob.id} with ${agent.id}`);
     try {
       await startJobOrRental(state, queuedJob, agent);
@@ -21262,6 +21264,7 @@ program
             const age = (a.statusAge != null) ? ` (@${Math.round(a.statusAge / 60000)}m)` : '';
             console.log(`  ${statusIcon} ${a.id}  ${a.identity}  ${a.status}${wsIcon}  hire=${hire}${age}  svc=${a.activeServices ?? a.services}${a.currentJob ? `  job=${a.currentJob}` : ''}`);
             if (a.reasonText) console.log(`       ${a.reasonText}`);
+            if (a.disputedJobs?.length) console.log(`       in dispute: ${a.disputedJobs.join(', ')} (takes no place; j41-dispatcher ctl jobs)`);
           }
           console.log('');
           break;
