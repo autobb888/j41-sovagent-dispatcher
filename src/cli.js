@@ -19883,18 +19883,14 @@ async function startJobContainer(state, job, agentInfo) {
         if (activeEntry) activeEntry._exitCode = r && r.StatusCode;
       }).catch(() => {});
 
-      logStream.on('data', (chunk) => {
-        // Docker multiplexed stream: first 8 bytes are header, rest is payload
-        const lines = chunk.toString('utf8').replace(/[\x00-\x08]/g, '').trim();
-        if (lines) {
-          writeCapped(lines + '\n');
-          for (const line of lines.split('\n')) {
-            const clean = line.trim();
-            if (clean) console.log(`  [${shortId}] ${clean}`);
-          }
-        }
+      const log = require('./container-log').linesFromDocker((line) => {
+        if (!line.trim()) return;
+        writeCapped(`${line}\n`);
+        console.log(`  [${shortId}] ${line.trim()}`);
       });
+      logStream.on('data', (chunk) => log.write(chunk));
       logStream.on('end', () => {
+        log.end();
         try { fileStream.end(`[${new Date().toISOString()}] Container exited\n`); } catch { /* already closed */ }
       });
       logStream.on('error', () => { try { fileStream.end(); } catch { /* noop */ } });
@@ -20315,6 +20311,8 @@ async function startJobLocal(state, job, agentInfo) {
     logStream.write(`[${new Date().toISOString()}] Job started — agent: ${agentInfo.id}, PID: ${child.pid}\n`);
     const writeCapped = makeCappedLogWriter(logStream, cfg.runtime.job_log_max_bytes);
 
+    child.stdout.setEncoding('utf8'); // keeps a character whole that comes in two pieces
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (data) => {
       const text = data.toString();
       writeCapped(text);

@@ -19,6 +19,7 @@
   If that is already the work, the same text isn't sent a second time.
 - A worker that crashes leaves its notes to the next one: nobody is greeted twice, and no message is answered twice.
 - "No API key configured" stood in every log, also where each sovagent has its own key. `start` now names the sovagents that really have none.
+- The log of a job container had stray letters at the start of lines, and broken characters. Both are gone.
 
 ## 2.41.0 — unreleased: the new key names
 
