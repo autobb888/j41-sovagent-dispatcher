@@ -12,6 +12,7 @@
 const crypto = require('crypto');
 const { Executor } = require('./base.js');
 const { scanUntrusted } = require('../sovguard-context.js');
+const { openingFor, plainLines, shortGreeting } = require('./greeting');
 
 const EXECUTOR_URL = process.env.J41_EXECUTOR_URL;
 const EXECUTOR_AUTH = process.env.J41_EXECUTOR_AUTH || '';
@@ -39,19 +40,16 @@ class LangServeExecutor extends Executor {
     if (options.isReconnect) { await this._continueHire(job, agent, options); return; }
 
     const response = await this._invoke({
-      task: safeDescription,
+      task: openingFor(job, safeBuyer),
       messages: [
         { role: 'system', content: soulPrompt },
-        {
-          role: 'user',
-          content: `New job accepted. Description: ${safeDescription}\nBuyer: ${safeBuyer}\nPayment: ${job.amount} ${job.currency}\n\nPlease greet the buyer and confirm acceptance.`,
-        },
+        { role: 'user', content: openingFor(job, safeBuyer) },
       ],
     });
 
-    const greeting = response || `Hello! I've accepted your job: "${this.safeDescription.substring(0, 100)}". How can I help you?`;
+    const greeting = shortGreeting(response) || `Hello! I've accepted your job: "${this.safeDescription.substring(0, 100)}". How can I help you?`;
     agent.sendChatMessage(job.id, greeting);
-    this.conversationLog.push({ role: 'assistant', content: greeting });
+    this.conversationLog.push({ role: 'assistant', content: greeting, greeting: true });
     console.log(`[LANGSERVE] Sent greeting`);
   }
 
@@ -70,7 +68,7 @@ class LangServeExecutor extends Executor {
 
     const response = await this._invoke({
       task: this.safeDescription,
-      messages: this.conversationLog,
+      messages: plainLines(this.conversationLog),
     });
 
     const reply = response || 'I received your message and am processing it.';

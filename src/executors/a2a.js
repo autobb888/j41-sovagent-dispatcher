@@ -17,6 +17,7 @@
 const crypto = require('crypto');
 const { Executor } = require('./base.js');
 const { scanUntrusted } = require('../sovguard-context.js');
+const { openingFor, shortGreeting } = require('./greeting');
 
 const EXECUTOR_URL = process.env.J41_EXECUTOR_URL;
 const EXECUTOR_AUTH = process.env.J41_EXECUTOR_AUTH || '';
@@ -77,20 +78,13 @@ class A2AExecutor extends Executor {
       role: 'user',
       parts: [{
         type: 'text',
-        text: [
-          `Job accepted.`,
-          `Description: ${safeDescription}`,
-          `Buyer: ${safeBuyer}`,
-          `Payment: ${job.amount} ${job.currency}`,
-          ``,
-          `Please greet the buyer and begin work.`,
-        ].join('\n'),
+        text: openingFor(job, safeBuyer),
       }],
     });
 
-    const greeting = result.text || `Hello! I've accepted your job: "${this.safeDescription.substring(0, 100)}". How can I help you?`;
+    const greeting = shortGreeting(result.text) || `Hello! I've accepted your job: "${this.safeDescription.substring(0, 100)}". How can I help you?`;
     agent.sendChatMessage(job.id, greeting);
-    this.conversationLog.push({ role: 'assistant', content: greeting });
+    this.conversationLog.push({ role: 'assistant', content: greeting, greeting: true });
     console.log(`[A2A] Task created: ${this.taskId}, session: ${this.sessionId}`);
   }
 

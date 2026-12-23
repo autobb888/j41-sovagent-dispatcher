@@ -20194,7 +20194,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   // keep_containers is on; the _logs/ copy is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
-  const goesOn = skipReturnAgent && active.job && active.job.setAsideAt; // its next worker reads answered.json
+  const goesOn = skipReturnAgent && (active.job?.setAsideAt || require('./crash-folder').staysForNextWorker(jobDir));
   if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
@@ -20525,7 +20525,7 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   // is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
-  const goesOn = skipReturnAgent && active.job && active.job.setAsideAt; // its next worker reads answered.json
+  const goesOn = skipReturnAgent && (active.job?.setAsideAt || require('./crash-folder').staysForNextWorker(jobDir));
   if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
@@ -20582,8 +20582,8 @@ async function startJob(state, job, agentInfo) {
   });
 }
 
-// The next attempt after a worker crashed. One that continued a hire keeps its folder (see the two
-// stops) and the time it looks back to. While the job is between two workers it is in no map: a stop
+// The next attempt after a worker crashed. It has the folder with what was noted (crash-folder.js), and in a hire that was set aside
+// the time it looks back to. While the job is between two workers it is in no map: a stop
 // that comes right now still sets it aside (set-aside.js).
 async function respawnAfterCrash(state, active, job, agentInfo, stop) {
   if (active.job && active.job.setAsideAt) job.setAsideAt = active.job.setAsideAt;

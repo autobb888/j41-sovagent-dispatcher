@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const { Executor } = require('./base.js');
 const { scanUntrusted } = require('../sovguard-context.js');
+const { plainLines } = require('./greeting');
 
 const EXECUTOR_URL = process.env.J41_EXECUTOR_URL;
 const EXECUTOR_AUTH = process.env.J41_EXECUTOR_AUTH || '';
@@ -54,7 +55,7 @@ class WebhookExecutor extends Executor {
       },
       soulPrompt,
       // No session to go on in (a pause ends it): a new one, for a hire that was greeted before.
-      ...(options.isReconnect ? { resumed: true, conversationLog: this.conversationLog } : {}),
+      ...(options.isReconnect ? { resumed: true, conversationLog: plainLines(this.conversationLog) } : {}),
     };
 
     const response = await this._post(initPayload);
@@ -67,12 +68,12 @@ class WebhookExecutor extends Executor {
     // If webhook returns a greeting, use it
     if (response?.message) {
       agent.sendChatMessage(job.id, response.message);
-      this.conversationLog.push({ role: 'assistant', content: response.message });
+      this.conversationLog.push({ role: 'assistant', content: response.message, greeting: true });
       console.log(`[WEBHOOK] Sent greeting from webhook`);
     } else {
       const greeting = `Hello! I've accepted your job: "${this.safeDescription.substring(0, 100)}". How can I help you?`;
       agent.sendChatMessage(job.id, greeting);
-      this.conversationLog.push({ role: 'assistant', content: greeting });
+      this.conversationLog.push({ role: 'assistant', content: greeting, greeting: true });
       console.log(`[WEBHOOK] Sent default greeting`);
     }
   }
@@ -98,7 +99,7 @@ class WebhookExecutor extends Executor {
         content: message,
         senderVerusId: meta.senderVerusId,
       },
-      conversationLog: this.conversationLog,
+      conversationLog: plainLines(this.conversationLog),
     };
 
     const response = await this._post(payload);
@@ -113,7 +114,7 @@ class WebhookExecutor extends Executor {
       event: 'job_complete',
       sessionId: this.sessionId,
       job: { id: this.job.id },
-      conversationLog: this.conversationLog,
+      conversationLog: plainLines(this.conversationLog),
     };
 
     const response = await this._post(payload);

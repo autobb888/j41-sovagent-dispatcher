@@ -21,6 +21,7 @@ const { spawn } = require('child_process');
 const { Executor } = require('./base.js');
 const { resolveLLMConfig } = require('./local-llm.js');
 const { scanUntrusted } = require('../sovguard-context.js');
+const { plainLines } = require('./greeting');
 
 const MCP_COMMAND = process.env.J41_MCP_COMMAND || '';
 const MCP_URL = process.env.J41_MCP_URL || '';
@@ -107,7 +108,7 @@ class MCPExecutor extends Executor {
 
     const greeting = `Hello! I've accepted your job: "${this.safeDescription.substring(0, 100)}". I have ${this.tools.length} tools available to help. How can I assist you?`;
     agent.sendChatMessage(job.id, greeting);
-    this.conversationLog.push({ role: 'assistant', content: greeting });
+    this.conversationLog.push({ role: 'assistant', content: greeting, greeting: true });
     console.log(`[MCP] Sent greeting`);
   }
 
@@ -179,7 +180,7 @@ class MCPExecutor extends Executor {
   async _agentLoop(stopped = null) {
     const messages = stopped?.messages || [
       { role: 'system', content: this.systemPrompt },
-      ...this.conversationLog,
+      ...plainLines(this.conversationLog),
     ];
 
     for (let round = stopped?.round || 0; round < MAX_TOOL_ROUNDS; round++) {

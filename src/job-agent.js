@@ -48,6 +48,7 @@ const { scanUntrusted } = require('./sovguard-context.js');
 const { isNewMessage, namesOf } = require('./message-dedup.js');
 const { selectBuyerMessages } = require('./message-poll.js');
 const answerJournal = require('./answer-journal.js');
+const { splitGreeting } = require('./executors/greeting.js');
 const { createBudgetWait, ownExtensions } = require('./budget-wait.js');
 const { DeliveryAnswers, ANSWERS_NAME } = require('./delivery-answers.js');
 
@@ -1749,9 +1750,10 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       console.warn(`[CHAT] Could not read prior messages (${e && e.message ? e.message : e}) — this start will answer the hire`);
     }
   }
+  const said = splitGreeting(priorMessages, [agent && agent.iAddress, agent && agent.identityName, job.sellerVerusId].filter(Boolean));
   const isReconnect = resume ? resume.firstWorkDone : skipsFirstWork({
     status: job.status,
-    messages: priorMessages,
+    messages: said.after,
     speakerIds: [agent && agent.iAddress, agent && agent.identityName, job.sellerVerusId],
     hasDelivery: !!(job.deliveryHash || (job.delivery && job.delivery.hash)),
   });
@@ -1765,8 +1767,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       answers.addFromChat(chat, { sellerIds, isWork: (m) => priorSellerWork([m], sellerIds) });
     } catch (e) { console.warn(`[DELIVERY] The answers from before could not be read from the chat (${e.message}); this hire delivers what comes now`); }
   }
-  // A hire set aside between its greeting and its first work is not greeted again.
-  const greeted = isReconnect || !!(resume && resume.greeted);
+  // A hire that lost its worker between its greeting and its first work is not greeted again.
+  const greeted = isReconnect || (resume ? !!resume.greeted : said.isGreeted);
   // Noted before the greeting: a greeting that reads like work must not stand for the first work.
   if (isReconnect || !(job.description && String(job.description).trim())) journal?.answered(answerJournal.FIRST_WORK);
   else journal?.take(answerJournal.FIRST_WORK);
@@ -1810,7 +1812,9 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         break;
       }
       if (hireReply && !isOutageReply(hireReply)) {
-        await postAnswer(answerJournal.FIRST_WORK, hireReply);
+        // A seller's own backend may have done the work as its greeting. The buyer has it then, so it only counts.
+        const isSaid = executor.conversationLog?.some((m) => m.greeting && m.content.trim() === hireReply.trim());
+        if (isSaid) { answers.add(answerJournal.FIRST_WORK, hireReply); journal?.answered(answerJournal.FIRST_WORK); } else await postAnswer(answerJournal.FIRST_WORK, hireReply);
         break;
       }
       if (!isOutageReply(hireReply)) break;

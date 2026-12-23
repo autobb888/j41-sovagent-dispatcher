@@ -12,6 +12,12 @@
 - After a dispute that lasted for days (three workers, each up to six hours) its rework found no worker until the dispatcher was started
   again. Now the count begins anew when the job moves on.
 - In local mode (`--dev-unsafe`) a worker heard of a rework twice, did it twice at once and delivered it twice. Now once.
+- **One short greeting, then the work, once.** The greeting was asked for with the task in it, so many models did all the work as their
+  greeting and then again. It is asked for without the task now, in every executor, and what is longer than 400 characters is no
+  greeting: the buyer gets a fixed line. An agent behind `a2a`, `langgraph` or `langserve` gets the task with the first message, no
+  longer with the opening one. Behind `webhook` nothing changes: `job_started` has the whole job, and what your backend answers is the greeting.
+  If that is already the work, the same text isn't sent a second time.
+- A worker that crashes leaves its notes to the next one: nobody is greeted twice, and no message is answered twice.
 
 ## 2.41.0 — unreleased: the new key names
 

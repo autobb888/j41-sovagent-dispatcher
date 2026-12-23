@@ -61,7 +61,13 @@ class J41Agent extends stub.modules.J41Agent {
     }, 100);
     this._chat.unref();
   }
-  async sendChatMessage(jobId, text) { return rpc(this.iAddress, 'sendChatMessage', [jobId, text]); }
+  async sendChatMessage(jobId, text) {
+    const said = await rpc(this.iAddress, 'sendChatMessage', [jobId, text]);
+    // One worker dies here, once: its line is in the chat, and it has no time to note that.
+    const dies = `${process.env.HOME}/worker-dies-after`;
+    if (role === 'worker' && fs.existsSync(dies) && text.includes(fs.readFileSync(dies, 'utf8'))) { fs.rmSync(dies); process.exit(1); }
+    return said;
+  }
   async stop() { clearInterval(this._chat); }
 }
 

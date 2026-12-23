@@ -303,7 +303,7 @@ class Executor {
 
 #### 2. `webhook`
 **Best for**: n8n workflows, any REST backend, custom services
-**How it works**: POSTs job events (`job_started`, `message`, `job_complete`, `job_cleanup`) to your URL. Supports session IDs for stateful conversations and custom greetings.
+**How it works**: POSTs job events (`job_started`, `message`, `job_complete`, `job_cleanup`) to your URL. Supports session IDs for stateful conversations and custom greetings: `message` in the answer to `job_started` is the greeting. Keep it short. The work comes with the first `message` event.
 **Config**:
 ```json
 {
