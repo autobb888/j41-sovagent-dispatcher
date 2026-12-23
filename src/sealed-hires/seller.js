@@ -13,6 +13,7 @@
  */
 const { parseAccept } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { jobPaymentReady } = require('../job-payment');
+const { watchUnpaid } = require('../payment-signal');
 const { createAsks } = require('./asks');
 const { createDesk } = require('./desk');
 const { HireError, codeOf, sentenceOf } = require('./errors');
@@ -24,6 +25,9 @@ const { createSteps, OVER } = require('./steps');
 const FIRST_WAIT_MS = 60_000;
 const LONGEST_WAIT_MS = 30 * 60_000;
 const ASK_AGAIN_MS = 5 * 60_000;
+const DAY_MS = 24 * 3600 * 1000;
+/** Nothing more is to be done here for a hire in these. */
+const IS_DONE = new Set(['over', 'elsewhere', 'not_taken']);
 /** The worker's part is over in these too, until the buyer sends the work back. */
 const AT_WORK = new Set(['in_progress', 'accepted', 'rework']);
 /** For the worker: messages that are its business. The others are for the program or a person. */
@@ -44,7 +48,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason']);
  * @param {() => boolean} o.hasRoom - may one more worker start now?
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<{message: Function, step: Function, stop: Function}>} o.startWork - see desk.js
- * @param {(o: {jobId: string, who: string, amount: string}) => void} [o.notePayer]
+ * @param {(o: {jobId: string, who: string, amount: string, line: string}) => void} [o.notePayer] - throws where this job was another's before
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
@@ -59,7 +63,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, wait: 0, said: null, mark: null, viewAt: 0, ends: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -71,12 +75,12 @@ function createSeller({
   function later(s, e) {
     const code = codeOf(e);
     const wait = waitOf(e) ?? Math.min(s.wait ? s.wait * 2 : FIRST_WAIT_MS, LONGEST_WAIT_MS);
-    Object.assign(s, { code, sentence: sentenceOf(e), wait, until: now() + wait });
+    Object.assign(s, { code, sentence: sentenceOf(e), wait, until: now() + wait, since: s.code === code ? s.since : now() });
     if (code === 'HIRE_KEYS_LOST_HERE') s.stage = 'lost';
     tell(s, code, `${code}: ${sentenceOf(e)}`);
     emit('job.held', { jobId: s.jobId, agentId: me.id, code, sealed: true });
   }
-  const clear = (s) => { Object.assign(s, { code: null, sentence: null, wait: 0, until: 0 }); };
+  const clear = (s) => { Object.assign(s, { code: null, sentence: null, wait: 0, until: 0, since: null }); };
 
   // ── a new order ─────────────────────────────────────────────────────────────
 
@@ -87,7 +91,7 @@ function createSeller({
   }
 
   async function takeOrder(s, job) {
-    if (!takesOrders()) return;
+    if (!takesOrders()) { s.stage = 'not_taken'; tell(s, 'not_taken', 'not taken: this dispatcher takes no new sealed hires now.'); return; }
     const { text, order, line } = orderOf(job);
     let keyId = null;
     try { keyId = JSON.parse(order.packet).h.intakeKey; } catch { /* the SDK says below what is wrong with it */ }
@@ -113,7 +117,7 @@ function createSeller({
   async function answer(s, hire) {
     const { from, amount, currency, ts } = hire.facts();
     await book.taken({ ref: s.ref, ts, jobId: s.jobId });
-    notePayer({ jobId: s.jobId, who: from, amount });
+    notePayer({ jobId: s.jobId, who: from, amount, line: hire.line });
     if (!hire.kept().signature) {
       const signature = await sign(hire.answer().text);
       await hire.change((kept) => { kept.signature ??= signature; });
@@ -176,6 +180,7 @@ function createSeller({
       const [asked, shown] = [Number(said.reworkCost) || 0, Number(job.reworkCost) || 0];
       if (asked !== shown) throw new HireError('HIRE_AMOUNT_DIFFERS');
       if (job.reworkInvoice && job.reworkInvoice.status !== 'paid') return null;
+      if (watchUnpaid(job)) return null; // what was paid for the hire itself never came, or is late
       return next(`rework ${kept.reworkAccepted.no}`);
     }
     if (!jobPaymentReady(job)) return null;
@@ -281,7 +286,7 @@ function createSeller({
   }
 
   /** What of a job's view has to change before it is looked at again. */
-  const markOf = (job) => JSON.stringify([job.status, job.sealed.last, job.sealed.accepted, jobPaymentReady(job), Number(job.amount), job.reworkInvoice?.status ?? null]);
+  const markOf = (job) => JSON.stringify([job.status, job.sealed.last, job.sealed.accepted, jobPaymentReady(job), watchUnpaid(job), Number(job.amount), job.reworkInvoice?.status ?? null]);
 
   async function once(s, { isForced, isAsked }) {
     const said = book.said(s.ref);
@@ -332,7 +337,10 @@ function createSeller({
       if (!job?.sealed || typeof job.jobHash !== 'string' || job.sellerVerusId !== me.iAddress) return;
       await run(stateOf(job), { isForced, isAsked });
     },
-    knows: (jobId) => [...states.values()].some((s) => s.jobId === jobId),
+    /** What nothing happens in any more goes from the lists after a day. Its folder stays. */
+    forgetOver() {
+      for (const [key, s] of states) if (IS_DONE.has(s.stage) && !s.running && !s.ends && s.viewAt < now() - DAY_MS) { states.delete(key); inboxes.delete(s.ref); }
+    },
 
     /** What comes in this hire, for the loop. Null where this side bought it. */
     handlers(hire) {
@@ -372,11 +380,11 @@ function createSeller({
       await run(s, { isForced: true });
     },
     /** A person's answer to a request for more. */
-    decideAsk: async (hire, rowId, isYes) => { await asks.decide(hire, rowId, isYes); },
+    decideAsk: (hire, rowId, isYes) => asks.decide(hire, rowId, isYes),
     paidBeside: (hire) => asks.paid(hire),
     hasWork: () => [...states.values()].filter((s) => s.ends).length,
     /** What is known of each hire, for the lists. No text and no name of a file. */
-    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, asks: waits, job }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, asks: waits, job })),
+    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job })),
     async stop() {
       isStopping = true;
       await Promise.all([...states.values()].map((s) => s.running));

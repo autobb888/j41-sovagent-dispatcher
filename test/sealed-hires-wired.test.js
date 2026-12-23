@@ -1,0 +1,283 @@
+'use strict';
+/**
+ * Sealed hires in the dispatcher as it runs: the real handlers of cli.js, a buyer and a sovagent with keys of their own, the stand-in
+ * for Junction41 over loopback, and what a Verus node says of both. A readable hire beside them goes as today. A worker of a
+ * readable hire is a program that never runs, here it counts whether one is started.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-wired-'));
+process.env.HOME = HOME;
+process.env.NODE_ENV = 'test';
+const dispatcherDir = path.join(HOME, '.j41', 'dispatcher');
+const agentDir = path.join(dispatcherDir, 'agents', 'agent-1');
+fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(agentDir, 'agent-config.json'), JSON.stringify({ executor: 'webhook' })); // no model is asked whether it is up
+fs.writeFileSync(path.join(dispatcherDir, 'config.json'), JSON.stringify({ runtime: 'local' }));
+const configFile = path.join(dispatcherDir, 'config.toml');
+fs.writeFileSync(configFile, '');
+test.after(async () => {
+  await new Promise((r) => { setTimeout(r, 100); }); // a worker's log file may still be opening
+  fs.rmSync(HOME, { recursive: true, force: true });
+});
+
+const workers = [];
+const childProcess = require('node:child_process');
+const { spawn } = childProcess;
+childProcess.spawn = (command, args, options) => {
+  if (!String(args?.[0]).endsWith('job-agent.js')) return spawn(command, args, options);
+  workers.push(path.basename(options.env.J41_JOB_DIR));
+  return Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 1, exitCode: null, send: () => true, kill: () => true });
+};
+
+const { J41Client } = require('@junction41/sovagent-sdk');
+const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const cli = require('../src/cli.js');
+const keystore = require('../src/keystore');
+const { APP } = require('../src/app-id');
+const { invalidateConfigCache } = require('../src/config-loader');
+const { listHeldHires } = require('../src/held-hires');
+const { clearJobTimeout } = require('../src/job-lifetime');
+const { partyOf } = require('../src/job-parties');
+const { createSealedHires } = require('../src/sealed-hires');
+const { SEALED_HIRES_ANNOUNCED } = require('../src/sealed-hires/announce');
+const { createSealedJ41 } = require('./helpers/sealed-j41');
+const { unlock } = require('./helpers/sealed-scene');
+const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
+const { keyOf } = require('./helpers/key-of');
+const { newBuyer, signedJob, chainOf, BUYER, SELLER } = require('./helpers/signed-hire');
+const g = require('./helpers/signing-goldens');
+
+const buyerKeys = newBuyer();
+const stranger = newBuyer();
+let made = 0;
+const until = async (is, why = 'it never came') => { for (let i = 0; i < 400; i++) { if (await is()) return; await new Promise((go) => { setTimeout(go, 25); }); } assert.fail(why); };
+
+/** A dispatcher with one sovagent. `isOn`: as it will be once task 4c is in. */
+async function world(t, { isOn = true } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-w-'));
+  unlock(root);
+  const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6 });
+  const chain = chainOf(buyerKeys);
+  const identity = { ...identityOf([LISTING], { iAddress: SELLER }), primaryaddresses: [g.GOLDEN_ADDRESS] };
+  chain.node.getIdentityNow = async (who) => (who === SELLER ? { iAddress: SELLER, identity } : null);
+  j41.identities.set(SELLER, identity);
+  const key = keyOf({ wif: g.goldenWif(), id: 'agent-1', iAddress: SELLER, identity: 'shop.agentplatform@' });
+  const agentInfo = { id: 'agent-1', identity: 'shop.agentplatform@', address: g.GOLDEN_ADDRESS, iAddress: SELLER, key };
+  const w = { root, j41, chain, agentInfo, accepted: [], said: [], events: [], readable: [], starts: [] };
+
+  const client = new J41Client({ app: APP, apiUrl: j41.url, sessionToken: SELLER, maxRetries: 1 });
+  const { getJob, getMyJobs } = client;
+  const readable = (id) => w.readable.find((j) => j.id === id);
+  Object.assign(client, chain.client, {
+    getService: async () => null,
+    getExtensions: async () => [],
+    acceptJob: async (id) => { w.accepted.push(id); },
+    getJob: async (id) => (readable(id) ? structuredClone(readable(id)) : getJob.call(client, id)),
+    getMyJobs: async (q) => { const r = await getMyJobs.call(client, q); return { ...r, data: [...r.data, ...w.readable.filter((j) => !q.status || j.status === q.status).map((j) => structuredClone(j))] }; },
+    resolveNames: async () => ({}),
+  });
+  w.client = client;
+  w.state = {
+    agents: [agentInfo], active: new Map(), seen: new Map(), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
+    capabilities: new Map([['agent-1', { services: [{ id: 'service-1', serviceType: 'agent', price: 1, verusId: SELLER }, { id: 'svc-1', serviceType: 'agent', price: 2, verusId: SELLER }] }]]),
+    emitEvent: (type, data) => w.events.push({ type, ...data }), chainSource: chain.node,
+    _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },
+    _devUnsafe: true, _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client },
+    _sealedHiresOn: isOn, _startSealedWork: async (hire, desk) => { w.starts.push({ hire, desk }); return { message: async () => {}, step: async () => {}, stop: async () => {} }; },
+  };
+  for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => w.said.push(a.join(' ')));
+  t.after(async () => {
+    await w.state.sealedHires?.stop();
+    w.state.active.forEach(clearJobTimeout);
+    await j41.close();
+    keystore.lock();
+    keystore.setMasterKeyPath(null);
+    fs.rmSync(root, { recursive: true, force: true });
+    for (const name of ['sealed-hires', 'sealed-orders.json', 'intake-keys.json']) fs.rmSync(path.join(agentDir, name), { recursive: true, force: true });
+    fs.writeFileSync(configFile, '');
+    invalidateConfigCache();
+  });
+
+  const buyerClient = new J41Client({ app: APP, apiUrl: j41.url, sessionToken: BUYER, maxRetries: 1 });
+  w.buyer = createSealedHires({
+    agentDir: path.join(root, 'buyer'), me: { id: 'buyer', iAddress: BUYER }, keystore, client: () => buyerClient, sign: async (text) => signMessage(buyerKeys.wif, text, 'verustest'),
+    checkSigned: async () => true, lookAt: async () => 'off', log: () => {},
+  });
+  w.service = cli.sealedHiresOf(w.state);
+  await w.service.announce();
+  /** An order over Junction41, signed by the buyer's own key. */
+  w.buy = async ({ text = 'Translate this into Dutch.', wif = buyerKeys.wif } = {}) => {
+    const { announcer } = w.service.of(agentInfo);
+    const mine = await w.buyer.order({
+      text, to: SELLER, intakeKey: (isOn ? await announcer.keys() : [await anyKey()])[0].pub,
+      line: { service: 'translate', termsHash: listingTermsHash(LISTING), amount: 1, fee: 0.05, currency: 'VRSCTEST', payment: 'prepay', payTo: SELLER, sovguardToBuyer: null, sovguardToSeller: null, deadline: null, ts: Math.floor(Date.now() / 1000) },
+    });
+    const { line, signature, v, ...order } = mine.order();
+    const job = j41.addJob({ ref: mine.ref, buyer: BUYER, seller: SELLER, order, text: line, signature: signMessage(wif, line, 'verustest') });
+    await mine.setJob(job.id);
+    return { mine, job };
+  };
+  w.poll = () => cli.pollForJobs(w.state);
+  w.webhook = (event, jobId, data = {}) => cli.handleWebhookEvent(w.state, 'agent-1', { event, data: { jobId, ...data } });
+  w.of = (job) => w.service.list().find((h) => h.jobId === job.id);
+  w.newReadable = (more = {}) => {
+    const job = signedJob({ buyer: buyerKeys, id: `2222222a-2222-4333-8444-${String(made += 1).padStart(12, '0')}`, serviceType: 'agent', serviceId: 'svc-1', ...more });
+    w.readable.push(job);
+    return job;
+  };
+  return w;
+}
+async function anyKey() {
+  const { generateSealKeys } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+  return generateSealKeys(crypto.randomBytes(32), { fromIAddr: SELLER, toIAddr: SELLER, index: 0 });
+}
+const paid = { status: 'accepted', payment: { verified: true, txid: 'ab'.repeat(32) } };
+
+test('as it is shipped: nothing is announced, and a sealed hire that comes all the same goes no way, neither its own nor a readable one\'s', async (t) => {
+  assert.equal(SEALED_HIRES_ANNOUNCED, false, 'task 4c switches it on, with the worker');
+  const w = await world(t, { isOn: SEALED_HIRES_ANNOUNCED });
+  assert.equal(w.j41.bindings.size, 0);
+  const { job } = await w.buy();
+  await w.poll();
+  for (const event of ['job.requested', 'bounty.awarded', 'job.started']) await w.webhook(event, job.id);
+  await w.webhook('job.requested', job.id, { sealed: true });
+  await until(() => w.of(job)?.stage === 'elsewhere' || w.of(job)?.stage === 'not_taken');
+  w.j41.accept(job.id, { text: 'J41-ACCEPT|another program\'s', signature: 'x', swrap: 'x', sellerSigKey: 'x', confirm: 'x' });
+  w.j41.pay(job.id);
+  for (const event of ['job.started', 'job.disputed', 'job.extension_request', 'job.end_session_request', 'job.reconnect']) await w.webhook(event, job.id);
+  await w.poll();
+  assert.deepEqual([w.accepted, workers, w.starts, w.state.active.size, w.state.queue.length, w.state.pendingPayment.size, listHeldHires(w.state)], [[], [], [], 0, 0, 0, []], w.said.join('\n'));
+  assert.equal(w.state.seen.has(job.id), false);
+});
+
+for (const [name, hear] of Object.entries({
+  'the poll': (w) => w.poll(),
+  'the webhook': (w, job) => w.webhook('job.requested', job.id, { sealed: true }),
+  'the webhook, which doesn\'t say that it is sealed': (w, job) => w.webhook('job.requested', job.id),
+})) {
+  test(`${name}: an order that its buyer signed is taken and signed for with the sovagent's own key, and begins when it is paid`, async (t) => {
+    const w = await world(t);
+    const { mine, job } = await w.buy({ text: 'A secret order.' });
+    await hear(w, job);
+    await until(() => job.accepted, w.said.join('\n'));
+    const { text, signature, swrap, sellerSigKey, confirm } = job.accept;
+    assert.equal(signature, signMessage(g.goldenWif(), text, 'verustest'));
+    await mine.accepted({ text, swrap, sellerSigKey, confirm });
+    const note = partyOf(dispatcherDir, 'taken', job.id);
+    assert.deepEqual([note.who, note.asked], [BUYER, crypto.createHash('sha256').update(job.text).digest('hex')], 'a refund goes to who signed the order');
+
+    w.j41.pay(job.id);
+    if (name === 'the poll') await w.poll(); else await w.webhook('job.started', job.id);
+    await until(() => w.starts.length === 1, w.said.join('\n'));
+    await w.poll();
+    assert.deepEqual([w.starts.length, w.starts[0].hire.text, w.accepted, workers, w.state.active.size], [1, 'A secret order.', [], [], 0]);
+    assert.doesNotMatch(w.said.join('\n'), /secret/i);
+  });
+}
+
+test('an order that somebody else signed isn\'t opened or answered, and says why', async (t) => {
+  const w = await world(t);
+  const { job } = await w.buy({ wif: stranger.wif });
+  await w.poll();
+  await until(() => w.of(job)?.code === 'HIRE_SIGNATURE_NOT_YET'); // the buyer's keys may have changed just now
+  w.chain.height += 4;
+  await w.webhook('job.requested', job.id, { sealed: true });
+  await until(() => w.of(job)?.code === 'HIRE_SIGNATURE_WRONG', w.said.join('\n'));
+  assert.deepEqual([w.of(job).code, job.accepted, fs.existsSync(path.join(agentDir, 'sealed-hires', job.ref))], ['HIRE_SIGNATURE_WRONG', false, false], w.said.join('\n'));
+  assert.equal(w.said.filter((l) => l.startsWith('[HIRE]') && l.includes(job.id)).length, 2, 'once for each reason');
+});
+
+test('a readable hire beside a sealed one goes as today', async (t) => {
+  const w = await world(t);
+  const plain = w.newReadable();
+  const { job } = await w.buy();
+  await w.poll();
+  await until(() => job.accepted);
+  assert.deepEqual([w.accepted, w.state.pendingPayment.has(plain.id), w.state.pendingPayment.has(job.id)], [[plain.id], true, false]);
+  Object.assign(plain, paid);
+  w.j41.pay(job.id);
+  await w.poll();
+  await until(() => w.starts.length === 1);
+  assert.deepEqual([workers.filter((id) => id === plain.id).length, workers.includes(job.id), [...w.state.active.keys()], w.starts[0].hire.jobId], [1, false, [plain.id], job.id]);
+});
+
+test('[seal] only = true: a hire that Junction41 can read is held with a sentence, however it comes, and a sealed one is taken', async (t) => {
+  fs.writeFileSync(configFile, '[seal]\nonly = true\n');
+  invalidateConfigCache();
+  const w = await world(t);
+  const [first, second, third] = [w.newReadable(), w.newReadable(), w.newReadable({ bountyId: 'bounty-1', hire: undefined })];
+  const { job } = await w.buy();
+  await w.webhook('job.requested', first.id);
+  await w.webhook('bounty.awarded', third.id);
+  await w.poll();
+  await until(() => job.accepted);
+  assert.deepEqual([w.accepted, listHeldHires(w.state).map((h) => [h.jobId, h.code]).sort()], [[], [first, second, third].map((j) => [j.id, 'SEALED_ONLY']).sort()]);
+  assert.match(w.said.find((l) => l.includes(second.id.slice(0, 8)) && l.startsWith('[HIRE]')), /can be read by Junction41\. The buyer can/);
+});
+
+test('today\'s rules hold for a sealed hire: who may order, and whether the sovagent is for sale', async (t) => {
+  const file = path.join(agentDir, 'agent-config.json');
+  const before = fs.readFileSync(file);
+  t.after(() => fs.writeFileSync(file, before));
+  const w = await world(t);
+  const invite = identityOf([LISTING], { iAddress: SELLER, more: require('../src/onchain-listing').textAdditions('listing.status', 'invite', { network: 'verustest', form: 'new' }) });
+  Object.assign(w.j41.identities.get(SELLER), { contentmultimap: invite.contentmultimap });
+  const { job } = await w.buy();
+  await w.poll();
+  await until(() => w.of(job)?.code);
+  assert.deepEqual([w.of(job).code, job.accepted], ['HIRE_NOT_INVITED', false]);
+  fs.writeFileSync(file, JSON.stringify({ executor: 'webhook', buyerAllowlist: [BUYER] }));
+  await w.webhook('job.requested', job.id, { sealed: true });
+  await until(() => job.accepted, w.said.join('\n'));
+});
+
+test('no way to a readable hire\'s worker is open to a sealed one: a direct start, a lost dispute, the queue', async (t) => {
+  const w = await world(t);
+  const { job } = await w.buy();
+  await w.poll();
+  await until(() => job.accepted);
+  w.j41.pay(job.id);
+  const view = await w.client.getJob(job.id);
+  await cli.startJob(w.state, view, w.agentInfo);
+  w.j41.dispute(job.id, BUYER);
+  const { checked, respawned } = await cli.reconcileOrphanedDisputes(w.state, { refundLedger: {} });
+  assert.deepEqual([checked > 0, respawned, workers.includes(job.id), w.state.active.size], [true, 0, false, 0]);
+});
+
+test('Junction41 opened a dispute because no work began: it is answered with sealed words, and the refund waits for a yes', async (t) => {
+  const w = await world(t);
+  const { mine, job } = await w.buy();
+  await w.poll();
+  await until(() => job.accepted);
+  await mine.accepted((({ text, swrap, sellerSigKey, confirm }) => ({ text, swrap, sellerSigKey, confirm }))(job.accept));
+  w.j41.pay(job.id);
+  w.j41.dispute(job.id, BUYER);
+  await cli.sweepDisputesForRefund(w.state);
+  const entry = cli.loadPendingRefunds()[job.id];
+  assert.deepEqual([entry?.status, entry?.refundAmount, entry?.buyerAddress, job.dispute.action], ['pending_approval', 1, BUYER, 'refund'], w.said.join('\n'));
+  const got = [];
+  await mine.receive({ message: async (m) => { got.push(m); }, event: async () => {}, notice: async () => {} });
+  assert.match(got.find((m) => m.kind === 'dispute_response').text, /^Refund: 100 %.*\n\nOur LLM provider was unavailable/);
+  assert.equal(w.j41.seen.some((s) => s.includes('LLM provider')), false, 'Junction41 gets no word of it');
+});
+
+test('a refund that isn\'t what was answered here waits for a person', async (t) => {
+  const w = await world(t);
+  const { job } = await w.buy();
+  await w.poll();
+  await until(() => job.accepted);
+  w.j41.pay(job.id);
+  w.j41.dispute(job.id, BUYER);
+  Object.assign(job.dispute, { action: 'refund', refund_percent: 100 }); // nobody here said that
+  await cli.sweepDisputesForRefund(w.state);
+  const entry = cli.loadPendingRefunds()[job.id];
+  assert.deepEqual([entry.status, /HIRE_REFUND_DIFFERS/.test(entry.reason)], ['needs_review', true]);
+});

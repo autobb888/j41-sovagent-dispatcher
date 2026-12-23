@@ -63,3 +63,23 @@ test('signBrokeredRequest returns a policy error (not a throw) on violation', as
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.code, 'UNSUPPORTED_TYPE');
 });
+
+test('the signer of sealed hires signs the seller\'s five lines, with the hire\'s whole number, and nothing else', async () => {
+  const { createSealedHireSigner } = require('../src/sign-broker.js');
+  const { buildAccept, buildDeliver, buildKeysLost } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+  const signed = [];
+  const { signMessage } = createSealedHireSigner({ key: { signMessage: async (text) => { signed.push(text); return 'sig'; } } });
+  const [ref, other] = ['a'.repeat(64), 'b'.repeat(64)];
+  const good = [
+    buildDeliver({ ref, delivery: other, ts: NOW }), buildKeysLost({ ref, ts: NOW }), `J41-ACCEPT|v:2|${ref}|SellerJobSig:${other}|SWrap:${other}|Ts:${NOW}`,
+    `J41-DISPUTE-RESPOND|Job:${ref}|Action:refund|Ts:${NOW}`, `J41-DISPUTE-WITHDRAW|Job:${ref}|Ts:${NOW}`,
+  ];
+  for (const text of good) assert.equal(await signMessage(text), 'sig');
+  const bad = [
+    '', 'login', 'a'.repeat(64), `J41-JOB|v:2|${ref}`, `J41-DISPUTE-RESPOND|Job:${ref.slice(0, 16)}|Action:refund|Ts:${NOW}`, `J41-DISPUTE-RESPOND|Job:${ref}|Action:drain|Ts:${NOW}`,
+    `J41-DELIVER|Job:${ref}|Delivery:${other}|Ts:${NOW}`, `J41-REWORK-ACCEPT|Job:${ref}|Ts:${NOW}`, ...good.flatMap((text) => [`${text}\n`, `x${text}`, `${text}|Pay:1`]), { toString: () => good[0] },
+  ];
+  for (const text of bad) await assert.rejects(signMessage(text), { code: 'SEALED_SIGN_REFUSED' });
+  assert.deepEqual(signed, good);
+  assert.equal(typeof buildAccept, 'function');
+});

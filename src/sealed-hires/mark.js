@@ -8,14 +8,15 @@
  * stands in sealed-announced.json, by their i-address. An identity that still has the old names of the keys can't carry it.
  */
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { ifThere, ownTmp, replace } = require('../disk-files');
 const { keyAddress, namesOf, networkOf } = require('../key-names');
-const { DISPATCHER_DIR } = require('../config');
 const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { isMarked, MARK } = require('./published');
 
 const FILE = 'sealed-announced.json';
+const DISPATCHER_DIR = path.join(os.homedir(), '.j41', 'dispatcher');
 
 function readAnnounced(dir) {
   try {

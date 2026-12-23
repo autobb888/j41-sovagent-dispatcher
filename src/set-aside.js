@@ -179,9 +179,9 @@ function waitsOnDispute(state, jobId) {
   return !!state._lastSentStatus && state._lastSentStatus.get(jobId) === 'disputed' && !isRental(state.active.get(jobId));
 }
 
-/** How many places are taken by jobs that are worked on. */
+/** How many places are taken by jobs that are worked on. Sealed hires have a list of their own (sealed-hires/service.js). */
 function placesTaken(state) {
-  return [...state.active.keys()].filter((jobId) => !waitsOnDispute(state, jobId)).length;
+  return [...state.active.keys()].filter((jobId) => !waitsOnDispute(state, jobId)).length + (state.sealedHires?.working() ?? 0);
 }
 
 /** Is there no place left for a hire that is not running yet? */

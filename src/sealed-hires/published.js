@@ -95,11 +95,6 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     },
     /** Does it sell its work at all? */
     sellsWork: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
-    /** Is the mark on the identity that says it takes sealed hires? By the node, or by Junction41 where there is none. */
-    async isMarked() {
-      const [identity] = await read(AGAIN_MS);
-      return isMarked(identity, network);
-    },
     forget() { kept = null; },
   };
 }

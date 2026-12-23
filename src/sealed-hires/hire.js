@@ -92,8 +92,8 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
   const files = createFiles(h, sender);
   const receiver = createReceiver(h, sender);
 
-  /** One entry to look at. Nothing is marked by it. */
-  async function shown(e, notes) {
+  /** One entry to look at. Nothing is marked by it. `isHeldToo`: also what SovGuard holds back, for the person who decides about it. */
+  async function shown(e, notes, { isHeldToo = false } = {}) {
     const place = { no: e.no, at: e.at };
     if (!e.frame) return { ...place, by: h.sideOf(e.by), event: e.event, text: e.text, signature: e.signature };
     try {
@@ -102,8 +102,8 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       const message = { ...place, by, kind, ts, hash, commit, frame: e.frame };
       const isHeld = notes.held.some((x) => x.hash === hash);
       const wasPassed = by === role || notes.allowed.includes(hash) || (!isHeld && e.no <= notes.place && !notes.look.some((l) => l.no === e.no));
-      if (isHeld) return { ...message, code: 'SOVGUARD_STOPPED' };
-      const no = wasPassed ? null : await heldBack(lookAt, askAbout(h.about(), { kind, text, about, files: list }));
+      if (isHeld && !isHeldToo) return { ...message, code: 'SOVGUARD_STOPPED' };
+      const no = wasPassed || isHeldToo ? null : await heldBack(lookAt, askAbout(h.about(), { kind, text, about, files: list }));
       if (no) return { ...message, code: no.code };
       return { ...message, text, about, files: list };
     } catch (err) {
@@ -199,10 +199,10 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       return { entries, more: page.more, next: entries.at(-1)?.no ?? after, last: page.last };
     },
     /** One message by its hash, for example the delivery that a signed line names. Null when Junction41 hasn't got it. */
-    async find(hash) {
+    async find(hash, { isHeldToo = false } = {}) {
       const no = await junction41().placeOf(h.jobId(), hash);
       const e = no === null ? null : await junction41().entry(h.jobId(), no);
-      return e?.frame && hireFrameHash(e.frame) === hash ? shown(e, await folder.notes()) : null;
+      return e?.frame && hireFrameHash(e.frame) === hash ? shown(e, await folder.notes(), { isHeldToo }) : null;
     },
     /** Opens a message of either side for a dispute: { frame, kf, content }. Nothing else gets readable by it. */
     show: (frame) => framesOf().show(frame),

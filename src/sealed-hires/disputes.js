@@ -9,6 +9,7 @@
  */
 const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sameCurrency } = require('../dataset-price');
+const { sentenceOf } = require('./errors');
 const { satsOf } = require('./order-check');
 
 /** The hire, or null where nobody here can open it any more. */
@@ -73,4 +74,10 @@ function refundOwed({ seller, job, dispute }) {
   return { isSure: true, code: null, amount: amountOf((all * BigInt(percent) + 50n) / 100n), percent, to: line.from };
 }
 
-module.exports = { answerDispute, withdrawDispute, refundOwed };
+/** A line of the refund queue (dispute-sweep.js: buildDisputeRefundEntry), held against what is owed. What isn't sure is for a person. */
+function refundEntry(entry, { isSure, code, amount, percent, to }) {
+  if (!isSure) return { ...entry, status: 'needs_review', reason: `SEALED HIRE: ${sentenceOf({ code })}` };
+  return { ...entry, refundAmount: Number(amount), refundPercent: percent, buyerAddress: to, orphan: { ...entry.orphan, buyerPayAddress: to } };
+}
+
+module.exports = { refundEntry, answerDispute, withdrawDispute, refundOwed };

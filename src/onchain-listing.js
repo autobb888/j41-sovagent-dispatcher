@@ -711,6 +711,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   const planned = plan(identityData);
   if (!planned || !planned.ok) throw errorOf(planned || fail('PLAN_FAILED', 'The identity update could not be planned.'));
   if (!planned.vdxfAdditions) return { written: false, txid: null, planned };
+  const vdxfAdditions = { ...require('./sealed-hires/mark').dueWith(identityData), ...planned.vdxfAdditions }; // one transaction for all that is due
   // A plan that needs the operator's yes (a publish that removes services) asks here, before any UTXO is read.
   // `confirm` throws its own refusal, or returns false for the generic one.
   if (confirm && !(await confirm(planned))) {
@@ -726,13 +727,13 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   const rawhex = await key.buildIdentityUpdate({
     identityData,
     utxos,
-    vdxfAdditions: planned.vdxfAdditions,
+    vdxfAdditions,
     expiryHeight: expiryForIdentity(ci && ci.blockHeight),
   });
   // The guard (Task 3 review I-1): decode the identity being spent and the one just built, and refuse to broadcast
   // unless everything this write does not own (the private address, primaries, authorities, flags, timelock, every
   // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
-  verifyIdentityWrite({ identityData, txHex: rawhex, vdxfAdditions: planned.vdxfAdditions, network: key.network });
+  verifyIdentityWrite({ identityData, txHex: rawhex, vdxfAdditions, network: key.network });
   const txResult = await client.broadcast(rawhex);
   const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
   return { written: true, txid, planned };

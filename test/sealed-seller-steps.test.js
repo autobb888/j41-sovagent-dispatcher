@@ -326,7 +326,10 @@ test('a rework: only with the buyer\'s signature, at the price that was offered,
   await s.program.poll();
   assert.deepEqual([stateOf(s, h.job).code, s.worker.steps()], [null, []], 'not paid yet');
   s.j41.pay(h.job.id);
-  s.pass(31 * MIN);
+  s.j41.lie.view = (v) => ({ ...v, payment: { ...v.payment, watchState: 'dead' } }); // the hire's own payment fell out of the chain
+  await s.program.poll();
+  assert.deepEqual([stateOf(s, h.job).code, s.worker.steps()], [null, []], 'no more work for a hire that isn\'t paid');
+  s.j41.lie.view = null;
   await s.program.poll();
   assert.deepEqual(s.worker.steps(), ['again']);
   assert.ok((await s.worker.desk.deliver({ text: 'Better.' })).isDone);

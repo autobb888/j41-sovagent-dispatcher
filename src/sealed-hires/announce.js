@@ -37,9 +37,8 @@ const capsFor = ({ takesHires, sovguard }) => [CAPS, ...(takesHires ? [MARK, sov
  * @param {() => ({code: string}|null)} o.canKeep - why no sealed hire can be kept here
  * @param {() => boolean} [o.needsContracts] - whether access contracts need the binding too
  * @param {(is: boolean) => void} [o.noteAnnounced]
- * @param {() => Promise<string>} [o.writeMark] - puts the mark on the identity; gives one word for what became of it
  */
-function createAnnouncer({ me, store, client, signer, published, canKeep, needsContracts = () => false, noteAnnounced = () => {}, writeMark = async () => 'there', log = console.log, now = Date.now, isOn = SEALED_HIRES_ANNOUNCED }) {
+function createAnnouncer({ me, store, client, signer, published, canKeep, needsContracts = () => false, noteAnnounced = () => {}, log = console.log, now = Date.now, isOn = SEALED_HIRES_ANNOUNCED }) {
   const pairs = new Map(); // epoch -> its keys: making them takes a while
   let publishedAt = null; // by this run
   let state = { isAnnounced: false, code: null };
@@ -113,8 +112,6 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
     if (code) { if (isOn) noteAnnounced(false); return state; }
     noteAnnounced(true);
     tell('announced', `takes sealed hires${caps.includes('sovguard-j41') ? '. Junction41\'s SovGuard reads what buyers send it' : ''}.`);
-    const mark = await writeMark();
-    if (mark === 'KEY_NAMES_OLD') log(`[Sealed hire] ${me.id} can't carry the mark for sealed hires on the chain: its keys still have the old names. Run: j41-dispatcher keys move ${me.id}`);
     return state;
   }
 

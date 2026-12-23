@@ -232,6 +232,25 @@ function createContractSigner({ key, seller }) {
 }
 
 /**
+ * The seller's lines of a hire that Junction41 can't read (sealed-hires/): taken, delivered, the answer to a dispute, a dispute
+ * taken back, and that its keys are lost. Each names the hire by its whole number, and nothing else is signed through this.
+ */
+function createSealedHireSigner({ key }) {
+  if (!key) throw new Error('createSealedHireSigner: a key is required');
+  const [hash, ts] = ['[0-9a-f]{64}', 'Ts:[0-9]{1,12}'];
+  const lines = [
+    `J41-ACCEPT\\|v:2\\|${hash}\\|SellerJobSig:${hash}\\|SWrap:${hash}\\|${ts}`, `J41-DELIVER\\|v:2\\|${hash}\\|Delivery:${hash}\\|${ts}`, `J41-KEYS-LOST\\|v:2\\|${hash}\\|${ts}`,
+    `J41-DISPUTE-RESPOND\\|Job:${hash}\\|Action:(?:refund|rework|rejected)\\|${ts}`, `J41-DISPUTE-WITHDRAW\\|Job:${hash}\\|${ts}`,
+  ].map((l) => new RegExp(`^${l}$`));
+  return {
+    async signMessage(text) {
+      if (typeof text !== 'string' || !lines.some((l) => l.test(text))) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'Only a line of a sealed hire is signed here');
+      return key.signMessage(text);
+    },
+  };
+}
+
+/**
  * Stage 1C Task 9: the buyer's constrained signer. It signs only a J41-CONTRACT text matched whole, naming this buyer,
  * the model kind and both SovGuard switches off (I8): the key signs nothing else through it.
  * 2B Task 4: or the data kind, naming one dataset id of the catalog's form (^[a-z0-9-]{1,48}$) that is not `-`, the
@@ -274,6 +293,7 @@ module.exports = {
   createBuyerContractSigner,
   createContractSigner,
   createIntakeSigner,
+  createSealedHireSigner,
   buildBrokeredMessage,
   signBrokeredRequest,
   signGenericMessage,

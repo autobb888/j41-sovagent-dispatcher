@@ -28,8 +28,9 @@ const OWN_FAULTS = new Set(['HIRE_FOLDER_DAMAGED', 'HIRE_FOLDER_NONE', 'HIRE_NOT
  * @param {() => object[]} o.sovagents - what createSealedHires gives, for each sovagent that runs
  * @param {(hire: object, sovagent: object) => object|null} o.handlers - { message, event, notice } as `receive` takes them; null: here
  *   it is only sent, because a command takes this hire's messages
+ * @param {(sovagent: object, jobs: object[]) => void} [o.listed] - gets each list of jobs that is read here, before the messages
  */
-function createLoop({ sovagents, handlers, log = (line) => console.log(line), now = Date.now, atOnce = 4, firstWaitMs = FIRST_WAIT_MS }) {
+function createLoop({ sovagents, handlers, listed: tellListed = () => {}, log = (line) => console.log(line), now = Date.now, atOnce = 4, firstWaitMs = FIRST_WAIT_MS }) {
   const states = new Map(); // one per hire: { …, code: why the last pass stopped, noLook: why the folder can't be read }
   const pauses = new Map(); // sovagent id -> until when Junction41 wants no more requests
   const alone = new Map(); // sovagent id -> what is wrong with all of its hires
@@ -174,6 +175,7 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
         break;
       }
     }
+    tellListed(sealed, jobs);
     await heard(sealed, jobs);
   }
 

@@ -1,0 +1,125 @@
+'use strict';
+/** The service over all sovagents of a dispatcher: whose hire is whose, the mark on the chain, and what the lists say. */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { textAdditions } = require('../src/onchain-listing');
+const { dispatcher, until, NETWORK, BUYER, LISTING } = require('./helpers/sealed-dispatcher');
+
+test('two sovagents in one dispatcher: each takes its own orders with its own key, in its own folder', async (t) => {
+  const d = await dispatcher(t);
+  const [one, two] = d.sovagents;
+  const [a, b] = [await d.buy(one, 'For one.'), await d.buy(two, 'For two.')];
+  await d.poll();
+  await until(() => a.accepted && b.accepted);
+  assert.notEqual((await d.service.of(one).announcer.keyIds())[0], (await d.service.of(two).announcer.keyIds())[0]);
+  assert.deepEqual([[one, a, b], [two, b, a]].map(([who, mine, other]) => [fs.existsSync(path.join(d.root, who.id, 'sealed-hires', mine.ref)), fs.existsSync(path.join(d.root, who.id, 'sealed-hires', other.ref)),
+    d.service.isSealed(who, mine.id), d.service.isSealed(who, other.id)]), [[true, false, true, false], [true, false, true, false]]);
+  assert.equal(await d.service.heard(two, 'job.started', a.id, {}), false, 'not a sealed hire of this one');
+  d.j41.pay(a.id);
+  d.j41.pay(b.id);
+  await d.poll();
+  await until(() => d.starts.length === 2);
+  assert.deepEqual(d.starts.map((h) => [h.agentId, h.text]).sort(), [['one', 'For one.'], ['two', 'For two.']]);
+  assert.equal(d.service.working(), 2);
+});
+
+test('an order for one sovagent that Junction41 shows to the other isn\'t taken by either as its own', async (t) => {
+  const d = await dispatcher(t);
+  const [one, two] = d.sovagents;
+  const job = await d.buy(one, 'For one.');
+  job.seller = two.iAddress;
+  await d.poll();
+  await until(() => d.service.list()[0]?.code || d.service.list()[0]?.stage === 'elsewhere');
+  assert.deepEqual([job.accepted, d.service.list().map((h) => h.agentId)], [false, ['two']]);
+});
+
+test('a new start of the dispatcher goes on with what was there, each once', async (t) => {
+  const d = await dispatcher(t);
+  const [one] = d.sovagents;
+  const job = await d.buy(one, 'For one.');
+  await d.poll();
+  await until(() => job.accepted);
+  d.j41.pay(job.id);
+  await d.poll();
+  await until(() => d.starts.length === 1);
+  const accept = structuredClone(job.accept);
+  await d.service.stop();
+  assert.deepEqual([d.stopped, d.service.working()], [[[job.id, 'dispatcher_stops']], 0]);
+  d.service = d.make();
+  assert.equal(d.service.isSealed(one, job.id), true, 'known by its folder before anything is asked');
+  await d.service.announce();
+  await d.poll();
+  await until(() => d.starts.length === 2);
+  assert.deepEqual([d.starts.map((h) => h.isAgain), job.accept, d.j41.seen.filter((s) => s.includes('/accept')).length], [[false, true], accept, 1]);
+});
+
+test('the lists say what a person needs, and no word of the order', async (t) => {
+  const d = await dispatcher(t);
+  const job = await d.buy(d.sovagents[0], 'A secret text.');
+  await d.poll();
+  await until(() => job.accepted);
+  await until(() => d.service.list()[0].stage === 'taken');
+  const [{ ref, orderedAt, stands, readBy, ...row }] = d.service.list();
+  assert.deepEqual(row, { jobId: job.id, agentId: 'one', stage: 'taken', code: null, sentence: null, until: 0, since: null, asks: [], sealed: true, buyer: BUYER, paid: false, status: row.status, amount: row.amount, currency: 'VRSCTEST', deadline: null, sovguard: { toBuyer: null, toSeller: null } });
+  assert.deepEqual([stands, readBy], ['taken, not paid yet', 'no server reads it']);
+  assert.doesNotMatch(JSON.stringify([d.service.list(), d.service.announced(), d.service.health(), d.lines]), /secret/);
+  assert.deepEqual(d.service.announced().map((a) => [a.agentId, a.isAnnounced]), [['one', true], ['two', true]], d.lines.join('\n'));
+});
+
+test('the mark goes on the chain once, only for a sovagent that is announced; one with the old key names is told once', async (t) => {
+  const d = await dispatcher(t);
+  const [one, two] = d.sovagents;
+  const writes = [];
+  const write = (identity) => async (plan) => {
+    const { vdxfAdditions } = plan({ identity: identity() });
+    if (!vdxfAdditions) return { written: false };
+    writes.push(vdxfAdditions);
+    Object.assign(identity().contentmultimap, vdxfAdditions);
+    return { written: true, txid: 'ab'.repeat(32) };
+  };
+  const own = write(() => d.chain.get(one.iAddress));
+  assert.equal(await d.service.putMark(one, own), 'ab'.repeat(32));
+  assert.equal(await d.service.putMark(one, own), null, 'not again within the hour');
+  d.ahead = 61 * 60_000;
+  const [[address]] = Object.entries(writes[0]);
+  const mark = d.chain.get(one.iAddress).contentmultimap[address];
+  delete d.chain.get(one.iAddress).contentmultimap[address];
+  assert.equal(await d.service.putMark(one, own), null, 'once in a run, also when the chain doesn\'t show it');
+  d.chain.get(one.iAddress).contentmultimap[address] = mark;
+  await d.service.stop();
+  d.service = d.make();
+  await d.service.announce();
+  assert.equal(await d.service.putMark(one, own), null, 'it is there');
+  assert.equal(writes.length, 1);
+  assert.equal(d.lines.filter((l) => l.includes('is on its way to the chain')).length, 1);
+
+  d.chain.get(two.iAddress).contentmultimap = textAdditions('agent.services', JSON.stringify([LISTING]), { network: NETWORK, form: 'before' });
+  for (let i = 0; i < 2; i++) { assert.equal(await d.service.putMark(two, write(() => d.chain.get(two.iAddress))), null); d.ahead += 61 * 60_000; }
+  assert.deepEqual([writes.length, d.lines.filter((l) => l.includes('keys move two')).length], [1, 1]);
+
+  d.service.of(one).isMarked = false;
+  d.service.of(one).markAt = 0;
+  delete d.chain.get(one.iAddress).contentmultimap[Object.keys(writes[0])[0]];
+  d.service.of(one).announcer.state = () => ({ isAnnounced: false });
+  assert.equal(await d.service.putMark(one, own), null, 'nothing is announced, so nothing is marked');
+  assert.equal(writes.length, 1);
+});
+
+test('what is over goes from the lists after a day, and is still known as sealed', async (t) => {
+  const d = await dispatcher(t);
+  const [one] = d.sovagents;
+  const job = await d.buy(one, 'For one.');
+  await d.poll();
+  await until(() => job.accepted);
+  job.status = 'cancelled';
+  await d.service.heard(one, 'job.cancelled', job.id, {});
+  assert.equal(d.service.list()[0].stage, 'over');
+  d.service.poll(one, []);
+  assert.equal(d.service.list().length, 1);
+  d.ahead = 25 * 3600 * 1000;
+  d.service.poll(one, []);
+  assert.deepEqual([d.service.list(), d.service.isSealed(one, job.id)], [[], true]);
+});

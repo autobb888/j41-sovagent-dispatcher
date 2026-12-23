@@ -56,7 +56,7 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
   const published = createPublished({ me: core.me, network: NETWORK, node: () => o.node, client: () => client, now });
   const announcer = createAnnouncer({
     me: core.me, store: createIntakeStore(agentDir, { keystore }), client: () => client, signer: { signdata: async (text) => signedBy(core.me.iAddress, text) }, published,
-    canKeep: () => core.canKeep(), log, now, isOn: o.isOn ?? true, noteAnnounced: o.noteAnnounced, writeMark: o.writeMark, needsContracts: o.needsContracts,
+    canKeep: () => core.canKeep(), log, now, isOn: o.isOn ?? true, noteAnnounced: o.noteAnnounced, needsContracts: o.needsContracts,
   });
   const book = createOrdersBook({ agentDir, now });
   const seller = createSeller({

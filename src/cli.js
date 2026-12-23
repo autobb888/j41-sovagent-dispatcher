@@ -9440,6 +9440,7 @@ program
           if (hash !== prev) {
             console.log(`[ProfileSync] ${agentInfo.id}: on-chain profile changed (${prev} → ${hash}) — re-syncing with platform`);
             _profileHashes.set(agentInfo.id, hash);
+            await sealedHiresOf(state).announce(agentInfo); // what it takes, and who reads it, follow the listing
 
             // Decode and push to platform
             const decoded = decodeContentMultimap(cmm, J41_NETWORK);
@@ -9479,6 +9480,9 @@ program
     // Check for completed jobs
     safeInterval(() => cleanupCompletedJobs(state), 10000, 'Cleanup');
     safeInterval(() => relayWorkerSealedChat(state), 5000, 'SealedChat');
+    safeInterval(() => sealedHiresOf(state).tick(), 60 * 1000, 'SealedHires');
+    safeInterval(() => sealedHiresOf(state).announce(), 60 * 60 * 1000, 'SealedKeys');
+    sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
 
     // Re-drive owed refunds that failed to send (RPC blip, momentary funds/UTXO
     // issue). Without this, drainPendingRefunds runs ONLY at boot, so a transient
@@ -10001,6 +10005,8 @@ program
       // seller a sealed 503 seller_stopping). Those running finish below (finishContractCalls), and the contract stores
       // are written last: written first, they missed every call served while the agents were being marked offline.
       refuseContractWork(state);
+      // Sealed hires lie in folders of their own and go on from there. Their workers end here, whichever way the others do.
+      const sealedDone = Promise.resolve(state.sealedHires?.stop()).catch((e) => console.error(`   ⚠️  Sealed hires: ${e.message}`));
 
       // Watchdog: shutdown MUST terminate the process.
       //
@@ -10185,6 +10191,8 @@ program
         const rentals = [...state.active.values()].filter((a) => a && a.kind === 'gpu-rental').length;
         if (rentals) console.log(`   🖥️  ${rentals} rental(s) keep running; the next start takes them back.`);
       }
+
+      await sealedDone;
 
       // 2. Calculate drain timeout
       const cfg = loadConfig();
@@ -13123,6 +13131,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
 
     for (const job of jobs) {
       summary.checked++;
+      if (job.sealed) continue;                    // it has a worker of its own (sealed-hires/)
       if (state.active.has(job.id)) continue;      // a live worker already owns it
       if (state.queue.some(j => j.id === job.id)) continue;
       if (rq.has(state.reactivationQueue, job.id)) continue; // already waiting for capacity
@@ -14226,6 +14235,7 @@ async function sweepDisputesForRefund(state) {
     fetchSellerDisputedJobs, logUnselectedDisputes, isDefaultedSale,
   } = require('./dispute-sweep.js');
   const { resolveRefundTarget } = require('./refund-target.js');
+  const { answerDispute, refundEntry, refundOwed } = require('./sealed-hires/disputes');
 
   const selfAddresses = new Set();
   for (const a of state.agents) {
@@ -14287,10 +14297,15 @@ async function sweepDisputesForRefund(state) {
       const ledger = books.entries;
       const refunded = books.refunded;
 
-      for (const job of refundable) {
+      for (let job of refundable) {
         const jobId = job.id;
 
         if (ledger[jobId] || refunded.has(jobId) || reported[jobId]) continue;
+        const sealedSeller = job.sealed ? sealedHiresOf(state).of(agentInfo)?.seller : null;
+        if (job.sealed) {
+          if (!sealedSeller) continue;
+          job = await agent.client.getJob(jobId); // a list has no signed line, and the refund is held against it
+        }
 
         const dispute = disputeByJobId[jobId];
 
@@ -14330,7 +14345,11 @@ async function sweepDisputesForRefund(state) {
         // put the obligation in front of the owner for approval.
         if (dispute.action !== 'refund') {
           try {
-            await agent.respondToDispute(jobId, {
+            if (sealedSeller) {
+              const { isDone, code } = await answerDispute({ seller: sealedSeller, job, action: 'refund', refundPercent: 100, words: OUTAGE_APOLOGY });
+              if (!isDone) throw new Error(code);
+              Object.assign(dispute, { action: 'refund', refund_percent: 100 });
+            } else await agent.respondToDispute(jobId, {
               action: 'refund',
               refundPercent: 100,
               message: OUTAGE_APOLOGY,
@@ -14343,7 +14362,8 @@ async function sweepDisputesForRefund(state) {
           console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — seller already agreed to refund; queueing for owner approval without re-responding`);
         }
 
-        const entry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
+        const shownEntry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
+        const entry = sealedSeller ? refundEntry(shownEntry, refundOwed({ seller: sealedSeller, job, dispute })) : shownEntry;
         ledger[jobId] = entry;
         // M7: add only if absent, on a fresh locked read (never write back the snapshot above).
         if (!updatePendingRefunds((m) => { if (!m[jobId]) m[jobId] = entry; })) {
@@ -16135,13 +16155,28 @@ function extensionAnswerFailed(e) {
   return undefined;
 }
 
+/** What this computer has left for work that goes on longer. */
+function roomForMore(state, { extensionMaxCpuPercent, extensionMinFreeMB }) {
+  const loadAvg1m = os.loadavg()[0];
+  const cpuCount = os.cpus().length;
+  const freeMem = os.freemem();
+  return {
+    loadAvg1m,
+    cpuCount,
+    freeMem,
+    queueEmpty: state.queue.length === 0,
+    slotsOpen: setAside.placesTaken(state) < MAX_AGENTS,
+    cpuOk: loadAvg1m < cpuCount * ((extensionMaxCpuPercent || 80) / 100),
+    memOk: freeMem > (extensionMinFreeMB || 512) * 1024 * 1024,
+  };
+}
+
 /**
  * Auto-approve or reject extension requests based on system capacity.
  * Approve if: queue empty + slots open + system has headroom.
  * Reject with reason otherwise.
  */
 async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amount = null) {
-  const os = require('os');
   const cfg = loadConfig();
 
   if (cfg.extensionAutoApprove === false) {
@@ -16212,17 +16247,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     return;
   }
 
-  const maxCpuPct = cfg.extensionMaxCpuPercent || 80;
-  const minFreeMB = cfg.extensionMinFreeMB || 512;
-
-  const queueEmpty = state.queue.length === 0;
-  const slotsOpen = setAside.placesTaken(state) < MAX_AGENTS;
-  const loadAvg1m = os.loadavg()[0];
-  const cpuCount = os.cpus().length;
-  const cpuOk = loadAvg1m < cpuCount * (maxCpuPct / 100);
-  const freeMem = os.freemem();
-  const memOk = freeMem > minFreeMB * 1024 * 1024;
-
+  const { queueEmpty, slotsOpen, cpuOk, memOk, loadAvg1m, cpuCount, freeMem } = roomForMore(state, cfg);
   const canApprove = queueEmpty && slotsOpen && cpuOk && memOk;
 
   try {
@@ -16418,6 +16443,68 @@ function hireChecksOf(state) {
   return state.hireChecks;
 }
 
+/** The hires that Junction41 can't read: sealed-hires/service.js. No other path of this file does anything for one of them. */
+function sealedHiresOf(state) {
+  if (!state.sealedHires) {
+    const { createSealedService } = require('./sealed-hires/service');
+    const { SEALED_HIRES_ANNOUNCED } = require('./sealed-hires/announce');
+    state.sealedHires = createSealedService({
+      sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
+      clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
+      rules: (agentInfo, job) => sealedHireRules(state, agentInfo, job),
+      hasRoom: () => !setAside.fullForNewHires(state, MAX_AGENTS) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
+      mayExtend: () => {
+        const cfg = loadConfig();
+        if (cfg.extensionAutoApprove === false) return 'no';
+        const { queueEmpty, slotsOpen, cpuOk, memOk } = roomForMore(state, cfg);
+        return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
+      },
+      // Task 4c puts the worker here. Until then nothing is announced, so no hire gets this far.
+      startWork: (process.env.NODE_ENV === 'test' && state._startSealedWork) || (async () => { throw Object.assign(new Error('this version has no worker for sealed hires'), { code: 'WORKER_NOT_BUILT' }); }),
+      keepPayer: (agentInfo, { jobId, who, amount, line }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line } }),
+      needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
+      isStopping: () => Boolean(state.shuttingDown), emit: (type, data) => state.emitEvent?.(type, data),
+      isOn: (SEALED_HIRES_ANNOUNCED || (process.env.NODE_ENV === 'test' && state._sealedHiresOn === true)) && !IS_MAINNET,
+    });
+  }
+  return state.sealedHires;
+}
+
+/**
+ * Today's rules for a hire, for a sealed one: is there a place, does the model answer, is the sovagent for sale, may this buyer
+ * order, and is the price the listing's. Null if it may be taken, else { code, message } and it is asked again later.
+ */
+async function sealedHireRules(state, agentInfo, job) {
+  const no = (code, message) => ({ code, message, laterMs: 60_000 });
+  if (heldForSetAside(state, job)) return no('HIRE_NO_PLACE', 'Hires that the last stop set aside come first. It is taken when there is a place.');
+  if (!(await modelAllowsAccept(state, agentInfo, job.id))) return no('HIRE_NO_MODEL', 'The model of this sovagent doesn\'t answer, or no worker can be started for it.');
+  const client = agentClientProxy(state, agentInfo);
+  const raw = await client.getIdentityRaw();
+  const { status, unparseable } = inspectChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
+  if (unparseable) return no('HIRE_STATUS_UNREAD', 'What the chain says about the status of this sovagent can\'t be read.');
+  const agentCfg = loadAgentConfig(agentInfo.id);
+  const allowlist = loadBuyerAllowlist(agentCfg);
+  const names = await resolveAllowlistEntries(
+    allowlist, (id) => client.getIdentityKeys(id).then(({ iaddress }) => ({ identityaddress: iaddress, iAddress: iaddress, iaddress })), (id) => client.getAgent(id),
+  );
+  const { action, reason } = decideAutoAccept({
+    chainStatus: status, allowlist: [...allowlist, ...names], preferAllowlist: agentCfg.preferAllowlist === true, buyerVerusId: job.buyerVerusId,
+    names: buyerNamesFromJob(job), resolved: [], hasAllowlistedSibling: false,
+  });
+  if (action !== 'accept') return no('HIRE_NOT_INVITED', `This sovagent doesn't take this buyer's hires now (${reason}).`);
+  let gate = require('./listing-price').acceptPriceGate({ job, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
+  if (!gate.ok) gate = await recheckGateWithListing({ gate, job, client, agentInfo, state });
+  return gate.ok ? null : no(gate.code, gate.message);
+}
+
+/** `[seal] only = true`: this dispatcher takes no work that Junction41 can read. True if this hire is held for that. */
+function heldAsReadable(state, agentInfo, job) {
+  if (loadDispatcherConfig().seal?.only !== true) return false;
+  const code = 'SEALED_ONLY';
+  noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code, message: require('./sealed-hires/errors').SENTENCES[code] }, job, paid: jobPaymentReady(job) });
+  return true;
+}
+
 /** Null if the hire may be started. Otherwise it is held, which says why, and the next poll asks again. */
 async function heldAtStart(state, job, agentInfo) {
   const check = await hireChecksOf(state).atStart(agentInfo, job);
@@ -16536,7 +16623,8 @@ async function pollForJobs(state) {
       for (const j of safeDefault) _merged.set(j.id, j);
       for (const j of safeInProg) _merged.set(j.id, j);
       for (const j of orders) if (!_merged.has(j.id)) _merged.set(j.id, j);
-      const allJobs = [..._merged.values()];
+      sealedHiresOf(state).poll(agentInfo, [..._merged.values()]);
+      const allJobs = [..._merged.values()].filter((j) => !sealedHiresOf(state).isSealed(agentInfo, j.id, j));
       const jobs = allJobs.filter(j =>
         j.status === 'requested' || j.status === 'accepted' || j.status === 'in_progress'
       );
@@ -16606,6 +16694,7 @@ async function pollForJobs(state) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
               if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
+                if (heldAsReadable(state, agentInfo, fullJob)) continue;
                 if (!(await modelAllowsAccept(state, agentInfo, job.id))) continue;
               }
               if (!state._inviteHeld) state._inviteHeld = new Set();
@@ -17175,6 +17264,7 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     // R3: a payment is credited once this dispatcher's own chain source shows it too, not on Junction41's word alone.
     txCheck: contractTxCheckOf(state),
     gate: state.contractGate,
+    intake: (sealedHiresOf(state).isOn && sealedHiresOf(state).of(agentInfo)?.announcer) || null,
     // 2B Task 3: a data contract's queries read through the door's gate (one per dispatcher).
     scanGate: datasetReadersOf(state).scanGate,
     countCache: datasetReadersOf(state).countCache,
@@ -17691,6 +17781,7 @@ async function handleWebhookEvent(state, agentId, payload) {
   // A stop begins nothing new. The first poll of the next start finds these.
   if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded', 'job.delivery_check_failed'].includes(event)) return;
 
+  if (await sealedHiresOf(state).heard(agentInfo, event, jobId, data)) return;
   if (jobId && dataPurchasesOf(state).heard(agentInfo, event, jobId, data)) return;
   const heard = { ...data, id: jobId };
   switch (event) {
@@ -17700,6 +17791,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       try {
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(jobId);
+        if (fullJob?.sealed) { sealedHiresOf(state).poll(agentInfo, [fullJob]); return; }
         sale = isSale(agentInfo, heard, fullJob);
         if (sale && !isSealedSale(fullJob)) {
           datasetSalesOf(state).notNow(jobId);
@@ -17710,6 +17802,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
           if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
+            if (heldAsReadable(state, agentInfo, fullJob)) return;
             if (!(await modelAllowsAccept(state, agentInfo, jobId))) return;
           }
           if (!state._inviteHeld) state._inviteHeld = new Set();
@@ -17818,6 +17911,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       try {
         agent = await getAgentSession(state, agentInfo);
         job = await agent.client.getJob(jobId);
+        if (job?.sealed) { sealedHiresOf(state).poll(agentInfo, [job]); return; }
         if (jobOwnsModelWindow(job)) {
           modelWindow = true;
           const allowUnpricedModel = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
@@ -18311,6 +18405,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             }
             clearPriceHold(state, bountyJobId);
           }
+          if (heldAsReadable(state, agentInfo, fullJob)) return;
           if (!(await modelAllowsAccept(state, agentInfo, bountyJobId))) return;
           if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob, () => state.seen.set(bountyJobId, Date.now())))) return;
           console.log(`[Webhook] ✅ Bounty job ${bountyJobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
@@ -18768,7 +18863,7 @@ async function processInboxForAgent(agent, agentInfo, pending, state, deps = {})
   // ── Batched path ──────────────────────────────────────────────────────────
   let res;
   try {
-    res = await agent.acceptInboxBatch(batch);
+    res = await agent.acceptInboxBatch(batch, { along: require('./sealed-hires/mark').dueWith });
   } catch (e) {
     const cls = classifyInboxFailure(e);
     const bf = recordBatchFailure(state._inboxBatchFailures, agentInfo.id, batch.map(b => b.id), cls);
@@ -19085,6 +19180,16 @@ function reputationTallyWriter(agent, agentInfo) {
   });
 }
 
+/** The mark that a sovagent takes sealed hires, where nothing else is written on its identity now and the last write is confirmed. */
+async function writeSealedMark(state, agent, agentInfo) {
+  try {
+    const txid = await sealedHiresOf(state).putMark(agentInfo, (plan) => require('./onchain-listing').writeIdentityUpdate({ client: agent.client, key: agentInfo.key, plan, expiryForIdentity }));
+    if (txid) state._inboxLastWrite.set(agentInfo.id, { txid, at: Date.now() });
+  } catch (e) {
+    console.error(`[Sealed hire] ${agentInfo.id}: the mark for sealed hires couldn't be written (${untrusted(e.code || e.message, 200)}). It is tried again in an hour.`);
+  }
+}
+
 async function runInboxSweep(state) {
   if (!state._inboxFailures) state._inboxFailures = new Map(); // defensive: older state objects
   if (!state._inboxLastWrite) state._inboxLastWrite = new Map();
@@ -19118,10 +19223,11 @@ async function runInboxSweep(state) {
         // Still evaluate the pending-write gate: it is what clears a confirmed
         // write out of state (and out of /health.pendingWrites). Skipping it here
         // would leave a permanently stale entry once an inbox empties.
-        await processInboxForAgent(agent, agentInfo, [], state, {
+        const { empty } = await processInboxForAgent(agent, agentInfo, [], state, {
           verifyInboxJobRecord, verifyWitness, network: J41_NETWORK,
           writeIdentityAdditions: reputationTallyWriter(agent, agentInfo),
         });
+        if (empty) await writeSealedMark(state, agent, agentInfo);
         continue;
       }
       console.log(`[Inbox] ${agentInfo.id}: ${pending.length} pending item(s)`);
@@ -20552,6 +20658,10 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
 
 // Unified dispatch — routes to Docker or local based on runtime config. {skipped} if the hire is held.
 async function startJob(state, job, agentInfo) {
+  if (job.sealed || state.sealedHires?.isSealed(agentInfo, job.id)) {
+    console.error(`[HIRE] ${job.id} is sealed, and something asked to start work for it as for a hire that Junction41 can read. Nothing was started.`);
+    return;
+  }
   if (isSale(agentInfo, job)) {
     console.error(`[Sale] ${job.id}: something asked to start work for the sale of a dataset. Nothing was started.`);
     return;
@@ -21106,9 +21216,13 @@ program
       await agent.authenticate();
       spellAnswers(agent.client);
 
+      let job = { id: jobId };
+      try { job = await agent.client.getJob(jobId); } catch { /* then by what this computer knows, and Junction41 refuses it too */ }
+      const sealed = sealedForCommand(agentId);
+      const isSealed = sealed.service.isSealed(sealed.agentInfo, jobId, job);
+      if (isSealed && !job?.jobHash) throw new Error('Junction41 doesn\'t show this sealed hire now, so nothing was answered. Try again in a moment');
+
       if (action === 'rework') {
-        let job = { id: jobId };
-        try { job = await agent.client.getJob(jobId); } catch { /* then by what this computer knows, and Junction41 refuses it too */ }
         if (isSale({ id: agentId }, job, { id: jobId })) {
           console.error('❌ DATASET_SALE_AUTOMATIC: the data of a sale isn\'t offered again by hand, and nothing was sent. Junction41 asks for it, once, if it checks the data and finds it wrong, '
             + 'and the dispatcher sends it by itself. Answer with --action refund or --action rejected.');
@@ -21137,13 +21251,16 @@ program
               // The dispatcher is the only side that knows a refusal happened, so the
               // dispatcher is what has to say so.
               try {
-                await agent.connectChat();
-                agent.joinJobChat(jobId);
-                await agent.sendChatMessage(jobId,
-                  `I'm not able to take another rework on this job — my published dispute policy allows ${max}, ` +
+                const words = `I'm not able to take another rework on this job — my published dispute policy allows ${max}, ` +
                   `and ${priorReworks} ${priorReworks === 1 ? 'has' : 'have'} been delivered. ` +
                   'The operator has been notified and will respond to this dispute directly; ' +
-                  'you do not need to wait for another delivery.');
+                  'you do not need to wait for another delivery.';
+                if (isSealed) await sealed.say(jobId, `no-more-rework-${priorReworks}`, words);
+                else {
+                  await agent.connectChat();
+                  agent.joinJobChat(jobId);
+                  await agent.sendChatMessage(jobId, words);
+                }
                 console.log('  💬 Told the buyer in chat that no further rework is coming.');
               } catch (e) {
                 console.error(`  ⚠️  Could not tell the buyer in chat (${e.message}) — they will see only the dispute notice.`);
@@ -21179,12 +21296,14 @@ program
         }
       }
 
-      const result = await agent.respondToDispute(jobId, {
-        action,
-        refundPercent,
-        reworkCost: reworkCost || 0,
-        message,
-      });
+      const result = isSealed
+        ? await sealed.answer(job, { action, refundPercent, reworkCost: action === 'rework' ? reworkCost || 0 : undefined, words: message })
+        : await agent.respondToDispute(jobId, {
+          action,
+          refundPercent,
+          reworkCost: reworkCost || 0,
+          message,
+        });
 
       if (action === 'rework') {
         const n = bumpReworkCycle(jobId);
@@ -21199,10 +21318,67 @@ program
     }
   });
 
+/** The sealed hires of one sovagent, for a command: over the same folders as the dispatcher, which may run beside it. */
+function sealedForCommand(agentId) {
+  const { key, identity, iAddress, address } = loadAgentKeys(agentId);
+  const agentInfo = { id: agentId, key, identity, iAddress, address };
+  const service = sealedHiresOf({ agents: [agentInfo], agentSessions: new Map(), active: new Map(), queue: [], reactivationQueue: [] });
+  const parts = service.of(agentInfo);
+  return {
+    agentInfo,
+    service,
+    parts,
+    /** Something to the buyer, beside the worker's own messages. */
+    async say(jobId, id, text) {
+      const hire = parts.sealed.byJob(jobId);
+      if (!hire) throw new Error('the keys of this hire aren\'t here');
+      await hire.say({ id, kind: 'chat', text });
+    },
+    async answer(job, o) {
+      const { answerDispute } = require('./sealed-hires/disputes');
+      const { isDone, isWordless, why } = await answerDispute({ seller: parts.seller, job, ...o });
+      return {
+        jobId: job.id, action: o.action, sent: isDone, ...(isDone ? {} : { waits: `it is written down, and a running dispatcher sends it as soon as it can (${why})` }),
+        ...(isWordless ? { note: 'the keys of this hire are lost, so the buyer gets the answer without your words' } : {}),
+      };
+    },
+  };
+}
+
+program
+  .command('sealed <action> [id] [request]')
+  .description('Sealed hires, which Junction41 passes on and can\'t read: list | show <job> | allow <job> | refuse <job> | approve <job> <request> | reject <job> <request> | withdraw <job> (your dispute) | take-over <agent>')
+  .option('--agent <id>', 'Whose hire it is, where that isn\'t known here')
+  .option('--message <number>', 'show, allow: one message that SovGuard holds back')
+  .option('-y, --yes', 'take-over: skip the question')
+  .option('--json', 'list: raw JSON output')
+  .action(async (action, id, request, options) => {
+    const { createSealedCommands } = require('./sealed-hires/commands');
+    const { sendCommand, SOCKET_PATH } = require('./control');
+    if (action !== 'list' || !fs.existsSync(SOCKET_PATH)) await ensureKeystoreUnlockedIfEncrypted(); // a running one gives the list
+    const made = new Map();
+    const run = createSealedCommands({
+      sendCommand, agentIds: listRegisteredAgents, out: (line) => console.log(line),
+      partsOf: (agentId) => {
+        if (!made.has(agentId)) made.set(agentId, loadAgentKeys(agentId)?.key ? sealedForCommand(agentId).parts : null);
+        return made.get(agentId);
+      },
+      askYes: async (question) => { requireInteractiveConfirm('sealed take-over'); return askYes(question, { undone: 'nothing was changed' }); },
+    });
+    try {
+      await run(action, { ...options, id, row: request });
+      process.exit(0);
+    } catch (e) {
+      const { codeOf, sentenceOf } = require('./sealed-hires/errors');
+      console.error(`❌ ${codeOf(e)}: ${e.name === 'CommandError' ? e.message : sentenceOf(e)}`);
+      process.exit(1);
+    }
+  });
+
 // ── Control Plane Client ──
 program
   .command('ctl <command>')
-  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, held-dismiss, shutdown, canary')
+  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, held-dismiss, sealed, shutdown, canary')
   .option('--agent <id>', 'Agent ID (for canary command)')
   .option('--item <id>', 'Inbox item ID (for inbox-redrive)')
   .option('--job <id>', 'Job ID (for stop-rental)')
@@ -21298,6 +21474,7 @@ program
           console.log(`  Agents:     ${result.agents?.available || 0} available / ${result.agents?.total || 0} total`);
           console.log(`  Active:     ${result.active} job(s)`);
           if (result.setAside?.length) console.log(`  Set aside:  ${result.setAside.length} job(s), waiting to go on`);
+          if (result.sealed?.open) console.log(`  Sealed:     ${result.sealed.open} hire(s)${result.sealed.held ? `, ${result.sealed.held} held (j41-dispatcher sealed list)` : ''}`);
           console.log(`  Queue:      ${result.queue} pending`);
           console.log(`  Seen:       ${result.seen} (lifetime)`);
           console.log('');
@@ -21325,6 +21502,7 @@ program
             console.log('');
           }
           for (const line of setAsideLines(result.setAside)) console.log(line);
+          for (const line of require('./sealed-hires/show').sealedLines(result.sealed)) console.log(line);
           break;
 
         case 'agents':
@@ -23592,7 +23770,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { sealedHiresOf, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

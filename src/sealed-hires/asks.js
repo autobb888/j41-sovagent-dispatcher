@@ -121,6 +121,7 @@ function createAsks({ client, mayExtend, now }) {
       const { ask, code } = askFor(hire, row);
       if (isYes && code) throw new HireError(code === 'HIRE_ASK_NONE' ? 'HIRE_AMOUNT_DIFFERS' : code);
       await answer(hire, row, ask, isYes);
+      return { what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
     },
   };
 }

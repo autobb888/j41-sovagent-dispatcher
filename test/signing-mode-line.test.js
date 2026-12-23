@@ -111,7 +111,8 @@ active queue available
 summary.agents_total summary.agents_busy summary.agents_available summary.containers_total summary.containers_unhealthy
 summary.fee_tanks_empty summary.auth_backoff_agents summary.poll_cycles_skipped summary.fee_tank_cycles_skipped
 summary.jobs_active summary.jobs_queued summary.jobs_seen summary.hires_held summary.hires_held_paid summary.sales_waiting
-summary.sessions_unreadable summary.locks_blocked summary.send_history_unserialized_writes summary.sealed_hire_troubles`.trim().split(/\s+/);
+summary.sessions_unreadable summary.locks_blocked summary.send_history_unserialized_writes summary.sealed_hire_troubles
+summary.sealed_hires_open summary.sealed_hires_held summary.sealed_hires_held_paid`.trim().split(/\s+/);
 
 const pathsOf = (value, at = []) => (value && typeof value === 'object' && Object.keys(value).length
   ? Object.entries(value).flatMap(([name, inner]) => pathsOf(inner, [...at, name])) : [at.join('.')]);

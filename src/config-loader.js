@@ -67,6 +67,8 @@ const DEFAULTS = Object.freeze({
   // path, and `start` SIGTERMs the PID in dispatcher.pid — so an operator following
   // the docs took their own fleet down.
   poll: { interval_ms: 0 },
+  // Hires that Junction41 passes on and can't read. `only`: a hire that it can read is held, and none is taken.
+  seal: { only: false },
   // M3 — the outbound-money rate limit the README has always promised. These were
   // hardcoded constants attached to two functions with ZERO callers, so none of it
   // existed. Configurable because an operator draining a large approved backlog

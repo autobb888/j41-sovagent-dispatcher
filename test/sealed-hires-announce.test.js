@@ -120,12 +120,3 @@ test('the mark on the chain: once, with the next write, and not on an identity w
   assert.deepEqual(markFor(old), { why: 'KEY_NAMES_OLD', additions: null });
   assert.ok(signedBy);
 });
-
-test('when the mark isn\'t on the chain it is written, and an identity with the old names is told of', async (t) => {
-  let is = 'KEY_NAMES_OLD';
-  const s = await createSellerScene(t, { writeMark: async () => is });
-  assert.equal(s.lines.filter((l) => l.includes('keys move seller')).length, 1);
-  is = 'written';
-  await s.program.announcer.tick();
-  assert.equal(s.program.announcer.state().isAnnounced, true);
-});

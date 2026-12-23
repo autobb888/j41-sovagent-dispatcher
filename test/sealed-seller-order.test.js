@@ -17,7 +17,7 @@ test('an order that fits is taken: its keys are on the disk, the accept is signe
   assert.equal(job.status, 'accepted', JSON.stringify(only(s)));
   const hire = s.seller.open(mine.ref);
   assert.equal(hire.orderText(), 'Translate this into Dutch.');
-  assert.deepEqual(s.o.payers, [{ jobId: job.id, who: BUYER, amount: '1' }]);
+  assert.deepEqual(s.o.payers, [{ jobId: job.id, who: BUYER, amount: '1', line: mine.line }]);
   assert.equal(s.worker.starts.length, 0, 'nothing begins before it is paid');
   assert.equal(only(s).stage, 'taken');
 });
