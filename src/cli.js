@@ -169,6 +169,7 @@ const { shouldRefundOrphan, isRefundAlreadyHandled, buildAbandonedJobRefund, cla
 const { isValidJobId, oneSpelling, spelled, spellAnswers } = require('./job-id.js');
 const {
   jobTimeoutStillOwns,
+  sparesDispute,
   assignJobTimeout,
   clearJobTimeout,
   shouldReviveStrandedJob,
@@ -19930,28 +19931,9 @@ async function startJobContainer(state, job, agentInfo) {
     const _timeoutTimer = setTimeout(async function _onJobTimeout() {
       const active = state.active.get(job.id);
       if (!jobTimeoutStillOwns(active, timeoutGeneration)) return;
-      // L3 — do NOT kill a worker that is legitimately holding an open dispute.
-      //
-      // 2.17.1 taught the CONTAINER's own timer to defer for a dispute hold, and that
-      // was reported as the fix. It was half of it: this dispatcher-side timer fires
-      // at JOB_TIMEOUT_MS + 60s and kills the container regardless. The reconciler then
-      // respawns, each replacement dies at ~61 min, and after 3 attempts it gives up
-      // "until the dispatcher restarts" — roughly three hours against a deadline
-      // measured in days. A fourth clock nobody had counted.
-      //
-      // Uses the status the transition check already maintains, so this costs no API
-      // call. Bounded by the container's own dispute hold (J41_DISPUTE_HOLD_MAX_MS),
-      // which still ends the worker, so this cannot defer forever.
-      const _st = state._lastSentStatus?.get(job.id);
-      if (_st === 'disputed' || _st === 'rework') {
-        active._disputeDeferrals = (active._disputeDeferrals || 0) + 1;
-        if (active._disputeDeferrals <= 12) { // 12 x (timeout+60s) ~= 12h ceiling
-          console.log(`⏰ Job ${job.id.substring(0, 8)} hit the dispatcher timeout but is ${_st} — ` +
-            `deferring the kill (${active._disputeDeferrals}/12); the container's own hold still bounds it.`);
-          active._timeoutTimer = setTimeout(_onJobTimeout, JOB_TIMEOUT_MS + 60000);
-          return;
-        }
-        console.log(`⏰ Job ${job.id.substring(0, 8)} is ${_st} but has deferred 12 times — killing.`);
+      if (sparesDispute(state, active, job.id)) {
+        active._timeoutTimer = setTimeout(_onJobTimeout, JOB_TIMEOUT_MS + 60000);
+        return;
       }
       const live = state.active.get(job.id);
       if (!jobTimeoutStillOwns(live, timeoutGeneration)) return;
@@ -20461,6 +20443,10 @@ async function startJobLocal(state, job, agentInfo) {
     const _timeoutTimer = setTimeout(async function _onLocalJobTimeout() {
       const live = state.active.get(job.id);
       if (!jobTimeoutStillOwns(live, timeoutGeneration)) return;
+      if (sparesDispute(state, live, job.id)) {
+        live._timeoutTimer = setTimeout(_onLocalJobTimeout, JOB_TIMEOUT_MS + 60000);
+        return;
+      }
       // Hire duration Task 2: as the container path — a live hire session defers the kill.
       const sessionHoldMs = await sessionHoldBeforeKillMs(state, live, job.id);
       if (!jobTimeoutStillOwns(state.active.get(job.id), timeoutGeneration)) return;

@@ -36,6 +36,24 @@ function clearJobTimeout(active) {
   return true;
 }
 
+const MAX_DISPUTE_DEFERRALS = 12; // times the job clock and a minute: about half a day with an hour's clock
+
+/**
+ * Doesn't the job clock end this worker yet? A dispute's deadline is days away. A worker that is ended is started again, dies
+ * by the same clock, and after three times nobody is left to answer. What the job was last seen as costs no call. The worker's
+ * own hold (J41_DISPUTE_HOLD_MAX_MS) ends it before, as a rule.
+ */
+function sparesDispute(state, active, jobId, log = console.log) {
+  const status = state._lastSentStatus?.get(jobId);
+  if (status !== 'disputed' && status !== 'rework') return false;
+  active._disputeDeferrals = (active._disputeDeferrals || 0) + 1;
+  const isSpared = active._disputeDeferrals <= MAX_DISPUTE_DEFERRALS;
+  log(`⏰ Job ${jobId.substring(0, 8)} hit the dispatcher timeout but is ${status}: ${isSpared
+    ? `its worker goes on (${active._disputeDeferrals}/${MAX_DISPUTE_DEFERRALS}); the worker's own hold still bounds it.`
+    : `it went on ${MAX_DISPUTE_DEFERRALS} times already, so its worker is ended.`}`);
+  return isSpared;
+}
+
 function jobHasDelivery(job) {
   if (!job || typeof job !== 'object') return false;
   if (typeof job.deliveryHash === 'string' && job.deliveryHash.length > 0) return true;
@@ -87,6 +105,7 @@ module.exports = {
   jobTimeoutStillOwns,
   assignJobTimeout,
   clearJobTimeout,
+  sparesDispute,
   jobHasDelivery,
   deliveryFieldMissing,
   shouldReviveStrandedJob,

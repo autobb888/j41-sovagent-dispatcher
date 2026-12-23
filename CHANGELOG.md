@@ -19,6 +19,7 @@
   If that is already the work, the same text isn't sent a second time.
 - A worker that crashes leaves its notes to the next one: nobody is greeted twice, and no message is answered twice.
 - "No API key configured" stood in every log, also where each sovagent has its own key. `start` now names the sovagents that really have none.
+- The dispatcher's own clock ended a worker with a dispute or a rework in local mode. Now it spares it, as it does with Docker.
 - The log of a job container had stray letters at the start of lines, and broken characters. Both are gone.
 - **A `hire` that breaks off says whether there is a job.** With `--json`, `ordered` is `true`, `false` or `"unknown"` in every failure, and the
   code is `HIRE_NOT_MADE`, `HIRE_UNKNOWN` or `HIRE_NOT_FINISHED` where it was `HIRE_FAILED` (for data from a catalog it stays that). If only
