@@ -10,6 +10,7 @@
  * What the worker writes is checked before anything is done with it: its form, its size, how much of it. What it calls a file is a
  * word, and never a path. An ask that isn't as it has to be gets a code for an answer, and the hire goes on.
  */
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isFileName, isFileType } = require('@junction41/sovagent-sdk/dist/sealed-hire/manifest.js');
@@ -40,6 +41,10 @@ const NOTES = {
 /** These may go later, though the desk has a code of its own for them. */
 const LATER = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG', 'HIRE_BUSY', 'HIRE_NOT_ACCEPTED', 'HIRE_FILE_WAITS', 'HIRE_FILE_ABSENT', 'SOVGUARD_NOT_CHECKED', 'SOVGUARD_STOPPED', 'HIRE_DISK']);
 const isForGood = (e) => (e?.name === 'SealedHireError' || e?.name === 'HireError' ? !LATER.has(e.code) : !e?.syscall && fateOf(e) !== 'later');
+
+/** Files that this hire has no room for. The buyer gets the text, and hears of it. */
+const TOO_MUCH = new Set(['FILES_FULL', 'FILE_TOO_LARGE']);
+const NO_FILES = '\n\n(This hire has no room for the files of this work: at most 50, with 500 MB together from both sides. Ask how to get them.)';
 
 const ID = /^[\x21-\x7e]{1,120}$/;
 const STORED = /^[0-9a-f]{32}$/;
@@ -154,7 +159,12 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     },
     async deliver({ round, text, files }, n) {
       if (round !== sealed.round()) throw new HireError('WORKER_ASK_WRONG');
-      const is = await sealed.deliver({ text, files: files.length ? await copied(n, files) : [] });
+      let is;
+      try { is = await sealed.deliver({ text, files: files.length ? await copied(n, files) : [] }); } catch (e) {
+        if (!TOO_MUCH.has(e.code)) throw e;
+        say(`${e.code}: ${SENTENCES[e.code]}. The text of the work is delivered without them.`);
+        is = await sealed.deliver({ text: text + NO_FILES, files: [], isInstead: true });
+      }
       if (is.isDone) dropCopies(n);
       return is;
     },
@@ -232,13 +242,15 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
 
   return {
     /** The folders of a worker that starts now. What an earlier one asked for still counts. */
-    start(facts) {
+    start({ soul = '', ...facts }) {
       isOver = false;
       for (const folder of [root, ours, at('items'), at('done'), at('files')]) makeFolder(folder);
       last = ifThere(() => JSON.parse(fs.readFileSync(at('last.json'), 'utf8')).n) ?? 0;
       for (const n of numbersIn(at('items'))) drop('items', fileOf(n)); // each of them comes again, with its key
       lying.clear();
-      replace(at('hire.json'), JSON.stringify(facts));
+      replace(at('SOUL.md'), soul);
+      // `run`: a worker that was left over from before reads that this hire isn't its own any more, and leaves.
+      replace(at('hire.json'), JSON.stringify({ run: crypto.randomBytes(8).toString('hex'), ...facts }));
       return { work: root, way: ours };
     },
     give,

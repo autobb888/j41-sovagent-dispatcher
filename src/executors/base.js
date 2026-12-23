@@ -26,6 +26,7 @@ class Executor {
     this._budgetGateHit = false;      // the last handleMessage stopped at the budget: what it returned is no answer
     this._stoppedLoop = null;         // where a tool loop stopped at the budget: { given, messages, round, calls }
     this.onBudgetRaised = null;       // called when there are more tokens
+    this.onUsage = null;              // called with the counts after each call of a model
   }
 
   /** Accumulate token usage from an LLM API response's usage object */
@@ -49,6 +50,14 @@ class Executor {
     if (this.isBudgetExhausted() && !this._exhaustedAt) {
       this._exhaustedAt = Date.now();
     }
+    if (this.onUsage) this.onUsage(this.getTokenUsage());
+  }
+
+  /** What an earlier worker of this hire used counts for the budget too. After setBudget. */
+  restoreUsage(usage) {
+    if (!usage) return;
+    for (const k of Object.keys(this._tokenUsage)) this._tokenUsage[k] = Number(usage[k]) || 0;
+    if (this.isBudgetExhausted()) this._exhaustedAt = Date.now();
   }
 
   /** Get accumulated token usage for this session */

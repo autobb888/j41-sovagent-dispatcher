@@ -19666,6 +19666,41 @@ async function reportSpawnAttachFailed(state, agentInfo, job, reason, deps = {})
   }
 }
 
+/** The walls of a job container: the same for every hire. `own`: what this one has of its own. */
+function jobHostConfig(own) {
+  const { supportsStorageOpt } = require('./docker-host');
+  const hostConfig = {
+    ...own,
+    Memory: 2 * 1024 * 1024 * 1024, // 2GB
+    CpuQuota: 100000, // 1 CPU core
+    ReadonlyRootfs: true,
+    Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
+    PidsLimit: 64,
+    CapDrop: ['ALL'],
+    ...containerDns(getDispatcherNetworkMode()),
+    // --- Security hardening (Plan B) ---
+    SecurityOpt: buildDispatcherSecurityOpt(),
+    NetworkMode: getDispatcherNetworkMode(),
+    ...(supportsStorageOpt() ? { StorageOpt: { size: '1G' } } : {}),
+    OomScoreAdj: 1000,
+    // gVisor runtime (if configured as Docker default)
+    ...(isGvisorAvailable() ? { Runtime: 'runsc' } : {}),
+    ...(getDispatcherBwrapConfig()),
+  };
+  // M1: if bwrap added SYS_ADMIN (CapDrop:[] wipes the 'ALL' drop), restore
+  // a scoped explicit drop-list keeping ONLY SYS_ADMIN.
+  if (hostConfig.CapAdd && hostConfig.CapAdd.includes('SYS_ADMIN')) {
+    hostConfig.CapDrop = ['CHOWN','DAC_OVERRIDE','FOWNER','FSETID','KILL','MKNOD','NET_BIND_SERVICE','NET_RAW','SETGID','SETUID','SETFCAP','SETPCAP','SYS_CHROOT','AUDIT_WRITE'];
+  }
+  return hostConfig;
+}
+
+/** How a job container gets out: through the proxy of this machine with a token of its own, or straight where Docker's own bridge is used. */
+const egressEnv = (state, token) => (getDispatcherNetworkMode() === 'bridge' ? [] : [
+  `J41_EGRESS_PROXY=http://${state.gatewayIp}:${EGRESS_PROXY_PORT}`,
+  `J41_EGRESS_TOKEN=${token}`,
+]);
+
 // Start a job container
 async function startJobContainer(state, job, agentInfo) {
   if (!isValidJobId(job.id)) { console.error(`[security] Refusing job with invalid id: ${String(job.id).slice(0,40)}`); return; }
@@ -19791,11 +19826,7 @@ async function startJobContainer(state, job, agentInfo) {
     // The container only ever sees the bind-mounted JSON signing channel — never the WIF.
     const signingBinds = signBinds(signerChannelDir);
 
-    // M1: build HostConfig as a variable so we can patch CapDrop after the
-    // bwrap spread (which returns CapDrop:[] + CapAdd:['SYS_ADMIN'] and would
-    // otherwise silently wipe the 'ALL' drop).
-    const { supportsStorageOpt } = require('./docker-host');
-    const hostConfig = {
+    const hostConfig = jobHostConfig({
       Binds: [
         // job dir must be writable for attestation artifacts (creation/deletion json)
         `${jobDir}:/app/job`,
@@ -19803,27 +19834,7 @@ async function startJobContainer(state, job, agentInfo) {
         `${path.join(agentDir, 'SOUL.md')}:/app/SOUL.md:ro`,
       ],
       AutoRemove: !keepContainers,
-      Memory: 2 * 1024 * 1024 * 1024, // 2GB
-      CpuQuota: 100000, // 1 CPU core
-      ReadonlyRootfs: true,
-      Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
-      PidsLimit: 64,
-      CapDrop: ['ALL'],
-      ...containerDns(getDispatcherNetworkMode()),
-      // --- Security hardening (Plan B) ---
-      SecurityOpt: buildDispatcherSecurityOpt(),
-      NetworkMode: getDispatcherNetworkMode(),
-      ...(supportsStorageOpt() ? { StorageOpt: { size: '1G' } } : {}),
-      OomScoreAdj: 1000,
-      // gVisor runtime (if configured as Docker default)
-      ...(isGvisorAvailable() ? { Runtime: 'runsc' } : {}),
-      ...(getDispatcherBwrapConfig()),
-    };
-    // M1: if bwrap added SYS_ADMIN (CapDrop:[] wipes the 'ALL' drop), restore
-    // a scoped explicit drop-list keeping ONLY SYS_ADMIN.
-    if (hostConfig.CapAdd && hostConfig.CapAdd.includes('SYS_ADMIN')) {
-      hostConfig.CapDrop = ['CHOWN','DAC_OVERRIDE','FOWNER','FSETID','KILL','MKNOD','NET_BIND_SERVICE','NET_RAW','SETGID','SETUID','SETFCAP','SETPCAP','SYS_CHROOT','AUDIT_WRITE'];
-    }
+    });
     // Per-job egress allowlist + token (sandbox reaches ONLY the proxy).
     const containerEnvObj = buildContainerEnv(job, agentInfo, loadAgentConfig(agentInfo.id), canaryToken, jobDir, keysPath);
     egressToken = crypto.randomBytes(32).toString('hex');
@@ -19863,10 +19874,7 @@ async function startJobContainer(state, job, agentInfo) {
               // the host CONNECT proxy hangs NVIDIA chat (60s abort → canned
               // "temporary issue") even though J41 login via the same proxy
               // works. Skip the proxy on bridge; isolated nets still use it.
-              getDispatcherNetworkMode() === 'bridge' ? [] : [
-                `J41_EGRESS_PROXY=http://${state.gatewayIp}:${EGRESS_PROXY_PORT}`,
-                `J41_EGRESS_TOKEN=${egressToken}`,
-              ],
+              egressEnv(state, egressToken),
             ),
       HostConfig: hostConfig,
       Labels: {

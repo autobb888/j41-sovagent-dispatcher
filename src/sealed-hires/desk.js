@@ -5,7 +5,8 @@
  *
  *   startWork(hire, sealed) → Promise<{ message(m), step(e), stop(why) }>     (task 4c; throws when the worker can't start)
  *
- *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, round, isAgain, flagged }
+ *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, lifecycle,
+ *              round, by ('paid', or why it is done again: 'rejected', 'rework'), reworks (how many the buyer agreed to), isAgain, flagged }
  *            `text` is the order, opened, checked and looked at by SovGuard; `flagged`: SovGuard isn't sure about it. `dir`: the hire's own folder; what is written there goes
  *            with it. `isAgain`: a worker began on it before, so it goes on with what lies in its folder.
  *   sealed   the functions below. Each needs an `id` of the worker's own: the same id again is the same thing, so after a crash it
@@ -23,6 +24,8 @@ const { HireError } = require('./errors');
 
 const need = (id) => { if (typeof id !== 'string' || !/^[\x21-\x7e]{1,150}$/.test(id)) throw new HireError('HIRE_VALUE', { field: 'id' }); return id; };
 
+const COUNTS = ['promptTokens', 'completionTokens', 'totalTokens', 'llmCalls'];
+
 function createDesk({ hire, steps, client, round, kick, gone }) {
   const { currency } = hire.facts();
   const take = async (id, step) => { const is = await steps.take(hire, id, step); kick(); return is; };
@@ -38,8 +41,15 @@ function createDesk({ hire, steps, client, round, kick, gone }) {
     },
     /** The round that is worked on: it goes with a delivery, so that one of an earlier round never counts for this one. */
     round,
-    /** The work is done: its text and its files, one delivery in each round. The files stay where they are until `isDone`. */
-    deliver: ({ text, files = [] }) => take(`delivery-${round()}`, { what: 'delivery', round: round(), files, words: { kind: 'delivery', text } }),
+    /**
+     * The work is done: its text and its files, one delivery in each round. The files stay where they are until `isDone`.
+     * `isInstead`: the one of this round couldn't be sent at all, and this one goes in its place.
+     */
+    async deliver({ text, files = [], isInstead = false }) {
+      const id = `delivery-${round()}`;
+      if (isInstead) await steps.drop(hire, id);
+      return take(id, { what: 'delivery', round: round(), files, words: { kind: 'delivery', text } });
+    },
     /** The worker needs more money to go on. When it is paid, `step({ what: 'more', id })` says so. */
     askMore: ({ id, amount, tokens = null, why }) => take(`more-${need(id)}`, { what: 'extension', amount, currency, tokens, words: { kind: 'extension_reason', text: why, about: { amount, currency, tokens } } }),
     askBudget: ({ id, amount, breakdown = null, why }) => take(`more-${need(id)}`, { what: 'budget', amount, currency, words: { kind: 'budget_reason', text: why, about: { amount, currency, breakdown } } }),
@@ -49,8 +59,21 @@ function createDesk({ hire, steps, client, round, kick, gone }) {
     pause: async () => { await client().pauseJob(hire.jobId); kick(); },
     /** The worker ended without having been told to. Started again if there is work left, else when there is some. */
     gone,
-    /** Counts only: { promptTokens, completionTokens, totalTokens, llmCalls }. The model isn't named to Junction41. */
-    usage: async ({ promptTokens, completionTokens, totalTokens, llmCalls }) => { await client().request('POST', `/v1/jobs/${hire.jobId}/token-usage`, { promptTokens, completionTokens, totalTokens, llmCalls }); },
+    /**
+     * Counts only, all from the start of the hire: { promptTokens, completionTokens, totalTokens, llmCalls }. The model isn't named to
+     * Junction41. That one adds up what it gets, so it gets what is new since the last time, and never the same twice.
+     */
+    async usage(all) {
+      let more = null;
+      await hire.change((kept) => {
+        const was = kept.usage ?? {};
+        const is = Object.fromEntries(COUNTS.map((k) => [k, Math.max(was[k] ?? 0, all[k])]));
+        more = Object.fromEntries(COUNTS.map((k) => [k, is[k] - (was[k] ?? 0)]));
+        kept.usage = is;
+      });
+      if (COUNTS.every((k) => more[k] === 0)) return;
+      await client().request('POST', `/v1/jobs/${hire.jobId}/token-usage`, more).catch(() => {}); // the signed attestation has all of them
+    },
   };
 }
 

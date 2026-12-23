@@ -167,10 +167,10 @@ function createSeller({
    */
   async function dueRound(s, hire, job) {
     const kept = hire.kept();
-    const round = kept.round ?? { no: 0, because: null };
+    const round = kept.round ?? { no: 0, because: null, reworks: 0 };
     const next = async (because) => {
       if (round.because === because) return round;
-      const is = { no: round.no + 1, because };
+      const is = { no: round.no + 1, because, reworks: (round.reworks ?? 0) + (because.startsWith('rework') ? 1 : 0) };
       await hire.change((more) => { more.round = is; });
       return is;
     };
@@ -214,14 +214,15 @@ function createSeller({
     const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, kick: () => { kick(s); }, gone: ({ code = 'WORKER_ENDED' } = {}) => {
         if (!s.ends) return;
         s.ends = null;
-        const { round: at, delivery } = hire.kept();
-        // After a delivery it may leave. What the buyer sends back later starts another one.
-        if (delivery?.round === at?.no) kick(s); else later(s, new HireError(code));
+        const { delivery } = hire.kept();
+        // After its delivery it leaves, and when the hire rests. What the buyer sends back later, or the end of the rest, starts another one.
+        if (delivery?.round >= round.no || s.isResting) kick(s); else later(s, new HireError(code));
       } });
     try {
       s.ends = await startWork({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
-        buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ?? null, round: round.no, isAgain,
+        buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ?? null,
+        lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: round.reworks ?? 0, isAgain,
         flagged: Boolean(hire.kept().isUnsure),
       }, desk);
       s.endsAt = job.session?.endsAt ?? null;

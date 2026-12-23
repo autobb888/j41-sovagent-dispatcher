@@ -17,21 +17,21 @@ const FINISH_MS = 18_000;
  * @param {object} o
  * @param {(o: {hire: object, work: string, way: string}) => Promise<{ended: Promise<object>, end: () => Promise<void>}>} o.launch - `ended`
  *   resolves when it has ended, whatever the reason; `end` ends it
- * @param {(agentId: string) => object} o.termsOf - { disputePolicy, agentMarkup } of that sovagent
+ * @param {(agentId: string) => object} o.termsOf - { soul, disputePolicy, agentMarkup } of that sovagent: the text that says who it is, and its rules
  */
 function createStartWork({ launch, termsOf = () => ({}), log = (line) => console.log(line), now = Date.now, ...times }) {
   return async function startWork(hire, sealed) {
-    const { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline, session, round, isAgain, flagged } = hire;
+    const { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline, session, lifecycle, round, by, reworks, isAgain, flagged } = hire;
     const say = (line) => log(`[HIRE] ${jobId} for ${agentId}, sealed: ${line}`);
     let box = null;
     let isStopping = false;
     let why = null;
     const way = createWay({ dir, sealed, say, now, ...times, onStuck: () => { why = 'WORKER_STUCK'; box?.end().catch(() => {}); } });
 
-    const { disputePolicy = null, agentMarkup = null } = termsOf(agentId);
+    const { soul = '', disputePolicy = null, agentMarkup = null } = termsOf(agentId);
     const at = way.start({
-      v: 1, ref, jobId, service, text, amount: String(amount), currency, buyer, deadline, session, round, isAgain, flagged,
-      startedAt: new Date(now()).toISOString(), disputePolicy, agentMarkup,
+      v: 1, ref, jobId, service, text, amount: String(amount), currency, buyer, deadline, session, lifecycle, round, by, reworks, isAgain, flagged,
+      disputePolicy, agentMarkup, soul,
     });
     box = await launch({ hire: { ref, jobId, agentId, session }, ...at });
     way.run();

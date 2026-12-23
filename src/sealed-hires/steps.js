@@ -198,6 +198,11 @@ function createSteps({ client, sign, book, now }) {
       });
       return go(hire, id);
     },
+    /** Takes a step back that never went out: its words weren't said. */
+    async drop(hire, id) {
+      if (await hire.said(id)) throw new HireError('HIRE_ID_USED');
+      await hire.change((kept) => { if (kept.steps?.[id] && !kept.steps[id].isDone) delete kept.steps[id]; });
+    },
     /** Goes on with all that a crash or a refusal left. `status`: the job's. Gives what has to wait still. */
     async goOn(hire, status) {
       const waits = [];

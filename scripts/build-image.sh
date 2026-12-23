@@ -92,6 +92,8 @@ cp "$DISPATCHER_DIR/src/answer-journal.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/budget-wait.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/delivery-answers.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/alive.js" .build-temp/src/
+# A hire that Junction41 can't read: the worker's end of the way to its dispatcher. Required at load.
+for file in sealed-door.js sealed-way.js disk-files.js; do cp "$DISPATCHER_DIR/src/$file" .build-temp/src/; done
 cp "$DISPATCHER_DIR/src/executors/"*.js .build-temp/src/executors/
 cp "$DISPATCHER_DIR/Dockerfile.job-agent" .build-temp/Dockerfile
 
