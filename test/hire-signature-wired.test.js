@@ -217,6 +217,16 @@ test('a refund that a crash filed stays for a hire that can\'t start', async (t)
   assert.deepEqual([w.started(), Object.keys(JSON.parse(fs.readFileSync(ledger, 'utf8')))], [[], [w.id]]);
 });
 
+test('and for one that is in progress without a worker', async (t) => {
+  const w = world(t, { ...paid, status: 'in_progress', delivery: null, signer: stranger });
+  const ledger = path.join(dispatcherDir, 'pending-refunds.json');
+  fs.writeFileSync(ledger, JSON.stringify({ [w.id]: { status: 'pending_approval', reason: 'crash-recovery', jobAmount: 2 } }));
+  t.after(() => fs.rmSync(ledger, { force: true }));
+  w.state.seen.set(w.id, Date.now());
+  await ways['the poll'](w);
+  assert.deepEqual([w.started(), Object.keys(JSON.parse(fs.readFileSync(ledger, 'utf8'))), w.held().code], [[], [w.id], 'HIRE_SIGNATURE_NOT_YET']);
+});
+
 test('a worker that crashed isn\'t started again for another order than the one that was taken', async (t) => {
   for (const isOther of [false, true]) {
     const w = world(t);
@@ -228,6 +238,7 @@ test('a worker that crashed isn\'t started again for another order than the one 
     if (isOther) w.job = { ...signedJob({ buyer, id: w.id, order: { description: 'Translate a book' } }), ...paid };
     await cli._cleanupCompletedJobs(w.state);
     assert.deepEqual([w.started().length, w.held()?.code], isOther ? [1, 'HIRE_NOT_AS_TAKEN'] : [2, undefined], w.said.join('\n'));
+    assert.equal(w.state.available.includes(w.agentInfo), isOther); // free for the next hire
   }
 });
 

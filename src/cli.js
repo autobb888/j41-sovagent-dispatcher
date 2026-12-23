@@ -16304,6 +16304,7 @@ async function openStrandedInProgress(state, agent, job, agentInfo = null) {
     }
     return false;
   }
+  if (agentInfo && await heldAtStart(state, job, agentInfo)) return false; // before the claim, which takes back a refund
   const claim = claimHireForWorker(job.id);
   if (!claim.ok) {
     if (!state._refundHoldsSaid) state._refundHoldsSaid = new Map();
@@ -20578,7 +20579,8 @@ async function respawnAfterCrash(state, active, job, agentInfo, stop) {
   });
   try {
     await stop(state, job.id, true);
-    await spawnJobWorker(state, job, agentInfo);
+    const started = await spawnJobWorker(state, job, agentInfo);
+    if (started?.skipped) returnAgentToPool(state, agentInfo); // held, and nothing is working for it
   } finally {
     state._startingJobs.delete(job.id);
     state._respawning.delete(job.id);
