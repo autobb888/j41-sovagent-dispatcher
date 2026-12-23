@@ -11,6 +11,7 @@ for (const name of ['renameSync', 'rmSync', 'fsyncSync']) {
   const real = fs[name];
   fs[name] = function counted(...args) { step(); return real.apply(this, args); };
 }
-const realFetch = globalThis.fetch;
-globalThis.fetch = async (...args) => { step(); const r = await realFetch(...args); step(); return r; };
+const undici = require('undici'); // what the executors ask with
+const realFetch = undici.fetch;
+undici.fetch = async (...args) => { step(); const r = await realFetch(...args); step(); return r; };
 process.on('exit', () => { fs.writeFileSync(process.env.KILL_STEPS_IN, String(steps)); });

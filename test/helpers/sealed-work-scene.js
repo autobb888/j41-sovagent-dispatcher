@@ -40,6 +40,7 @@ function realWorker({ model, log, env = {}, terms = {}, boxes = [], extra = () =
 async function createWorkScene(t, { env, terms, times, extra, launcher, ...o } = {}) {
   const model = await madeUpModel(t);
   const boxes = [];
+  const folders = new Set(); // of the hires' workers, for what they printed
   const s = await createSellerScene(t, { isRealTime: true, startWork: (...a) => s.startWork(...a), ...o });
   s.startWork = launcher ? createStartWork({ launcher, termsOf: () => ({ soul: SOUL, ...terms }), log: (line) => s.lines.push(line), lookMs: 50, ...times }) : realWorker({ model, env, terms, boxes, extra, log: (line) => s.lines.push(line), ...times });
   Object.assign(s.o.startWork, { box: s.startWork.box });
@@ -60,7 +61,7 @@ async function createWorkScene(t, { env, terms, times, extra, launcher, ...o } =
     for (const end = Date.now() + ms; ;) {
       await s.program.poll();
       if (await is()) return;
-      if (Date.now() > end) throw new Error(`${why}\n${JSON.stringify(s.program.seller.list().map(({ stage, code, sentence }) => ({ stage, code, sentence })))}\n${s.lines.slice(-8).join('\n')}\n${s.boxes.map(({ work }) => printed(work)).join('\n').slice(-3000)}`);
+      if (Date.now() > end) throw new Error(`${why}\n${JSON.stringify(s.program.seller.list().map(({ stage, code, sentence }) => ({ stage, code, sentence })))}\n${s.lines.slice(-8).join('\n')}\n${[...folders].map(printed).join('\n').slice(-3000)}`);
       await nap(40);
     }
   };
@@ -73,6 +74,7 @@ async function createWorkScene(t, { env, terms, times, extra, launcher, ...o } =
     h.ends = () => s.program.seller.askedToEnd(h.job.id);
     h.delivered = async () => { await h.texts(); return h.got.messages.filter((m) => m.kind === 'delivery'); };
     h.work = path.join(h.hire.dir, 'worker');
+    folders.add(h.work);
     return h;
   };
   return s;
