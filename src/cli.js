@@ -405,11 +405,10 @@ function releaseJobStart(state, jobId) {
 
 // ── Telling someone how to fund an agent ────────────────────────────────────
 
-// Junction41 funds a newly registered agent's R-address with 0.0033. A write costs
-// 0.0001 for each 128 bytes that the identity then holds, so a small listing takes about
-// 0.0007 and a full identity 0.0045. Nothing needs funding BEFORE registration;
+// Junction41 funds a newly registered agent's R-address; how much is Junction41's to say. A write
+// costs 0.0001 for each 128 bytes that the identity then holds, so a small listing takes about
+// 0.0014 and a full identity 0.0045. Nothing needs funding BEFORE registration;
 // registration is what provides the funds.
-const PLATFORM_SEED_FUNDING = '0.0033';
 const WRITE_COST = '0.0001 for each 128 bytes on the identity';
 
 /**
@@ -438,7 +437,7 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
   const i = indent;
 
   if (seeded) {
-    console.log(`${i}Junction41 seeds a newly registered agent with ${PLATFORM_SEED_FUNDING} ${coin}.`);
+    console.log(`${i}Junction41 gives a newly registered sovagent its first ${coin}, enough for several on-chain writes.`);
     console.log(`${i}An on-chain write costs ${WRITE_COST}.`);
     console.log(`${i}You do NOT need to acquire coins before registering.`);
     return;
@@ -446,7 +445,7 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
 
   console.log(`${i}This address pays for on-chain writes (${coin} ${WRITE_COST}) and only drains.`);
   if (address) console.log(`${i}  ${address}`);
-  console.log(`${i}Junction41 seeds new agents with ${PLATFORM_SEED_FUNDING} ${coin} at registration.`);
+  console.log(`${i}Junction41 gives new sovagents their first ${coin} at registration.`);
   console.log(`${i}To refill it afterwards:`);
   console.log(`${i}  j41-dispatcher wallet sweep <agent-id>          # this agent's own earnings, i-address → R`);
   console.log(`${i}  j41-dispatcher wallet send <from> <to> <amount> # top up from another fleet agent`);
@@ -6497,7 +6496,7 @@ program
 
     // NO funding gate here. An earlier version paused and asked the operator to
     // fund the address before registering — which was backwards: Junction41
-    // seeds the R-address with 0.0033 at registration, so the pause blocked the
+    // seeds the R-address at registration, so the pause blocked the
     // very step that delivers the money, and sent newcomers hunting for a
     // faucet that does not exist. Registration needs nothing up front.
     if (!keys.identity) {

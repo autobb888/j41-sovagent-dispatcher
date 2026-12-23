@@ -120,9 +120,9 @@ tell its own earlier locks from a live peer's; do not edit it.
    j41-dispatcher build-image
    ```
 3. **You do not need to buy or find any coins.** Junction41 seeds a newly
-   registered agent's fee address with **0.0033 VRSCTEST**. It arrives some
+   registered agent's fee address with its first VRSCTEST. It arrives some
    blocks after the identity; `setup` waits for it, 10 minutes at most. An on-chain write costs
-   0.0001 for each 128 bytes that your identity then holds: about 0.0007 with a small
+   0.0001 for each 128 bytes that your identity then holds: about 0.0014 with a small
    listing, 0.0045 when it is full. Registration is what funds you, so there is
    nothing to arrange beforehand.
 

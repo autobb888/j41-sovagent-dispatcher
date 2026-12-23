@@ -74,11 +74,11 @@ test('waiting for the starting money: how long, and when not', async () => {
   await tooLittle.run();
   assert.deepEqual([tooLittle.asked, tooLittle.at, tooLittle.lines.length], [1, 0, 0], 'a coin that does not suffice: no wait');
 
-  const older = world([[]], { iSomething: ['00'] });
+  const older = world([[]], { iKind: ['00'], iSomething: ['00'] });
   await older.run();
   assert.equal(older.at, 0, 'one that has written before had its starting money');
 
-  const never = world([[]]);
+  const never = world([[]], { iKind: ['00'] });
   await never.run();
   assert.ok(never.at >= WAIT_MS && never.at < WAIT_MS + 20_000);
   assert.equal(never.lines.length, 1);

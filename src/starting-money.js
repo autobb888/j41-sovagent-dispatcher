@@ -19,7 +19,8 @@ async function waitForStartingMoney({ client, address, log = console.log, now = 
   if (await hasCoin()) return;
   const raw = await client.getIdentityRaw();
   const { identity } = raw?.data || raw || {};
-  if (!identity || Object.keys(identity.contentmultimap || {}).length > 0) return;
+  // Registering writes one key on it: which kind of listing it is. More than that is a write that the identity has paid for.
+  if (!identity || Object.keys(identity.contentmultimap || {}).length > 1) return;
   log(`   ⏳ Waiting for the starting money that Junction41 sends to ${address} (a few minutes, 10 at most).`);
   const end = now() + WAIT_MS;
   while (now() < end) {

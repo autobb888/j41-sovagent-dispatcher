@@ -16,6 +16,12 @@ const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const I = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
 const error = (code, message) => ({ error: { code, message } });
 
+/** What stands on an identity that Junction41 has just registered: which kind of listing it is (src/hosting/kind-contentmap.ts there). */
+function asRegistered(kind = 'agent') {
+  const key = 'iMs3n1aCWQh5rmkXCNLRi8WqbzZrq3F7Ye';
+  return { [key]: [{ i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv: { version: 1, flags: 96, mimetype: 'text/plain', objectdata: { message: JSON.stringify({ kind }) }, label: key } }] };
+}
+
 /** The node shows each wrapped value decoded, the library as hex: 20 bytes of the key, a version, the length, the value. */
 function asTheNodeShows(map) {
   const decoded = (hex) => {
@@ -29,7 +35,7 @@ function asTheNodeShows(map) {
 
 async function junction41() {
   const names = {};
-  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: {} };
+  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered() };
   const routes = {
     'POST /v1/onboard': (body) => {
       if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't' }];
