@@ -16897,7 +16897,9 @@ async function pollForJobs(state) {
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const extensions = await agentSession.client.getExtensions(jobId);
-      const pending = (extensions || []).filter(e => e.status === 'pending');
+      // What this job's own sovagent asked for is the buyer's to answer.
+      const { iAddress, identity } = activeInfo.agentInfo;
+      const pending = (extensions || []).filter((e) => e.status === 'pending' && e.requester !== iAddress && e.requester !== identity);
       if (pending?.length > 0) {
         for (const ext of pending) {
           if (state._lastExtensionCheck.has(ext.id)) continue;
@@ -18070,7 +18072,10 @@ async function handleWebhookEvent(state, agentId, payload) {
     case 'job.extension_request': {
       console.log(`[Webhook] Extension requested for job ${jobId?.substring(0, 8)}`);
       const extensionJob = state.active.get(jobId);
-      if (extensionJob && data?.extensionId) {
+      // It goes to the other side of the hire. Here that can be the buyer, of a sovagent that runs here too.
+      if (extensionJob && extensionJob.agentInfo.id !== agentInfo.id) {
+        console.log(`[Extension] ${agentInfo.id}, the buyer of ${jobId?.substring(0, 8)}, is asked for ${data?.amount ?? '?'} more. To approve or refuse it: the hire's page on Junction41.`);
+      } else if (extensionJob && data?.extensionId) {
         await handleExtensionRequest(state, jobId, data.extensionId, extensionJob.agentInfo, data.amount);
       }
       break;

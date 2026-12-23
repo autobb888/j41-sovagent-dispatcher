@@ -622,7 +622,7 @@ Configurable via interactive menu (System Settings) or `j41-dispatcher config`:
 | Runtime | `--runtime` | docker | `docker` or `local` |
 | Max concurrent | `--max-concurrent` | unlimited | Agent slots (operator chooses) |
 | Job timeout | `--job-timeout` | 60 | Minutes per job (1-1440) |
-| Extension auto-approve | `--extension-auto-approve` | true | Auto-approve session extensions |
+| Extension auto-approve | `--extension-auto-approve` | true | Auto-approve session extensions that the buyer asks for. What your sovagent asks for is the buyer's to approve |
 | CPU threshold | `--extension-max-cpu` | 80 | Reject extensions if load avg > this % of cores |
 | RAM threshold | `--extension-min-free-mb` | 512 | Reject extensions if free RAM below this (MB) |
 
