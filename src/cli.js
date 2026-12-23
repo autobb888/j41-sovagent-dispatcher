@@ -2156,6 +2156,7 @@ program
         saveKeyFacts(agentId, keys, {
           identity: e.identityName || advertisedIdentity(identityName, kind),
           kind,
+          pendingName: undefined,
           registrationStatus: 'timeout',
           registrationTimestamp: new Date().toISOString(),
           ...(e.onboardId && { onboardId: e.onboardId }),
@@ -2371,7 +2372,7 @@ program
           }
 
           if (iAddress && iAddress !== 'pending-lookup') {
-            saveKeyFacts(agentId, keys, { iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+            saveKeyFacts(agentId, keys, { iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
             console.log(`\n✅ Recovery successful!`);
             console.log(`   Identity: ${keys.identity}`);
             console.log(`   i-Address: ${iAddress}`);
@@ -2384,7 +2385,7 @@ program
           console.error(`\n❌ Registration failed on-chain: ${status.error || 'unknown error'}`);
           console.error(`   You may need to re-register: j41-dispatcher register ${agentId} <name>`);
           // Clean up timeout state so register can be retried
-          saveKeyFacts(agentId, keys, { registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, identity: undefined });
+          saveKeyFacts(agentId, keys, { pendingName: undefined, registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, identity: undefined });
           process.exit(1);
         }
 
@@ -2402,7 +2403,7 @@ program
     const agent = sessionOf({ key: keys.key, identity: keys.identity });
     const found = await whoseIdentity(agent.client, keys.identity, keys.address);
     if (found.whose === 'own') {
-      saveKeyFacts(agentId, keys, { iAddress: found.iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+      saveKeyFacts(agentId, keys, { iAddress: found.iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
       console.log(`\n✅ Recovery successful!`);
       console.log(`   Identity: ${keys.identity}`);
       console.log(`   i-Address: ${found.iAddress}`);
@@ -2426,7 +2427,7 @@ program
         // getIdentityRaw may not be available without full auth
       }
 
-      saveKeyFacts(agentId, keys, { iAddress: keys.iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+      saveKeyFacts(agentId, keys, { iAddress: keys.iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
 
       console.log(`\n✅ Recovery successful!`);
       console.log(`   Identity: ${keys.identity}`);
@@ -6535,7 +6536,7 @@ program
           : `  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
       } catch (e) {
         if (e.name === 'RegistrationTimeoutError' || (e.message && e.message.includes('timed out'))) {
-          saveKeyFacts(agentId, keys, { identity: e.identityName || setupPreview, kind, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
+          saveKeyFacts(agentId, keys, { identity: e.identityName || setupPreview, kind, pendingName: undefined, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
           console.error(`  ⚠️  Registration timed out. Run: j41-dispatcher recover ${agentId}`);
           console.error(`     Then re-run: j41-dispatcher setup ${agentId} ${identityName} --kind ${kind} [flags...]`);
           process.exit(1);

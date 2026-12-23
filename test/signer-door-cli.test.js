@@ -117,7 +117,7 @@ for (const pool of ['plain', 'encrypted']) {
   });
 
   test(`recover, by what J41 says of the registration (${pool})`, (t) => {
-    const h = home(t, pool, { a: TIMED_OUT, b: TIMED_OUT });
+    const h = home(t, pool, { a: { ...TIMED_OUT, pendingName: 'mine' }, b: { ...TIMED_OUT, pendingName: 'mine' } });
     const one = h.run(['recover', 'a'], { onboard: { status: 'registered', iAddress: 'i-mine' } });
     assert.equal(one.status, 0, one.said);
     assert.deepEqual(h.left('a'), { note: 'stays', ...REGISTERED });
