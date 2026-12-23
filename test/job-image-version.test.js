@@ -64,12 +64,10 @@ test('start goes on with an image of its own version, and never asks in local mo
   assert.ok(local.out.includes(BANNER), local.out);
 });
 
-test('build-image rebuilds an image of another version without --force, and leaves its own alone', async () => {
+// That it leaves its own alone: test/job-image-inputs.test.js.
+test('build-image rebuilds an image of another version without --force', async () => {
   const old = await cli(['build-image'], { label: '2.37.5' });
   assert.match(old.calls, new RegExp(`build .*J41_DISPATCHER_VERSION=${VERSION.replace(/\./g, '\\.')} `));
-  const own = await cli(['build-image'], { label: VERSION });
-  assert.ok(!/^build /m.test(own.calls), own.calls);
-  assert.match(own.out, /already exists/);
 });
 
 test('the recipe writes the version into the label', () => {

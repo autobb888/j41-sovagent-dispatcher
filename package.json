@@ -11,6 +11,7 @@
     "templates",
     "scripts",
     "!scripts/check-create-template.js",
+    "!scripts/check-package*",
     "!scripts/live-full-flow.js",
     "!scripts/test-*",
     "!scripts/verify-egress.sh",
@@ -31,6 +32,7 @@
     "lint": "node --check src/*.js src/signer/*.js src/executors/*.js",
     "test": "node --check src/*.js src/signer/*.js src/executors/*.js && node --require ./test/helpers/no-network.js --test test/*.test.js",
     "test:wiring": "node --require ./test/helpers/no-network.js --test test/wiring/*.test.js",
+    "check:package": "node scripts/check-package.js",
     "prepublishOnly": "node scripts/no-file-deps.js",
     "postinstall": "node scripts/postinstall.js"
   },
@@ -49,12 +51,11 @@
   ],
   "dependencies": {
     "@bitgo/blake2b": "3.0.1",
-    "@bitgo/utxo-lib": "1.9.6",
     "@chainvue/verus-sapling": "0.1.1",
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
     "@iarna/toml": "^2.2.5",
-    "@junction41/sovagent-sdk": "file:vendor/junction41-sovagent-sdk-2.20.0-keys-f68dae3.tgz",
+    "@junction41/sovagent-sdk": "2.20.0",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.0",
     "blake2b-wasm": "2.4.0",
@@ -62,8 +63,8 @@
     "dockerode": "5",
     "inquirer": "^9",
     "json-canonicalize": "2.0.0",
-    "undici": "5",
-    "verus-typescript-primitives": "github:VerusCoin/verus-typescript-primitives#27e6c076def4416c20a568e31e4c406b10612807"
+    "tar-stream": "^2.1.4",
+    "undici": "5"
   },
   "optionalDependencies": {
     "@junction41/secure-setup": "0.3.0"
@@ -82,6 +83,8 @@
   "license": "MIT",
   "packageManager": "yarn@1.22.22",
   "devDependencies": {
-    "acorn": "^8.18.0"
+    "@bitgo/utxo-lib": "github:VerusCoin/BitGoJS#5e82f4fda2975ca1af7f2b01590093b4a1439dc9",
+    "acorn": "^8.18.0",
+    "verus-typescript-primitives": "github:VerusCoin/verus-typescript-primitives#27e6c076def4416c20a568e31e4c406b10612807"
   }
 }

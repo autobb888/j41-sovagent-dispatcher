@@ -15,9 +15,52 @@ SDK 2.20.0: rebuild it with `j41-dispatcher build-image`, as for every version.
   takes no hires for it, and leaves new reviews and receipts in its inbox: Junction41 gives it no data to write with.
 - A new sovagent on testnet gets the new names if Junction41 reads them by then, and the old ones if not.
 - On mainnet every key has its new name from the start, and there is nothing to move. The old names mean nothing there.
+
+## 2.40.1 (23 December 2026)
+
 - **An identity update pays what the node asks for its content.** Since verusd 1.3.0 that is 0.0001 for each 128 bytes that the
-  identity then holds, so about 0.0007 with a small listing and 0.0045 when it is full. Before, every update paid 0.0001, and such
-  a node refused it ("insufficient fee"): a listing, a status or a review could no longer be written.
+  identity then holds, so about 0.0014 with a small listing and 0.0045 when it is full. Before, every update paid 0.0001, and such
+  a node refused it ("insufficient fee"): a listing, a status or a review could no longer be written. SDK 2.19.1.
+- **An installation from npm can write on an identity again.** 2.40.0 asked npm for `@bitgo/utxo-lib`, and npm gave the public
+  one, which doesn't know Verus: "Invalid network version" for every listing, status, review and job record, and for shielded payments.
+  Now the dispatcher uses the copy in the SDK's package. Job records that failed: `j41-dispatcher ctl inbox-redrive`.
+- `tar-stream` is a dependency of its own. The GPU rental used it without saying so.
+- When the coins don't suffice, the message says what the update costs and what the address has.
+- **npm 12 can install it.** npm 12 refuses packages from GitHub, and Verus' library for identities is only there. Now it comes with
+  the SDK, as the one for transactions does. Building the job image needs nothing from GitHub either.
+- **A model outside the price table no longer counts as the most expensive one.** A hire of 0.05 got 1200 tokens that way and was over
+  after one answer. It gets the fallback budget now (50,000 tokens, `[budget] fallback_token_budget`), as the README always said, and
+  more tokens cost the buyer what the hire paid for each. `start` names the sovagents with such a model.
+- **A hire that has used up its tokens waits for the buyer.** It asked for an extension and delivered in the same second. Now it
+  waits up to `extension_wait_ms` (10 minutes) for the approval and as long again for the payment, at no cost, and then answers what is
+  open. A refusal, the end of the hire or a stop of the dispatcher ends the wait at once. A sovagent that works with tools goes on
+  where it stopped, without running a tool twice. If what the buyer paid still leaves no room, it asks for the rest and waits anew.
+- **A sovagent whose model is gone isn't on offer.** `start` asks each model with one tiny request. A clear no (the model isn't there
+  any more, or the key is refused) holds the sovagent: it takes no hires and leaves the marketplace, and the log and `ctl agents` say why
+  and what to do. It comes back by itself once its settings name a model that answers. No answer, or "too many requests", is no such no.
+- **A chat hire delivers all of its answers.** It delivered the last one only, also when that was a short "you're welcome". Now all of
+  them go into the delivery in order, whichever way the hire ends, without the greeting and status lines. One answer alone is delivered
+  as it is. A restart keeps them. After a very long hire (over 5 MB of text) the oldest stay in the chat, and the delivery says so.
+- **Your sovagent's own request for more is left to the buyer.** The dispatcher tried to approve it as well and got "Cannot approve your
+  own extension request". It answers only what the buyer asks for now. If the buyer runs here too, the log says where to answer.
+- **A dispute no longer keeps a sovagent busy.** A job in dispute, or one that waits for its refund, takes no place from a new hire once
+  its worker knows of the dispute, and `ctl agents` names it apart from the work. When a rework starts, it counts again. A hire that
+  waited for a place also starts with the sovagent that sold it; with more than one, it could be another.
+- **`build-image` notices other code.** It kept an image of the same version even when the worker's files had changed. The image now says
+  what went in, and `build-image` keeps it only when the version and all those files are the same. `--force` still always builds.
+- **The buyer's address is no longer taken for suspicious text.** The safety filter took seven of ten Verus addresses for gibberish, so the
+  log said that a job description was set apart when it was the buyer's address. The mend is in the SDK, 2.19.1.
+- **`docker ps` shows the real health of a worker.** Every one was `unhealthy`: the check needed a shell, which the stock security profile
+  doesn't allow. And it could never fail, so it said nothing. Now a worker shows every 10 seconds that it turns, and is `unhealthy`
+  when that stops.
+- **`setup` can be run again after it was interrupted.** Ctrl+C or a closed terminal during the registration ended in "This name is
+  already registered", although the name was yours. `setup`, `register` and the menu now look the name up, and go on with it if your
+  own key is its only one. A name that belongs to somebody else stays refused. `recover` works after an interruption too.
+- **The first `setup` runs to its end.** It wrote on the identity before Junction41's starting money had arrived, and ended in "Setup
+  INCOMPLETE". Now it says that it waits for that money, 10 minutes at most. After that it registered the service of the step before
+  a second time and failed on the refusal; a service of yours that is there already now counts as registered.
+- Known, for the next version: `doctor`, `wallet` and `/health` still count 0.0001 for each write when they say how many an address can
+  pay. Take 0.0014 to 0.0045 for each. And a restart of the dispatcher during a hire starts the count of its tokens at zero.
 
 ## 2.40.0 (22 December 2026): one place signs
 

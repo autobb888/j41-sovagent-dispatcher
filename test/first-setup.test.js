@@ -1,0 +1,89 @@
+'use strict';
+/**
+ * 2.40.1, finding 11: a newcomer's `setup` never finished. The identity stood two blocks before Junction41's starting money, and
+ * step 4 wrote at once; and step 4 registered the service of step 3 again, which Junction41 refuses.
+ */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { onboardingRig, own } = require('./helpers/onboarding-j41.js');
+const { utxosFor, identityOfTx } = require('./helpers/real-identity.js');
+const { waitForStartingMoney, WAIT_MS } = require('../src/starting-money.js');
+
+const SETUP = ['setup', 'agent-1', 'newbie', '--template', 'code-review', '--yes'];
+const none = { utxos: [] };
+
+test('a first setup, undisturbed: it waits for the starting money, and the service is registered once', async (t) => {
+  const { j41, start } = await onboardingRig(t, { isQuick: true });
+  j41.status = 'registered';
+  // What the address has when it is asked: first nothing, then only a coin that isn't its own, then the starting money.
+  j41.coins = (n) => (n < 3 ? none : n < 5 ? utxosFor({ address: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' }) : utxosFor({ address: j41.address }));
+  const run = start(...SETUP);
+  assert.equal(await run.done, 0, run.out);
+  assert.equal(run.out.match(/starting money/gi).length, 1, run.out);
+  assert.match(run.out, /Setup Complete/);
+  assert.match(run.out, /already registered|already listed/);
+  assert.deepEqual(j41.services.map((s) => s.name), ['Code Review']);
+  assert.equal(j41.broadcasts.length, 1);
+  assert.ok(Object.keys(identityOfTx(j41.broadcasts[0]).contentmultimap).length > 1);
+});
+
+test('the same command again after it is all there: the success box again', async (t) => {
+  const { j41, start } = await onboardingRig(t, { isQuick: true });
+  j41.status = 'registered';
+  assert.equal(await start(...SETUP).done, 0);
+  const again = start(...SETUP);
+  assert.equal(await again.done, 0, again.out);
+  assert.match(again.out, /Setup Complete/);
+  assert.equal(j41.services.length, 1);
+});
+
+test('any other refusal of the service still fails', async (t) => {
+  const { j41, start } = await onboardingRig(t, { isQuick: true });
+  j41.status = 'registered';
+  j41.refuseService = { code: 'DATASET_SERVICE_EXISTS', message: 'This seller already has an active dataset service.' };
+  const run = start(...SETUP);
+  assert.equal(await run.done, 1, run.out);
+  assert.match(run.out, /Setup INCOMPLETE/);
+});
+
+test('register --finalize goes the same way, also with an identity that it takes up', async (t) => {
+  const { j41, start, facts } = await onboardingRig(t, { isQuick: true });
+  await start('init', '-n', '1').done;
+  j41.address = facts().address;
+  j41.names.newbie = own(j41.address);
+  j41.coins = (n) => (n < 3 ? none : utxosFor({ address: j41.address }));
+  const run = start('register', 'agent-1', 'newbie', '--finalize', '--profile-name', 'n', '--profile-description', 'd', '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd');
+  assert.equal(await run.done, 0, run.out);
+  assert.match(run.out, /Finalize stage: ready/, run.out);
+  assert.equal(j41.services.length, 1);
+});
+
+test('waiting for the starting money: how long, and when not', async () => {
+  const world = (answers, map = {}) => {
+    const w = { at: 0, asked: 0, lines: [] };
+    w.client = {
+      getUtxos: async () => { const a = answers[Math.min(w.asked, answers.length - 1)]; w.asked += 1; if (a instanceof Error) throw a; return { utxos: a }; },
+      getIdentityRaw: async () => ({ data: { identity: { contentmultimap: map } } }),
+    };
+    w.run = () => waitForStartingMoney({ client: w.client, address: 'Rme', now: () => w.at, sleep: async (ms) => { w.at += ms; }, log: (l) => w.lines.push(l) });
+    return w;
+  };
+  const coin = (satoshis, address = 'Rme') => [{ satoshis, address }];
+
+  const tooLittle = world([coin(1)]);
+  await tooLittle.run();
+  assert.deepEqual([tooLittle.asked, tooLittle.at, tooLittle.lines.length], [1, 0, 0], 'a coin that does not suffice: no wait');
+
+  const older = world([[]], { iKind: ['00'], iSomething: ['00'] });
+  await older.run();
+  assert.equal(older.at, 0, 'one that has written before had its starting money');
+
+  const never = world([[]], { iKind: ['00'] });
+  await never.run();
+  assert.ok(never.at >= WAIT_MS && never.at < WAIT_MS + 20_000);
+  assert.equal(never.lines.length, 1);
+
+  const shaky = world([[], new Error('503'), coin(0), coin(330_000)]);
+  await shaky.run();
+  assert.equal(shaky.asked, 4, 'a failed look is no answer');
+});

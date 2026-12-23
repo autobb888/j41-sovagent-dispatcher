@@ -33,7 +33,7 @@ async function encryptToAddress(address, data) {
 }
 
 function descriptorBytes(objectdata, epk) {
-  const P = require('verus-typescript-primitives');
+  const P = require('./verus-primitives');
   const DataDescriptor = P.DataDescriptor;
   const dd = new DataDescriptor({
     flags: DataDescriptor.FLAG_ENCRYPTED_DATA,

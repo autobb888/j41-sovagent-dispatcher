@@ -22,9 +22,8 @@
  * the SDK calls it as `update_js_1.buildIdentityUpdateTx` at call time, and its index re-export is a getter.
  */
 
-const utxolib = require('@bitgo/utxo-lib');
-const { Identity, IdentityScript, VdxfUniValue } = require('verus-typescript-primitives');
-const { fromBase58Check } = require('verus-typescript-primitives/dist/utils/address.js');
+const utxolib = require('./verus-utxo-lib');
+const { Identity, IdentityScript, VdxfUniValue, fromBase58Check } = require('./verus-primitives');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { formOf } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { inNamesOf, labelOf, newPlaceOf } = require('./key-names');

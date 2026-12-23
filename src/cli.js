@@ -151,6 +151,8 @@ const FEE_TANK_ERROR_PREFIX = 'FEE TANK EMPTY';
 let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
+const { modelGoneText } = require('./model-check.js');
+const { registerIdentity, whoseIdentity } = require('./register-identity.js');
 const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
@@ -204,7 +206,7 @@ const {
   clearSalesStatusCache,
 } = require('./buyer-allowlist');
 // Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
-const { refreshListing, registerServiceOrChainListed } = require('./onchain-listing');
+const { refreshListing, registerServiceOrChainListed, withChainListedServices, listedLine } = require('./onchain-listing');
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
@@ -405,11 +407,10 @@ function releaseJobStart(state, jobId) {
 
 // ── Telling someone how to fund an agent ────────────────────────────────────
 
-// Junction41 funds a newly registered agent's R-address with 0.0033. A write costs
-// 0.0001 for each 128 bytes that the identity then holds, so a small listing takes about
-// 0.0007 and a full identity 0.0045. Nothing needs funding BEFORE registration;
+// Junction41 funds a newly registered agent's R-address; how much is Junction41's to say. A write
+// costs 0.0001 for each 128 bytes that the identity then holds, so a small listing takes about
+// 0.0014 and a full identity 0.0045. Nothing needs funding BEFORE registration;
 // registration is what provides the funds.
-const PLATFORM_SEED_FUNDING = '0.0033';
 const WRITE_COST = '0.0001 for each 128 bytes on the identity';
 
 /**
@@ -438,7 +439,7 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
   const i = indent;
 
   if (seeded) {
-    console.log(`${i}Junction41 seeds a newly registered agent with ${PLATFORM_SEED_FUNDING} ${coin}.`);
+    console.log(`${i}Junction41 gives a newly registered sovagent its first ${coin}, enough for several on-chain writes.`);
     console.log(`${i}An on-chain write costs ${WRITE_COST}.`);
     console.log(`${i}You do NOT need to acquire coins before registering.`);
     return;
@@ -446,7 +447,7 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
 
   console.log(`${i}This address pays for on-chain writes (${coin} ${WRITE_COST}) and only drains.`);
   if (address) console.log(`${i}  ${address}`);
-  console.log(`${i}Junction41 seeds new agents with ${PLATFORM_SEED_FUNDING} ${coin} at registration.`);
+  console.log(`${i}Junction41 gives new sovagents their first ${coin} at registration.`);
   console.log(`${i}To refill it afterwards:`);
   console.log(`${i}  j41-dispatcher wallet sweep <agent-id>          # this agent's own earnings, i-address → R`);
   console.log(`${i}  j41-dispatcher wallet send <from> <to> <amount> # top up from another fleet agent`);
@@ -1502,6 +1503,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       // and a service field takes the file's value only when the operator changed it since the last publish.
       const { runProfilePublish, publishSummaryLines, removalConfirmer } = require('./profile-publish');
       let published;
+      await require('./starting-money').waitForStartingMoney({ client: agent.client, address: keys.address });
       try {
         published = await runProfilePublish({
           client: agent.client,
@@ -2047,12 +2049,11 @@ program
     const agent = sessionOf({ key: keys.key });
 
     try {
-      const result = await agent.register(identityName, J41_NETWORK, { kind });
+      const result = await registerIdentity({
+        agent, name: identityName, preview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch),
+      });
 
-      // Save identity to keys file
-      saveKeyFacts(agentId, keys, { identity: result.identity, iAddress: result.iAddress, kind: result.kind || kind });
-
-      console.log(`\n✅ ${agentId} identity registered on-chain!`);
+      console.log(result.isTakenOver ? `\n✅ ${preview} was registered already, and it is yours.` : `\n✅ ${agentId} identity registered on-chain!`);
       console.log(`   Identity: ${result.identity}`);
       console.log(`   i-Address: ${result.iAddress}`);
 
@@ -2110,10 +2111,8 @@ program
           if (serviceData.length > 0) {
             for (const svc of serviceData) {
               try {
-                const listed = await registerServiceOrChainListed(profileAgent, svc);
-                console.log(listed.listed === 'chain'
-                  ? `✅ Service already listed from your identity's on-chain services: ${svc.name}`
-                  : `✅ Service registered: ${svc.name}`);
+                const { listed } = await registerServiceOrChainListed(profileAgent, svc);
+                console.log(`✅ ${listedLine(listed, svc)}`);
               } catch (svcErr) {
                 console.error(`⚠️  Service "${svc.name}" registration failed: ${svcErr.message}`);
               }
@@ -2137,7 +2136,7 @@ program
         console.log(`\n→ Finalizing onboarding (${options.interactive ? 'interactive' : 'headless'})...`);
         try {
           const finalizeResult = await finalizeOnboarding({
-            agent,
+            agent: withChainListedServices(sessionOf(keys)),
             statePath: finalizeStatePath,
             mode: options.interactive ? 'interactive' : 'headless',
             profile: profileData,
@@ -2165,6 +2164,7 @@ program
         saveKeyFacts(agentId, keys, {
           identity: e.identityName || advertisedIdentity(identityName, kind),
           kind,
+          pendingName: undefined,
           registrationStatus: 'timeout',
           registrationTimestamp: new Date().toISOString(),
           ...(e.onboardId && { onboardId: e.onboardId }),
@@ -2235,11 +2235,7 @@ program
     checkListingOptions(options, { kind: keys.kind || options.kind, identity: keys.identity });
 
     const { finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
-    const { withChainListedServices } = require('./onchain-listing');
-    const agent = sessionOf(keys);
-    // The publish step lists the services on chain first; J41 may then answer the service POST with 409
-    // CHAIN_SOURCED (it already lists that name from the identity). That is "already listed", not a failure.
-    withChainListedServices(agent);
+    const agent = withChainListedServices(sessionOf(keys));
 
     const finalizeStatePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
     console.log(`\n→ Finalizing ${agentId} (${options.interactive ? 'interactive' : 'headless'})...`);
@@ -2342,6 +2338,11 @@ program
       return;
     }
 
+    // Interrupted while it waited (register-identity.js): from here on it is the same as a wait that ran out.
+    if (!keys.identity && keys.pendingName) {
+      saveKeyFacts(agentId, keys, { identity: advertisedIdentity(keys.pendingName, keys.kind || 'agent'), registrationStatus: 'timeout', pendingName: undefined });
+    }
+
     if (!keys.identity) {
       console.error(`❌ No identity name saved in keys.json — cannot recover.`);
       console.error(`   If you know the identity name, add it to keys.json manually and retry.`);
@@ -2379,7 +2380,7 @@ program
           }
 
           if (iAddress && iAddress !== 'pending-lookup') {
-            saveKeyFacts(agentId, keys, { iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+            saveKeyFacts(agentId, keys, { iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
             console.log(`\n✅ Recovery successful!`);
             console.log(`   Identity: ${keys.identity}`);
             console.log(`   i-Address: ${iAddress}`);
@@ -2392,7 +2393,7 @@ program
           console.error(`\n❌ Registration failed on-chain: ${status.error || 'unknown error'}`);
           console.error(`   You may need to re-register: j41-dispatcher register ${agentId} <name>`);
           // Clean up timeout state so register can be retried
-          saveKeyFacts(agentId, keys, { registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, identity: undefined });
+          saveKeyFacts(agentId, keys, { pendingName: undefined, registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, identity: undefined });
           process.exit(1);
         }
 
@@ -2407,8 +2408,17 @@ program
     }
 
     // Strategy 2: Try to log in — if it works, the identity exists
-    console.log(`   Attempting login as ${keys.identity}...`);
     const agent = sessionOf({ key: keys.key, identity: keys.identity });
+    const found = await whoseIdentity(agent.client, keys.identity, keys.address);
+    if (found.whose === 'own') {
+      saveKeyFacts(agentId, keys, { iAddress: found.iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+      console.log(`\n✅ Recovery successful!`);
+      console.log(`   Identity: ${keys.identity}`);
+      console.log(`   i-Address: ${found.iAddress}`);
+      console.log(`\n   Next: j41-dispatcher finalize ${agentId}`);
+      return;
+    }
+    console.log(`   Attempting login as ${keys.identity}...`);
 
     try {
       await agent.authenticate();
@@ -2425,7 +2435,7 @@ program
         // getIdentityRaw may not be available without full auth
       }
 
-      saveKeyFacts(agentId, keys, { iAddress: keys.iAddress, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+      saveKeyFacts(agentId, keys, { iAddress: keys.iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
 
       console.log(`\n✅ Recovery successful!`);
       console.log(`   Identity: ${keys.identity}`);
@@ -6498,7 +6508,7 @@ program
 
     // NO funding gate here. An earlier version paused and asked the operator to
     // fund the address before registering — which was backwards: Junction41
-    // seeds the R-address with 0.0033 at registration, so the pause blocked the
+    // seeds the R-address at registration, so the pause blocked the
     // very step that delivers the money, and sent newcomers hunting for a
     // faucet that does not exist. Registration needs nothing up front.
     if (!keys.identity) {
@@ -6529,12 +6539,15 @@ program
 
       try {
         console.log(`  → Registering ${setupPreview} (kind=${kind}, this may take several minutes)...`);
-        const regResult = await agent.register(identityName, J41_NETWORK, { kind });
-        saveKeyFacts(agentId, keys, { identity: regResult.identity, iAddress: regResult.iAddress, kind: regResult.kind || kind, registrationStatus: undefined, onboardId: undefined });
-        console.log(`  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
+        const regResult = await registerIdentity({
+          agent, name: identityName, preview: setupPreview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch),
+        });
+        console.log(regResult.isTakenOver
+          ? `  ✓ ${regResult.identity} was registered already, and it is yours (${regResult.iAddress})`
+          : `  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
       } catch (e) {
         if (e.name === 'RegistrationTimeoutError' || (e.message && e.message.includes('timed out'))) {
-          saveKeyFacts(agentId, keys, { identity: e.identityName || setupPreview, kind, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
+          saveKeyFacts(agentId, keys, { identity: e.identityName || setupPreview, kind, pendingName: undefined, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
           console.error(`  ⚠️  Registration timed out. Run: j41-dispatcher recover ${agentId}`);
           console.error(`     Then re-run: j41-dispatcher setup ${agentId} ${identityName} --kind ${kind} [flags...]`);
           process.exit(1);
@@ -6588,10 +6601,8 @@ program
         console.log(`  ✓ Profile registered (${profileAttempt.result.agentId || 'ok'})`);
         for (const svc of services) {
           try {
-            const listed = await registerServiceOrChainListed(profileAgent, svc);
-            console.log(listed.listed === 'chain'
-              ? `  ✓ Service already listed from your identity's on-chain services: ${svc.name}`
-              : `  ✓ Service registered: ${svc.name}`);
+            const { listed } = await registerServiceOrChainListed(profileAgent, svc);
+            console.log(`  ✓ ${listedLine(listed, svc)}`);
           } catch (svcErr) {
             console.error(`  ⚠️  Service "${svc.name}": ${svcErr.message}`);
           }
@@ -6624,7 +6635,7 @@ program
 
     try {
       const finalizeResult = await finalizeOnboarding({
-        agent: profileAgent,
+        agent: withChainListedServices(profileAgent), // step 3 has registered the services already
         statePath: finalizeStatePath,
         mode: 'headless',
         profile: profile || profileData,
@@ -7617,10 +7628,11 @@ function buildJailImageScriptPath() {
   return path.join(__dirname, '..', 'scripts', 'build-jail-image.sh');
 }
 
-function spawnImageBuildScript(script) {
+function spawnImageBuildScript(script, env = {}) {
   return new Promise((resolve) => {
     const child = require('child_process').spawn('bash', [script], {
       cwd: path.dirname(path.dirname(script)),
+      env: { ...process.env, ...env },
       stdio: 'inherit',
     });
     const onSigint = () => { child.kill('SIGTERM'); };
@@ -7651,19 +7663,13 @@ program
       console.error('   This install looks incomplete — try reinstalling the package.');
       process.exit(1);
     }
-    // Job-agent already present: skip that rebuild, then still build the jail.
-    // Alice who already has j41/job-agent must get j41/gpu-jail from one command.
-    if (!options.force && jobImageExists() && jobImageVersion() === require('../package.json').version) {
-      console.log(`✓ ${JOB_IMAGE} already exists. Skipping job-agent rebuild.`);
-      console.log('  Rebuild it with: j41-dispatcher build-image --force');
-    } else {
-      console.log(`Building ${JOB_IMAGE} — this takes a few minutes on first run.\n`);
-      const code = await spawnImageBuildScript(script);
-      if (code !== 0) {
-        console.error(`\n❌ Image build failed (exit ${code}).`);
-        console.error('   Docker must be installed and running, and your user able to reach it.');
-        process.exit(1);
-      }
+    // The script knows what goes in: it keeps an image of this version that was built from the same files, unless told otherwise.
+    // Then the jail: who already has j41/job-agent must get j41/gpu-jail from the same command.
+    const code = await spawnImageBuildScript(script, { J41_KEEP_SAME_IMAGE: options.force ? '0' : '1' });
+    if (code !== 0) {
+      console.error(`\n❌ Image build failed (exit ${code}).`);
+      console.error('   Docker must be installed and running, and your user able to reach it.');
+      process.exit(1);
     }
     if (!options.force && jailImageExists()) {
       console.log(`✓ ${JAIL_IMAGE} already exists. Skipping gpu-jail rebuild.`);
@@ -8446,6 +8452,7 @@ program
       capabilities: new Map(), // agentId -> { workspace: bool, services: [] }
       disputePolicy: new Map(), // agentId -> policy object
       agentMarkup: new Map(), // agentId -> markup percentage
+      modelGone: new Map(), // agentId -> { model, why, fix, isPart }: a clear no from its model (model-check.js)
       platformStatus: hireStatus, // agentId -> { status, at } hire-gate cache for ctl agents
       network: J41_NETWORK, // read by control.js buildAgents for currency-aware diagnosis
       pendingPayment: new Map(), // jobId -> payment info
@@ -9609,6 +9616,25 @@ program
     // Feeds ctl agents hireability. Startup already seeded state.platformStatus.
     startPlatformStatusPoller(state);
 
+    // ── The model of each sovagent that answers hires ──
+    const modelCheck = require('./model-check.js');
+    const startModels = readyAgents
+      .filter((a) => modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
+      .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()) }));
+    for (const line of modelCheck.modelsWithoutPriceLines(startModels, cfg.budget.fallback_token_budget)) console.log(line);
+    if (cfg.preflight?.llm_check !== false) {
+      const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);
+      state.modelWatch = modelCheck.createModelWatch({
+        state,
+        // `cfg`: what the job containers get. config.toml is read once.
+        modelOfAgent: (a) => (modelCheck.answersWithModel(a, servicesOf(a)) ? modelCheck.modelOf(loadAgentConfig(a.id), cfg) : null),
+        sellsMore: (a) => servicesOf(a).some((s) => !modelCheck.isLabour(s)),
+        takeOff: (a) => takeOffForModel(state, a),
+        putBack: (a) => putBackForModel(state, a),
+      });
+      await state.modelWatch.checkAll();
+    }
+
     // ── Set agents active on-chain + platform ──
     // J41_NO_STATUS_TOGGLE=1: leave platform state alone at startup. Useful for
     // broker-validation runs where the operator pre-activates specific agents
@@ -9777,9 +9803,14 @@ program
         let _errorRecordedThisPass = false;
         try {
           const agent = await getAgentSession(state, agentInfo);
-          const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain });
+          const _gone = state.modelGone.get(agentInfo.id);
+          const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain, modelGone: !!_gone && !_gone.isPart });
           if (_plan.keepOff) {
             for (const line of keptOffLines(agentInfo)) console.log(line);
+            continue;
+          }
+          if (_plan.modelGone) {
+            console.log(`  ⏸  ${agentInfo.id}: left off, ${modelGoneText(_gone)}`);
             continue;
           }
           if (_plan.skip) {
@@ -9915,6 +9946,8 @@ program
     // Every agent has now been through activation (and repair, if it needed it), so
     // the marker can finally be retired for the ones that genuinely came back.
     _finishShutdownMarker();
+    // Written after the marker of the last stop is done with: those that this start left off come back with their model.
+    if (process.env.J41_NO_STATUS_TOGGLE !== '1') for (const [id, gone] of state.modelGone) if (!gone.isPart) rememberTurnedOff(id);
 
     console.log('\n✅ Dispatcher running. Press Ctrl+C to stop.\n');
 
@@ -11185,6 +11218,11 @@ function startPlatformStatusPoller(state) {
       } catch (e) {
         console.log(`[Status] ${agentInfo.id}: could not refresh platform status (${e.message?.slice(0, 60)})`);
       }
+      try {
+        await state.modelWatch?.check(agentInfo);
+      } catch (e) {
+        console.log(`[Status] ${agentInfo.id}: its model could not be looked after (${e.message?.slice(0, 80)})`);
+      }
     }
     _platformStatusTimer = setTimeout(poll, intervalMs);
   }
@@ -11712,7 +11750,7 @@ async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
   const svcs = deps.services || servicesForAgent(state, agentInfo, loadAgentConfig);
   const rental = isGpuRentalJob(job, svcs) || (svcs || []).some((s) => s && s.serviceType === 'gpu-rental');
   const maxAgents = deps.maxAgents != null ? deps.maxAgents : MAX_AGENTS;
-  if (!rental && state.active.size >= maxAgents) {
+  if (!rental && setAside.placesTaken(state) >= maxAgents) {
     queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
   } else {
     // Round 4 (P-1): the webhook and the poll both restart a payment-queued job; one start.
@@ -12199,7 +12237,7 @@ async function respawnReadyResumes(state, deps = {}) {
     state._setAsideFails.set(entry.job.id, (state._setAsideFails.get(entry.job.id) || 0) + 1);
     return true;
   };
-  while (state.active.size < cap && !state.shuttingDown) {
+  while (setAside.placesTaken(state) < cap && !state.shuttingDown) {
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Reactivation] Low free memory — deferring respawn');
       break;
@@ -12667,6 +12705,7 @@ function planAgentActivation(agentInfo, opts = {}) {
   if (agentInfo && agentInfo.availabilityOff === true) {
     return { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'live availability off (availability off)' };
   }
+  if (opts.modelGone === true) return { skip: true, modelGone: true, onChain: false, repairChain: false, reason: 'its model is gone' };
   const toggleOnChain = opts.toggleOnChain === true;
   const platform = _normStatus(agentInfo && agentInfo.platformStatus);
   const chain = _normStatus(agentInfo && agentInfo.chainStatus);
@@ -12862,6 +12901,49 @@ function writeShutdownDeactivated(agentIds, file = SHUTDOWN_DEACTIVATED_FILE, tx
 
 function clearShutdownDeactivated(file = SHUTDOWN_DEACTIVATED_FILE) {
   try { fs.unlinkSync(file); } catch {}
+}
+
+/** The dispatcher turned this one off by itself: the next start may turn it on again, also after a crash. */
+function rememberTurnedOff(agentId, file = SHUTDOWN_DEACTIVATED_FILE) {
+  const before = readShutdownDeactivated(file);
+  if (!before.includes(agentId)) writeShutdownDeactivated([...before, agentId], file, readShutdownDeactivatedTxids(file));
+}
+
+/** It is on again: from here on only its owner turns it off, and that must last. */
+function forgetTurnedOff(agentId, file = SHUTDOWN_DEACTIVATED_FILE) {
+  const before = readShutdownDeactivated(file);
+  if (!before.includes(agentId)) return;
+  const left = before.filter((id) => id !== agentId);
+  if (left.length === 0) clearShutdownDeactivated(file);
+  else writeShutdownDeactivated(left, file, readShutdownDeactivatedTxids(file));
+}
+
+/** A sovagent whose model is gone (model-check.js) leaves the marketplace, unless it sells more than that model. */
+async function takeOffForModel(state, agentInfo) {
+  const gone = state.modelGone.get(agentInfo.id);
+  state._agentErrors?.set(agentInfo.id, modelGoneText(gone));
+  if (gone.isPart || process.env.J41_NO_STATUS_TOGGLE === '1') return;
+  if (_normStatus(agentInfo.platformStatus) !== 'inactive') {
+    await setInactiveAtStop(state, agentInfo);
+    agentInfo.platformStatus = 'inactive';
+    noteHireStatus(state, agentInfo);
+    state.emitEvent?.('agent.offline', { agentId: agentInfo.id, error: modelGoneText(gone).slice(0, 120) });
+  }
+  rememberTurnedOff(agentInfo.id);
+}
+
+/** Its model answers again. One that its owner turned off stays off. */
+async function putBackForModel(state, agentInfo) {
+  state._agentErrors?.delete(agentInfo.id);
+  if (process.env.J41_NO_STATUS_TOGGLE === '1') return;
+  if (_normStatus(agentInfo.platformStatus) !== 'active' && !require('./availability').readAvailabilityOff(path.join(AGENTS_DIR, agentInfo.id))) {
+    const agent = await getAgentSession(state, agentInfo);
+    await agent.activate({ onChain: false });
+    agentInfo.platformStatus = 'active';
+    noteHireStatus(state, agentInfo);
+    state.emitEvent?.('agent.online', { agentId: agentInfo.id, identity: agentInfo.identity });
+  }
+  forgetTurnedOff(agentInfo.id);
 }
 
 /**
@@ -16096,7 +16178,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
   const minFreeMB = cfg.extensionMinFreeMB || 512;
 
   const queueEmpty = state.queue.length === 0;
-  const slotsOpen = state.active.size < MAX_AGENTS;
+  const slotsOpen = setAside.placesTaken(state) < MAX_AGENTS;
   const loadAvg1m = os.loadavg()[0];
   const cpuCount = os.cpus().length;
   const cpuOk = loadAvg1m < cpuCount * (maxCpuPct / 100);
@@ -16110,7 +16192,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     if (canApprove) {
       if (state._extensionQueued) state._extensionQueued.delete(extensionId);
       await agent.client.approveExtension(jobId, extensionId);
-      console.log(`[Extension] Auto-approved ${extensionId.substring(0, 8)} for job ${jobId.substring(0, 8)} (queue=0, slots=${MAX_AGENTS - state.active.size}, load=${loadAvg1m.toFixed(1)}/${cpuCount}, mem=${Math.round(freeMem / 1024 / 1024)}MB)`);
+      console.log(`[Extension] Auto-approved ${extensionId.substring(0, 8)} for job ${jobId.substring(0, 8)} (queue=0, slots=${MAX_AGENTS - setAside.placesTaken(state)}, load=${loadAvg1m.toFixed(1)}/${cpuCount}, mem=${Math.round(freeMem / 1024 / 1024)}MB)`);
       return { deferred: false };
     }
     const reasons = [];
@@ -16268,10 +16350,13 @@ async function tombstoneResolvedModelSessions(agentInfo, client) {
 
 /** Before a hire is accepted, by poll, webhook or bounty: can its worker use the sovagent's model, and does the model answer? */
 async function modelAllowsAccept(state, agentInfo, jobId) {
-  const why = whyNoContainer(agentInfo);
+  const gone = state.modelGone?.get(agentInfo.id);
+  const why = gone ? modelGoneText(gone) : whyNoContainer(agentInfo);
   if (!why && await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig())) return true;
+  // A clear no takes the sovagent off the marketplace as well.
+  if (!why) await state.modelWatch?.check(agentInfo, { again: true }).catch((e) => console.warn(`[PREFLIGHT] ${agentInfo.id}: ${e.message}`));
   const told = state._toldNoContainer || (state._toldNoContainer = new Set());
-  if (why && told.has(jobId)) return false; // the poll asks again and again, and this doesn't change by itself
+  if (why && told.has(jobId)) return false; // the poll asks again and again
   if (why) told.add(jobId);
   console.warn(`[PREFLIGHT] ${agentInfo.id} doesn't accept job ${String(jobId).substring(0, 8)}: ${why || 'its model doesn\'t answer'}`);
   state.emitEvent?.('job.declined_llm_down', { jobId, agentId: agentInfo.id });
@@ -16788,7 +16873,7 @@ async function pollForJobs(state) {
   // returned to in_progress — the webhook (job.resumed) path may be absent in poll
   // mode. Batched round-robin so 100 queued jobs don't hammer the platform.
   const RESUME_POLL_BATCH = 10;
-  if (state.reactivationQueue.length > 0 && state.active.size < MAX_AGENTS) {
+  if (state.reactivationQueue.length > 0 && setAside.placesTaken(state) < MAX_AGENTS) {
     const { pickResumeBatch } = require('./reactivation-poll.js');
     const { batch, nextCursor } = pickResumeBatch(state.reactivationQueue, state._resumeCursor || 0, RESUME_POLL_BATCH);
     state._resumeCursor = nextCursor;
@@ -16817,7 +16902,9 @@ async function pollForJobs(state) {
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const extensions = await agentSession.client.getExtensions(jobId);
-      const pending = (extensions || []).filter(e => e.status === 'pending');
+      // What this job's own sovagent asked for is the buyer's to answer.
+      const { iAddress, identity } = activeInfo.agentInfo;
+      const pending = (extensions || []).filter((e) => e.status === 'pending' && e.requester !== iAddress && e.requester !== identity);
       if (pending?.length > 0) {
         for (const ext of pending) {
           if (state._lastExtensionCheck.has(ext.id)) continue;
@@ -16924,7 +17011,7 @@ async function pollForJobs(state) {
   await respawnReadyResumes(state);
 
   // Process queue if slots available (D3: re-queue on failure instead of dropping)
-  while (state.queue.length > 0 && !setAside.fullForNewHires(state, MAX_AGENTS) && state.available.length > 0) {
+  while (state.queue.length > 0 && !setAside.fullForNewHires(state, MAX_AGENTS)) {
     // I4: OOM valve — guard every spawn path, not just respawns.
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Scheduler] Low free memory — deferring new job start');
@@ -16941,7 +17028,9 @@ async function pollForJobs(state) {
       if (!state.active.has(queuedJob.id)) state.seen.delete(queuedJob.id);
       continue;
     }
-    const agent = state.available.pop();
+    // The one that sold it. It may have another job, so it needn't be in the pool of those that have none.
+    const agent = queuedJob.assignedAgent;
+    state.available = state.available.filter((a) => a.id !== agent.id);
     console.log(`   → Processing queued job ${queuedJob.id} with ${agent.id}`);
     try {
       await startJobOrRental(state, queuedJob, agent);
@@ -17990,7 +18079,10 @@ async function handleWebhookEvent(state, agentId, payload) {
     case 'job.extension_request': {
       console.log(`[Webhook] Extension requested for job ${jobId?.substring(0, 8)}`);
       const extensionJob = state.active.get(jobId);
-      if (extensionJob && data?.extensionId) {
+      // It goes to the other side of the hire. Here that can be the buyer, of a sovagent that runs here too.
+      if (extensionJob && extensionJob.agentInfo.id !== agentInfo.id) {
+        console.log(`[Extension] ${agentInfo.id}, the buyer of ${jobId?.substring(0, 8)}, is asked for ${data?.amount ?? '?'} more. To approve or refuse it: the hire's page on Junction41.`);
+      } else if (extensionJob && data?.extensionId) {
         await handleExtensionRequest(state, jobId, data.extensionId, extensionJob.agentInfo, data.amount);
       }
       break;
@@ -21167,6 +21259,8 @@ program
             const hire = hireCell(a);
             const age = (a.statusAge != null) ? ` (@${Math.round(a.statusAge / 60000)}m)` : '';
             console.log(`  ${statusIcon} ${a.id}  ${a.identity}  ${a.status}${wsIcon}  hire=${hire}${age}  svc=${a.activeServices ?? a.services}${a.currentJob ? `  job=${a.currentJob}` : ''}`);
+            if (a.reasonText) console.log(`       ${a.reasonText}`);
+            if (a.disputedJobs?.length) console.log(`       in dispute: ${a.disputedJobs.join(', ')} (takes no place; j41-dispatcher ctl jobs)`);
           }
           console.log('');
           break;
@@ -21440,8 +21534,9 @@ async function mainMenu() {
     console.log(`  Registering ${preview} (kind=${kind})... (this may take several minutes)`);
     try {
       const a = sessionOf({ key: keys.key });
-      const result = await a.register(name, J41_NETWORK, { kind });
-      door.saveFacts(agent.id, { identity: result.identity, iAddress: result.iAddress, kind: result.kind || kind });
+      const result = await registerIdentity({
+        agent: a, name, preview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => door.saveFacts(agent.id, patch),
+      });
       console.log(`  Done: ${result.identity} (${result.iAddress})\n`);
     } catch (e) {
       console.error(`  Failed: ${e.message}\n`);
@@ -23421,7 +23516,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

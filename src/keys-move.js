@@ -9,7 +9,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { Transaction, networks } = require('@bitgo/utxo-lib');
+const { Transaction, networks } = require('./verus-utxo-lib');
 const { formOf, fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { MAX_IDENTITY_BYTES, moveToNewKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { decodeIdentityScriptHex, identityInTx, openValue, verifyIdentityWrite, MULTIMAPREMOVE_KEY } = require('./identity-update');

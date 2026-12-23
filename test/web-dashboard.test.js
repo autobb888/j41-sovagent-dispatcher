@@ -967,7 +967,7 @@ test('an event stream sends nothing once its session is signed out or expired: c
 
 test('the status panel labels the real /v1/status keys: no raw key reaches the page', () => {
   const { buildStatus } = require('../src/control');
-  const state = { agents: [{ id: 'a1' }, { id: 'a2' }], available: [{ id: 'a1' }], active: new Map([['j', {}]]), queue: [], seen: new Map(), capabilities: new Map(), _agentErrors: new Map(), _containerCrashes: new Map() };
+  const state = { agents: [{ id: 'a1' }, { id: 'a2' }], available: [{ id: 'a1' }], active: new Map([['j', { agentId: 'a2' }]]), queue: [], seen: new Map(), capabilities: new Map(), _agentErrors: new Map(), _containerCrashes: new Map() };
   const real = buildStatus(state, Date.now() - 90_000);
   const dom = app.toDom(fakeDoc(), app.renderJobs({ active: [], queue: 0 }, real));
   const text = textsOf(dom);

@@ -6,11 +6,9 @@
  * A key has an old name and a new one on testnet, and only a new one on mainnet. An identity is read under both. It is written
  * under the names it has: another program that writes on it may know only the old ones. A key is called by its new name here
  * (`listing.status`), without the owner in front.
- *
- * The job image has this file, for identity-update.js: it needs only the SDK.
  */
 const { KEY_ROWS, KeyNameError, formOf, fullKeyName, keyAddress, readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
-const { DEFAULT_VERUS_CHAINID } = require('verus-typescript-primitives/dist/constants/pbaas.js');
+const { DEFAULT_VERUS_CHAINID } = require('./verus-primitives');
 const { PARENT_KEYS, VDXF_KEYS, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
 /** What Junction41 lists at /v1/version once it reads the new names. Before that, whatever stands under them is lost to it. */

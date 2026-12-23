@@ -493,7 +493,8 @@ test('more orders than a poll can look at: each has its turn, the one that waits
     'seen before': (s, id) => s.state.seen.set(id, 1),
     'awaited for payment': (s, id) => s.state.pendingPayment.set(id, { accepted: true }),
     'at work': (s, id) => s.state.active.set(id, { agentInfo: s.agent }),
-    'in the queue': (s, id) => s.state.queue.push({ id }),
+    // Orders only stay in the queue while every place is taken.
+    'in the queue': (s, id) => { s.state.queue.push({ id, assignedAgent: s.agent }); s.state.active.set(`other-${id}`, { agentInfo: s.agent, agentId: s.agent.id }); },
     'a sale that is being answered': (s, id) => s.sales.open.add(id),
   })) {
     const s = setUp([KNOWN['Junction41 says so'].make(), ...Array.from({ length: 50 }, () => KNOWN['Junction41 says so'].make())]);

@@ -63,7 +63,8 @@ test('LISTING_KINDS includes model', () => {
 
 test('register and setup CLI accept --kind', () => {
   assert.match(CLI, /\.option\('--kind <kind>'/);
-  assert.match(CLI, /register\(identityName,\s*J41_NETWORK,\s*\{\s*kind/);
+  assert.equal(CLI.match(/registerIdentity\(\{\s*agent, name: identityName, preview(: \w+)?, kind,/g).length, 2);
+  assert.match(fs.readFileSync(path.join(__dirname, '../src/register-identity.js'), 'utf8'), /agent\.register\(name, network, \{ kind \}\)/);
   assert.match(CLI, /agent, compute, data, or model/);
 });
 

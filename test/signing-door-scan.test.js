@@ -72,6 +72,7 @@ const NAMED = [
   { file: 'src/job-agent.js', line: "const { createJobSigner } = require('./job-signer.js');", reason: LOCAL },
   { file: 'src/job-agent.js', line: 'return createJobSigner({', reason: LOCAL },
   { file: 'src/job-agent.js', line: '? createJobSigner({ channelClient: makeSignChannelClient(), brokerEnabled: true })', reason: HOST_SIGNS },
+  { file: 'scripts/check-package-inside.js', reason: 'makes a key of its own for each run and signs an update that nobody sends' },
   { file: 'scripts/pay-jobs.js', line: 'const WIF = process.env.J41_WIF;', reason: 'pays with the key in its own environment, which belongs to no sovagent of this dispatcher' },
 ];
 

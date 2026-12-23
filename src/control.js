@@ -21,7 +21,7 @@ const { listUnreadableSessions } = require('./session-allowance');
 const { readRefundLedger } = require('./refund-ledger.js');
 const { listBlockedLocks } = require('./steal-gate.js');
 const { sendHistoryUnserializedWrites } = require('./spend-policy.js');
-const { listSetAside } = require('./set-aside.js');
+const { listSetAside, waitsOnDispute } = require('./set-aside.js');
 
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
 
@@ -228,7 +228,7 @@ function attachControlHandlers(server, state, handlers) {
         `# HELP j41_jobs_queue Queued jobs waiting for slots`,
         `j41_jobs_queue ${state.queue.length}`,
         `# HELP j41_agents_available Available agent slots`,
-        `j41_agents_available ${state.available.length}`,
+        `j41_agents_available ${availableAgents(state)}`,
         `# HELP j41_jobs_seen_total Total jobs seen (lifetime)`,
         `j41_jobs_seen_total ${state.seen.size}`,
         '',
@@ -293,18 +293,27 @@ function attachControlHandlers(server, state, handlers) {
 /** The orders for datasets that can't be answered yet, and what each waits for. It is tried again by itself. */
 const salesWaiting = (state) => (state.datasetSales ? state.datasetSales.waiting() : []);
 
+/** What a sovagent works on now: { job: [jobId, row] or undefined, disputed: [jobId] }. A job that waits on a dispute is no work. */
+function workOf(state, agentId) {
+  const own = [...state.active].filter(([, v]) => v.agentId === agentId);
+  return { job: own.find(([jobId]) => !waitsOnDispute(state, jobId)), disputed: own.filter(([jobId]) => waitsOnDispute(state, jobId)).map(([jobId]) => jobId) };
+}
+
+const availableAgents = (state) => state.agents.filter((a) => !workOf(state, a.id).job).length;
+
 function buildStatus(state, startedAt) {
   const uptimeMs = Date.now() - startedAt;
   const uptimeMin = Math.floor(uptimeMs / 60000);
   const uptimeHr = Math.floor(uptimeMin / 60);
   const uptime = uptimeHr > 0 ? `${uptimeHr}h ${uptimeMin % 60}m` : `${uptimeMin}m`;
+  const available = availableAgents(state);
   return {
     uptime,
     uptimeMs,
     agents: {
       total: state.agents.length,
-      available: state.available.length,
-      busy: state.agents.length - state.available.length,
+      available,
+      busy: state.agents.length - available,
     },
     active: state.active.size,
     queue: state.queue.length,
@@ -358,7 +367,7 @@ function buildJob(state, jobId) {
 function buildAgents(state) {
   const { diagnoseAgent } = require('./agent-status.js');
   const agents = state.agents.map((a) => {
-    const busy = [...state.active.values()].find(v => v.agentId === a.id);
+    const { job: busy, disputed } = workOf(state, a.id);
     const caps = state.capabilities && state.capabilities.get(a.id);
     // Real platform/chain hire-gate cache (id -> { status, at }), maintained by
     // the status poller. Missing entry stays a null verdict — never a false
@@ -369,17 +378,21 @@ function buildAgents(state) {
     const diag = ps
       ? diagnoseAgent({ platformStatus: ps.status, network: state.network, services: svcs, isApiEndpoint })
       : null;
+    const gone = state.modelGone && state.modelGone.get(a.id);
+    const isHeld = !!gone && !gone.isPart;
     return {
       id: a.id,
       identity: a.identity,
       status: busy ? 'busy' : 'available',
       workspace: caps?.workspace || false,
       services: caps?.services?.length || 0,
-      currentJob: busy ? [...state.active.entries()].find(([, v]) => v.agentId === a.id)?.[0]?.substring(0, 8) : null,
+      currentJob: busy ? busy[0].substring(0, 8) : null,
+      disputedJobs: disputed.map((jobId) => jobId.substring(0, 8)),
       platformStatus: ps ? ps.status : null,
       statusAge: ps ? (Date.now() - ps.at) : null,
-      hireable: diag ? diag.hireable : null,
-      reason: (diag && diag.blockers[0]) ? diag.blockers[0].code : null,
+      hireable: isHeld ? false : (diag ? diag.hireable : null),
+      reason: isHeld ? 'model_gone' : ((diag && diag.blockers[0]) ? diag.blockers[0].code : null),
+      reasonText: gone ? require('./model-check.js').modelGoneText(gone) : null,
       activeServices: svcs.filter(s => s && s.status === 'active').length,
     };
   });
@@ -593,7 +606,7 @@ function buildHealthDocument(state, startedAt) {
   const now = Date.now();
 
   const agents = state.agents.map((a) => {
-    const busyEntry = [...state.active.entries()].find(([, v]) => v.agentId === a.id);
+    const { job: busyEntry } = workOf(state, a.id);
     return {
       id: a.id,
       identity: a.identity || null,
@@ -720,11 +733,11 @@ function buildHealthDocument(state, startedAt) {
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
     queue: state.queue.length,
-    available: state.available.length,
+    available: availableAgents(state),
     summary: {
       agents_total: state.agents.length,
       agents_busy: agentsBusy,
-      agents_available: state.available.length,
+      agents_available: availableAgents(state),
       containers_total: containers.length,
       containers_unhealthy: containersUnhealthy,
       fee_tanks_empty: feeTanksEmpty,
@@ -880,7 +893,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
         capacity: {
           maxSlots: state.agents.length,
           active: state.active.size,
-          available: state.available.length,
+          available: availableAgents(state),
           headroom: `${Math.round((1 - loadAvg[0] / cpus.length) * 100)}% CPU, ${Math.round(freeMem / 1024 / 1024)}MB RAM free`,
         },
       };

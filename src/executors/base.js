@@ -22,7 +22,10 @@ class Executor {
     this._onBudgetWarning = null;     // callback(usage, budget)
     this._exhaustedAt = null;         // ms epoch of crossing into exhaustion
     this._extensionRequested = false; // an extension ask is in flight (re-armed by increaseBudget)
-    this._budgetDelivered = false;    // true once deliver-on-budget has fired (guards deliver-once)
+    this._extensionRefused = false;   // Junction41 takes no extension for this hire as it is (re-armed by increaseBudget)
+    this._budgetGateHit = false;      // the last handleMessage stopped at the budget: what it returned is no answer
+    this._stoppedLoop = null;         // where a tool loop stopped at the budget: { given, messages, round, calls }
+    this.onBudgetRaised = null;       // called when there are more tokens
   }
 
   /** Accumulate token usage from an LLM API response's usage object */
@@ -60,6 +63,7 @@ class Executor {
     this._budgetWarningFired = false;
     this._exhaustedAt = null;
     this._extensionRequested = false;
+    this._extensionRefused = false;
   }
 
   increaseBudget(additionalTokens) {
@@ -68,8 +72,21 @@ class Executor {
       // Re-arm edge-triggered state so a second overrun asks again (audit fix #5)
       this._budgetWarningFired = false;
       this._extensionRequested = false;
-      if (!this.isBudgetExhausted()) this._exhaustedAt = null;
+      this._extensionRefused = false;
+      // Still used up: the buyer has just paid, so the wait for the rest starts now and not when the budget first ran out.
+      this._exhaustedAt = this.isBudgetExhausted() ? Date.now() : null;
+      if (this.onBudgetRaised) this.onBudgetRaised();
     }
+  }
+
+  /**
+   * A tool loop that the budget stopped goes on where it was when the same message is given again: its tools don't run twice, and
+   * what the buyer paid for more isn't spent on repeating. Any other message starts from the beginning.
+   */
+  _takeStoppedLoop(given) {
+    const stopped = this._stoppedLoop;
+    this._stoppedLoop = null;
+    return stopped && stopped.given === given ? stopped : null;
   }
 
   // Payment integrity 3.6: a paid extension was reversed; take its tokens back.
@@ -97,24 +114,9 @@ class Executor {
   }
 
   /**
-   * True the first time budget is exhausted and not yet delivered.
-   * After markBudgetDelivered() it stays false — deliver-once invariant.
-   */
-  shouldDeliverOnBudget() {
-    return this.isBudgetExhausted() && !this._budgetDelivered;
-  }
-
-  /** Mark that partial-delivery on budget exhaustion has already occurred. */
-  markBudgetDelivered() {
-    this._budgetDelivered = true;
-  }
-
-  /**
-   * Honest status line for the buyer on budget exhaustion. States only what
-   * actually happens next (partial delivery). Must NOT claim a budget-extension
-   * request — no such request is made (there is no approval path), and narrating
-   * a mechanism that doesn't exist is exactly the "agents describe things they
-   * cannot do" failure. Behaviour: handleBudgetDelivery delivers the work so far.
+   * What handleMessage returns when the budget has no room for a call. It is no
+   * answer (`_budgetGateHit`): in a hire the worker holds the message until there
+   * is room (budget-wait.js) and doesn't post this; a rework falls back.
    */
   budgetExhaustedMessage() {
     const used = this._tokenUsage.totalTokens;

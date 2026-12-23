@@ -20,7 +20,10 @@ async function probeLLM(llmConfig, opts = {}) {
       method: 'POST', headers, signal: controller.signal,
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, temperature: 0 }),
     });
-    return { ok: !!res.ok, latencyMs: Date.now() - start, status: res.status ?? null, error: res.ok ? null : `http ${res.status}` };
+    // What the model's server says about a refusal: some answer 400 for a model that they don't have (any more).
+    let detail = '';
+    if (!res.ok) { try { detail = String(await res.text()).slice(0, 2000); } catch { /* the status says it */ } }
+    return { ok: !!res.ok, latencyMs: Date.now() - start, status: res.status ?? null, error: res.ok ? null : `http ${res.status}`, detail };
   } catch (e) {
     return { ok: false, latencyMs: Date.now() - start, status: null, error: e && e.message ? e.message : String(e) };
   } finally {

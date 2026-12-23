@@ -33,6 +33,8 @@ jobs:
       # existing test script runs.
       - run: node --check src/*.js src/executors/*.js
 
+      # As a stranger installs it: npm, without yarn.lock
+      - run: node scripts/check-package.js
       - run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

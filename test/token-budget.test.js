@@ -117,7 +117,7 @@ test('deepseek-v4.1-flash is priced as deepseek-v3, not as o3', () => {
   assert.ok(flash.tokens > 10000);
 });
 
-test('initialTokenBudget treats unknown models as the most expensive (fewest tokens)', () => {
+test('initialTokenBudget: a large payment for an unknown model buys what it would buy of the most expensive one', () => {
   const env = envWithRate(0.5);
   const unknown = initialTokenBudget({ model: 'mystery-model-9000', amountVrsc: 10 }, env);
   const expensive = mostExpensiveModelCost();

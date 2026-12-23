@@ -30,6 +30,9 @@ const MIN_TOKEN_BUDGET = 1000;
 // floor for the marketplace; live-rate jobs are priced via vrscToUsd as usual.
 const FALLBACK_MIN_VRSC = 0.01;
 
+// Junction41 refuses an extension of less (MIN_EXTENSION_AMOUNT there).
+const MIN_EXTENSION_VRSC = 0.001;
+
 // Defaults for the env-tunable knobs (host forwards config.toml [budget]
 // values as these env vars; see buildContainerEnv in cli.js).
 // 30 min (pre-live pass, change A): the platform's live rate is a mainnet basket
@@ -52,8 +55,8 @@ const DEFAULT_MARKUP_PERCENT = 15;
 
 // Provider-prefixed or vendor-specific model ids → SDK pricing-table ids.
 // Prefixes (anthropic/, moonshotai/, …) are stripped before lookup, so only
-// the bare id needs an entry here. Unknown ids fall back to the most
-// expensive table entry (conservative: grants the fewest tokens).
+// the bare id needs an entry here. An id that isn't in the table gets the
+// fallback budget (see initialTokenBudget).
 const MODEL_ALIASES = {
   'claude-opus-4-6': 'claude-opus-4.6',
   'claude-sonnet-4-6': 'claude-sonnet-4.6',
@@ -100,9 +103,9 @@ function getModelCost(model) {
 }
 
 /**
- * The most expensive model in the table by blended per-token rate.
- * Used as the fail-closed stand-in for unknown models: assuming the
- * priciest model grants the fewest tokens per VRSC.
+ * The most expensive model in the table by blended per-token rate. For a model
+ * that isn't in the table: a payment that buys more of this one than the
+ * fallback budget holds gets that much (initialTokenBudget).
  */
 function mostExpensiveModelCost() {
   const table = loadCostTable();
@@ -225,9 +228,11 @@ function vrscToUsd(amountVrsc, env = process.env) {
 /**
  * Derive the initial token budget for a job from its payment.
  *
- * Always returns a finite integer ≥ MIN_TOKEN_BUDGET — when the rate or
- * model is unavailable the configurable fallback budget applies, so a job
- * can never run unmetered (audit fix #2).
+ * Always returns a finite integer ≥ MIN_TOKEN_BUDGET — when the rate is
+ * unavailable, or the model isn't in the price table, the configurable fallback
+ * budget applies, so a job can never run unmetered (audit fix #2). An unknown
+ * model isn't priced as the most expensive one: that made a hire of 0.05 a
+ * 1200-token budget (2.40.0). It is only the floor for a large payment.
  */
 function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.env) {
   const fullFallback = Math.max(
@@ -235,20 +240,19 @@ function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.
     MIN_TOKEN_BUDGET
   );
 
-  const usd = vrscToUsd(amountVrsc, env);
-  if (usd == null) {
-    // Cap the fallback proportionally to the job's payment amount so a
-    // near-zero payment cannot claim the same session capacity as a
-    // normally-priced job when no exchange rate is available (M3 cap).
-    // At or above FALLBACK_MIN_VRSC → full budget; below → scaled down,
-    // never below MIN_TOKEN_BUDGET and never unlimited.
-    const vrsc = parseFloat(amountVrsc);
-    let fallback = fullFallback;
-    if (Number.isFinite(vrsc) && vrsc >= 0 && vrsc < FALLBACK_MIN_VRSC) {
-      fallback = Math.max(Math.floor(fullFallback * vrsc / FALLBACK_MIN_VRSC), MIN_TOKEN_BUDGET);
-    }
-    return { tokens: fallback, basis: 'fallback:no-rate' };
+  // Cap the fallback proportionally to the job's payment amount so a
+  // near-zero payment cannot claim the same session capacity as a
+  // normally-priced job when it can't be priced (M3 cap).
+  // At or above FALLBACK_MIN_VRSC → full budget; below → scaled down,
+  // never below MIN_TOKEN_BUDGET and never unlimited.
+  const vrsc = parseFloat(amountVrsc);
+  let fallback = fullFallback;
+  if (Number.isFinite(vrsc) && vrsc >= 0 && vrsc < FALLBACK_MIN_VRSC) {
+    fallback = Math.max(Math.floor(fullFallback * vrsc / FALLBACK_MIN_VRSC), MIN_TOKEN_BUDGET);
   }
+
+  const usd = vrscToUsd(amountVrsc, env);
+  if (usd == null) return { tokens: fallback, basis: 'fallback:no-rate' };
 
   // Explicit caller fraction (e.g. rework budgets pass 1.0 — the dispute
   // policy already sized the share) wins over the env knob.
@@ -265,6 +269,7 @@ function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.
   if (!(blendedPer1k > 0)) return { tokens: fullFallback, basis: 'fallback:zero-cost-model' };
 
   const tokens = Math.max(Math.floor((spendUsd / blendedPer1k) * 1000), MIN_TOKEN_BUDGET);
+  if (!knownModel && !selfHosted && tokens <= fallback) return { tokens: fallback, basis: 'fallback:unknown-model', spendUsd };
   return {
     tokens,
     basis: knownModel ? `priced:${entry.model}` : (selfHosted ? `priced-selfhosted:${entry.model}` : `priced-conservative:${entry.model}`),
@@ -280,8 +285,12 @@ function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.
  * Returns { amountUsd, amountVrsc, model, assumedModel, inputShare } —
  * amountVrsc is null when no exchange rate is available, in which case the
  * caller must NOT auto-request money (fail closed).
+ *
+ * A model that isn't in the table has no price of its own: with `hireVrsc` (what
+ * the hire paid) the buyer pays for each new token what the hire paid for each of
+ * its first ones.
  */
-function priceExtension({ model, usage, additionalTokens, markupPercent }, env = process.env) {
+function priceExtension({ model, usage, additionalTokens, markupPercent, hireVrsc }, env = process.env) {
   const tokens = parseInt(additionalTokens);
   if (!Number.isFinite(tokens) || tokens <= 0) return null;
 
@@ -299,6 +308,21 @@ function priceExtension({ model, usage, additionalTokens, markupPercent }, env =
   const entry = getModelCost(model) || unknownModelCost(env);
   const assumedModel = !getModelCost(model);
   const selfHosted = assumedModel && isSelfHostedProvider(env.J41_LLM_PROVIDER, env);
+
+  const paid = parseFloat(hireVrsc);
+  if (assumedModel && !selfHosted && Number.isFinite(paid) && paid > 0) {
+    const rate = getVrscUsdRate(env);
+    const vrsc = Math.max(round6(paid * tokens / initialTokenBudget({ model, amountVrsc: paid }, env).tokens), MIN_EXTENSION_VRSC);
+    return {
+      amountUsd: rate ? vrsc * rate.rate : null,
+      amountVrsc: rate ? vrsc : null,
+      model: String(model),
+      assumedModel,
+      basis: 'hire-rate',
+      inputShare: round6(inputShare),
+      markupPercent: 0, // the seller's margin is in the hire's own price
+    };
+  }
 
   const { calculateListedPrice } = require('@junction41/sovagent-sdk/dist/pricing/calculator.js');
   const pricing = calculateListedPrice({
