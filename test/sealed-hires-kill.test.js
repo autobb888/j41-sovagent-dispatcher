@@ -135,6 +135,14 @@ test('a running dispatcher and two commands on one hire at once: all goes out on
   assert.equal(job.entries.filter((e) => e.by !== BUYER).every((e, i, all) => e.header.seq === i && all[0].header.device === e.header.device), true, 'one device, no number twice');
 });
 
+test('two programs change what is kept with the keys: all of it is there', { timeout: 60_000 }, async (t) => {
+  const s = await createScene(t, UNLIMITED);
+  const { seller } = await s.hire();
+  const all = await Promise.all(['a', 'b', 'c'].map((as) => run(s, 'seller', 'keeps', { ref: seller.ref, count: 40, as })));
+  for (const r of all) assert.equal(r.code, 0, JSON.stringify(r.lines));
+  assert.equal(Object.keys(seller.kept()).length, 120);
+});
+
 test('a dispatcher and a command on one hire, both killed again and again: nothing is lost, doubled or out of order', { timeout: 900_000 }, async (t) => {
   const s = await createScene(t, UNLIMITED);
   const { seller, buyer, job } = await s.hire();

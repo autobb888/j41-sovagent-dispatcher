@@ -15,12 +15,13 @@ const until = (ms) => new Promise((r) => { setTimeout(r, ms); });
 async function setUp(t, { clock = { ms: 1_800_000_000_000 }, onMessage, ...o } = {}) {
   const s = await createScene(t, { now: () => clock.ms, perHire: 10_000, inAll: 10_000, reads: 10_000 });
   const got = new Map();
-  const ofHire = (hire) => { if (!got.has(hire.ref)) got.set(hire.ref, reader(onMessage)); return got.get(hire.ref); };
+  const passes = { n: 0 };
+  const ofHire = (hire) => { passes.n++; if (!got.has(hire.ref)) got.set(hire.ref, reader(onMessage)); return got.get(hire.ref); };
   const log = [];
   const loop = createLoop({ sovagents: () => [s.seller], handlers: ofHire, log: (line) => log.push(line), now: () => clock.ms, firstWaitMs: 30, ...o });
   t.after(() => loop.stop());
   const asked = async (work) => { const from = s.j41.hits.length; await work(); return s.j41.hits.slice(from); };
-  return { s, loop, log, clock, asked, texts: (hire) => got.get(hire.ref)?.texts() ?? [], got };
+  return { s, loop, log, clock, asked, passes, texts: (hire) => got.get(hire.ref)?.texts() ?? [], got };
 }
 
 test('100 open hires cost one request a minute, and one more for each that has news', async (t) => {
@@ -48,14 +49,30 @@ test('a sovagent without sealed hires asks for nothing', async (t) => {
 test('news and the poll at the same moment are one pass, and each message comes once', async (t) => {
   let inside = 0;
   let most = 0;
-  const { s, loop, asked, texts } = await setUp(t, { onMessage: async () => { most = Math.max(most, ++inside); await until(20); inside--; } });
+  const { s, loop, asked, passes, texts } = await setUp(t, { firstWaitMs: 60_000, onMessage: async () => { most = Math.max(most, ++inside); await until(80); inside--; } });
   const { buyer, seller, job } = await s.hire();
   for (let i = 0; i < 3; i++) await buyer.say({ id: `${i}`, kind: 'chat', text: `${i}` });
   const hits = await asked(() => Promise.all([loop.news({ jobId: job.id }), loop.tick(), loop.news({ jobId: job.id }), loop.news({ jobId: job.id })]));
   assert.deepEqual(texts(seller), ['0', '1', '2']);
   assert.equal(most, 1);
   assert.ok(hits.length <= 4, String(hits.length));
+  assert.ok(passes.n <= 3, `one that runs, one after it, and a look at the list: ${passes.n}`);
+  await buyer.say({ id: '3', kind: 'chat', text: '3' });
+  await loop.tick();
+  assert.deepEqual(texts(seller), ['0', '1', '2', '3']);
   await loop.news({ jobId: 'of somebody else' });
+});
+
+test('while a command takes the messages of a hire, the loop comes back later and says nothing of it', async (t) => {
+  const { s, loop, log, texts } = await setUp(t);
+  const { buyer, seller } = await s.hire();
+  await buyer.say({ id: '1', kind: 'chat', text: 'x' });
+  const letGo = await s.seller.folders.at(seller.ref).hold('receive');
+  await loop.tick();
+  assert.deepEqual([texts(seller), log, loop.health()], [[], [], { isDegraded: false, troubles: [] }]);
+  letGo();
+  await until(300);
+  assert.deepEqual(texts(seller), ['x']);
 });
 
 test('at most four hires are worked on at once', async (t) => {
@@ -123,6 +140,19 @@ test('what a command left unsent goes out, also where the command takes the mess
   assert.deepEqual(own.texts(), ['for the command']);
 });
 
+test('after a pass that worked nothing waits any more', async (t) => {
+  const { s, loop, texts } = await setUp(t, { firstWaitMs: 60_000 });
+  const { buyer, seller, job } = await s.hire();
+  await buyer.say({ id: '1', kind: 'chat', text: 'x' });
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'before' && p.includes('/frames') && { status: 503, code: 'UNAVAILABLE' };
+  await loop.tick();
+  s.j41.lie.answer = null;
+  await loop.news({ jobId: job.id });
+  await buyer.say({ id: '2', kind: 'chat', text: 'y' });
+  await loop.tick();
+  assert.deepEqual(texts(seller), ['x', 'y']);
+});
+
 test('a line that is down is tried ever more rarely, and each hire is said once in the log', async (t) => {
   const { s, loop, log, asked } = await setUp(t, { firstWaitMs: 40 });
   const { buyer, seller, job } = await s.hire();
@@ -148,6 +178,8 @@ test('a hire that is over is noted, and one that begins again isn\'t over', asyn
   assert.equal((await asked(() => loop.tick())).length, 2);
   assert.equal((await seller.status()).endedAt, clock.ms);
   assert.deepEqual(loop.health().troubles, [], 'nobody can do anything about it any more');
+  await loop.news({ jobId: job.id });
+  assert.deepEqual(loop.health().troubles, []);
   clock.ms += MINUTE;
   assert.equal((await asked(() => loop.tick())).length, 1, 'asked for by itself once a day');
   job.status = 'in_progress';

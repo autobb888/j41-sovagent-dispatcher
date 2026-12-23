@@ -5,7 +5,7 @@
  *
  * It can lie. `lie.page(entries, { jobId, by, after })` gives the entries of a page as Junction41 would like them; `lie.meta` the
  * numbers beside them; `lie.answer({ method, path, by, stage })` ends a request before ('before') or after ('after') it counted:
- * 'cut' closes the connection, { status, code, message, retryAfter } answers so; `lie.bytes(buffer, { stored })` changes what a file has.
+ * 'cut' closes the connection, { status, code, message, retryAfter } or { status, data } answers so; `lie.bytes(buffer, { stored })` changes what a file has.
  */
 const crypto = require('node:crypto');
 const http = require('node:http');
@@ -229,6 +229,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       const say = await lie.answer?.({ ...about, stage });
       if (!say) return false;
       if (say === 'cut') req.socket.destroy();
+      else if (say.data) end(say.status, { data: say.data });
       else end(say.status, { error: { code: say.code, message: say.message ?? 'no' } }, say.retryAfter === undefined ? {} : { 'retry-after': String(say.retryAfter) });
       return true;
     };

@@ -91,10 +91,11 @@ test('the first accept counts, for both sides', async (t) => {
   const { mine, job, line, order } = await s.order();
   const opened = await s.seller.openOrder({ line, order, intakeKeys: [s.intake] });
   const [a, b] = await Promise.all([opened.take({ jobId: job.id }), opened.take({ jobId: job.id })]);
-  assert.deepEqual(a.answer(), b.answer());
+  const first = a.answer();
+  assert.deepEqual(b.answer(), first);
   const again = await (await s.again('seller').openOrder({ line, order, intakeKeys: [s.intake] })).take({ jobId: job.id });
-  assert.deepEqual(again.answer(), a.answer());
-  const { v, signature, ...accept } = a.answer();
+  assert.deepEqual(again.answer(), first);
+  const { v, signature, ...accept } = first;
   await mine.accepted(accept);
   await mine.accepted(accept);
   await s.seller.folders.remove(mine.ref);

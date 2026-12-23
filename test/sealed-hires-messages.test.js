@@ -92,6 +92,31 @@ for (const [what, answer] of [['429', { status: 429, code: 'RATE_LIMITED', retry
   });
 }
 
+test('an answer about another message is no answer to this one', async (t) => {
+  const s = await createScene(t);
+  const { seller, job } = await s.hire();
+  s.j41.lie.answer = ({ method, stage }) => method === 'POST' && stage === 'before' && { status: 201, data: { no: 1, hash: 'a'.repeat(64), missing: null } };
+  const said = await chat(seller, 'one');
+  assert.deepEqual([said.sent, said.why], [false, 'HIRE_PAGE_WRONG']);
+  s.j41.lie.answer = null;
+  await seller.push();
+  assert.deepEqual([(await seller.said('one')).sent, job.entries.length], [true, 1]);
+});
+
+test('the answer to a message was lost, and then it is seen in the hire: it isn\'t sent again', async (t) => {
+  const s = await createScene(t);
+  const { seller } = await s.hire();
+  s.j41.lie.answer = ({ method, stage }) => method === 'POST' && stage === 'after' && 'cut';
+  assert.equal((await chat(seller, 'one')).sent, false);
+  s.j41.lie.answer = null;
+  await seller.receive(reader());
+  assert.deepEqual([(await seller.status()).unsent, (await seller.said('one')).sent], [0, true]);
+  const posts = () => s.j41.hits.filter((h) => h.method === 'POST').length;
+  const sent = posts();
+  await seller.push();
+  assert.equal(posts(), sent);
+});
+
 test('Junction41\'s own limit of 60 a minute loses nothing', async (t) => {
   let time = Date.now();
   const s = await createScene(t, { now: () => time });
@@ -134,6 +159,10 @@ test('what will never go is said, isn\'t kept, and doesn\'t hold up the others',
   await buyer.say({ id: 'n', kind: 'review_note', text: 'only for you' });
   await assert.rejects(buyer.say({ id: 'n2', kind: 'review_note', text: 'another' }), isCode('NOTE_EXISTS'));
   assert.equal(job.entries.length, 3);
+  const before = reader();
+  await chat(buyer, 'after it');
+  await seller.receive(before);
+  assert.equal(before.messages.at(-1).missing, 0, 'the second note took no number');
 
   job.removedAt = new Date().toISOString();
   await assert.rejects(chat(buyer, 'late'), isCode('TEXTS_REMOVED'));

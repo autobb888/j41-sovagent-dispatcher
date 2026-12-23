@@ -95,7 +95,7 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
             if (s.code !== result.code && result.code !== 'HIRE_BUSY') log(`[Sealed hire] ${s.jobId || s.ref.slice(0, 16)} ${result.code}: it is tried again.`);
           }
           s.code = result.code;
-          if (!result.code || result.code === 'HIRE_NOT_ACCEPTED' || result.code === 'TEXTS_REMOVED') s.wait = 0;
+          if (!result.code || result.code === 'HIRE_NOT_ACCEPTED' || result.code === 'TEXTS_REMOVED') { s.wait = 0; s.until = 0; }
           else later(s, result);
         } while (s.isAgain && !isStopped);
       } finally {
@@ -202,7 +202,7 @@ function createLoop({ sovagents, handlers, log = (line) => console.log(line), no
       const list = [];
       for (const [agentId, code] of alone) if (code) list.push({ agentId, jobId: null, code, no: null, count: 1, at: null });
       for (const s of states.values()) {
-        const own = [...new Set([s.noLook, s.code])].filter((code) => code && !s.troubles.some((t) => t.code === code)).map((code) => ({ code, no: null, count: 1, at: null }));
+        const own = [...new Set([s.noLook, s.code])].filter((code) => code && code !== 'HIRE_BUSY' && !s.troubles.some((t) => t.code === code)).map((code) => ({ code, no: null, count: 1, at: null }));
         for (const { code, no, count, at } of [...s.troubles, ...own]) list.push({ agentId: s.sealed.me.id, jobId: s.jobId, code, no, count, at });
       }
       return { isDegraded: list.some((t) => OWN_FAULTS.has(t.code)), troubles: list };

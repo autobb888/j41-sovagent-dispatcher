@@ -91,6 +91,11 @@ test('no text, key or file name stands in the log, an error, /health, a request 
   const loop = createLoop({ sovagents: () => [s.seller, s.buyer], handlers: () => ({ ...reader(), message: async () => { throw Object.assign(new Error(loud), { code: loud }); } }), log: (l) => log.push(l), now: () => clock, firstWaitMs: 60_000 });
   t.after(() => loop.stop());
   await loop.tick();
+  const broken = createLoop({ sovagents: () => [s.seller], handlers: () => { throw new Error(loud); }, log: (l) => log.push(l), now: () => clock, firstWaitMs: 60_000 });
+  t.after(() => broken.stop());
+  await broken.news({ jobId: job.id });
+  await broken.tick();
+  assert.ok(broken.health().troubles.some((x) => x.code === 'UNKNOWN'), JSON.stringify(broken.health()));
   await fails(buyer.say({ id: '1', kind: 'chat', text: mark('other text') }));
   await fails(buyer.say({ id: mark('id'), kind: 'chat', text: 'x' }));
   await fails(buyer.say({ id: '9', kind: 'chat', text: mark('too long').repeat(5000) }));
@@ -128,7 +133,7 @@ test('no text, key or file name stands in the log, an error, /health, a request 
   await loop.tick();
   clock += 60_000;
 
-  const health = [loop.health(), control.buildHealthDocument({ agents: [], active: new Map(), queue: [], seen: new Map(), sealedHires: loop }, clock)];
+  const health = [loop.health(), broken.health(), control.buildHealthDocument({ agents: [], active: new Map(), queue: [], seen: new Map(), sealedHires: loop }, clock)];
   assert.ok(health[0].troubles.length >= 3, 'there is something to say');
   assert.ok(errors.length >= 17, String(errors.length));
   assert.ok(s.lines.length + log.length >= 4);

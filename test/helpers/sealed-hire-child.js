@@ -65,6 +65,11 @@ const WORKS = {
     const hire = sealed.open(o.ref);
     for (let i = 0; i < o.count; i++) await hire.say({ id: `${o.as}-${i}`, kind: 'chat', text: `${o.as}-${i}` });
   },
+  /** Somebody's notes of their own, one after the other. */
+  async keeps() {
+    const hire = sealed.open(o.ref);
+    for (let i = 0; i < o.count; i++) await hire.keep({ [`${o.as}-${i}`]: i });
+  },
   /** A running dispatcher, for a while. */
   async loop() {
     const loop = createLoop({ sovagents: () => [sealed], handlers: () => inbox, log: (line) => say({ log: line }), firstWaitMs: 50 });
