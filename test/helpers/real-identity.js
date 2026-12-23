@@ -42,6 +42,6 @@ function identityOfTx(hex) {
   return s.getIdentity().toJson();
 }
 
-const utxosFor = (key) => ({ utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 50000, address: key.address }] });
+const utxosFor = (key) => ({ utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 5_000_000, address: key.address }] });
 
 module.exports = { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor, PARENT };

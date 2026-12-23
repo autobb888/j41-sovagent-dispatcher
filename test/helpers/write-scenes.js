@@ -2,7 +2,8 @@
 /**
  * Every way in which this program writes on a sovagent's identity, from the command's own function to the broadcast, with the
  * golden key, one identity and fixed inputs. What each one sends is stored in test/fixtures/signing-goldens.json (`writes`),
- * made on the code before these functions took a key handle. They take one now; the file never changes.
+ * made on the code before these functions took a key handle. They take one now. The file changed once since, when an update began to
+ * pay for its content: only the change and the signatures became others (22 December 2026).
  */
 const fs = require('node:fs');
 const os = require('node:os');

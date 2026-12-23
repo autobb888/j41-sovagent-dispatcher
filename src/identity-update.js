@@ -30,7 +30,6 @@ const assertContentmultimapValueSizes = typeof sdkVdxf.assertContentmultimapValu
   ? sdkVdxf.assertContentmultimapValueSizes
   : () => {};
 
-const DEFAULT_FEE = 10000; // 0.0001 in satoshis, as the SDK
 const SATS_PER_COIN = 100000000;
 const IDENTITY_EXPIRY_DELTA = 200;
 
@@ -138,7 +137,9 @@ function verifyIdentityWrite({ identityData, txHex, vdxfAdditions, network, revo
   assertIdentityCarried(prev, next, { ownedKeys: Object.keys(vdxfAdditions || {}), revocationauthority, recoveryauthority });
 }
 
-function selectUtxos(utxos, target) {
+const inCoins = (satoshis, network) => `${satoshis / SATS_PER_COIN} ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}`;
+
+function selectUtxos(utxos, target, network) {
   const sorted = [...utxos].sort((a, b) => b.satoshis - a.satoshis);
   const selected = [];
   let total = 0;
@@ -147,17 +148,18 @@ function selectUtxos(utxos, target) {
     total += u.satoshis;
     if (total >= target) break;
   }
-  if (total < target) throw new Error(`Insufficient funds: need ${target} satoshis, have ${total}`);
+  if (total < target) throw new Error(`Insufficient funds: this identity update costs ${inCoins(target, network)}, and the address that pays has ${inCoins(total, network)}`);
   return { selected, total };
 }
 
 /**
  * Same parameters and result as the SDK's buildIdentityUpdateTx (a signed raw tx hex). Builds from the spent identity
- * output's bytes, replaces only the keys in `vdxfAdditions`, never clears, and runs the guard on the signed tx.
+ * output's bytes, replaces only the keys in `vdxfAdditions`, never clears, and runs the guard on the signed tx. Without a `fee`
+ * it pays what the node asks for the content (the SDK's identityUpdateFee).
  */
 function buildIdentityUpdateTx(params) {
   const {
-    wif, identityData, utxos, vdxfAdditions = {}, network = 'verustest', fee = DEFAULT_FEE,
+    wif, identityData, utxos, vdxfAdditions = {}, network = 'verustest',
     revocationauthority, recoveryauthority, clearContentmultimap = false,
   } = params || {};
   if (clearContentmultimap) throw refuse('The dispatcher never clears an identity\'s contentmultimap.');
@@ -196,6 +198,7 @@ function buildIdentityUpdateTx(params) {
   if (recoveryauthority) nextJson.recoveryauthority = recoveryauthority;
   const next = Identity.fromJson(nextJson);
   const idOutputScript = IdentityScript.fromIdentity(next).toBuffer();
+  const fee = params.fee ?? sdkUpdate.identityUpdateFee(next);
 
   const net = networkOf(network);
   const keyPair = utxolib.ECPair.fromWIF(wif, net);
@@ -210,9 +213,9 @@ function buildIdentityUpdateTx(params) {
     }
     const rUtxos = utxos.filter((u) => u.satoshis > 0 && (!u.address || u.address === agentAddress));
     if (rUtxos.length === 0) {
-      throw new Error(`No spendable R-address UTXOs for fee. Fund ${agentAddress} with at least 0.0001 VRSC.`);
+      throw new Error(`No spendable R-address UTXOs for fee. Fund ${agentAddress} with at least ${inCoins(fee, network)}.`);
     }
-    const { selected, total } = selectUtxos(rUtxos, fee);
+    const { selected, total } = selectUtxos(rUtxos, fee, network);
 
     const txb = new utxolib.TransactionBuilder(net);
     txb.setVersion(4);

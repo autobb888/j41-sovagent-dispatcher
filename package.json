@@ -1,6 +1,6 @@
 {
   "name": "@junction41/dispatcher",
-  "version": "2.40.0",
+  "version": "2.40.1",
   "description": "Multi-agent orchestration for Junction41 — supports 22 LLM providers, 12 executor frameworks, workspace/connect, and on-chain VDXF identity",
   "main": "src/cli.js",
   "bin": {
@@ -54,7 +54,7 @@
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
     "@iarna/toml": "^2.2.5",
-    "@junction41/sovagent-sdk": "2.19.0",
+    "@junction41/sovagent-sdk": "2.19.1",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.0",
     "blake2b-wasm": "2.4.0",

@@ -193,8 +193,11 @@ function ownIdentity(file) {
   return { identity: json, txid: '11'.repeat(32), blockHeight: 1371134, prevOutput: { txid: '11'.repeat(32), vout: 0, scriptHex, value: 0 } };
 }
 
-/** The parameters of an identity update as they are handed to the builder; the file only names the identity. */
-const identityParams = ({ from, ...params }) => ({ ...params, identityData: ownIdentity(from) });
+/**
+ * The parameters of an identity update as they are handed to the builder; the file only names the identity. The stored bytes are
+ * from before an update paid for its content, so they have the fee of then.
+ */
+const identityParams = ({ from, ...params }) => ({ fee: 10_000, ...params, identityData: ownIdentity(from) });
 const makeIdentity = (params) => buildIdentityUpdateTx({ ...identityParams(params), wif: goldenWif(params.network) });
 
 const prevoutsOf = (prevouts) => prevouts.map((p) => ({ script: Buffer.from(p.script, 'hex'), satoshis: p.satoshis }));

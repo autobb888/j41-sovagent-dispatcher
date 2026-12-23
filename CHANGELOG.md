@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.40.1 (23 December 2026)
+
+- **An identity update pays what the node asks for its content.** Since verusd 1.3.0 that is 0.0001 for each 128 bytes that the
+  identity then holds, so about 0.0007 with a small listing and 0.0045 when it is full. Before, every update paid 0.0001, and such
+  a node refused it ("insufficient fee"): a listing, a status or a review could no longer be written. SDK 2.19.1.
+- When the coins don't suffice, the message says what the update costs and what the address has.
+
 ## 2.40.0 (22 December 2026): one place signs
 
 Your keys stay in the same files, and every text, payment and identity update is signed as before. Inside,

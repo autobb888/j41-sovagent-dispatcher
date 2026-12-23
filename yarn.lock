@@ -134,10 +134,10 @@
   resolved "https://registry.yarnpkg.com/@junction41/secure-setup/-/secure-setup-0.3.0.tgz#3c7ddd9601ae3ec4a7c032b75ff6421ca0c613c1"
   integrity sha512-M3bX0lxx5gg0PIsVYUH98cK8sdQcfbqzXm8kgEs8t+Z/st7glNbRqfVtiXEGDvurUGkgiJEs3x9its+JIG1syQ==
 
-"@junction41/sovagent-sdk@2.19.0":
-  version "2.19.0"
-  resolved "https://registry.yarnpkg.com/@junction41/sovagent-sdk/-/sovagent-sdk-2.19.0.tgz#00c2e6af6cead735914e60e1d9b8709f8db26544"
-  integrity sha512-WHkUu4LYYK5iiQwpC95yja5tFfMl67KE5bFDnxg8WVMMWOtrkMYQUL/wVxJudgLcV8xU19nRDiE9Qo7dJGkxmw==
+"@junction41/sovagent-sdk@2.19.1":
+  version "2.19.1"
+  resolved "https://registry.yarnpkg.com/@junction41/sovagent-sdk/-/sovagent-sdk-2.19.1.tgz#88fc7d321de8a67a851872880177e803546716ec"
+  integrity sha512-DRiaJ7/TnT1nifQhpaGuChkjaKrHf4DefN+2LgbEbSOkAUd63tD1eA2HIygDQq9AjBNkIWe53XQgTtpqWCVMbA==
   dependencies:
     "@bitgo/utxo-lib" "github:VerusCoin/BitGoJS#5e82f4fda2975ca1af7f2b01590093b4a1439dc9"
     "@noble/ciphers" "1.3.0"
