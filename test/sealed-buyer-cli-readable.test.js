@@ -49,6 +49,15 @@ test('a seller who takes none: the hire is readable, and that is said', async (t
   assert.deepEqual(x.steps.map(([at, body]) => [at, body?.reason ?? Object.keys(body ?? {}).sort()]), [
     ['POST /reject-delivery', 'It is in German.'], ['POST /end-session', 'Enough.'], ['POST /dispute/withdraw', ['signature', 'timestamp']],
   ]);
+
+  // Ordered while the seller took none, and they do by now: the same request goes on with that hire, and a new one isn't readable.
+  const open = await x.hire(['--request-id', 'r-2']);
+  const orders = x.ordered.length;
+  x.block();
+  x.show({ marked: true });
+  const paid = await x.hire(['--request-id', 'r-2', '--pay']);
+  assert.deepEqual([paid.out.code, paid.out.jobId, paid.out.paid, x.ordered.length], ['HIRED', open.out.jobId, true, orders], JSON.stringify(paid.out));
+  assert.deepEqual([(await x.hire(['--request-id', 'r-3'])).out.ok, x.ordered.length], [false, orders]);
 });
 
 test('[seal] only = true: a hire that Junction41 could read isn\'t made', async (t) => {

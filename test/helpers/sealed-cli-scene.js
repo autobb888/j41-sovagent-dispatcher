@@ -127,7 +127,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
       x.hits.push(at);
       const is = await x.front?.({ at, url, raw }) ?? plain(at, url, raw);
       if (is === 'cut') return void res.destroy();
-      if (is) return void send(is.status ?? 200, is.code ? { error: { code: is.code, message: is.code } } : { data: is.data }, is.headers);
+      if (is) return void send(is.status ?? 200, is.code ? { error: { code: is.code, message: is.code } } : is.body ?? { data: is.data }, is.headers);
       const answer = await fetch(`${s.j41.url}${req.url}`, {
         method: req.method, headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'connection', 'content-length', 'transfer-encoding'].includes(k))), ...(bytes.length ? { body: bytes } : {}),
       }).catch(() => null);

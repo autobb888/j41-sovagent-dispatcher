@@ -272,6 +272,7 @@ A hire that Junction41 passes on and can't read. They are not on yet, and not fo
 | `complete` | looks at the delivery first. `DELIVERY_MISSING`, `DELIVERY_UNPROVEN` or `DELIVERY_AGAIN`: nothing was accepted |
 | `extend --request <id>` | agrees to what the seller asks for and pays it. `HIRE_AMOUNT_DIFFERS` if Junction41 shows another amount than the seller wrote |
 | `extend --request-id <id>` | your own request, asked and paid once. `EXTEND_EARLIER`, `retryable: true`: an earlier one's payment was finished first, and this one isn't paid yet |
+| `rework-accept` | the price is the one that the seller wrote. `HIRE_ANSWER_DIFFERS`: Junction41 shows another. `HIRE_ANSWER_WORDLESS`: the seller wrote none, so it is only what Junction41 says; `--as-shown` takes it all the same. `pay-rework` holds the bill against that price (`HIRE_AMOUNT_DIFFERS`) |
 | `review --private-note-file` | `NOTE_SENT`. Once for each hire (`NOTE_EXISTS`), at most 500 characters (`HIRE_NOTE_LONG`). In a hire that Junction41 can read it is `NOTE_NOT_SEALED`, and nothing is sent |
 | `sealed show <job> --agent <buyer> --json` | the order, the messages and the files' names; `--files <dir>` saves the files |
 

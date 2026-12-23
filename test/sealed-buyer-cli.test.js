@@ -202,6 +202,10 @@ test('a dispute with its reason, and the rework that the seller offers: its pric
   assert.deepEqual([lied.out.code, job.status], ['HIRE_ANSWER_DIFFERS', 'disputed'], JSON.stringify(lied.out));
   assert.equal((await x.run(['rework-accept', 'one', id, '--as-shown'])).out.code, 'HIRE_ANSWER_DIFFERS', 'not either when the person takes what is shown: the seller wrote another number');
   Object.assign(job, { reworkCost: 2, dispute: { ...job.dispute, rework_cost: 0.25 } });
+  let looks = 0; // the first answer, which is what a person or a limit would see, names another price than the next
+  x.front = ({ at }) => (at === `GET /v1/jobs/${id}/dispute` && ++looks === 1 ? { body: { dispute: { ...job.dispute, rework_cost: 0.01 } } } : null);
+  assert.deepEqual([(await x.run(['rework-accept', 'one', id])).out.code, job.status, looks > 1], ['HIRE_ANSWER_DIFFERS', 'disputed', true]);
+  x.front = null;
   const agreed = await x.run(['rework-accept', 'one', id]);
   assert.deepEqual([agreed.out.ok, agreed.out.jobId, job.status !== 'disputed'], [true, id, true], JSON.stringify(agreed.out));
   assert.ok(!seen(x).includes('missing') && !seen(x).includes('again'));
