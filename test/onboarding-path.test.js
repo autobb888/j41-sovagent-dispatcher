@@ -52,9 +52,10 @@ test('funding instructions name the network\'s own currency, not a hardcoded one
   assert.ok(!mainnet.includes('VRSCTEST'), 'a mainnet message must not mention testnet coins');
 });
 
-test('the seeded message says the platform funds you, and names the amount', () => {
+test('the seeded message says the platform funds you, and names no amount', () => {
   const out = capture(() => printFundingInstructions('Rabc', 'verustest', { seeded: true }));
-  assert.match(out, /0\.0033/, 'the seed amount must be named');
+  assert.doesNotMatch(out, /0\.0033|0\.02/);
+  assert.match(out, /gives a newly registered sovagent its first/);
   assert.match(out, /do NOT need to acquire/i,
     'it must say plainly that no coins are needed up front');
 });
