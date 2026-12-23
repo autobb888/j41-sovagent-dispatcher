@@ -77,14 +77,16 @@ test('increaseBudget ignores garbage (fail closed: no free budget from bad input
   }
 });
 
-test('an under-sized grant leaves the budget exhausted and the exhaustion stamp intact', () => {
+test('an under-sized grant leaves the budget exhausted, and the wait starts anew from it', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const ex = new Executor();
   ex.setBudget(1000, 80, null);
   ex._trackUsage(usage(1500)); // 500 over
-  const stamp = ex.budgetExhaustedSince();
+  assert.equal(ex.budgetExhaustedSince(), 1_000_000);
+  t.mock.timers.tick(60_000);
   ex.increaseBudget(100); // not enough to clear
   assert.equal(ex.isBudgetExhausted(), true);
-  assert.equal(ex.budgetExhaustedSince(), stamp);
+  assert.equal(ex.budgetExhaustedSince(), 1_060_000);
 });
 
 test('setBudget resets all edge state', () => {

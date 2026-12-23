@@ -142,6 +142,30 @@ test('approved but not paid yet: it waits for the payment, ten minutes from the 
   assert.equal(r.done, true);
 });
 
+test('paid, and still no room: the buyer is asked again and told so, and the time starts anew', async (t) => {
+  const w = world({ perAnswer: 45_000 }); // asked at 45,000 of 50,000, before the next answer took it to 90,000
+  const r = await run(t, w);
+  await r.says('And which sugar?');
+  await r.says('Are you there?');
+  assert.deepEqual(w.asked.map((a) => a.tokens), [25_000]);
+  await r.advance(8 * MIN);
+  w.list = [{ ...w.list[0], status: 'approved' }];
+  await r.advance(7 * MIN);
+  w.list = [{ ...w.list[0], status: 'paid' }];
+  w.executor.increaseBudget(25_000); // 75,000 of which 90,000 are used
+  await flush();
+  assert.equal(r.answered(), 2);
+  await r.advance(9 * MIN);
+  assert.equal(r.done, false, 'who has just paid is not cut off by the time before');
+  assert.deepEqual(w.asked.map((a) => a.tokens), [25_000, 52_500], 'the second request covers what is over');
+  assert.equal(w.chat.filter((c) => /used up its token budget/.test(c)).length, 2, 'and the buyer is told of it');
+  w.executor.increaseBudget(52_500);
+  await flush();
+  assert.ok(w.chat.includes('answer 3 to: Are you there?'));
+  r.end('end-session-request');
+  await r.p;
+});
+
 test('refused: it delivers at once', async (t) => {
   const w = world();
   const r = await run(t, w);

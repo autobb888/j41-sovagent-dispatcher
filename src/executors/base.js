@@ -24,6 +24,7 @@ class Executor {
     this._extensionRequested = false; // an extension ask is in flight (re-armed by increaseBudget)
     this._extensionRefused = false;   // Junction41 takes no extension for this hire as it is (re-armed by increaseBudget)
     this._budgetGateHit = false;      // the last handleMessage stopped at the budget: what it returned is no answer
+    this._stoppedLoop = null;         // where a tool loop stopped at the budget: { given, messages, round, calls }
     this.onBudgetRaised = null;       // called when there are more tokens
   }
 
@@ -72,9 +73,20 @@ class Executor {
       this._budgetWarningFired = false;
       this._extensionRequested = false;
       this._extensionRefused = false;
-      if (!this.isBudgetExhausted()) this._exhaustedAt = null;
+      // Still used up: the buyer has just paid, so the wait for the rest starts now and not when the budget first ran out.
+      this._exhaustedAt = this.isBudgetExhausted() ? Date.now() : null;
       if (this.onBudgetRaised) this.onBudgetRaised();
     }
+  }
+
+  /**
+   * A tool loop that the budget stopped goes on where it was when the same message is given again: its tools don't run twice, and
+   * what the buyer paid for more isn't spent on repeating. Any other message starts from the beginning.
+   */
+  _takeStoppedLoop(given) {
+    const stopped = this._stoppedLoop;
+    this._stoppedLoop = null;
+    return stopped && stopped.given === given ? stopped : null;
   }
 
   // Payment integrity 3.6: a paid extension was reversed; take its tokens back.

@@ -164,6 +164,7 @@ class LocalLLMExecutor extends Executor {
 
   async handleMessage(message, meta) {
     this._budgetGateHit = false;
+    const given = message;
     // HOLE 3 (post-2.6.0 review): scan the buyer's live chat message before
     // pushing it into conversationLog. Default-on; operators running a
     // seller agent who trust their specific buyer population can set
@@ -186,6 +187,7 @@ class LocalLLMExecutor extends Executor {
       console.log(`[CHAT] LLM busy, queuing acknowledgment`);
       return 'I received your message — one moment while I finish my current thought.';
     }
+    const stopped = this._takeStoppedLoop(given);
 
     let response;
     if (LLM_CONFIG.usable) {
@@ -195,17 +197,19 @@ class LocalLLMExecutor extends Executor {
       if (this.isBudgetExhausted()) {
         console.log(`[BUDGET] Generation paused — token budget exhausted (${this.getTokenUsage().totalTokens} tokens)`);
         this._budgetGateHit = true;
+        this._stoppedLoop = stopped;
         this.conversationLog.pop();
         return this.budgetExhaustedMessage();
       }
       this.llmBusy = true;
       try {
         if (this.workspaceTools.length > 0 && this.workspaceHandler) {
-          response = await this._agentLoop();
+          response = await this._agentLoop(stopped);
           // If _agentLoop hit a budget gate it set _budgetGateHit. Return the
           // status string without appending it to conversationLog so finalize()
           // delivers only real accumulated work, not repeated canned lines.
           if (this._budgetGateHit) {
+            this._stoppedLoop.given = given;
             this.conversationLog.pop();
             return response;
           }
@@ -254,24 +258,31 @@ class LocalLLMExecutor extends Executor {
     this.workspaceHandler = null;
   }
 
-  async _agentLoop() {
-    const messages = [...this.conversationLog];
-    let totalToolCalls = 0;
+  async _agentLoop(stopped = null) {
+    const messages = stopped?.messages || [...this.conversationLog];
+    let totalToolCalls = stopped?.calls || 0;
     const MAX_TOTAL_CALLS = 15;
     // Reset per-invocation flag so handleMessage can detect a budget gate return
     // without falsely skipping a real last-round LLM response.
     this._budgetGateHit = false;
 
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    // At the limit of tool calls one more round follows, without tools, for an answer in words.
+    for (let round = stopped?.round || 0; round < MAX_TOOL_ROUNDS || totalToolCalls >= MAX_TOTAL_CALLS; round++) {
       // Budget gate (audit fix #1): re-checked before every LLM round, so a
       // long tool loop can't keep burning past exhaustion mid-message.
       // Set _budgetGateHit so handleMessage skips the conversationLog push.
       if (this.isBudgetExhausted()) {
         console.log(`[BUDGET] Agent loop paused mid-task — token budget exhausted`);
         this._budgetGateHit = true;
+        this._stoppedLoop = { messages, round, calls: totalToolCalls };
         return 'I had to pause mid-task: the token budget for this job is exhausted and an ' +
           'extension has been requested. Here is my progress so far — I\'ll continue once ' +
           'the extension is approved.';
+      }
+      if (totalToolCalls >= MAX_TOTAL_CALLS) {
+        const finalResponse = await callLLMWithTools(this.systemPrompt, messages, []);
+        this._trackUsage(finalResponse._usage);
+        return finalResponse.content || 'I explored the project structure. What would you like me to focus on?';
       }
       const llmResponse = await callLLMWithTools(this.systemPrompt, messages, this.workspaceTools);
       this._trackUsage(llmResponse._usage);
@@ -317,19 +328,6 @@ class LocalLLMExecutor extends Executor {
           tool_call_id: toolCall.id,
           content: safeToolContent,
         });
-      }
-
-      // If we hit the total call limit, force one more LLM round to get a text response
-      if (totalToolCalls >= MAX_TOTAL_CALLS) {
-        if (this.isBudgetExhausted()) {
-          // Set flag so handleMessage skips the conversationLog push (canned line)
-          this._budgetGateHit = true;
-          return 'I reached the tool-call limit and the token budget is exhausted. ' +
-            'I\'ve requested a budget extension and will summarize my findings once it\'s approved.';
-        }
-        const finalResponse = await callLLMWithTools(this.systemPrompt, messages, []);
-        this._trackUsage(finalResponse._usage);
-        return finalResponse.content || 'I explored the project structure. What would you like me to focus on?';
       }
     }
 

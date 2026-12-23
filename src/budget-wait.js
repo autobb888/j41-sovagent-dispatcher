@@ -50,10 +50,15 @@ function createBudgetWait({ executor, ask, answer, onWait, onGiveUp, waitMs, now
     waiters.clear();
   }
 
-  function goOn() {
+  /** What is known of the request before counts no more. */
+  function forget() {
     told = false;
     approvedAt = null;
     readAt = -Infinity;
+  }
+
+  function goOn() {
+    forget();
     release(true);
   }
 
@@ -104,8 +109,12 @@ function createBudgetWait({ executor, ask, answer, onWait, onGiveUp, waitMs, now
     check,
     stop,
     waiting: () => !over && !!since(),
-    /** The budget was raised: whoever waits for room goes on now, not at the next check. */
-    raised: () => { stillWaits(); },
+    /** The budget was raised: whoever waits for room goes on now, not at the next check. Still no room: the buyer is asked again. */
+    raised() {
+      if (!stillWaits()) return;
+      forget();
+      check().catch(() => {});
+    },
     room() {
       if (over) return Promise.resolve(false);
       if (!since()) return Promise.resolve(true);

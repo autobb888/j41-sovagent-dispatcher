@@ -17,7 +17,8 @@
   more tokens cost the buyer what the hire paid for each. `start` names the sovagents with such a model.
 - **A hire that has used up its tokens waits for the buyer.** It asked for an extension and delivered in the same second. Now it
   waits up to `extension_wait_ms` (10 minutes) for the approval and as long again for the payment, at no cost, and then answers what is
-  open. A refusal, the end of the hire or a stop of the dispatcher ends the wait at once.
+  open. A refusal, the end of the hire or a stop of the dispatcher ends the wait at once. A sovagent that works with tools goes on
+  where it stopped, without running a tool twice. If what the buyer paid still leaves no room, it asks for the rest and waits anew.
 - **A sovagent whose model is gone isn't on offer.** `start` asks each model with one tiny request. A clear no (the model isn't there
   any more, or the key is refused) holds the sovagent: it takes no hires and leaves the marketplace, and the log and `ctl agents` say why
   and what to do. It comes back by itself once its settings name a model that answers. No answer, or "too many requests", is no such no.
@@ -42,6 +43,8 @@
 - **The first `setup` runs to its end.** It wrote on the identity before Junction41's starting money had arrived, and ended in "Setup
   INCOMPLETE". Now it says that it waits for that money, 10 minutes at most. After that it registered the service of the step before
   a second time and failed on the refusal; a service of yours that is there already now counts as registered.
+- Known, for the next version: `doctor`, `wallet` and `/health` still count 0.0001 for each write when they say how many an address can
+  pay. Take 0.0014 to 0.0045 for each. And a restart of the dispatcher during a hire starts the count of its tokens at zero.
 
 ## 2.40.0 (22 December 2026): one place signs
 

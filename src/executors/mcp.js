@@ -113,6 +113,8 @@ class MCPExecutor extends Executor {
 
   async handleMessage(message, meta) {
     this._budgetGateHit = false;
+    const given = message;
+    const stopped = this._takeStoppedLoop(given);
     // HOLE 3 — see local-llm.js for rationale.
     // default-on; opt out with J41_SCAN_BUYER_CHAT=0
     if (process.env.J41_SCAN_BUYER_CHAT !== '0') {
@@ -126,8 +128,9 @@ class MCPExecutor extends Executor {
       this.conversationLog.splice(0, this.conversationLog.length - MAX_CONVERSATION_LOG + 1, first);
     }
 
-    const response = await this._agentLoop();
+    const response = await this._agentLoop(stopped);
     if (this._budgetGateHit) { // no answer: the message is given again once there is budget for it
+      this._stoppedLoop.given = given;
       this.conversationLog.pop();
       return response;
     }
@@ -173,18 +176,19 @@ class MCPExecutor extends Executor {
   }
 
   // Agent loop: LLM decides tools → execute via MCP → feed results back → repeat
-  async _agentLoop() {
-    const messages = [
+  async _agentLoop(stopped = null) {
+    const messages = stopped?.messages || [
       { role: 'system', content: this.systemPrompt },
       ...this.conversationLog,
     ];
 
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    for (let round = stopped?.round || 0; round < MAX_TOOL_ROUNDS; round++) {
       // Budget gate (audit fix #1): no LLM call goes out over budget, and a
       // long tool loop can't keep burning past exhaustion mid-message.
       if (this.isBudgetExhausted()) {
         console.log(`[MCP] Agent loop paused — token budget exhausted (${this.getTokenUsage().totalTokens} tokens)`);
         this._budgetGateHit = true;
+        this._stoppedLoop = { messages, round };
         return this.budgetExhaustedMessage();
       }
       const llmResponse = await this._callLLM(messages);

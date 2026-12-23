@@ -49,7 +49,7 @@ const { markIfNew } = require('./message-dedup.js');
 const { selectBuyerMessages } = require('./message-poll.js');
 const answerJournal = require('./answer-journal.js');
 const { createBudgetWait, ownExtensions } = require('./budget-wait.js');
-const { DeliveryAnswers } = require('./delivery-answers.js');
+const { DeliveryAnswers, ANSWERS_NAME } = require('./delivery-answers.js');
 
 const API_URL = process.env.J41_API_URL;
 const AGENT_ID = process.env.J41_AGENT_ID;
@@ -3125,7 +3125,7 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
       fs.rmSync(filesDir, { recursive: true, force: true });
       console.log('🗑️  Downloaded files deleted');
     }
-    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt', answerJournal.JOURNAL_NAME, SESSION_FILE]) {
+    for (const f of ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt', answerJournal.JOURNAL_NAME, ANSWERS_NAME, SESSION_FILE]) {
       const fp = path.join(JOB_DIR, f);
       if (fs.existsSync(fp)) fs.unlinkSync(fp);
     }
