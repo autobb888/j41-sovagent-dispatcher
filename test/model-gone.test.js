@@ -136,7 +136,7 @@ test('a hire for it is not accepted, by poll, webhook or bounty, and the model i
 test('start leaves it off, and the next start brings it back when the model answers again', async () => {
   const cli = require('../src/cli.js');
   assert.deepEqual(cli.planAgentActivation({ platformStatus: 'inactive', chainStatus: 'inactive' }, { modelGone: true }),
-    { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'its model is gone' });
+    { skip: true, modelGone: true, onChain: false, repairChain: false, reason: 'its model is gone' });
   const file = path.join(process.env.HOME, 'marker.json');
   cli.rememberTurnedOff('labour-1', file);
   cli.rememberTurnedOff('labour-2', file);

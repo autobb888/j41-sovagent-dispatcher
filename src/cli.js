@@ -9790,7 +9790,11 @@ program
           const _gone = state.modelGone.get(agentInfo.id);
           const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain, modelGone: !!_gone && !_gone.isPart });
           if (_plan.keepOff) {
-            for (const line of agentInfo.availabilityOff ? keptOffLines(agentInfo) : [`  ⏸  ${agentInfo.id}: left off, ${modelGoneText(_gone)}`]) console.log(line);
+            for (const line of keptOffLines(agentInfo)) console.log(line);
+            continue;
+          }
+          if (_plan.modelGone) {
+            console.log(`  ⏸  ${agentInfo.id}: left off, ${modelGoneText(_gone)}`);
             continue;
           }
           if (_plan.skip) {
@@ -12686,7 +12690,7 @@ function planAgentActivation(agentInfo, opts = {}) {
   if (agentInfo && agentInfo.availabilityOff === true) {
     return { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'live availability off (availability off)' };
   }
-  if (opts.modelGone === true) return { skip: true, keepOff: true, onChain: false, repairChain: false, reason: 'its model is gone' };
+  if (opts.modelGone === true) return { skip: true, modelGone: true, onChain: false, repairChain: false, reason: 'its model is gone' };
   const toggleOnChain = opts.toggleOnChain === true;
   const platform = _normStatus(agentInfo && agentInfo.platformStatus);
   const chain = _normStatus(agentInfo && agentInfo.chainStatus);
