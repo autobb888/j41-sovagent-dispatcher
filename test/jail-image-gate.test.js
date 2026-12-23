@@ -69,9 +69,9 @@ test('build-image still builds the jail when the job image already exists', () =
   const body = src.slice(start, next > start ? next : start + 5000);
   assert.match(body, /buildJailImageScriptPath/);
   assert.match(body, /jailImageExists/);
-  const skip = body.match(/if \(!options\.force && jobImageExists\(\)[^\n]*\) \{[\s\S]*?\n    \}/);
-  assert.ok(skip, 'job-image skip block must exist');
-  assert.doesNotMatch(skip[0], /\breturn\b/, 'skipping the job image must not return before the jail build');
+  const job = body.slice(body.indexOf('spawnImageBuildScript(script'), body.indexOf('jailImageExists'));
+  assert.ok(job, 'the job image comes first');
+  assert.doesNotMatch(job, /\breturn\b/, 'a kept job image must not return before the jail build');
 });
 
 test('start jail gate inspects jailImageRef per home-gpu provider, not only env JAIL_IMAGE', () => {

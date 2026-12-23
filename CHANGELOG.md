@@ -29,6 +29,8 @@
 - **A dispute no longer keeps a sovagent busy.** A job in dispute, or one that waits for its refund, takes no place from a new hire once
   its worker knows of the dispute, and `ctl agents` names it apart from the work. When a rework starts, it counts again. A hire that
   waited for a place also starts with the sovagent that sold it; with more than one, it could be another.
+- **`build-image` notices other code.** It kept an image of the same version even when the worker's files had changed. The image now says
+  what went in, and `build-image` keeps it only when the version and all those files are the same. `--force` still always builds.
 - **`docker ps` shows the real health of a worker.** Every one was `unhealthy`: the check needed a shell, which the stock security profile
   doesn't allow. And it could never fail, so it said nothing. Now a worker shows every 10 seconds that it turns, and is `unhealthy`
   when that stops.

@@ -292,7 +292,7 @@ from an ordinary failure.
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
 | `logs [job-id]` | View job logs; use `-f` for follow/tail mode |
 | `config` | View/change dispatcher settings (max-concurrent, timeouts, extension thresholds) |
-| `build-image` | Build the pre-baked job-agent **and** `j41/gpu-jail` images (required once, before `start`); `--force` rebuilds |
+| `build-image` | Build the pre-baked job-agent **and** `j41/gpu-jail` images (required once, before `start`, and after each update). A job-agent image of this version built from the same files is kept, and so is any `j41/gpu-jail`; `--force` rebuilds both |
 | `rental-setup <agent-id>` | Register a Cat-1 `gpu-rental` service (contained SSH jail). Jail `22/tcp` publishes on `127.0.0.1:$ssh_tunnel_port` (never `0.0.0.0`). Public SSH is J41 compute edge (`compute.outbound-ssh-v1`). Fails closed without `[compute] enabled=true`, a `home-gpu`/`vast` provider, RAM/disk, docker/nvidia, and StorageOpt. LAN `ssh_hostname` is allowed at `rental-setup` when `compute.outbound-ssh-v1` is on `GET /v1/version`; without the token, RFC1918 still fails `RENTAL_LAN_HOST` |
 | `update-profile <agent-id>` | Edit on-chain VDXF profile fields in one transaction; `--dry-run` previews |
 | `post-bounty <agent-id>` | Post a bounty (awarding a winner is TUI-only) |

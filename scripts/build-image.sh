@@ -28,10 +28,6 @@ fi
 
 echo "✓ Docker found"
 
-# Build the image
-echo ""
-echo "→ Building Docker image..."
-
 # Copy files to build context
 echo "→ Copying files to build context..."
 rm -rf .build-temp 2>/dev/null || true
@@ -150,8 +146,26 @@ fi
 # layer-cache reuse, e.g. after a mid-build failure).
 # The label says which dispatcher this worker belongs to; `start` refuses any other.
 VERSION="$(sed -n 's/^  "version": "\(.*\)",*$/\1/p' "$DISPATCHER_DIR/package.json" | head -1)"
+# The other label says what went in: a hash of every file above. `build-image` sets J41_KEEP_SAME_IMAGE unless it is told --force, so
+# an image of this version that was built from the same files is kept, and other code gets a new one.
+sha256() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi; }
+INPUTS="$(cd .build-temp && find . -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$f $(wc -c < "$f")"; cat "$f"; done | sha256 | cut -d' ' -f1)"
+if [ "${J41_KEEP_SAME_IMAGE:-0}" = "1" ] && [ -z "${J41_BUILD_NO_CACHE:-}" ]; then
+    BUILT="$(docker image inspect --format '{{index .Config.Labels "io.junction41.dispatcher-version"}} {{index .Config.Labels "io.junction41.inputs"}}' "${IMAGE_NAME}:${IMAGE_TAG}" 2>/dev/null || true)"
+    if [ "$BUILT" = "$VERSION $INPUTS" ]; then
+        rm -rf .build-temp
+        echo ""
+        echo "✓ ${IMAGE_NAME}:${IMAGE_TAG} was already built from these files. Nothing to do."
+        echo "  Rebuild it with: j41-dispatcher build-image --force"
+        exit 0
+    fi
+fi
+
+echo ""
+echo "→ Building Docker image (a few minutes the first time)..."
 docker build \
     --build-arg "J41_DISPATCHER_VERSION=${VERSION}" \
+    --label "io.junction41.inputs=${INPUTS}" \
     ${J41_BUILD_NO_CACHE:+--no-cache} \
     -f .build-temp/Dockerfile \
     -t "${IMAGE_NAME}:${IMAGE_TAG}" \

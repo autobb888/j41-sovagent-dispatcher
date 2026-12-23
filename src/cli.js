@@ -7617,10 +7617,11 @@ function buildJailImageScriptPath() {
   return path.join(__dirname, '..', 'scripts', 'build-jail-image.sh');
 }
 
-function spawnImageBuildScript(script) {
+function spawnImageBuildScript(script, env = {}) {
   return new Promise((resolve) => {
     const child = require('child_process').spawn('bash', [script], {
       cwd: path.dirname(path.dirname(script)),
+      env: { ...process.env, ...env },
       stdio: 'inherit',
     });
     const onSigint = () => { child.kill('SIGTERM'); };
@@ -7651,19 +7652,13 @@ program
       console.error('   This install looks incomplete — try reinstalling the package.');
       process.exit(1);
     }
-    // Job-agent already present: skip that rebuild, then still build the jail.
-    // Alice who already has j41/job-agent must get j41/gpu-jail from one command.
-    if (!options.force && jobImageExists() && jobImageVersion() === require('../package.json').version) {
-      console.log(`✓ ${JOB_IMAGE} already exists. Skipping job-agent rebuild.`);
-      console.log('  Rebuild it with: j41-dispatcher build-image --force');
-    } else {
-      console.log(`Building ${JOB_IMAGE} — this takes a few minutes on first run.\n`);
-      const code = await spawnImageBuildScript(script);
-      if (code !== 0) {
-        console.error(`\n❌ Image build failed (exit ${code}).`);
-        console.error('   Docker must be installed and running, and your user able to reach it.');
-        process.exit(1);
-      }
+    // The script knows what goes in: it keeps an image of this version that was built from the same files, unless told otherwise.
+    // Then the jail: who already has j41/job-agent must get j41/gpu-jail from the same command.
+    const code = await spawnImageBuildScript(script, { J41_KEEP_SAME_IMAGE: options.force ? '0' : '1' });
+    if (code !== 0) {
+      console.error(`\n❌ Image build failed (exit ${code}).`);
+      console.error('   Docker must be installed and running, and your user able to reach it.');
+      process.exit(1);
     }
     if (!options.force && jailImageExists()) {
       console.log(`✓ ${JAIL_IMAGE} already exists. Skipping gpu-jail rebuild.`);
