@@ -96,4 +96,4 @@ function checkOrder(job, { me, listing, sovguard, now }) {
   return { line, text, order };
 }
 
-module.exports = { checkOrder, checkView, orderOf, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };
+module.exports = { checkOrder, checkView, isAmount, orderOf, satsOf, feeOf, ORDER_WINDOW_S, CLOCK_SLACK_S };

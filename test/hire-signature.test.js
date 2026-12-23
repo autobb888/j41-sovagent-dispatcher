@@ -401,3 +401,20 @@ test('a step that the buyer signed with their phone counts: dp1 and a signature 
   later.chain.away = new Error('no answer');
   assert.equal(await later.checks.signedBy(AGENT, { by: BUYER, text, signature: `dp1:${phone(buyer)}` }), null, 'nobody can say now: it isn\'t proven, and it is asked again');
 });
+
+test('what money follows counts only with the keys that the identity had when it was ordered, or got later', async (t) => {
+  const w = world(t);
+  const [old, then, next] = [newBuyer(), newBuyer(), newBuyer()];
+  const states = [[100, old], [300, then], [500, next]].map(([height, k]) => ({ height, primaryaddresses: [k.address], minimumsignatures: 1 }));
+  let revoked = false;
+  w.chain.node.getIdentityAt = async (who, h) => ({ ...states.filter((s) => s.height <= h).at(-1), revoked, atHeight: h });
+  w.chain.client.getIdentityHistory = async () => ({ data: { history: states.map(({ height, ...identity }) => ({ height, identity: { ...identity, flags: revoked ? 0x8000 : 0 } })) } });
+  const checks = createHireChecks({ dir: w.dir, network: NETWORK, chain: () => w.chain.node, client: () => w.chain.client, log: () => {} });
+  const text = `J41-ACCEPT|v:2|${'a'.repeat(64)}|Ts:1766000000`;
+  const is = (k, since) => checks.signedBy(AGENT, { by: BUYER, text, signature: signMessage(k.wif, text, NETWORK), since });
+  assert.deepEqual([await is(old, 300), await is(then, 300), await is(next, 300)], [false, true, true]);
+  assert.deepEqual([await is(old), await is(then)], [true, true], 'a step of a hire counts with older keys too');
+  assert.equal(await is(then, 500), false);
+  revoked = true;
+  assert.deepEqual([await is(next, 300), await is(next)], [false, true]);
+});

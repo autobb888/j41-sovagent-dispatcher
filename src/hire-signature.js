@@ -219,20 +219,25 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
     atStart,
     /** Only the signature under a hire's line, with the same patience: for a sealed hire, whose line has checks of its own (sealed-hires/order-check.js). */
     ofBuyer: (agentInfo, job) => signature(agentInfo, job, { patience: PATIENCE_MS }),
-    /** Did that VerusID sign the text, by its keys now or by earlier ones? Null: it can't be said now. A step of a hire counts after a change of keys too. */
-    async signedBy(agentInfo, { by, text, signature: shown }) {
+    /**
+     * Did that VerusID sign the text, by its keys now or by earlier ones? Null: it can't be said now. A step of a hire counts after a change
+     * of keys too. `since`: only by keys that it had at that height or got later, and not at all once it is revoked. What money follows is
+     * checked so: somebody may have an old key of it.
+     */
+    async signedBy(agentInfo, { by, text, signature: shown, since = 0 }) {
       const said = readSignature(shown);
       if (!said) return false;
       const checker = checkerOf(agentInfo);
       try {
         const is = await checker.checkIdentity(by);
         if (!is.ok && is.reason !== 'revoked') return null;
+        if (since && !is.ok) return false;
         let { state } = is;
         for (let earlier = 0; state; earlier++) {
           let isIts = false;
           try { isIts = verifyIdentitySig(state, text, said.signature, said.form, { signerIAddress: by, network }); } catch { /* what can't be read is no signature */ }
           if (isIts) return true;
-          state = earlier < EARLIER_STATES ? await checker.stateBefore(by, state.height) : null;
+          state = earlier < EARLIER_STATES && state.height > since ? await checker.stateBefore(by, state.height) : null;
         }
         return false;
       } catch { return null; }

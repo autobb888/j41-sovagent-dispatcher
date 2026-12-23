@@ -1,0 +1,208 @@
+'use strict';
+/**
+ * The buyer's part of a sealed hire until it is paid: the order, the seller's answer to it, and the look at everything before money
+ * goes. Junction41 passes all of it on and is believed in none of it. What counts is the line that this side signed, the key that the
+ * seller's own identity stands behind (seller-says.js), and an answer that the seller signed.
+ *
+ * The order is on this computer, with its secrets, before Junction41 hears of it, and goes out as the same bytes however often it is
+ * sent. So a crash at any point leaves one order, and never a paid one that can't be read.
+ */
+const { randomUUID } = require('node:crypto');
+const { hireAmount, listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { sameCurrency } = require('../dataset-price');
+const { jobAlreadyPaid } = require('../hire-pay');
+const { listedPriceOf } = require('../onchain-listing');
+const { HireError, codeOf } = require('./errors');
+const { fateOf, partsOf, waitOf } = require('./junction41');
+const { checkView, feeOf, isAmount, satsOf } = require('./order-check');
+
+/** Someone who waits for the answer sees it within seconds. */
+const ASK_EVERY_MS = 3000;
+const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
+
+/**
+ * Is this what the buyer signed? Who, how much, the address, the terms. `isToPay`: money follows, so the amount and the fee have to be
+ * the line's to the last digit. Once it is paid the hire costs more with each extension.
+ */
+function checkShown(hire, job, { isToPay = false } = {}) {
+  const differs = (field) => new HireError('HIRE_VIEW_DIFFERS', { field });
+  if (job?.hire?.text !== hire.line) throw differs('the order');
+  if (hire.jobId && job.id !== hire.jobId) throw differs('the hire\'s number');
+  const line = hire.facts();
+  try { checkView(job, line, { isTaken: Boolean(partsOf(job).accept) }); } catch (e) {
+    throw e.code === 'HIRE_ORDER_VIEW' ? differs(e.field) : e;
+  }
+  if (!isToPay || jobAlreadyPaid(job)) return;
+  if (!isAmount(job.amount, line.amount)) throw differs('Amt');
+  if (!isAmount(job.payment?.feeAmount, line.fee)) throw differs('Fee');
+}
+
+/**
+ * @param {object} o
+ * @param {object} o.sealed - createSealedHires of the buyer
+ * @param {(seller: string) => Promise<object>} o.sellerSays - seller-says.js
+ * @param {object} o.requests - hire-requests.js
+ * @param {() => object} o.client
+ * @param {(text: string) => Promise<string>} o.sign - createSealedBuyerSigner
+ * @param {(o: object) => Promise<boolean|null>} o.checkSigned - signedBy of hire-signature.js
+ * @param {() => 'j41'|null} o.sovguard - what reads what comes in here
+ * @param {(jobId: string, o: {who: string, amount: number}) => boolean} o.noteSeller - whom each payment for this job goes to; false: it was somebody else's
+ */
+function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned, sovguard, noteSeller, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
+  const seconds = () => Math.floor(now() / 1000);
+  const wishOf = ({ seller, service, amount, currency, deadline, text }) => ({ seller, service, amount: hireAmount(amount), currency, deadline, text });
+
+  /** The order that was made with this number before, or null. */
+  function madeBefore(id, wish) {
+    let doc;
+    try { doc = requests.read(id); } catch (e) { throw new HireError(codeOf(e)); }
+    if (!doc) return null;
+    const hire = doc.ref && sealed.open(doc.ref);
+    if (doc.ref && !hire) throw new HireError('HIRE_FOLDER_NONE');
+    if (!hire || JSON.stringify(hire.kept().request?.wish) !== JSON.stringify(wish)) throw new HireError('REQUEST_ID_USED');
+    return hire;
+  }
+
+  async function make(id, wish, says) {
+    const { entry } = await says.listing(wish.service);
+    const { price, currency } = listedPriceOf(entry);
+    let asked = null;
+    try { asked = satsOf(price); } catch { /* a listing whose price can't be read isn't ordered from */ }
+    const sats = satsOf(wish.amount);
+    if (!asked || sats < asked || !sameCurrency(currency ?? wish.currency, wish.currency)) throw new HireError('SELLER_PRICE');
+    return requests.hold(id, async () => {
+      const before = madeBefore(id, wish); // another program was faster
+      if (before) return before;
+      const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, line: {
+        service: wish.service, termsHash: listingTermsHash(entry), amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: wish.seller,
+        sovguardToBuyer: sovguard(), sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
+      } });
+      await hire.keep({ signature: await sign(hire.line), keysSince: says.keysSince, request: { id, wish } });
+      requests.write(id, { ref: hire.ref });
+      return hire;
+    });
+  }
+
+  /** The number that Junction41 gave the order. What is shown under it has to be the order. */
+  async function number(hire, job) {
+    checkShown(hire, job);
+    if (!noteSeller(job.id, { who: hire.facts().to, amount: Number(hire.facts().amount) })) throw new HireError('PAY_OTHER_JOB');
+    if (hire.jobId !== job.id) await hire.setJob(job.id);
+  }
+
+  const viewOf = (hire) => client().getJob(hire.jobId);
+
+  /** The order goes out, as the same bytes each time. */
+  async function send(hire, id) {
+    if (hire.jobId) { // it is there
+      const job = await viewOf(hire);
+      checkShown(hire, job);
+      return { hire, job, requestId: id };
+    }
+    let job;
+    try { job = await client().createSealedHire(hire.order()); } catch (e) {
+      const why = codeOf(e);
+      if (fateOf(e) === 'later') throw Object.assign(new HireError('HIRE_ORDER_WAITS', { why, laterMs: waitOf(e) ?? undefined }), { requestId: id });
+      // Junction41 looks first whether it has this order, so it doesn't. The number is free again before the keys go.
+      requests.remove(id);
+      await sealed.drop(hire.ref);
+      throw new HireError('HIRE_ORDER_NOT_TAKEN', { why });
+    }
+    await number(hire, job);
+    return { hire, job, requestId: id };
+  }
+
+  /**
+   * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
+   * and `order()`, which orders and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
+   * name on the chain, `deadline` in seconds or null.
+   */
+  async function plan({ requestId = randomUUID(), ...o }) {
+    if (!requests.isId(requestId)) throw new HireError('HIRE_VALUE', { field: 'request-id' });
+    let wish;
+    try { wish = wishOf({ deadline: null, ...o }); } catch { throw new HireError('HIRE_VALUE', { field: 'amount' }); }
+    const before = madeBefore(requestId, wish);
+    if (before) {
+      const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = before.facts();
+      return {
+        isSealed: true, isAgain: true, requestId, sovguard: { toBuyer, toSeller },
+        async order() {
+          try { return { ...await send(before, requestId), isAgain: true }; } catch (e) {
+            if (e.code !== 'HIRE_ORDER_NOT_TAKEN' || e.why !== 'INVALID_TIMESTAMP') throw e;
+            return (await plan({ requestId, ...o })).order(); // it never got there, and is too old by now
+          }
+        },
+      };
+    }
+    const says = await sellerSays(wish.seller);
+    if (!says.isSealed) return { isSealed: false, requestId };
+    const trouble = sealed.canKeep();
+    if (trouble) throw new HireError(trouble.code);
+    return {
+      isSealed: true, isAgain: false, requestId, sovguard: { toBuyer: sovguard(), toSeller: says.sovguard }, isSovguardOther: says.isSovguardOther,
+      order: async () => send(await make(requestId, wish, says), requestId),
+    };
+  }
+
+  /**
+   * The seller's answer in this view: true when it is there and is the one that counts. Its signature, its key, and that it is for this
+   * order. The first good one is kept, and another one later is an alarm.
+   */
+  async function look(hire, job) {
+    const { accept } = partsOf(job);
+    if (hire.isAccepted) {
+      if (!accept) throw new HireError('HIRE_VIEW_DIFFERS', { field: 'the seller\'s answer' });
+      try { await hire.accepted(accept); } catch (e) {
+        if (e.code === 'HIRE_ACCEPT_OTHER') await hire.change((kept) => { kept.alarm ??= { code: e.code, at: now() }; });
+        throw e;
+      }
+      return true;
+    }
+    if (!accept) return false;
+    const { to } = hire.facts();
+    const isIts = await checkSigned({ by: to, text: accept.text, signature: accept.signature, since: hire.kept().keysSince });
+    if (isIts === false) throw new HireError('ACCEPT_UNSIGNED');
+    if (isIts !== true) throw new HireError('ACCEPT_UNCHECKED', { laterMs: ASK_EVERY_MS });
+    await hire.accepted(accept);
+    await hire.keep({ acceptSignature: accept.signature }); // the proof of it is here too
+    return true;
+  }
+
+  /**
+   * Everything that money follows, as it is now. Gives the job's view when it may be paid. `waitMs`: so long it is asked again while the
+   * seller hasn't answered, or the chain can't be asked. Throws ACCEPT_PENDING when there is no answer then.
+   */
+  async function payable(hire, { waitMs = 0, everyMs = ASK_EVERY_MS } = {}) {
+    for (const until = now() + waitMs; ;) {
+      let no = null;
+      try {
+        const job = await viewOf(hire);
+        checkShown(hire, job, { isToPay: true });
+        if (await look(hire, job)) return job;
+        if (job.status !== 'requested') throw new HireError('ACCEPT_NEVER');
+        no = new HireError('ACCEPT_PENDING', { laterMs: everyMs });
+      } catch (e) {
+        if (e.code !== 'ACCEPT_UNCHECKED' && (e instanceof HireError || e?.name === 'SealedHireError' || e?.syscall || fateOf(e) !== 'later')) throw e;
+        no = e;
+      }
+      if (now() >= until) throw no;
+      await sleep(everyMs);
+    }
+  }
+
+  /** The hire behind a job of this buyer, or null for one that Junction41 can read. Throws when it is sealed and can't be opened here. */
+  async function find(jobId, job = null) {
+    let hire = sealed.byJob(jobId);
+    if (!hire && /^[0-9a-f]{64}$/.test(String(job?.jobHash))) {
+      hire = sealed.open(job.jobHash); // the order went out, and the program ended before it knew the number
+      if (hire && hire.role === 'buyer') await number(hire, job);
+    }
+    if (hire && hire.role !== 'buyer') throw new HireError('HIRE_WRONG_SIDE');
+    if (!hire && job?.sealed) throw new HireError('HIRE_FOLDER_NONE');
+    return hire;
+  }
+
+  return { plan, payable, find, look, checkShown };
+}
+
+module.exports = { createOrders, checkShown, coinsOf };

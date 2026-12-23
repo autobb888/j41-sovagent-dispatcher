@@ -10,6 +10,9 @@ const { J41Client } = require('@junction41/sovagent-sdk');
 const { APP } = require('../../src/app-id');
 const keystore = require('../../src/keystore');
 const path = require('node:path');
+const { createBuyer } = require('../../src/sealed-hires/buyer');
+const { createRequests } = require('../../src/hire-requests');
+const { signedBy, checkSigned } = require('./sealed-scene');
 const { createKnownSellers, createSellerSays } = require('../../src/sealed-hires/seller-says');
 const { createIntakeSigner } = require('../../src/sign-broker');
 const { textAdditions } = require('../../src/onchain-listing');
@@ -63,6 +66,29 @@ async function createBuyerScene(t, { isMarked = true, services = [LISTING], ...o
     checkerFor: (state) => createKeyChecker({ j41: j41Source(s.client), chainvue: s.node, client: s.client, state, network: NETWORK, now: () => Math.floor(now() / 1000) }), ...more,
   });
   s.ask = s.makeAsk();
+
+  /** The buyer's program over its folder: made again, it is a restart. */
+  s.sellers = new Map(); // job -> whom it was ordered from, as job-parties.js keeps it
+  s.makeBuyer = (more = {}) => createBuyer({
+    sealed: s.again('buyer'), sellerSays: s.ask, requests: createRequests(path.join(s.root, 'buyer')), client: () => s.client, sign: async (text) => signedBy(BUYER, text),
+    checkSigned: async (is) => { s.checked.push(is); return s.signature === undefined ? checkSigned(is) : s.signature; }, sovguard: () => null, now,
+    noteSeller: (jobId, { who }) => { if (s.sellers.has(jobId) && s.sellers.get(jobId) !== who) return false; s.sellers.set(jobId, who); return true; },
+    sleep: async (ms) => { s.clock.at += ms; await s.onSleep?.(); }, log: (line) => { s.lines.push(line); }, ...more,
+  });
+  s.checked = [];
+  s.me = s.makeBuyer();
+  s.wish = { seller: SELLER, service: 'translate', amount: '1', currency: 'VRSCTEST', text: 'Translate this into Dutch.' };
+  /** An order through the buyer's own program. */
+  s.orders = async (more = {}) => (await s.me.plan({ ...s.wish, ...more })).order();
+  /** As `orders`, taken by the seller, checked, and paid. */
+  s.hires = async (more = {}) => {
+    const { hire } = await s.orders(more);
+    await s.program.poll();
+    await s.me.payable(hire);
+    s.j41.pay(hire.jobId);
+    await s.program.poll();
+    return { hire, job: s.j41.jobs.get(hire.jobId), theirs: s.seller.open(hire.ref) };
+  };
   return s;
 }
 
