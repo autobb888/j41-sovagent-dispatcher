@@ -171,6 +171,8 @@ test('what isn\'t known, isn\'t sealed or isn\'t a number has its own answer', a
   const { job } = await d.order(d.sovagents[1], 'Of two.');
   await assert.rejects(p.do('show', { id: job.id, agent: 'one' }), { code: 'HIRE_UNKNOWN' });
   await assert.rejects(p.do('approve', { id: job.id, row: 'r1', agent: 'two' }), { code: 'HIRE_NOT_TAKEN' });
+  d.j41.lie.view = (v) => ({ ...v, sellerVerusId: d.sovagents[0].iAddress }); // it says that it is another one's
+  await assert.rejects(p.do('show', { id: job.id, agent: 'two' }), { code: 'HIRE_UNKNOWN' });
 });
 
 test('the same rows stand in `ctl jobs`, on the live screen and on the web page, each with who reads what', async (t) => {

@@ -40,6 +40,8 @@ const LINES = [
   ['SovGuard on, and this sovagent has it off', { sovguardToSeller: 'j41' }, 'HIRE_ORDER_SOVGUARD'],
   ['a smaller fee', { fee: 0.04 }, 'HIRE_ORDER_FEE'],
   ['a larger fee', { fee: 0.05000001 }, 'HIRE_ORDER_FEE'],
+  ['that the data may train a model', { dataTerms: { allowTraining: true } }, 'HIRE_ORDER_DATA'],
+  ['that the data is kept', { dataTerms: { retention: '30-days' } }, 'HIRE_ORDER_DATA'],
 ];
 for (const [what, line, code] of LINES) {
   test(`refused: ${what} (${code})`, async (t) => {
@@ -131,6 +133,43 @@ test('one line is one hire: under a second number, and after its folder was take
   await s.restart();
   await s.program.poll();
   assert.equal(s.program.seller.list().find((l) => l.jobId === again.id).code, 'HIRE_ORDER_USED');
+});
+
+test('a hire that was taken, and that Junction41 shows as a new one again under its own number, isn\'t taken twice', async (t) => {
+  const s = await createSellerScene(t);
+  const { mine, job } = await s.buy();
+  await s.program.poll();
+  await s.seller.drop(mine.ref);
+  Object.assign(job, { status: 'requested', accept: null, accepted: false });
+  await s.restart();
+  await s.program.poll();
+  assert.deepEqual([only(s).code, job.accept, s.seller.list()], ['HIRE_ORDER_USED', null, []]);
+});
+
+test('a line that waits for a person under one number isn\'t taken under another', async (t) => {
+  const s = await createSellerScene(t, { sellerLooks: async () => 'stopped' });
+  const { mine, job } = await s.buy();
+  await s.program.poll();
+  untouched(s, job, 'SOVGUARD_STOPPED');
+  const again = s.j41.addJob({ ref: mine.ref, buyer: BUYER, seller: SELLER, order: job.order, text: job.text, signature: job.signature });
+  await s.program.poll();
+  assert.deepEqual([s.program.seller.list().find((l) => l.jobId === again.id).code, again.accept], ['HIRE_ORDER_USED', null]);
+});
+
+test('the accept that was lost on its way goes again with the same bytes, also after a restart', async (t) => {
+  const s = await createSellerScene(t);
+  const { job } = await s.buy();
+  const sent = () => s.j41.seen.filter((r) => r.startsWith(`POST /v1/jobs/${job.id}/accept `)).map((r) => r.slice(r.indexOf('} {') + 2));
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'before' && p.endsWith('/accept') && 'cut';
+  await s.program.poll();
+  const before = sent().length;
+  s.j41.lie.answer = null;
+  s.pass(31 * 60_000);
+  await s.restart();
+  await s.program.poll();
+  assert.equal(job.status, 'accepted');
+  assert.ok(before > 0 && sent().length > before);
+  assert.equal(new Set(sent()).size, 1);
 });
 
 test('the signature isn\'t the buyer\'s, or can\'t be checked now', async (t) => {

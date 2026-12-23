@@ -26,6 +26,25 @@ test('paid: the worker begins with the opened text and the facts of the line, on
   assert.deepEqual([s.worker.starts.length, h.job.attached], [1, 1]);
 });
 
+test('taken and not paid: nothing begins, however often it is looked at', async (t) => {
+  const s = await createSellerScene(t);
+  const { job } = await s.buy();
+  await s.program.poll();
+  assert.equal(job.status, 'accepted');
+  for (let i = 0; i < 3; i++) { s.pass(31 * MIN); s.j41.event(job.id, 'junction41', 'sovguard_away'); await s.program.poll(); }
+  assert.deepEqual([s.worker.starts.length, s.program.seller.list()[0].stage], [0, 'taken']);
+});
+
+test('Junction41 shows another line for a hire that was taken: that is said, and it isn\'t believed that the hire is over', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  h.job.status = 'completed';
+  s.j41.lie.view = (v) => ({ ...v, hire: { ...v.hire, text: `${v.hire.text} ` } });
+  s.pass(31 * MIN);
+  await s.program.poll();
+  assert.deepEqual([stateOf(s, h.job).code, s.worker.stopped], ['HIRE_ORDER_VIEW', []]);
+});
+
 test('it begins only when what Junction41 shows is still what was signed, and the accept is the one from here', async (t) => {
   const s = await createSellerScene(t);
   const { job } = await s.buy();
@@ -154,6 +173,27 @@ test('sent back: only the buyer\'s own message about this delivery makes a new r
   assert.equal(h.hire.kept().round.no, 2);
 });
 
+test('Junction41 takes no second delivery and shows the first one: the second isn\'t done before it is there', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  const first = await s.worker.desk.deliver({ text: 'First.' });
+  await h.buyer.say({ id: 'no', kind: 'rejection_reason', text: 'Too short.', about: { delivery: first.hash } });
+  h.job.status = 'in_progress';
+  s.pass(2 * MIN);
+  await s.program.poll();
+  await s.program.poll();
+  assert.deepEqual(s.worker.steps(), ['again']);
+  h.job.status = 'delivered';
+  s.j41.lie.answer = ({ path: p, stage }) => stage === 'before' && p.endsWith('/deliver') && { status: 400, code: 'INVALID_STATUS' };
+  const second = await s.worker.desk.deliver({ text: 'Second.' });
+  assert.deepEqual([second.isDone, second.why], [false, 'INVALID_STATUS']);
+  s.j41.lie.answer = null;
+  h.job.status = 'in_progress';
+  s.pass(31 * MIN);
+  await s.program.poll();
+  assert.deepEqual([h.job.status, h.job.deliveries], ['delivered', 2]);
+});
+
 test('a message comes to the worker in its order, and stays until the worker has it; a dispute doesn\'t wait behind it', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();
@@ -242,6 +282,12 @@ test('more money, when the buyer hadn\'t seen the last question: a person decide
   await read(h);
   await h.buyer.say({ id: 'r2', kind: 'budget_reason', text: 'And more.', about: { amount: '2', currency: 'VRSCTEST', breakdown: null } });
   await s.asBuyer(h.job, 'budget-request', { amount: 2, currency: 'VRSCTEST' });
+  h.job.budgets[0].currency = 'USDC'; // two of another coin
+  await s.program.poll();
+  await s.program.poll();
+  assert.deepEqual([h.job.budgets[0].status, stateOf(s, h.job).asks.map((a) => a.code)], ['pending', ['HIRE_AMOUNT_DIFFERS']]);
+  h.job.budgets[0].currency = 'VRSCTEST';
+  s.pass(31 * MIN);
   await s.program.poll();
   await s.program.poll();
   assert.equal(h.job.budgets[0].status, 'pending');
@@ -367,6 +413,7 @@ test('an answer that Junction41 refuses is said to be refused, and another one c
   assert.deepEqual([is.isDone, is.code, h.job.dispute.action, h.job.dispute.rework_cost], [true, null, 'rework', 5]);
   // It is answered now, and not with this.
   await assert.rejects(answerDispute({ ...o, action: 'refund', refundPercent: 100 }), (e) => e.code === 'HIRE_DISPUTE_ANSWERED');
+  await assert.rejects(answerDispute({ ...o, action: 'rejected' }), (e) => e.code === 'HIRE_DISPUTE_ANSWERED');
   assert.equal(h.job.dispute.action, 'rework');
 });
 
@@ -445,9 +492,12 @@ test('the refund that is owed: by what was agreed to here, not by what Junction4
   await s.program.poll();
   const job = await s.program.client.getJob(h.job.id);
   await answerDispute({ seller: s.program.seller, job, action: 'refund', refundPercent: 50, words: 'Half.' });
+  const OTHER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
+  assert.ok(job.hire.text.includes(BUYER));
   const owed = (j = {}, d = {}) => refundOwed({ seller: s.program.seller, job: { ...job, ...j }, dispute: { ...h.job.dispute, ...d } });
   assert.deepEqual(owed(), { isSure: true, code: null, amount: '0.5', percent: 50, to: BUYER });
-  for (const [j, d] of [[{}, { refund_percent: 100 }], [{ amount: 10 }, {}], [{ buyerVerusId: SELLER }, {}], [{ currency: 'USDC' }, {}], [{ jobHash: 'a'.repeat(64) }, {}], [{ hire: { ...job.hire, text: job.hire.text.replace('Amt:1', 'Amt:9') } }, {}]]) {
+  for (const [j, d] of [[{}, { refund_percent: 100 }], [{ amount: 10 }, {}], [{ buyerVerusId: SELLER }, {}], [{ currency: 'USDC' }, {}], [{ jobHash: 'a'.repeat(64) }, {}], [{ hire: { ...job.hire, text: job.hire.text.replace('Amt:1', 'Amt:9') } }, {}],
+    [{ buyerVerusId: OTHER, hire: { ...job.hire, text: job.hire.text.replace(BUYER, OTHER) } }, {}]]) { // the refund would go to somebody else
     assert.deepEqual([owed(j, d).isSure, owed(j, d).code], [false, 'HIRE_REFUND_DIFFERS'], JSON.stringify([j, d]).slice(0, 80));
   }
 });

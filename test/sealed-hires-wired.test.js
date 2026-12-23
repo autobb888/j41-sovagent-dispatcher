@@ -248,6 +248,7 @@ test('no way to a readable hire\'s worker is open to a sealed one: a direct star
   w.j41.pay(job.id);
   const view = await w.client.getJob(job.id);
   await cli.startJob(w.state, view, w.agentInfo);
+  assert.ok(w.said.some((l) => l.includes(`${job.id} is sealed, and something asked to start work`)), 'it stops there, and not only at the check of what was signed');
   w.j41.dispute(job.id, BUYER);
   const { checked, respawned } = await cli.reconcileOrphanedDisputes(w.state, { refundLedger: {} });
   assert.deepEqual([checked > 0, respawned, workers.includes(job.id), w.state.active.size], [true, 0, false, 0]);

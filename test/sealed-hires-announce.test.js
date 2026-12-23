@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { SEALED_HIRES_ANNOUNCED, KEY_KEPT_S } = require('../src/sealed-hires/announce');
+const { SEALED_HIRES_ANNOUNCED, areOn, KEY_KEPT_S } = require('../src/sealed-hires/announce');
 const { dueWith, markFor, noteAnnounced } = require('../src/sealed-hires/mark');
 const { createSellerScene, identityOf, LISTING, SELLER, signedBy } = require('./helpers/sealed-seller-scene');
 const keystore = require('../src/keystore');
@@ -16,6 +16,7 @@ const epochOf = (s) => Number(s.j41.bindings.get(SELLER).binding.split('|')[5]);
 
 test('sealed hires aren\'t announced yet: the switch in the code is off until the worker gets them (task 4c)', async (t) => {
   assert.equal(SEALED_HIRES_ANNOUNCED, false);
+  assert.deepEqual([{ isMainnet: false }, { isMainnet: false, isBuilt: true }, { isMainnet: true, isBuilt: true }, { isMainnet: true, isTried: true }].map(areOn), [false, true, false, false], 'never on mainnet');
   const s = await createSellerScene(t, { isOn: SEALED_HIRES_ANNOUNCED });
   assert.deepEqual([s.j41.bindings.size, s.program.announcer.state()], [0, { isAnnounced: false, code: 'OFF' }]);
   s.o.needsContracts = () => true;

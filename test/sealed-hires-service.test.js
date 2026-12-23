@@ -108,6 +108,30 @@ test('the mark goes on the chain once, only for a sovagent that is announced; on
   assert.equal(writes.length, 1);
 });
 
+test('a paid hire that is held for long turns /health to degraded; one that isn\'t paid doesn\'t', async (t) => {
+  const d = await dispatcher(t);
+  const [one] = d.sovagents;
+  const job = await d.buy(one, 'For one.');
+  await d.poll();
+  await until(() => job.accepted);
+  d.j41.lie.view = (v) => ({ ...v, currency: 'USDC' });
+  const looked = async () => { await d.service.heard(one, 'job.updated', job.id, {}); const { isDegraded, held, heldPaid } = d.service.health(); return [isDegraded, held, heldPaid]; };
+  assert.deepEqual(await looked(), [false, 1, 0]);
+  d.ahead = 11 * 60_000;
+  assert.deepEqual(await looked(), [false, 1, 0]);
+  d.j41.pay(job.id);
+  assert.deepEqual(await looked(), [true, 1, 1], 'it is held for eleven minutes already');
+  d.j41.lie.view = null;
+  assert.deepEqual(await looked(), [false, 0, 0]);
+});
+
+test('a sovagent without a VerusID takes no sealed hires, and nobody has to read that', async (t) => {
+  const d = await dispatcher(t);
+  const before = d.lines.length;
+  for (const more of [{ iAddress: null }, { iAddress: 'none' }, { key: null }, { address: undefined }]) assert.equal(d.service.of({ ...d.sovagents[0], id: 'three', ...more }), null);
+  assert.equal(d.lines.length, before);
+});
+
 test('what is over goes from the lists after a day, and is still known as sealed', async (t) => {
   const d = await dispatcher(t);
   const [one] = d.sovagents;

@@ -17,6 +17,8 @@ const { MARK } = require('./published');
 
 /** Off until the worker gets a sealed hire's text, files and answers through the dispatcher (task 4c). Nothing is announced, and no key is made for it. */
 const SEALED_HIRES_ANNOUNCED = false;
+/** Are they on here? Never on mainnet. `isTried`: a test has them on before they are built. */
+const areOn = ({ isMainnet, isTried = false, isBuilt = SEALED_HIRES_ANNOUNCED }) => (isBuilt || isTried) && !isMainnet;
 
 const HOUR = 3600;
 /** An order may be sealed for a key as long as its binding is good (7 days), and is taken for a day after that. */
@@ -140,4 +142,4 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
   };
 }
 
-module.exports = { SEALED_HIRES_ANNOUNCED, capsFor, createAnnouncer, KEY_KEPT_S };
+module.exports = { SEALED_HIRES_ANNOUNCED, areOn, capsFor, createAnnouncer, KEY_KEPT_S };

@@ -16451,7 +16451,7 @@ function hireChecksOf(state) {
 function sealedHiresOf(state) {
   if (!state.sealedHires) {
     const { createSealedService } = require('./sealed-hires/service');
-    const { SEALED_HIRES_ANNOUNCED } = require('./sealed-hires/announce');
+    const { areOn } = require('./sealed-hires/announce');
     state.sealedHires = createSealedService({
       sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
       clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
@@ -16468,7 +16468,7 @@ function sealedHiresOf(state) {
       keepPayer: (agentInfo, { jobId, who, amount, line }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line } }),
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
       isStopping: () => Boolean(state.shuttingDown), emit: (type, data) => state.emitEvent?.(type, data),
-      isOn: (SEALED_HIRES_ANNOUNCED || (process.env.NODE_ENV === 'test' && state._sealedHiresOn === true)) && !IS_MAINNET,
+      isOn: areOn({ isMainnet: IS_MAINNET, isTried: process.env.NODE_ENV === 'test' && state._sealedHiresOn === true }),
     });
   }
   return state.sealedHires;
