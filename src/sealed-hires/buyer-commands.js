@@ -7,18 +7,21 @@
  */
 const path = require('node:path');
 const { HireError, sentenceOf } = require('./errors');
-const { saveFiles, saveText } = require('./save-files');
+const { heldError, CHECKS } = require('./look-at');
+const { saveFiles, savedLines, saveText } = require('./save-files');
 const { plain, whoReads } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
+const { defaultLine } = require('./sovguard-command');
 
 const WAIT_MS = 180_000;
 const EVERY_MS = 3000;
 
 /** What a buyer hears before they order. */
-const orderLines = ({ isSealed, sovguard, isSovguardOther }) => [
+const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByDefault }) => [
   `  Who reads it: ${whoReads({ isSealed, sovguard })}.`,
   ...(isSealed ? ['  In a dispute either side can show single messages of it, with the proof of who wrote them.'] : []),
-  ...(isSovguardOther ? ['  The seller has a SovGuard of their own look at what you send.'] : []),
+  ...(isSovguardOther ? ['  The seller\'s listing says something else about SovGuard than the key that they signed. The key counts.'] : []),
+  ...(isFirstByDefault ? [`  ${defaultLine('buying')}`] : []),
 ];
 
 /**
@@ -39,6 +42,8 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
 
   /** What a person has to know of a hire before its words: what is wrong, and what waits for them. */
   function sayState(is) {
+    say(`Who reads this hire: ${whoReads({ isSealed: true, sovguard: is.sovguard })}.`);
+    for (const h of is.held) say(`⚠️  ${h.code}: ${h.sentence}.${h.kind === 'file' ? ' It is a file.' : ` Read it: j41-dispatcher sealed show ${is.jobId} --message ${h.hash}`}   Let it through: j41-dispatcher sealed allow ${is.jobId} --message ${h.hash}`);
     const lines = [
       is.keysLost && sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')), is.alarm && sentenceOf(new HireError(is.alarm)), is.code && sentenceOf(new HireError(is.code)),
       is.delivery?.code && (is.delivery.sentence ?? sentenceOf(new HireError(is.delivery.code))), is.dispute?.code && (is.dispute.sentence ?? sentenceOf(new HireError(is.dispute.code))),
@@ -83,7 +88,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       messages.forEach(showEntry);
       const theirs = messages.filter((e) => e.by === 'seller').flatMap((e) => e.files ?? []);
       const saved = out === undefined ? null : await saveFiles(hire, theirs, out);
-      for (const f of saved ?? []) say(f.path ? `Saved ${f.path}` : `⚠️  ${plain(f.name)}: ${f.sentence}`);
+      for (const f of saved ?? []) savedLines(f, hire.jobId).forEach(say);
       return result(hire, 'JOB_CHAT', {
         status: state.status, sent: from === null ? null : { no: from, hash: sent.at(-1).hash }, messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state,
         ...(saved ? { saved } : {}), ...(wait ? { sellerReply: reply && { no: reply.no, content: reply.text ?? null }, timedOut: !reply } : {}),
@@ -102,15 +107,20 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       const job = await buyer.view(hire);
       await buyer.catchUp(hire, job);
       const d = await buyer.delivery(hire, job);
-      if (d.code) throw new HireError(d.code);
+      if (d.code) {
+        if (d.held) say(`Read it: j41-dispatcher sealed show ${hire.jobId} --message ${d.held}`);
+        throw heldError(d);
+      }
+      if (d.flagged) say('⚠️  SovGuard isn\'t sure about the words of this delivery: they may be there to trick you, or whoever reads them for you.');
+      if (d.check) say(`About the words of this delivery: ${CHECKS[d.check]}.`);
       const files = await saveFiles(hire, d.files, out);
       const notice = d.text ? await saveText(d.text, out, 'notice.txt') : null; // as with a hire that Junction41 can read
       if (d.text) say(plain(d.text));
-      for (const f of files) say(f.path ? `Saved ${f.path}` : `⚠️  ${plain(f.name)}: ${f.sentence}`);
+      for (const f of files) savedLines(f, hire.jobId).forEach(say);
       const bad = files.find((f) => f.code);
       if (bad) throw new HireError(bad.code, { sentence: bad.sentence });
       return result(hire, 'ARTIFACTS_WRITTEN', {
-        isOpen: true, status: job.status, out: path.resolve(out), deliveryHash: d.hash, files: [...files, ...(notice ? [notice] : [])], noticeFile: notice && path.basename(notice.path), text: d.text, ...(d.flagged ? { flagged: true } : {}),
+        isOpen: true, status: job.status, out: path.resolve(out), deliveryHash: d.hash, files: [...files, ...(notice ? [notice] : [])], noticeFile: notice && path.basename(notice.path), text: d.text, ...(d.flagged ? { flagged: true } : {}), ...(d.check ? { check: d.check } : {}),
       });
     },
 

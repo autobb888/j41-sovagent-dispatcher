@@ -10,6 +10,8 @@ const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { makeFolder } = require('../disk-files');
 const { HireError, codeOf, sentenceOf } = require('./errors');
+const { CHECKS, HELD } = require('./look-at');
+const { plain } = require('./show');
 
 const NAME_MAX = 120;
 
@@ -69,7 +71,7 @@ async function saveText(text, into, name) {
 
 /**
  * Gets these files of a hire into `into`. One that can't be had doesn't hold up the others: it comes with its `code`.
- * @returns {Promise<{name: string, type: string|null, bytes: number, stored: string, path: string|null, sha256: string|null, code: string|null, sentence?: string}[]>}
+ * @returns {Promise<{name: string, type: string|null, bytes: number, stored: string, path: string|null, sha256: string|null, code: string|null, check?: string, sentence?: string}[]>}
  */
 async function saveFiles(hire, files, into) {
   const root = files.length ? folder(into) : null;
@@ -79,10 +81,16 @@ async function saveFiles(hire, files, into) {
     try {
       const got = await hire.getFile({ file: { stored, name, type, size, ...rest }, into: root });
       const file = place(got.path, root, { name, stored });
-      saved.push({ ...is, path: file, sha256: await hashOf(file), code: null });
+      saved.push({ ...is, path: file, sha256: await hashOf(file), code: null, ...(got.check ? { check: got.check } : {}) });
     } catch (e) { saved.push({ ...is, path: null, sha256: null, code: codeOf(e), sentence: sentenceOf(e) }); }
   }
   return saved;
 }
 
-module.exports = { saveFiles, saveText, nameOf };
+/** What became of one, for a person of this side. `jobId`: of the hire, for the command that lets a file through. */
+function savedLines(f, jobId) {
+  if (f.path) return [`Saved ${f.path}`, ...(Object.hasOwn(CHECKS, String(f.check)) ? [`   About it: ${CHECKS[f.check]}.`] : [])];
+  return [`⚠️  ${plain(f.name)}: ${f.sentence}`, ...(HELD.has(f.code) || f.code === 'SOVGUARD_NOT_CHECKED' ? [`   Let it through all the same: j41-dispatcher sealed allow ${jobId} --message ${f.stored}`] : [])];
+}
+
+module.exports = { saveFiles, savedLines, saveText, nameOf };

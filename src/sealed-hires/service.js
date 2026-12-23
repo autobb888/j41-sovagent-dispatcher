@@ -13,13 +13,14 @@ const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
 const { codeOf } = require('./errors');
 const { createSealedHires } = require('./index');
-const { createLookAt } = require('./look-at');
 const { createLoop } = require('./loop');
 const { markFor, noteAnnounced } = require('./mark');
 const { createOrdersBook } = require('./orders-book');
 const { createPublished } = require('./published');
 const { createSeller } = require('./seller');
 const { readBy, standsAt } = require('./show');
+const { createSovguard, listingFor } = require('./sovguard');
+const { createSaid } = require('./sovguard-said');
 const { jobPaymentReady } = require('../job-payment');
 
 const MINUTE = 60_000;
@@ -51,14 +52,15 @@ const ASKS = /extension|budget/;
  * @param {() => Promise<void>} [o.clearOld] - ends the workers that a killed dispatcher left; nothing is done for a hire before
  * @param {(agentInfo: object, o: object) => void} [o.keepPayer]
  * @param {(jobId: string, o: {who: string, amount: number}) => boolean} [o.keepSeller] - whom a sovagent ordered from (seller-address.js)
- * @param {string} [o.sellersIn] - the folder with what is known of sellers who take sealed hires
+ * @param {string} [o.sellersIn] - the dispatcher's folder: what is known of sellers who take sealed hires, and of each SovGuard's keys
+ * @param {() => object} [o.settings] - [sovguard] of config.toml (sovguard-choice.js)
  * @param {(agentInfo: object) => boolean} [o.needsContracts] - it sells access by contract, which needs the same key
  * @param {() => boolean} [o.isStopping]
  */
 function createSealedService({
   sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null,
   needsContracts = () => false,
-  isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask,
+  isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask, settings, sovguardTimes,
 }) {
   const parts = new Map(); // sovagent id -> its parts
   const faults = new Map(); // sovagent id -> why it has none
@@ -76,21 +78,23 @@ function createSealedService({
     const client = () => j41;
     const { signMessage: sign, attest } = createSealedHireSigner({ key, seller: iAddress });
     const checkSigned = (o) => checks().signedBy(agentInfo, o);
-    const lookAt = createLookAt({ ask, isOn: ({ role, line }) => (role === 'buyer' ? line.sovguardToBuyer : line.sovguardToSeller) === 'j41' });
-    const sealed = createSealedHires({ agentDir: dir, me, keystore, client, sign, checkSigned, lookAt, log, now });
+    const sovguard = createSovguard({ agentId: id, network, client, node: chain, dir: sellersIn ?? dir, settings, ask, times: sovguardTimes });
+    const sealed = createSealedHires({ agentDir: dir, me, keystore, client, sign, checkSigned, lookAt: sovguard.lookAt, log, now });
     const published = createPublished({ me, network, node: chain, client, now });
+    const store = createIntakeStore(dir, { keystore });
+    const said = createSaid({ dir, epochs: () => store.epochs() });
     const announcer = createAnnouncer({
-      me, client, published, log, now, isOn, canKeep: () => sealed.canKeep(), needsContracts: () => needsContracts(agentInfo),
-      store: createIntakeStore(dir, { keystore }), signer: createIntakeSigner({ key, seller: iAddress, getHeight: () => j41Source(j41).getHeight() }),
+      me, client, published, store, choice: sovguard.asSeller, saidBefore: said, log, now, isOn, canKeep: () => sealed.canKeep(), needsContracts: () => needsContracts(agentInfo),
+      signer: createIntakeSigner({ key, seller: iAddress, getHeight: () => j41Source(j41).getHeight() }),
       noteAnnounced: (is) => noteAnnounced(iAddress, is, announcedIn),
     });
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
       sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line),
-      hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), emit, log, now,
+      hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
-    const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, log, now });
-    return { agentInfo, sealed, published, announcer, book, seller, buyer, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, markAt: 0 };
+    const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
+    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, tried: { due: null, until: 0 } };
   }
 
   /**
@@ -145,8 +149,8 @@ function createSealedService({
   });
 
   /** What a person sees of one hire. No text, no key and no name of a file. */
-  function shown({ job, line, ...is }) {
-    const sovguard = line && { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller };
+  function shown(p, { job, line, guard, ...is }) {
+    const sovguard = line && { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role: 'seller', line, guard }) };
     const timeOf = (s) => (s ? new Date(s * 1000).toISOString() : null);
     return {
       ...is, sealed: true, buyer: job.buyerVerusId ?? null, status: job.status ?? null, paid: jobPaymentReady(job), amount: job.amount ?? null, currency: job.currency ?? null,
@@ -154,7 +158,17 @@ function createSealedService({
     };
   }
 
-  const rows = () => [...parts.values()].flatMap((p) => p.seller.list().map(shown));
+  /**
+   * What the listing has to say of SovGuard: the choice that a person entered, once the key says it, and once for each choice. Null: nothing.
+   * A listing that was changed by hand afterwards stays as it is, and `isListingOther` says that the two differ.
+   */
+  function dueInListing(p) {
+    let kind = null;
+    try { kind = p.sovguard.entered('selling')?.kind ?? null; } catch { return null; }
+    return kind && kind === p.announcer.said() && kind !== p.said.written() ? kind : null;
+  }
+
+  const rows = () => [...parts.values()].flatMap((p) => p.seller.list().map((h) => shown(p, h)));
 
   return {
     of,
@@ -195,8 +209,10 @@ function createSealedService({
       return true;
     },
 
-    /** Once a minute. */
-    tick: () => loop.tick(),
+    /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once. */
+    async tick() {
+      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale()).map((p) => this.announce(p.agentInfo))]);
+    },
     /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. */
     async announce(agentInfo = null) {
       for (const p of agentInfo ? [of(agentInfo)].filter(Boolean) : all()) {
@@ -206,26 +222,37 @@ function createSealedService({
       }
     },
     /**
-     * Puts the mark on the chain where nothing else is written on that identity now (with another write it goes along, mark.js).
-     * `write(plan)`: writeIdentityUpdate with this sovagent's key.
+     * Puts the mark on the chain where nothing else is written on that identity now (with another write it goes along, mark.js), and
+     * what the listing says of SovGuard where a person chose anew: both in one write. `write(plan)`: writeIdentityUpdate with this sovagent's key.
      */
     async putMark(agentInfo, write) {
       const p = parts.get(agentInfo.id);
-      if (!p || p.isMarked || p.markAt > now() || !p.announcer.state().isAnnounced) return null;
-      p.markAt = now() + HOUR;
+      if (!p || !p.announcer.state().isAnnounced) return null;
+      const kind = dueInListing(p);
+      const due = `${p.isMarked ? '' : 'mark'} ${kind ?? ''}`;
+      if (due === ' ' || (p.tried.due === due && p.tried.until > now())) return null;
+      p.tried = { due, until: now() + HOUR };
       let why = null;
+      let listing = null;
       const { written, txid } = await write((identityData) => {
-        const due = markFor(identityData);
-        ({ why } = due);
-        if (!due.additions && !why) p.isMarked = true;
-        return { ok: true, vdxfAdditions: due.additions };
+        const mark = p.isMarked ? { why: null, additions: null } : markFor(identityData);
+        ({ why } = mark);
+        listing = kind ? listingFor(identityData, kind) : null;
+        if (!mark.additions && !why) p.isMarked = true;
+        const additions = { ...mark.additions, ...listing?.additions };
+        return { ok: true, vdxfAdditions: Object.keys(additions).length ? additions : null };
       });
+      if (kind && !listing.why && (written || !listing.additions)) {
+        p.said.note({ written: kind });
+        p.published.forget();
+      }
+      if (written && listing?.additions) log(`[Sealed hire] ${agentInfo.id}: its listing says ${kind === 'j41' ? 'that Junction41\'s SovGuard reads what buyers send' : 'no to Junction41\'s SovGuard'}, as you chose. It is on its way to the chain (${txid}).`);
       if (why && !p.isMarkTold) {
         p.isMarkTold = true;
         log(`[Sealed hire] ${agentInfo.id} can't carry the mark for sealed hires on the chain: its keys still have the old names. Run: j41-dispatcher keys move ${agentInfo.id}`);
       }
-      if (written) p.isMarked = true; // once in a run, whatever the chain is read as afterwards: each one costs
-      if (written) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}).`);
+      if (written && !p.isMarked && !why) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}).`);
+      if (written && !why) p.isMarked = true; // once in a run, whatever the chain is read as afterwards: each one costs
       return written ? txid : null;
     },
 
@@ -236,7 +263,7 @@ function createSealedService({
     /** The hires that these sovagents bought, as their folders have them. */
     bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
     /** What each sovagent says about sealed hires. */
-    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.sovguard() })),
+    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther() })),
     /** A person says that this dispatcher takes the sealed hires of that sovagent from now on, whoever did before. */
     async takeOver(agentId) {
       const p = of(sovagents().find((a) => a.id === agentId));

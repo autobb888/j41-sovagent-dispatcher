@@ -17,7 +17,7 @@ const TEXT = 'Translate this into Dutch.';
 test('an order: sealed for the seller, with the listing and the terms of the chain', async (t) => {
   const s = await createBuyerScene(t);
   const plan = await s.me.plan({ ...s.wish, amount: 1.5 });
-  assert.deepEqual([plan.isSealed, plan.isAgain, plan.sovguard], [true, false, { toBuyer: null, toSeller: null }]);
+  assert.deepEqual([plan.isSealed, plan.isAgain, plan.sovguard], [true, false, { toBuyer: null, toSeller: null, mine: 'off', theirs: 'off' }]);
   assert.equal(posts(s), 0);
   const { hire, job, requestId } = await plan.order();
   assert.equal(requestId, plan.requestId);

@@ -115,9 +115,20 @@ const SENTENCES = {
   HIRE_EVENT_AGAIN: 'Junction41 gave a step of this hire a second time. It counts once',
   HIRE_SIGNATURE_UNCHECKED: 'The signature of a step of this hire can\'t be checked on the chain just now. It is tried again',
   HIRE_NOT_HANDLED: 'A message came and couldn\'t be handed on here, so it is given again',
-  // SovGuard
+  // SovGuard: what it says of a text or a file
   SOVGUARD_STOPPED: 'SovGuard found something in this, so it is held back. Only you can let it through',
+  SOVGUARD_FLAGGED: 'SovGuard isn\'t sure about this file, so it is held back. Only you can let it through',
+  SOVGUARD_TOO_LARGE: 'This is more than SovGuard reads at once, so nobody checked it, and it is held back. The other side was told once to send smaller parts. Only you can let this one through',
+  SOVGUARD_CANT_CHECK: 'SovGuard can\'t check this, so it is held back. Only you can let it through',
   SOVGUARD_NOT_CHECKED: 'SovGuard hasn\'t checked this yet, so it waits',
+  // SovGuard: whose it is
+  SOVGUARD_SETTINGS_WRONG: 'What stands under [sovguard] in config.toml can\'t be read, or isn\'t as it has to be. Until it is, no sealed hire is taken or ordered, and what comes in waits. Correct the file, or choose anew: j41-dispatcher sovguard',
+  SOVGUARD_CHOICE_NEEDED: 'This sovagent said before that it has a SovGuard of its own, or none. Its choice isn\'t in config.toml any more, so it takes no sealed hire until you choose again: j41-dispatcher sovguard off | junction41 | <address>',
+  SOVGUARD_NOT_THERE: 'Junction41\'s SovGuard for sealed hires doesn\'t run on this network yet, so no sealed hire is taken or ordered with it. Choose one of your own, or none: j41-dispatcher sovguard <address> | off (for what you order also with --buying)',
+  SOVGUARD_OTHER_SIDE: 'The other side has Junction41\'s SovGuard read what you send, and you don\'t want that (other_side = "not-junction41" in config.toml). Nothing was ordered or taken',
+  SOVGUARD_ADDRESS: 'The address of a SovGuard starts with https://, or is this computer (http://127.0.0.1), without a user, a password, a question mark or a hash. Nothing was changed',
+  SOVGUARD_ADDRESS_OURS: 'That is the SovGuard that Junction41 runs. To have it, enter junction41 instead of its address. Nothing was changed',
+  SOVGUARD_KEY: 'Your SovGuard\'s public key is needed with its address: --key <43 characters>. Your SovGuard shows it: ./sovguard key. Nothing was changed',
   // Files
   HIRE_SOURCE: 'This file can\'t be read, or it isn\'t a plain file. Nothing of it was sent',
   HIRE_FILE_NONE: 'There are no files to send',

@@ -10,6 +10,7 @@ const { randomUUID } = require('node:crypto');
 const { buildDispute, hireAmount, jobRef, parseDeliver, parseDispute, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { buildCompleteMessage } = require('@junction41/sovagent-sdk');
 const { HireError, codeOf } = require('./errors');
+const { heldError } = require('./look-at');
 const { fateOf, partsOf } = require('./junction41');
 const { jobPaymentReady } = require('../job-payment');
 
@@ -157,8 +158,8 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     accept: (hire) => take(hire, 'complete', {}, {
       async check(job) {
         await reading.catchUp(hire, job);
-        const { code } = await reading.delivery(hire, job);
-        if (code) throw new HireError(code); // nobody has read it yet
+        const d = await reading.delivery(hire, job);
+        if (d.code) throw heldError(d); // nobody has read it yet
       },
     }),
     end: (hire, text) => take(hire, 'end', { words: words('end_reason', text) }),

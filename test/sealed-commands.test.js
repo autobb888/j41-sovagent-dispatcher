@@ -48,10 +48,10 @@ async function taken(d, text, { line = {}, isPaid = true } = {}) {
 test('the list says where each stands, and no text; without a running dispatcher it says what lies here', async (t) => {
   const d = await dispatcher(t);
   const p = person(d);
-  assert.match(await p.do('list'), /one: takes sealed hires \(no server reads it\)[^]*No sealed hires\./);
+  assert.match(await p.do('list'), /one: takes sealed hires \(no server of Junction41 reads it\)[^]*No sealed hires\./);
   const { job } = await taken(d, 'A secret order.', { isPaid: false });
   const text = await p.do('list');
-  assert.match(text, new RegExp(`${job.id}  agent=one  sealed  taken, not paid yet  1 VRSCTEST  ordered .* UTC  \\(no server reads it\\)`));
+  assert.match(text, new RegExp(`${job.id}  agent=one  sealed  taken, not paid yet  1 VRSCTEST  ordered .* UTC  \\(no server of Junction41 reads it\\)`));
   const { isLive, hires } = JSON.parse(await p.do('list', { json: true }));
   assert.deepEqual([isLive, hires.length, hires[0].jobId], [true, 1, job.id]);
   const off = await person(d, { isRunning: false }).do('list');
@@ -181,7 +181,7 @@ test('the same rows stand in `ctl jobs`, on the live screen and on the web page,
   const said = await handleCommand({ action: 'jobs' }, { sealedHires: d.service, active: new Map(), queue: [], reactivationQueue: [] }, {}, 0);
   const screens = [sealedLines(said.sealed).join('\n'), renderActiveJobs({ jobs: said }), JSON.stringify(renderJobs(said, {}))];
   for (const screen of screens) {
-    for (const part of [job.id, 'in work', 'VRSCTEST', 'no server reads it']) assert.ok(screen.includes(part), `${part}: ${screen}`);
+    for (const part of [job.id, 'in work', 'VRSCTEST', 'no server of Junction41 reads it']) assert.ok(screen.includes(part), `${part}: ${screen}`);
     assert.doesNotMatch(screen, /secret/);
   }
   assert.deepEqual([sealedLines([]), sealedLines(undefined), sealedLines([{ ...said.sealed[0], stage: 'over' }])], [[], [], []]);

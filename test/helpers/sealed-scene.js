@@ -43,7 +43,7 @@ function unlock(root) {
  * Both sides, the stand-in, and `hire()`: an order that was taken. `buyer` and `seller` can be made anew over the same
  * folders (`again('seller')`), as after a restart.
  */
-async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerSigns, ...o } = {}) {
+async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerSigns, line: more = {}, ...o } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-'));
   unlock(root);
   const j41 = await createSealedJ41({ now, checkSigned, ...o });
@@ -59,7 +59,7 @@ async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerS
   const scene = { root, j41, lines, now, intake, buyer: make('buyer'), seller: make('seller'), again(name) { scene[name] = make(name); return scene[name]; } };
 
   scene.order = async (text = 'Translate this into Dutch.') => {
-    const mine = await scene.buyer.order({ text, to: SELLER, intakeKey: intake.pub, line: { ...LINE, ts: Math.floor(now() / 1000) } });
+    const mine = await scene.buyer.order({ text, to: SELLER, intakeKey: intake.pub, line: { ...LINE, ...more, ts: Math.floor(now() / 1000) } });
     await mine.keep({ signature: signedBy(BUYER, mine.line) });
     const { line, signature, v, ...order } = mine.order();
     const job = j41.addJob({ ref: mine.ref, buyer: BUYER, seller: SELLER, order });

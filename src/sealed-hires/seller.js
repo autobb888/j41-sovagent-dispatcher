@@ -19,6 +19,7 @@ const { createDesk } = require('./desk');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { createInbox } = require('./inbox');
 const { partsOf, waitOf } = require('./junction41');
+const { HELD, heldError, heldSentence } = require('./look-at');
 const { checkOrder, checkView, orderOf } = require('./order-check');
 const { createSteps, OVER } = require('./steps');
 const { endWork } = require('./worker-end');
@@ -43,6 +44,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {object} o.announcer - announce.js
  * @param {object} o.published - published.js
  * @param {() => object} o.client
+ * @param {() => boolean} [o.refusesOurs] - no hire with a buyer who has Junction41's SovGuard read what this sovagent sends
  * @param {(text: string) => Promise<string>} o.sign
  * @param {(facts: object) => Promise<object>} o.attest - signs that what a worker had is deleted (sign-broker.js)
  * @param {(o: {by: string, text: string, signature: string}) => Promise<boolean|null>} o.checkSigned
@@ -56,7 +58,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
-  sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, hasRoom, mayExtend, startWork, notePayer = () => {},
+  sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false,
   takesOrders = () => true, emit = () => {}, log = (line) => console.log(line), now = Date.now,
 }) {
   const { me } = sealed;
@@ -102,18 +104,25 @@ function createSeller({
     if (typeof keyId === 'string' && !(await announcer.keyIds()).includes(keyId)) { leave(s); return; }
 
     const listing = line.to === me.iAddress ? await published.listing(line.service, { termsHash: line.termsHash }) : null;
-    checkOrder(job, { me: me.iAddress, listing, sovguard: announcer.sovguard(), now: Math.floor(now() / 1000) });
+    const guard = announcer.choice(); // throws where a person has to choose first, or where Junction41's can't be asked
+    checkOrder(job, { me: me.iAddress, listing, sovguard: announcer.sovguard(), isOursRefused: refusesOurs(), now: Math.floor(now() / 1000) });
+    if ((guard.kind === 'j41') !== (line.sovguardToSeller === 'j41')) throw new HireError('HIRE_ORDER_SOVGUARD'); // chosen anew, and the key doesn't say it yet
     const entry = { ref: s.ref, ts: line.ts, jobId: s.jobId };
-    const { isAllowed } = book.look(entry);
+    const { isAllowed, held } = book.look(entry);
+    if (held && !isAllowed) throw heldError(held);
     const signed = await checkBuyer(job);
     if (!signed.ok) throw new HireError(signed.code, { laterMs: signed.laterMs, sentence: signed.message });
     const no = await rules(job, line);
     if (no) throw new HireError(no.code, { laterMs: no.laterMs, sentence: no.message });
 
     await book.note(entry);
-    const opened = await sealed.openOrder({ line: text, order, intakeKeys: await announcer.keys(), isAllowed });
+    let opened = null;
+    try { opened = await sealed.openOrder({ line: text, order, intakeKeys: await announcer.keys(), isAllowed, jobId: s.jobId, guard }); } catch (e) {
+      if (HELD.has(e.code)) await book.hold(entry, e);
+      throw e;
+    }
     const hire = await opened.take({ jobId: s.jobId });
-    await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure });
+    await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure, check: opened.check });
     await answer(s, hire);
   }
 
@@ -227,7 +236,7 @@ function createSeller({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
         buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ?? null,
         lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: round.reworks ?? 0, isAgain,
-        flagged: Boolean(hire.kept().isUnsure),
+        flagged: Boolean(hire.kept().isUnsure), check: hire.kept().check ?? null,
       }, desk);
       s.endsAt = job.session?.endsAt ?? null;
     } catch (e) {
@@ -321,6 +330,7 @@ function createSeller({
       s.job = job;
       try { s.line = parseHireLine(job.hire.text); } catch { /* what is wrong with it is said below */ }
       const hire = sealed.open(s.ref);
+      s.guard = hire?.guard ?? null;
       if (hire?.jobId && hire.jobId !== s.jobId) throw new HireError('HIRE_ORDER_USED');
       if (hire) await goOn(s, hire, job, { isAsked });
       else if (job.status === 'requested') await takeOrder(s, job);
@@ -375,11 +385,11 @@ function createSeller({
           if (asks.isReason(kind)) await asks.keep(hire, m);
           if (kind === 'rejection_reason') await hire.change((kept) => { (kept.rejections ??= {})[about.delivery] ??= { no, commit }; });
           if (FOR_WORKER.has(kind)) {
-            const { at, ts, text, hash, unseen, missing, repeated, flagged } = m;
+            const { at, ts, text, hash, unseen, missing, repeated, flagged, check } = m;
             // What opens a file stays here: whoever does the work gets the file, and no key.
             if (m.files?.length) await hire.change((kept) => { for (const f of m.files) (kept.files ??= {})[f.stored] = f; });
             const files = m.files?.map(({ stored, name, type, size }) => ({ stored, name, type, size }));
-            await inboxOf(hire).put({ no, key: commit, message: { no, at, ts, kind, text, about, files, hash, commit, unseen, missing, repeated, flagged } });
+            await inboxOf(hire).put({ no, key: commit, message: { no, at, ts, kind, text, about, files, hash, commit, unseen, missing, repeated, flagged, check } });
           }
           if (kind === 'dispute_reason' && s) say(s, `the buyer wrote why they opened a dispute. Read it: j41-dispatcher sealed show ${s.jobId}`);
           if (s) kick(s);
@@ -390,13 +400,14 @@ function createSeller({
           if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
           if (s) kick(s);
         },
-        async notice({ code, no, text }) {
+        async notice({ code, no, text, why, hash }) {
           const s = stateHere();
           if (s && code === 'SOVGUARD_AWAY') {
             if (s.toldAway !== text) { s.toldAway = text; say(s, text); }
             kick(s); // its times moved
           }
-          if (s && (code === 'SOVGUARD_STOPPED' || code === 'HIRE_OLD_COPY')) say(s, `${code}${no ? ` at ${no}` : ''}: ${sentenceOf(new HireError(code))}`);
+          if (s && HELD.has(code)) say(s, `${code} at ${no}: ${heldSentence(code, why)}. Read it: j41-dispatcher sealed show ${s.jobId} --message ${hash}`);
+          if (s && code === 'HIRE_OLD_COPY') say(s, `${code}${no ? ` at ${no}` : ''}: ${sentenceOf(new HireError(code))}`);
         },
       };
     },
@@ -424,7 +435,7 @@ function createSeller({
     /** The hires that have a worker now. */
     workingOn: () => [...states.values()].filter((s) => s.ends).map((s) => s.jobId),
     /** What is known of each hire, for the lists: `line` is what the buyer signed, null before it was read. No text and no name of a file. */
-    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job, line })),
+    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line, guard = null }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job, line, guard })),
     /** `isFinish`: each worker brings its work first. Without it they leave, and the hires go on at the next start. `onWait`: called while that takes. */
     async stop({ isFinish = false, onWait } = {}) {
       isStopping = true;

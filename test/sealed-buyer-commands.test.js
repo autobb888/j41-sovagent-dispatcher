@@ -34,7 +34,11 @@ test('before the order: one line about who can read it', () => {
   assert.match(say({ isSealed: true }), /No server of Junction41 can read this hire[^]*either side can show single messages/i);
   assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: 'j41' } }), /SovGuard reads what comes in to the seller/);
   assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), /both sides/);
-  assert.match(say({ isSealed: true, isSovguardOther: true }), /SovGuard of their own/);
+  assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41', theirs: 'own' } }), /Junction41's SovGuard reads what comes in to the buyer\. The seller's own SovGuard reads what you send\./);
+  assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: null, mine: 'own', theirs: 'off' } }), /No server of Junction41 can read this hire\. Your own SovGuard reads what comes in to you\./);
+  assert.match(say({ isSealed: true, isSovguardOther: true }), /listing says something else about SovGuard than the key that they signed\. The key counts/);
+  assert.doesNotMatch(say({ isSealed: true }), /sovguard off/);
+  assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41' }, isFirstByDefault: true }), /Junction41's server checks it, and can read it then\. Not wanted: j41-dispatcher sovguard off --buying/);
 });
 
 test('job-chat: it sends once, waits for the answer, shows what is new and saves the seller\'s files', async (t) => {
@@ -190,7 +194,7 @@ test('sealed keys-lost: only when a person says so, only for a hire that was bou
   let answer = false;
   const run = createSealedCommands({
     sendCommand: async () => { throw new Error('not running'); }, agentIds: () => ['one'], askYes: async () => answer, out: (line) => out.push(line),
-    partsOf: () => ({ agentInfo: { id: 'one' }, sealed: s.buyer, buyer: s.me, seller: { me: s.buyer.me }, announcer: { state: () => ({ isAnnounced: false, code: null }) } }),
+    partsOf: () => ({ agentInfo: { id: 'one' }, sovguard: s.sovguard, sealed: s.buyer, buyer: s.me, seller: { me: s.buyer.me }, announcer: { state: () => ({ isAnnounced: false, code: null }) } }),
   });
   const told = () => job.entries.filter((e) => e.event === 'keys_lost').length;
   fs.rmSync(path.join(s.root, 'buyer', 'sealed-hires', hire.ref), { recursive: true });
@@ -210,7 +214,7 @@ test('sealed reject: a buyer says no to more money, and nothing is approved', as
   const out = [];
   const run = createSealedCommands({
     sendCommand: async () => { throw new Error('not running'); }, agentIds: () => ['one'], askYes: async () => true, out: (line) => out.push(line),
-    partsOf: () => ({ agentInfo: { id: 'one' }, sealed: s.buyer, buyer: s.me, seller: { me: s.buyer.me }, announcer: { state: () => ({ isAnnounced: false, code: null }) } }),
+    partsOf: () => ({ agentInfo: { id: 'one' }, sovguard: s.sovguard, sealed: s.buyer, buyer: s.me, seller: { me: s.buyer.me }, announcer: { state: () => ({ isAnnounced: false, code: null }) } }),
   });
   await run('reject', { id: hire.jobId, row: job.extensions[0].id });
   assert.equal(job.extensions[0].status, 'rejected');
@@ -224,7 +228,7 @@ test('sealed show and list: the buyer reads their hire and gets its files; the s
   const out = [];
   const run = createSealedCommands({
     sendCommand: async () => { throw new Error('not running'); }, agentIds: () => ['one'], askYes: async () => true, out: (line) => out.push(line),
-    partsOf: () => ({ agentInfo: { id: 'one' }, sealed: s.buyer, buyer: s.me, seller: { me: s.buyer.me }, announcer: { state: () => ({ isAnnounced: false, code: null }) } }),
+    partsOf: () => ({ agentInfo: { id: 'one' }, sovguard: s.sovguard, sealed: s.buyer, buyer: s.me, seller: { me: s.buyer.me }, announcer: { state: () => ({ isAnnounced: false, code: null }) } }),
   });
   await run('list', {});
   assert.match(out.join('\n'), new RegExp(`Bought from here \\(1\\):\\n {2}${hire.jobId} {2}buyer=one`));

@@ -32,7 +32,7 @@ function createBuyer(o) {
   const orders = createOrders(o);
   const steps = createSteps({ client, sign, now, more: buyerDo(client) });
   const asks = createAsks({ client, now, mayExtend: () => 'no' });
-  const reading = createReading({ orders, asks, steps, checkSigned, log });
+  const reading = createReading({ orders, asks, steps, checkSigned, sovguard: o.sovguard, log });
   const { dispute: open, ...does } = createBuyerSteps({ me, orders, reading, steps, client, sign, now });
   const told = new Map(); // hire -> what was said of it last
 
@@ -76,6 +76,7 @@ function createBuyer(o) {
     ...does,
     openDispute: open,
     paying,
+    sovguard: o.sovguard,
     /** The extension that was asked for with this number of the caller's, or null. */
     askedAs: (hire, id) => hire.kept().steps?.[id]?.rowId ?? null,
     asks: (hire) => asks.open(hire),
@@ -110,9 +111,9 @@ function createBuyer(o) {
  * @param {string} o.dir - its folder
  * @param {() => object} o.node - the Verus node of [chain]
  * @param {string} o.sellersIn - the dispatcher's folder: who takes sealed hires is known for all of its sovagents
- * @param {() => 'j41'|null} [o.sovguard] - what reads what comes in here (task 6a)
+ * @param {object} o.sovguard - sovguard.js, for this sovagent
  */
-function buyerFor({ sealed, key, dir, network, node, client, checkSigned, sellersIn, noteSeller, sovguard = () => null, log, now }) {
+function buyerFor({ sealed, key, dir, network, node, client, checkSigned, sellersIn, noteSeller, sovguard, log, now }) {
   const known = createKnownSellers({ dir: sellersIn });
   const checkerFor = (state) => createKeyChecker({ j41: j41Source(client()), chainvue: node(), client: client(), state, network, now: () => Math.floor(now() / 1000) });
   return createBuyer({

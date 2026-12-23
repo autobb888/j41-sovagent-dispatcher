@@ -7,6 +7,8 @@
  * list, and `before` says up to which time everything went: a line that isn't later is refused, also when this computer's clock
  * was set back. So the list holds the orders of about a day.
  *
+ * An order that SovGuard holds back stands here with SovGuard's reason, so that it isn't asked about again before a person decides.
+ *
  * What this sovagent answered to a dispute stands here too: a refund is held against it (seller.js), and it has to be there when
  * the keys of the hire are lost.
  */
@@ -66,14 +68,22 @@ function createOrdersBook({ agentDir, now = Date.now }) {
   }
 
   return {
-    /** Throws when this order was here before, or a person refused it. Gives `isAllowed`: a person let it through. */
-    look: (order) => ({ isAllowed: check(read(), order)?.said === 'allow' }),
+    /** Throws when this order was here before, or a person refused it. Gives `isAllowed`: a person let it through; `held`: { code, why } of SovGuard. */
+    look(order) {
+      const is = check(read(), order);
+      return { isAllowed: is?.said === 'allow', held: is?.held ?? null };
+    },
     /** What a person decided about it: 'allow', 'refuse' or null. */
     said: (ref) => { const { orders } = read(); return Object.hasOwn(orders, ref) ? orders[ref].said ?? null : null; },
     /** From now on this line counts for this job and no other. */
     note: (order) => change((doc) => {
       check(doc, order);
       doc.orders[order.ref] ??= { ts: order.ts, jobId: order.jobId };
+    }),
+    /** SovGuard holds it back. */
+    hold: (order, { code, why }) => change((doc) => {
+      check(doc, order);
+      doc.orders[order.ref] = { ts: order.ts, jobId: order.jobId, ...doc.orders[order.ref], held: { code, why: why ?? null } };
     }),
     /** It was taken: its folder is there. Without the folder it isn't taken a second time. */
     taken: ({ ref, ts, jobId }) => change((doc) => { doc.orders[ref] = { ...doc.orders[ref], ts, jobId, isTaken: true }; }),

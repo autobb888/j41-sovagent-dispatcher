@@ -72,7 +72,7 @@ test('no master key, or a locked one: nothing is announced, and one line says wh
   const marks = [];
   const a = createAnnouncer({
     me: s.seller.me, store: { epochs: () => [], add: () => assert.fail('no key is made') }, client: () => assert.fail('nobody is asked'), signer: null, published: null,
-    canKeep: () => ({ code: 'KEYSTORE_NEEDED' }), log: (l) => lines.push(l), isOn: true, noteAnnounced: (is) => marks.push(is),
+    choice: () => assert.fail('no choice is needed'), saidBefore: { said: () => null, note: () => assert.fail('nothing was said') }, canKeep: () => ({ code: 'KEYSTORE_NEEDED' }), log: (l) => lines.push(l), isOn: true, noteAnnounced: (is) => marks.push(is),
   });
   await a.tick();
   await a.tick();

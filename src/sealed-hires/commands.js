@@ -8,13 +8,15 @@
  */
 const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { orderOf } = require('./order-check');
-const { saveFiles } = require('./save-files');
+const { heldSentence } = require('./look-at');
+const { saveFiles, savedLines } = require('./save-files');
 const { announcedLines, plain, sealedLines, whoReads } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
 const ACTIONS = ['list', 'show', 'allow', 'refuse', 'approve', 'reject', 'take-over', 'keys-lost'];
 const ID = /^[0-9a-zA-Z-]{1,64}$/;
 const HASH = /^[0-9a-f]{64}$/;
+const STORED = /^[0-9a-f]{32}$/;
 
 class CommandError extends Error {
   constructor(code, message) {
@@ -83,10 +85,10 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
   const needHire = (p, jobId) => { const hire = mine(p, jobId); if (!hire) throw wrong('HIRE_NOT_TAKEN', 'This hire isn\'t taken here, so there is nothing in it to decide. Look at the order: j41-dispatcher sealed show <job>'); return hire; };
 
   const timeOf = (t) => `${new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-  function showLine(line, jobId, role = 'seller') {
+  function showLine(p, line, jobId, { role = 'seller', guard = null } = {}) {
     out(`Sealed hire ${jobId}, ${role === 'seller' ? `from ${line.from}` : `ordered from ${line.to}`}`);
     out(`  listing ${plain(line.service)}, ${line.amount} ${line.currency}, ordered ${timeOf(line.ts)}${line.deadline ? `, wanted by ${timeOf(line.deadline)}` : ''}`);
-    out(`  ${whoReads({ isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } })}`);
+    out(`  ${whoReads({ isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role, line, guard }) } })}`);
   }
 
   const DO = {
@@ -126,13 +128,20 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
         const { text, order, line } = await orderAt(p, id);
         const opened = await p.sealed.openOrder({ line: text, order, intakeKeys: await p.announcer.keys(), isAllowed: true });
         if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: 'seller', isTaken: false, line, text: opened.text, entries: [] }, null, 2)); return; }
-        showLine(line, id);
+        showLine(p, line, id);
         out('  It isn\'t taken. What the buyer writes here was sealed for this sovagent, and nobody has checked it for you.');
         showText('the order', opened.text);
         out(`\nTake it all the same: j41-dispatcher sealed allow ${id} --agent ${p.agentInfo.id}   Refuse it: j41-dispatcher sealed refuse ${id} --agent ${p.agentInfo.id}`);
         return;
       }
       if (message !== undefined) {
+        if (STORED.test(message)) { // a file: what is in it isn't shown before a person lets it through
+          const held = (await hire.notes()).held.find((x) => x.hash === message);
+          if (!held) throw new HireError('HIRE_MESSAGE_NONE');
+          if (json) out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, file: { stored: message, code: held.code, why: held.why ?? null } }, null, 2));
+          else out(`A file, held back, ${held.code}: ${heldSentence(held.code, held.why)}.\nLet it through: j41-dispatcher sealed allow ${id} --message ${message}`);
+          return;
+        }
         if (!HASH.test(message)) throw new HireError('HIRE_VALUE', { field: 'message' });
         const e = await hire.find(message, { isHeldToo: true });
         if (!e) throw new HireError('HIRE_MESSAGE_NONE');
@@ -142,13 +151,13 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
         return;
       }
       const line = hire.facts();
-      if (!json) { showLine(line, id, hire.role); showText('the order', hire.orderText()); }
+      if (!json) { showLine(p, line, id, { role: hire.role, guard: hire.guard }); showText('the order', hire.orderText()); }
       const entries = [];
       if (hire.isAccepted) for await (const e of entriesOf(hire)) { entries.push(e); showEntry(e); }
       else say(`\n${hire.role === 'buyer' ? 'The seller hasn\'t taken it yet, or their answer wasn\'t checked here yet.' : 'It has no messages yet.'}`);
       const theirs = entries.filter((e) => e.by && e.by !== hire.role).flatMap((e) => e.files ?? []);
       const saved = files === undefined ? null : await saveFiles(hire, theirs, files);
-      for (const f of saved ?? []) say(f.path ? `Saved ${f.path}` : `${plain(f.name)}: ${f.sentence}`);
+      for (const f of saved ?? []) savedLines(f, id).forEach(say);
       if (json) out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, isTaken: hire.isAccepted, line, text: hire.orderText(), entries: entries.map(dataOf), ...(saved ? { saved } : {}) }, null, 2));
     },
 

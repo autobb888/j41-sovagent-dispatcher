@@ -18,8 +18,9 @@ const { cleanUp, flushFolder, ifThere, isMissing, makeFolder } = require('../dis
 const { HireError, codeOf } = require('./errors');
 const { replaceSoon } = require('./folder');
 const { fateOf, waitOf, PART_BYTES } = require('./junction41');
-const { lookedAt } = require('./look-at');
-const { clearTrouble } = require('./notes');
+const { heldError, lookedAt } = require('./look-at');
+const { clearTrouble, keepIn } = require('./notes');
+const { tellLimit } = require('./sovguard-limit');
 const { isOurs } = require('./send');
 
 const STORED = /^[0-9a-f]{32}$/;
@@ -294,7 +295,8 @@ function createFiles(h, { say, said, flush }) {
 
   /**
    * Gets a file of the other side, or one of this side. `file` is its entry in the `files` of a message, `into` a folder that is
-   * there. Gives where it lies (`into/<32 hex digits>`), and its name and type as texts of the other side.
+   * there. Gives where it lies (`into/<32 hex digits>`), and its name and type as texts of the other side. `check`: SovGuard couldn't
+   * look at all of it, see look-at.js. One that it holds back isn't fetched or asked about again before a person lets it through.
    */
   async function getFile({ file, into, waitMs = 5000 }) {
     const isFile = STORED.test(String(file?.stored)) && Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= HIRE_FILE_MAX;
@@ -302,6 +304,8 @@ function createFiles(h, { say, said, flush }) {
     if (typeof into !== 'string' || !path.isAbsolute(into) || !ifThere(() => fs.statSync(into).isDirectory())) throw new HireError('HIRE_VALUE', { field: 'into' });
     const letGo = await h.folder.hold('down', { waitMs: Math.max(waitMs, 1000) });
     try {
+      const held = (await h.folder.notes()).held.find((x) => x.hash === file.stored);
+      if (held) throw heldError(held);
       makeFolder(down);
       for (const n of fs.readdirSync(down)) if (n.endsWith('.open')) fs.rmSync(path.join(down, n), { force: true }); // opened by a program that was killed
       const part = path.join(down, file.stored);
@@ -317,14 +321,20 @@ function createFiles(h, { say, said, flush }) {
       try {
         const { name, type, size, stored } = file;
         const { allowed } = await h.folder.notes();
-        const { no } = allowed.includes(stored) ? {} : await lookedAt(h.lookAt, { hire: h.about(), what: 'file', name, type, size, read: () => fs.createReadStream(plain) });
+        const { no, check = null } = allowed.includes(stored) ? {} : await lookedAt(h.lookAt, { hire: h.about(), what: 'file', name, type, size, read: () => fs.createReadStream(plain) });
         if (no) {
-          await h.batch((frames, notes) => h.note(notes, no.code));
-          throw new HireError(no.code, { why: no.why ?? undefined, laterMs: no.laterMs ?? undefined });
+          await h.batch((frames, notes) => {
+            const isHeld = no.code !== 'SOVGUARD_NOT_CHECKED';
+            h.note(notes, no.code, isHeld ? { file: stored } : { slot: 'down' });
+            if (isHeld) keepIn(notes.held, { hash: stored, no: null, kind: 'file', at: new Date(h.now()).toISOString(), code: no.code, why: no.why });
+          });
+          if (no.code === 'SOVGUARD_TOO_LARGE') await tellLimit(say, 'file');
+          throw heldError(no);
         }
         const place = await moveTo(plain, into, stored);
         fs.rmSync(part, { force: true });
-        return { path: place, name, type, size };
+        if ((await h.folder.notes()).troubles.down) await h.batch((frames, notes) => clearTrouble(notes, 'down'));
+        return { path: place, name, type, size, check };
       } finally { fs.rmSync(plain, { force: true }); }
     } finally { letGo(); }
   }

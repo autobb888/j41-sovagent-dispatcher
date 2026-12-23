@@ -34,7 +34,7 @@ const LEFT_BEHIND_MS = 3600 * 1000;
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** Notes that nothing stands in yet. `oldUntil`: up to this place everything may have been handled before; null: not known yet. */
-const newNotes = (oldUntil) => ({ v: 1, oldUntil, frames: null, place: 0, said: {}, held: [], unsure: [], allowed: [], look: [], troubles: {}, events: [], closed: null, lostThere: false, endedAt: null });
+const newNotes = (oldUntil) => ({ v: 1, oldUntil, frames: null, place: 0, said: {}, held: [], unsure: [], checks: [], allowed: [], look: [], troubles: {}, events: [], closed: null, lostThere: false, endedAt: null });
 const isNotes = (n) => isObject(n) && n.v === 1 && Number.isSafeInteger(n.place) && isObject(n.said) && isObject(n.troubles) && [n.held, n.allowed, n.look, n.events].every(Array.isArray);
 
 /** As `replace`, but without holding up the program while the disk works. For what changes with every message. */

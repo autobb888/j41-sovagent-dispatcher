@@ -181,6 +181,14 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       return [201, { data: { no: add(job, { by: who, event: 'keys_lost', text: body.text, signature: body.signature }) } }];
     }
 
+    if (method === 'POST' && rest === '/sovguard-pass') { // sovguard-pass.ts of the backend
+      const isRequest = job.status === 'requested';
+      if (isRequest && role === 'buyer') throw new No(409, 'ACCEPT_PENDING');
+      if ((role === 'buyer' ? job.line.sovguardToBuyer : job.line.sovguardToSeller) !== 'j41') throw new No(409, 'SOVGUARD_NOT_ON');
+      const kind = isRequest ? 'request' : 'hire';
+      return [200, { data: { pass: `${kind}-${sha(`${id} ${who}`).slice(0, 16)}`, kind, validUntil: new Date(now() + 3600_000).toISOString() } }];
+    }
+
     const limited = [...job.files.values()];
     if (method === 'POST' && rest === '/sealed-files') {
       const { stored, bytes, sha256, ...more } = body ?? {};

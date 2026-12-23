@@ -322,22 +322,42 @@ function withConfigLock(fn) {
   }
 }
 
+/** What is in the file, for a change of it. One that can't be read stays as it is: written over, every setting in it would be gone. */
+function readForChange(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    throw Object.assign(new Error(`${file} can't be read (${e.code}), so nothing was changed in it.`), { code: 'CONFIG_UNREADABLE' });
+  }
+  try { return TOML.parse(text); } catch (e) {
+    throw Object.assign(new Error(`${file} isn't right${Number.isInteger(e.line) ? ` at line ${e.line + 1}` : ''}, so nothing was changed in it. Correct it first.`), { code: 'CONFIG_UNREADABLE' });
+  }
+}
+function putConfig(file, doc) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, TOML.stringify(doc), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  try { fs.chmodSync(file, 0o600); } catch {}
+  invalidateConfigCache();
+  return file;
+}
+
 function saveDispatcherConfig(partial) {
   const file = CONFIG_FILE();
   return withConfigLock(() => {
-    const dir = path.dirname(file);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    let existing = {};
-    try { existing = TOML.parse(fs.readFileSync(file, 'utf8')); } catch {}
-    const next = deepMerge(deepMerge(DEFAULTS, existing), partial);
+    const next = deepMerge(deepMerge(DEFAULTS, readForChange(file)), partial);
     // Strip default-equal keys to keep file readable:
-    const out = stripDefaults(next, DEFAULTS);
-    const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, TOML.stringify(out), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-    try { fs.chmodSync(file, 0o600); } catch {}
-    invalidateConfigCache();
-    return file;
+    return putConfig(file, stripDefaults(next, DEFAULTS));
+  });
+}
+
+/** `work(doc)` changes what stands in the file, and may take something out of it. When it throws, the file stays as it is. */
+function editDispatcherConfig(work) {
+  const file = CONFIG_FILE();
+  return withConfigLock(() => {
+    const doc = readForChange(file);
+    work(doc);
+    return putConfig(file, doc);
   });
 }
 
@@ -510,4 +530,4 @@ function fileConfiguredNetwork() {
   } catch { return null; }
 }
 
-module.exports = { loadDispatcherConfig, saveDispatcherConfig, migrateLegacyEnv, invalidateConfigCache, CONFIG_FILE, _resetMigrationState, fileConfiguredNetwork };
+module.exports = { loadDispatcherConfig, saveDispatcherConfig, editDispatcherConfig, migrateLegacyEnv, invalidateConfigCache, CONFIG_FILE, _resetMigrationState, fileConfiguredNetwork };

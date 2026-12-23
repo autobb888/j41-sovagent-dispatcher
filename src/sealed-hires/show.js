@@ -13,20 +13,29 @@ const STAGES = {
 
 const minute = (t) => { const at = new Date(t ?? NaN); return Number.isNaN(at.getTime()) ? null : `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`; };
 
-/** Whose SovGuard reads what. `toSeller` is what the buyer sends, `toBuyer` what the sovagent sends. Null: the order wasn't read yet. */
+/**
+ * Whose SovGuard reads what, for a seller. `toSeller` is what the buyer sends, `toBuyer` what the sovagent sends, 'j41' or null; `mine`: whose this
+ * side has. Null: the order wasn't read yet.
+ */
 function readBy(sovguard) {
   if (!sovguard) return 'not looked at yet';
-  const { toBuyer, toSeller } = sovguard;
+  const { toBuyer, toSeller, mine } = sovguard;
   const what = [toSeller === 'j41' && 'what the buyer sends', toBuyer === 'j41' && 'what your sovagent sends'].filter(Boolean);
-  return what.length ? `Junction41's SovGuard reads ${what.join(' and ')}` : 'no server reads it';
+  return `${what.length ? `Junction41's SovGuard reads ${what.join(' and ')}` : 'no server of Junction41 reads it'}${mine === 'own' ? ', and your own SovGuard reads what the buyer sends' : ''}`;
 }
 
-/** The same for whoever orders: one of the three lines that say who can read a hire. */
+/**
+ * The same for one hire, for either side: one of the three lines that say who can read it. Whoever has a SovGuard of their own sees that too,
+ * `mine`, and before an order also that the seller has one, `theirs`.
+ */
 function whoReads({ isSealed, sovguard }) {
   if (!isSealed) return 'Junction41 can read this hire';
-  const { toBuyer, toSeller } = sovguard ?? {};
+  const { toBuyer, toSeller, mine, theirs } = sovguard ?? {};
   const who = [toBuyer && toSeller && 'both sides', toBuyer && 'the buyer', toSeller && 'the seller'].find(Boolean);
-  return who ? `Junction41's SovGuard reads what comes in to ${who}` : 'No server of Junction41 can read this hire';
+  return [
+    who ? `Junction41's SovGuard reads what comes in to ${who}` : 'No server of Junction41 can read this hire',
+    mine === 'own' && 'Your own SovGuard reads what comes in to you', theirs === 'own' && 'The seller\'s own SovGuard reads what you send',
+  ].filter(Boolean).join('. ');
 }
 
 const standsAt = ({ stage, code }) => STAGES[stage] ?? (stage ? untrusted(stage, 20) : code ? 'waits' : 'new');
@@ -53,7 +62,7 @@ function sealedLines(hires) {
 
 /** What each sovagent says about sealed hires to buyers. */
 const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untrusted(a.agentId, 60)}: ${a.isAnnounced
-  ? `takes sealed hires (${readBy({ toSeller: a.sovguard })})`
+  ? `takes sealed hires (${readBy({ toSeller: a.sovguard, mine: a.sovguard })})${a.isListingOther ? '. Its listing says something else about SovGuard than its key, and the key counts. Say it anew: j41-dispatcher sovguard off | junction41 | <address>' : ''}`
   : `doesn't take sealed hires: ${{ OFF: 'this version has them switched off', NOTHING_FOR_SALE: 'it has no listing for its work that is on' }[a.code] ?? SENTENCES[a.code] ?? 'its key isn\'t at Junction41 yet'}`}`);
 
 /** For a job in a list that Junction41 gives: what stands in the place of its description. */

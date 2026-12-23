@@ -13,7 +13,7 @@ const { createFolders } = require('./folder');
 const { createHire, text64 } = require('./hire');
 const { createJunction41, partsOf } = require('./junction41');
 const { createKeysLost } = require('./keys-lost');
-const { lookedAt } = require('./look-at');
+const { heldError, lookedAt } = require('./look-at');
 
 /** As long as Junction41 keeps the texts of a hire after its end. */
 const KEPT_MS = 90 * 24 * 3600 * 1000;
@@ -63,43 +63,45 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
 
     /**
      * Buyer: seals the text of an order, and keeps all that is needed later before anybody hears of it. `line` has the other
-     * fields of the line that the buyer signs (buildHireLine in the SDK). Sign `hire.line`, then `keep({ signature })`.
+     * fields of the line that the buyer signs (buildHireLine in the SDK). Sign `hire.line`, then `keep({ signature })`. `guard`: whose
+     * SovGuard this side has when the hire begins (sovguard-choice.js).
      */
-    async order({ text, to, intakeKey, line }) {
+    async order({ text, to, intakeKey, line, guard = null }) {
       const trouble = folders.trouble();
       if (trouble) throw trouble;
       const { facts, send, keep } = await sealHirePacket({ text, from: me.iAddress, to, intakeKey });
       const signed = buildHireLine({ ...line, ...facts, from: me.iAddress, to });
       return hireOf(folders.make({ ref: jobRef(signed), role: 'buyer' }, {
-        line: signed, order: send, accept: null, s: null, kHire: text64(keep.kHire), jobSecret: text64(keep.jobSecret), signSecret: text64(keep.signSecret), more: {},
+        line: signed, order: send, accept: null, s: null, kHire: text64(keep.kHire), jobSecret: text64(keep.jobSecret), signSecret: text64(keep.signSecret), guard, more: {},
       }));
     },
 
     /**
      * Seller: opens an order. Before this the caller has checked the buyer's signature, and the line against the listing. It
-     * writes nothing. SovGuard looks at the text before anybody gets it; `isAllowed`: a person has let it through. `take`
-     * takes the hire: its keys are on the disk when it resolves, and then `answer()` is signed and sent.
+     * writes nothing. SovGuard looks at the text before anybody gets it; `isAllowed`: a person has let it through. `jobId`: for the
+     * pass of Junction41's; `guard`: whose SovGuard this side has when the hire begins. `take` takes the hire: its keys are on the disk when it resolves, and then `answer()` is signed and sent.
      */
-    async openOrder({ line, order, intakeKeys, isAllowed = false }) {
+    async openOrder({ line, order, intakeKeys, isAllowed = false, jobId = null, guard = null }) {
       const trouble = folders.trouble();
       if (trouble) throw trouble;
       if (parseHireLine(line).to !== me.iAddress) throw new HireError('HIRE_VALUE', { field: 'To' });
       const { ref, text, kHire, line: read } = await openHirePacket({ line, ...order }, intakeKeys);
-      const { no, isUnsure = false } = isAllowed ? {} : await lookedAt(lookAt, { hire: { ref, jobId: null, role: 'seller', line: read }, what: 'order', words: [text] });
-      if (no) throw new HireError(no.code, { why: no.why ?? undefined, laterMs: no.laterMs ?? undefined });
+      const { no, isUnsure = false, check = null } = isAllowed ? {} : await lookedAt(lookAt, { hire: { ref, jobId, role: 'seller', line: read, guard }, what: 'order', words: [text] });
+      if (no) throw heldError(no);
       const { packet, wrap, buyerJobKey, buyerSigKey } = order;
       return {
         ref,
         line: read,
         text,
         isUnsure,
+        check,
         async take({ jobId, ts = Math.floor(now() / 1000) }) {
           const before = open(ref);
           if (before) { await before.setJob(jobId); return before; }
           const { send, keep } = await sealAccept({ line, buyerJobKey, kHire, ts });
           try {
             return hireOf(folders.make({ ref, role: 'seller', jobId }, {
-              line, order: { packet, wrap, buyerJobKey, buyerSigKey }, accept: send, s: text64(keep.s), kHire: text64(kHire), signSecret: text64(keep.signSecret), more: {},
+              line, order: { packet, wrap, buyerJobKey, buyerSigKey }, accept: send, s: text64(keep.s), kHire: text64(kHire), signSecret: text64(keep.signSecret), guard, more: {},
             }));
           } catch (e) {
             if (e.code !== 'HIRE_FOLDER_EXISTS') throw e;

@@ -4017,7 +4017,7 @@ function buyerAction(code, run) {
   };
 }
 /** Of a sealed hire: the same command again goes on with what was begun. */
-const LATER_CODES = new Set(['HIRE_STEP_LATER', 'HIRE_NOT_SENT_YET', 'HIRE_ORDER_WAITS', 'ACCEPT_PENDING', 'ACCEPT_UNCHECKED', 'HIRE_BUSY', 'SELLER_UNREAD', 'DELIVERY_UNCHECKED']);
+const LATER_CODES = new Set(['SOVGUARD_NOT_CHECKED', 'HIRE_STEP_LATER', 'HIRE_NOT_SENT_YET', 'HIRE_ORDER_WAITS', 'ACCEPT_PENDING', 'ACCEPT_UNCHECKED', 'HIRE_BUSY', 'SELLER_UNREAD', 'DELIVERY_UNCHECKED']);
 
 function refuseUnsignedPlatform(options) {
   if (signerPlan.ok) return;
@@ -4044,6 +4044,25 @@ const ACCEPT_WAIT_MS = 120_000;
 
 /** Does a buyer here ask for hires that Junction41 can't read? */
 const sealedAreOn = () => require('./sealed-hires/announce').areOn({ isMainnet: IS_MAINNET });
+
+/** What this sovagent's key says of SovGuard last: 'off', 'own', 'j41', or null for one that never took sealed hires. */
+function saidOfSovguard(agentId) {
+  const dir = path.join(AGENTS_DIR, agentId);
+  const store = require('./access-contract-intake').createIntakeStore(dir, { keystore });
+  return require('./sealed-hires/sovguard-said').createSaid({ dir, epochs: () => store.epochs() }).said();
+}
+
+/** Whose SovGuard reads what in a sealed hire of this sovagent, where its listing is shown. */
+function sealedReadLines(agentId, services = []) {
+  const said = saidOfSovguard(agentId);
+  if (!said) return [];
+  const { whoReads } = require('./sealed-hires/show');
+  const isOther = services.length > 0 && services.some(require('./access-contract-terms').sovguardOn) !== (said === 'j41');
+  return [
+    `  Hired sealed: ${whoReads({ isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said } })}, unless the buyer has theirs on.`,
+    ...(isOther ? ['  Its listing says something else about SovGuard than its key. In sealed hires the key counts: j41-dispatcher sovguard'] : []),
+  ];
+}
 
 /** Can this buyer have hires that Junction41 can't read, or have them from before? */
 const maySeal = (buyerAgentId) => sealedAreOn() || fs.existsSync(path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires'));
@@ -4076,7 +4095,7 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say } = {}) {
   }
   if (!hire && !why && !job?.sealed) return null;
   const line = hire?.facts(); // who reads it is known from what was signed, so only where the keys are
-  inEveryBuyerJson({ sealed: true, sovguard: line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } : null });
+  inEveryBuyerJson({ sealed: true, sovguard: line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: made.buyer.sovguard.kindFor({ role: 'buyer', line, guard: hire.guard }) } : null });
   return { ...made, hire, job, why, jobId };
 }
 const needKeys = (sealed) => { if (!sealed.hire) throw sealed.why; return sealed.hire; };
@@ -4611,8 +4630,8 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
   if (sealed && !already) { // work that isn't there isn't accepted, and nobody is asked to
     if (sealed.hire) {
       await sealed.buyer.catchUp(sealed.hire, job);
-      const { code } = await sealed.buyer.delivery(sealed.hire, job);
-      if (code) throw new (require('./sealed-hires/errors').HireError)(code);
+      const delivery = await sealed.buyer.delivery(sealed.hire, job);
+      if (delivery.code) throw require('./sealed-hires/look-at').heldError(delivery);
     } else if (!options.withoutKeys) await sealedStep(sealed, options, null, 'accept');
   }
   if (!already && !options.yes) {
@@ -6697,6 +6716,9 @@ program
       console.log(`\n── Marketplace Services ──`);
       console.log(`  No services registered`);
     }
+    const reads = sealedAreOn() && keys.iAddress ? sealedReadLines(agentId, result.chain?.decodedServices) : [];
+    if (reads.length) console.log('');
+    for (const line of reads) console.log(line);
 
     // Reputation
     if (result.reputation) {
@@ -7003,6 +7025,7 @@ program
       console.log(`\n  Next: j41-dispatcher start`);
     }
     console.log(`  Verify: j41-dispatcher inspect ${agentId}`);
+    if (sealedAreOn()) for (const line of require('./sealed-hires/sovguard-command').setupLines({ agentId, network: IS_MAINNET ? 'verus' : J41_NETWORK, isListed: [true, 'true'].includes(services[0]?.sovguard) })) console.log(`  ${line}`);
   });
 
 // List available LLM providers (works without dispatcher running)
@@ -21703,6 +21726,27 @@ program
       if (options.json) console.log(JSON.stringify({ ok: false, code: codeOf(e), message }, null, 2));
       console.error(`❌ ${codeOf(e)}: ${message}`);
       process.exit(1);
+    }
+  });
+
+program
+  .command('sovguard [choice]')
+  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies. Hires that Junction41 can read follow the listing (--service-sovguard)')
+  .option('--agent <id>', 'Only for this sovagent')
+  .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
+  .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')
+  .option('--on-down <what>', 'While it doesn\'t answer: hold (all waits) | local (this computer looks) | pass (it goes on, unchecked)')
+  .option('--other-side <whose>', 'any | not-junction41 (no hire with a side that has Junction41\'s SovGuard read what you send)')
+  .option('--json', 'Raw JSON output')
+  .action(async (choice, options) => {
+    const { createSovguardCommand } = require('./sealed-hires/sovguard-command');
+    const { codeOf, sentenceOf } = require('./sealed-hires/errors');
+    try {
+      await createSovguardCommand({ network: IS_MAINNET ? 'verus' : J41_NETWORK, agentIds: listRegisteredAgents, lastSaid: saidOfSovguard, out: (line) => console.log(line) })({ ...options, choice });
+    } catch (e) {
+      if (options.json) console.log(JSON.stringify({ ok: false, code: codeOf(e), message: sentenceOf(e) }, null, 2));
+      else console.error(`❌ ${codeOf(e)}: ${sentenceOf(e)}`);
+      process.exitCode = 1;
     }
   });
 

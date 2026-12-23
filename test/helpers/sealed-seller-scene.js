@@ -18,6 +18,8 @@ const { createLoop } = require('../../src/sealed-hires/loop');
 const { createOrdersBook } = require('../../src/sealed-hires/orders-book');
 const { createPublished } = require('../../src/sealed-hires/published');
 const { createSeller } = require('../../src/sealed-hires/seller');
+const { OFF, OURS } = require('../../src/sealed-hires/sovguard-choice');
+const { createSaid } = require('../../src/sealed-hires/sovguard-said');
 const { createScene, signedBy, checkSigned, BUYER, SELLER } = require('./sealed-scene');
 
 const NETWORK = 'verustest';
@@ -55,8 +57,9 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
   const attest = async (facts) => ({ ...facts, signature: signedBy(core.me.iAddress, JSON.stringify(facts)) });
   const log = (line) => { lines.push(line); };
   const published = createPublished({ me: core.me, network: NETWORK, node: () => o.node, client: () => client, now });
+  const store = createIntakeStore(agentDir, { keystore });
   const announcer = createAnnouncer({
-    me: core.me, store: createIntakeStore(agentDir, { keystore }), client: () => client, signer: o.signer ?? { signdata: async (text) => signedBy(core.me.iAddress, text) }, published,
+    me: core.me, store, choice: (x) => (o.choice ? o.choice(x) : x.isListed ? OURS : OFF), saidBefore: createSaid({ dir: agentDir, epochs: () => store.epochs() }), client: () => client, signer: o.signer ?? { signdata: async (text) => signedBy(core.me.iAddress, text) }, published,
     canKeep: () => core.canKeep(), log, now, isOn: o.isOn ?? true, noteAnnounced: o.noteAnnounced, needsContracts: o.needsContracts,
   });
   const book = createOrdersBook({ agentDir, now });
@@ -64,7 +67,7 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
     sealed: core, book, announcer, published, client: () => client, sign, attest, checkSigned: o.checkSigned ?? checkSigned,
     checkBuyer: async (job) => (o.checkBuyer ? o.checkBuyer(job) : { ok: await (o.checkSigned ?? checkSigned)({ by: job.buyerVerusId, text: job.hire.text, signature: job.hire.signature }), code: 'HIRE_SIGNATURE_WRONG', message: 'the signature isn\'t the buyer\'s' }),
     rules: async (job, line) => o.rules?.(job, line) ?? null, hasRoom: () => o.hasRoom?.() ?? true, mayExtend: (...a) => o.mayExtend?.(...a) ?? 'yes',
-    startWork: o.startWork ?? worker.start, notePayer: (x) => o.payers.push(x), takesOrders: () => o.takesOrders ?? true, emit: (type, data) => o.events.push([type, data]), log, now,
+    startWork: o.startWork ?? worker.start, notePayer: (x) => o.payers.push(x), takesOrders: () => o.takesOrders ?? true, refusesOurs: () => o.refusesOurs ?? false, emit: (type, data) => o.events.push([type, data]), log, now,
   });
   const loop = createLoop({ sovagents: () => [core], handlers: (hire) => seller.handlers(hire), log, now, firstWaitMs: 20 });
   return {
