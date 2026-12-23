@@ -20333,17 +20333,17 @@ async function startJobLocal(state, job, agentInfo) {
     logStream.write(`[${new Date().toISOString()}] Job started — agent: ${agentInfo.id}, PID: ${child.pid}\n`);
     const writeCapped = makeCappedLogWriter(logStream, cfg.runtime.job_log_max_bytes);
 
-    child.stdout.setEncoding('utf8'); // keeps a character whole that comes in two pieces
-    child.stderr.setEncoding('utf8');
+    const { StringDecoder } = require('node:string_decoder'); // keeps a character whole that comes in two pieces
+    const [out, err] = [new StringDecoder('utf8'), new StringDecoder('utf8')];
     child.stdout.on('data', (data) => {
-      const text = data.toString();
+      const text = out.write(data);
       writeCapped(text);
       text.trim().split('\n').forEach(line => {
         if (line.trim()) console.log(`  [${shortId}] ${line.trim()}`);
       });
     });
     child.stderr.on('data', (data) => {
-      const text = data.toString();
+      const text = err.write(data);
       writeCapped(text);
       text.trim().split('\n').forEach(line => {
         if (line.trim()) console.error(`  [${shortId}] ${line.trim()}`);

@@ -88,6 +88,8 @@ cp "$DISPATCHER_DIR/src/budget-reversal.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/session-end-clock.js" .build-temp/src/
 # Which buyer messages were answered (a hire that goes on after a restart). Required at load.
 cp "$DISPATCHER_DIR/src/answer-journal.js" .build-temp/src/
+# When a worker that has delivered is done, and what it still waits for.
+cp "$DISPATCHER_DIR/src/after-delivery.js" .build-temp/src/
 # The wait of a hire whose token budget is used up. Required at load.
 cp "$DISPATCHER_DIR/src/budget-wait.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/delivery-answers.js" .build-temp/src/

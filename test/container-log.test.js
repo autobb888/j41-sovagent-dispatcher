@@ -57,5 +57,5 @@ test('the log of a container is read this way', () => {
   assert.match(block, /linesFromDocker\(/);
   assert.match(block, /on\('data', \(chunk\) => log\.write\(chunk\)\)/);
   assert.match(block, /on\('end', \(\) => \{\s*log\.end\(\);/);
-  for (const out of ['stdout', 'stderr']) assert.ok(cli.includes(`child.${out}.setEncoding('utf8');`), 'a local worker: characters stay whole too');
+  for (const [stream, decoder] of [['stdout', 'out'], ['stderr', 'err']]) assert.ok(cli.includes(`child.${stream}.on('data', (data) => {\n      const text = ${decoder}.write(data);`), 'a local worker: characters stay whole too');
 });
