@@ -127,7 +127,7 @@ test('no text, key or file name stands in the log, an error, /health, a request 
   s.j41.lie.page = null;
   s.j41.event(job.id, SELLER, 'keys_lost', echo, echo);
   await buyer.receive(reader());
-  fs.writeFileSync(path.join(buyer.dir, 'keys.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(buyer.dir, 'keys.json'), 'utf8')), role: 'seller' }));
+  fs.writeFileSync(path.join(buyer.dir, 'hire-keys.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(buyer.dir, 'hire-keys.json'), 'utf8')), role: 'seller' }));
   s.again('buyer');
   await fails(async () => s.buyer.open(buyer.ref));
   await loop.tick();

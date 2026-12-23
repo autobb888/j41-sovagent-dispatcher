@@ -2,7 +2,7 @@
 /**
  * What a sealed hire has on the disk, the same for seller and buyer. In <agent>/sealed-hires/:
  *
- *   <ref>/keys.json    all secrets, signed lines and sealed parts of the hire, encrypted under the keystore's master key.
+ *   <ref>/hire-keys.json    all secrets, signed lines and sealed parts of the hire, encrypted under the keystore's master key.
  *                      Readable beside them: whose side it is, the job's number, and since when.
  *   <ref>/notes.json   what changes with each message; no secret (hire.js says what stands in it).
  *   <ref>/up, down     files on their way (files.js).
@@ -76,10 +76,10 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
 
   const keysText = ({ ref, role, jobId = null, at }, facts) => JSON.stringify({ v: 1, ref, role, jobId, at, encrypted: encrypted({ ref, role, facts }) });
 
-  /** What stands readable in keys.json, or null where there is no such hire. */
+  /** What stands readable in hire-keys.json, or null where there is no such hire. */
   function outside(ref) {
     const dir = placeOf(ref);
-    const text = ifThere(() => fs.readFileSync(path.join(dir, 'keys.json'), 'utf8'));
+    const text = ifThere(() => fs.readFileSync(path.join(dir, 'hire-keys.json'), 'utf8'));
     if (text === null) {
       if (ifThere(() => fs.statSync(dir)) === null) return null;
       throw new HireError('HIRE_FOLDER_DAMAGED');
@@ -102,7 +102,7 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
   /** One hire's folder. */
   function folderOf(ref) {
     const dir = placeOf(ref);
-    const keysFile = path.join(dir, 'keys.json');
+    const keysFile = path.join(dir, 'hire-keys.json');
     const notesFile = path.join(dir, 'notes.json');
     let known = { is: '', doc: null, facts: null };
 
@@ -211,7 +211,7 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
       const next = path.join(root, `.new-${ref}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
       try {
         fs.mkdirSync(next, { mode: 0o700 });
-        write(path.join(next, 'keys.json'), text, 'wx');
+        write(path.join(next, 'hire-keys.json'), text, 'wx');
         write(path.join(next, 'notes.json'), JSON.stringify(newNotes(0)), 'wx');
         flushFolder(next);
         fs.renameSync(next, dir); // refused where there is a folder with something in it

@@ -211,7 +211,7 @@ test('a hire that is gone from here is gone from /health', async (t) => {
 test('a damaged folder is told to the other side only after ten minutes, and not when it was put back', async (t) => {
   const { s, loop, clock } = await setUp(t);
   const [one, two] = [await s.hire(), await s.hire()];
-  const file = (h) => path.join(h.seller.dir, 'keys.json');
+  const file = (h) => path.join(h.seller.dir, 'hire-keys.json');
   const kept = fs.readFileSync(file(one));
   for (const h of [one, two]) fs.writeFileSync(file(h), '{"v":1}');
   s.again('seller');

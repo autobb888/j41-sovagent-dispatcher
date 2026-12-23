@@ -74,7 +74,7 @@ test('a folder that was changed, or belongs to another hire, is damaged and neve
   const s = await createScene(t);
   const one = await s.hire();
   const two = await s.hire('Another one.');
-  const file = (h) => path.join(h.seller.dir, 'keys.json');
+  const file = (h) => path.join(h.seller.dir, 'hire-keys.json');
   const good = fs.readFileSync(file(one), 'utf8');
   const other = JSON.parse(fs.readFileSync(file(two), 'utf8'));
   for (const bad of ['', '{', good.slice(0, -40), JSON.stringify({ ...JSON.parse(good), encrypted: other.encrypted }), JSON.stringify({ ...other, ref: one.seller.ref }), JSON.stringify({ ...JSON.parse(good), role: 'buyer' })]) {
@@ -168,7 +168,7 @@ test('half a folder of a killed program is no hire, and is swept away', async (t
   time += 2 * 3600 * 1000;
   await s.seller.clean();
   assert.deepEqual(fs.readdirSync(root), [seller.ref]);
-  assert.deepEqual(fs.readdirSync(seller.dir).sort(), ['keys.json', 'notes.json']);
+  assert.deepEqual(fs.readdirSync(seller.dir).sort(), ['hire-keys.json', 'notes.json']);
 });
 
 test('a hire that isn\'t this program\'s is taken away for good', async (t) => {

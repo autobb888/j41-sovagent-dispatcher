@@ -117,7 +117,7 @@ test('what was noted about a loss goes 90 days later, with the damaged folder', 
   let time = 1_800_000_000_000;
   const s = await createScene(t, { now: () => time });
   const { seller, job } = await s.hire();
-  fs.writeFileSync(path.join(seller.dir, 'keys.json'), 'x');
+  fs.writeFileSync(path.join(seller.dir, 'hire-keys.json'), 'x');
   s.again('seller');
   await s.seller.lose({ ref: seller.ref, jobId: job.id });
   time += 89 * 24 * 3600_000;
