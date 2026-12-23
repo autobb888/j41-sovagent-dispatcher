@@ -663,6 +663,9 @@ function buildHealthDocument(state, startedAt) {
   const locksBlocked = listBlockedLocks(now);
   const unserialized = sendHistoryUnserializedWrites();
 
+  // What is wrong with sealed hires: codes, places and jobs' numbers, no text. Only a fault of this computer degrades.
+  const sealedHires = state.sealedHires?.health() ?? { isDegraded: false, troubles: [] };
+
   // Sampled tanks that cannot afford even one on-chain write. Deliberately NOT
   // folded into `status`: `_agentErrors` already carries FEE TANK EMPTY into
   // `agents[].lastError`, and an empty tank on a freshly-created agent is normal
@@ -690,6 +693,7 @@ function buildHealthDocument(state, startedAt) {
       // record was written unserialized since this process started.
       || locksBlocked.length > 0
       || unserialized.count > 0
+      || sealedHires.isDegraded
       // An agent carrying a live error cannot work, whatever its status axes say.
       // Both axes read `unknown` when the pre-start status check fails — which is
       // what happens during the daily platform outage — so a restart into that
@@ -729,6 +733,7 @@ function buildHealthDocument(state, startedAt) {
     heldHires,
     salesWaiting: salesWaiting(state),
     sessionsUnreadable,
+    sealedHires: sealedHires.troubles,
     locks: { blocked: locksBlocked, sendHistoryUnserializedWrites: unserialized },
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
@@ -761,6 +766,7 @@ function buildHealthDocument(state, startedAt) {
       sessions_unreadable: sessionsUnreadable.length,
       locks_blocked: locksBlocked.length,
       send_history_unserialized_writes: unserialized.count,
+      sealed_hire_troubles: sealedHires.troubles.length,
     },
   };
 }

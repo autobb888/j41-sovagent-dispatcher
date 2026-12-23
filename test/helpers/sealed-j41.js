@@ -1,0 +1,269 @@
+'use strict';
+/**
+ * Junction41 for sealed hires, over loopback: the routes of the backend's task 3 (report-t3.md there; src/api/routes/sealed-hires.ts
+ * and sealed-files.ts), with the same checks in the same order, codes, limits and answers. A session's cookie is the i-address.
+ *
+ * It can lie. `lie.page(entries, { jobId, by, after })` gives the entries of a page as Junction41 would like them; `lie.meta` the
+ * numbers beside them; `lie.answer({ method, path, by, stage })` ends a request before ('before') or after ('after') it counted:
+ * 'cut' closes the connection, { status, code, retryAfter } answers so; `lie.bytes(buffer, { stored })` changes what a file has.
+ */
+const crypto = require('node:crypto');
+const http = require('node:http');
+const { checkFrameSignature, hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+
+const FRAME_MAX = 32_768;
+const PART = 8_388_608;
+const FILE_MAX = 104_883_224;
+const OPEN_FILES = 50;
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const KEYS_LOST = /^J41-KEYS-LOST\|v:2\|([0-9a-f]{64})\|Ts:(0|[1-9]\d{0,14})$/;
+const OVER = ['completed', 'cancelled', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'failed'];
+
+class No extends Error {
+  constructor(status, code, retryAfter) { super(code); Object.assign(this, { status, code, retryAfter }); }
+}
+
+/** @param {{now?: () => number, checkSigned?: Function, perHire?: number, framesMax?: number}} [o] */
+async function createSealedJ41({ now = Date.now, checkSigned = async () => true, perHire = 60, framesMax = 100 * 1024 * 1024 } = {}) {
+  const jobs = new Map();
+  const hits = [];
+  const seen = []; // everything that a request held, for the search for markers
+  const lie = {};
+  const minutes = new Map();
+  const at = () => new Date(now()).toISOString();
+
+  const within = (key, max) => {
+    const since = now() - 60_000;
+    const times = (minutes.get(key) ?? []).filter((t) => t > since);
+    minutes.set(key, times);
+    if (times.length >= max) return false;
+    times.push(now());
+    return true;
+  };
+
+  function partyJob(id, who) {
+    const job = jobs.get(id);
+    if (!job) throw new No(404, 'NOT_FOUND');
+    if (who !== job.buyer && who !== job.seller) throw new No(403, 'FORBIDDEN');
+    return job;
+  }
+  const add = (job, entry) => { job.entries.push({ no: ++job.last, at: at(), ...entry }); return job.last; };
+
+  /** takeFrame of the backend. */
+  function takeFrame(job, who, wire, hash, h) {
+    const mine = job.entries.filter((e) => e.header && e.by === who && e.header.device === h.device);
+    const seq = (n) => mine.find((e) => e.header.seq === n);
+    const missing = () => {
+      if (h.seq === 0 || seq(h.seq - 1)) return null;
+      const below = Math.max(-1, ...mine.map((e) => e.header.seq).filter((n) => n < h.seq));
+      return { from: below + 1, to: h.seq - 1 };
+    };
+    const same = seq(h.seq);
+    if (same) {
+      if (same.hash !== hash) throw new No(409, 'FRAME_NUMBER_TAKEN');
+      return { status: 200, no: same.no, missing: missing() };
+    }
+    const [before, after] = [seq(h.seq - 1), seq(h.seq + 1)];
+    if ((before && before.hash !== h.prev) || (after && after.header.prev !== hash)) throw new No(409, 'FRAME_NUMBER_TAKEN');
+    if (h.kind === 'review_note' && job.entries.some((e) => e.header?.kind === 'review_note')) throw new No(409, 'NOTE_EXISTS');
+    if (job.entries.filter((e) => e.by === who && e.frame).reduce((n, e) => n + e.frame.length, 0) + wire.length > framesMax) throw new No(409, 'FRAMES_FULL');
+    const no = add(job, { by: who, frame: wire, hash, header: h });
+    return { status: 201, no, missing: missing() };
+  }
+
+  const fileView = (f) => ({
+    stored: f.stored, bytes: f.bytes, sha256: f.sha256, by: f.by, at: f.at, complete: f.complete, partBytes: PART, parts: Math.ceil(f.bytes / PART), have: [...f.parts.keys()].sort((a, b) => a - b),
+  });
+  const view = (job, isWhole) => ({
+    id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, description: '',
+    sealed: { v: 2, accepted: job.accepted, last: job.last },
+    ...(isWhole ? { order: job.order, accept: job.accept } : {}),
+  });
+
+  async function route(method, url, who, body, headers) {
+    const p = url.pathname;
+    if (method === 'GET' && p === '/v1/me/jobs') {
+      const wanted = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
+      const [limit, offset] = [Math.min(Number(url.searchParams.get('limit') ?? 20), 100), Number(url.searchParams.get('offset') ?? 0)];
+      const mine = [...jobs.values()].filter((j) => who === j.buyer || who === j.seller);
+      const count = (side) => mine.filter((j) => j[side] === who).reduce((n, j) => ({ ...n, [j.status]: (n[j.status] ?? 0) + 1 }), {});
+      const data = mine.filter((j) => !wanted.length || wanted.includes(j.status)).slice(offset, offset + limit).map((j) => view(j));
+      return [200, { data, meta: { asBuyer: count('buyer'), asSeller: count('seller') } }];
+    }
+    const [, id, rest = ''] = /^\/v1\/jobs\/([0-9a-f-]{36})(\/.*)?$/.exec(p) ?? [];
+    if (!id) throw new No(404, 'NOT_FOUND');
+    const job = partyJob(id, who);
+    const role = who === job.buyer ? 'buyer' : 'seller';
+    if (method === 'GET' && rest === '') return [200, { data: view(job, true) }];
+
+    if (method === 'POST' && rest === '/frames') {
+      if (!within(`${id} ${who}`, perHire) || !within(who, 300)) throw new No(429, 'RATE_LIMITED', 60);
+      const { frame } = body ?? {};
+      if (typeof frame !== 'string' || frame.length > FRAME_MAX || Object.keys(body).length !== 1) throw new No(400, 'VALIDATION_ERROR');
+      if (job.removedAt) throw new No(409, 'TEXTS_REMOVED');
+      if (!job.accepted) throw new No(409, 'ACCEPT_PENDING');
+      let header;
+      try {
+        const f = parseHireFrame(frame);
+        header = f.header;
+        if (header.jobRef !== job.ref) throw new No(400, 'HIRE_FRAME_OTHER_HIRE');
+        if (header.sender !== role) throw new No(403, 'FORBIDDEN');
+        if ((header.kind === 'delivery' && role !== 'seller') || (header.kind === 'review_note' && role !== 'buyer')) throw new No(400, 'FRAME_KIND_NOT_YOURS');
+        checkFrameSignature(f, role === 'buyer' ? job.order.buyerSigKey : job.accept.sellerSigKey);
+      } catch (e) { throw e instanceof No ? e : new No(400, e.code); }
+      if (job.status === 'paused' && header.kind === 'chat') throw new No(409, 'SESSION_PAUSED');
+      const hash = hireFrameHash(frame);
+      const { status, no, missing } = takeFrame(job, who, frame, hash, header);
+      return [status, { data: { no, hash, missing } }];
+    }
+    if (method === 'GET' && rest === '/frames') {
+      if (!within(`GET ${who}`, 120)) throw new No(429, 'RATE_LIMITED', 60);
+      const [after, limit] = [Number(url.searchParams.get('after') ?? 0), Math.min(Number(url.searchParams.get('limit') ?? 100), 100)];
+      const { last } = job;
+      let entries = job.removedAt ? [] : job.entries.filter((e) => e.no > after).slice(0, limit)
+        .map((e) => (e.frame ? { no: e.no, by: e.by, at: e.at, frame: e.frame } : { no: e.no, by: e.by, at: e.at, event: e.event, text: e.text, signature: e.signature }));
+      if (lie.page) entries = lie.page(entries, { jobId: id, by: who, after, limit, all: job.entries }) ?? entries;
+      const next = entries.at(-1)?.no ?? after;
+      const meta = { next, more: entries.length > 0 && next < last, last, textsRemovedAt: job.removedAt ?? null };
+      return [200, { data: entries, meta: { ...meta, ...lie.meta?.(meta, { jobId: id, by: who, after }) } }];
+    }
+    const [, hashAsked] = /^\/frames\/by-hash\/([0-9a-f]{64})$/.exec(rest) ?? [];
+    if (method === 'GET' && hashAsked) {
+      const e = job.entries.find((x) => x.hash === hashAsked);
+      return [200, { data: e ? { stored: true, no: e.no, kind: e.header.kind, by: e.by, at: e.at } : { stored: false } }];
+    }
+    if (method === 'POST' && rest === '/keys-lost') {
+      const [, ref, ts] = KEYS_LOST.exec(body?.text) ?? [];
+      if (body?.v !== 2 || typeof body.signature !== 'string' || !ref) throw new No(400, 'HIRE_LINE');
+      if (ref !== job.ref) throw new No(400, 'HIRE_LINE_OTHER_HIRE');
+      if (job.removedAt) throw new No(409, 'TEXTS_REMOVED');
+      const before = job.entries.find((e) => e.event === 'keys_lost' && e.by === who);
+      if (before) return [200, { data: { no: before.no } }];
+      const age = now() / 1000 - Number(ts);
+      if (age > 600 || age < -300) throw new No(400, 'INVALID_TIMESTAMP');
+      if (!await checkSigned({ by: who, text: body.text, signature: body.signature })) throw new No(401, 'INVALID_SIGNATURE');
+      return [201, { data: { no: add(job, { by: who, event: 'keys_lost', text: body.text, signature: body.signature }) } }];
+    }
+
+    const limited = [...job.files.values()];
+    if (method === 'POST' && rest === '/sealed-files') {
+      const { stored, bytes, sha256, ...more } = body ?? {};
+      if (!/^[0-9a-f]{32}$/.test(stored) || !/^[0-9a-f]{64}$/.test(sha256) || !Number.isInteger(bytes) || Object.keys(more).length) throw new No(400, 'VALIDATION_ERROR');
+      if (bytes < 1 || bytes > FILE_MAX) throw new No(400, 'FILE_TOO_LARGE');
+      if (OVER.includes(job.status)) throw new No(400, 'JOB_CLOSED');
+      if (!job.accepted) throw new No(409, 'ACCEPT_PENDING');
+      const same = job.files.get(stored);
+      if (same) {
+        if (same.by !== who || same.bytes !== bytes || same.sha256 !== sha256) throw new No(409, 'FILE_NAME_TAKEN');
+        return [200, { data: fileView(same) }];
+      }
+      if (limited.length >= OPEN_FILES || limited.reduce((n, f) => n + f.bytes, 0) + bytes > 5 * FILE_MAX) throw new No(409, 'FILES_FULL');
+      job.files.set(stored, { stored, bytes, sha256, by: who, at: at(), complete: false, parts: new Map() });
+      return [201, { data: fileView(job.files.get(stored)) }];
+    }
+    const [, stored, partNo] = /^\/sealed-files\/([0-9a-f]{32})(?:\/parts\/(\d+))?$/.exec(rest) ?? [];
+    if (method === 'GET' && rest === '/sealed-files') return [200, { data: limited.map(fileView), meta: {} }];
+    const file = stored && job.files.get(stored);
+    if (method === 'DELETE' && stored) {
+      if (!file) return [200, { data: { deleted: false } }];
+      if (file.by !== who) throw new No(403, 'FORBIDDEN');
+      if (file.complete) throw new No(409, 'FILE_COMPLETE');
+      job.files.delete(stored);
+      return [200, { data: { deleted: true } }];
+    }
+    if (!file) throw new No(404, 'FILE_NOT_FOUND');
+    if (method === 'PUT' && partNo) {
+      const no = Number(partNo);
+      const hash = headers['x-part-sha256'];
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw new No(400, 'VALIDATION_ERROR');
+      if (file.by !== who) throw new No(403, 'FORBIDDEN');
+      const parts = Math.ceil(file.bytes / PART);
+      if (no < 1 || no > parts) throw new No(400, 'VALIDATION_ERROR');
+      if (file.parts.has(no)) {
+        if (sha(file.parts.get(no)) !== hash) throw new No(409, 'PART_EXISTS');
+        return [200, { data: fileView(file) }];
+      }
+      if (body.length !== (no < parts ? PART : file.bytes - (parts - 1) * PART)) throw new No(400, 'PART_LENGTH');
+      if (sha(body) !== hash) throw new No(400, 'PART_HASH');
+      if (no === 1 && !body.subarray(0, 5).equals(Buffer.from([0x4a, 0x34, 0x31, 0x46, 2]))) throw new No(400, 'FILE_NOT_SEALED');
+      file.parts.set(no, body);
+      if (file.parts.size === parts) {
+        const whole = crypto.createHash('sha256');
+        for (let i = 1; i <= parts; i++) whole.update(file.parts.get(i));
+        if (whole.digest('hex') !== file.sha256) { file.parts.clear(); throw new No(409, 'FILE_HASH'); }
+        file.complete = true;
+      }
+      return [201, { data: fileView(file) }];
+    }
+    if (method === 'GET' && stored) {
+      if (!file.complete) throw new No(409, 'FILE_INCOMPLETE');
+      const parts = Array.from({ length: file.parts.size }, (_, i) => file.parts.get(i + 1));
+      let all = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+      const [, from = null] = /^bytes=(\d+)-$/.exec(headers.range ?? '') ?? [];
+      if (from !== null && Number(from) >= all.length) throw new No(416, 'RANGE_NOT_SATISFIABLE');
+      const head = { 'content-type': 'application/octet-stream', ...(from === null ? {} : { 'content-range': `bytes ${from}-${all.length - 1}/${all.length}` }) };
+      all = all.subarray(Number(from ?? 0));
+      return [from === null ? 200 : 206, lie.bytes?.(all, { stored, from: Number(from ?? 0) }) ?? all, head];
+    }
+    throw new No(404, 'NOT_FOUND');
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://loopback');
+    const who = /verus_session=(i[\w]+)/.exec(req.headers.cookie ?? '')?.[1] ?? null;
+    const about = { method: req.method, path: url.pathname, query: url.search, by: who };
+    hits.push(about);
+    const end = (status, content, headers = {}) => {
+      const body = Buffer.isBuffer(content) ? content : Buffer.from(JSON.stringify(content));
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': content.cut ? content.cut : body.length, ...headers });
+      res.end(body);
+    };
+    const lies = async (stage) => {
+      const say = await lie.answer?.({ ...about, stage });
+      if (!say) return false;
+      if (say === 'cut') req.socket.destroy();
+      else end(say.status, { error: { code: say.code, message: 'no' } }, say.retryAfter === undefined ? {} : { 'retry-after': String(say.retryAfter) });
+      return true;
+    };
+    try {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const raw = Buffer.concat(chunks);
+      if (raw.length < 100_000) seen.push(`${req.method} ${req.url} ${JSON.stringify(req.headers)} ${raw}`);
+      if (await lies('before')) return;
+      if (!who) throw new No(401, 'UNAUTHORIZED');
+      const body = req.method === 'PUT' ? raw : raw.length ? JSON.parse(raw.toString('utf8')) : null;
+      const [status, answer, headers] = await route(req.method, url, who, body, req.headers);
+      if (await lies('after')) return;
+      if (answer.half) { // cut in the middle of the bytes
+        res.writeHead(status, { ...headers, 'content-length': answer.length });
+        res.write(answer.half, () => setTimeout(() => req.socket.destroy(), 20));
+        return;
+      }
+      end(status, answer, headers);
+    } catch (e) {
+      if (!(e instanceof No)) { if (!res.headersSent) end(500, { error: { code: 'INTERNAL_ERROR', message: String(e?.stack ?? e) } }); process.stderr.write(`[stand-in] ${e?.stack}\n`); return; }
+      if (!res.headersSent) end(e.status, { error: { code: e.code, message: 'no' } }, e.retryAfter === undefined ? {} : { 'retry-after': String(e.retryAfter) });
+    }
+  });
+  await new Promise((ready) => { server.listen(0, '127.0.0.1', ready); });
+
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    jobs,
+    hits,
+    seen,
+    lie,
+    /** POST /v1/jobs and what the checks there leave. */
+    addJob({ ref, buyer, seller, order, id = crypto.randomUUID() }) {
+      const job = { id, ref, buyer, seller, order, accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
+      jobs.set(id, job);
+      return job;
+    },
+    accept(id, accept) { Object.assign(jobs.get(id), { accept, accepted: true, status: 'in_progress' }); },
+    event: (id, by, event, text = null, signature = null) => add(jobs.get(id), { by, event, text, signature }),
+    close: () => new Promise((done) => { server.closeAllConnections(); server.close(done); }),
+  };
+}
+
+module.exports = { createSealedJ41, PART };

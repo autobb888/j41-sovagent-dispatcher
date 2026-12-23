@@ -176,7 +176,7 @@ const {
 } = require('./job-lifetime.js');
 const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
-const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
+const { encryptAllKeys, decryptAllKeys, countSealedHires, sealedHiresStay, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
 const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
@@ -10356,6 +10356,12 @@ program
   .option('-y, --yes', 'Skip confirmation prompt')
   .action(async (options) => {
     if (!fs.existsSync(MASTER_KEY_PATH)) { console.error('❌ Keys are not encrypted. (Use encrypt-keys to enable it first.)'); process.exit(1); }
+    const sealedHires = countSealedHires(AGENTS_DIR);
+    if (sealedHires) {
+      console.error(`❌ ${sealedHiresStay(sealedHires)} Nothing was changed.`);
+      console.error('   The keys of a sealed hire are deleted 90 days after its end. Until then your keys have to stay encrypted.');
+      process.exit(1);
+    }
 
     // B4 — this is the most consequential of the three key commands: it
     // permanently writes every agent's WIF back to plaintext on disk. It had
