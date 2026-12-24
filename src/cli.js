@@ -8982,6 +8982,10 @@ program
       }
     } catch {}
 
+    // What root installs lies in /etc/j41, where only root can read it: for anybody else the check then fails again.
+    const SECURITY_MENU = 'j41-dispatcher dashboard, then [6] Security Setup, "Run security setup". Do it as the user who runs this; it asks for the sudo password where it needs it.';
+    const ROOT_ONLY = 'Only if the dispatcher itself runs as root:';
+
     // ── Task 18: First-run security setup ──────────────────────
     // Marker present → skip (today's skip). Marker absent: do NOT call setup()
     // unless we are root on a TTY — installing to /etc/j41 needs sudo. A timed
@@ -9015,9 +9019,9 @@ program
           console.error('  Run manually with sudo: ' + sudoSecureSetup);
         }
       } else {
-        console.error('  First start checks isolation; installing to /etc/j41 needs root:');
-        console.error('    ' + sudoSecureSetup);
-        console.error('  Or use the TUI Security screen ([6] Security Setup).');
+        console.error('  The first start checks what keeps the jobs apart from this computer. To set it up:');
+        console.error(`    ${SECURITY_MENU}`);
+        console.error(`  ${ROOT_ONLY} ${sudoSecureSetup}`);
         if (!secureSetup) {
           console.warn('  @junction41/secure-setup is not installed (optionalDependency).');
         }
@@ -9066,7 +9070,8 @@ program
           console.error(`  - ${issue.name}: ${issue.detail}`);
         }
         console.error('');
-        console.error('  Fix: sudo HOME="$HOME" npx @junction41/secure-setup --dispatcher --fix');
+        console.error(`  Fix: ${SECURITY_MENU}`);
+        console.error(`  ${ROOT_ONLY} sudo HOME="$HOME" npx @junction41/secure-setup --dispatcher --fix`);
         console.error('');
         if (!state._devUnsafe) {
           process.exit(1);

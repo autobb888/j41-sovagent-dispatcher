@@ -131,6 +131,10 @@ test('quickCheck timeout exits 1 unless --dev-unsafe', async (t) => {
   assert.ok(r.exits.includes(1));
   assert.ok(r.logged('SECURITY CHECK FAILED'));
   assert.ok(r.logged('quick-check: timeout'));
+  const said = r.output.join('\n');
+  const at = (text) => said.indexOf(text, said.indexOf('SECURITY CHECK FAILED'));
+  assert.ok(at('[6] Security Setup') > -1 && at('[6] Security Setup') < at('sudo HOME='), 'the menu comes first: what root sets up, only root can read');
+  assert.match(said, /Only if the dispatcher itself runs as root: sudo/);
   assert.notEqual(r.state && r.state.startupComplete, true, 'must not complete startup after a failed check');
   assert.equal(r.logged('quick-check unavailable'), false);
 });

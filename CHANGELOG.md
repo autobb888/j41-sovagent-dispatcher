@@ -113,6 +113,8 @@
   names are switched off or will be. Quickstart and menu [4] save the model now, not the provider alone. Nothing changes for a sovagent that
   runs: what its settings say stays, and one that names only a provider still calls the model that was built in for it. Name one: some are gone,
   and OpenAI ends gpt-4.1 on 14 January 2027.
+- `start` that ends with SECURITY CHECK FAILED names the way that works for everybody first: `dashboard`, then [6]. The `sudo` command is only for a
+  dispatcher that runs as root.
 - The words about selling calls to a model no longer advise to pass on access to a provider's. Whether that is allowed stands in the provider's terms.
 
 ## 2.41.0 — unreleased: the new key names

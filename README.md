@@ -1733,14 +1733,20 @@ by the gate above — they are usable on testnet and nowhere else.
 ### First-Run Security Setup
 
 On first start the dispatcher **checks** isolation (quick-check) and refuses to
-boot if it fails, unless `--dev-unsafe`. It does **not** install gVisor,
-bubblewrap, or profiles into `/etc/j41` by itself — that needs root:
+boot if it fails, unless `--dev-unsafe`. To set it up, run `j41-dispatcher
+dashboard`, choose `[6] Security Setup` and then "Run security setup", as the
+user who runs the dispatcher. That installs gVisor or bubblewrap if neither is
+there (it asks for the sudo password) and writes the profiles into `~/.j41`.
+`start` installs nothing by itself.
+
+Only where the dispatcher itself runs as root, this does the same. It writes
+into `/etc/j41`, which nobody but root can read:
 
 ```bash
 sudo HOME="$HOME" npx @junction41/secure-setup --dispatcher
 ```
 
-(or the TUI `[6] Security Setup` screen). Subsequent starts skip the first-run
+Subsequent starts skip the first-run
 notice and run the same quick-check. A hung or timed-out check is a failure.
 
 ### Container Hardening
