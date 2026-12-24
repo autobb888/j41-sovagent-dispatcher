@@ -16890,7 +16890,7 @@ function sealedHiresOf(state) {
       },
       goesOnAfterFailing: (jobId) => loadPendingRefunds()[jobId]?.status === 'rejected',
       isStopping: () => Boolean(state.shuttingDown), emit: (type, data) => state.emitEvent?.(type, data),
-      isOn: areOn({ isMainnet: IS_MAINNET, isTried: process.env.NODE_ENV === 'test' && state._sealedHiresOn === true }),
+      isOn: areOn({ isMainnet: IS_MAINNET, isBuilt: process.env.NODE_ENV === 'test' ? state._sealedHiresOn : undefined }), // a test has them on or off
     });
   }
   return state.sealedHires;

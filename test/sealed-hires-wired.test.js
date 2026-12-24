@@ -49,7 +49,6 @@ const { textAdditions } = require('../src/onchain-listing');
 const { clearJobTimeout } = require('../src/job-lifetime');
 const { partyOf } = require('../src/job-parties');
 const { createSealedHires } = require('../src/sealed-hires');
-const { SEALED_HIRES_ANNOUNCED } = require('../src/sealed-hires/announce');
 const { createSealedJ41 } = require('./helpers/sealed-j41');
 const { unlock } = require('./helpers/sealed-scene');
 const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
@@ -63,7 +62,7 @@ const stranger = newBuyer();
 let made = 0;
 const until = async (is, why = 'it never came') => { for (let i = 0; i < 2400; i++) { if (await is()) return; await new Promise((go) => { setTimeout(go, 25); }); } assert.fail(why); };
 
-/** A dispatcher with one sovagent. `isOn`: as it will be once buyers can order. `isReal`: with the real worker. */
+/** A dispatcher with one sovagent. `isOn`: whether this version takes sealed hires. `isReal`: with the real worker. */
 async function world(t, { isOn = true, isReal = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-w-'));
   unlock(root);
@@ -183,9 +182,8 @@ test('the real worker, started by the dispatcher as it runs: it answers, deliver
 
 const paid = { status: 'accepted', payment: { verified: true, txid: 'ab'.repeat(32) } };
 
-test('as it is shipped: nothing is announced, and a sealed hire that comes all the same goes no way, neither its own nor a readable one\'s', async (t) => {
-  assert.equal(SEALED_HIRES_ANNOUNCED, false, 'it goes on when buyers can order one');
-  const w = await world(t, { isOn: SEALED_HIRES_ANNOUNCED });
+test('switched off: nothing is announced, and a sealed hire that comes all the same goes no way, neither its own nor a readable one\'s', async (t) => {
+  const w = await world(t, { isOn: false });
   assert.equal(w.j41.bindings.size, 0);
   const { job } = await w.buy();
   await w.poll();

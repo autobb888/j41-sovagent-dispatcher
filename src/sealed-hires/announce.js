@@ -21,8 +21,8 @@ const { MARK } = require('./published');
 
 /** Off until buyers can order one and choose who checks it. Nothing is announced, and no key is made for it. */
 const SEALED_HIRES_ANNOUNCED = false;
-/** Are they on here? Never on mainnet. `isTried`: a test has them on before they are built. */
-const areOn = ({ isMainnet, isTried = false, isBuilt = SEALED_HIRES_ANNOUNCED }) => (isBuilt || isTried) && !isMainnet;
+/** Are they on here? Never on mainnet. */
+const areOn = ({ isMainnet, isBuilt = SEALED_HIRES_ANNOUNCED }) => isBuilt && !isMainnet;
 
 const HOUR = 3600;
 /** An order may be sealed for a key as long as its binding is good (7 days), and is taken for a day after that. */
