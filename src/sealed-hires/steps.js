@@ -10,7 +10,9 @@
 const { buildDeliver, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { buildDisputeRespondMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
+const { deliveryWith } = require('../sealed-measure');
 const { fateOf, partsOf, waitOf } = require('./junction41');
+const { needFit } = require('./send');
 
 /** Junction41 takes a signed step that is at most 10 minutes old. */
 const FRESH_MS = 8 * 60_000;
@@ -19,6 +21,9 @@ const LOCK_WAIT_MS = 5000;
 const OVER = new Set(['completed', 'cancelled', 'resolved', 'resolved_rejected', 'failed']);
 /** Junction41's words for "not in this state of the job". */
 const NOT_NOW = new Set(['INVALID_STATUS', 'INVALID_TIMESTAMP', 'PAYMENT_REQUIRED', 'REWORK_UNPAID', 'DELIVERY_FRAME_MISSING', 'REASON_FRAME_MISSING', 'NOT_DISPUTED', 'DISPUTE_NOT_PENDING', 'CONFLICT']);
+/** What this program itself refuses once is refused each time, but for this. After so many tries the step ends. */
+const MAY_GO_LATER = new Set(['HIRE_FRAMES_WAITING']);
+const TRIES = 3;
 /** A request for money that isn't in its time isn't kept for another: it would come out of nowhere. */
 const ASKS = new Set(['extension', 'budget']);
 /** And of what the buyer decides only these: the state of the job is looked at before they say a word. */
@@ -195,6 +200,8 @@ function createSteps({ client, sign, book, now, more = () => ({}) }) {
   return {
     /** Decides on a step and does it as far as it goes now. The same `id` again is the same step. */
     async take(hire, id, step) {
+      const { words, files } = step;
+      if (words) needFit(words.kind, words.text, words.kind === 'delivery' ? deliveryWith(files ?? []) : words.about);
       await hire.change((kept) => {
         kept.steps ??= {};
         if (Object.hasOwn(kept.steps, id)) {
@@ -220,7 +227,13 @@ function createSteps({ client, sign, book, now, more = () => ({}) }) {
         try {
           const is = await go(hire, id);
           if (!is.isDone) waits.push({ id, what: step.what, code: is.why, laterMs: is.laterMs });
-        } catch (e) { waits.push({ id, what: step.what, code: codeOf(e), laterMs: waitOf(e) }); }
+        } catch (e) {
+          const isSame = e?.name === 'SealedHireError' && !MAY_GO_LATER.has(e.code);
+          const tries = (step.tries ?? 0) + 1;
+          if (isSame && tries >= TRIES) await finish(hire, id, { code: codeOf(e), result: {} });
+          else if (isSame) await note(hire, id, { tries });
+          waits.push({ id, what: step.what, code: codeOf(e), laterMs: waitOf(e) });
+        }
       }
       return waits;
     },

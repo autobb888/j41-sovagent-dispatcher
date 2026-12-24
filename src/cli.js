@@ -16856,6 +16856,13 @@ function sealedHiresOf(state) {
       keepPayer: (agentInfo, { jobId, who, amount, line }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line } }),
       keepSeller: (jobId, o) => keepSeller(DISPATCHER_DIR, jobId, o), sellersIn: DISPATCHER_DIR,
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
+      onFailed: (agentInfo, { jobId, code, job, seller }) => {
+        const { amount, currency, who, to } = require('./sealed-hires/disputes').paidForFailed({ seller, job });
+        if (!(Number(amount) > 0) || state.disputePolicy?.get(agentInfo.id)?.systemCrashRefund === 0) return; // its terms give nothing back
+        const isFiled = fileHireForRefund(state, { job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(amount), buyerPayAddress: to, buyerVerusId: who, currency } }, `three workers ended without the work of this sealed hire (${code})`, { abandoned: true });
+        if (!isFiled) throw Object.assign(new Error('the refund could not be filed'), { code: 'HIRE_DISK' });
+      },
+      goesOnAfterFailing: (jobId) => loadPendingRefunds()[jobId]?.status === 'rejected',
       isStopping: () => Boolean(state.shuttingDown), emit: (type, data) => state.emitEvent?.(type, data),
       isOn: areOn({ isMainnet: IS_MAINNET, isTried: process.env.NODE_ENV === 'test' && state._sealedHiresOn === true }),
     });

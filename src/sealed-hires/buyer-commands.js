@@ -9,6 +9,7 @@ const path = require('node:path');
 const { HireError, sentenceOf } = require('./errors');
 const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
+const { needFit } = require('./send');
 const { plain, SHOWN_IN_DISPUTE, whoReads } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { defaultLine } = require('./sovguard-command');
@@ -66,6 +67,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
      */
     async chat(hire, { text, files = [], after = 0, out, wait = false, requestId }) {
       const sent = [];
+      if (text !== undefined) needFit('chat', text); // before the files go
       if (files.length) sent.push(await buyer.sendFiles(hire, files, requestId && { id: `${requestId}-files` }));
       if (text !== undefined) sent.push(await buyer.say(hire, text, requestId && { id: requestId }));
       const waits = sent.find((x) => !x.sent);

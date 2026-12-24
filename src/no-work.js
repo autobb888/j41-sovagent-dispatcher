@@ -2,7 +2,7 @@
 /**
  * The end of a hire in which neither the model nor the seller's backend made anything. Nothing is delivered then: the buyer is told
  * once, and the worker leaves as failed. Its dispatcher tries again, and after the last try it files the refund for the seller to
- * approve. (A sealed hire is tried again without an end, less and less often: sealed-hires/seller.js.) The hire stays open meanwhile, so
+ * approve. (sealed-hires/seller.js does the same for a sealed hire; there an outage of the model isn't counted.) The hire stays open meanwhile, so
  * the buyer can open a dispute.
  */
 const path = require('node:path');

@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createWay, clearWork, hasWork } = require('../src/sealed-hires/worker-way');
 const { HireError } = require('../src/sealed-hires/errors');
-const { fileOf } = require('../src/sealed-way');
+const { fileOf, LIMITS } = require('../src/sealed-way');
 
 const isCode = (code) => (e) => e.code === code;
 const until = async (is, ms = 20_000) => { for (const end = Date.now() + ms; !is();) { if (Date.now() > end) throw new Error('it never came to that'); await new Promise((go) => { setTimeout(go, 5); }); } };
@@ -102,14 +102,14 @@ test('an ask in another form gets a code and nothing else, and what comes after 
   const text = 'x';
   const wrong = [
     'no json', '[]', 'null', '7', {}, { what: 'constructor' }, { what: 'toString' }, { what: 'say' }, { what: 'say', id: 'a', text: '' }, { what: 'say', id: 'a', text: '  \n' }, { what: 'say', id: 'a b', text },
-    { what: 'say', id: 'a'.repeat(121), text }, { what: 'say', id: ['a'], text }, { what: 'say', id: 'a', text: ['x'] }, { what: 'say', id: 'a', text, waitMs: 1e9 }, { what: 'say', id: 'a', text: 'é'.repeat(30_001) },
+    { what: 'say', id: 'a'.repeat(121), text }, { what: 'say', id: ['a'], text }, { what: 'say', id: 'a', text: ['x'] }, { what: 'say', id: 'a', text, waitMs: 1e9 }, { what: 'say', id: 'a', text: 'é'.repeat(LIMITS.text / 2 + 1) },
     { what: 'file', stored: '../../keys.json' }, { what: 'file', stored: STORED.toUpperCase() }, { what: 'file', stored: [STORED] },
     { what: 'file', stored: STORED, into: '/tmp' }, { what: 'end', why: 'x' }, { what: 'answer', action: 'refund' }, { what: 'note', code: 'the buyer said hello' }, { what: 'note', code: 'FAILED', text },
     { what: 'more', id: 'a', amount: 1, tokens: null, why: 'x' }, { what: 'more', id: 'a', amount: '0', tokens: null, why: 'x' }, { what: 'more', id: 'a', amount: '1e9', tokens: null, why: 'x' }, { what: 'more', id: 'a', amount: '-1', tokens: null, why: 'x' },
-    { what: 'more', id: 'a', amount: '1', tokens: -1, why: 'x' }, { what: 'more', id: 'a', amount: '1', tokens: 5, why: 'x'.repeat(2001) }, { what: 'more', id: 'a', amount: '1', why: 'x' },
+    { what: 'more', id: 'a', amount: '1', tokens: -1, why: 'x' }, { what: 'more', id: 'a', amount: '1', tokens: 5, why: '' }, { what: 'more', id: 'a', amount: '1', why: 'x' },
     { what: 'usage', promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: -1 }, { what: 'usage', promptTokens: '1', completionTokens: 2, totalTokens: 3, llmCalls: 1 }, { what: 'usage', promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1, model: 'secret' },
     { what: 'deliver', round: 2, text, files: [] }, { what: 'deliver', round: 1, text, files: {} }, { what: 'deliver', round: 1, text, files: [{ name: '../x', type: 'a/b' }] }, { what: 'deliver', round: 1, text, files: [{ name: 'x', type: 'a/b', path: '/etc/passwd' }] },
-    { what: 'deliver', round: 1, text, files: Array.from({ length: 51 }, () => ({ name: 'x', type: 'a/b' })) }, JSON.stringify({ what: 'say', id: 'a', text }).padEnd(400_000, ' '),
+    { what: 'deliver', round: 1, text, files: Array.from({ length: 51 }, () => ({ name: 'x', type: 'a/b' })) }, JSON.stringify({ what: 'say', id: 'a', text }).padEnd(LIMITS.ask + 1, ' '),
   ];
   wrong.forEach((ask, i) => w.ask(i + 1, ask));
   w.ask(wrong.length + 1, { what: 'say', id: 'good', text: 'Good.' });

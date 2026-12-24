@@ -66,7 +66,7 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
   const seller = createSeller({
     sealed: core, book, announcer, published, client: () => client, sign, attest, checkSigned: o.checkSigned ?? checkSigned,
     checkBuyer: async (job) => (o.checkBuyer ? o.checkBuyer(job) : { ok: await (o.checkSigned ?? checkSigned)({ by: job.buyerVerusId, text: job.hire.text, signature: job.hire.signature }), code: 'HIRE_SIGNATURE_WRONG', message: 'the signature isn\'t the buyer\'s' }),
-    rules: async (job, line) => o.rules?.(job, line) ?? null, hasRoom: () => o.hasRoom?.() ?? true, mayExtend: (...a) => o.mayExtend?.(...a) ?? 'yes',
+    rules: async (job, line) => o.rules?.(job, line) ?? null, hasRoom: () => o.hasRoom?.() ?? true, mayExtend: (...a) => o.mayExtend?.(...a) ?? 'yes', onFailed: (x) => o.onFailed?.(x), goesOnAfterFailing: (id) => o.goesOnAfterFailing?.(id) ?? false,
     startWork: o.startWork ?? worker.start, notePayer: (x) => o.payers.push(x), takesOrders: () => o.takesOrders ?? true, refusesOurs: () => o.refusesOurs ?? false, emit: (type, data) => o.events.push([type, data]), log, now,
   });
   const loop = createLoop({ sovagents: () => [core], handlers: (hire) => seller.handlers(hire), log, now, firstWaitMs: 20 });

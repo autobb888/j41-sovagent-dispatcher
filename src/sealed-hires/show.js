@@ -7,7 +7,7 @@ const { untrusted } = require('../untrusted');
 const { SENTENCES } = require('./errors');
 
 const STAGES = {
-  taken: 'taken, not paid yet', queued: 'paid, waits for a free place', working: 'in work', over: 'over', lost: 'its keys are lost',
+  taken: 'taken, not paid yet', queued: 'paid, waits for a free place', working: 'in work', over: 'over', failed: 'failed: no worker brought the work', lost: 'its keys are lost',
   elsewhere: 'another dispatcher has it', not_taken: 'not taken: this dispatcher takes no new sealed hires now',
 };
 

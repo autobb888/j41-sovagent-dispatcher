@@ -8,6 +8,7 @@
  * and the steps of the hire go past it.
  */
 const { hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { isFit } = require('../sealed-measure');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, waitOf } = require('./junction41');
 const { clearTrouble, forgetOldSaid, noteSent, noteTrouble, saidOf } = require('./notes');
@@ -21,6 +22,9 @@ const ID = /^[\x21-\x7e]{1,200}$/;
 /** Something is wrong on this computer, and not on the way to Junction41 or there. */
 const isOurs = (e) => e?.name === 'SealedHireError' || (e?.name === 'HireError' && e.code !== 'HIRE_PAGE_WRONG' && e.code !== 'NO_CONNECTION') || Boolean(e?.syscall);
 const isChat = (frame) => parseHireFrame(frame).header.kind === 'chat';
+
+/** Throws for words that no message holds, before anything of them is kept or goes. */
+function needFit(kind, text, about) { if (!isFit(kind, text, about)) throw new HireError('HIRE_MESSAGE_TOO_LONG'); }
 
 /** @param {object} h - the hire, as hire.js makes it for its parts */
 function createSender(h) {
@@ -36,6 +40,7 @@ function createSender(h) {
    */
   async function say({ id, kind, text, about, files, waitMs = 5000 }) {
     if (!ID.test(String(id))) throw new HireError('HIRE_VALUE', { field: 'id' });
+    if (typeof text === 'string') needFit(kind, text, about);
     const { manifest: _, ...rest } = about ?? {}; // a list of files gets another hash when it has to be sealed again
     const what = h.mark([kind, text ?? null, Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1)), files ? files.map((f) => f.hash) : null]);
     await h.batch(async (frames, notes) => {
@@ -168,4 +173,4 @@ function createSender(h) {
   return { say, said, flush, close };
 }
 
-module.exports = { createSender, isOurs };
+module.exports = { createSender, isOurs, needFit };

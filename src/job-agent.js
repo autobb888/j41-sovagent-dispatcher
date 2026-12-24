@@ -688,44 +688,6 @@ async function dropReplacedPackages(agent, jobId, filename, uploaded) {
   }
 }
 
-/**
- * The work of a sealed hire goes to the dispatcher as it is: a text, and the files from out/. It seals them, and signs what it sealed.
- * Resolves when Junction41 has the delivery. Where an earlier worker handed it in already, this only waits for that.
- */
-async function handInSealed(agent, content, canary) {
-  const { listOutputFiles } = require('./delivery-package');
-  const { LIMITS } = require('./sealed-way');
-  const clean = String(content ?? '').split(canary).join('[redacted]').trim();
-  let files = [];
-  let remark = '';
-  if (!agent.hasDelivered) {
-    try {
-      files = listOutputFiles(path.join(JOB_DIR, 'out'), { boundary: JOB_DIR, canary, maxBytes: LIMITS.bytes });
-      if (files.length > LIMITS.files) throw Object.assign(new Error('too many files'), { code: 'PACKAGE_TOO_LARGE' });
-    } catch (e) {
-      if (e.code !== 'PACKAGE_TOO_LARGE') throw e;
-      files = [];
-      remark = `\n\n(The files of this work are too large for one delivery: at most ${LIMITS.files}, with 100 MB together. Ask for them.)`;
-    }
-  }
-  const names = new Set();
-  const plain = files.map(({ name, data }) => {
-    let is = name.replace(/[/\\]/g, '-').replace(/\p{C}/gu, '');
-    while (Buffer.byteLength(is) > 200) is = is.slice(1); // its end says what it is
-    for (let i = 2, first = is; names.has(is) || !is; i++) is = `${i}-${first || 'file'}`;
-    names.add(is);
-    return { name: is, data, type: 'application/octet-stream' };
-  });
-  let text = clean || 'The work is in the files.'; // where nothing was made at all, nobody comes here (no-work.js)
-  if (Buffer.byteLength(text + remark) > LIMITS.text) {
-    if (plain.length >= LIMITS.files) plain.pop();
-    plain.push({ name: names.has('answer.txt') ? `answer-${crypto.randomBytes(3).toString('hex')}.txt` : 'answer.txt', data: Buffer.from(text), type: 'text/plain' });
-    text = 'The work is in the file answer.txt: it is too long for a message.';
-  }
-  await agent.deliver({ text: text + remark, files: plain });
-  return { hash: null, uploaded: plain.length > 0, tooBig: false, bothSeals: true };
-}
-
 /** A sealed hire's worker is done, or not needed any more. Its folder stays: the dispatcher deletes it when the hire is over, and signs that. */
 async function leaveSealed(agent) {
   if (agent.over && _executor) await Promise.race([_executor.cleanup().catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
@@ -755,7 +717,7 @@ function applyPaidMore(agent, executor) {
  * package in place.
  */
 async function publishFinishedJob({ agent, signer, job, fullJob, content, canary }) {
-  if (agent.isSealed) return handInSealed(agent, content, canary);
+  if (agent.isSealed) return require('./sealed-hand-in').handIn({ agent, content, canary, jobDir: JOB_DIR });
   const crypto = require('crypto');
   const {
     buildDeliveryPackage, listOutputFiles, MAX_PACKAGE_BYTES,

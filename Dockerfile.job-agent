@@ -107,6 +107,8 @@ COPY src/delivery-answers.js ./
 COPY src/alive.js ./
 # A hire that Junction41 can't read: the worker's end of the way to its dispatcher. job-agent.js requires it at load.
 COPY src/sealed-door.js ./
+COPY src/sealed-hand-in.js ./
+COPY src/sealed-measure.js ./
 COPY src/sealed-way.js ./
 COPY src/disk-files.js ./
 RUN chmod +x container-entry.sh

@@ -42,7 +42,7 @@ function createStartWork({ launcher, termsOf = () => ({}), log = (line) => conso
     ended.then((is) => {
       if (isStopping) return;
       if (is.code) say(`its worker ended with the code ${Number(is.code)}${is.code === 137 ? ': it was killed, which also happens when it needs too much memory' : ''}.`);
-      sealed.gone({ code: why ?? 'WORKER_ENDED' });
+      sealed.gone({ code: why ?? 'WORKER_ENDED', ...way.ending() });
     });
 
     return {

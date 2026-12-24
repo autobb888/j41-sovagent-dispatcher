@@ -98,6 +98,8 @@ cp "$DISPATCHER_DIR/src/delivery-answers.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/alive.js" .build-temp/src/
 # A hire that Junction41 can't read: the worker's end of the way to its dispatcher. Required at load.
 cp "$DISPATCHER_DIR/src/sealed-door.js" .build-temp/src/
+cp "$DISPATCHER_DIR/src/sealed-hand-in.js" .build-temp/src/
+cp "$DISPATCHER_DIR/src/sealed-measure.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/sealed-way.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/disk-files.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/executors/"*.js .build-temp/src/executors/

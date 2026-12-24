@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isFileName, isFileType } = require('@junction41/sovagent-sdk/dist/sealed-hire/manifest.js');
 const { ifThere, makeFolder, replace } = require('../disk-files');
+const { deliveryWith, isFit, partsOf } = require('../sealed-measure');
 const { fileOf, LIMITS, NUMBER_MAX, numberOf, WAY, WORK } = require('../sealed-way');
 const { HireError, SENTENCES, codeOf } = require('./errors');
 const { isObject } = require('./folder');
@@ -43,9 +44,12 @@ const NOTES = {
 const LATER = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG', 'HIRE_BUSY', 'HIRE_NOT_ACCEPTED', 'HIRE_FILE_WAITS', 'HIRE_FILE_ABSENT', 'SOVGUARD_NOT_CHECKED', 'HIRE_DISK', ...HELD]);
 const isForGood = (e) => (e?.name === 'SealedHireError' || e?.name === 'HireError' ? !LATER.has(e.code) : !e?.syscall && fateOf(e) !== 'later');
 
-/** Files that this hire has no room for. The buyer gets the text, and hears of it. */
-const TOO_MUCH = new Set(['FILES_FULL', 'FILE_TOO_LARGE']);
-const NO_FILES = '\n\n(This hire has no room for the files of this work: at most 50, with 500 MB together from both sides. Ask how to get them.)';
+/** Files that this hire has no room for, or whose list doesn't fit into a message. The buyer gets the text, and hears of it. */
+const TOO_MUCH = new Set(['FILES_FULL', 'FILE_TOO_LARGE', 'HIRE_FILES_TOO_MANY']);
+/** The words of a delivery whose text is too long for a message. */
+const IN_FILE = (name) => `The work is in the file ${name}: it is too long for a message.`;
+const IN_CHAT = 'The work is in the messages before this one: it is too long for one.';
+const NO_FILES = '\n\n(This hire has no room for the files of this work: at most 50, with 250 MB together. Ask how to get them.)';
 
 const ID = /^[\x21-\x7e]{1,120}$/;
 const STORED = /^[0-9a-f]{32}$/;
@@ -58,7 +62,7 @@ const FORMS = {
   say: { id: (v) => typeof v === 'string' && ID.test(v), text: (v) => isText(v, LIMITS.text) },
   file: { stored: (v) => typeof v === 'string' && STORED.test(v) },
   deliver: { round: (v) => isCount(v, 1000) && v > 0, text: (v) => isText(v, LIMITS.text), files: (v) => Array.isArray(v) && v.length <= LIMITS.files && v.every(isFile) },
-  more: { id: (v) => typeof v === 'string' && ID.test(v), amount: (v) => typeof v === 'string' && AMOUNT.test(v), tokens: (v) => v === null || isCount(v, 1e9), why: (v) => isText(v, LIMITS.why) },
+  more: { id: (v) => typeof v === 'string' && ID.test(v), amount: (v) => typeof v === 'string' && AMOUNT.test(v), tokens: (v) => v === null || isCount(v, 1e9), why: (v) => isText(v, LIMITS.text) },
   pause: {},
   usage: { promptTokens: isCount, completionTokens: isCount, totalTokens: isCount, llmCalls: isCount },
   note: { code: (v) => Object.hasOwn(NOTES, String(v)) },
@@ -101,6 +105,7 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
   const beside = new Map(); // number -> a file that is fetched now
   const asked = []; // when the last asks were looked at
   const told = new Set();
+  let ending = { refused: null, isModelAway: false }; // of the worker that runs: why it may leave without its work
   const tell = (code, more = '') => { if (!told.has(code)) { told.add(code); say(`${code}: ${SENTENCES[code]}.${more}`); } };
 
   /** What the worker says it has, or 0. */
@@ -146,6 +151,20 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     replace(list, '{}');
     return places;
   }
+  /** The text as one more file of the delivery. */
+  function asFile(n, text, places) {
+    const folder = path.join(dir, TO_SEND);
+    makeFolder(folder);
+    let name = 'answer.txt';
+    for (let i = 2; places.some((f) => f.name === name); i++) name = `answer-${i}.txt`;
+    const at = path.join(folder, `${n}-answer`);
+    replace(at, text);
+    return { path: at, name, type: 'text/plain' };
+  }
+  /** Its files didn't fit, so it goes without them: written down, since what goes in a round is decided once. */
+  const insteadOf = (n) => path.join(dir, TO_SEND, `${n}-instead`);
+  const isInstead = (n) => fs.existsSync(insteadOf(n));
+  const noteInstead = (n) => replace(insteadOf(n), '{}');
   const dropCopies = (n) => {
     const folder = path.join(dir, TO_SEND);
     for (const name of ifThere(() => fs.readdirSync(folder)) ?? []) if (name === fileOf(n) || name.startsWith(`${n}-`)) fs.rmSync(path.join(folder, name), { force: true });
@@ -153,7 +172,12 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
 
   /** Each gives { isDone, result }. Not done: it is asked for once more, `laterMs` from now. */
   const DO = {
-    async say({ id, text }) { await sealed.answer({ id, text }); return { isDone: true }; }, // kept is enough: then it goes by itself
+    /** Kept is enough: then it goes by itself. A part that can't be sent stops the ones behind it. */
+    async say({ id, text }) {
+      const parts = partsOf(text);
+      for (const [i, part] of parts.entries()) await sealed.answer({ id: parts.length > 1 ? `${id}-${i + 1}of${parts.length}` : id, text: part });
+      return { isDone: true };
+    },
     async file({ stored }) {
       const into = at('files');
       makeFolder(into);
@@ -162,11 +186,23 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     },
     async deliver({ round, text, files }, n) {
       if (round !== sealed.round()) throw new HireError('WORKER_ASK_WRONG');
-      let is;
-      try { is = await sealed.deliver({ text, files: files.length ? await copied(n, files) : [] }); } catch (e) {
-        if (!TOO_MUCH.has(e.code)) throw e;
-        say(`${e.code}: ${SENTENCES[e.code]}. The text of the work is delivered without them.`);
-        is = await sealed.deliver({ text: text + NO_FILES, files: [], isInstead: true });
+      const places = files.length ? await copied(n, files) : [];
+      const isLong = !isFit('delivery', text, deliveryWith(places));
+      let is = null;
+      if (!isInstead(n)) {
+        try {
+          const all = isLong ? [...places, asFile(n, text, places)] : places;
+          is = await sealed.deliver({ text: isLong ? IN_FILE(all.at(-1).name) : text, files: all });
+        } catch (e) {
+          if (!TOO_MUCH.has(e.code) || (!places.length && !isLong)) throw e;
+          say(`${codeOf(e)}: ${SENTENCES[e.code] ?? 'the list of the files doesn\'t fit into a message'}. The text of the work is delivered without files.`);
+          noteInstead(n);
+        }
+      }
+      if (!is) {
+        const isShort = isFit('delivery', text + NO_FILES, deliveryWith([]));
+        if (!isShort) await DO.say({ id: `work-${round}`, text });
+        is = await sealed.deliver({ text: (isShort ? text : IN_CHAT) + (places.length ? NO_FILES : ''), files: [], isInstead: true });
       }
       if (is.isDone) dropCopies(n);
       return is;
@@ -174,7 +210,7 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     more: ({ id, amount, tokens, why }) => sealed.askMore({ id, amount, tokens, why }),
     async pause() { await sealed.pause(); return { isDone: true }; },
     async usage({ what: _, ...counts }) { await sealed.usage(counts); return { isDone: true }; },
-    async note({ code }) { say(`its worker says that ${NOTES[code]}.`); return { isDone: true }; },
+    async note({ code }) { if (code === 'MODEL_AWAY') ending.isModelAway = true; say(`its worker says that ${NOTES[code]}.`); return { isDone: true }; },
   };
 
   const finish = (n, code, result = {}) => { replace(at('done', fileOf(n)), JSON.stringify({ n, code, ...result })); waits.delete(n); };
@@ -193,6 +229,7 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
       if (!isForGood(e)) return again(n, waitOf(e));
       if (e.code === 'WORKER_ASK_WRONG' || e.code === 'WORKER_FOLDER_WRONG') tell(e.code);
       else say(`${codeOf(e)}: what its worker wanted (${ask.what}) can't be done. ${SENTENCES[codeOf(e)] ?? ''}`);
+      if (ask?.what === 'deliver') ending.refused = codeOf(e);
       dropCopies(n);
       finish(n, codeOf(e));
       return true;
@@ -259,6 +296,7 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     start({ soul = '', ...facts }) {
       isOver = false;
       still = 0;
+      ending = { refused: null, isModelAway: false };
       for (const folder of [root, ours, at('items'), at('done'), at('files')]) makeFolder(folder);
       last = ifThere(() => JSON.parse(fs.readFileSync(at('last.json'), 'utf8')).n) ?? 0;
       for (const n of numbersIn(at('items'))) drop('items', fileOf(n)); // each of them comes again, with its key
@@ -282,6 +320,8 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
       await lookSafely();
       await Promise.all(beside.values());
     },
+    /** What it said, or what was refused to it, that explains why it ended without its work. */
+    ending: () => ending,
     /** Does something of it still wait to be done? */
     isWaiting: () => { try { return open().length > 0; } catch { return false; } },
     clear() { clearWork(dir); },

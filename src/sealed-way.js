@@ -25,11 +25,10 @@ const NUMBER_MAX = 999_999_999;
 const fileOf = (n) => `${String(n).padStart(9, '0')}.json`;
 const numberOf = (name) => (/^\d{9}\.json$/.test(name) ? Number(name.slice(0, 9)) : null);
 
-/** A sealed message holds a little more than 65,000 bytes. */
-const TEXT_BYTES = 60_000;
+/** The most that a worker hands over as one text. How much one message holds is another thing: sealed-hires/measure.js cuts it. */
+const TEXT_BYTES = 1024 * 1024;
 const LIMITS = {
   text: TEXT_BYTES,
-  why: 2000,
   /** One ask as it lies there: JSON may need six letters for one. */
   ask: 6 * TEXT_BYTES + 20_000,
   files: 50,

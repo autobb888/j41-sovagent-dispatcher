@@ -78,7 +78,7 @@ class SealedDoor extends EventEmitter {
     super();
     Object.assign(this, { way, work, now, onReplaced, lookMs, filesWaitMs, answerWaitMs });
     this.isSealed = true;
-    this.maxText = 19_000; // letters, of at most three bytes each
+    this.maxText = Infinity; // the dispatcher cuts it: only there it is known how much one message holds
     this.iAddress = ME;
     this.identityName = ME;
     this.handler = null;
@@ -235,7 +235,7 @@ class SealedDoor extends EventEmitter {
   async sendChatMessage(jobId, content, { id = `w${this.count + 1}` } = {}) {
     const text = wellFormed(content).trim();
     if (!text || this.said.has(id)) return;
-    if (Buffer.byteLength(text) > LIMITS.text) throw new Error('This text is too long for one message.');
+    if (Buffer.byteLength(text) > LIMITS.text) throw new Error('This text is longer than a worker may say at once, so nothing of it was sent.');
     this.#ask({ what: 'say', id, text }, { log: { said: id, text } });
   }
 
@@ -309,7 +309,7 @@ class SealedDoor extends EventEmitter {
         const open = [...this.asks.values()].find((a) => a.requester === ME && (a.status === 'pending' || a.status === 'approved'));
         if (open) return open; // asked before a crash, and not answered yet
         const id = `a${[...this.asks.values()].filter((a) => a.requester === ME).length + 1}`;
-        const ask = { what: 'more', id, amount: Number(amount).toFixed(8).replace(/\.?0+$/, ''), tokens: Number.isInteger(tokens) && tokens > 0 ? tokens : null, why: wellFormed(why).slice(0, 600) };
+        const ask = { what: 'more', id, amount: Number(amount).toFixed(8).replace(/\.?0+$/, ''), tokens: Number.isInteger(tokens) && tokens > 0 ? tokens : null, why: wellFormed(why) };
         const is = await this.#within(this.#ask(ask, { log: { more: `more-${id}`, amount: ask.amount } }));
         if (is?.code) throw Object.assign(new Error(is.code), { code: is.code, statusCode: 409 });
         return this.asks.get(`more-${id}`);

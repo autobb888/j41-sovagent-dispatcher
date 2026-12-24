@@ -53,12 +53,14 @@ const ASKS = /extension|budget/;
  * @param {(agentInfo: object, o: object) => void} [o.keepPayer]
  * @param {(jobId: string, o: {who: string, amount: number}) => boolean} [o.keepSeller] - whom a sovagent ordered from (seller-address.js)
  * @param {string} [o.sellersIn] - the dispatcher's folder: what is known of sellers who take sealed hires, and of each SovGuard's keys
+ * @param {(agentInfo: object, o: {jobId: string, code: string, job: object, seller: object}) => void} [o.onFailed] - a hire was given up: its refund waits for a person
+ * @param {(jobId: string) => boolean} [o.goesOnAfterFailing] - that person refused the refund, so it is tried again
  * @param {() => object} [o.settings] - [sovguard] of config.toml (sovguard-choice.js)
  * @param {(agentInfo: object) => boolean} [o.needsContracts] - it sells access by contract, which needs the same key
  * @param {() => boolean} [o.isStopping]
  */
 function createSealedService({
-  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null,
+  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, onFailed = () => {}, goesOnAfterFailing = () => false,
   needsContracts = () => false,
   isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask, settings, sovguardTimes,
 }) {
@@ -91,7 +93,7 @@ function createSealedService({
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
       sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line),
-      hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
+      hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
     return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, tried: { due: null, until: 0 } };
@@ -273,7 +275,7 @@ function createSealedService({
     /** As the loop's, with what holds up a hire. Paid and held for a while: the buyer waits for something that a person has to look at. */
     health() {
       const { isDegraded, troubles } = loop.health();
-      const open = rows().filter((h) => !['over', 'elsewhere', 'not_taken'].includes(h.stage));
+      const open = rows().filter((h) => !['over', 'elsewhere', 'not_taken', 'failed'].includes(h.stage));
       const held = open.filter((h) => h.code);
       const heldPaid = held.filter((h) => h.paid);
       return {

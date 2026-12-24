@@ -28,6 +28,11 @@ const FIRST_WAIT_MS = 60_000;
 const LONGEST_WAIT_MS = 30 * 60_000;
 const ASK_AGAIN_MS = 5 * 60_000;
 const DAY_MS = 24 * 3600 * 1000;
+/** So many workers may end without the work of a round. What stopped three of them stops the next one too. */
+const TRIES = 3;
+/** To the buyer, when nobody works on it any more. */
+const GIVEN_UP = (why) => `I tried this work three times and couldn't bring it: ${why}. Nothing more comes by itself. Whoever runs me was told, and can send your money back or have it tried again. `
+  + 'If you hear nothing, open a dispute.';
 /** To the buyer, who asked for one. */
 const NO_JAILBOX = 'This hire is sealed, so it has no JailBox: what goes through a JailBox passes Junction41 readable. Send me the files in this chat instead.';
 /** Nothing more is to be done here for a hire in these. */
@@ -54,12 +59,14 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {() => boolean} o.hasRoom - may one more worker start now?
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<{message: Function, step: Function, stop: Function}>} o.startWork - see desk.js
+ * @param {(o: {jobId: string, code: string, job: object}) => void} [o.onFailed] - the hire was given up
+ * @param {(jobId: string) => boolean} [o.goesOnAfterFailing] - a person wants it to be tried again
  * @param {(o: {jobId: string, who: string, amount: string, line: string}) => void} [o.notePayer] - throws where this job was another's before
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
   sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false,
-  takesOrders = () => true, emit = () => {}, log = (line) => console.log(line), now = Date.now,
+  takesOrders = () => true, onFailed = () => {}, goesOnAfterFailing = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now,
 }) {
   const { me } = sealed;
   const states = new Map(); // ref -> what this run knows of the hire
@@ -224,12 +231,12 @@ function createSeller({
     if (!hasRoom()) { s.stage = 'queued'; tell(s, 'queued', 'paid. It begins when a place for a worker is free.'); return; }
     const facts = hire.facts();
     const isAgain = Boolean(hire.kept().hasWorked);
-    const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, kick: () => { kick(s); }, gone: ({ code = 'WORKER_ENDED' } = {}) => {
+    const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, kick: () => { kick(s); }, gone: ({ code = 'WORKER_ENDED', ...how } = {}) => {
         if (!s.ends) return;
         s.ends = null;
         const { delivery } = hire.kept();
         // After its delivery it leaves, and when the hire rests. What the buyer sends back later, or the end of the rest, starts another one.
-        if (delivery?.round >= round.no || s.isResting) kick(s); else later(s, new HireError(code));
+        if (delivery?.round >= round.no || s.isResting) kick(s); else ended(s, hire, round, { code, ...how }).catch((e) => later(s, e));
       } });
     try {
       s.ends = await startWork({
@@ -249,6 +256,37 @@ function createSeller({
     s.stage = 'working';
     tell(s, `working ${round.no}`, isAgain ? 'the work goes on.' : 'paid, and the work has begun.');
     emit('job.started', { jobId: s.jobId, agentId: me.id, sealed: true });
+  }
+
+  /** A worker ended without the work of its round. An outage of the model isn't counted: that ends by itself. */
+  async function ended(s, hire, round, { code, refused = null, isModelAway = false }) {
+    later(s, new HireError(code));
+    if (isModelAway && !refused) return;
+    await hire.change((kept) => {
+      const { n = 0, why = null } = kept.ends?.round === round.no ? kept.ends : {};
+      kept.ends = { round: round.no, n: n + 1, why: refused ?? why, last: code };
+    });
+    if (hire.kept().ends.n >= TRIES) kick(s);
+  }
+
+  /** Is this round given up? Said once to both sides; a person may have it tried once more. */
+  async function isGivenUp(s, hire, job, round) {
+    const { ends, isTriedAnew = false } = hire.kept();
+    if (ends?.round !== round.no || ends.n < TRIES) return false;
+    if (ends.isTold && !isTriedAnew && goesOnAfterFailing(s.jobId)) {
+      await hire.change((kept) => { delete kept.ends; kept.isTriedAnew = true; });
+      return false;
+    }
+    s.stage = 'failed';
+    if (ends.isTold) return true;
+    const code = ends.why ?? ends.last;
+    await hire.say({ id: `given-up-${round.no}${isTriedAnew ? '-again' : ''}`, kind: 'chat', text: GIVEN_UP(ends.why ? 'what I made couldn\'t be sent' : 'my program ended each time before anything was finished') })
+      .catch((e) => say(s, `${codeOf(e)}: the buyer couldn't be told that nobody works on it any more.`));
+    onFailed({ jobId: s.jobId, code, job });
+    await hire.change((kept) => { kept.ends.isTold = true; });
+    say(s, `HIRE_FAILED (${code}): ${sentenceOf(new HireError('HIRE_FAILED'))} Its refund waits for your word: j41-dispatcher refunds list${isTriedAnew ? '' : `   To have it tried again instead: j41-dispatcher refunds reject ${s.jobId}`}`);
+    emit('job.failed', { jobId: s.jobId, agentId: me.id, code, sealed: true });
+    return true;
   }
 
   async function stopWork(s, why, o) {
@@ -296,6 +334,7 @@ function createSeller({
           await tellWorker(hire, job, `round-${round.no}`, { what: 'again', round: round.no, by: round.because.split(' ')[0] });
         }
         if (hire.kept().toldRound !== round.no) await hire.keep({ toldRound: round.no });
+        if (!s.ends && await isGivenUp(s, hire, job, round)) return;
         await begin(s, hire, job, round);
         if (s.ends) s.stage = 'working';
       }
@@ -321,7 +360,7 @@ function createSeller({
     const isDecided = said !== s.said;
     s.said = said;
     const mark = markOf(s.job);
-    const isDue = isForced || isDecided || mark !== s.mark || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || s.stage === 'queued';
+    const isDue = isForced || isDecided || mark !== s.mark || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || s.stage === 'queued' || (s.stage === 'failed' && goesOnAfterFailing(s.jobId));
     if (!isDue || (s.until > now() && !isForced && !isDecided && mark === s.mark)) return;
     try {
       s.viewAt = now();
@@ -436,7 +475,7 @@ function createSeller({
     /** The hires that have a worker now. */
     workingOn: () => [...states.values()].filter((s) => s.ends).map((s) => s.jobId),
     /** What is known of each hire, for the lists: `line` is what the buyer signed, null before it was read. No text and no name of a file. */
-    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line, guard = null }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job, line, guard })),
+    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line, guard = null }) => ({ ref, jobId, agentId: me.id, stage, code: code ?? (stage === 'failed' ? 'HIRE_FAILED' : null), sentence: sentence ?? (stage === 'failed' ? sentenceOf(new HireError('HIRE_FAILED')) : null), until, since, asks: waits, job, line, guard })),
     /** `isFinish`: each worker brings its work first. Without it they leave, and the hires go on at the next start. `onWait`: called while that takes. */
     async stop({ isFinish = false, onWait } = {}) {
       isStopping = true;

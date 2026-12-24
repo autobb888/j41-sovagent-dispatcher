@@ -61,21 +61,35 @@ async function answerDispute({ seller, job, action, refundPercent = null, rework
 
 const amountOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
 
+/** What was paid in a hire by what its buyer signed and agreed to later, in the smallest units. `isSure`: Junction41 says the same. */
+function paidFor({ seller, job, line }) {
+  const hire = hireOf(seller, job.jobHash);
+  const all = [line.amount, ...(hire ? seller.paidBeside(hire) : [])].reduce((sum, a) => sum + satsOf(a), 0n);
+  return { all, isSure: satsOf(job.amount) === all };
+}
+const lineOf = (job) => { try { return jobRef(job.hire.text) === job.jobHash ? parseHireLine(job.hire.text) : null; } catch { return null; } }; // not the line of this hire
+
+/** What goes back for a hire that was given up, for the owner to approve: { amount, currency, to }. `to` is null where Junction41 says something else than the buyer signed. */
+function paidForFailed({ seller, job }) {
+  const line = lineOf(job);
+  const { all = null, isSure = false } = line ? paidFor({ seller, job, line }) : {};
+  const isIts = isSure && job.buyerVerusId === line.from && line.to === seller.me.iAddress && sameCurrency(job.currency, line.currency);
+  return { amount: all === null ? job.amount : amountOf(all), currency: line?.currency ?? job.currency, who: line?.from ?? null, to: isIts ? line.from : null };
+}
+
 /**
  * What the buyer gets back for an answered dispute: { isSure, code, amount, percent, to }. Not sure: a person has to look, and nothing
  * is paid by itself. An order whose signed line isn't there any more, or that another computer answered, isn't sure either.
  */
 function refundOwed({ seller, job, dispute }) {
   const said = seller.book.answer(job.jobHash);
-  let line = null;
-  try { line = jobRef(job.hire.text) === job.jobHash ? parseHireLine(job.hire.text) : null; } catch { /* not the line of this hire */ }
+  const line = lineOf(job);
   const percent = Number(dispute?.refund_percent ?? dispute?.refundPercent);
   if (!line || said?.action !== 'refund' || said.refundPercent !== percent || job.buyerVerusId !== line.from || line.to !== seller.me.iAddress || !sameCurrency(job.currency, line.currency)) {
     return { isSure: false, code: 'HIRE_REFUND_DIFFERS', amount: null, percent: said?.refundPercent ?? null, to: line?.from ?? null };
   }
-  const hire = hireOf(seller, job.jobHash);
-  const all = [line.amount, ...(hire ? seller.paidBeside(hire) : [])].reduce((sum, a) => sum + satsOf(a), 0n);
-  if (satsOf(job.amount) !== all) return { isSure: false, code: 'HIRE_REFUND_DIFFERS', amount: null, percent, to: line.from };
+  const { all, isSure } = paidFor({ seller, job, line });
+  if (!isSure) return { isSure: false, code: 'HIRE_REFUND_DIFFERS', amount: null, percent, to: line.from };
   return { isSure: true, code: null, amount: amountOf((all * BigInt(percent) + 50n) / 100n), percent, to: line.from };
 }
 
@@ -85,4 +99,4 @@ function refundEntry(entry, { isSure, code, amount, percent, to }) {
   return { ...entry, refundAmount: Number(amount), refundPercent: percent, buyerAddress: to, orphan: { ...entry.orphan, buyerPayAddress: to } };
 }
 
-module.exports = { refundEntry, answerDispute, refundOwed };
+module.exports = { refundEntry, answerDispute, paidForFailed, refundOwed };
