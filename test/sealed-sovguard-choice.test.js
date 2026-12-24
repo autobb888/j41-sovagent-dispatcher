@@ -3,7 +3,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+
+// A home of its own: this file writes and deletes config.toml, and that would be the one of whoever runs the tests.
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-choice-test-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
+
 const { CONFIG_FILE, saveDispatcherConfig } = require('../src/config-loader');
 const { readSettings, writeSettings, entered, buyersChoice, sellersChoice, needThere, shortAddress } = require('../src/sealed-hires/sovguard-choice');
 const { createSovguardCommand } = require('../src/sealed-hires/sovguard-command');
@@ -13,6 +21,7 @@ const KEY = 'A'.repeat(43);
 const put = (toml) => { fs.mkdirSync(path.dirname(CONFIG_FILE()), { recursive: true }); fs.writeFileSync(CONFIG_FILE(), toml); };
 const own = (address, key = KEY) => ({ kind: 'own', address, key });
 const refuses = (code, work, words) => assert.throws(work, (e) => e.code === code && (!words || words.test(e.message)));
+assert.ok(CONFIG_FILE().startsWith(TEST_HOME));
 test.beforeEach(() => fs.rmSync(CONFIG_FILE(), { force: true }));
 
 test('nothing entered: a buyer has Junction41\'s, and a seller what the listing says; one who had none or their own is asked', () => {

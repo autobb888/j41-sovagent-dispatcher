@@ -4,7 +4,15 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+
+// A home of its own: this file writes and deletes config.toml, and that would be the one of whoever runs the tests.
+const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-choice-cli-test-'));
+process.env.HOME = TEST_HOME;
+os.homedir = () => TEST_HOME;
+test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
+
 const { createCliScene } = require('./helpers/sealed-cli-scene');
 const { madeUpSovguard, asOurs } = require('./helpers/made-up-sovguard');
 const { setupLines } = require('../src/sealed-hires/sovguard-command');
@@ -57,6 +65,7 @@ test('setup says in one line that it is on, or that it can\'t work yet, and noth
     if (toml === null) fs.rmSync(CONFIG_FILE(), { force: true }); else fs.writeFileSync(CONFIG_FILE(), toml);
     return setupLines({ agentId: 'one', network: 'verustest', isListed });
   };
+  assert.ok(CONFIG_FILE().startsWith(TEST_HOME));
   t.after(() => fs.rmSync(CONFIG_FILE(), { force: true }));
   assert.deepEqual([says(false).length, /doesn't run on this network yet/.test(says(false)[0])], [1, true]);
   assert.deepEqual(says(true, '[sovguard]\nselling = "off"\nbuying = "off"\n'), []);

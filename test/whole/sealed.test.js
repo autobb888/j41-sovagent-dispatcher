@@ -137,7 +137,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   const fileName = `${w('the name of a file')}.pdf`;
   words.whole('the name of a file', fileName);
   if (!SHORT) await step('a file of 100 MB', async () => {
-    fs.writeFileSync(path.join(buyer.home, fileName), big);
+    put(buyer, fileName, big);
     await types(buyer, chat(` --file ${fileName}`), new RegExp(fileName));
     await types(seller, 'j41-dispatcher sealed list', new RegExp(`${job} +agent=sue +sealed .*\\(${inList}\\)`));
     await look(`j41-dispatcher sealed show ${job}`, new RegExp(fileName), 60_000, seller);
