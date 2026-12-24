@@ -98,7 +98,7 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
   const FRAMES = new RegExp(`^/v1/jobs/${job}/frames$`);
   const read = () => buyer.cli('job-chat', 'ben', job, '--json');
   await step('the messages', async () => {
-    await until('two messages of the seller', async () => ((await read()).json.messages ?? []).filter((m) => m.by !== 'you').length >= 2, 120_000);
+    await until('two messages of the seller', async () => ((await read()).json.messages ?? []).filter((m) => m.by === 'seller').length >= 2, 120_000);
     const say = async (text) => { put(buyer, 'q.txt', `${text}\n`); assert.equal((await buyer.cli('job-chat', 'ben', job, '--message-file', 'q.txt', '--json')).json.ok, true); };
     const answers = async (count) => until(`${count} answers`, () => model.prompts.filter((p) => /please say/.test(p.asked)).length >= count, 120_000);
     const inFrames = (change) => (is) => { if (at(is, FRAMES)) { const list = is.data.data; const out = change(list); if (out) is.data.data = out; } };
@@ -112,7 +112,7 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
     rig.between.change = inFrames(without);
     await say('please say two'); await answers(2); await rest(3000);
     await lie('it stays out while a later one comes', inFrames(without), read, isSaid(/HIRE_ENTRY_MISSING/));
-    const inAll = async () => (await read()).json.messages.filter((m) => m.by !== 'you' && /please say one/.test(JSON.stringify(m))).length;
+    const inAll = async () => (await read()).json.messages.filter((m) => m.by === 'seller' && /please say one/.test(JSON.stringify(m))).length;
     await until('the hidden one, now that Junction41 gives it', async () => (await inAll()) === 1, 120_000);
     await say('please say three'); await answers(3); await rest(3000);
     await lie('a byte of a message is changed', inFrames((list) => { for (const e of list) if (e.frame && e.by === seller.iAddress) e.frame = `${e.frame.slice(0, -6)}${e.frame.at(-6) === 'A' ? 'B' : 'A'}${e.frame.slice(-5)}`; }), read, isSaid(/HIRE_FRAME/));

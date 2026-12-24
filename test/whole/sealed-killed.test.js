@@ -33,7 +33,7 @@ test('every program is killed once in the middle of a sealed hire', { skip, time
   }).map(Number);
   const heard = (text) => model.prompts.filter((p) => p.asked.includes(text)).length;
   const chat = async (job) => (await buyer.cli('job-chat', 'ben', job, '--json')).json;
-  const answersTo = (is, text) => is.messages.filter((m) => m.by !== 'you' && m.by !== 'buyer' && String(m.text).includes(`Answer to: ${text}`)).length;
+  const answersTo = (is, text) => is.messages.filter((m) => m.by === 'seller' && m.by !== 'buyer' && String(m.text).includes(`Answer to: ${text}`)).length;
   const say = async (job, text) => { put(buyer, 'q.txt', text); const is = await buyer.cli('job-chat', 'ben', job, '--message-file', 'q.txt', '--json'); assert.equal(is.json.ok, true, is.out.slice(-800)); };
   const answered = (job, text, ms = 300_000) => until(`one answer to "${text}"`, async () => answersTo(await chat(job), text) >= 1, ms);
   const line = (n) => ['hire', 'ben', seller.iAddress, '--service', service, '--amount', '1', '--currency', 'VRSCTEST', '--description-file', 'order.txt', '--request-id', `r${n}`, '--yes', '--pay', '--json'];
