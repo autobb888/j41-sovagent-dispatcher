@@ -341,9 +341,13 @@ async function looksForWords(is) {
     // An order that Junction41 can read, as the website makes it, and a word in an address.
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
     const agent = new J41Agent({ apiUrl: rig.j41.url, wif: buyer.wif, identityName: buyer.identity, iAddress: buyer.iAddress });
-    await agent.authenticate();
-    await agent.client.request('GET', `/v1/services?q=${words.of('a word in an address')}`);
-    await agent.createJob({ sellerVerusId: seller.iAddress, serviceId: await serviceOf(rig, seller), description: `Readable: ${control}`, amount: 1, currency: COIN });
+    const real = Date.now;
+    Date.now = rig.now; // the hire's time has passed, and the SDK writes the time into what it signs
+    try {
+      await agent.authenticate();
+      await agent.client.request('GET', `/v1/services?q=${words.of('a word in an address')}`);
+      await agent.createJob({ sellerVerusId: seller.iAddress, serviceId: await serviceOf(rig, seller), description: `Readable: ${control}`, amount: 1, currency: COIN });
+    } finally { Date.now = real; }
     const found = words.find(await places(is));
     for (const name of ['a readable hire', 'a word in an address']) assert.ok(found.some((f) => f.name === name), name);
   });

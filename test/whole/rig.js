@@ -161,7 +161,8 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const clockFile = path.join(home, 'clock');
   fs.writeFileSync(clockFile, '0');
   let ahead = 0;
-  const now = () => Date.now() + ahead;
+  const real = Date.now; // a test may move Date.now for a call of the SDK in this process
+  const now = () => real() + ahead;
   const node = given ?? await createNode({ now });
   node.everyBlock(blockMs);
   const db = await createDatabase(`${TEMPLATE}_${id}`);
