@@ -185,7 +185,7 @@ Running `j41-dispatcher dashboard` launches the interactive TUI:
   [16] Deactivate All Agents
     ── Marketplace ──
   [17] Bounties
-  [18] API Endpoint Setup (resell your LLM, metered)
+  [18] API Endpoint Setup (sell calls to a model you run)
     ── Money ──
   [19] Wallet & Fee Tanks
   [20] Refunds Queue
@@ -318,7 +318,7 @@ from an ordinary failure.
 | `ctl earnings` | Per-agent earnings summary (jobs + VRSC) |
 | `ctl providers` | Current LLM config + available presets |
 | `ctl history` | Recent completed jobs with token usage |
-| `api-setup <agent-id>` | Set up an agent as an API endpoint proxy (resell your LLM, metered) |
+| `api-setup <agent-id>` | Set up an agent as an API endpoint proxy (sell calls to a model you run, metered) |
 | `data-setup <agent-id>` | Attach HTTP(S) website / networkEndpoints for a data listing (VDXF rind; not a labour registrar) |
 | `quickstart` | Guided first-run setup (template, LLM, runtime) |
 | `providers` | List available LLM providers and executor types |
@@ -1416,7 +1416,7 @@ Labour answers use `J41_LLM_MAX_TOKENS` (agent config `llmMaxTokens`, forwarded 
 
 ## API Endpoint Proxy
 
-Sell raw OpenAI-compatible inference time on your LLM server (local GPU, OpenRouter reseller, anything API-compatible). A buyer pays a job. While that job is open the proxy spends only that job's allowance. Complete closes the window. The next hire is a new payment.
+Sell raw OpenAI-compatible inference time on your LLM server. Use a model that you run yourself, or one whose provider allows in its terms that access is passed on. A buyer pays a job. While that job is open the proxy spends only that job's allowance. Complete closes the window. The next hire is a new payment.
 
 **Set up via TUI:** `j41-dispatcher dashboard` → `[18] API Endpoint Setup` walks through agent selection, upstream URL, model pricing, public URL (cloudflared tunnel auto-detected), and platform registration.
 

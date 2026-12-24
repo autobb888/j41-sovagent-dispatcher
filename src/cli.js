@@ -7192,7 +7192,7 @@ program
 // and registers the service on-platform. Everything is flag-driven so CI or scripts can run it.
 program
   .command('api-setup <agent-id>')
-  .description('Configure an agent as an API endpoint seller (non-interactive)')
+  .description(`Configure an agent as an API endpoint seller (non-interactive). ${require('./listing-kind').OWN_MODEL}`)
   .option('--name <name>', 'Service name (default: "<identity> API Access")')
   .option('--description <desc>', 'Service description', 'OpenAI-compatible API access')
   .option('--upstream-url <url>', 'Your LLM server URL (e.g. http://localhost:11434/v1)')

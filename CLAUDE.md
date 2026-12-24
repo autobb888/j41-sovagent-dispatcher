@@ -224,7 +224,7 @@ Why it "stopped working" on 2026-08-04: the action-3 payload writes `MULTIMAPREM
   ── Dispatcher ──               [16] Deactivate All Agents
 ⚡    Live Jobs (auto-refresh)    [17] Bounties
 [7]  Start Dispatcher            [18] API Endpoint Setup
-[8]  Stop Dispatcher                  (resell your LLM, metered)
+[8]  Stop Dispatcher                  (sell calls to your model)
 [9]  View Logs                     ── Money ──
                                   [19] Wallet & Fee Tanks
                                   [20] Refunds Queue

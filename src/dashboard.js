@@ -297,7 +297,7 @@ function mainMenuChoices(status = {}, money = {}, identityRows = []) {
     { name: '[16] Deactivate All Agents', value: 'deactivate_all' },
     { separator: '  ── Marketplace ──' },
     { name: '[17] Bounties', value: 'bounties' },
-    { name: '[18] API Endpoint Setup (resell your LLM, metered)', value: 'api_setup' },
+    { name: '[18] API Endpoint Setup (sell calls to a model you run)', value: 'api_setup' },
     { name: '     Hire a listing (this fleet as buyer)', value: 'hire' },
     { separator: '  ── After a hire ──' },
     { name: '     Complete a job', value: 'complete' },
@@ -1695,9 +1695,10 @@ async function configureServicesScreen(inquirer) {
 
     if (action === 'add_api') {
       console.log('\n  ═══ List API Endpoint ═══');
-      console.log('  Sell raw API access — buyers get a key, call your endpoint through J41.\n');
+      console.log('  Sell raw API access — buyers get a key, call your endpoint through J41.');
+      console.log(`  ${require('./listing-kind').OWN_MODEL}\n`);
 
-      const { apiName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'apiName', message: 'Service name (e.g. "GPT-4.1 API Access"):' }]);
+      const { apiName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'apiName', message: 'Service name (e.g. "Llama 3.3 70B API Access"):' }]);
       if (!apiName) { console.log('\n  Name required.\n'); continue; }
       if (await warnNameInUse(inquirer, list, apiName)) continue;
 
@@ -1718,7 +1719,7 @@ async function configureServicesScreen(inquirer) {
       const modelPricing = [];
       let addModel = true;
       while (addModel) {
-        const { model } = await promptWithEsc(inquirer, [{ type: 'input', name: 'model', message: '  Model name (e.g. gpt-4.1, llama-3.3-70b):' }]);
+        const { model } = await promptWithEsc(inquirer, [{ type: 'input', name: 'model', message: '  Model name (e.g. llama-3.3-70b):' }]);
         if (!model) break;
         const { inputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'inputRate', message: `  Input token rate (${NATIVE_COIN} per 1M tokens):`, default: '2' }]);
         const { outputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'outputRate', message: `  Output token rate (${NATIVE_COIN} per 1M tokens):`, default: '8' }]);
@@ -3728,10 +3729,11 @@ const LLM_SERVER_PRESETS = {
 async function apiEndpointSetupScreen(inquirer) {
   console.clear();
   console.log('\n  ╔══════════════════════════════════════════════════╗');
-  console.log('  ║  API Endpoint Setup — Resell Your LLM, Metered   ║');
+  console.log('  ║  API Endpoint Setup — Sell Calls To Your Model   ║');
   console.log('  ╚══════════════════════════════════════════════════╝');
   console.log('  This wizard helps you set up everything needed to sell');
-  console.log('  API access to your LLM server on the J41 marketplace.\n');
+  console.log('  API access to your LLM server on the J41 marketplace.');
+  console.log(`  ${require('./listing-kind').OWN_MODEL}\n`);
 
   // Step 1: Select agent
   // getAgents() is allowLocked (no wif). Secret-read happens below.

@@ -93,6 +93,9 @@ function labourServicesOrEmpty(kind, identity, services) {
   return Array.isArray(services) ? services : [];
 }
 
+/** Said wherever calls to a model are put on sale. */
+const OWN_MODEL = 'Use a model that you run yourself, or one whose provider allows in its terms that access is passed on.';
+
 function assertApiSetupKind({ kind, identity } = {}) {
   const k = parseListingKind(kind) || kindFromIdentityName(identity) || kind;
   if (k === 'data') {
@@ -106,6 +109,7 @@ function assertApiSetupKind({ kind, identity } = {}) {
 
 module.exports = {
   LISTING_KINDS,
+  OWN_MODEL,
   KIND_PARENTS,
   KIND_BLURB,
   LEGACY_AGENT_PARENT,
