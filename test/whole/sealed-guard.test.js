@@ -168,13 +168,19 @@ test('SovGuard goes away and comes back', { skip, timeout: 3_000_000 }, async (t
     }
     console.log(`  kind ${kind}: ${Math.round(looked / 1048576)} MB of files, then ${words.at(-1)} (${[...new Set(words)].join(', ')})`);
     assert.equal(words.at(-1), 'limit_reached');
-    // A file in that hire now waits for tomorrow, and words still go on.
-    fs.writeFileSync(path.join(buyer.home, 'late.txt'), 'A small list of names.\n');
-    await buyer.cli('job-chat', 'ben', job, '--file', 'late.txt', '--json');
+    // 504 of the 512 MB are used. A file that doesn't fit into the rest waits for tomorrow, and words still go on.
+    fs.writeFileSync(path.join(buyer.home, 'late.txt'), Buffer.alloc(9 * 1024 * 1024, 'A long list of names.\n'));
+    const late = await buyer.cli('job-chat', 'ben', job, '--file', 'late.txt', '--json');
+    assert.equal(late.json.ok, true, late.out.slice(-600));
     await say(job, 'Is Thursday fine as well?');
     await until('words have their own share', () => heard('Is Thursday fine as well'), 180_000);
-    await until('the seller hears of the share', () => /share|day/i.test(seller.said().split('\n').filter((l) => /\[Sealed hire\]/.test(l)).slice(-3).join(' ')), 120_000);
-    console.log(`  the seller hears: ${seller.said().split('\n').filter((l) => /\[Sealed hire\]/.test(l)).slice(-2).join(' / ').slice(0, 500)}`);
+    const told = () => seller.said().split('\n').filter((l) => l.includes('has read as much for hire') && l.includes(job));
+    await until('the seller hears of the share', () => told().length > 0, 180_000);
+    assert.equal(told().length, 1, 'said once');
+    console.log(`  the seller hears: ${told()[0].slice(0, 700)}`);
+    const is = await seller.cli('sealed', 'show', job, '--json');
+    const file = is.json.entries.flatMap((e) => e.files ?? []).find((f) => f.name === 'late.txt');
+    console.log(`  the file: ${JSON.stringify(file)?.slice(0, 300)}`);
   });
   await step('broken and strange files', async () => {
     const other = await order('Look at some files, please.');
