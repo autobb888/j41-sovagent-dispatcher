@@ -240,8 +240,8 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     await until('the refund to be asked for', async () => (await newSeller.types('j41-dispatcher refunds')).out.includes(jobId.slice(0, 8)), 400_000);
     let sent;
     await until('the refund to go out', async () => { sent = await newSeller.types(`j41-dispatcher refunds approve ${jobId.slice(0, 8)}`, [YES], { mayAsk: true }); return /txid|refunded|sent/i.test(sent.out) && !/HELD/.test(sent.out); }, 300_000);
-    const seen = await buyer.types(`j41-dispatcher inspect ben ${jobId}`);
+    let seen;
+    await until('the buyer to see it', async () => { seen = await buyer.types(`j41-dispatcher inspect ben ${jobId}`); return /refund_txid[^\n]*[0-9a-f]{64}/.test(seen.out); }, 400_000);
     console.log(`  the buyer sees: ${seen.out.split('\n').filter((l) => /refund|status|keys/i.test(l)).join(' / ').slice(0, 500)}`);
-    assert.match(seen.out, /refund_txid[^\n]*[0-9a-f]{64}/);
   });
 });
