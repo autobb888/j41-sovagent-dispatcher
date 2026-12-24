@@ -117,6 +117,9 @@ const EACH = [
   { command: ['extend', 'agent-1', JOB, '--amount', '1'], status: 'in_progress' },
 ];
 
+/** Where sealed hires are on, `hire` asks the chain also whether this seller takes them, before it orders. */
+const ASKS_FIRST = require('../src/sealed-hires/announce').areOn({ isMainnet: false });
+
 test('who is paid must be the seller by the Verus node that this computer asks, also where Junction41 names somebody else\'s address everywhere', async (t) => {
   for (const { command, status = 'accepted', isHire } of EACH) {
     const { s, run } = await scene(t);
@@ -124,7 +127,8 @@ test('who is paid must be the seller by the Verus node that this computer asks, 
     s.job.status = status;
     const good = await run(command);
     assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
-    assert.deepEqual(s.asked, ['getinfo', `getidentity ${SELLER}`, 'getblockcount', 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
+    const who = ['getinfo', `getidentity ${SELLER}`];
+    assert.deepEqual(s.asked, [...who, 'getblockcount', ...(isHire && ASKS_FIRST ? who : []), 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
     assert.ok(pays(s.broadcasts[0], s.job.payment.address));
 
     const thief = await scene(t);
@@ -187,10 +191,12 @@ test('hire with a name: the Verus node says who that is, before there is a job',
   const unknown = await scene(t, { noted: null, names: {} });
   assert.deepEqual([(await unknown.run(named())).out.code, unknown.s.ordered], ['SELLER_NOT_FOUND', []], 'a name that nobody has');
 
-  // Nothing is paid now, so it may be ordered while the node is away. Then who it is, is settled when it is paid.
+  // Nothing is paid now. Where nobody asks whether the hire can be sealed, it may be ordered while the node is away: who it is, is settled when it is paid.
   const later = await scene(t, { noted: null, chainIsDown: true });
   assert.deepEqual([(await later.run(named('--pay'))).out.code, later.s.ordered], ['PAY_NOT_CHECKED', []]);
-  assert.deepEqual([(await later.run(named())).out.ok, later.s.ordered.length], [true, 1]);
+  const free = (await later.run(named())).out;
+  if (ASKS_FIRST) assert.deepEqual([free.code, free.retryable, later.s.ordered], ['PAY_NOT_CHECKED', true, []], JSON.stringify(free));
+  else assert.deepEqual([free.ok, later.s.ordered.length], [true, 1]);
   assert.equal((await later.run(['pay', 'agent-1', JOB])).out.code, 'PAY_SELLER_UNKNOWN');
 });
 

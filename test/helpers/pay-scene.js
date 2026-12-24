@@ -55,6 +55,8 @@ async function platform(s) {
       s.hits.push(at);
       const ok = (data) => send(200, { data });
       if (s.answers?.({ at, body: raw && JSON.parse(raw), query: new URL(req.url, 'http://x').searchParams, send, req })) return undefined; // what a test answers itself
+      // The seller doesn't take sealed hires, and the chain says so.
+      if (/^GET \/v1\/identity\/[^/]+\/history$/.test(at)) return ok({ history: [{ height: 900, identity: { identityaddress: at.split('/')[3], primaryaddresses: [s.payTo], minimumsignatures: 1, flags: 0 } }] });
       if (at === 'GET /auth/consent/challenge') return ok({ challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() });
       if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=sess1; Path=/' });
       if (at === `GET /v1/jobs/${JOB}`) {
