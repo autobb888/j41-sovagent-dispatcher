@@ -159,7 +159,7 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
     const inShown = (change) => (is) => { if (at(is, DISPUTE)) { const d = is.data.data ?? is.data; if (d.shown) d.shown = change(d.shown); } };
     await lie('a line that the seller has shown is hidden', inShown(() => []), show, (is) => (console.log(is.out.slice(0, 700)), /shown/i.test(is.out)));
     await lie('a shown line with other words', inShown((list) => list.map((s) => JSON.parse(JSON.stringify(s).replace('please say one', 'please say NO')))), show, (is) => /NOT PROVEN/.test(is.out));
-    await lie('an answer that the seller didn\'t give', (is) => { if (at(is, DISPUTE)) { const d = is.data.data ?? is.data; Object.assign(d, { action: 'refund', refundPercent: 1 }); } if (at(is, new RegExp(`^/v1/jobs/${job}$`))) (is.data.data ?? is.data).status = 'resolved'; }, async () => ({ ...await buyer.types(`j41-dispatcher inspect ben ${job}`, [[/Rating 1-5, or press Enter to skip:/, '']], { mayAsk: true }), json: null }), (is) => /says that the seller answered the dispute, and the seller's signature for that isn't here/.test(is.out));
+    await lie('an answer that the seller didn\'t give', (is) => { if (at(is, DISPUTE)) Object.assign(is.data.dispute, { action: 'refund', refund_percent: 1 }); if (at(is, new RegExp(`^/v1/jobs/${job}$`))) (is.data.data ?? is.data).status = 'resolved'; }, async () => ({ ...await buyer.types(`j41-dispatcher inspect ben ${job}`, [[/Rating 1-5, or press Enter to skip:/, '']], { mayAsk: true }), json: null }), (is) => /says that the seller answered the dispute, and the seller's signature for that isn't here/.test(is.out));
   });
   console.log(JSON.stringify(results, null, 1));
 });
