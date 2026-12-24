@@ -213,7 +213,14 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await ends(second, false);
     await look(`j41-dispatcher inspect ben ${second}`, /status: delivered/, 300_000);
     await types(buyer, `j41-dispatcher artifacts ben ${second} --out work2`, /Answer to: Translate the second letter/);
-    await types(buyer, `j41-dispatcher complete ben ${second}`, /✅ Job \S+ completed \(status=completed\)/, [YES, NO_RATING], { mayAsk: true });
+    await until('the hire to be completed', async () => {
+      const line = `j41-dispatcher complete ben ${second}`;
+      const is = await buyer.types(line, [YES, NO_RATING], { mayAsk: true });
+      said(buyer, line, is.out, is.code);
+      if (is.code !== 0) { assert.match(is.out, /not mined yet\. Try again once it confirms/); await rest(8000); return false; }
+      assert.match(is.out, /✅ Job \S+ completed \(status=completed\)/);
+      return true;
+    }, 240_000);
     await types(buyer, `j41-dispatcher review ben ${second} --rating 5 --message "Good work."`, /✅/, [YES]);
     put(buyer, 'note.txt', `You were quick. ${w('the private note')}\n`);
     await types(buyer, `j41-dispatcher review ben ${second} --private-note-file note.txt`, /✅ Your private note is with the seller\. Nobody else can read it\./, [YES]);
