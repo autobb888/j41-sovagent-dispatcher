@@ -76,7 +76,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -347,10 +347,17 @@ function createSeller({
       await s.ends.step({ key: `time-${Date.parse(endsAt)}`, what: 'time', endsAt, minutes });
       s.endsAt = endsAt;
     }
+    if (isAtEnd(s) && s.endsAt === endsAt) {
+      await s.ends.step({ key: `end-of-time-${Date.parse(endsAt)}`, what: 'time', endsAt, minutes });
+      s.toldEnd = endsAt;
+    }
     await drain(s, hire);
     const stuck = waiting.find((w) => w.code);
     if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined });
   }
+
+  /** Its time is over, and the worker wasn't told. It has a timer of its own, which is late where the computer slept, and 10 minutes after the end Junction41 closes the hire. */
+  const isAtEnd = (s) => Boolean(s.ends) && s.endsAt !== s.toldEnd && Date.parse(s.endsAt) <= now();
 
   /** What of a job's view has to change before it is looked at again. */
   const markOf = (job) => JSON.stringify([job.status, job.sealed.last, job.sealed.accepted, jobPaymentReady(job), watchUnpaid(job), Number(job.amount), job.reworkInvoice?.status ?? null, job.session?.endsAt ?? null]);
@@ -360,7 +367,7 @@ function createSeller({
     const isDecided = said !== s.said;
     s.said = said;
     const mark = markOf(s.job);
-    const isDue = isForced || isDecided || mark !== s.mark || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || s.stage === 'queued' || (s.stage === 'failed' && goesOnAfterFailing(s.jobId));
+    const isDue = isForced || isDecided || mark !== s.mark || isAtEnd(s) || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || s.stage === 'queued' || (s.stage === 'failed' && goesOnAfterFailing(s.jobId));
     if (!isDue || (s.until > now() && !isForced && !isDecided && mark === s.mark)) return;
     try {
       s.viewAt = now();

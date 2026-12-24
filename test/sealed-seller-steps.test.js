@@ -612,6 +612,24 @@ test('SovGuard was away: the job is read again, so that the time that moved gets
   assert.deepEqual(s.worker.got.filter(([, e]) => e.what === 'time').map(([, e]) => e.endsAt), [endsAt]);
 });
 
+test('at the end of a hire the worker is told once more: its own timer is late where the computer slept meanwhile', async (t) => {
+  const s = await createSellerScene(t);
+  const { job } = await s.hired();
+  const endsAt = new Date(s.clock.at + 60 * MIN).toISOString();
+  s.j41.lie.view = (v) => ({ ...v, session: { ...v.session, endsAt } });
+  await s.program.poll();
+  const times = () => s.worker.got.filter(([what, e]) => what === 'step' && e.what === 'time').map(([, e]) => e.endsAt);
+  const before = times().length;
+  s.pass(59 * MIN);
+  await s.program.poll();
+  assert.equal(times().length, before, 'not before its time');
+  s.pass(2 * MIN);
+  await s.program.poll();
+  await s.program.poll();
+  assert.deepEqual(times().slice(before), [endsAt], 'once');
+  assert.equal(job.status, 'in_progress');
+});
+
 test('what the buyer agreed to and hasn\'t paid yet is told to the worker too, and what they wrote about a dispute', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();
