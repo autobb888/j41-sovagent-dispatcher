@@ -59,7 +59,7 @@ for (const [name, drive] of [
     const here = scene({ job: hire() });
     await drive(here.state);
     assert.deepEqual([here.accepted.length, here.events.filter((e) => e.type === 'job.declined_llm_down').length], [0, 1]);
-    settings({ llmBaseUrl: 'https://model.example/v1', llmModel: 'x' });
+    settings({ llmProvider: 'custom', llmBaseUrl: 'https://model.example/v1', llmModel: 'x' });
     const away = scene({ job: hire() });
     await drive(away.state);
     assert.equal(away.accepted.length, 1);
