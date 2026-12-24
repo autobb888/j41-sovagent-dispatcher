@@ -84,6 +84,7 @@ const SENTENCES = {
   // Steps of a hire
   HIRE_AMOUNT_DIFFERS: 'What Junction41 shows of this request isn\'t what the other side wrote in the hire. It wasn\'t approved',
   HIRE_ASK_UNSEEN: 'When the other side asked for this, they hadn\'t seen the last messages from here. It isn\'t approved by itself. Read the hire and decide',
+  HIRE_ASK_BUSY: 'This computer is busy, so it isn\'t approved by itself now. It is once there is room. You can also decide it yourself',
   HIRE_ASK_NONE: 'There is no such request in this hire that waits for an answer',
   HIRE_STEP_LATER: 'It is kept, and Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',
   HIRE_STEP_BEFORE: 'An earlier step like this was on its way still, so that one goes first, and this one wasn\'t sent. Look at the hire, and do it again if it is needed still',

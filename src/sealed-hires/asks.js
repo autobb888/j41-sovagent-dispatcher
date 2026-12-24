@@ -88,7 +88,7 @@ function createAsks({ client, mayExtend, now }) {
         if (code) { waits.push({ ...about, code }); continue; }
         if (ask.unseen > 0 && ask.said !== 'yes') { waits.push({ ...about, code: 'HIRE_ASK_UNSEEN' }); continue; }
         const may = ask.said === 'yes' ? 'yes' : mayExtend(hire, about);
-        if (may === 'later') { isLater = true; continue; }
+        if (may === 'later') { isLater = true; waits.push({ ...about, code: 'HIRE_ASK_BUSY' }); continue; }
         try { await answer(hire, row, ask, may === 'yes'); } catch (e) {
           if (fateOf(e) === 'later') isLater = true;
           else waits.push({ ...about, code: codeOf(e) });

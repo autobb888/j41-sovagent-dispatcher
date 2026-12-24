@@ -291,9 +291,11 @@ test('more money, when the buyer hadn\'t seen the last question: a person decide
   await s.program.poll();
   await s.program.poll();
   assert.equal(h.job.budgets[0].status, 'pending');
+  assert.deepEqual(stateOf(s, h.job).asks.map((a) => a.code), ['HIRE_ASK_BUSY'], 'a person hears that it waits, and may decide');
   may = 'yes';
   await s.program.poll();
   assert.equal(h.job.budgets[0].status, 'approved');
+  assert.deepEqual(stateOf(s, h.job).asks, []);
 });
 
 test('the worker asks for more: the words go first, the request once, also after a crash; and it hears when it was paid', async (t) => {
