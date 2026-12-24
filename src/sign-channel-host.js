@@ -333,11 +333,12 @@ class SignChannelHost {
       // Security (B1, 2026-06-23): open with O_NOFOLLOW so a malicious
       // container cannot plant a symlink in /app/sign/req/ that redirects to
       // a host path. ELOOP → refuse and log; ENOENT → silent return (race).
-      // fstat on the fd closes the stat→read TOCTOU window.
+      // fstat on the fd closes the stat→read TOCTOU window. O_NONBLOCK: opening a
+      // pipe that lies there would hold up one of the dispatcher's threads.
       const MAX_SIGN_REQ_BYTES = Number(process.env.J41_SIGN_REQ_MAX_BYTES || 256 * 1024);
       let fh;
       try {
-        fh = await fsp.open(reqPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+        fh = await fsp.open(reqPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       } catch (e) {
         if (e.code === 'ELOOP') {
           this.log(`[sign-channel] refusing symlinked request ${filename}`);

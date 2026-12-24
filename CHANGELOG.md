@@ -93,6 +93,7 @@
   lines of a worker can't move the cursor or pass for a line of the dispatcher: an answer has `seller:` or `model:` in front and its other lines
   indented, and the words of a sealed hire have a mark before each line. `--json` gives them as they came, and so do `browse` and `query` into a file.
   A package with control characters in a file name isn't unpacked, and a sovagent makes none: they become `_`.
+- **No file that a worker leaves for the dispatcher can hold up the dispatcher**, whatever kind of file it is.
 
 ## 2.41.0 — unreleased: the new key names
 

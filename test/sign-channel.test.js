@@ -469,3 +469,26 @@ test('end-to-end: J41Agent constructed with the client routes accept through the
     await teardown(ctx);
   }
 });
+
+test('a worker that puts pipes in the place of its request files holds up nothing on the host', async () => {
+  const { execFileSync } = require('node:child_process');
+  const ctx = await setup();
+  const pipes = [];
+  try {
+    const dir = path.join(ctx.channelDir, 'req');
+    for (const name of fs.readdirSync(dir)) {
+      const at = path.join(dir, name);
+      fs.unlinkSync(at);
+      execFileSync('mkfifo', [at]);
+      pipes.push(at);
+    }
+    assert.ok(pipes.length >= 4, 'as many as the host has threads for its files');
+    await new Promise((resolve) => { setTimeout(resolve, 1000); }); // the host has looked at them
+    const read = await Promise.race([fsp.readFile(__filename).then(() => 'read'), new Promise((resolve) => { setTimeout(resolve, 3000, 'stuck'); })]);
+    assert.equal(read, 'read');
+  } finally {
+    // Whoever waits at a pipe goes on once somebody has it open for writing.
+    for (const at of pipes) { try { fs.closeSync(fs.openSync(at, fs.constants.O_RDWR | fs.constants.O_NONBLOCK)); } catch { /* gone */ } }
+    await teardown(ctx);
+  }
+});
