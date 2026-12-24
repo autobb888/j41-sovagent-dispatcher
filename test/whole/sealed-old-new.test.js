@@ -52,7 +52,7 @@ test('the version before and this one, the MCP server, a day away, and lost fold
   let n = 0;
   const hire = async (from, seller, service, text, more = ['--pay']) => {
     put(from, 'order.txt', text);
-    return from.cli('hire', from.who, seller.iAddress, '--service', service, '--amount', '1', '--currency', 'VRSCTEST', ...(from === oldBuyer ? ['--description', text] : ['--description-file', 'order.txt']), '--request-id', `r${n += 1}`, '--yes', ...more, '--json');
+    return from.cli('hire', from.who, seller.iAddress, '--service', service, '--amount', '1', '--currency', 'VRSCTEST', ...(from === oldBuyer ? ['--description', text] : ['--description-file', 'order.txt', '--request-id', `r${n += 1}`]), '--yes', ...more, '--json');
   };
   const good = async (is) => { const r = await is; assert.equal(r.json.ok, true, r.out.slice(-900)); return r.json; };
   const ends = async (from, job) => {
