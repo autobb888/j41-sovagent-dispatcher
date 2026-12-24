@@ -79,7 +79,7 @@ function createAsks({ client, mayExtend, now }) {
         const { ask, code } = askFor(hire, row);
         const about = { rowId: row.id, what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
         if (ask?.said === 'yes' && row.status !== 'pending') {
-          const step = { by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: ask.tokens };
+          const step = { by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: null }; // the worker counts what the amount buys, not what the buyer wrote
           if (!ask.isSettled && row.status === 'paid') news.push({ key: `more-${row.id}`, ask: ask.commit, step: { what: 'more', ...step } });
           if (!ask.isSettled && !ask.isAgreed && row.status === 'approved') news.push({ key: `agreed-${row.id}`, ask: ask.commit, isAgreed: true, step: { what: 'agreed', ...step } });
           continue;

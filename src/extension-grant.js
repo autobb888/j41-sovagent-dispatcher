@@ -5,7 +5,19 @@
  * approved and never paid got the extra work. Now a priced extension's tokens are held on
  * the job, keyed by extension id, and released on `job.extension_paid` for that id. A free
  * extension (amount 0) has nothing to pay and is granted on approval.
+ *
+ * What an extension brings is a number of tokens only where this sovagent asked for it and named the number. For any other it is
+ * `{ amount }`: the worker counts what that amount buys (token-budget.js, tokensForMore), because it knows its model and the rate.
+ * The number that a buyer writes beside their request is never used.
  */
+
+const amountOf = (data) => { const n = Number(data && data.amount); return n > 0 && Number.isFinite(n) ? n : 0; };
+
+/** The message to the worker for what an extension brings, or takes back again. */
+const budgetMessage = (type, brings, extensionId) => ({
+  type,
+  data: { ...(typeof brings === 'object' ? { amount: brings.amount } : { [type === 'budget_increased' ? 'additionalTokens' : 'tokens']: brings }), extensionId },
+});
 
 // Task 4b item 7: every extension this worker's record has seen (approved, paid or reversed).
 // One it has never seen was approved and paid before this record existed (a respawn or a
@@ -20,10 +32,11 @@ function recordGranted(job, extId, n) {
   job.grantedExtensionTokens.set(String(extId), n);
 }
 
+/** @param {number} tokens - the number in this sovagent's own request; 0 when it has none, or the buyer asked */
 function extensionGrantOnApproval(job, data, tokens) {
-  const n = Number(tokens);
-  if (!job || !(n > 0)) return 0;
   const amount = Number(data && data.amount);
+  const n = Number(tokens) > 0 ? Number(tokens) : amountOf(data) && { amount };
+  if (!job || !n) return 0;
   const extId = data && data.extensionId;
   if (extId) noteExtension(job, extId);
   if (Number.isFinite(amount) && amount === 0) {
@@ -44,7 +57,7 @@ function extensionGrantOnPaid(job, data) {
   if (!job.heldExtensionTokens) return 0;
   const n = job.heldExtensionTokens.get(String(extId)) || 0;
   job.heldExtensionTokens.delete(String(extId)); // once
-  if (n > 0) recordGranted(job, extId, n);
+  if (n) recordGranted(job, extId, n);
   return n;
 }
 
@@ -55,8 +68,8 @@ function extensionGrantOnPaid(job, data) {
  *
  * Task 4b item 7: what was granted is this record's own grant (at payment, or at approval for a
  * free extension). When this record has never seen the extension at all — it was approved and
- * paid before a respawn or restart, so the worker's budget already includes it — the platform's
- * `grantedTokens` on a `reversed: true` signal is the record. Known but never granted to this
+ * paid before a respawn or restart, so the worker's budget already includes it, counted by its
+ * amount — the amount on a `reversed: true` signal goes back (without one, its `grantedTokens`). Known but never granted to this
  * worker (held, or a paid signal with nothing held): nothing to take back. The poll passes no
  * `reversed` / `grantedTokens` and never guesses.
  */
@@ -65,16 +78,16 @@ function extensionReverseGrant(job, data) {
   if (!job || !extId) return 0;
   const key = String(extId);
   let n = (job.grantedExtensionTokens && job.grantedExtensionTokens.get(key)) || 0;
-  if (n > 0) {
+  if (n) {
     job.grantedExtensionTokens.delete(key);
   } else if (data.reversed === true && !(job.seenExtensions && job.seenExtensions.has(key))
     && job.paidAtSpawn instanceof Set && job.paidAtSpawn.has(key)) {
     // Fix round 1 (M2): only an extension that was paid when this worker spawned is in its budget.
     const g = Number(data.grantedTokens);
-    n = Number.isInteger(g) && g > 0 ? g : 0;
-    if (n > 0 && !job.grantedExtensionTokens) job.grantedExtensionTokens = new Map(); // the poll's re-grant reads it
+    n = amountOf(data) ? { amount: amountOf(data) } : Number.isInteger(g) && g > 0 ? g : 0;
+    if (n && !job.grantedExtensionTokens) job.grantedExtensionTokens = new Map(); // the poll's re-grant reads it
   }
-  if (!(n > 0)) return 0;
+  if (!n) return 0;
   noteExtension(job, key);
   if (!job.heldExtensionTokens) job.heldExtensionTokens = new Map();
   job.heldExtensionTokens.set(key, n);
@@ -122,7 +135,9 @@ async function paidExtensionsAtSpawn(client, job) {
  */
 function extensionGrantFromList(job, ext) {
   const id = String(ext.id);
-  const tokens = Number(ext.estimatedTokens) || Number(job.pendingExtensionTokens) || 0;
+  const { iAddress, identity } = job.agentInfo ?? {};
+  const isOwn = !!ext.requester && [iAddress, identity].includes(ext.requester);
+  const tokens = isOwn ? Number(ext.estimatedTokens) || 0 : 0;
   if (ext.status === 'approved') {
     if (job.seenExtensions?.has(id)) return 0;
     return extensionGrantOnApproval(job, { extensionId: id, amount: ext.amount }, tokens);
@@ -130,11 +145,10 @@ function extensionGrantFromList(job, ext) {
   if (ext.status !== 'paid' || job.grantedExtensionTokens?.has(id)) return 0;
   if (!job.heldExtensionTokens?.has(id)) {
     // Approved and paid since the last poll, or before this worker: then its budget has it already. Not known yet, or not known at all: nothing.
-    if (!(job.paidAtSpawn instanceof Set) || job.paidAtSpawn.has(id) || !(tokens > 0)) return 0;
-    if (!job.heldExtensionTokens) job.heldExtensionTokens = new Map();
-    job.heldExtensionTokens.set(id, tokens);
+    if (!(job.paidAtSpawn instanceof Set) || job.paidAtSpawn.has(id)) return 0;
+    extensionGrantOnApproval(job, { extensionId: id, amount: ext.amount }, tokens);
   }
   return extensionGrantOnPaid(job, { extensionId: id });
 }
 
-module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn };
+module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, budgetMessage };

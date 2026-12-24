@@ -697,6 +697,14 @@ async function leaveSealed(agent) {
   process.exit(0);
 }
 
+let _hireVrsc = null; // what this hire has paid, as this worker found it
+/** The tokens that a payment for more work buys, by its amount: this worker knows its model and the rate. */
+function tokensPaidFor(amount) {
+  const { tokensForMore } = require('./token-budget.js');
+  const { resolveLLMConfig } = require('./executors/local-llm.js');
+  return tokensForMore({ model: resolveLLMConfig().model, amountVrsc: Number(amount), hireVrsc: _hireVrsc });
+}
+
 /** More money that the buyer paid, each once: also what an earlier worker of this round heard of. */
 const _paidMore = new Set();
 function applyPaidMore(agent, executor) {
@@ -704,9 +712,7 @@ function applyPaidMore(agent, executor) {
   for (const { key, amount, tokens } of agent.paidNow) {
     if (_paidMore.has(key)) continue;
     _paidMore.add(key);
-    const { initialTokenBudget } = require('./token-budget.js');
-    const { resolveLLMConfig } = require('./executors/local-llm.js');
-    executor.increaseBudget(tokens ?? initialTokenBudget({ model: resolveLLMConfig().model, amountVrsc: Number(amount) }).tokens);
+    executor.increaseBudget(tokens ?? tokensPaidFor(amount));
   }
 }
 
@@ -830,6 +836,7 @@ let _extensionLog = [];
 // Task 4b item 7: per reversed extension, the tokens already used that could not be taken back.
 const _reversalShortfall = new Map();
 const { applyBudgetDecrease, applyBudgetIncrease } = require('./budget-reversal.js');
+const _paidByAmount = { count: tokensPaidFor, counted: new Map() };
 
 /**
  * The dispatcher is stopping and has put this hire aside on its disk. A hire that still runs is not
@@ -1084,6 +1091,7 @@ async function main() {
   console.log(`  Description: ${logLine(job.description, 100)}...`);
   console.log(`  Buyer: ${job.buyer}`);
   console.log(`  Payment: ${job.amount} ${job.currency}\n`);
+  _hireVrsc = job.amount;
 
   // Initialize agent. In broker mode we hand the J41Agent the file-channel
   // client as its `signer` (SDK 2.4.0+); the agent then routes every signing
@@ -1314,7 +1322,7 @@ async function main() {
           // unblocks generation immediately. increaseBudget re-arms the
           // warning/extension flags (audit fix #5).
           // Task 4b item 7: a re-grant of a reversed extension gives back only what was taken.
-          const { added: additional, line: incLine } = applyBudgetIncrease(_executor, _reversalShortfall, msg.data);
+          const { added: additional, line: incLine } = applyBudgetIncrease(_executor, _reversalShortfall, msg.data, _paidByAmount);
           if (incLine) console.log(incLine);
           console.log(`💰 [IPC] Budget increased by ${additional} tokens`);
           const lastExt = _extensionLog[_extensionLog.length - 1];
@@ -1328,7 +1336,7 @@ async function main() {
         case 'budget_decreased': {
           // Payment integrity 3.6: the extension's payment was reversed by the platform.
           // Task 4b item 7: never below what is already spent; the floor is reported.
-          const dec = applyBudgetDecrease(_executor, _reversalShortfall, msg.data);
+          const dec = applyBudgetDecrease(_executor, _reversalShortfall, msg.data, _paidByAmount);
           if (dec.line) (dec.shortfall > 0 ? console.warn : console.log)(dec.line);
           break;
         }

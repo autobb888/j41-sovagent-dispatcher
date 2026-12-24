@@ -177,7 +177,8 @@ class SealedDoor extends EventEmitter {
       ask.status = { agreed: 'approved', more: 'paid', no_more: 'rejected' }[what];
       this.asks.set(ask.id, ask);
     }
-    if (what === 'more') this.paid.push({ key, id: ask.id, amount: step.amount, tokens: step.tokens ?? null, round: this.round });
+    // The number of tokens only where this side asked: beside their own request a buyer may write any.
+    if (what === 'more') this.paid.push({ key, id: ask.id, amount: step.amount, tokens: step.by === 'seller' ? step.tokens ?? null : null, round: this.round });
     if (what === 'again') { this.round = step.round; this.againIn.add(step.round); }
     if (what === 'end') this.endedIn = this.round;
     if (what === 'time') this.session = { ...this.session, endsAt: step.endsAt, minutes: step.minutes ?? this.session?.minutes ?? null };

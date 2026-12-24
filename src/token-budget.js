@@ -278,6 +278,20 @@ function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.
 }
 
 /**
+ * How many tokens a payment for more work buys, where no request of this sovagent's own says a number. Who pays may write any
+ * number beside it, so the amount decides: what a hire of that amount gets, and never more for each coin than this hire got. Without
+ * the second, a small payment would buy the whole fallback budget once more wherever nothing can be priced.
+ */
+function tokensForMore({ model, amountVrsc, hireVrsc }, env = process.env) {
+  const vrsc = parseFloat(amountVrsc);
+  if (!Number.isFinite(vrsc) || vrsc <= 0) return 0;
+  const alone = initialTokenBudget({ model, amountVrsc: vrsc }, env).tokens;
+  const paid = parseFloat(hireVrsc);
+  if (!Number.isFinite(paid) || paid <= 0) return alone;
+  return Math.min(alone, Math.floor(initialTokenBudget({ model, amountVrsc: paid }, env).tokens * vrsc / paid));
+}
+
+/**
  * Price a budget extension from the job's ACTUAL model and the session's
  * OBSERVED input:output token ratio (audit fix #4 — no assumed 50/50 split,
  * no fake model ids, no hardcoded exchange rate).
@@ -365,6 +379,7 @@ module.exports = {
   NEVER_STALE_MAX_AGE_MS,
   vrscToUsd,
   initialTokenBudget,
+  tokensForMore,
   priceExtension,
   MIN_TOKEN_BUDGET,
   DEFAULT_FALLBACK_TOKEN_BUDGET,

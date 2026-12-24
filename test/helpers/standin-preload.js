@@ -27,8 +27,13 @@ async function rpc(who, method, args) {
 const { fetch: fetchReally } = globalThis;
 globalThis.fetch = (to, ...rest) => fetchReally(String(to).startsWith('https://api.verustest.net') ? `${URL_}/chain` : to, ...rest);
 
+// The seller's machine has room, however busy the one is that runs the test.
+const os = require('os');
+os.loadavg = () => [0, 0, 0];
+os.freemem = () => 32 * 1024 ** 3;
+
 const FORWARD = ['getChainInfo', 'getIdentityHistory', 'getJob', 'getDispute', 'getMyJobs', 'getChatMessages', 'acceptJob', 'deliverJob', 'confirmWorkerAttached',
-  'reportWorkerAttachFailed', 'submitAttestation', 'getMyServices', 'getAgentServices', 'registerCanary', 'getCanaries', 'deleteCanary'];
+  'reportWorkerAttachFailed', 'submitAttestation', 'getMyServices', 'getAgentServices', 'registerCanary', 'getCanaries', 'deleteCanary', 'getExtensions', 'approveExtension'];
 const responses = {};
 for (const m of FORWARD) responses[m] = (args, { agentRec }) => rpc(agentRec && agentRec.iAddress, m, args);
 

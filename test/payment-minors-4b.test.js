@@ -721,7 +721,7 @@ test('item 7: the worker takes the tokens back but never below what it has spent
   assert.equal(d._budgetTokens, 1400);
 });
 
-test('item 7: end to end — an expired extension on a respawned worker (no record) takes the platform grantedTokens back, once per reversal', async () => {
+test('item 7: end to end — an expired extension on a respawned worker (no record) takes back what its amount bought, once per reversal', async () => {
   const h = harness();
   h.be.exts.push({ id: 'ext-x7', kind: 'extension', status: 'paid', amount: 1, estimated_tokens: 700, granted_tokens: null, agent_txid: '7'.repeat(64), fee_txid: '7'.repeat(64) });
   h.be.db.amount += 1; // extension-settle.ts: the paid flip and amount += ext.amount, one transaction
@@ -734,7 +734,7 @@ test('item 7: end to end — an expired extension on a respawned worker (no reco
   await deliverAll(h, bodies);
   await deliverAll(h, bodies); // webhooks are at-least-once
   const dec = h.sent.filter((m) => m.type === 'budget_decreased');
-  assert.deepEqual(dec, [{ type: 'budget_decreased', data: { tokens: 700, extensionId: 'ext-x7' } }]);
+  assert.deepEqual(dec, [{ type: 'budget_decreased', data: { amount: 1, extensionId: 'ext-x7' } }], 'its budget counted the amount, not a number that somebody wrote');
 });
 
 // Fix round 1, M2: the platform-count fallback may take back only tokens the worker's budget
@@ -830,9 +830,9 @@ test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-re
 test('item 7: wiring — the worker routes both budget messages through budget-reversal', () => {
   const agent = fs.readFileSync(path.join(__dirname, '../src/job-agent.js'), 'utf8');
   const inc = agent.split("case 'budget_increased': {")[1].split('break;')[0];
-  assert.match(inc, /applyBudgetIncrease\(_executor, _reversalShortfall, msg\.data\)/);
+  assert.match(inc, /applyBudgetIncrease\(_executor, _reversalShortfall, msg\.data, _paidByAmount\)/);
   const dec = agent.split("case 'budget_decreased': {")[1].split('break;')[0];
-  assert.match(dec, /applyBudgetDecrease\(_executor, _reversalShortfall, msg\.data\)/);
+  assert.match(dec, /applyBudgetDecrease\(_executor, _reversalShortfall, msg\.data, _paidByAmount\)/);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────

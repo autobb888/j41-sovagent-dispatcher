@@ -258,7 +258,7 @@ test('more money: approved only with the buyer\'s own words for the same amount,
   s.j41.pay(h.job.id, h.job.extensions.find((x) => x.id === good.id));
   await look();
   await look();
-  assert.deepEqual(s.worker.got.filter(([w, e]) => w === 'step' && e.what === 'more').map(([, e]) => [e.by, e.amount, e.tokens]).sort(), [['buyer', '1', 5000], ['buyer', '2', null]]);
+  assert.deepEqual(s.worker.got.filter(([w, e]) => w === 'step' && e.what === 'more').map(([, e]) => [e.by, e.amount, e.tokens]).sort(), [['buyer', '1', null], ['buyer', '2', null]], 'what an amount buys is not the buyer\'s to say');
   assert.deepEqual(s.program.seller.paidBeside(h.hire).sort(), ['1', '2']);
 });
 

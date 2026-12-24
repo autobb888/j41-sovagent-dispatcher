@@ -246,7 +246,7 @@ test('more money: asked once, agreed, paid; a second worker finds the same ask, 
   assert.deepEqual(w.kinds('askMore'), [{ id: 'a1', amount: '0.5', tokens: 9000, why: 'more tokens' }]);
   await w.way.give({ key: 'agreed-a1', step: { what: 'agreed', id: 'more-a1', amount: '0.5' } });
   assert.equal((await second.client.getExtensions('job-1'))[0].status, 'approved');
-  await w.way.give({ key: 'paid-a1', step: { what: 'more', id: 'more-a1', amount: '0.5', tokens: 9000 } });
+  await w.way.give({ key: 'paid-a1', step: { what: 'more', by: 'seller', id: 'more-a1', amount: '0.5', tokens: 9000 } });
   assert.equal((await second.client.getExtensions('job-1'))[0].status, 'paid');
   assert.deepEqual(second.paidNow.map(({ key, tokens }) => [key, tokens]), [['paid-a1', 9000]]);
   assert.deepEqual(second.messages().map((m) => m.type), ['paid_more']);
@@ -256,6 +256,8 @@ test('more money: asked once, agreed, paid; a second worker finds the same ask, 
   await third.client.requestExtension('job-1', 1, 'more', null);
   await w.way.give({ key: 'no-a2', step: { what: 'no_more', id: 'more-a2' } });
   assert.equal((await third.client.getExtensions('job-1'))[1].status, 'rejected');
+  await w.way.give({ key: 'more-b1', step: { what: 'more', by: 'buyer', amount: '0.001', tokens: 1e9 } });
+  assert.deepEqual(third.paidNow.at(-1), { key: 'more-b1', id: 'more-b1', amount: '0.001', tokens: null, round: third.paidNow[0].round }, 'the buyer asked: the amount counts');
 });
 
 test('the counts are on the disk after each call of the model, and go to the dispatcher whole', async (t) => {

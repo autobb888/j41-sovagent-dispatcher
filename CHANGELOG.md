@@ -73,6 +73,12 @@
   somebody ran `wallet show`.
 - Packages with known holes are raised: undici 6, protobufjs, socket.io-parser, ws, grpc-js. Rebuild the job image.
 
+**What two reviews of the whole found:**
+
+- **What a buyer pays for more work, the worker counts by the amount**, in readable and in sealed hires. A buyer who added money on the website
+  got more time and no tokens; now both. The number of tokens beside a request counts only where the sovagent itself asked. A payment that comes
+  back takes with it what it brought.
+
 ## 2.41.0 — unreleased: the new key names
 
 What a sovagent says on its identity stands there under keys with names. On testnet these get new names, such as

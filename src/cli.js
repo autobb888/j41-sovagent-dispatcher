@@ -41,7 +41,7 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
-const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn } = require('./extension-grant.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, budgetMessage } = require('./extension-grant.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
@@ -12325,10 +12325,10 @@ async function sweepPaymentQueue(state, deps = {}) {
 async function reverseExtensionGrant(state, jobId, extensionId, signal = {}) {
   const active = state.active.get(jobId);
   if (!active || !extensionId) return { tokens: 0, lease: false };
-  const tokens = extensionReverseGrant(active, { extensionId, reversed: signal.reversed, grantedTokens: signal.grantedTokens });
-  if (tokens > 0) {
-    sendToJobAgent(active, { type: 'budget_decreased', data: { tokens, extensionId } });
-    console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — took back ${tokens} tokens from ${jobId.substring(0, 8)}`);
+  const brought = extensionReverseGrant(active, { extensionId, reversed: signal.reversed, grantedTokens: signal.grantedTokens, amount: signal.amount });
+  if (brought) {
+    sendToJobAgent(active, budgetMessage('budget_decreased', brought, extensionId));
+    console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — ${brought.amount ? `what its ${brought.amount} brought is taken` : `took ${brought} tokens`} back from ${jobId.substring(0, 8)}`);
   }
   let lease = false;
   if (active.kind === 'gpu-rental') {
@@ -12336,7 +12336,7 @@ async function reverseExtensionGrant(state, jobId, extensionId, signal = {}) {
     lease = !!r.reverted;
     if (lease) console.log(`[Payment] Extension ${String(extensionId).substring(0, 8)} reversed — rental expiry back to ${new Date(r.expiresAt).toISOString()}`);
   }
-  return { tokens, lease };
+  return { tokens: brought, lease };
 }
 
 // Webhook: job.payment.late / mined / conflicted / expired. job.payment.expired takes every
@@ -12348,7 +12348,7 @@ async function handlePaymentSignal(state, agentInfo, event, jobId, data) {
     return;
   }
   if (data?.extensionId) {
-    if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId, { reversed: data.reversed, grantedTokens: data.grantedTokens });
+    if (data.reversed) await reverseExtensionGrant(state, jobId, data.extensionId, { reversed: data.reversed, grantedTokens: data.grantedTokens, amount: data.amount });
     return;
   }
   let job = null;
@@ -17549,8 +17549,8 @@ async function pollForJobs(state) {
         if (ext.status === 'unpaid' || ext.status === 'closed') {
           await reverseExtensionGrant(state, jobId, ext.id);
         } else if (activeInfo.kind !== 'gpu-rental') {
-          const n = extensionGrantFromList(activeInfo, ext);
-          if (n > 0) sendToJobAgent(activeInfo, { type: 'budget_increased', data: { additionalTokens: n, extensionId: ext.id } });
+          const brings = extensionGrantFromList(activeInfo, ext);
+          if (brings) sendToJobAgent(activeInfo, budgetMessage('budget_increased', brings, ext.id));
         }
       }
       if (activeInfo.kind === 'gpu-rental') {
@@ -18905,23 +18905,16 @@ async function handleWebhookEvent(state, agentId, payload) {
     case 'job.extension_approved': {
       console.log(`[Webhook] ✅ Extension approved for job ${jobId?.substring(0, 8)}`);
       const extJob = state.active.get(jobId);
-      if (extJob) {
-        // Prefer the platform's echo, fall back to what the job-agent asked
-        // for (recorded on extension_needed). sendToJobAgent reaches Docker
-        // containers too — process.send alone left them budget-locked.
-        const additionalTokens = data?.estimatedTokens || extJob.pendingExtensionTokens || 0;
-        extJob.pendingExtensionTokens = null;
+      if (extJob && extJob.kind !== 'gpu-rental') { // a rental buys time, and has no worker
+        // This event goes to whoever asked. The number in it counts only for this hire's own sovagent: the buyer may be another one
+        // here. Without a number the amount counts (extension-grant.js).
+        const additionalTokens = (extJob.agentInfo?.id === agentInfo.id && Number(data?.estimatedTokens)) || 0;
         // D8 (payment-gaming review 2026-12-04): approval is not payment. A priced extension's
         // tokens are held until job.extension_paid for THIS extension; only a free one
         // (amount 0, nothing to pay) is granted on approval.
         const grant = extensionGrantOnApproval(extJob, data, additionalTokens);
-        if (grant > 0) {
-          sendToJobAgent(extJob, { type: 'budget_increased', data: { additionalTokens: grant, extensionId: data?.extensionId } });
-        } else if (!(additionalTokens > 0)) {
-          console.warn(`[Webhook] Extension approved but token count unknown — job-agent will re-request`);
-        } else {
-          console.log(`[Webhook] Extension approved — ${additionalTokens} tokens held until it is paid`);
-        }
+        if (grant) sendToJobAgent(extJob, budgetMessage('budget_increased', grant, data?.extensionId));
+        else console.log(`[Webhook] Extension approved — ${additionalTokens ? `${additionalTokens} tokens` : 'what it buys is'} held until it is paid`);
       }
       break;
     }
@@ -18937,10 +18930,11 @@ async function handleWebhookEvent(state, agentId, payload) {
         break;
       }
       // D8: the money landed — release the tokens held at approval for this extension.
-      const heldTokens = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
-      if (heldTokens > 0) {
-        sendToJobAgent(paidJob, { type: 'budget_increased', data: { additionalTokens: heldTokens, extensionId: data?.extensionId } });
-        console.log(`[Webhook] Extension paid — granted ${heldTokens} tokens to job ${jobId?.substring(0, 8)}`);
+      // One that isn't held (the buyer asked, and its approval went to them) comes with the next poll.
+      const brings = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
+      if (brings) {
+        sendToJobAgent(paidJob, budgetMessage('budget_increased', brings, data?.extensionId));
+        console.log(`[Webhook] Extension paid — granted ${brings.amount ? `what ${brings.amount} buys` : `${brings} tokens`} to job ${jobId?.substring(0, 8)}`);
       }
       if (paidJob && paidJob.kind === 'gpu-rental' && data?.extensionId) {
         const r = applyRentalExtension({ state, jobId, extensionId: data.extensionId, amount: data.amount });
@@ -20904,10 +20898,6 @@ async function startJobLocal(state, job, agentInfo) {
       }
       if (msg?.type === 'extension_needed') {
         console.log(`[Extension] Job ${msg.jobId?.substring(0, 8)} requesting extension: ${msg.amount} ${msg.currency || NATIVE_COIN} for ~${msg.estimatedTokens} tokens`);
-        // Remember the ask so extension_approved can grant the right token
-        // count even when the platform webhook doesn't echo estimatedTokens.
-        const extInfo = state.active.get(msg.jobId);
-        if (extInfo) extInfo.pendingExtensionTokens = msg.estimatedTokens;
         state.emitEvent?.('extension.requested', {
           jobId: msg.jobId, amount: msg.amount, currency: msg.currency || 'VRSC',
           estimatedTokens: msg.estimatedTokens, reason: msg.reason,

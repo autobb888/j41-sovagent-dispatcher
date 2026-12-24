@@ -88,6 +88,8 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       return j;
     },
     getDispute: (who, [id]) => st.jobs.get(id).dispute || null,
+    getExtensions: (who, [id]) => st.jobs.get(id).extensions || [],
+    approveExtension: (who, [id, ext]) => { st.jobs.get(id).extensions.find((e) => e.id === ext).status = 'approved'; return {}; },
     getMyServices: () => ({ data: [SERVICE] }), getAgentServices: () => ({ data: [SERVICE] }),
     confirmWorkerAttached: () => ({}), reportWorkerAttachFailed: () => ({}), submitAttestation: () => ({}),
     registerCanary: () => ({}), getCanaries: () => ({ data: [] }), deleteCanary: () => ({}),

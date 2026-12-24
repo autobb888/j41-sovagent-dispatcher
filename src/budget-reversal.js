@@ -11,10 +11,20 @@
  * `budget_increased { additionalTokens, extensionId }` — a grant. When it re-grants a reversed
  * extension (job.extension_paid reapplied), only what was taken back is given again: the buyer
  * paid for the extension once, and the shortfall was already used inside it.
+ *
+ * Either comes with an `amount` in place of the number where the buyer asked: `count(amount)` says how many tokens that is.
+ * `counted` keeps it for each extension, so that what goes back is what was given, also when the rate has moved since.
  */
+function tokensIn(data, name, { count, counted } = {}) {
+  const named = Number(data && data[name]) || 0;
+  if (named > 0 || !count || !(Number(data && data.amount) > 0)) return named;
+  const key = String(data.extensionId);
+  if (!counted.has(key)) counted.set(key, count(Number(data.amount)));
+  return counted.get(key);
+}
 
-function applyBudgetDecrease(executor, shortfalls, data) {
-  const tokens = Number(data && data.tokens) || 0;
+function applyBudgetDecrease(executor, shortfalls, data, more) {
+  const tokens = tokensIn(data, 'tokens', more);
   const extId = data && data.extensionId != null ? String(data.extensionId) : null;
   if (!executor || typeof executor.decreaseBudget !== 'function' || !(tokens > 0)) return { removed: 0, shortfall: 0, line: null };
   const r = executor.decreaseBudget(tokens) || {};
@@ -31,8 +41,8 @@ function applyBudgetDecrease(executor, shortfalls, data) {
   return { removed, shortfall, line };
 }
 
-function applyBudgetIncrease(executor, shortfalls, data) {
-  let add = Number(data && data.additionalTokens) || 0;
+function applyBudgetIncrease(executor, shortfalls, data, more) {
+  let add = tokensIn(data, 'additionalTokens', more);
   const extId = data && data.extensionId != null ? String(data.extensionId) : null;
   let line = null;
   if (extId && shortfalls && shortfalls.has(extId)) {
