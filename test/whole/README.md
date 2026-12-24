@@ -39,6 +39,7 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 |---|---|
 | `J41_RIG_SOVGUARD` | A JSON file: `known` (address, public key and identity of a SovGuard that runs here), `key` (of that identity), `ofJunction41` (what Junction41 needs to ask it), `containers`. Without it the runs with SovGuard are skipped |
 | `J41_RIG_CHAIN` | A JSON file: a private chain of real Verus nodes, in the place of the stand-in (`real-node.js`) |
+| `J41_RIG_IMAGE` | `name:tag` of an image of the worker (`J41_JOB_IMAGE=name J41_JOB_TAG=tag scripts/build-image.sh`): its run has real job containers, on the network `j41-isolated` if there is one |
 | `J41_RIG_FAST=1` | The seller is ready at once, and the file has 1 MB and not 100 |
 | `J41_RIG_SAID` | A file that gets every command and what the terminal showed |
 | `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server |

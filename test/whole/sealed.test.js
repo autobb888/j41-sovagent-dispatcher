@@ -13,6 +13,7 @@ const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until, CO
 
 const skip = !canRun() && 'no built Junction41 (README.md)';
 const YES = [/\(y\/N\)/, 'y'];
+const NO_RATING = [/Rating 1-5, or press Enter to skip:/, '']; // of a hire that has its work
 /** J41_RIG_FAST=1: the seller's keys have the new names and the mark already, and the large file has 1 MB. */
 const FAST = process.env.J41_RIG_FAST === '1';
 const NOBODY = 'No server of Junction41 can read this hire';
@@ -35,8 +36,8 @@ async function types(c, line, shows, answers = [], { code = 0, ...more } = {}) {
 }
 
 
-/** The whole hire. `node`: real-node.js, or the stand-in. `name`: the rig's; `reads`: who reads it, as the buyer is told before they order; `inList`: the same in the seller's list. */
-async function wholeHire(t, { name, buying, selling, reads, inList, guard = null, node = null }) {
+/** The whole hire. `node`: real-node.js, or the stand-in. `image`: of the job containers; without one the worker is a program beside the dispatcher. `name`: the rig's; `reads`: who reads it, as the buyer is told before they order; `inList`: the same in the seller's list. */
+async function wholeHire(t, { name, buying, selling, reads, inList, guard = null, node = null, image = null }) {
   const model = await standInModel();
   t.after(() => model.close());
   const words = createMarkers();
@@ -47,7 +48,8 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   await step('Junction41', () => rig.j41.start());
   if (guard?.known) rig.node.addIdentity('guard', { key: guard.key });
   const env = guard?.known ? { NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))} --require ${JSON.stringify(path.join(__dirname, '..', 'fixtures', 'sovguard-ours.js'))}`, SOVGUARD_OURS: JSON.stringify(guard.known) } : {};
-  const seller = worker(rig, 'sue', model, { env, isReady: FAST });
+  const seller = worker(rig, 'sue', model, { env: { ...env, ...(image ? { J41_RIG_DOCKER: '1', J41_JOB_IMAGE: image.split(':')[0], J41_JOB_TAG: image.split(':')[1], ...(process.env.J41_RIG_EGRESS_PORT ? { J41_EGRESS_PROXY_PORT: process.env.J41_RIG_EGRESS_PORT } : {}) } : {}) }, isReady: FAST, ...(image ? { runtime: 'docker' } : {}) });
+  if (image) fs.copyFileSync(path.join(__dirname, '..', '..', 'node_modules', '@junction41', 'secure-setup', 'profiles', 'seccomp-agent.json'), path.join(seller.home, '.j41', 'seccomp-agent.json'));
   const buyer = buyerOf(rig, 'ben', { env });
   if (node) await step('their identities on the real chain', () => node.settled());
   await step('they are known', () => seller.listed());
@@ -93,7 +95,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   /** Both sides look what waits for them, as the docs say it. */
   const letAllThrough = async () => { if (!guard) return; await letThrough(seller, (await seller.types('j41-dispatcher sealed list')).out); await letThrough(buyer, (await buyer.types(chat())).out); };
   const look = async (line, what, ms = 240_000, who = buyer) => {
-    const out = await until(`${what} in "${line}"`, async () => { await letAllThrough(); const is = await who.types(line); return what.test(is.out) && is.out; }, ms);
+    const out = await until(`${what} in "${line}"`, async () => { await letAllThrough(); const is = await who.types(line, [NO_RATING], { mayAsk: true }); return what.test(is.out) && is.out; }, ms);
     said(who, line, out);
     return out;
   };
@@ -105,6 +107,15 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
       const whole = text.replace(/\s+/g, '').slice(-3000);
       await until(`the ${kind} answer, whole`, async () => { await letAllThrough(); return (await buyer.types(chat())).out.replace(/\s+/g, '').includes(whole); }, 240_000);
     }
+  });
+  if (image) await step('its worker sits in a container with all its walls, and that keeps no log', async () => {
+    const boxes = spawnSync('docker', ['ps', '-q', '--filter', `ancestor=${image}`]).stdout.toString().split('\n').filter(Boolean);
+    const all = JSON.parse(spawnSync('docker', ['inspect', ...boxes]).stdout).filter((c) => c.Mounts.some((m) => m.Source.startsWith(seller.home)));
+    assert.equal(all.length, 1, 'one container for one hire');
+    const [{ HostConfig: h, NetworkSettings: n }] = all;
+    console.log(`  network ${Object.keys(n.Networks)}, log ${h.LogConfig.Type}, read-only ${h.ReadonlyRootfs}, capabilities dropped ${h.CapDrop}, ${h.SecurityOpt.map((o) => o.slice(0, 24))}`);
+    assert.deepEqual([h.LogConfig.Type, h.ReadonlyRootfs, h.CapDrop], ['none', true, ['ALL']]);
+    assert.ok(h.SecurityOpt.some((o) => o.startsWith('seccomp=')));
   });
   const big = Buffer.concat([Buffer.from(w('a file')), crypto.randomBytes((FAST ? 1 : 100) * 1024 * 1024 - 100), Buffer.from(w('a file'))]);
   words.whole('a file', big);
@@ -194,7 +205,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await ends(second, false);
     await look(`j41-dispatcher inspect ben ${second}`, /status: delivered/, 300_000);
     await types(buyer, `j41-dispatcher artifacts ben ${second} --out work2`, /Answer to: Translate the second letter/);
-    await types(buyer, `j41-dispatcher complete ben ${second}`, /✅ Job \S+ completed \(status=completed\)/, [YES]);
+    await types(buyer, `j41-dispatcher complete ben ${second}`, /✅ Job \S+ completed \(status=completed\)/, [YES, NO_RATING], { mayAsk: true });
     await types(buyer, `j41-dispatcher review ben ${second} --rating 5 --message "Good work."`, /✅/, [YES]);
     put(buyer, 'note.txt', `You were quick. ${w('the private note')}\n`);
     await types(buyer, `j41-dispatcher review ben ${second} --private-note-file note.txt`, /✅ Your private note is with the seller\. Nobody else can read it\./, [YES]);
@@ -273,6 +284,11 @@ test('a whole hire as the docs say it, SovGuard off on both sides', { skip, time
     ...OFF,
   });
   await looksForWords(is);
+});
+
+const IMAGE = process.env.J41_RIG_IMAGE;
+test('a whole hire as the docs say it, its worker in a job container', { skip: skip || (!IMAGE && 'J41_RIG_IMAGE names no image of the worker'), timeout: 3_600_000 }, async (t) => {
+  await looksForWords(await wholeHire(t, { name: 'sealedbox', image: IMAGE, reads: NOBODY, inList: 'no server of Junction41 reads it', ...OFF }));
 });
 
 test('a whole hire as the docs say it, on a private chain of real Verus nodes', { skip: skip || (!process.env.J41_RIG_CHAIN && 'J41_RIG_CHAIN names no private chain'), timeout: 3_600_000 }, async (t) => {

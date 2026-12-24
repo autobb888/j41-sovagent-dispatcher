@@ -154,7 +154,7 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     const late = await buyer.cli('pay', 'ben', unpaid.jobId, '--yes', '--json');
     console.log(`  pay after a day: ${late.json.code}: ${String(late.json.message).slice(0, 200)}; the hire is ${(await jobOf(unpaid.jobId)).status}`);
     assert.equal(late.json.ok, false);
-    const is = await buyer.types(`j41-dispatcher inspect ben ${paid.jobId}`);
+    const is = await buyer.types(`j41-dispatcher inspect ben ${paid.jobId}`, [[/Rating 1-5, or press Enter to skip:/, '']], { mayAsk: true });
     console.log(`  inspect: ${is.out.split('\n').filter((l) => /status|dispute|review|left/i.test(l)).join(' / ').slice(0, 400)}`);
     const work = await buyer.types(`j41-dispatcher artifacts ben ${paid.jobId} --out day`);
     assert.equal(work.code, 0, work.out.slice(-800));
