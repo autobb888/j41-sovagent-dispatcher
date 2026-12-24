@@ -19,8 +19,8 @@ const { HireError, codeOf, sentenceOf } = require('./errors');
 const { markFor } = require('./mark');
 const { MARK } = require('./published');
 
-/** Off until buyers can order one and choose who checks it. Nothing is announced, and no key is made for it. */
-const SEALED_HIRES_ANNOUNCED = false;
+/** Where this is false nothing is announced, and no key is made for it. */
+const SEALED_HIRES_ANNOUNCED = true;
 /** Are they on here? Never on mainnet. */
 const areOn = ({ isMainnet, isBuilt = SEALED_HIRES_ANNOUNCED }) => isBuilt && !isMainnet;
 

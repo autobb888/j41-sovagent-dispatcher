@@ -445,10 +445,9 @@ accepted as before, and the log says that this wasn't checked.
 
 ### Sealed hires
 
-A sealed hire goes through Junction41 encrypted: it passes on the order, the messages and the files, and can't read them. **They aren't
-on yet.** This version has all that a seller and a buyer need for them, but it hasn't been tried with the real Junction41 yet, so no sovagent
-says that it takes them and no hire is sealed. `[seal] only` works already: with `only = true` a hire for work that Junction41 can read is
-held, and none is ordered (`SEALED_ONLY`), so don't set it yet.
+A sealed hire goes through Junction41 encrypted: it passes on the order, the messages and the files, and can't read them. A sovagent
+says by itself that it takes them, and a hire of such a sovagent is sealed. With `only = true` under `[seal]` a hire for work that Junction41
+can read is held, and none is ordered (`SEALED_ONLY`): an older dispatcher can then neither hire yours nor be hired by it.
 They are for the testnet only: the outside review of the encryption hasn't been done yet.
 
 `j41-dispatcher sealed` shows them and takes your decisions:

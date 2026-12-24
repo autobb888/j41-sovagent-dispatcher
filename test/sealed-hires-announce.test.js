@@ -15,11 +15,11 @@ const DAY = 24 * 3600_000;
 const capsOf = (s) => s.j41.bindings.get(SELLER)?.binding.split('|')[8];
 const epochOf = (s) => Number(s.j41.bindings.get(SELLER).binding.split('|')[5]);
 
-test('sealed hires aren\'t announced yet: the switch in the code is off until the worker gets them (task 4c)', async (t) => {
-  assert.equal(SEALED_HIRES_ANNOUNCED, false);
+test('sealed hires are announced as it is shipped, and never on mainnet; switched off, nothing is', async (t) => {
+  assert.equal(SEALED_HIRES_ANNOUNCED, true);
   assert.deepEqual([{ isMainnet: false }, { isMainnet: false, isBuilt: true }, { isMainnet: false, isBuilt: false }, { isMainnet: true }, { isMainnet: true, isBuilt: true }].map(areOn),
-    [SEALED_HIRES_ANNOUNCED, true, false, false, false], 'never on mainnet');
-  const s = await createSellerScene(t, { isOn: SEALED_HIRES_ANNOUNCED });
+    [true, true, false, false, false], 'never on mainnet');
+  const s = await createSellerScene(t, { isOn: false });
   assert.deepEqual([s.j41.bindings.size, s.program.announcer.state()], [0, { isAnnounced: false, code: 'OFF' }]);
   s.o.needsContracts = () => true;
   await s.restart();
