@@ -48,6 +48,8 @@ A dataset row read the door refuses keeps the door's code: `PAYMENT_SHORT` (the 
 
 ### Hiring a dataset
 
+Since `2.42.0` each row of `listings --json` has `takesSealedHires`: `true`, `false`, or `null` where Junction41 doesn't say. It is a hint: `hire` asks the chain, and says who can read the hire before it orders.
+
 `listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, `price` per row and `wholePrice` for all of it, each `null` if there is none, and their `currency`. A seller with any dataset other than the legacy `default` needs `--dataset` (`DATASET_REQUIRED`).
 
 ```text

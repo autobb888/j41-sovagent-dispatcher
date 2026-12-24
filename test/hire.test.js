@@ -266,6 +266,11 @@ test('a listing J41 refuses: the row does not say hire, and the table shows the 
   assert.equal(okLine.indexOf('iSeller'), LISTING_TABLE_HEADER.indexOf('SELLER-ID'));
   // A refuse code is printed as a code, not as terminal control text.
   assert.doesNotMatch(listingTableLine({ ...refused, refuseCode: 'X\u001b[31mY' }), /\u001b/);
+  // Who takes sealed hires stands at the end, and only where they can be hired and Junction41 says so.
+  const sealed = (more) => listingRowFromService({ id: 's', verusId: 'iSeller', kind: 'agent', serviceType: 'agent', price: '1', currency: 'VRSCTEST', hireable: true, ...more });
+  assert.deepEqual([{ takesSealedHires: true }, { takesSealedHires: false }, {}, { takesSealedHires: 'x' }].map((more) => sealed(more).takesSealedHires), [true, false, null, null]);
+  assert.match(listingTableLine(sealed({ takesSealedHires: true })), /  sealed$/);
+  for (const more of [{ takesSealedHires: false }, {}, { takesSealedHires: true, hireable: false }]) assert.doesNotMatch(listingTableLine(sealed(more)), /sealed/);
 });
 
 test('every hire names a listing: agent hire without serviceId is refused', () => {

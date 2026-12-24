@@ -3974,6 +3974,7 @@ program
       const hasAccess = result.rows.some((r) => r.next === 'access');
       if (hasHire) {
         console.log('\n  Hire: j41-dispatcher hire <buyer-id> <seller> --service <service-id> --amount <n> [--pay]');
+        if (otherRows.some((r) => r.hireable && r.takesSealedHires)) console.log('  sealed: what you order there goes encrypted, and hire says who can read it before you agree.');
       }
       if (hasAccess) {
         console.log('  This listing is not a hire (MODEL_NOT_A_LABOUR_JOB).');
@@ -4112,6 +4113,16 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say } = {}) {
   inEveryBuyerJson({ sealed: true, sovguard: line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: made.buyer.sovguard.kindFor({ role: 'buyer', line, guard: hire.guard }) } : null });
   return { ...made, hire, job, why, jobId };
 }
+/**
+ * An order for a sealed hire that went out from here, and whose number never came back: Junction41 could show it as a job that it can read,
+ * and then nobody checked what the seller signed. So a job that wasn't ordered from here isn't paid while there is one.
+ */
+function orderOpenHere(buyerAgentId, agent, jobId) {
+  if (!maySeal(buyerAgentId) || require('./job-parties').partyOf(DISPATCHER_DIR, 'hired', jobId)) return null;
+  const { sealed } = sealedForCommand(buyerAgentId, agent).parts.buyer;
+  const open = sealed.list().find((h) => h.role === 'buyer' && !h.jobId);
+  return open ? `An order that Junction41 can't read went out from here ${new Date(open.at).toISOString()}, and its number never came back. This job could be it, so nothing was paid. Give the same hire command again, with its --request-id if it had one, and pay after that. If you don't want that order any more, take its folder away: ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires', open.ref)}` : null;
+}
 const needKeys = (sealed) => { if (!sealed.hire) throw sealed.why; return sealed.hire; };
 
 /** One step of a sealed hire. `what`: it also goes without the hire's keys, once somebody asked for that. */
@@ -4204,6 +4215,8 @@ program
     }
     // A sealed hire is paid once the seller's answer and every number of it were checked, and they are looked at again right before the money goes.
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job });
+    const open = sealed ? null : orderOpenHere(buyerAgentId, agent, job.id);
+    if (open) fail('PAY_ORDER_OPEN', open, { jobId: job.id });
     const client = sealed ? sealed.buyer.paying(needKeys(sealed)) : agent.client;
     if (sealed) job = await client.getJob(job.id);
     const parts = jobPaymentParts(client, buyerAgentId, job, job.amount, { ledger: autonomous });
@@ -5450,7 +5463,7 @@ program
 
 const disputeCommand = program
   .command('dispute <buyer-agent-id> <job-id>')
-  .description('Buyer raises a signed J41-DISPUTE| on a job (SDK disputeJob).')
+  .description('Buyer raises a signed J41-DISPUTE| on a job (SDK disputeJob). Take it back with dispute-withdraw, until the seller has answered')
   .option('--reason <text>', 'Dispute reason (required)')
   .option('--reason-file <file>', TEXT_FILE)
   .option('--without-keys', WITHOUT_KEYS)
@@ -5500,6 +5513,7 @@ const disputeCommand = program
     const isChecked = Boolean(saleKey) && !saleCheck;
     if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
     else if (isChecked) say(`   Junction41 is checking the data now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
+    say(`   A job has only one. Take it back, until the seller has answered: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
@@ -11137,6 +11151,8 @@ program
         finish({ ok: false, code: 'PAY_SEPARATELY', message: PAY_SEPARATELY });
       }
       if (await sealedBuy(agentId, agent, jobId, { job })) finish({ ok: false, code: 'PAY_SEALED', message: PAY_SEALED });
+      const open = orderOpenHere(agentId, agent, job.id);
+      if (open) finish({ ok: false, code: 'PAY_ORDER_OPEN', message: open });
       const broadcast = (hex) => broadcastShieldedHex({ lightwalletdUrl, hex });
       const parts = shieldedParts({
         dir: PAYMENT_NOTES_DIR, buyer: agentId, job, client: agent.client, node: ownNode(agent.client), broadcast,
@@ -21780,7 +21796,7 @@ function partsForCommands() {
 
 program
   .command('sealed <action> [id] [request]')
-  .description('Sealed hires, which Junction41 passes on and can\'t read: list | show <job> | allow <job> | refuse <job> | approve <job> <request> | reject <job> <request> | take-over <agent> | keys-lost <job>. `show` works for the buyer and for the seller')
+  .description('Sealed hires, which Junction41 passes on and can\'t read: list | show <job> | allow <job> | refuse <job> | approve <job> <request> | reject <job> <request> | take-over <agent> | keys-lost <job>. `keys-lost` is for the buyer: a seller\'s running dispatcher says it by itself. `show` works for the buyer and for the seller')
   .option('--agent <id>', 'Whose hire it is, where that isn\'t known here')
   .option('--message <number>', 'show, allow: one message that SovGuard holds back')
   .option('--files <dir>', 'show: save the files of the other side in this folder')

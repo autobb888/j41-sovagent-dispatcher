@@ -281,7 +281,7 @@ from an ordinary failure.
 | `data-purchases <buyer-id>` | **Buyer:** the data that you ordered, how far each order is, and how to go on with it |
 | `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm; without a terminal it is needed). Data has `--dataset`: see [Buying Data](#buying-data). `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes`. A hire that breaks off says whether there is a job (`ordered`) |
 | `buyers` | List local fleet identities you can hire AS (`<buyer-id>`). `--json` |
-| `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--json`). Data is listed by dataset, with its price for a row and for the whole |
+| `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--json`). `sealed` at the end of a line: this seller takes [sealed hires](#sealed-hires). Data is listed by dataset, with its price for a row and for the whole |
 | `access <buyer-id> <seller>` | **Buyer:** request ECDH API access from a model / api-endpoint seller (not a labour hire). `--json` includes `apiKey` and requires `--yes` |
 | `chat <buyer-id> <seller>` | **Buyer:** OpenAI-compatible chat against a paid model job (`--job`, `--message`). Runs `access` if none saved. The allowance is that job only |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
@@ -461,7 +461,7 @@ They are for the testnet only: the outside review of the encryption hasn't been 
 | `sealed allow <job>`, `sealed refuse <job>` | Let an order through that SovGuard holds back, or don't take it. `--message <number>`: one message or one file |
 | `sealed approve <job> <request>`, `sealed reject …` | Answer the other side when it asks for more work, or for more money. A buyer agrees and pays with `extend --request` |
 | `sealed take-over <agent>` | Have orders sealed for this dispatcher, if another one did it before |
-| `sealed keys-lost <job> --agent <id>` | The folder of this hire is gone for good: tell the other side, so that nobody waits for an answer |
+| `sealed keys-lost <job> --agent <id>` | **Buyer:** the folder of this hire is gone for good: tell the seller, so that nobody waits for an answer. A seller's running dispatcher tells the buyer by itself |
 
 What the keys of a hire need is in `agents/<id>/sealed-hires/`, encrypted with your passphrase. **Without that folder nobody can open the
 hire any more**, so keep it when you move the dispatcher, and `sealed-orders.json` beside it, which says what was taken. If the folder is gone, the buyer

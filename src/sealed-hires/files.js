@@ -28,6 +28,8 @@ const { isOurs } = require('./send');
 const STORED = /^[0-9a-f]{32}$/;
 /** For all files that this side sends in a hire, sealed: 250 MB. Junction41 has the same number. */
 const ALL_MAX = 2.5 * 104_883_224;
+/** Files that nobody asked for yet leave this much of the disk free. */
+const FREE_LEFT = 1024 ** 3;
 /** Until a hire is paid, its files are tried this often. */
 const UNPAID_MS = 60_000;
 /** How often a file is sealed again, or read again from its start, in one go. */
@@ -310,6 +312,26 @@ function createFiles(h, { say, said, flush }) {
     }
   }
 
+  /**
+   * Brings the sealed bytes of these files here, as Junction41 deletes them some days after the end of the hire. They stay sealed, SovGuard
+   * isn't asked, and nobody is given anything: getFile goes on from here. One that was handed on before isn't fetched again.
+   */
+  async function bringHere(files) {
+    const { got = [] } = await h.folder.notes();
+    const wanted = files.filter((f) => !got.includes(f.stored) && sizeOf(path.join(down, f.stored)) !== sealedFileSize(f.size));
+    if (!wanted.length) return 0;
+    const letGo = await h.folder.hold('down', { waitMs: 100 });
+    try {
+      makeFolder(down);
+      for (const file of wanted) {
+        const { bavail, bsize } = fs.statfsSync(down);
+        if (bavail * bsize - sealedFileSize(file.size) < FREE_LEFT) throw new HireError('HIRE_DISK_FULL');
+        await fetchRest(path.join(down, file.stored), file);
+      }
+      return wanted.length;
+    } finally { letGo(); }
+  }
+
   const openAt = async (part, file, plain) => {
     const f = await fsp.open(plain, 'wx', 0o600);
     try {
@@ -379,8 +401,12 @@ function createFiles(h, { say, said, flush }) {
           throw heldError(no);
         }
         const place = await moveTo(plain, into, stored);
+        await h.batch((frames, notes) => {
+          clearTrouble(notes, 'down');
+          notes.got ??= [];
+          if (!notes.got.includes(stored)) keepIn(notes.got, stored);
+        });
         fs.rmSync(part, { force: true });
-        if ((await h.folder.notes()).troubles.down) await h.batch((frames, notes) => clearTrouble(notes, 'down'));
         return { path: place, name, type, size, check };
       } finally { fs.rmSync(plain, { force: true }); }
     } finally { letGo(); }
@@ -389,7 +415,7 @@ function createFiles(h, { say, said, flush }) {
   /** Is there a list that didn't go yet? */
   const hasMore = () => (ifThere(() => fs.readdirSync(up)) ?? []).some((n) => n.endsWith('.json'));
 
-  return { sendFiles, getFile, goOn, hasMore };
+  return { sendFiles, getFile, bringHere, goOn, hasMore };
 }
 
 module.exports = { createFiles };

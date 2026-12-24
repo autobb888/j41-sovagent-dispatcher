@@ -130,6 +130,30 @@ test('artifacts, send-back, complete and the private note', async (t) => {
   assert.equal(s.j41.reviews?.length ?? 0, 0, 'nothing public goes with it');
 });
 
+test('the running dispatcher fetches the files of a delivery, sealed: they are there also when Junction41 has deleted them', async (t) => {
+  const { s, hire, job } = await hired(t);
+  await s.worker.desk.deliver({ text: 'Here.', files: [{ path: put(s, 'a', 'MARKER the work'), name: 'a.txt', type: 'text/plain' }] });
+  const now = async () => s.me.goOn({ ...await s.me.view(hire), jobHash: hire.ref });
+  const looked = [];
+  s.sovguard.kindFor = () => { looked.push(1); return 'off'; };
+  await now();
+  const down = path.join(hire.dir, 'down');
+  const [stored] = fs.readdirSync(down);
+  assert.match(stored, /^[0-9a-f]{32}$/);
+  assert.ok(!fs.readFileSync(path.join(down, stored)).includes('MARKER'), 'as it came');
+  assert.match(s.lines.join('\n'), /the files of the delivery are here, sealed as they came\. Open them: j41-dispatcher artifacts/);
+  const loads = () => s.j41.hits.filter((r) => r.method === 'GET' && r.path.endsWith(stored)).length;
+  await now();
+  assert.equal(loads(), 1, 'once');
+  await s.commands.accept(hire);
+  job.files.clear();
+  const out = path.join(s.root, 'later');
+  assert.deepEqual((await s.commands.artifacts(hire, { out })).files.map((f) => f.name), ['a.txt', 'notice.txt']);
+  assert.equal(fs.readFileSync(path.join(out, 'a.txt'), 'utf8'), 'MARKER the work');
+  await now();
+  assert.deepEqual([loads(), fs.readdirSync(down)], [1, []], 'what was handed on isn\'t fetched again');
+});
+
 test('a file that can\'t be had doesn\'t hold up the others, and is said', async (t) => {
   const { s, hire } = await hired(t);
   await s.worker.desk.deliver({ text: 'Two.', files: [{ path: put(s, 'a', 'aaa'), name: 'a.txt', type: 'text/plain' }, { path: put(s, 'b', 'bbb'), name: 'b.txt', type: 'text/plain' }] });

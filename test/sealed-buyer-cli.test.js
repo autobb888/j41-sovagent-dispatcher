@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { answerDispute } = require('../src/sealed-hires/disputes');
-const { createCliScene, SELLER } = require('./helpers/sealed-cli-scene');
+const { createCliScene, BUYER, SELLER } = require('./helpers/sealed-cli-scene');
 
 const put = (x, name, text) => { const file = path.join(x.root, name); fs.writeFileSync(file, text); return file; };
 const seen = (x) => x.j41.seen.join('\n');
@@ -125,6 +125,25 @@ test('Junction41 lies about what is paid: another number at each point, and no c
   }
   x.j41.lie.view = null;
   assert.equal((await x.run(['pay', 'one', out.jobId])).out.code, 'PAID');
+});
+
+test('an order whose number never came here, and Junction41 shows it as one that it can read: nothing is paid before it is finished', async (t) => {
+  const x = await createCliScene(t);
+  x.front = ({ at }) => (at === 'POST /v1/jobs' ? s503 : undefined);
+  const s503 = { status: 503, code: 'DOWN' };
+  const { out: open } = await x.hire(['--request-id', 'r1']);
+  assert.deepEqual([open.code, x.j41.jobs.size], ['HIRE_ORDER_WAITS', 0]);
+  const id = '1111111a-2222-4333-8444-000000000077';
+  x.readable.push({ id, jobHash: 'cd'.repeat(16), buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', description: 'x', amount: 1, currency: 'VRSCTEST',
+    payment: { address: SELLER, platformFeeAddress: x.me.address, feeAmount: 0.05, verified: false, txid: null } });
+  const pay = () => x.run(['pay', 'one', id, '--seller', SELLER, '--amount', '1']);
+  const { status, out } = await pay();
+  assert.deepEqual([status, out.code, x.broadcasts.length], [1, 'PAY_ORDER_OPEN', 0], JSON.stringify(out));
+  assert.match(out.message, /same hire command again[^]*sealed-hires/);
+
+  x.front = null;
+  assert.equal((await x.hire(['--request-id', 'r1'])).out.code, 'HIRED');
+  assert.equal((await pay()).out.code, 'PAID', 'another job, which is no order of here');
 });
 
 test('the seller asks for more: what they wrote is what is agreed to and paid', async (t) => {

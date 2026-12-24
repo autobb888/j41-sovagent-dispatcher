@@ -285,6 +285,7 @@ function listingRowFromService(s) {
     price: s.price,
     currency: s.currency || null,
     name: s.name || null,
+    takesSealedHires: typeof s.takesSealedHires === 'boolean' ? s.takesSealedHires : null, // Junction41's word: `hire` asks the chain
   };
 }
 
@@ -457,7 +458,8 @@ function listingTableLine(r) {
   // A code that needs words says them too (backend change B: the duplicate-name mark).
   const words = code && Object.prototype.hasOwnProperty.call(REFUSE_CODE_TEXT, code) ? `, ${REFUSE_CODE_TEXT[code]}` : '';
   const why = code ? `  [refused: ${code}${words}]` : '';
-  return `  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(next).padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}${why}`;
+  const sealed = r.hireable && r.takesSealedHires ? '  sealed' : '';
+  return `  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(next).padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}${why}${sealed}`;
 }
 
 const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} ${'WHOLE'.padEnd(18)} TITLE`;

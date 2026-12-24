@@ -25,6 +25,9 @@ const { isAmount } = require('./order-check');
 const { createKnownSellers, createSellerSays } = require('./seller-says');
 const { createSteps } = require('./steps');
 
+/** In these the seller may have delivered, and the buyer hasn't said that they want it done anew. */
+const DELIVERED = new Set(['delivered', 'disputed', 'completed', 'resolved', 'resolved_rejected']);
+
 /** @param {object} o - see createOrders; also `log` */
 function createBuyer(o) {
   const { sealed, client, sign, checkSigned, log, now = Date.now } = o;
@@ -35,6 +38,23 @@ function createBuyer(o) {
   const reading = createReading({ orders, asks, steps, checkSigned, sovguard: o.sovguard, log });
   const { dispute: open, ...does } = createBuyerSteps({ me, orders, reading, steps, client, sign, now });
   const told = new Map(); // hire -> what was said of it last
+  const brought = new Map(); // hire -> how it stood when the files of its delivery were fetched, or 'now'
+
+  /** The files of a delivery come here by themselves, sealed: Junction41 deletes them some days after the end, and the hire may end without the buyer. */
+  async function bringFiles(hire, job) {
+    const at = `${job.status} ${job.sealed.last}`;
+    if (!DELIVERED.has(job.status) || !hire.isAccepted || ['now', at].includes(brought.get(hire.ref))) return;
+    brought.set(hire.ref, 'now');
+    let is = null;
+    try {
+      const count = await hire.bringHere(await reading.deliveredFiles(hire, await orders.view(hire)));
+      if (count) log(`[HIRE] ${job.id} (bought by ${me.id}): the files of the delivery are here, sealed as they came. Open them: j41-dispatcher artifacts ${me.id} ${job.id} --out <folder>`);
+      is = at;
+    } catch (e) {
+      if (codeOf(e) === 'HIRE_FILE_ABSENT') is = at; // asking again brings nothing
+      if (codeOf(e) !== 'HIRE_BUSY') throw e;
+    } finally { if (is) brought.set(hire.ref, is); else brought.delete(hire.ref); }
+  }
 
   /** Is the bill for a rework the one that was agreed to? */
   function checkRework(hire, { reworkInvoice: bill }) {
@@ -95,6 +115,7 @@ function createBuyer(o) {
         if (!hire) return;
         if (!hire.isAccepted && job.sealed.accepted) await orders.look(hire, await orders.view(hire));
         await steps.goOn(hire, job.status);
+        await bringFiles(hire, job);
       } catch (e) { is = e; }
       const code = is && codeOf(is);
       if (code && code !== told.get(job.jobHash)) log(`[HIRE] ${job.id} (bought by ${me.id}) ${code}: ${sentenceOf(is)}`);

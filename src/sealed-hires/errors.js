@@ -137,6 +137,7 @@ const SENTENCES = {
   HIRE_SOURCE: 'This file can\'t be read, or it isn\'t a plain file. Nothing of it was sent',
   HIRE_FILE_NONE: 'There are no files to send',
   HIRE_FILE_ABSENT: 'Junction41 doesn\'t have this file. It may have been removed, or never came all the way. Ask the other side to send it once more',
+  HIRE_DISK_FULL: 'There isn\'t room on this disk for the files of this hire, so they stay at Junction41, which deletes them 7 days after the end of the hire. Make room, or save them elsewhere: j41-dispatcher artifacts … --out <folder>',
   HIRE_FILE_WAITS: 'This file hasn\'t come all the way yet. What is here stays, and the next try goes on from there',
   FILE_TOO_LARGE: 'A file of a hire has at most 100 MB. Split it into smaller ones. Nothing was sent to the other side',
   FILES_FULL: 'Each side of a hire can send at most 50 files, with 250 MB together. This one doesn\'t fit any more, and nothing was sent to the other side',

@@ -183,6 +183,7 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
     said: sender.said,
     sendFiles: files.sendFiles,
     getFile: files.getFile,
+    bringHere: files.bringHere,
     hasFilesToSend: files.hasMore,
     receive: receiver.receive,
     /** Sends all that waits, files first. As `flush` in send.js. */

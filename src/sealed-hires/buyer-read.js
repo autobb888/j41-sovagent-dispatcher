@@ -85,6 +85,14 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
    * files back, and they aren't here; `why` is its reason, and `held` the number of the message. Throws where Junction41 shows none, or one that the seller didn't sign and send for this hire, or one that was sent back.
    */
   async function delivery(hire, job) {
+    const line = await signedDelivery(hire, job);
+    const { hash, commit, no, at, text = null, about, flagged = false, check = null, code: stopped = null, why = null } = await named(hire, line.delivery, 'delivery', 'its message');
+    if (stopped) return { hash, commit, no, at, text, files: [], flagged, check, code: stopped, why, held: hash };
+    return { hash, commit, no, at, text, flagged, check, ...await filesOf(hire, about?.manifest) };
+  }
+
+  /** The seller's signed line about the delivery that counts now. */
+  async function signedDelivery(hire, job) {
     const { delivery: is } = partsOf(job);
     if (!is) throw new HireError('DELIVERY_NONE');
     let line;
@@ -94,9 +102,15 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     if (isIts === false) throw new HireError('DELIVERY_UNPROVEN');
     if (isIts !== true) throw new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 });
     if ((hire.kept().sentBack ?? []).includes(line.delivery)) throw new HireError('DELIVERY_AGAIN');
-    const { hash, commit, no, at, text = null, about, flagged = false, check = null, code: stopped = null, why = null } = await named(hire, line.delivery, 'delivery', 'its message');
-    if (stopped) return { hash, commit, no, at, text, files: [], flagged, check, code: stopped, why, held: hash };
-    return { hash, commit, no, at, text, flagged, check, ...await filesOf(hire, about?.manifest) };
+    return line;
+  }
+
+  /** The list of the files of that delivery, for whoever only fetches them. SovGuard isn't asked: nothing is opened or handed on. */
+  async function deliveredFiles(hire, job) {
+    if (!partsOf(job).delivery) return [];
+    const { delivery: hash } = await signedDelivery(hire, job);
+    const manifest = (await hire.find(hash, { isHeldToo: true }))?.about?.manifest;
+    return (manifest && (await hire.find(manifest, { isHeldToo: true }))?.files) || [];
   }
 
   /**
@@ -146,7 +160,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     };
   }
 
-  return { handlers, delivery, dispute, catchUp, state, orCode };
+  return { handlers, delivery, deliveredFiles, dispute, catchUp, state, orCode };
 }
 
 module.exports = { createReading, headOf };
