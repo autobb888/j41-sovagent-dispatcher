@@ -75,6 +75,11 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
   const inJob = (change) => (is) => { if (at(is, new RegExp(`^/v1/jobs/${job}$`))) change(is.data.data ?? is.data); };
   const REFUSED = (is) => is.code !== 0 && is.json?.ok === false && /^(HIRE_|ACCEPT_|PAY_|DELIVERY_)/.test(is.json.code);
   await step('before the payment', async () => {
+    // The accept first: the first one that is good is checked and kept, and from then on only compared.
+    await lie('an accept that the seller didn\'t sign', inJob((v) => { v.sealed.accept.signature = v.signature ?? view.sealed.accept.signature; }), pay, REFUSED);
+    await lie('the accept of another hire of this seller', inJob((v) => { v.sealed.accept = view.sealed.accept; }), pay, REFUSED);
+    await lie('an accept with another key', inJob((v) => { v.sealed.accept.sellerSigKey = 'A'.repeat(43); }), pay, REFUSED);
+    await lie('no accept, but it can be paid', inJob((v) => { v.sealed.accept = null; }), pay, REFUSED);
     await lie('another address to pay', inJob((v) => { v.payment.address = buyer.address; }), pay, REFUSED);
     await lie('another address for the fee', inJob((v) => { v.payment.platformFeeAddress = other.address; }), pay, null).catch((e) => { results.push(['the fee goes elsewhere', String(e.message).slice(0, 80)]); throw e; });
     await lie('a higher price', inJob((v) => { v.amount = 3; }), pay, REFUSED);
@@ -82,10 +87,8 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
     await lie('other terms in the signed line', inJob((v) => { v.hire.text = v.hire.text.replace(/Terms:[0-9a-f]{4}/, 'Terms:0000'); }), pay, REFUSED);
     await lie('another seller', inJob((v) => { v.sellerVerusId = other.iAddress; }), pay, REFUSED);
     await lie('another hire', inJob((v) => { v.jobHash = view.jobHash; }), pay, REFUSED);
-    await lie('an accept that the seller didn\'t sign', inJob((v) => { v.sealed.accept.signature = v.signature ?? view.sealed.accept.signature; }), pay, REFUSED);
-    await lie('the accept of another hire of this seller', inJob((v) => { v.sealed.accept = view.sealed.accept; }), pay, REFUSED);
-    await lie('an accept with another key', inJob((v) => { v.sealed.accept.sellerSigKey = 'A'.repeat(43); }), pay, REFUSED);
-    await lie('no accept, but it can be paid', inJob((v) => { v.sealed.accept = null; }), pay, REFUSED);
+    await lie('the accept of another hire, after the right one was seen', inJob((v) => { v.sealed.accept = view.sealed.accept; }), pay, REFUSED);
+    await lie('no accept any more', inJob((v) => { v.sealed.accept = null; }), pay, REFUSED);
     await lie('that it isn\'t sealed', inJob((v) => { delete v.sealed; }), pay, REFUSED);
   });
   assert.equal((await pay()).json.code, 'PAID');

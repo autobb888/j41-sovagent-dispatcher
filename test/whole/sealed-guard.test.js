@@ -35,7 +35,7 @@ test('SovGuard goes away and comes back', { skip, timeout: 3_000_000 }, async (t
   await seller.listed();
   await encrypts(seller); await encrypts(buyer);
   const does = async (c, line, answers = [], ok = true) => { const is = await c.types(line, answers); if (ok) assert.equal(is.code, 0, `${line}: ${is.out.slice(-1200)}`); return is.out; };
-  await does(seller, 'j41-dispatcher sovguard junction41', [YES]);
+  await does(seller, 'j41-dispatcher sovguard junction41');
   await does(buyer, 'j41-dispatcher sovguard off --buying');
   await seller.start();
   await until('it takes sealed hires', () => /sue takes sealed hires\. Junction41's SovGuard/.test(seller.said()), 400_000);

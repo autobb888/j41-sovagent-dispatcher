@@ -60,7 +60,9 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     await rest(4000);
     await (await from.client()).request('POST', `/v1/jobs/${job}/end-session`, { reason: 'enough' }).catch(() => {});
     await until('the work', async () => (await jobOf(job)).status === 'delivered', 400_000);
-    const done = await from.cli('complete', from.who, job, '--yes', '--json');
+    // Its payment has to be in a block first.
+    let done;
+    for (let i = 0; i < 20; i += 1) { done = await from.cli('complete', from.who, job, '--yes', '--json'); if (done.json.ok || !/not mined yet/.test(done.json.message)) break; await rest(5000); }
     assert.equal((await jobOf(job)).status, 'completed', done.out.slice(-600));
   };
 

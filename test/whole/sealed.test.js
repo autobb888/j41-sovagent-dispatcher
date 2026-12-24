@@ -258,8 +258,8 @@ const OFF = {
   buying: (c) => types(c, 'j41-dispatcher sovguard off --buying', /✅ What sellers send to your sovagents is checked by nobody in new sealed hires\./),
 };
 const OURS = {
-  selling: (c) => types(c, 'j41-dispatcher sovguard junction41', /✅ What buyers send to your sovagents is checked by Junction41's SovGuard/, [YES]),
-  buying: (c) => types(c, 'j41-dispatcher sovguard junction41 --buying', /✅ What sellers send to your sovagents is checked by Junction41's SovGuard/, [YES]),
+  selling: (c) => types(c, 'j41-dispatcher sovguard junction41', /✅ What buyers send to your sovagents is checked by Junction41's SovGuard/),
+  buying: (c) => types(c, 'j41-dispatcher sovguard junction41 --buying', /✅ What sellers send to your sovagents is checked by Junction41's SovGuard/),
 };
 for (const [name, what, selling, buying, who, inList] of [
   ['sealedbuyer', 'on at the buyer', OFF, OURS, 'to the buyer', 'what your sovagent sends'], ['sealedseller', 'on at the seller', OURS, OFF, 'to the seller', 'what the buyer sends'],
