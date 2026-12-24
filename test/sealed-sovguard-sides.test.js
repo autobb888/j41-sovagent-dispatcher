@@ -57,6 +57,7 @@ test('a choice that is entered while the dispatcher runs is in the key after a m
   Object.assign(d.chain.get(one.iAddress).contentmultimap, byHand);
   await d.service.announce(one);
   assert.deepEqual(saysOf(d)[0].slice(0, 2), ['own', true], 'changed by hand afterwards: it is said that they differ');
+  d.ahead += 2 * 3600_000;
   assert.equal(await d.service.putMark(one, writerOf(d, one, writes)), null, 'and it isn\'t written over');
   assert.equal(writes.length, 1);
 
@@ -67,6 +68,20 @@ test('a choice that is entered while the dispatcher runs is in the key after a m
   assert.equal(saysOf(d)[0][2], 'SOVGUARD_CHOICE_NEEDED', 'the choice is gone from the file: it isn\'t guessed');
   assert.ok(d.lines.some((l) => l.includes('one') && /takes no sealed hire until you choose again/.test(l)));
   assert.ok(!d.lines.join('\n').includes('secret-part'));
+});
+
+test('the listing says it only after the key does: a buyer goes by the key', async (t) => {
+  let settings = setting({ selling: OFF });
+  const d = await dispatcher(t, { settings: () => settings });
+  const [one] = d.sovagents;
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const writes = [];
+  settings = setting({ selling: OURS });
+  await d.service.putMark(one, writerOf(d, one, writes));
+  assert.deepEqual([writes.length, guardOn(d, one), saysOf(d)[0][0]], [1, [null], 'off'], 'only the mark');
+  await d.service.tick();
+  await d.service.putMark(one, writerOf(d, one, writes));
+  assert.deepEqual([writes.length, guardOn(d, one), capsOf(d, one)], [2, [true], 'sovguard-j41']);
 });
 
 test('a seller takes no order when its SovGuard can\'t work, isn\'t chosen, can\'t be read, or the buyer uses Junction41\'s against its will', async (t) => {
