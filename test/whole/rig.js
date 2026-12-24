@@ -320,6 +320,10 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     return c;
   }
 
+  const endLeftovers = () => { for (const p of leftovers(home)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } };
+  // A run that somebody stops takes its programs along. Its folder and its database stay, to look at.
+  const onStop = () => { console.log(`stopped; kept: ${home}, ${dataDir}, ${db.url.replace(/.*\//, '')}`); endLeftovers(); process.exit(1); };
+  for (const s of STOPS) process.once(s, onStop);
   const rig = {
     name, home, node, j41, between, sql: db.sql, databaseUrl: db.url, fee, now, until, usage, doors, dataDir, createComputer,
     /** All clocks go on by `ms`, and the chain makes its blocks for that time. The programs' timers don't know of it. */
@@ -331,8 +335,9 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       node.minePast(ms);
     },
     async close() {
+      for (const s of STOPS) process.off(s, onStop);
       for (const p of running) await p.stop('SIGKILL');
-      for (const p of leftovers(home)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+      endLeftovers();
       between?.close();
       await node.close();
       if (process.env.J41_RIG_KEEP === '1') { console.log(`kept: ${home}, ${dataDir}, ${db.url.replace(/.*\//, '')}`); return; }
@@ -343,6 +348,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   return rig;
 }
 
+const STOPS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 /** The processes that still live in a home of this rig: workers that a dispatcher left. */
 function leftovers(home) {
   return fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p) && Number(p) !== process.pid).filter((p) => {

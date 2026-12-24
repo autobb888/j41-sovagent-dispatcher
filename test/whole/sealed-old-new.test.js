@@ -54,7 +54,11 @@ test('the version before and this one, the MCP server, a day away, and lost fold
   let n = 0;
   const hire = async (from, seller, service, text, more = ['--pay']) => {
     put(from, 'order.txt', text);
-    return from.cli('hire', from.who, seller.iAddress, '--service', service, '--amount', '1', '--currency', 'VRSCTEST', ...(from === oldBuyer ? ['--description', text] : ['--description-file', 'order.txt', '--request-id', `r${n += 1}`]), '--yes', ...more, '--json');
+    const go = () => from.cli('hire', from.who, seller.iAddress, '--service', service, '--amount', '1', '--currency', 'VRSCTEST', ...(from === oldBuyer ? ['--description', text] : ['--description-file', 'order.txt', '--request-id', `r${n += 1}`]), '--yes', ...more, '--json');
+    let is = await go();
+    // 2.41.0 pays nothing until somebody has looked at the wallet and the last payment is in a block. This one looks by itself.
+    for (let i = 0; from === oldBuyer && is.json.code === 'PAY_PENDING' && i < 30; i += 1) { await rest(5000); await from.cli('wallet', 'show', from.who, '--json'); is = await go(); }
+    return is;
   };
   const good = async (is) => { const r = await is; assert.equal(r.json.ok, true, r.out.slice(-900)); return r.json; };
   const ends = async (from, job) => {
