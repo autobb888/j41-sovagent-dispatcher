@@ -3830,7 +3830,10 @@ program
           paid = await payJobOnce({
             ...jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
             outputs,
-            send: (onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
+            send: (onBuilt, more) => {
+              assertPaysJobAddress(outputs, job); // once more, right before the money leaves
+              return agent.sendMultiPayment(outputs, { onBuilt, ...more });
+            },
             force: !!options.force,
           });
         } catch (e) {
@@ -4324,7 +4327,10 @@ program
       sent = await payJobOnce({
         ...parts,
         outputs,
-        send: (onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
+        send: (onBuilt, more) => {
+          assertPaysJobAddress(outputs, job); // once more, right before the money leaves
+          return agent.sendMultiPayment(outputs, { onBuilt, ...more });
+        },
         again: replaces,
         mayPayTwice: !!options.riskPayingTwice,
         force: !!options.force,
