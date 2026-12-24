@@ -202,9 +202,8 @@ function isFinanciallySuspended() {
 function saveSendHistory(h) {
   try {
     fs.mkdirSync(path.dirname(SEND_HISTORY_PATH), { recursive: true });
-    const tmp = `${SEND_HISTORY_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(h), { mode: 0o600 });
-    fs.renameSync(tmp, SEND_HISTORY_PATH);
+    // On the disk itself: a payment leaves right after its place in the hour was taken.
+    require('./disk-files').replace(SEND_HISTORY_PATH, JSON.stringify(h), { tmp: `${SEND_HISTORY_PATH}.${process.pid}.tmp` });
   } catch (e) {
     console.warn(`[refund] could not persist send history: ${e.message}`);
   }
