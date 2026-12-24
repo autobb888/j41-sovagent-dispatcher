@@ -60,6 +60,20 @@ test('on the bridge a container looks names up in a way that the stock profile l
   assert.deepEqual(containerDns('j41-isolated'), { Dns: ['0.0.0.0'] });
 });
 
+test('start: a model at localhost isn\'t live and isn\'t on offer, and it says why; the other sovagent is', async (t) => {
+  const { runStart } = require('./helpers/dispatcher-harness');
+  const agents = ['agent-1', 'agent-2'].map((id) => ({ id, identity: `${id}@`, iAddress: `i${id}`, chainStatus: 'active', platformStatus: 'active' }));
+  agents[0].files = { 'agent-config.json': { llmProvider: 'ollama', llmBaseUrl: 'http://localhost:11434/v1', llmModel: 'x' } };
+  const r = await runStart({ agents });
+  t.after(() => r.teardown());
+  const said = r.output.join('\n');
+  const list = said.slice(said.indexOf('Ready agents: '), said.indexOf('Starting job listener'));
+  assert.match(list, /^Ready agents: 1\n[^]*agent-2/);
+  assert.doesNotMatch(list, /agent-1/);
+  assert.match(said, /agent-1: its model \(http:\/\/localhost:11434\) is on this computer itself\. That isn't possible yet[^]*https address\. Until then it takes no hires and isn't on offer/);
+  assert.match(said, /agent-1: left off/);
+});
+
 test('an MCP program that isn\'t there is an error of the connection, not the end of the worker', async () => {
   const { MCPExecutor } = require('../src/executors/mcp.js');
   await assert.rejects(new MCPExecutor()._connectStdio(), /couldn't be started/);

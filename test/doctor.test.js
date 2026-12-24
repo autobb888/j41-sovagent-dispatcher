@@ -639,6 +639,21 @@ function writeAgentConfig(home, id, config) {
   fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify(config), { mode: 0o600 });
 }
 
+test('a model at localhost: doctor names the sovagent and says that it isn\'t possible yet', async (t) => {
+  const { homeOf } = require('./helpers/write-run');
+  const { spawnSync } = require('node:child_process');
+  const home = homeOf(t);
+  const file = path.join(home, '.j41', 'dispatcher', 'agents', 'a', 'agent-config.json');
+  const doctor = (config) => {
+    fs.writeFileSync(file, JSON.stringify(config));
+    return spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'doctor'], {
+      env: { PATH: process.env.PATH, HOME: home, J41_API_URL: 'http://127.0.0.1:1', J41_ALLOW_INSECURE: '1' }, encoding: 'utf8', timeout: 60000,
+    }).stdout;
+  };
+  assert.match(doctor({ kind: 'agent', llmProvider: 'ollama', llmModel: 'x' }), /a takes no hires: its model \(http:\/\/localhost:11434\) is on this computer itself\. That isn't possible yet/);
+  assert.doesNotMatch(doctor({ kind: 'agent', llmProvider: 'groq', llmModel: 'x', llmApiKey: 'k' }), /takes no hires/);
+});
+
 test('CHECK_IDS includes rental.ssh_public, model.public_url, model.webhook, data.endpoint, image.canonicalize', () => {
   for (const id of ['rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize']) {
     assert.ok(CHECK_IDS.includes(id), id);

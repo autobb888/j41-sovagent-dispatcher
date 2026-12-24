@@ -133,7 +133,7 @@ function writeFixture(home, opts) {
     // A fleet without a model would be taken off the marketplace at once. Nobody asks this one.
     '[llm]',
     'provider = "custom"',
-    'base_url = "http://127.0.0.1:1/v1"',
+    'base_url = "https://192.0.2.1/v1"', // no such computer; one at localhost is out of a container's reach
     'model = "made-up"',
     '',
     '[preflight]',

@@ -1660,7 +1660,13 @@ async function doctorLiveInputs() {
     const { fetchOutboundSshV1 } = require('./compute-edge');
     outboundSshV1 = await fetchOutboundSshV1({ apiUrl: J41_API_URL });
   } catch { outboundSshV1 = false; }
-  return { llm, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
+  const outOfReach = listRegisteredAgents().flatMap((id) => {
+    try {
+      const why = whyNoContainer({ id, kind: loadAgentConfig(id).kind });
+      return why ? [{ id, why }] : [];
+    } catch { return []; }
+  });
+  return { llm, outOfReach, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -9122,11 +9128,6 @@ program
       }
     }
 
-    for (const a of state.agents) {
-      const why = whyNoContainer(a);
-      if (why) console.warn(`⚠️  ${a.id} takes no hires: ${why}`);
-    }
-
     // ── Load on-chain capabilities for VDXF policy enforcement ──
     console.log('→ Loading on-chain agent capabilities...\n');
     for (let i = 0; i < readyAgents.length; i++) {
@@ -10081,7 +10082,7 @@ program
     state.modelWatch = modelCheck.createModelWatch({
       state,
       // `cfg`: what the job containers get. config.toml is read once.
-      notSet: (a) => (needsOne(a) ? modelCheck.modelNotSet(loadAgentConfig(a.id), cfg) : null),
+      notSet: (a) => (needsOne(a) ? modelCheck.modelNotSet(loadAgentConfig(a.id), cfg) || modelCheck.outOfReach(whyNoContainer(a)) : null),
       modelOfAgent: (a) => (cfg.preflight?.llm_check !== false && needsOne(a) ? modelCheck.modelOf(loadAgentConfig(a.id), cfg) : null),
       sellsMore: (a) => servicesOf(a).some((s) => !modelCheck.isLabour(s)),
       takeOff: (a) => takeOffForModel(state, a),
@@ -10089,7 +10090,7 @@ program
     });
     await state.modelWatch.checkAll();
 
-    // One without a model isn't ready (said above). It can still sell what needs none.
+    // One without a model that its job containers can use isn't ready (said above). It can still sell what needs none.
     const live = readyAgents.filter((a) => state.modelGone.get(a.id)?.isPart !== false);
     console.log(`Ready agents: ${live.length}\n`);
 

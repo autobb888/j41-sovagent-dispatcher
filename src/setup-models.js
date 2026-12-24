@@ -16,6 +16,8 @@ const OPENAI = 'https://developers.openai.com/api/docs/models';
 // This version sends both, so none of them is offered.
 const OPENAI_NOTE = 'gpt-4.1 and gpt-4.1-mini work until 14 January 2027, says OpenAI. Its newer models may refuse the calls of this version';
 
+const LOCAL_NOTE = 'A model on this computer itself (localhost) isn\'t possible yet: a job container can\'t reach it. It needs an https address, as LLM Base URL';
+
 const MODELS = {
   'claude-opus': { model: 'anthropic/claude-opus-5.6', see: OPENROUTER },
   'claude-sonnet': { model: 'anthropic/claude-sonnet-5.6', see: OPENROUTER },
@@ -27,7 +29,9 @@ const MODELS = {
   deepseek: { model: 'deepseek-flash', see: 'https://api-docs.deepseek.com/quick_start/pricing' },
   nvidia: { model: 'nvidia/nemotron-3-ultra-550b-a55b', see: NVIDIA },
   'kimi-nvidia': { model: 'moonshotai/kimi-k3.1-pro', see: NVIDIA },
-  ollama: { model: 'llama3.3', see: 'https://ollama.com/library' },
+  ollama: { model: 'llama3.3', see: 'https://ollama.com/library', note: LOCAL_NOTE },
+  lmstudio: { note: LOCAL_NOTE },
+  vllm: { note: LOCAL_NOTE },
 
   openai: { see: OPENAI, note: OPENAI_NOTE },
   'openai-mini': { see: OPENAI, note: OPENAI_NOTE },
@@ -48,8 +52,7 @@ const setupModel = (provider) => MODELS[provider]?.model ?? '';
 /** What to read before the question for a model, or null. */
 function modelHint(provider) {
   const { model, see, note } = MODELS[provider] ?? {};
-  if (!see) return null;
-  return `${note ? `${note}. ` : ''}${model ? 'Other names' : 'The names of the models'}: ${see}`;
+  return [note && `${note}.`, see && `${model ? 'Other names' : 'The names of the models'}: ${see}`].filter(Boolean).join(' ') || null;
 }
 
 /** The model that a new sovagent will call, as far as the settings say it: what the setup writes into a listing, unless told otherwise. */

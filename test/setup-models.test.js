@@ -28,6 +28,11 @@ test('the settings of one sovagent: a name is offered or asked for, and one that
   assert.match((await set({ provider: ['openai'], model: ['gpt-4.1'] })).said, /gpt-4\.1 and gpt-4\.1-mini work until 14 January 2027/);
 });
 
+test('a model on this computer: the setup says before the question that it can\'t be used yet', () => {
+  for (const provider of ['ollama', 'lmstudio', 'vllm']) assert.match(modelHint(provider), /localhost\) isn't possible yet[^]*https address/, provider);
+  assert.equal(modelHint('custom'), null);
+});
+
 test('the general settings get the model too, and no sovagent gets one that its provider doesn\'t have', async (t) => {
   const home = homeOf(t);
   const toml = path.join(dirOf(home), 'config.toml');

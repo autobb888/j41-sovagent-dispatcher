@@ -17,7 +17,7 @@ function whyNotInContainer(env) {
   const kind = String(env.J41_EXECUTOR || 'local-llm').toLowerCase();
   const at = (what, url) => {
     const own = loopback(url);
-    return own && `its ${what} (${own}) is on this computer itself, and a job container can't reach that. Give it an https address.`;
+    return own && `its ${what} (${own}) is on this computer itself. That isn't possible yet: a job container can't reach it. Give it an https address.`;
   };
   const model = () => at('model', env.J41_LLM_BASE_URL);
   if (kind === 'local-llm') return model();

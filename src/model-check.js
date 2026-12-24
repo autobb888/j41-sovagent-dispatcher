@@ -47,6 +47,9 @@ function modelNotSet(agentCfg, dispatcherCfg) {
   } : null;
 }
 
+/** The same for one whose worker, in its container, couldn't reach what it works with. `why`: container-reach.js. */
+const outOfReach = (why) => (why ? { code: 'MODEL_OUT_OF_REACH', why } : null);
+
 /**
  * The lines of `start` about models that aren't in the price table.
  * @param {Array<{id: string, model: {model: string, provider: string}|null}>} agents
@@ -80,17 +83,17 @@ const RECHECK_GONE_MS = 10 * 60 * 1000;
 const modelKey = (m) => `${m.baseUrl}|${m.model}|${crypto.createHash('sha256').update(String(m.apiKey || '')).digest('hex')}`;
 
 /** For `ctl agents` and the log of a hire that isn't accepted. */
-const modelGoneText = (g) => (g.code === MODEL_NOT_SET ? `${g.why}, so it can't answer a hire (${g.code}). To do: ${g.fix}` : `its model ${g.model} doesn't work (${g.why}). To do: ${g.fix}`);
+const modelGoneText = (g) => (g.code === 'MODEL_OUT_OF_REACH' ? g.why.replace(/\.$/, '') : g.code === MODEL_NOT_SET ? `${g.why}, so it can't answer a hire (${g.code}). To do: ${g.fix}` : `its model ${g.model} doesn't work (${g.why}). To do: ${g.fix}`);
 
 /**
  * Asks each sovagent's model once whether it is there: at `start`, when its settings name another model or key, and while it
  * isn't there, every ten minutes. `state.modelGone` (sovagent id → { model, why, fix, isPart }) holds those with a clear no,
- * and those that have none set ({ code: 'MODEL_NOT_SET' }): they take no hires. No answer is no such no: the sovagent stays as
+ * and those that have none set ({ code: 'MODEL_NOT_SET' }) or none that a job container reaches: they take no hires. No answer is no such no: the sovagent stays as
  * it is, and is asked again at the next look.
  *
  * @param {object} o
  * @param {(agentInfo) => object|null} o.modelOfAgent       its model now (modelOf), null for one that answers without
- * @param {(agentInfo) => object|null} [o.notSet]           modelNotSet of it now
+ * @param {(agentInfo) => object|null} [o.notSet]           modelNotSet or outOfReach of it now
  * @param {(agentInfo) => Promise} o.takeOff                off the marketplace; called at every look while the model is gone
  * @param {(agentInfo) => Promise} o.putBack                its model answers again
  * @param {(agentInfo) => boolean} [o.sellsMore]            it has listings that don't need this model: those stay on offer
@@ -163,5 +166,5 @@ function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, p
 
 module.exports = {
   modelVerdict, createModelWatch, modelGoneText, RECHECK_GONE_MS, isLabour,
-  answersWithModel, modelOf, lacksModel, modelNotSet, MODEL_NOT_SET, modelsWithoutPriceLines,
+  answersWithModel, modelOf, lacksModel, modelNotSet, outOfReach, MODEL_NOT_SET, modelsWithoutPriceLines,
 };
