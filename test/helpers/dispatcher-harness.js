@@ -130,6 +130,15 @@ function writeFixture(home, opts) {
     'skip_status_check = false',
     ...(opts.configLines || []),
     '',
+    // A fleet without a model would be taken off the marketplace at once. Nobody asks this one.
+    '[llm]',
+    'provider = "custom"',
+    'base_url = "http://127.0.0.1:1/v1"',
+    'model = "made-up"',
+    '',
+    '[preflight]',
+    'llm_check = false',
+    '',
   ].join('\n');
   fs.writeFileSync(path.join(dispatcherDir, 'config.toml'), cfg, { mode: 0o600 });
 
