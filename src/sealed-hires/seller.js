@@ -306,7 +306,7 @@ function createSeller({
     for (const { code, what, amount, currency, rowId } of waits) {
       if (s.toldAsks.has(`${rowId} ${code}`)) continue;
       s.toldAsks.add(`${rowId} ${code}`);
-      say(s, `${code}: a request for ${amount} ${currency} (${what}) waits. ${sentenceOf(new HireError(code))}`);
+      say(s, `${code}: a request for ${amount} ${currency} (${what}) waits. ${sentenceOf(new HireError(code))} See it and answer: j41-dispatcher sealed list`);
     }
   }
 

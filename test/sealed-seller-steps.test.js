@@ -292,6 +292,7 @@ test('more money, when the buyer hadn\'t seen the last question: a person decide
   await s.program.poll();
   assert.equal(h.job.budgets[0].status, 'pending');
   assert.deepEqual(stateOf(s, h.job).asks.map((a) => a.code), ['HIRE_ASK_BUSY'], 'a person hears that it waits, and may decide');
+  for (const code of ['HIRE_ASK_UNSEEN', 'HIRE_ASK_BUSY']) assert.match(s.lines.filter((l) => l.includes(code)).join('\n'), /^\[HIRE\][^\n]* See it and answer: j41-dispatcher sealed list$/, code);
   may = 'yes';
   await s.program.poll();
   assert.equal(h.job.budgets[0].status, 'approved');
