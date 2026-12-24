@@ -228,9 +228,10 @@ async function readBody(req, res, maxBytes = MAX_BODY_SIZE) {
  * @param {object} [opts]
  * @param {(nonce: string) => ({secret: string, serve: Function}|null)} [opts.contractLookup] - who answers a sealed
  *   contract call; it needs no API proxy
+ * @param {string} [opts.publicUrl] - where the platform and buyers reach this server (caller-address.js)
  * @returns {http.Server} The running server
  */
-function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contractLookup = proxyContext?.contractLookup } = {}) {
+function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contractLookup = proxyContext?.contractLookup, publicUrl } = {}) {
   // Audit 2026-06-02 L-DISPATCHER-ddos-1: slow-loris hardening. Defaults bound
   // every connection so a low-rate stream of bytes can't pin server resources.
   //   - headersTimeout: how long the server waits for request headers
@@ -250,6 +251,7 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
   const IDLE_TIMEOUT_MS = Number(process.env.J41_WEBHOOK_IDLE_TIMEOUT_MS || 300_000);
   const MAX_CONNECTIONS = Number(process.env.J41_WEBHOOK_MAX_CONNECTIONS || 512);
 
+  const callerAddress = require('./caller-address').createCallerAddress({ publicUrl });
   const server = http.createServer(async (req, res) => {
     // Health check — Fix 6: version field omitted to avoid version disclosure.
     if (req.method === 'GET' && (req.url === '/health' || req.url === '/j41/health')) {
@@ -291,7 +293,7 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
             kind: query.get('kind'),
             taste: query.get('taste'),
             q: query.get('q'),
-          }, { seller: query.get('seller'), clientIp: req.socket && req.socket.remoteAddress });
+          }, { seller: query.get('seller'), clientIp: callerAddress(req) });
           if (quoted && quoted.error) {
             sendDatasetError(quoted);
             return;
@@ -335,7 +337,7 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
       // the signature, that its key is a primary address of the buyer it claims, that buyer's opens a minute, and
       // only then the job (a job not found or not paid is kept a minute; the door's job reads a minute are capped).
       if (typeof orchardDoor.admitOpen === 'function') {
-        const admitted = orchardDoor.admitOpen(req.socket && req.socket.remoteAddress);
+        const admitted = orchardDoor.admitOpen(callerAddress(req));
         if (!admitted || !admitted.ok) {
           const retryAfter = admitted && Number.isInteger(admitted.retryAfter) && admitted.retryAfter > 0 ? admitted.retryAfter : 60;
           res.writeHead(429, { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store', 'Retry-After': String(retryAfter) });
@@ -373,8 +375,7 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
     // Fix 5 — rate-limit: 10 req/sec, burst 30, per source IP before the
     // outbound getIdentityKeys call to prevent amplification DoS.
     if (req.method === 'POST' && req.url === '/j41/discovery/request-access' && proxyContext?.onAccessRequest) {
-      const clientIp = req.socket?.remoteAddress || 'unknown';
-      if (!_checkDiscoveryRate(clientIp)) {
+      if (!_checkDiscoveryRate(callerAddress(req))) {
         res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '1' });
         res.end(JSON.stringify({ error: 'Rate limit exceeded' }));
         return;

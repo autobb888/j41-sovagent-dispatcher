@@ -96,6 +96,9 @@
 - **No file that a worker leaves for the dispatcher can hold up the dispatcher**, whatever kind of file it is.
 - **Every paid hire is found again after a restart**, also with more than 20 of one sovagent. The poll read only the newest 20 running hires, so an
   older one that waited for a free place, or was paid late, waited on while its paid time ran.
+- **Behind a Cloudflare tunnel each caller has a limit of their own.** Buyers who open data, ask what it costs or ask for access shared one, since all
+  of them come from this machine there. A tunnel that `tunnel-setup` made is known, and so is a quick one; for any other set
+  `J41_BEHIND_CLOUDFLARE=1`.
 
 ## 2.41.0 — unreleased: the new key names
 

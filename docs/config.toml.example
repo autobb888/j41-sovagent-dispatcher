@@ -28,6 +28,8 @@ allow_local_upstream = false  # SSRF guard — only enable on dev boxes
 health_port = 9842          # open /health + /metrics for monitor-room probes
 control_api_port = 9843     # token-gated headless control API (WP-D1/D2)
 webhook_url = ""            # public URL for event-driven mode (cloudflared etc.)
+# behind_cloudflare = true  # only if buyers come through a Cloudflare tunnel on this machine that `tunnel-setup` didn't make:
+                            # each of them then has a limit of their own. With any other proxy leave it out.
 
 [logging]
 level = "info"              # debug, info, warn, error

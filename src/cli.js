@@ -9601,7 +9601,7 @@ program
       state.earlyContractEvents = [];
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
-      }, proxyContext, { contractLookup });
+      }, proxyContext, { contractLookup, publicUrl: options.webhookUrl });
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
