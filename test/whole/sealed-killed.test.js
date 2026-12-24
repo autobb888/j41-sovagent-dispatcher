@@ -160,8 +160,11 @@ test('every program is killed once in the middle of a sealed hire', { skip, time
       await buyer.types(`j41-dispatcher end-session ben ${is.json.jobId} --reason "That is all."`, [YES]);
       await until('the work', async () => (await statusOf(is.json.jobId)) === 'delivered', 400_000);
       await seller.stop();
-      const done = await buyer.cli('complete', 'ben', is.json.jobId, '--yes', '--json');
-      console.log(`  complete says ${done.json.code}`);
+      await until('it to be completed', async () => { // the payment has to be mined first
+        const done = await buyer.cli('complete', 'ben', is.json.jobId, '--yes', '--json');
+        if (!done.json.ok) { assert.match(done.json.message, /not mined yet/); await rest(8000); }
+        return done.json.ok;
+      }, 240_000);
       return is.json.jobId;
     });
     const has = (await rig.node.identity('agentplatform')).contentmultimap;
