@@ -264,7 +264,7 @@ async function goOn(o, tell) {
   o.mayPay ||= await agree(o, job);
   if (!o.mayPay) return { ok: true, code: 'NOT_PAID', message: 'Nothing was paid.' };
   const sent = await payNow(o, job);
-  if (sent.retryable) throw Object.assign(no(sent.code, sent.message, `Nothing was paid now. Go on with: ${payAgainWith(o)}`), { passes: true });
+  if (sent.retryable) throw Object.assign(no(sent.code, sent.why ?? sent.message, `Nothing was paid now. Go on with: ${payAgainWith(o)}`), { passes: true });
   if (sent.ok) {
     o.sent = sent;
     tell(`Payment sent (transaction ${sent.txid}).`);

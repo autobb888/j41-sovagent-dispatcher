@@ -28,12 +28,9 @@ function planHirePayment({ pending, now, force, backstopMs } = {}) {
           + (pending.finish ? ` Finish it first: ${pending.finish}` : ''),
       };
     }
-    const tx = String(pending.txid);
-    return {
-      ok: false,
-      code: 'PAY_PENDING',
-      reason: `The payment before this one (transaction ${tx}) has not arrived yet, and what it left in the wallet can't be spent before that. Nothing was paid now. Try again in a few minutes.`,
-    };
+    const why = `The payment before this one (transaction ${pending.txid}) has not arrived yet, and what it left in the wallet can't be spent before that.`;
+    // `why`: for a program that goes on by itself.
+    return { ok: false, code: 'PAY_PENDING', why, reason: `${why} Nothing was paid now. Try again in a few minutes.` };
   }
   return { ok: true, code: null, reason: null };
 }

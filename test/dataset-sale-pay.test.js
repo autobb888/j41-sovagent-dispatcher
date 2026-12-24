@@ -1022,7 +1022,8 @@ test('the wallet is busy with another payment: it waits for that one', async (t)
   fs.writeFileSync(stamp, JSON.stringify({ txid: other, at: Date.now(), jobId: 'another' }));
   const { result, text, asked } = await pay(world, id, { onNap: (n) => { if (n === 3) world.j41.network.txs.set(other, 1); } });
   assert.deepEqual([result.code, asked.length], ['PAID', 1]);
-  assert.match(text, /still in flight/);
+  assert.match(text, /The payment before this one \(transaction (ab){32}\) has not arrived yet, and what it left in the wallet can't be spent before that\. It is tried again\.\n/);
+  assert.doesNotMatch(text, /Try again|Nothing was paid/, 'it goes on by itself');
   paidOnce(world);
   // If it never arrives, the hour to pay is over.
   const next = await ordered(t);

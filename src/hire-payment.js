@@ -723,7 +723,7 @@ async function send(p, file, replaces) {
   const held = stamps.load();
   if (!(replaces && held && held.jobId === jobId)) {
     const plan = planHirePayment({ pending: held, now: Date.now(), force: Boolean(p.force) });
-    if (!plan.ok) return { refused: { ok: false, code: plan.code, txid: null, retryable: true, message: plan.reason } };
+    if (!plan.ok) return { refused: { ok: false, code: plan.code, txid: null, retryable: true, message: plan.reason, why: plan.why } };
   }
   const last = readNote(file);
   const others = p.resend ? toShutOut(p, file) : [];
