@@ -17,7 +17,7 @@ os.homedir = () => HOME;
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
 const SP = require('../src/spend-policy');
-const { scene, JOB } = require('./helpers/pay-scene');
+const { scene, JOB, BUYER, SELLER } = require('./helpers/pay-scene');
 
 const ADDRESS = 'RSe11erAddr1111111111111111111111';
 const HOUR = 3_600_000;
@@ -94,4 +94,40 @@ test('pay: nothing was sent, so its place is free again; an unclear end keeps it
   empty.s.coins = [['77'.repeat(32), 900_000_000]];
   empty.s.onBroadcast = 'lost';
   assert.deepEqual([(await empty.run(['pay', 'agent-1', JOB])).out.ok, new Set(empty.s.broadcasts).size, empty.hour()], [false, 1, 10]);
+});
+
+test('--yes alone keeps to the limits as --json does: nobody is asked in either', async (t) => {
+  const toRework = (s) => {
+    Object.assign(s.job, { status: 'rework', reworkInvoice: { extensionId: 'rw-1', amount: 1, fee: 0.05 } });
+    s.extensions.push({ id: 'rw-1', kind: 'rework', amount: 1, status: 'approved', requester: BUYER, agentTxid: null, feeTxid: null });
+  };
+  for (const [command, prepare] of [
+    [['pay', 'agent-1', JOB], () => {}],
+    [['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--pay'], () => {}],
+    [['extend', 'agent-1', JOB, '--amount', '1'], (s) => { s.job.status = 'in_progress'; }],
+    [['pay-rework', 'agent-1', JOB], toRework],
+  ]) {
+    const full = await paying(t, 10);
+    prepare(full.s);
+    const { status, stderr } = await full.run([...command, '--yes'], { typed: '' });
+    assert.deepEqual([status === 0, full.s.broadcasts.length, full.hour()], [false, 0, 10], `${command[0]}: ${stderr}`);
+    assert.match(stderr, /Hourly global limit/, command[0]);
+
+    const free = await paying(t, 9);
+    prepare(free.s);
+    const paid = await free.run([...command, '--yes'], { typed: '' });
+    assert.deepEqual([paid.status, free.s.broadcasts.length, free.hour()], [0, 1, 10], `${command[0]}: ${paid.stderr}`);
+
+    if (command[0] !== 'pay') continue;
+    const person = await paying(t, 10);
+    const asked = await person.run(command, { typed: 'y\n', env: { NODE_OPTIONS: '--import=data:text/javascript,process.stdin.isTTY=true' } });
+    assert.deepEqual([asked.status, person.s.broadcasts.length, person.hour()], [0, 1, 10], `a person who is asked decides: ${asked.stderr}`);
+  }
+});
+
+test('the help promises no question that isn\'t there', async (t) => {
+  const { run } = await scene(t);
+  const { stdout } = await run(['hire', '--help'], { typed: '' });
+  assert.match(stdout.replace(/\s+/g, ' '), /mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1/);
+  assert.doesNotMatch(stdout, /retype/);
 });

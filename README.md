@@ -886,7 +886,7 @@ These env vars override the corresponding `config.toml` value for CI or one-shot
 | `J41_FEE_SWEEP` | Enable/disable the i→R fee-tank sweep (default: enabled) — see [Wallets & Fee Tank](#wallets--fee-tank) |
 | `J41_FEE_SWEEP_FLOOR` | Sweep when an agent can afford fewer than this many on-chain writes (default: 100) |
 | `J41_FEE_SWEEP_INTERVAL_MS` | Fee-tank check interval in **milliseconds** (default: 1800000 / 30 min). The CLI flag takes minutes |
-| `J41_HEADLESS_MAINNET_PAY` | `=1` authorises `hire --pay` on **mainnet** with no TTY. Deliberately separate from `--yes`, which is a general skip-the-prompt flag a script sets once and forgets — this one, and only this one, is what lets real money move unattended. Setting it also routes the send through the spend gate |
+| `J41_HEADLESS_MAINNET_PAY` | `=1` authorises `hire --pay` on **mainnet** with no TTY. Deliberately separate from `--yes`, which is a general skip-the-prompt flag a script sets once and forgets — this one, and only this one, is what lets real money move unattended. A payment with `--yes` or `--json` passes the spend gate on every network |
 | `J41_NO_STATUS_TOGGLE` | `=1` skips the startup activate-all and shutdown deactivate-all loops, leaving platform state as-is. **Env-only by design** — a per-run flag, deliberately not persistable in `config.toml`, since a persisted value would permanently stop a dispatcher from activating or deactivating its agents |
 | `J41_CONTRACT_MODES` | The contract modes this dispatcher sells, buys and renews: a comma list of `pass`, `metered_term` and `per_request`. What isn't named isn't sold, so with nothing named there are no contracts (`CONTRACTS_OFF`); unknown names are ignored. Junction41 reads its own list and refuses the rest too. A contract already running is not affected. Env only |
 | `J41_PLATFORM_FEE_ADDRESS` | `[platform] fee_address`: the only address that the platform's fee is paid to. Built in for the public testnet; needed on mainnet |
@@ -1256,7 +1256,8 @@ node doesn't answer, your word sends it to the address that you were shown. A no
 payments: then J41's word stands for the payment, but only for an order that the dispatcher took, and once for each payment. Set
 `rpc_url` on mainnet: there is no default there.
 
-**Every outbound send passes one spend-policy gate** (`src/spend-policy.js`):
+**Every outbound send that nobody is asked about passes one spend-policy gate**, also a buyer's
+payment with `--yes` or `--json`, though not yet `pay-shielded` (`src/spend-policy.js`):
 counterparty authorization (the allowlist for refunds; the job record for
 payments), per-job / value-ceiling / hourly / cooldown rate limits, and a
 compiled **hard ceiling** (`×2.0` of job price, 10 sends/job, 100/hour, 1000 VRSC

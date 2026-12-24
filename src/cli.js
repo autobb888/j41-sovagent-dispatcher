@@ -3428,7 +3428,7 @@ program
   .option('--out <dir>', 'With --pay, for data: the folder for it, empty or not there yet. Without it: a folder of its own below this buyer\'s.')
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s) then create+pay')
   .option('--force', 'Ignore wallet-pending.json and broadcast anyway (same as wallet --force)')
-  .option('--yes', 'Skip the interactive confirmation (--pay on mainnet still requires a TTY retype)')
+  .option('--yes', 'Skip the interactive confirmation (with --pay, mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'Emit the result as one JSON object on stdout. Non-interactive, so it requires --yes.')
   .action(buyerAction('HIRE_NOT_MADE', async (at, buyerAgentId, seller, options) => {
     at.ordered = false; // and `jobId`: what became of the order (order-outcome.js), in every failure
@@ -3575,7 +3575,7 @@ program
         if (!ok) fail(code, message, more);
         // It is paid once it is ready, or finds that it is paid already. Who agreed to this price just now isn't asked again.
         if (options.pay && code !== 'NOT_ORDERED') {
-          await payDataOrder({ agent, keys, buyerAgentId, jobId: more.jobId, options, autonomous: !!(options.json || headlessMainnetPay), agreed, opens: true, say, fail });
+          await payDataOrder({ agent, keys, buyerAgentId, jobId: more.jobId, options, autonomous: isUnwatched(options), agreed, opens: true, say, fail });
           return;
         }
         if (options.json) emitBuyerJson({ ok, code, message, ...more });
@@ -3751,7 +3751,7 @@ program
       }
       let before = null;
       if (options.pay && isAgain) {
-        before = jobAlreadyPaid(job) ? { txid: job.payment.txid } : await resumeJobPayment(jobPaymentParts(client, buyerAgentId, job, amount, { ledger: !!(options.json || headlessMainnetPay) }));
+        before = jobAlreadyPaid(job) ? { txid: job.payment.txid } : await resumeJobPayment(jobPaymentParts(client, buyerAgentId, job, amount, { ledger: isUnwatched(options) }));
         if (before?.ok === false) fail(before.code, before.message, { ...at, txid: before.txid, ...(before.retryable ? { retryable: true } : {}) });
         const no = !before && whyNotPayable(job);
         if (no) fail(no.code, no.message, { ...at, status: job.status });
@@ -3771,13 +3771,9 @@ program
         job = payee.job;
         outputs = paymentOutputs(job, amount);
 
-        // `hire --pay` is the ONLY money-broadcast site in the dispatcher with no spend gate
-        // (refunds gate at cli.js:7669, the operator backfill at scripts/pay-jobs.js:107). Its
-        // entire protection is confirmHire's keystroke — precisely what the autonomous path
-        // removes. So the autonomous path, and only it, is gated here: applying these caps
-        // (1000 VRSC per tx, 3 sends per job for life, hourly limit) to the interactive command
-        // would silently break hires that work today. Gating that path too is filed, not done here.
-        const autonomous = !!(options.json || headlessMainnetPay);
+        // Where nobody is asked, the spend gate stands for the question. Somebody who is asked decides for themselves: these
+        // limits (1000 VRSC a payment, 3 for a job, so many in an hour) aren't for a person who reads the price and says yes.
+        const autonomous = isUnwatched(options);
         assertPaysJobAddress(outputs, job);
         if (autonomous) {
           // expectedRecipients comes from Junction41's lookups of the seller, and from what the Verus node said, never from job.payment.address.
@@ -4159,6 +4155,9 @@ const openDataOrder = ({ signIn, keys, buyerAgentId, ...more }) => require('./da
   keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, ...more,
 });
 
+/** Nobody is asked before this command pays: the spend gate (spend-policy.js) stands for the question. */
+const isUnwatched = (options) => Boolean(options.yes || options.json || process.env.J41_HEADLESS_MAINNET_PAY === '1');
+
 /** Pays for an order of data, and says what came of it (dataset-sale-pay.js). `pay` ends here, and `hire --pay`, which `opens` it then. */
 async function payDataOrder({ agent, keys, buyerAgentId, jobId, options, autonomous, agreed = false, opens = false, say, fail }) {
   const { paySale } = require('./dataset-sale-pay');
@@ -4219,7 +4218,7 @@ program
     if (!job || !job.id) fail('PAY_NOT_PAYABLE', `Job ${jobId} not found.`);
     at.jobId = job.id;
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
-    const autonomous = !!(options.json || headlessMainnetPay);
+    const autonomous = isUnwatched(options);
     if (isSealedSale(job) || isBoughtHere(buyerAgentId, job.id)) {
       await payDataOrder({ agent, keys, buyerAgentId, jobId: job.id, options, autonomous, say, fail });
       return;
@@ -5384,7 +5383,7 @@ program
       wait: !!options.wait,
       force: !!options.force,
       yes: !!options.yes,
-      autonomous: !!(options.json || headlessMainnetPay),
+      autonomous: isUnwatched(options),
       payAgain: !!options.payAgain,
       mayPayTwice: !!options.riskPayingTwice,
       txid: options.txid,
@@ -5656,7 +5655,7 @@ program
       const ok = await askYes(`Accept the seller's offer to redo job ${job.id}? That can't be taken back. `
         + (quote.cost > 0 ? `It comes on top of what you paid, and costs ${priceText}. (y/N) ` : 'It is free. (y/N) '));
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
-    } else if (quote.cost > 0 && (options.json || process.env.J41_HEADLESS_MAINNET_PAY === '1')) {
+    } else if (quote.cost > 0) {
       const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend, isOnlyAsked: true });
       if (!g.ok) fail(g.code, `Not accepted: the spend gate refuses this rework's price (${quote.total} ${currency}): ${g.message}`, { jobId: job.id, retryable: !!g.retryable, reworkCost: quote.cost, fee: quote.fee });
     }
@@ -5732,7 +5731,7 @@ program
       jobId,
       buyerAgentId,
       yes: !!options.yes,
-      autonomous: !!(options.json || headlessMainnetPay),
+      autonomous: isUnwatched(options),
       payAgain: !!options.payAgain,
       mayPayTwice: !!options.riskPayingTwice,
       force: !!options.force,
