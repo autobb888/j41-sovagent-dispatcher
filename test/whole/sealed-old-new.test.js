@@ -207,6 +207,8 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     assert.match(told.out, /The seller knows it now\./);
     await until('the seller hears it', async () => /lost/i.test((await newSeller.types(`j41-dispatcher sealed show ${jobId}`)).out), 120_000);
     await (await buyer.client()).request('POST', `/v1/jobs/${jobId}/end-session`, { reason: 'x' }).catch((e) => console.log(`  end-session: ${e.message.slice(0, 100)}`));
+    // Junction41 starts the clock of a hire within a minute of its beginning.
+    await until('its clock to run', async () => (await rig.sql('SELECT session_ends_at AS at FROM jobs WHERE id = $1', [jobId]))[0].at, 120_000);
     await rig.passTime(61 * 60_000);
     await until('the work', async () => (await jobOf(jobId)).status === 'delivered', 400_000);
     const plain = await buyer.types(`j41-dispatcher complete ben ${jobId}`, [YES], { mayAsk: true });
