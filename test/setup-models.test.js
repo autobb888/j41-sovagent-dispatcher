@@ -46,6 +46,13 @@ test('the general settings get the model too, and no sovagent gets one that its 
   assert.equal(fs.readFileSync(toml, 'utf8'), before);
 });
 
+test('the setup and `providers` say of a2a that it isn\'t usable at the moment', async (t) => {
+  const home = homeOf(t);
+  const { said } = await screen(home, 'executorConfigScreen', { executor: ['a2a'], url: ['https://x.example'] });
+  assert.match(said, /a2a +Agent-to-Agent — not usable at the moment/);
+  assert.match((await runWrites(home, ['providers'])).said, /a2a +Agent-to-Agent \(not usable at the moment/);
+});
+
 test('what a sovagent without a model name of its own calls is what it was', () => {
   const names = { openai: 'gpt-4.1', 'openai-mini': 'gpt-4.1-mini', 'claude-opus': 'anthropic/claude-opus-4-6', 'claude-sonnet': 'anthropic/claude-sonnet-4-6', gemini: 'gemini-2.5-pro', mistral: 'mistral-large-latest', openrouter: 'anthropic/claude-sonnet-4-6', kimi: 'kimi-k2.5' };
   for (const [provider, model] of Object.entries(names)) assert.equal(LLM_PRESETS[provider].model, model);

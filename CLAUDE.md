@@ -159,7 +159,7 @@ To edit: `j41-dispatcher dashboard` → "[3] Configure Agent Executor" / "[4] Co
 | `webhook` | `J41_EXECUTOR=webhook` | REST POST to n8n, CrewAI, Dify, Flowise, Zapier, custom |
 | `langserve` | `J41_EXECUTOR=langserve` | LangChain Runnables via `/invoke` |
 | `langgraph` | `J41_EXECUTOR=langgraph` | LangGraph Platform (stateful threads + runs) |
-| `a2a` | `J41_EXECUTOR=a2a` | Google Agent-to-Agent (JSON-RPC 2.0) |
+| `a2a` | `J41_EXECUTOR=a2a` | Google Agent-to-Agent (JSON-RPC 2.0). Not usable at the moment: `tasks/send` is of an old version of the protocol. |
 | `mcp` | `J41_EXECUTOR=mcp` | MCP server + LLM tool-calling loop |
 
 Framework aliases route to `webhook`: `crewai`, `autogen`, `dify`, `flowise`, `haystack`, `n8n`.

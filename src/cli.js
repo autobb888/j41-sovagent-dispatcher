@@ -7192,7 +7192,7 @@ program
     console.log('  webhook      REST POST endpoint');
     console.log('  langserve    LangChain Runnables');
     console.log('  langgraph    LangGraph Platform');
-    console.log('  a2a          Google Agent-to-Agent');
+    console.log('  a2a          Agent-to-Agent (not usable at the moment: it speaks an old version of the protocol)');
     console.log('  mcp          MCP server + LLM');
 
     console.log('\nFramework Aliases (route to webhook executor):\n');

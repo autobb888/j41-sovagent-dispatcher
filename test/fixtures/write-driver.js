@@ -37,6 +37,7 @@ if (what === 'screen') {
   // A question is answered by its name; without an answer it gets what Enter gives.
   const left = JSON.parse(answers);
   const prompt = async ([q]) => {
+    for (const { name: shown } of Array.isArray(q.choices) ? q.choices : []) if (shown) console.log(shown);
     for (;;) {
       const isGiven = left[q.name]?.length;
       const answer = isGiven ? left[q.name].shift() : q.default ?? '';

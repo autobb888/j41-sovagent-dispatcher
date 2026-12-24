@@ -2046,7 +2046,7 @@ const EXECUTOR_DESCRIPTIONS = {
   'webhook':   'REST webhook — POST to n8n, Zapier, CrewAI, Dify, Flowise, or any HTTP endpoint',
   'langserve': 'LangChain Runnables — call a LangServe /invoke endpoint',
   'langgraph': 'LangGraph Platform — stateful threads + runs (Postgres-backed)',
-  'a2a':       'Google Agent-to-Agent — JSON-RPC 2.0 tasks/send protocol',
+  'a2a':       'Agent-to-Agent — not usable at the moment: it speaks an old version of the protocol',
   'mcp':       'MCP server + LLM — tool-calling agent loop with MCP tools',
 };
 
