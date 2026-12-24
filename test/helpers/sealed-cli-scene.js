@@ -36,7 +36,7 @@ const idOf = (rawhex) => {
   return createHash('sha256').update(once).digest().reverse().toString('hex');
 };
 
-/** @param {object} [o] - as createBuyerScene's; `isOn`: false is this version as it is shipped; `sellerIsOn`: false is a seller without a key for sealed ones; `work`: the real worker does the work, as realWorker of sealed-work-scene.js: { env, terms } */
+/** @param {object} [o] - as createBuyerScene's; `isOn`: false is one where they are switched off, as on mainnet; `sellerIsOn`: false is a seller without a key for sealed ones; `work`: the real worker does the work, as realWorker of sealed-work-scene.js: { env, terms } */
 async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', work = null, ...o } = {}) {
   const [me, shop] = [testKey(), { wif: null, address: null }];
   const addressOf = (by) => (by === BUYER ? me.address : shop.address);
@@ -155,7 +155,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     const child = spawn(process.execPath, [CLI, ...args, ...(typed !== null ? [] : ASKS_NOTHING.includes(args[0]) ? ['--json'] : ['--json', '--yes'])], {
       env: {
         ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', J41_KEYS_PASSPHRASE: PASS, J41_ACCEPT_WAIT_MS: '1', J41_BUYER_INBOX_TIMEOUT_MS: '0', J41_REFUND_COOLDOWN_MS: '0',
-        NODE_OPTIONS: `${isOn ? `--require ${ON} ` : ''}${x.ours ? `--require ${OURS} ` : ''}--require ${KILL}`, ...(x.ours && { SOVGUARD_OURS: JSON.stringify(x.ours.known) }), KILL_AT: kill, KILL_FILES: files, ...env,
+        SEALED_HIRES: isOn ? 'on' : 'off', NODE_OPTIONS: `--require ${ON} ${x.ours ? `--require ${OURS} ` : ''}--require ${KILL}`, ...(x.ours && { SOVGUARD_OURS: JSON.stringify(x.ours.known) }), KILL_AT: kill, KILL_FILES: files, ...env,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

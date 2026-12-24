@@ -15,7 +15,7 @@ const put = (x, name, text) => { const file = path.join(x.root, name); fs.writeF
 const SIGNED_IN = ['GET /auth/consent/challenge', 'POST /auth/consent/verify'];
 const ASKED = [...SIGNED_IN, `GET /v1/agents/${SELLER}`, 'GET /v1/services/svc-1', ...SIGNED_IN, `GET /v1/agents/${SELLER}/payment-address`, 'GET /v1/jobs/message/request', 'POST /v1/jobs'];
 
-test('as it is shipped: the seller says that they take sealed hires, and everything goes as before', async (t) => {
+test('switched off: the seller says that they take sealed hires, and everything goes as before', async (t) => {
   const x = await createCliScene(t, { isOn: false });
   const { out } = await x.hire();
   assert.deepEqual([out.code, x.j41.jobs.size, x.ordered.length, x.ordered[0].description], ['HIRED', 0, 1, 'Translate this into Dutch.']);
@@ -24,6 +24,24 @@ test('as it is shipped: the seller says that they take sealed hires, and everyth
   assert.deepEqual(fs.readdirSync(x.agentDir).filter((f) => /sealed|requests/.test(f)), []);
   const said = await x.run(x.hireArgs(['--description', 'x', '--yes']), { typed: '' });
   assert.doesNotMatch(said.stdout, /read/i);
+});
+
+test('the folder of the sealed hires can\'t be read: a command says so with a code, and does nothing', { skip: process.getuid?.() === 0 && 'root reads every folder' }, async (t) => {
+  const x = await createCliScene(t, { isMarked: false, sellerIsOn: false });
+  const { out } = await x.hire(['--request-id', 'r-1', '--pay']);
+  // As after a run with sudo.
+  const dir = path.join(x.agentDir, 'sealed-hires');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.chmodSync(dir, 0);
+  x.steps.length = 0;
+  for (const args of [['send-back', 'one', out.jobId, '--reason', 'It is in German.'], ['end-session', 'one', out.jobId, '--reason', 'Enough.'], ['dispute-withdraw', 'one', out.jobId]]) {
+    const is = (await x.run(args)).out;
+    assert.deepEqual([is.ok, is.code], [false, 'HIRE_FOLDERS_UNREAD'], JSON.stringify(is));
+    assert.match(is.message, /The sealed hires of one can't be read, so nothing was done\. Look at .*agents\/one\/sealed-hires/);
+  }
+  assert.deepEqual(x.steps, []);
+  fs.chmodSync(dir, 0o700);
+  assert.equal((await x.run(['send-back', 'one', out.jobId, '--reason', 'It is in German.'])).out.code, 'SENT_BACK', 'readable again, it goes on');
 });
 
 test('a seller who takes none: the hire is readable, and that is said', async (t) => {

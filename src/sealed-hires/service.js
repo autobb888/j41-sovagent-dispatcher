@@ -31,6 +31,8 @@ const PATIENCE_MS = 10 * MINUTE;
 const AT_ONCE = 6;
 
 const I_ADDRESS = /^i[1-9A-HJ-NP-Za-km-z]{33}$/;
+/** Only a sovagent with a VerusID and a key has sealed hires, as the seller or as the buyer. */
+const mayHaveSealed = (a) => I_ADDRESS.test(String(a?.iAddress)) && Boolean(a.key && a.address);
 
 const isSealed = (job) => Boolean(job?.sealed) && typeof job.sealed === 'object';
 /** Requests for more, on either side. */
@@ -104,7 +106,7 @@ function createSealedService({
    * is said once: the hires that Junction41 can read go through here too, and don't stop for that.
    */
   function of(agentInfo) {
-    if (!I_ADDRESS.test(String(agentInfo?.iAddress)) || !agentInfo.key || !agentInfo.address) return null;
+    if (!mayHaveSealed(agentInfo)) return null;
     if (parts.get(agentInfo.id)?.agentInfo === agentInfo) return parts.get(agentInfo.id);
     try { parts.set(agentInfo.id, make(agentInfo)); } catch (e) {
       const code = codeOf(e);
@@ -302,4 +304,4 @@ function createSealedService({
   };
 }
 
-module.exports = { createSealedService, isSealed };
+module.exports = { createSealedService, isSealed, mayHaveSealed };

@@ -4081,11 +4081,20 @@ function sealedReadLines(agentId, services = []) {
 }
 
 /** Can this buyer have hires that Junction41 can't read, or have them from before? */
-const maySeal = (buyerAgentId) => sealedAreOn() || fs.existsSync(path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires'));
+const maySeal = (buyerAgentId) => (sealedAreOn() || fs.existsSync(path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires')))
+  && require('./sealed-hires/service').mayHaveSealed(loadAgentKeys(buyerAgentId));
+
+/** Its folders, for a command of the buyer. Where they can't be read nobody knows whether the hire is sealed, so nothing is done. */
+function buyerParts(buyerAgentId, agent) {
+  const { parts } = sealedForCommand(buyerAgentId, agent);
+  if (parts) return parts;
+  const { HireError } = require('./sealed-hires/errors');
+  throw new HireError('HIRE_FOLDERS_UNREAD', { sentence: `The sealed hires of ${buyerAgentId} can't be read, so nothing was done. Look at ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires')}: may this user read it?` });
+}
 
 /** This sovagent as a buyer of sealed hires, over its folders and with the login of the command that runs. */
 function sealedBuyerOf(buyerAgentId, agent, say = () => {}) {
-  const { parts } = sealedForCommand(buyerAgentId, agent);
+  const parts = buyerParts(buyerAgentId, agent);
   const { createBuyerCommands } = require('./sealed-hires/buyer-commands');
   return { buyer: parts.buyer, commands: createBuyerCommands({ buyer: parts.buyer, agentId: buyerAgentId, say }) };
 }
@@ -4120,7 +4129,7 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say } = {}) {
  */
 function orderOpenHere(buyerAgentId, agent, jobId) {
   if (!maySeal(buyerAgentId) || require('./job-parties').partyOf(DISPATCHER_DIR, 'hired', jobId)) return null;
-  const { sealed } = sealedForCommand(buyerAgentId, agent).parts.buyer;
+  const { sealed } = buyerParts(buyerAgentId, agent).buyer;
   const open = sealed.list().find((h) => h.role === 'buyer' && !h.jobId);
   return open ? `An order that Junction41 can't read went out from here ${new Date(open.at).toISOString()}, and its number never came back. This job could be it, so nothing was paid. Give the same hire command again, with its --request-id if it had one, and pay after that. If you don't want that order any more, take its folder away: ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires', open.ref)}` : null;
 }
