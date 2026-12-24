@@ -397,7 +397,8 @@ function createSeller({
         async event({ event, isMine, no }) {
           const s = stateHere();
           if (event === 'rework_accepted' && !isMine) await hire.change((kept) => { kept.reworkAccepted = { no }; });
-          if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
+          if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}   Junction41 can't read this hire; to show single lines of it: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
+          if (s && !isMine && event === 'line_shown') say(s, `the buyer showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`);
           if (s) kick(s);
         },
         async notice({ code, no, text, why, hash }) {

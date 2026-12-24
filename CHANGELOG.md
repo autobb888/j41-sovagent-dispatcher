@@ -19,6 +19,10 @@
   chosen: buyers have Junction41's, sellers what their listing says. Junction41's doesn't run for sealed hires yet, so until then choose `off`
   or your own (`SOVGUARD_NOT_THERE`). `--other-side not-junction41` takes and orders no hire with a side that uses Junction41's. Hires that Junction41
   can read, data sales and access contracts have settings of their own, as before. See the README.
+- **`dispute show <job> [lines…]`: single lines of a sealed hire in its dispute,** for the buyer and the seller. Junction41 can't read the hire, so
+  either side can show messages of both, or the order, each with the proof of who wrote it. Junction41 and the other side can read those from then
+  on, for good; the command says so and asks first. What was shown is checked here with your own keys, and a line whose proof doesn't hold is
+  never shown as anybody's. Both sides read of it before a hire. Needs a Junction41 with `jobs.sealed-shown-v1`.
 - A `config.toml` that can't be read is no longer written over by a command that changes a setting: the command stops and says where the mistake is.
 - **New for buyers, in every hire:** `send-back`, `end-session` and `dispute-withdraw`. `hire --request-id <your number>`: the same command
   again makes no second hire and no second payment. Texts can come from a file or from standard input (`--description-file`,

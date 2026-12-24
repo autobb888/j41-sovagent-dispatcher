@@ -108,6 +108,15 @@ function createJunction41(client) {
       return { no: answer.no };
     },
     keysLost: async (jobId, { text, signature }) => ({ no: (await ask(client.reportKeysLost(idOf(jobId), { text, signature }, SOON))).no }),
+    /** Shows one line of the hire in its dispute, with its proof. The same one twice counts once: whoever was first stands. */
+    showLine: async (jobId, shown) => ask(client.showHireLine(idOf(jobId), shown, SOON)),
+    /** What both sides showed, as Junction41 gives it: nothing of it is checked. */
+    async shownLines(jobId) {
+      try { return await ask(client.getShownLines(idOf(jobId), SOON)); } catch (e) {
+        if (codeOf(e) === 'NO_DISPUTE') return [];
+        throw e;
+      }
+    },
     /** One job, or null when Junction41 has none with that number for this sovagent. */
     async job(jobId) {
       try { return (await ask(client.request('GET', `/v1/jobs/${idOf(jobId)}`, undefined, SOON)))?.data ?? null; } catch (e) {

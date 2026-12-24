@@ -9,7 +9,7 @@ const path = require('node:path');
 const { HireError, sentenceOf } = require('./errors');
 const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
-const { plain, whoReads } = require('./show');
+const { plain, SHOWN_IN_DISPUTE, whoReads } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { defaultLine } = require('./sovguard-command');
 
@@ -19,7 +19,7 @@ const EVERY_MS = 3000;
 /** What a buyer hears before they order. */
 const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByDefault }) => [
   `  Who reads it: ${whoReads({ isSealed, sovguard })}.`,
-  ...(isSealed ? ['  In a dispute either side can show single messages of it, with the proof of who wrote them.'] : []),
+  ...(isSealed ? [`  ${SHOWN_IN_DISPUTE}`] : []),
   ...(isSovguardOther ? ['  The seller\'s listing says something else about SovGuard than the key that they signed. The key counts.'] : []),
   ...(isFirstByDefault ? [`  ${defaultLine('buying')}`] : []),
 ];
@@ -140,7 +140,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
     },
     async dispute(hire, reason) {
       done(await buyer.openDispute(hire, reason));
-      say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why.`);
+      say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why. To show it and the seller single lines, with the proof of who wrote them: j41-dispatcher dispute show ${hire.jobId}`);
       return result(hire, 'DISPUTED', { status: 'disputed' });
     },
     async withdraw(hire) {

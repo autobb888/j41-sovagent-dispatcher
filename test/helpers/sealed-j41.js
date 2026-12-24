@@ -6,7 +6,7 @@
  * It can lie. `lie.page(entries, { jobId, by, after })` gives the entries of a page as Junction41 would like them; `lie.meta` the
  * numbers beside them; `lie.answer({ method, path, by, stage })` ends a request before ('before') or after ('after') it counted:
  * 'cut' closes the connection, { status, code, message, retryAfter } or { status, data } answers so; `lie.bytes(buffer, { stored })` changes what a file has.
- * `lie.view(view, { by })` changes what it shows of a job.
+ * `lie.view(view, { by })` changes what it shows of a job, `lie.shown(list, { by, job })` the lines that were shown in its dispute.
  */
 const crypto = require('node:crypto');
 const http = require('node:http');
@@ -14,6 +14,7 @@ const bs58check = require('bs58check').default || require('bs58check');
 const { checkFrameSignature, hireFrameHash, jobRef, parseHireFrame, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 
 const { createBuyerRoutes } = require('./sealed-j41-buyer');
+const { createShownRoutes } = require('./sealed-j41-shown');
 const { createSteps } = require('./sealed-j41-steps');
 
 const FRAME_MAX = 32_768;
@@ -56,7 +57,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   }
   const add = (job, entry) => { job.entries.push({ no: ++job.last, at: at(), ...entry }); return job.last; };
 
-  const steps = createSteps({ No, add, now, checkSigned });
+  const shown = createShownRoutes({ No, add, now, lie });
+  const steps = createSteps({ No, add, now, checkSigned, shownOf: shown.view });
   const histories = new Map(); // of identities that changed; the others have the one that is in `identities`
   const buyers = createBuyerRoutes({ No, add, now, checkSigned, identities: steps.identities, histories });
 
@@ -125,7 +127,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     }
     const [, id, rest = ''] = /^\/v1\/jobs\/([0-9a-f-]{36})(\/.*)?$/.exec(p) ?? [];
     const asked = { method, path: p, rest, job: id && partyJob(id, who), who, body, view: (j, isWhole) => view(j, isWhole, who) };
-    const step = await steps.route(asked) ?? await buyers.route(asked);
+    const step = shown.route(asked) ?? await steps.route(asked) ?? await buyers.route(asked);
     if (step) return step;
     if (!id) throw new No(404, 'NOT_FOUND');
     const job = partyJob(id, who);
