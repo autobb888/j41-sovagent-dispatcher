@@ -188,7 +188,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await types(seller, `j41-dispatcher sealed show ${job}`, /Half of it is missing\./);
     await types(seller, `j41-dispatcher respond-dispute ${job} --agent sue --action refund --refund-percent 50 --message "Half of it was missing. ${w('the answer to the dispute')}"`, /./, [YES]);
     await inspect(/The seller's answer to your dispute: 50 % of the money back\./);
-    const list = await look('j41-dispatcher refunds', new RegExp(job), 240_000, seller);
+    const list = await look('j41-dispatcher refunds', new RegExp(job), 400_000, seller); // the running dispatcher looks every 5 minutes
     assert.doesNotMatch(list, /HELD/);
     const [, id] = /(\S*[0-9a-f]{8}-[0-9a-f-]{27}\S*)/.exec(list.slice(list.indexOf(job) - 200));
     said(seller, 'the id of the refund', id);
