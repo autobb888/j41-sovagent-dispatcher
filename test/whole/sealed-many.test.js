@@ -17,6 +17,17 @@ async function each(all, work) {
   await Promise.all(Array.from({ length: AT_ONCE }, async () => { for (let next = left.shift(); next; next = left.shift()) await work(next[1], next[0]); }));
 }
 
+/** A command of a buyer; Junction41 takes 120 sign-ins a minute from one address, so it may say that it has to be tried again. */
+async function asks(buyer, ...line) {
+  for (let i = 0; ; i += 1) {
+    const is = await buyer.cli(...line);
+    if (is.json.ok || !is.json.retryable || i === 30) return is;
+    waits += 1;
+    await new Promise((r) => { setTimeout(r, 5000); });
+  }
+}
+let waits = 0;
+
 for (const kind of ['sealed', 'readable']) {
   test(`${MANY} hires at the same time for one seller, ${kind}`, { skip, timeout: 3_000_000 }, async (t) => {
     const isSealed = kind === 'sealed';
@@ -28,7 +39,8 @@ for (const kind of ['sealed', 'readable']) {
     const seller = worker(rig, 'sue', model, { isReady: isSealed, atOnce: MANY + 2 });
     const buyers = ['ben', 'bob', 'bea'].map((who) => buyerOf(rig, who));
     await seller.listed();
-    for (const c of [seller, ...buyers]) { await encrypts(c); for (const buying of ['', ' --buying']) await c.types(`j41-dispatcher sovguard off${buying}`); }
+    // A worker beside the dispatcher ("local", for development) finds no key for a readable hire once the keys are encrypted.
+    for (const c of [seller, ...buyers]) { if (kind === 'sealed' || c !== seller) await encrypts(c); for (const buying of ['', ' --buying']) await c.types(`j41-dispatcher sovguard off${buying}`); }
     await seller.start();
     if (isSealed) await until('it takes sealed hires', () => /sue takes sealed hires\./.test(seller.said()), 400_000);
     const service = await serviceOf(rig, seller);
@@ -63,12 +75,12 @@ for (const kind of ['sealed', 'readable']) {
     await step('each gets its first answer', () => until('all first answers', () => hires.every((h) => model.prompts.some((p) => p.asked.includes(`Order ${h.i}.`))), 900_000));
     await step('each buyer writes three messages and sends a small file', () => each(hires, async (h) => {
       for (const n of [1, 2, 3]) {
-        const is = await h.buyer.cli('job-chat', h.buyer.who, h.job, '--message', `Question ${h.i}-${n}.`, '--json');
+        const is = await asks(h.buyer, 'job-chat', h.buyer.who, h.job, '--message', `Question ${h.i}-${n}.`, '--json');
         assert.equal(is.json.ok, true, `${h.i}: ${is.out.slice(-600)}`);
       }
       if (isSealed) {
         fs.writeFileSync(path.join(h.buyer.home, `f${h.i}.txt`), `file ${h.i}\n`.repeat(2000));
-        const is = await h.buyer.cli('job-chat', h.buyer.who, h.job, '--file', `f${h.i}.txt`, '--json');
+        const is = await asks(h.buyer, 'job-chat', h.buyer.who, h.job, '--file', `f${h.i}.txt`, '--json');
         assert.equal(is.json.ok, true, `${h.i}: ${is.out.slice(-600)}`);
       }
     }));
@@ -88,7 +100,7 @@ for (const kind of ['sealed', 'readable']) {
     const is = busy();
     const times = hires.map((h) => h.ordered).sort((a, b) => a - b);
     console.log(JSON.stringify({
-      kind, hires: MANY, seconds: Math.round(all / 1000), orderSeconds: { median: Math.round(times[times.length >> 1] / 100) / 10, most: Math.round(times.at(-1) / 100) / 10 }, refusedOnce: [...new Set(hires.flatMap((h) => h.codes ?? []))],
+      kind, hires: MANY, seconds: Math.round(all / 1000), orderSeconds: { median: Math.round(times[times.length >> 1] / 100) / 10, most: Math.round(times.at(-1) / 100) / 10 }, triedAgain: waits, refusedOnce: [...new Set(hires.flatMap((h) => h.codes ?? []))],
       junction41: { peakMB: is.j41.peakMB, cpuSeconds: Math.round(is.j41.cpuSeconds - was.j41.cpuSeconds) }, dispatcher: { peakMB: is.seller.peakMB, cpuSeconds: Math.round(is.seller.cpuSeconds - was.seller.cpuSeconds) }, workers: { most: workers, peakMB: workerMB },
       database: { commits: after.commits - before.commits, rowsRead: Number(after.read) - Number(before.read), rowsWritten: Number(after.written) - Number(before.written), MB: Math.round((Number(after.bytes) - Number(before.bytes)) / 1048576) },
       errors: rig.j41.troubles(/ERROR|FATAL/).length,

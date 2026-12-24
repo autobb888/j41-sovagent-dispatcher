@@ -168,6 +168,16 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
   assert.deepEqual([out.ok, x.broadcasts.length, row.status], [true, 2, 'paid'], JSON.stringify(out));
 });
 
+test('too many commands in a minute: a program hears that it may try the same one again', async (t) => {
+  const x = await createCliScene(t);
+  const { id } = await x.hired();
+  x.front = ({ at }) => (at.includes(' /auth/') ? { status: 429, code: 'RATE_LIMITED' } : undefined);
+  for (const line of [['job-chat', 'one', id, '--message', 'x'], ['inspect', 'one', id], ['pay', 'one', id], ['complete', 'one', id]]) {
+    const { out } = await x.run(line);
+    assert.deepEqual([out.ok, out.retryable], [false, true], `${line[0]}: ${JSON.stringify(out)}`);
+  }
+});
+
 test('inspect says until when the hire runs, as long as it runs', async (t) => {
   const x = await createCliScene(t);
   const { id, job } = await x.hired();

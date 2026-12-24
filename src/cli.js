@@ -4024,7 +4024,8 @@ function buyerAction(code, run) {
         buyerCliFail(args[args.length - 2], e.code, text, { ...at, ...(e.laterMs === undefined && !LATER_CODES.has(e.code) ? {} : { retryable: true }) });
       }
       const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(text);
-      buyerCliFail(args[args.length - 2], m ? m[1] : code, m ? m[2] : text, at);
+      // Too many requests from this address in a minute: refused before anything was done.
+      buyerCliFail(args[args.length - 2], m ? m[1] : code, m ? m[2] : text, { ...at, ...(e?.statusCode === 429 ? { retryable: true } : {}) });
     }
   };
 }
