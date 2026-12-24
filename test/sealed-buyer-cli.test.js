@@ -171,10 +171,12 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
 test('too many commands in a minute: a program hears that it may try the same one again', async (t) => {
   const x = await createCliScene(t);
   const { id } = await x.hired();
-  x.front = ({ at }) => (at.includes(' /auth/') ? { status: 429, code: 'RATE_LIMITED' } : undefined);
-  for (const line of [['job-chat', 'one', id, '--message', 'x'], ['inspect', 'one', id], ['pay', 'one', id], ['complete', 'one', id]]) {
-    const { out } = await x.run(line);
-    assert.deepEqual([out.ok, out.retryable], [false, true], `${line[0]}: ${JSON.stringify(out)}`);
+  for (const step of ['GET /auth/consent/challenge', 'POST /auth/consent/verify']) { // it is asked for a text to sign, and gets the signature
+    x.front = ({ at }) => (at === step ? { status: 429, code: 'RATE_LIMITED' } : undefined);
+    for (const line of [['job-chat', 'one', id, '--message', 'x'], ['inspect', 'one', id], ['pay', 'one', id], ['complete', 'one', id]]) {
+      const { out } = await x.run(line);
+      assert.deepEqual([out.ok, out.retryable], [false, true], `${step}, ${line[0]}: ${JSON.stringify(out)}`);
+    }
   }
 });
 
