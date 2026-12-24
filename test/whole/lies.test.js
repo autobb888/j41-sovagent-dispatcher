@@ -104,14 +104,20 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
     const inFrames = (change) => (is) => { if (at(is, FRAMES)) { const list = is.data.data; const out = change(list); if (out) is.data.data = out; } };
     const isSaid = (what) => (is) => { const all = `${JSON.stringify(is.json)}\n${is.err}`; return what.test(all); };
     await say('please say one'); await answers(1); await rest(3000);
-    await lie('a message of the seller is left out', inFrames((list) => { const of = list.filter((e) => e.frame && e.by === seller.iAddress); const last = of.at(-1); return of.length ? list.filter((e) => e !== last) : null; }), read, null);
+    const newest = (list) => list.filter((e) => e.frame && e.by === seller.iAddress).at(-1);
+    let gone = null;
+    const without = (list) => { gone ??= newest(list)?.no ?? null; return gone === null ? null : list.filter((e) => e.no !== gone); };
+    await lie('a message of the seller is left out', inFrames(without), read, isSaid(/HIRE_ENTRY_MISSING/));
+    // It stays hidden, and the next one comes.
     await say('please say two'); await answers(2); await rest(3000);
-    const shown = await read();
-    console.log(`  after that: ${shown.err.split('\n').filter((l) => /HIRE_/.test(l)).map((l) => l.slice(0, 160)).join(' / ') || 'nothing is said'}`);
+    await lie('it stays out while a later one comes', inFrames(without), read, isSaid(/HIRE_ENTRY_MISSING/));
+    const inAll = async () => (await read()).json.messages.filter((m) => m.by !== 'you' && /please say one/.test(JSON.stringify(m))).length;
+    await until('the hidden one, now that Junction41 gives it', async () => (await inAll()) === 1, 120_000);
     await say('please say three'); await answers(3); await rest(3000);
     await lie('a byte of a message is changed', inFrames((list) => { for (const e of list) if (e.frame && e.by === seller.iAddress) e.frame = `${e.frame.slice(0, -6)}${e.frame.at(-6) === 'A' ? 'B' : 'A'}${e.frame.slice(-5)}`; }), read, isSaid(/HIRE_FRAME/));
     await say('please say four'); await answers(4); await rest(3000);
-    await lie('an event that the seller didn\'t sign', inFrames((list) => { list.push({ no: (list.at(-1)?.no ?? 90) + 1, by: seller.iAddress, at: new Date().toISOString(), event: 'delivered', text: `J41-DELIVER-V2|Ref:x`, signature: 'AAAA' }); }), read, null);
+    await lie('an event that the seller didn\'t sign', inFrames((list) => { list.push({ no: (list.at(-1)?.no ?? 90) + 1, by: seller.iAddress, at: new Date().toISOString(), event: 'delivered', text: `J41-DELIVER-V2|Ref:x`, signature: 'AAAA' }); }), read, isSaid(/HIRE_EVENT_UNPROVEN/));
+    assert.equal((await buyer.cli('inspect', 'ben', job, '--json')).json.status, 'in_progress');
   });
 
   // The seller asks for more, and Junction41 says another sum.
@@ -132,7 +138,9 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
   await step('the work', async () => {
     const accept = () => buyer.cli('complete', 'ben', job, '--yes', '--json');
     await lie('that the work was delivered', inJob((v) => { v.status = 'delivered'; }), accept, (is) => is.json?.ok === false);
-    await rig.passTime(61 * 60_000);
+    const { ends_at: ends } = (await buyer.cli('inspect', 'ben', job, '--json')).json; // money moved it
+    const [{ left }] = await rig.sql('SELECT (extract(epoch FROM $1::timestamptz - rig.now()) * 1000)::float8 AS left', [ends]);
+    await rig.passTime(Math.round(left) + 60_000);
     await until('the work', async () => (await rig.sql('SELECT status FROM jobs WHERE id = $1', [job]))[0].status === 'delivered', 240_000);
     await lie('a delivery of another hire', inJob((v) => { v.sealed.delivery = { ...v.sealed.delivery, text: v.sealed.delivery.text.replace(/[0-9a-f]{64}/, 'b'.repeat(64)) }; }), accept, (is) => is.json?.ok === false);
     await lie('a delivery without the seller\'s signature', inJob((v) => { v.sealed.delivery.signature = v.sealed.accept.signature; }), accept, (is) => is.json?.ok === false);
