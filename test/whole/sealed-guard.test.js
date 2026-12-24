@@ -41,10 +41,10 @@ test('SovGuard goes away and comes back', { skip, timeout: 3_000_000 }, async (t
   await until('it takes sealed hires', () => /sue takes sealed hires\. Junction41's SovGuard/.test(seller.said()), 400_000);
   const service = await serviceOf(rig, seller);
   let n = 0;
-  const order = async (text) => {
+  const order = async (text, { isTaken = true } = {}) => {
     put(buyer, 'order.txt', `${text}\n`);
     const is = await buyer.cli('hire', 'ben', seller.iAddress, '--service', service, '--amount', '1', '--currency', 'VRSCTEST', '--description-file', 'order.txt', '--request-id', `r${n += 1}`, '--yes', '--pay', '--json');
-    assert.equal(is.json.ok, true, JSON.stringify(is.json));
+    if (isTaken) assert.equal(is.json.ok, true, JSON.stringify(is.json)); else assert.equal(is.json.code, 'ACCEPT_PENDING', JSON.stringify(is.json));
     return is.json.jobId;
   };
   const heard = (text) => model.prompts.some((p) => p.asked.includes(text));
@@ -123,12 +123,15 @@ test('SovGuard goes away and comes back', { skip, timeout: 3_000_000 }, async (t
   });
   await step('a pass that SovGuard refuses is no reason to go on, also with on_down = pass', async () => {
     rig.between.change = (is) => { if (/sovguard-pass$/.test(is.path)) { const d = is.data.data ?? is.data; const p = d.pass.split('.'); p[2] = `${p[2][0] === 'A' ? 'B' : 'A'}${p[2].slice(1)}`; d.pass = p.join('.'); } };
-    const second = await order('Translate the second letter, please.');
-    await rest(45_000);
+    const second = await order('Translate the second letter, please.', { isTaken: false }); // the order itself wasn't looked at, so it isn't taken, and nothing is paid
     assert.equal(heard('Translate the second letter'), false);
+    assert.equal((await client.getJob(second)).status, 'requested');
     console.log(`  sealed list says: ${(await listed()).split('\n').filter((l) => l.includes(second)).join(' / ').slice(0, 400)}`);
     rig.between.change = null;
-    await until('with a good pass it goes on', () => heard('Translate the second letter'), 700_000);
+    await until('with a good pass it is taken', async () => (await client.getJob(second)).status === 'accepted', 700_000);
+    const paid = await buyer.cli('pay', 'ben', second, '--yes', '--json');
+    assert.equal(paid.json.ok, true, JSON.stringify(paid.json));
+    await until('the work', () => heard('Translate the second letter'), 240_000);
   });
   await step('an older answer of SovGuard in the place of a new one says nothing', async () => {
     let old = null;
