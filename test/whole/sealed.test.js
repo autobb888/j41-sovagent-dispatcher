@@ -35,7 +35,9 @@ const rest = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const said = (c, line, out, code = 0) => { if (process.env.J41_RIG_SAID) fs.appendFileSync(process.env.J41_RIG_SAID, `\n$ ${c.who}: ${line}   [${code}]\n${out}\n`); };
 async function types(c, line, shows, answers = [], { code = 0, ...more } = {}) {
   const from = Date.now();
-  const is = await c.types(line, answers, more);
+  let is = await c.types(line, answers, more);
+  // On a real chain the change of one payment can be used once it is in a block, and nothing was paid before that.
+  for (let i = 0; process.env.J41_RIG_CHAIN && code === 0 && is.out.includes('No UTXOs available') && i < 30; i += 1) { await rest(10_000); is = await c.types(line, answers, more); }
   if (process.env.J41_RIG_SAID) fs.appendFileSync(process.env.J41_RIG_SAID, `\n$ ${c.who}: ${line}   [${is.code}, ${((Date.now() - from) / 1000).toFixed(1)} s]\n${is.out}`);
   assert.equal(is.code, code, `${line}: ${is.out.slice(-1500)}`);
   for (const what of [shows].flat()) assert.match(is.out, what, line);
