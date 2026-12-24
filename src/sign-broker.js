@@ -92,7 +92,7 @@ function buildBrokeredMessage(job, request, now = Math.floor(Date.now() / 1000))
       if (!['refund', 'rework', 'rejected'].includes(action)) {
         throw new BrokerPolicyError('BAD_ACTION', `Invalid dispute action: ${action}`);
       }
-      const message = buildDisputeRespondMessage({ jobHash: job.jobHash, action, timestamp });
+      const message = buildDisputeRespondMessage({ jobHash: job.jobHash, action, timestamp, isSealed: !!job.sealed });
       return { message, timestamp };
     }
     default:

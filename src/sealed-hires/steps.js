@@ -8,6 +8,7 @@
  * its words. A crash at any point is gone on with from what is written there, and each part is made so that it counts once.
  */
 const { buildDeliver, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { buildDisputeRespondMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
 
@@ -129,7 +130,7 @@ function createSteps({ client, sign, book, now, more = () => ({}) }) {
   const MORE = more({ signed, stepOf, viewOf });
 
   /** The whole number of the job, as Junction41 wants it in a sealed hire: with it each side can prove what was answered for which hire. */
-  const respondText = ({ ref, action, ts }) => `J41-DISPUTE-RESPOND|Job:${ref}|Action:${action}|Ts:${ts}`;
+  const respondText = ({ ref, action, ts }) => buildDisputeRespondMessage({ jobHash: ref, action, timestamp: ts, isSealed: true });
   async function respond({ ref, jobId, action, refundPercent, reworkCost, timestamp, signature }) {
     await book.answered(ref, { action, refundPercent, reworkCost }); // before it goes: a refund is held against it
     await client().request('POST', `/v1/jobs/${jobId}/dispute/respond`, {

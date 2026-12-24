@@ -271,3 +271,13 @@ test('legacy path still classifies contention as uncounted', async () => {
   assert.strictEqual(isDeadLettered(state._inboxFailures, 'r1'), false,
     'even on an old SDK, contention must not burn the budget');
 });
+
+test('a receipt that was written without a look at what stands there is said in one line, and is no failure', async (t) => {
+  const state = makeState();
+  const lines = [];
+  t.mock.method(console, 'warn', (line) => { lines.push(line); });
+  const { agent } = makeAgent({ ...emptyResult(), txid: 'tx1', acked: ['j1', 'j2'], uncheckedReceipts: [{ id: 'j1', reason: 'no answer\u001b[2J in 15 s' }, { id: 'j2', reason: 'no answer' }] });
+  await processInboxForAgent(agent, AGENT, [item('j1', 'job_record'), item('j2', 'job_record')], state, DEPS);
+  assert.deepEqual(lines, ['[Inbox] agent-1: wrote 2 receipt(s) without knowing whether they were on the identity already (no answer [2J in 15 s). At worst one stands there twice, for one more fee.']);
+  assert.strictEqual(state._inboxFailures.size, 0);
+});

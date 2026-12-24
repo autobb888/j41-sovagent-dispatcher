@@ -8,7 +8,7 @@
  */
 const { randomUUID } = require('node:crypto');
 const { buildDispute, hireAmount, jobRef, parseDeliver, parseDispute, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { buildCompleteMessage } = require('@junction41/sovagent-sdk');
+const { buildCompleteMessage, buildDisputeWithdrawMessage, buildReworkAcceptMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { heldError } = require('./look-at');
 const { fateOf, partsOf } = require('./junction41');
@@ -20,8 +20,8 @@ const tsOf = (text) => Number(/\|Ts:(\d+)(?:\||$)/.exec(text)[1]);
 /** The signed words of each step, with the whole number of the hire: so each side can prove later for which hire it was. */
 const TEXT = {
   complete: (ref) => (ts) => buildCompleteMessage(ref, ts),
-  withdraw: (ref) => (ts) => `J41-DISPUTE-WITHDRAW|Job:${ref}|Ts:${ts}`,
-  rework_accept: (ref) => (ts) => `J41-REWORK-ACCEPT|Job:${ref}|Ts:${ts}`,
+  withdraw: (ref) => (ts) => buildDisputeWithdrawMessage(ref, ts),
+  rework_accept: (ref) => (ts) => buildReworkAcceptMessage({ jobHash: ref, timestamp: ts, isSealed: true }),
 };
 
 /** Where each step is possible, and which states say that it counted although the answer to it was lost. */

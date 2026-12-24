@@ -19309,6 +19309,9 @@ async function processInboxForAgent(agent, agentInfo, pending, state, deps = {})
   for (const id of res.acked) clearInboxFailure(state._inboxFailures, id);
   for (const id of res.alreadyDone) clearInboxFailure(state._inboxFailures, id);
   for (const r of res.rejected) noteFailure(r.id, r.type, r.error);
+  if (res.uncheckedReceipts?.length) {
+    console.warn(`[Inbox] ${agentInfo.id}: wrote ${res.uncheckedReceipts.length} receipt(s) without knowing whether they were on the identity already (${untrusted(res.uncheckedReceipts[0].reason, 200)}). At worst one stands there twice, for one more fee.`);
+  }
   for (const d of res.deferred) {
     console.log(`[Inbox] ⏭ ${d.type} ${String(d.id).substring(0, 8)} deferred (uncounted): ${d.reason}`);
   }

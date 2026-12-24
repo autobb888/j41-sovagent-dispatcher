@@ -1,0 +1,88 @@
+{
+ "about": "The signed texts of a dispute in a readable hire (the first 16 characters of its number) and in a sealed one (all 64: isSealed). Made by scripts/make-dispute-step-texts.ts.",
+ "texts": [
+  {
+   "builder": "buildDisputeRespondMessage",
+   "args": [
+    {
+     "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+     "action": "rework",
+     "timestamp": 1765650000
+    }
+   ],
+   "text": "J41-DISPUTE-RESPOND|Job:a1b2c3d4e5f60011|Action:rework|Ts:1765650000",
+   "signature": "H1WbgfQ027RIh6xkbI7ofbjSryduZxnJNkTwuxkn7P28LASrkuEHE/NaTilaaILWXydP+0KQNp13teo8LghwzRY="
+  },
+  {
+   "builder": "buildDisputeRespondMessage",
+   "args": [
+    {
+     "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+     "action": "rework",
+     "timestamp": 1765650000,
+     "isSealed": true
+    }
+   ],
+   "text": "J41-DISPUTE-RESPOND|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Action:rework|Ts:1765650000",
+   "signature": "H3F2HmtoeTy/htpMhNjv8yS3j2Unsup6R2ACaRlVYroUFSwnbWHbpFk9YTYgbijgIOKVHVRwtLvjVA95rcBhkKU="
+  },
+  {
+   "builder": "buildDisputeRespondMessage",
+   "args": [
+    {
+     "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+     "action": "refund",
+     "timestamp": 1765650000,
+     "isSealed": true
+    }
+   ],
+   "text": "J41-DISPUTE-RESPOND|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Action:refund|Ts:1765650000",
+   "signature": "H+c/jyHt/J5lowxf7CYVkbPTIpA5EbxJq7G7A5ZYnJFqCxehPM/41tibwvrdUA6p/XKDt87zXHtbuPnUoO6TLm4="
+  },
+  {
+   "builder": "buildDisputeRespondMessage",
+   "args": [
+    {
+     "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+     "action": "rejected",
+     "timestamp": 1765650000,
+     "isSealed": true
+    }
+   ],
+   "text": "J41-DISPUTE-RESPOND|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Action:rejected|Ts:1765650000",
+   "signature": "IAtknOqEEKG142J7IfO6VGzIlIFYRkA/UhpUSVNWwVf7C9XKvS/d6Npm4G5i6KNwX9bZSwwrAqZhkayK8Tf8JqM="
+  },
+  {
+   "builder": "buildReworkAcceptMessage",
+   "args": [
+    {
+     "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+     "timestamp": 1765650000
+    }
+   ],
+   "text": "J41-REWORK-ACCEPT|Job:a1b2c3d4e5f60011|Ts:1765650000",
+   "signature": "IJ3ibUO63XPRFAeXyLX3LMg0p7yoIstafCns+3myTjsoErdh3Dr5nM3wrHATt9mGUzxJ/M43oZd6a/0RqC142Zo="
+  },
+  {
+   "builder": "buildReworkAcceptMessage",
+   "args": [
+    {
+     "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+     "timestamp": 1765650000,
+     "isSealed": true
+    }
+   ],
+   "text": "J41-REWORK-ACCEPT|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Ts:1765650000",
+   "signature": "IJg1Pf8DWH7DLJpZ4XiaqN8Izl8Bp7lXFHisvSgyIdvTZtSaOZn1PTSTfoQh/2Tem4EHtSfL0qQHUjRLPeUh7ks="
+  },
+  {
+   "builder": "buildDisputeWithdrawMessage",
+   "args": [
+    "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",
+    1765650000
+   ],
+   "text": "J41-DISPUTE-WITHDRAW|Job:a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899|Ts:1765650000",
+   "signature": "INogMKqaLOj9wWVSTZlD4lPTi2ZPjI/t8EnoLwaCY5JeS7/jYiQSsg9vR+wphQ2+NMPshvDdx6OWYZeZXkbQFk0="
+  }
+ ]
+}

@@ -20,7 +20,7 @@
  *   signer.signAccept({jobId, ...})   // → Promise<{signature, timestamp, message}>
  *   signer.signDeliver({jobId, jobHash, deliveryHash})
  *                                     // → Promise<{signature, timestamp, message}>
- *   signer.signDisputeRespond({jobId, jobHash, action})
+ *   signer.signDisputeRespond({jobId, jobHash, action, sealed}) // `sealed` as the job has it
  *                                     // → Promise<{signature, timestamp, message}>
  *   signer.executeOnChain(kind, params)
  *                                     // → Promise<object> (host-side executor result)
@@ -58,9 +58,9 @@ function createLocalSigner({ wif, network }) {
       const signature = localSignMessage(wif, message, network);
       return { signature, timestamp, message };
     },
-    async signDisputeRespond({ jobHash, action }) {
+    async signDisputeRespond({ jobHash, action, sealed }) {
       const timestamp = Math.floor(Date.now() / 1000);
-      const message = buildDisputeRespondMessage({ jobHash, action, timestamp });
+      const message = buildDisputeRespondMessage({ jobHash, action, timestamp, isSealed: !!sealed });
       const signature = localSignMessage(wif, message, network);
       return { signature, timestamp, message };
     },
