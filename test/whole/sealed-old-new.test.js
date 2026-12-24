@@ -149,7 +149,9 @@ test('the version before and this one, the MCP server, a day away, and lost fold
       console.log(`  the old one says: ${log.split('\n').filter((l) => l.includes(row.id.slice(0, 8))).slice(-3).join(' / ').slice(0, 500)}`);
     } finally { p.kill('SIGTERM'); await new Promise((r) => { p.on('exit', r); }); }
     await newSeller.start();
-    await until('the new one takes it after all', () => heard('Who takes this one?') || rig.sql("SELECT status FROM jobs ORDER BY created_at DESC LIMIT 1").then(([r]) => r.status !== 'requested'), 300_000);
+    const latest = async () => (await rig.sql('SELECT status FROM jobs ORDER BY created_at DESC LIMIT 1'))[0].status;
+    await until('the new one takes it after all', async () => (await latest()) !== 'requested', 300_000);
+    assert.equal(await latest(), 'accepted');
   });
 
   if (MCP) {
