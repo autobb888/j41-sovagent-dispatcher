@@ -41,6 +41,21 @@ test('before the order: one line about who can read it', () => {
   assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41' }, isFirstByDefault: true }), /Junction41's server checks it, and can read it then\. Not wanted: j41-dispatcher sovguard off --buying/);
 });
 
+test('the answer to a dispute is told as the seller\'s only where they signed it', async (t) => {
+  const { s, hire, job } = await hired(t);
+  await s.worker.desk.deliver({ text: 'Here it is.' });
+  await s.me.openDispute(hire, 'Half of it is missing.');
+  await s.program.poll();
+  await answerDispute({ seller: s.program.seller, job: await s.program.core.junction41().job(job.id), words: 'You are right.', action: 'refund', refundPercent: 40 });
+  await s.commands.state(hire);
+  assert.match(s.said.join('\n'), /The seller's answer to your dispute: 40 % of the money back\./);
+  s.said.length = 0;
+  job.dispute.refund_percent = 10;
+  await s.commands.state(hire);
+  assert.match(s.said.join('\n'), /isn't what the seller wrote to you[^]*What Junction41 shows as their answer: 10 % of the money back\./);
+  assert.doesNotMatch(s.said.join('\n'), /The seller's answer to your dispute/);
+});
+
 test('job-chat before the hire is paid: the words go, the file waits here and goes by itself after that', async (t) => {
   const { s, hire, job } = await hired(t);
   job.status = 'accepted';
