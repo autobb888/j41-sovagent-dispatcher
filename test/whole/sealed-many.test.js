@@ -8,7 +8,6 @@ const { createRig, canRun } = require('./rig');
 const { standInModel, worker, buyerOf, encrypts, serviceOf, step, until } = require('./sealed-scene');
 
 const skip = !canRun() && 'no built Junction41 (README.md)';
-const MANY = Number(process.env.J41_RIG_MANY || 30);
 const AT_ONCE = 5; // commands of the buyers, each its own program
 
 /** Runs `work` for each of `all`, `AT_ONCE` at a time. */
@@ -28,7 +27,7 @@ async function asks(buyer, ...line) {
 }
 let waits = 0;
 
-for (const kind of ['sealed', 'readable']) {
+for (const [kind, MANY] of [['sealed', 30], ['readable', 24]]) { // Junction41 lets a user have 25 chat connections, and each readable hire's worker has one
   test(`${MANY} hires at the same time for one seller, ${kind}`, { skip, timeout: 3_000_000 }, async (t) => {
     const isSealed = kind === 'sealed';
     const model = await standInModel();
