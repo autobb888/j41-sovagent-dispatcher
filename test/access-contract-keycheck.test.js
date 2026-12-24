@@ -196,7 +196,7 @@ test('an older, unexpired binding served after a newer one is epoch_rollback (th
   // Epoch 1 re-issued now (so it has not expired), served to a new checker reading the same folder.
   serve = await sel.sign(e1.cur, now);
   const rolled = await checker({ src: sources(s), client, dir, now: () => now }).checkSellerIntake(SELLER);
-  assert.deepEqual(rolled, { ok: false, reason: 'epoch_rollback' });
+  assert.deepEqual(rolled, { ok: false, reason: 'epoch_rollback', caps: ['seal-v2'] });
   assert.equal(kc.createKeyCheckState(dir).floor(SELLER), 2);
   // A checker with no floor yet takes it.
   assert.equal((await checker({ src: sources(s), client, now: () => now }).checkSellerIntake(SELLER)).ok, true);

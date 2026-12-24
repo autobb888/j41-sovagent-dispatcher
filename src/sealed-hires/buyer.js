@@ -1,0 +1,124 @@
+'use strict';
+/**
+ * One sovagent's sealed hires, as the buyer. The commands, the running dispatcher and other programs on this computer all call these
+ * functions. What they give is plain data or a hire (hire.js), and what they refuse is a HireError with a fixed code.
+ *
+ *   plan(wish) → order()          asks the seller's two sources, then orders (buyer-order.js)
+ *   find(jobId, job), view(hire)  the hire behind a job, and its job as it is now
+ *   payable(hire)                 the look at everything before money goes; `paying(hire)` is Junction41's client with that in it
+ *   state(hire, job)              how it stands: accepted, delivered, asked, disputed, lost (buyer-read.js)
+ *   delivery, dispute, catchUp    one of these, with its words
+ *   say, sendFiles, note          (buyer-steps.js)
+ *   sendBack, accept, end, dispute…, withdraw, acceptRework, cancel, askMore, agree
+ *   withoutKeys                   what is left where the hire's keys are gone
+ *   handlers, goOn                for the running dispatcher: what comes, and what waits
+ */
+const { createKeyChecker, j41Source } = require('../access-contract-keycheck');
+const { createRequests } = require('../hire-requests');
+const { createSealedBuyerSigner } = require('../sign-broker');
+const { createAsks } = require('./asks');
+const { createOrders } = require('./buyer-order');
+const { createReading } = require('./buyer-read');
+const { buyerDo, createBuyerSteps } = require('./buyer-steps');
+const { HireError, codeOf, sentenceOf } = require('./errors');
+const { isAmount } = require('./order-check');
+const { createKnownSellers, createSellerSays } = require('./seller-says');
+const { createSteps } = require('./steps');
+
+/** @param {object} o - see createOrders; also `log` */
+function createBuyer(o) {
+  const { sealed, client, sign, checkSigned, log, now = Date.now } = o;
+  const { me } = sealed;
+  const orders = createOrders(o);
+  const steps = createSteps({ client, sign, now, more: buyerDo(client) });
+  const asks = createAsks({ client, now, mayExtend: () => 'no' });
+  const reading = createReading({ orders, asks, steps, checkSigned, log });
+  const { dispute: open, ...does } = createBuyerSteps({ me, orders, reading, steps, client, sign, now });
+  const told = new Map(); // hire -> what was said of it last
+
+  /** Is the bill for a rework the one that was agreed to? */
+  function checkRework(hire, { reworkInvoice: bill }) {
+    if (bill && !(hire.kept().rework?.cost && isAmount(bill.amount, hire.kept().rework.cost))) throw new HireError('HIRE_AMOUNT_DIFFERS');
+  }
+
+  /**
+   * Junction41's client for the ways of paying that every hire goes. Each look at this job is the look before money goes, and a request for
+   * more goes with its reason in the hire. `text` is that reason, `id` the caller's number for it.
+   */
+  const paying = (hire, { text, tokens = null, id } = {}) => new Proxy(client(), {
+    get(is, name) {
+      if (name === 'getJob') return async (jobId) => {
+        if (jobId !== hire.jobId) throw new HireError('HIRE_OTHER_JOB');
+        const job = await orders.payable(hire);
+        checkRework(hire, job);
+        return job;
+      };
+      // One from here that isn't known here was asked for by somebody else.
+      if (name === 'getExtensions') return async (jobId) => {
+        const mine = Object.values(hire.kept().steps ?? {}).map((s) => s.rowId);
+        return (await is.getExtensions(jobId)).filter((r) => r?.requester !== me.iAddress || mine.includes(r.id));
+      };
+      if (name === 'requestExtension') return async (jobId, amount) => {
+        const asked = await does.askMore(hire, { amount, tokens, text, id });
+        if (!asked.isDone) throw new HireError('HIRE_STEP_LATER', { why: asked.why, laterMs: asked.laterMs ?? undefined });
+        return { id: asked.rowId, amount: String(amount), status: 'pending' };
+      };
+      const value = Reflect.get(is, name, is);
+      return typeof value === 'function' ? value.bind(is) : value;
+    },
+  });
+
+  return {
+    me,
+    sealed,
+    ...orders,
+    ...reading,
+    ...does,
+    openDispute: open,
+    paying,
+    /** The extension that was asked for with this number of the caller's, or null. */
+    askedAs: (hire, id) => hire.kept().steps?.[id]?.rowId ?? null,
+    asks: (hire) => asks.open(hire),
+    /** Yes to what the seller asks for. Gives what is paid for it, see asks.js. */
+    agree: (hire, rowId) => asks.agree(hire, rowId),
+    /** No to it. */
+    decline: (hire, rowId) => asks.decide(hire, rowId, false),
+    waiting: (hire) => steps.open(hire),
+
+    /** A job of a list: what waits here goes on, and the seller's answer is checked as soon as it is there. */
+    async goOn(job) {
+      if (!job?.sealed || job.buyerVerusId !== me.iAddress || typeof job.jobHash !== 'string') return;
+      let is = null;
+      try {
+        const hire = await orders.find(job.id, job);
+        if (!hire) return;
+        if (!hire.isAccepted && job.sealed.accepted) await orders.look(hire, await orders.view(hire));
+        await steps.goOn(hire, job.status);
+      } catch (e) { is = e; }
+      const code = is && codeOf(is);
+      if (code && code !== told.get(job.jobHash)) log(`[HIRE] ${job.id} (bought by ${me.id}) ${code}: ${sentenceOf(is)}`);
+      told.set(job.jobHash, code);
+    },
+  };
+}
+
+/**
+ * The buyer of one sovagent, over its folder.
+ * @param {object} o
+ * @param {object} o.sealed - createSealedHires of this sovagent
+ * @param {object} o.key - its key (sign-broker.js)
+ * @param {string} o.dir - its folder
+ * @param {() => object} o.node - the Verus node of [chain]
+ * @param {string} o.sellersIn - the dispatcher's folder: who takes sealed hires is known for all of its sovagents
+ * @param {() => 'j41'|null} [o.sovguard] - what reads what comes in here (task 6a)
+ */
+function buyerFor({ sealed, key, dir, network, node, client, checkSigned, sellersIn, noteSeller, sovguard = () => null, log, now }) {
+  const known = createKnownSellers({ dir: sellersIn });
+  const checkerFor = (state) => createKeyChecker({ j41: j41Source(client()), chainvue: node(), client: client(), state, network, now: () => Math.floor(now() / 1000) });
+  return createBuyer({
+    sealed, client, checkSigned, sovguard, noteSeller, log, now, requests: createRequests(dir), sign: createSealedBuyerSigner({ key, buyer: sealed.me.iAddress }).signMessage,
+    sellerSays: createSellerSays({ network, node, client, known, checkerFor, now }),
+  });
+}
+
+module.exports = { createBuyer, buyerFor };

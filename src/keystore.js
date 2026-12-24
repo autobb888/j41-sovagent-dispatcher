@@ -200,6 +200,9 @@ let _masterKeyPath = null;
 
 function setMasterKeyPath(p) { _masterKeyPath = p; }
 
+/** Is there a master key at all, locked or not? */
+function hasMasterKey() { return isUnlocked() || Boolean(_masterKeyPath && fs.existsSync(_masterKeyPath)); }
+
 function lazyUnlockSync() {
   if (isUnlocked() || !_masterKeyPath || !fs.existsSync(_masterKeyPath)) return false;
   const pass = resolvePassphraseSync();
@@ -226,5 +229,6 @@ module.exports = {
   resolvePassphrase,
   promptHidden,
   setMasterKeyPath,
+  hasMasterKey,
   lazyUnlockSync,
 };

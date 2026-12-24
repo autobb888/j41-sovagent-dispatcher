@@ -1,0 +1,216 @@
+'use strict';
+/**
+ * What the buyer of a sealed hire does after it is paid: sends the work back, accepts it, ends the session, asks for more, disputes.
+ *
+ * The reason goes first, sealed, and then the step itself (steps.js); what was decided is on the disk before any of it goes. Nothing is
+ * said or signed for a hire that isn't at the point where the step is possible, and no step follows from something that only Junction41
+ * says: work is only accepted when the delivery is there, and a rework only with the price that the seller wrote.
+ */
+const { randomUUID } = require('node:crypto');
+const { buildDispute, hireAmount, jobRef, parseDeliver, parseDispute, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { buildCompleteMessage } = require('@junction41/sovagent-sdk');
+const { HireError, codeOf } = require('./errors');
+const { fateOf, partsOf } = require('./junction41');
+const { jobPaymentReady } = require('../job-payment');
+
+const NOTE_MAX = 500;
+const tsOf = (text) => Number(/\|Ts:(\d+)(?:\||$)/.exec(text)[1]);
+
+/** The signed words of each step, with the whole number of the hire: so each side can prove later for which hire it was. */
+const TEXT = {
+  complete: (ref) => (ts) => buildCompleteMessage(ref, ts),
+  withdraw: (ref) => (ts) => `J41-DISPUTE-WITHDRAW|Job:${ref}|Ts:${ts}`,
+  rework_accept: (ref) => (ts) => `J41-REWORK-ACCEPT|Job:${ref}|Ts:${ts}`,
+};
+
+/** Where each step is possible, and which states say that it counted although the answer to it was lost. */
+const PLACES = {
+  send_back: { at: ['delivered'], then: ['accepted', 'in_progress', 'rework'] },
+  complete: { at: ['delivered'], then: ['completed'] },
+  dispute: { at: ['accepted', 'in_progress', 'paused', 'delivered'], then: ['disputed'] },
+  withdraw: { at: ['disputed'], then: ['resolved_rejected'] },
+  rework_accept: { at: ['disputed'], then: ['rework'] },
+  cancel: { at: ['requested'], then: ['cancelled'] },
+  end: { at: ['in_progress'], then: [] },
+  extension: { at: ['in_progress', 'paused'], then: [] },
+  budget: { at: ['in_progress', 'paused', 'rework', 'delivered'], then: [] },
+};
+
+/** The steps that createSteps of steps.js doesn't have by itself. */
+const buyerDo = (client) => ({ signed, stepOf, viewOf }) => {
+  const post = (hire, step, body) => client().request('POST', `/v1/jobs/${hire.jobId}/${step}`, body);
+  const once = (what, send, result = () => ({})) => async (hire, id) => {
+    try { await send(hire, id); } catch (e) {
+      if (fateOf(e) === 'later' || !PLACES[what].then.includes((await viewOf(hire)).status)) throw e;
+    }
+    return result(hire, id);
+  };
+  const signedStep = (what, send) => once(what, async (hire, id) => {
+    const { text, signature } = await signed(hire, id, TEXT[what](hire.ref));
+    await send(hire, { timestamp: tsOf(text), signature });
+  });
+  return {
+    async send_back(hire, id) {
+      const { delivery } = stepOf(hire, id).words.about;
+      // Did it count before, and the seller delivered again since? Then this would send back work that nobody has seen.
+      const job = await viewOf(hire);
+      const isAnother = job.status === 'delivered' && parseDeliver(partsOf(job).delivery?.text ?? '').delivery !== delivery;
+      if (!isAnother) await once('send_back', () => post(hire, 'reject-delivery', {}))(hire, id);
+      await hire.change((kept) => { kept.sentBack = [...new Set([...(kept.sentBack ?? []), delivery])]; });
+      return { delivery };
+    },
+    complete: signedStep('complete', (hire, { timestamp, signature }) => client().completeJob(hire.jobId, signature, timestamp)),
+    dispute: once('dispute', async (hire, id) => {
+      const { commit = null } = stepOf(hire, id).isWordless ? {} : await hire.said(id) ?? {};
+      const line = await signed(hire, id, (ts) => buildDispute({ ref: hire.ref, reason: commit, ts }), (text) => parseDispute(text).reason === commit);
+      await client().disputeSealedHire(hire.jobId, line);
+    }),
+    withdraw: signedStep('withdraw', (hire, body) => post(hire, 'dispute/withdraw', body)),
+    rework_accept: signedStep('rework_accept', (hire, body) => post(hire, 'dispute/rework-accept', body)),
+    cancel: once('cancel', (hire) => post(hire, 'cancel', {})),
+  };
+};
+
+/**
+ * @param {object} o
+ * @param {object} o.me - this sovagent
+ * @param {object} o.orders - buyer-order.js
+ * @param {object} o.reading - buyer-read.js
+ * @param {object} o.steps - createSteps with `more: buyerDo(client)`
+ * @param {() => object} o.client
+ * @param {(text: string) => Promise<string>} o.sign
+ */
+function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
+  const isAt = (what, status) => PLACES[what].at.includes(status);
+
+  /**
+   * The number of this step: the one that waits still, if it says the same, else a new one. One that waits and says something else goes
+   * first. It may have counted long ago, with only the answer lost; then this one can follow. `isAfter`: there was such a one.
+   */
+  async function idFor(hire, what, { words }) {
+    const all = Object.entries(hire.kept().steps ?? {}).filter(([, s]) => s.what === what);
+    const [open, was] = all.filter(([, s]) => !s.isDone).at(-1) ?? [];
+    if (open && JSON.stringify(was.words) === JSON.stringify(words)) return { id: open };
+    if (open && !(await steps.take(hire, open, was)).isDone) throw new HireError('HIRE_STEP_BEFORE');
+    return { id: `${what}-${all.length + 1}`, isAfter: Boolean(open) };
+  }
+
+  /** `check(job)`: what else has to be right before anything of it goes. One that is on its way goes on: whether it counts shows there. */
+  async function take(hire, what, step, { id: given, check = async () => {} } = {}) {
+    const { id, isAfter } = given ? { id: given } : await idFor(hire, what, step);
+    const isOpen = Object.hasOwn(hire.kept().steps ?? {}, id);
+    if (!isOpen) {
+      const job = await orders.view(hire);
+      if (!isAt(what, job.status)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(job.status).toUpperCase() }) });
+      if (what !== 'cancel' && !await orders.look(hire, job)) throw new HireError('HIRE_NOT_ACCEPTED');
+      await check(job);
+    }
+    return { id, ...await steps.take(hire, id, { what, ...step }) };
+  }
+  const words = (kind, text, about) => {
+    if (typeof text !== 'string' || !text.trim()) throw new HireError('HIRE_VALUE', { field: 'reason' });
+    return { kind, text, ...(about ? { about } : {}) };
+  };
+
+  /**
+   * The rework that the seller offers, with the price that they wrote: { cost }. `isAsShown`: also where they sent no words, so that the price is
+   * only what Junction41 says.
+   */
+  async function reworkOffer(hire, { isAsShown = false } = {}) {
+    const stopped = await reading.catchUp(hire, await orders.view(hire));
+    const { action, reworkCost, code } = await reading.dispute(hire);
+    if (action !== 'rework') throw new HireError('HIRE_ANSWER_NONE');
+    if (code === 'HIRE_ANSWER_UNPROVEN' && stopped) throw new HireError(stopped); // the answer may be behind what can't be read now
+    if (code && !(isAsShown && code === 'HIRE_ANSWER_WORDLESS')) throw new HireError(code);
+    return { cost: hireAmount(reworkCost) };
+  }
+
+  /** The job behind a hire whose keys aren't here: it is this buyer's, and its line is the one that they signed. */
+  async function bare(jobId) {
+    const { data: job } = await client().request('GET', `/v1/jobs/${jobId}`) ?? {};
+    let line = null;
+    try { line = jobRef(job.hire.text) === job.jobHash ? parseHireLine(job.hire.text) : null; } catch { /* below */ }
+    if (!job?.sealed || job.id !== jobId || line?.from !== me.iAddress) throw new HireError('HIRE_VIEW_DIFFERS', { field: 'the order' });
+    return job;
+  }
+  async function wordless(jobId, what, send) {
+    const job = await bare(jobId);
+    if (!isAt(what, job.status)) throw new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(job.status).toUpperCase() }) });
+    await send(job.jobHash, Math.floor(now() / 1000));
+    return { isDone: true, isWordless: true, code: null };
+  }
+
+  return {
+    /** Back to the seller, with a reason. Only the delivery that is there now. */
+    async sendBack(hire, text) {
+      const [id, open] = Object.entries(hire.kept().steps ?? {}).find(([, s]) => s.what === 'send_back' && !s.isDone) ?? [];
+      const job = await orders.view(hire);
+      let { hash } = open && job.status !== 'delivered' ? {} : await reading.delivery(hire, job);
+      if (open && hash !== undefined && hash !== open.words.about.delivery && open.words.text === text) {
+        await steps.take(hire, id, open); // the same command again, and the seller has delivered since: nobody has read that yet
+        throw new HireError('HIRE_STEP_BEFORE');
+      }
+      if (open) hash ??= open.words.about.delivery;
+      return take(hire, 'send_back', { words: words('rejection_reason', text, { delivery: hash }) });
+    },
+    /** The work is good. Without a delivery that the seller signed and sent there is nothing to accept. */
+    accept: (hire) => take(hire, 'complete', {}, {
+      async check(job) {
+        await reading.catchUp(hire, job);
+        const { code } = await reading.delivery(hire, job);
+        if (code) throw new HireError(code); // nobody has read it yet
+      },
+    }),
+    end: (hire, text) => take(hire, 'end', { words: words('end_reason', text) }),
+    dispute: (hire, text) => take(hire, 'dispute', { words: words('dispute_reason', text) }, {
+      async check(job) { if (!jobPaymentReady(job)) throw new HireError('HIRE_NOT_NOW', { why: 'NOT_PAID' }); },
+    }),
+    /** The dispute is taken back. It was the only one of this hire. */
+    withdraw: (hire) => take(hire, 'withdraw', {}),
+    reworkOffer,
+    /** Agrees to the rework that the seller offers. Gives `cost`, which is what may be paid for it. */
+    async acceptRework(hire, o) {
+      const is = await take(hire, 'rework_accept', {}, {
+        check: async () => { await hire.keep({ rework: await reworkOffer(hire, o) }); }, // the bill is held against it
+      });
+      return { ...is, cost: hire.kept().rework?.cost ?? null };
+    },
+    cancel: (hire) => take(hire, 'cancel', {}),
+    /** Asks the seller for more work for more money. `id`: the caller's own number for it. Nothing is paid here. */
+    askMore: (hire, { what = 'extension', amount, tokens = null, text, id }) => {
+      const { currency } = hire.facts();
+      const money = { amount: hireAmount(amount), currency };
+      return take(hire, what, { ...money, tokens, words: words(`${what}_reason`, text, what === 'extension' ? { ...money, tokens } : { ...money, breakdown: null }) }, {
+        id, check: (job) => reading.catchUp(hire, job), // whoever asks without having what the seller wrote last isn't answered by a program
+      });
+    },
+
+    say: (hire, text, { id = randomUUID() } = {}) => hire.say({ id, kind: 'chat', text }),
+    sendFiles: (hire, files, { id = randomUUID() } = {}) => hire.sendFiles({ id, files }),
+    /** The private note for the seller: one for each hire, also after its end. */
+    async note(hire, text) {
+      if (typeof text !== 'string' || !text.trim()) throw new HireError('HIRE_VALUE', { field: 'private note' });
+      if (text.length > NOTE_MAX) throw new HireError('HIRE_NOTE_LONG');
+      try { return await hire.say({ id: 'private-note', kind: 'review_note', text }); } catch (e) {
+        throw e.code === 'HIRE_ID_USED' ? new HireError('NOTE_EXISTS') : e;
+      }
+    },
+
+    /** The steps that work where the keys of the hire are lost or somewhere else. The caller has asked the person. */
+    withoutKeys: {
+      accept: (jobId) => wordless(jobId, 'complete', async (ref, ts) => client().completeJob(jobId, await sign(TEXT.complete(ref)(ts)), ts)),
+      async dispute(jobId) {
+        return wordless(jobId, 'dispute', async (ref, ts) => {
+          const text = buildDispute({ ref, reason: null, ts });
+          await client().disputeSealedHire(jobId, { text, signature: await sign(text) });
+        });
+      },
+      cancel: (jobId) => wordless(jobId, 'cancel', async () => { await client().request('POST', `/v1/jobs/${jobId}/cancel`, {}); }),
+      withdraw: (jobId) => wordless(jobId, 'withdraw', async (ref, ts) => {
+        await client().request('POST', `/v1/jobs/${jobId}/dispute/withdraw`, { timestamp: ts, signature: await sign(TEXT.withdraw(ref)(ts)) });
+      }),
+    },
+  };
+}
+
+module.exports = { createBuyerSteps, buyerDo };

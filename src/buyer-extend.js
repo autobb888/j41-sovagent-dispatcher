@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid } = require('./hire-pay');
+const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
 const { makeFolder, replace } = require('./disk-files');
@@ -141,11 +142,12 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
  * Request an extension and pay it. Each extension has one payment note in `notesDir` (this job's own folder), so a
  * payment that was cut off is finished by the next run, which then asks for no second extension. Nothing is paid before
  * the seller approved: Junction41 takes no report of it. `stamps` is the wallet's stamp { load, save, clear, lockPath }.
- * What is paid is the amount asked for here, whatever an answer says. Call the result's `told()` once it has been
- * printed: until then the next run gives the same result instead of buying again. `payeeFor(job)` is payeeOf (seller-address.js).
+ * What is paid is the amount asked for here, whatever an answer says. `extensionId`: pays this one, which the seller asked for.
+ * `isMine(id)`: is that the extension of this very request? Then no other one is paid or reported in its place. Call the result's `told()`
+ * once it has been printed: until then the next run gives the same result instead of buying again. `payeeFor(job)` is payeeOf (seller-address.js).
  */
 async function runBuyerExtend({
-  client, agent, keys, jobId, amount, reason, buyerAgentId,
+  client, agent, keys, jobId, amount, reason, buyerAgentId, extensionId = null, isMine = extensionId ? (id) => id === extensionId : null,
   pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, mayPayTwice = false, txid: foundTxid,
   payeeFor, node, say = null, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
@@ -160,7 +162,7 @@ async function runBuyerExtend({
   try {
     job = await client.getJob(jobId);
   } catch (e) {
-    return fail('EXTEND_FAILED', e.message || String(e));
+    return fail(hireCode(e, 'EXTEND_FAILED'), e.message || String(e));
   }
   if (!job || !job.id) return fail('EXTEND_NOT_OPEN', `Job ${jobId} not found.`);
   if (!buyerOwnsJob(keys, job)) return fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
@@ -222,7 +224,10 @@ async function runBuyerExtend({
     if (openRequest(notesDir) === ext.id) fs.rmSync(requestFile(notesDir), { force: true });
   };
   /** What an earlier run bought. For a command that names another amount that is no success: its own is not bought. */
-  const earlier = (r) => (amt === null || sats(r.amount) === sats(amt) ? r : {
+  const earlier = (r) => (isMine && !isMine(r.extensionId) ? {
+    ...refuse('EXTEND_EARLIER', `An earlier extension of this job, ${r.extensionId}, is paid: transaction ${r.txid}. Yours wasn't paid yet: run this command again.`, { id: r.extensionId }, { txid: r.txid, retryable: true, ...othersOf(r) }),
+    told: r.told,
+  } : amt === null || sats(r.amount) === sats(amt) ? r : {
     ...refuse('EXTEND_AMOUNT', `An earlier extension, ${r.extensionId} of ${r.amount} (not ${amt}), is paid: transaction ${r.txid}. Nothing new was sent. To buy one of ${amt} as well, run this command again.`,
       { id: r.extensionId }, { txid: r.txid, ...othersOf(r) }),
     told: r.told,
@@ -276,7 +281,7 @@ async function runBuyerExtend({
       replaces = !over;
     } else {
       const asked = openRequest(notesDir);
-      const mine = asked && list.find((e) => e.id === asked);
+      const mine = isMine ? list.find((e) => isMine(e.id)) : asked && list.find((e) => e.id === asked);
       const half = mine && halfPaid(mine);
       if (half) return half;
       if (mine && partOf(mine) === 'all') return earlier(paidElsewhere(mine));
@@ -305,13 +310,14 @@ async function runBuyerExtend({
   }
   if (payee) payee.keep();
 
-  ext = ext || unpaidRequest(list, job, amt);
+  ext = ext || (isMine ? list.find((e) => e && isMine(e.id)) : unpaidRequest(list, job, amt));
+  if (!ext && extensionId) return refuse('EXTEND_FAILED', `Junction41 has no extension ${extensionId} for this job. Nothing was paid.`);
   if (!ext) {
     if (typeof client.requestExtension !== 'function') return refuse('EXTEND_FAILED', 'Client cannot requestExtension.');
     try {
       ext = unwrapExtension(await client.requestExtension(job.id, amt, reason));
     } catch (e) {
-      return refuse('EXTEND_FAILED', e.message || String(e));
+      return refuse(hireCode(e, 'EXTEND_FAILED'), e.message || String(e));
     }
     if (!ext || !ext.id) return refuse('EXTEND_FAILED', 'Platform did not return an extension id.');
     ext = { ...ext, amount: ext.amount ?? amt };

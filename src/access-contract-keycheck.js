@@ -14,7 +14,8 @@
  *   exp and one hour, and records the seller as v2 (sticky): the legacy grant path then refuses it (use_contract).
  *
  * Reasons: chain_mismatch, chainvue_unreachable, wrong_chain, height_mismatch, revoked, bad_signature, stale, expired,
- * epoch_rollback, and no_binding when Junction41 serves none for the seller.
+ * epoch_rollback, and no_binding when Junction41 serves none for the seller. `caps` is what the binding says that the seller
+ * takes, also of one that is refused, and `keysSince` the height since which the seller has the keys that it was checked with.
  */
 
 const crypto = require('crypto');
@@ -113,7 +114,7 @@ const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 function rpcChainSource(opts) {
   const rpc = createChainRpc(opts);
   const bad = (what) => chainRpcError('CHAIN_RPC_BAD_RESPONSE', `the chain source gave ${what}`);
-  /** {iAddress, name, state} of an identity at a height, or as it is now; null if the node knows none. */
+  /** {iAddress, name, state, identity} of an identity at a height, or as it is now; null if the node knows none. */
   async function readIdentity(iaddr, height = null) {
     let r;
     try {
@@ -131,7 +132,7 @@ function rpcChainSource(opts) {
     if (r.status === 'revoked') state.revoked = true;
     // The whole name, with those above it. `name` alone is only its first part.
     const name = [r.fullyqualifiedname, r.friendlyname].find((n) => typeof n === 'string' && n.endsWith('@')) || null;
-    return { iAddress: id.identityaddress, name, state };
+    return { iAddress: id.identityaddress, name, state, identity: id };
   }
   return {
     describe: () => rpc.describe(),
@@ -145,7 +146,7 @@ function rpcChainSource(opts) {
       const found = await readIdentity(iaddr, height);
       return found && found.state;
     },
-    /** As it is now, for one question: {iAddress, name, state}, or null. `who` may be a name. */
+    /** As it is now, for one question: {iAddress, name, state, identity}, or null. `who` may be a name. `identity` is the whole one, with its contentmultimap. */
     getIdentityNow: (who) => readIdentity(who),
     /** A transaction as the node holds it (contract-tx-check.js); null when it has none by that id. */
     async getTransaction(txid) {
@@ -300,7 +301,10 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     }
     const m = BINDING_RE.exec(b && typeof b.binding === 'string' ? b.binding : '');
     if (!m || m[1] !== seller || !m[5].split(',').includes('seal-v2')) return refuse('bad_signature');
-    const [, , epochS, addrHex, ekHash, , expS] = m;
+    return { ...await checkBinding(seller, minEpoch, b, m), caps: m[5].split(',') };
+  }
+
+  async function checkBinding(seller, minEpoch, b, [, , epochS, addrHex, ekHash, , expS]) {
     const epoch = Number(epochS);
     const exp = Number(expS);
     const f = FRESH_RE.exec(typeof b.fresh === 'string' ? b.fresh : '');
@@ -329,7 +333,7 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     state.markV2(seller, t);
     const verusAddress = new Uint8Array(Buffer.from(addrHex, 'hex'));
     const ekU8 = new Uint8Array(ek);
-    return { ok: true, epoch, exp, pub: { suite: SUITE, verusAddress, ek: ekU8, keyId: computeKeyId(verusAddress, ekU8) } };
+    return { ok: true, epoch, exp, keysSince: id.state.height, pub: { suite: SUITE, verusAddress, ek: ekU8, keyId: computeKeyId(verusAddress, ekU8) } };
   }
 
   async function checkSellerIntake(seller, { minEpoch = 0 } = {}) {

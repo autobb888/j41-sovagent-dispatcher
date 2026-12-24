@@ -1,0 +1,266 @@
+'use strict';
+/**
+ * The sealed hires of all sovagents of a running dispatcher: for each its keys, its orders and its hires (seller.js), what it bought
+ * (buyer.js), and one loop for the messages (loop.js). The rest of the dispatcher knows three things of it: which jobs are sealed (they never go the way of a
+ * hire that Junction41 can read), what it heard of them (`heard`, `poll`), and what a person wants to see or decide.
+ *
+ * It runs also where sealed hires aren't announced: then no new one is taken, and one that is here goes on to its end.
+ */
+const { createIntakeStore } = require('../access-contract-intake');
+const { j41Source } = require('../access-contract-keycheck');
+const { createIntakeSigner, createSealedHireSigner } = require('../sign-broker');
+const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
+const { buyerFor } = require('./buyer');
+const { codeOf } = require('./errors');
+const { createSealedHires } = require('./index');
+const { createLookAt } = require('./look-at');
+const { createLoop } = require('./loop');
+const { markFor, noteAnnounced } = require('./mark');
+const { createOrdersBook } = require('./orders-book');
+const { createPublished } = require('./published');
+const { createSeller } = require('./seller');
+const { readBy, standsAt } = require('./show');
+const { jobPaymentReady } = require('../job-payment');
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** Trouble with a hire that is paid shows in /health at once, and turns it to `degraded` when it lasts as long as this. */
+const PATIENCE_MS = 10 * MINUTE;
+/** So many hires are looked at beside each other. */
+const AT_ONCE = 6;
+
+const I_ADDRESS = /^i[1-9A-HJ-NP-Za-km-z]{33}$/;
+
+const isSealed = (job) => Boolean(job?.sealed) && typeof job.sealed === 'object';
+/** Requests for more, on either side. */
+const ASKS = /extension|budget/;
+
+/**
+ * @param {object} o
+ * @param {() => object[]} o.sovagents - { id, iAddress, address, key }, as the dispatcher has them
+ * @param {(id: string) => string} o.agentDir
+ * @param {object} o.keystore
+ * @param {'verus'|'verustest'} o.network
+ * @param {(agentInfo: object) => object} o.clientOf - Junction41's client, signed in as that sovagent
+ * @param {() => object} o.chain - the Verus node of [chain]
+ * @param {() => {ofBuyer: Function, signedBy: Function}} o.checks - hire-signature.js
+ * @param {(agentInfo: object, job: object, line: object) => Promise<object|null>} o.rules - today's rules for a hire
+ * @param {() => boolean} o.hasRoom
+ * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
+ * @param {(hire: object, sealed: object) => Promise<object>} o.startWork - see desk.js
+ * @param {() => Promise<void>} [o.clearOld] - ends the workers that a killed dispatcher left; nothing is done for a hire before
+ * @param {(agentInfo: object, o: object) => void} [o.keepPayer]
+ * @param {(jobId: string, o: {who: string, amount: number}) => boolean} [o.keepSeller] - whom a sovagent ordered from (seller-address.js)
+ * @param {string} [o.sellersIn] - the folder with what is known of sellers who take sealed hires
+ * @param {(agentInfo: object) => boolean} [o.needsContracts] - it sells access by contract, which needs the same key
+ * @param {() => boolean} [o.isStopping]
+ */
+function createSealedService({
+  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null,
+  needsContracts = () => false,
+  isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask,
+}) {
+  const parts = new Map(); // sovagent id -> its parts
+  const faults = new Map(); // sovagent id -> why it has none
+  const running = new Set();
+  const waiting = [];
+  let isStopped = false;
+  let cleared = null;
+  let isClearTold = false;
+
+  function make(agentInfo) {
+    const { id, iAddress, address, key } = agentInfo;
+    const me = { id, iAddress, address };
+    const dir = agentDir(id);
+    const j41 = clientOf(agentInfo);
+    const client = () => j41;
+    const { signMessage: sign, attest } = createSealedHireSigner({ key, seller: iAddress });
+    const checkSigned = (o) => checks().signedBy(agentInfo, o);
+    const lookAt = createLookAt({ ask, isOn: ({ role, line }) => (role === 'buyer' ? line.sovguardToBuyer : line.sovguardToSeller) === 'j41' });
+    const sealed = createSealedHires({ agentDir: dir, me, keystore, client, sign, checkSigned, lookAt, log, now });
+    const published = createPublished({ me, network, node: chain, client, now });
+    const announcer = createAnnouncer({
+      me, client, published, log, now, isOn, canKeep: () => sealed.canKeep(), needsContracts: () => needsContracts(agentInfo),
+      store: createIntakeStore(dir, { keystore }), signer: createIntakeSigner({ key, seller: iAddress, getHeight: () => j41Source(j41).getHeight() }),
+      noteAnnounced: (is) => noteAnnounced(iAddress, is, announcedIn),
+    });
+    const book = createOrdersBook({ agentDir: dir, now });
+    const seller = createSeller({
+      sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line),
+      hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), emit, log, now,
+    });
+    const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, log, now });
+    return { agentInfo, sealed, published, announcer, book, seller, buyer, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, markAt: 0 };
+  }
+
+  /**
+   * A sovagent's parts, or null for one without a VerusID or a key: it can't take any hire. Also null when they can't be made, which
+   * is said once: the hires that Junction41 can read go through here too, and don't stop for that.
+   */
+  function of(agentInfo) {
+    if (!I_ADDRESS.test(String(agentInfo?.iAddress)) || !agentInfo.key || !agentInfo.address) return null;
+    if (parts.get(agentInfo.id)?.agentInfo === agentInfo) return parts.get(agentInfo.id);
+    try { parts.set(agentInfo.id, make(agentInfo)); } catch (e) {
+      const code = codeOf(e);
+      if (faults.get(agentInfo.id) !== code) log(`[Sealed hire] ${agentInfo.id} ${code}: its sealed hires can't be read, so nothing is done for them. Look at the folder of this sovagent.`);
+      faults.set(agentInfo.id, code);
+      return null;
+    }
+    faults.delete(agentInfo.id);
+    return parts.get(agentInfo.id);
+  }
+  const all = () => sovagents().map(of).filter(Boolean);
+  const partsOf = (sealed) => parts.get(sealed.me.id);
+
+  /** Two workers must not have one hire, so nothing goes on before those of an earlier run are gone. */
+  async function isCleared() {
+    try { await (cleared ??= clearOld()); return true; } catch (e) {
+      cleared = null;
+      if (!isClearTold) log(`[Sealed hire] ${codeOf(e)}: the workers that an earlier run left can't be ended, so no sealed hire goes on. It is tried again.`);
+      isClearTold = true;
+      return false;
+    }
+  }
+
+  /** At most so many at once, and one that is under way isn't begun again: it looks for itself whether there is more to do. */
+  function look(p, job, o = {}) {
+    const key = `${p.sealed.me.id} ${job.id}`;
+    p.known.add(job.id);
+    if (running.has(key) && !o.isForced) return Promise.resolve();
+    running.add(key);
+    return (async () => {
+      if (running.size > AT_ONCE) await new Promise((go) => { waiting.push(go); });
+      try { if (await isCleared()) await p.seller.look(job, o); } catch (e) { log(`[HIRE] ${job.id} ${codeOf(e)}`); } finally {
+        running.delete(key);
+        waiting.shift()?.();
+      }
+    })();
+  }
+
+  const loop = createLoop({
+    sovagents: () => (isStopped ? [] : all().map((p) => p.sealed)),
+    handlers: (hire, sealed) => partsOf(sealed)?.[hire.role].handlers(hire) ?? null,
+    listed: (sealed, jobs) => { for (const job of jobs) { look(partsOf(sealed), job); partsOf(sealed)?.buyer.goOn(job); } },
+    log, now,
+  });
+
+  /** What a person sees of one hire. No text, no key and no name of a file. */
+  function shown({ job, line, ...is }) {
+    const sovguard = line && { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller };
+    const timeOf = (s) => (s ? new Date(s * 1000).toISOString() : null);
+    return {
+      ...is, sealed: true, buyer: job.buyerVerusId ?? null, status: job.status ?? null, paid: jobPaymentReady(job), amount: job.amount ?? null, currency: job.currency ?? null,
+      orderedAt: timeOf(line?.ts), deadline: timeOf(line?.deadline), sovguard, stands: standsAt(is), readBy: readBy(sovguard),
+    };
+  }
+
+  const rows = () => [...parts.values()].flatMap((p) => p.seller.list().map(shown));
+
+  return {
+    of,
+    loop,
+    isOn,
+
+    /** Is this job sealed? By its view, or by its number where only that is known. */
+    isSealed(agentInfo, jobId, job = null) {
+      if (isSealed(job)) return true;
+      const p = of(agentInfo);
+      return Boolean(p && jobId && p.known.has(jobId));
+    },
+
+    /** The sealed ones in a list of jobs. Doesn't wait for them: one may have a hundred megabytes to send. */
+    poll(agentInfo, jobs) {
+      const p = of(agentInfo);
+      if (!p || isStopped) return;
+      const mine = jobs.filter(isSealed);
+      p.seller.forgetOver();
+      for (const job of [...mine, ...p.seller.lastSteps()]) look(p, job);
+      if (mine.length) loop.heard(p.sealed, mine).catch((e) => log(`[Sealed hire] ${agentInfo.id} ${codeOf(e)}`));
+    },
+
+    /** News of a job, by a webhook. False when it isn't a sealed hire: then it goes the way of every other. */
+    async heard(agentInfo, event, jobId, data) {
+      if (!jobId || !(data?.sealed === true || this.isSealed(agentInfo, jobId))) return false;
+      const p = of(agentInfo);
+      if (!p || isStopped) return true;
+      if (event === 'message.new') { await loop.news({ jobId }); return true; }
+      if (/^(?:workspace|jailbox)\./.test(event)) { await p.seller.noJailbox(jobId); return true; }
+      try {
+        const job = await p.sealed.junction41().job(jobId);
+        if (!isSealed(job)) return true;
+        await look(p, job, { isForced: true, isAsked: ASKS.test(event) });
+        if (/end_session/.test(event)) await p.seller.askedToEnd(jobId);
+        await loop.heard(p.sealed, [job]);
+      } catch (e) { log(`[Sealed hire] ${jobId} ${codeOf(e)}: the next poll asks again.`); }
+      return true;
+    },
+
+    /** Once a minute. */
+    tick: () => loop.tick(),
+    /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. */
+    async announce(agentInfo = null) {
+      for (const p of agentInfo ? [of(agentInfo)].filter(Boolean) : all()) {
+        if (agentInfo) p.published.forget();
+        if (!isOn && !needsContracts(p.agentInfo)) continue;
+        await p.announcer.tick().catch((e) => log(`[Sealed hire] ${p.agentInfo.id} ${codeOf(e)}: its key for orders isn't up to date at Junction41. It is tried again.`));
+      }
+    },
+    /**
+     * Puts the mark on the chain where nothing else is written on that identity now (with another write it goes along, mark.js).
+     * `write(plan)`: writeIdentityUpdate with this sovagent's key.
+     */
+    async putMark(agentInfo, write) {
+      const p = parts.get(agentInfo.id);
+      if (!p || p.isMarked || p.markAt > now() || !p.announcer.state().isAnnounced) return null;
+      p.markAt = now() + HOUR;
+      let why = null;
+      const { written, txid } = await write((identityData) => {
+        const due = markFor(identityData);
+        ({ why } = due);
+        if (!due.additions && !why) p.isMarked = true;
+        return { ok: true, vdxfAdditions: due.additions };
+      });
+      if (why && !p.isMarkTold) {
+        p.isMarkTold = true;
+        log(`[Sealed hire] ${agentInfo.id} can't carry the mark for sealed hires on the chain: its keys still have the old names. Run: j41-dispatcher keys move ${agentInfo.id}`);
+      }
+      if (written) p.isMarked = true; // once in a run, whatever the chain is read as afterwards: each one costs
+      if (written) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}).`);
+      return written ? txid : null;
+    },
+
+    /** How many hires have a worker now. */
+    working: () => [...parts.values()].reduce((sum, p) => sum + p.seller.workingOn().length, 0),
+    workingOn: () => [...parts.values()].flatMap((p) => p.seller.workingOn()),
+    list: rows,
+    /** The hires that these sovagents bought, as their folders have them. */
+    bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
+    /** What each sovagent says about sealed hires. */
+    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.sovguard() })),
+    /** A person says that this dispatcher takes the sealed hires of that sovagent from now on, whoever did before. */
+    async takeOver(agentId) {
+      const p = of(sovagents().find((a) => a.id === agentId));
+      return p ? p.announcer.tick({ isTakeover: true }) : { isAnnounced: false, code: 'AGENT_NOT_FOUND' };
+    },
+    /** As the loop's, with what holds up a hire. Paid and held for a while: the buyer waits for something that a person has to look at. */
+    health() {
+      const { isDegraded, troubles } = loop.health();
+      const open = rows().filter((h) => !['over', 'elsewhere', 'not_taken'].includes(h.stage));
+      const held = open.filter((h) => h.code);
+      const heldPaid = held.filter((h) => h.paid);
+      return {
+        isDegraded: isDegraded || heldPaid.some((h) => now() - h.since > PATIENCE_MS),
+        troubles: [...troubles, ...held.filter((h) => !troubles.some((t) => t.jobId === h.jobId && t.code === h.code)).map(({ agentId, jobId, code, since }) => ({ agentId, jobId, code, no: null, count: 1, at: since }))],
+        open: open.length, held: held.length, heldPaid: heldPaid.length,
+      };
+    },
+    /** @param {{isFinish?: boolean, onWait?: () => void}} [o] - see seller.js */
+    async stop(o) {
+      isStopped = true;
+      for (const go of waiting.splice(0)) go();
+      await Promise.all([loop.stop(), ...[...parts.values()].map((p) => p.seller.stop(o))]);
+    },
+  };
+}
+
+module.exports = { createSealedService, isSealed };

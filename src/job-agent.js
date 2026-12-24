@@ -26,6 +26,13 @@ const { installSealedChatFallback, OUTBOX_NAME } = require('./chat-outbox');
 const { isModelOutageText, isAnswer, isOwnLine, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
 const { hasWork, isOpen, tellNoWork } = require('./no-work');
 const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
+const { SealedDoor, printHere } = require('./sealed-door');
+
+/**
+ * A hire that Junction41 can't read: the folder that its dispatcher writes for it (sealed-door.js). This worker then has no login,
+ * no key and no VerusID. The rest of this program is the same: `agent` is the door instead of the SDK's client.
+ */
+const SEALED_WAY = process.env.J41_SEALED_HIRE || '';
 
 /** SovGuard canary id for this job, resolved after registration. */
 let _canaryId = null;
@@ -129,7 +136,7 @@ function quietDeliverReady({
 function isCannedWorkerLine(text) {
   const s = String(text || '').trim();
   if (!s || isOwnLine(s)) return true;
-  if (/^(I'm back online\. How can I help\?|Session ended — wrapping up|Session expired due to inactivity\.|Service is shutting down\.|This session will end in \d+ minute|Workspace disconnected\.|Unable to connect to workspace:|I now have access to your project files\.|Rework started\.|I'm not able to take a \d+)/.test(s)) return true;
+  if (/^(I'm back online\. How can I help\?|Session ended — wrapping up|Session expired due to inactivity\.|Service is shutting down\.|This session will end in \d+ minute|Workspace disconnected\.|Unable to connect to workspace:|I now have access to your project files\.|Rework started\.|I have read why you sent the work back\b|I'm not able to take a \d+)/.test(s)) return true;
   if (/^Session going idle\b/.test(s)) return true;
   if (/^This hire has reached its listed length\b/.test(s)) return true;
   if (/^(This hire has used up its token budget\b|The token budget for this job\b|I've reached the token budget for this job\b)/.test(s)) return true;
@@ -208,7 +215,7 @@ const J41_NETWORK = process.env.J41_NETWORK || 'verustest';
 const KEYS_FILE = process.env.J41_KEYS_FILE || '/app/keys.json';
 const SOUL_FILE = process.env.J41_SOUL_FILE || '/app/SOUL.md';
 const JOB_DIR = process.env.J41_JOB_DIR || '/app/job';
-const CANARY_TOKEN = process.env.J41_CANARY_TOKEN || '';
+const CANARY_TOKEN = SEALED_WAY ? crypto.randomBytes(32).toString('hex') : process.env.J41_CANARY_TOKEN || '';
 
 /** True when this container should route signing through the host-side
  *  broker (no WIF in container). Default off for now — flipped on after
@@ -276,6 +283,7 @@ function chunkMessage(text, maxLen = CHAT_MAX_LEN) {
     if (cut < maxLen * 0.5) cut = rest.lastIndexOf('\n', maxLen);
     if (cut < maxLen * 0.5) cut = rest.lastIndexOf(' ', maxLen);
     if (cut < maxLen * 0.5) cut = maxLen;
+    if (/[\ud800-\udbff]/.test(rest[cut - 1])) cut -= 1; // a sign of two parts stays whole
     chunks.push(rest.slice(0, cut).replace(/\s+$/, ''));
     rest = rest.slice(cut).replace(/^\s+/, '');
   }
@@ -285,13 +293,14 @@ function chunkMessage(text, maxLen = CHAT_MAX_LEN) {
 // Gap between chunk sends so the platform's chat rate limiter doesn't reject a
 // rapid burst ("Sending too fast"). Overridable (0 in tests) to keep them fast.
 const CHUNK_SEND_GAP_MS = 750;
-async function sendChatChunked(agent, jobId, text, maxLen = CHAT_MAX_LEN, gapMs = CHUNK_SEND_GAP_MS) {
+/** `id`: in a sealed hire each part has a number of its own, and goes once, also when a worker says it again after a crash. */
+async function sendChatChunked(agent, jobId, text, maxLen = agent.maxText || CHAT_MAX_LEN, gapMs = agent.isSealed ? 0 : CHUNK_SEND_GAP_MS, id = null) {
   const chunks = chunkMessage(text, maxLen);
   if (agent.chatClient && !agent.chatClient.isConnected) await ensureChatConnected(agent, jobId);
   for (let i = 0; i < chunks.length; i++) {
     const prefix = chunks.length > 1 ? `(part ${i + 1}/${chunks.length})\n` : '';
     // Sequential so the buyer sees the parts in order.
-    await agent.sendChatMessage(jobId, prefix + chunks[i]);
+    await agent.sendChatMessage(jobId, prefix + chunks[i], ...(id ? [{ id: `${id}-${i + 1}` }] : []));
     // Pace the parts (not after the last) to stay under the chat rate limit.
     if (i < chunks.length - 1 && gapMs > 0) await new Promise(r => setTimeout(r, gapMs));
   }
@@ -584,15 +593,16 @@ function checkCanaryLeak(text) {
     _canaryLeakCount++;
     console.error(`[CANARY] ⚠️ LEAK DETECTED in outbound message! (count: ${_canaryLeakCount})`);
     console.error(`[CANARY] Blocked message: ${text.substring(0, 100)}...`);
+    _agent?.note?.('CANARY');
     return true;
   }
   return false;
 }
 
-/** What the buyer wrote, as it goes to the model: with its lines and tabs, without other control characters, and at most 10,000 letters. */
-function buyersText(input) {
+/** What the buyer wrote, as it goes to the model: with its lines and tabs, without other control characters, and at most 10,000 letters. A sealed message may be longer. */
+function buyersText(input, most = 10000) {
   if (typeof input !== 'string') return '';
-  return input.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').substring(0, 10000);
+  return input.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').substring(0, most);
 }
 /** The beginning of such a text for the log. It stays one line: nobody writes lines of their own there. */
 const logLine = (text, max) => text.replace(/\s+/g, ' ').substring(0, max);
@@ -679,12 +689,73 @@ async function dropReplacedPackages(agent, jobId, filename, uploaded) {
 }
 
 /**
+ * The work of a sealed hire goes to the dispatcher as it is: a text, and the files from out/. It seals them, and signs what it sealed.
+ * Resolves when Junction41 has the delivery. Where an earlier worker handed it in already, this only waits for that.
+ */
+async function handInSealed(agent, content, canary) {
+  const { listOutputFiles } = require('./delivery-package');
+  const { LIMITS } = require('./sealed-way');
+  const clean = String(content ?? '').split(canary).join('[redacted]').trim();
+  let files = [];
+  let remark = '';
+  if (!agent.hasDelivered) {
+    try {
+      files = listOutputFiles(path.join(JOB_DIR, 'out'), { boundary: JOB_DIR, canary, maxBytes: LIMITS.bytes });
+      if (files.length > LIMITS.files) throw Object.assign(new Error('too many files'), { code: 'PACKAGE_TOO_LARGE' });
+    } catch (e) {
+      if (e.code !== 'PACKAGE_TOO_LARGE') throw e;
+      files = [];
+      remark = `\n\n(The files of this work are too large for one delivery: at most ${LIMITS.files}, with 100 MB together. Ask for them.)`;
+    }
+  }
+  const names = new Set();
+  const plain = files.map(({ name, data }) => {
+    let is = name.replace(/[/\\]/g, '-').replace(/\p{C}/gu, '');
+    while (Buffer.byteLength(is) > 200) is = is.slice(1); // its end says what it is
+    for (let i = 2, first = is; names.has(is) || !is; i++) is = `${i}-${first || 'file'}`;
+    names.add(is);
+    return { name: is, data, type: 'application/octet-stream' };
+  });
+  let text = clean || 'The work is in the files.'; // where nothing was made at all, nobody comes here (no-work.js)
+  if (Buffer.byteLength(text + remark) > LIMITS.text) {
+    if (plain.length >= LIMITS.files) plain.pop();
+    plain.push({ name: names.has('answer.txt') ? `answer-${crypto.randomBytes(3).toString('hex')}.txt` : 'answer.txt', data: Buffer.from(text), type: 'text/plain' });
+    text = 'The work is in the file answer.txt: it is too long for a message.';
+  }
+  await agent.deliver({ text: text + remark, files: plain });
+  return { hash: null, uploaded: plain.length > 0, tooBig: false, bothSeals: true };
+}
+
+/** A sealed hire's worker is done, or not needed any more. Its folder stays: the dispatcher deletes it when the hire is over, and signs that. */
+async function leaveSealed(agent) {
+  if (agent.over && _executor) await Promise.race([_executor.cleanup().catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
+  else if (_executor) await Promise.race([_executor.release().catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
+  agent.reportUsage();
+  agent.stop();
+  process.exit(0);
+}
+
+/** More money that the buyer paid, each once: also what an earlier worker of this round heard of. */
+const _paidMore = new Set();
+function applyPaidMore(agent, executor) {
+  if (executor._budgetTokens == null) return; // it is counted when the budget is set
+  for (const { key, amount, tokens } of agent.paidNow) {
+    if (_paidMore.has(key)) continue;
+    _paidMore.add(key);
+    const { initialTokenBudget } = require('./token-budget.js');
+    const { resolveLLMConfig } = require('./executors/local-llm.js');
+    executor.increaseBudget(tokens ?? initialTokenBudget({ model: resolveLLMConfig().model, amountVrsc: Number(amount) }).tokens);
+  }
+}
+
+/**
  * One path for the first delivery and for rework. The signed hash is sha256
  * of delivery.zip. The notice is only a pointer. A previous zip is removed
  * after the new deliver is accepted, so a failed upload leaves the last
  * package in place.
  */
 async function publishFinishedJob({ agent, signer, job, fullJob, content, canary }) {
+  if (agent.isSealed) return handInSealed(agent, content, canary);
   const crypto = require('crypto');
   const {
     buildDeliveryPackage, listOutputFiles, MAX_PACKAGE_BYTES,
@@ -784,10 +855,13 @@ let _sessionEndResolve = null; // global ref so shutdown IPC can resolve the ses
 // answer it is writing, says so, and leaves without delivering. See beginSetAside.
 const _setAside = { requested: false, leaving: null, timer: null };
 const SET_ASIDE_FINISH_MS = 20000;
+/** So long the worker of a sealed hire that was paused stays, in case the buyer goes on at once. */
+const PAUSED_LEAVE_MS = 60000;
 let _msgPoll = null; // message-poll fallback interval (Task 3); cleared on session end + delivery paths
 let _disputePolicy = null;
 let _agentMarkup = 15;
 let _reworkCount = 0;
+let _rework = null; // while one runs
 // Audit trail of budget extensions this session — included in the job
 // record + attestation sidecar so both sides see the same usage story.
 let _extensionLog = [];
@@ -809,6 +883,8 @@ async function beginSetAside(msg) {
   // The dispatcher may be gone before this worker is: a log line into its closed pipe must not end us.
   for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
   console.log('[SET-ASIDE] The dispatcher is stopping — this hire is set aside and goes on at its next start');
+  // In a sealed hire a rework is what this worker was started for: what the model says now is kept.
+  if (_agent?.isSealed && _rework) await Promise.race([_rework, new Promise((r) => setTimeout(r, Number(msg && msg.finishMs) || SET_ASIDE_FINISH_MS))]);
   if (_postDeliveryHandler) { await _postDeliveryHandler({ ...msg, type: 'shutdown' }); return; }
   if (_sessionEndResolve) _sessionEndResolve('set-aside');
   const ms = Number(msg && msg.finishMs) > 0 ? Number(msg.finishMs) : SET_ASIDE_FINISH_MS;
@@ -847,7 +923,7 @@ function leaveSetAside() {
           .catch((e) => console.warn(`[SET-ASIDE] The buyer could not be told: ${e.message}`)));
         await new Promise((r) => setTimeout(r, 1500)); // the chat socket has no receipt
       } catch (e) { console.warn(`[SET-ASIDE] The buyer could not be told: ${e.message}`); }
-      if (_agent && CANARY_TOKEN) {
+      if (_agent && CANARY_TOKEN && !_agent.isSealed) {
         await bounded(releaseCanary({ client: _agent.client || _agent._client, token: CANARY_TOKEN, canaryId: _canaryId }));
       }
       if (_executor) await bounded(_executor.release());
@@ -863,16 +939,33 @@ function leaveSetAside() {
 let _journal = null; // which buyer messages this hire has answered (answer-journal.js)
 
 /**
+ * An answer that the model gave and that the last worker of a sealed hire didn't send, or not all of it: it goes now, and the
+ * model isn't asked again. Here nobody has to look for it in the chat: each part has its number, and goes once.
+ */
+async function sendKeptAnswers(agent, job, journal) {
+  journal.openedAt = 0; // it knows of every message
+  const { byId } = DeliveryAnswers.open(JOB_DIR);
+  for (const id of new Set([journal.posting?.id, ...Object.keys(journal.pending)])) {
+    if (!byId.has(id)) continue;
+    await sendChatChunked(agent, job.id, byId.get(id), undefined, undefined, id);
+    journal.answered(id);
+  }
+  journal.posting = null;
+}
+
+/**
  * A hire that had a worker before (set aside by a stop, or paused with its folder kept): read what
- * was answered and what was not. Null for a hire that starts now. Throws when the chat cannot be
- * read: the dispatcher starts this worker again, and nothing is answered twice on a guess.
+ * was answered and what was not. Null for a hire that starts now; a sealed one has begun as soon as a worker
+ * heard anything. Throws when the chat cannot be read: the dispatcher starts this worker again, and nothing is
+ * answered twice on a guess.
  */
 async function planHireResume(agent, job) {
   const lastWorkerAt = answerJournal.journalWrittenAt(JOB_DIR);
   _journal = answerJournal.AnswerJournal.open(JOB_DIR);
+  if (agent.isSealed) await sendKeptAnswers(agent, job, _journal);
   const setAsideAt = Number(process.env.J41_SET_ASIDE_AT) || null;
-  if (!_journal.existed && !setAsideAt) return null;
-  const sinceMs = answerJournal.resumeSince({ journal: _journal, setAsideAt, lastWorkerAt, hireFrom: answerJournal.platformMs(job.createdAt) });
+  if (!_journal.existed && !setAsideAt && !agent.hasChat) return null;
+  const sinceMs = agent.isSealed ? 0 : answerJournal.resumeSince({ journal: _journal, setAsideAt, lastWorkerAt, hireFrom: answerJournal.platformMs(job.createdAt) });
   const messages = await answerJournal.readChatSince(agent.client, job.id, sinceMs);
   const first = await withRetry(() => agent.client.getChatMessages(job.id, { limit: 100 }), 'getChatMessages', { maxAttempts: 5, baseDelayMs: 2000 });
   let outboxTexts = [];
@@ -898,9 +991,14 @@ async function planHireResume(agent, job) {
 }
 
 async function main() {
+  if (SEALED_WAY) {
+    printHere(JOB_DIR);
+    process.on('SIGINT', () => {}); // Ctrl+C reaches it too, and its dispatcher says what is to be done
+    if (process.env.J41_ENDS_WITH_DISPATCHER === '1') process.stdin.on('close', () => process.exit(0)).resume();
+  }
   if (process.env.J41_ALIVE_FILE) require('./alive.js').showAlive(process.env.J41_ALIVE_FILE); // set by the image
   // Check for required environment variables
-  if (!AGENT_ID || !JOB_ID || !IDENTITY) {
+  if (!SEALED_WAY && (!AGENT_ID || !JOB_ID || !IDENTITY)) {
     console.log(`╔══════════════════════════════════════════╗`);
     console.log(`║     J41 Job Agent Runtime               ║`);
     console.log(`╚══════════════════════════════════════════╝\n`);
@@ -956,7 +1054,9 @@ async function main() {
   // shouldn't have `/app/keys.json` mounted at all. We fall back to env-var
   // iAddress so the J41Agent constructor still has what it needs.
   let keys;
-  if (SIGNING_BROKER_ENABLED) {
+  if (SEALED_WAY) {
+    keys = {};
+  } else if (SIGNING_BROKER_ENABLED) {
     const envIAddress = process.env.J41_IADDRESS || '';
     if (!envIAddress) {
       throw new Error('J41_SIGNING_BROKER=1 but J41_IADDRESS env is missing — dispatcher must inject it');
@@ -975,8 +1075,8 @@ async function main() {
   }
 
   // The unified signer: routes via channel in broker mode, local WIF otherwise.
-  const signer = buildSigner(keys);
-  console.log(`[SIGNER] mode=${signer.mode}`);
+  const signer = SEALED_WAY ? null : buildSigner(keys);
+  console.log(`[SIGNER] mode=${signer ? signer.mode : 'none'}`);
 
   // Load SOUL personality
   let soulPrompt = '';
@@ -994,7 +1094,7 @@ async function main() {
 
   // M13: Validate required job files before constructing the job object
   const REQUIRED_JOB_FILES = ['description.txt', 'buyer.txt', 'amount.txt', 'currency.txt'];
-  for (const filename of REQUIRED_JOB_FILES) {
+  for (const filename of SEALED_WAY ? [] : REQUIRED_JOB_FILES) {
     const fp = path.join(JOB_DIR, filename);
     if (!fs.existsSync(fp)) {
       throw new Error(`Required job file missing: ${fp}`);
@@ -1005,8 +1105,12 @@ async function main() {
     }
   }
 
+  const sealed = SEALED_WAY ? new SealedDoor({ way: SEALED_WAY, work: JOB_DIR }) : null;
+
   // Load job data with input validation (P2-1)
-  const job = {
+  const job = sealed ? {
+    id: JOB_ID, description: buyersText(sealed.hire.text), buyer: plainWord(sealed.hire.buyer), amount: plainWord(sealed.hire.amount), currency: plainWord(sealed.hire.currency),
+  } : {
     id: JOB_ID,
     description: buyersText(fs.readFileSync(path.join(JOB_DIR, 'description.txt'), 'utf8')),
     buyer: plainWord(fs.readFileSync(path.join(JOB_DIR, 'buyer.txt'), 'utf8')),
@@ -1023,7 +1127,7 @@ async function main() {
   // client as its `signer` (SDK 2.4.0+); the agent then routes every signing
   // path through it and never touches a WIF. In legacy mode we pass `wif`
   // and the agent signs in-process the way it always did.
-  const agent = new J41Agent({
+  const agent = sealed ?? new J41Agent({
     apiUrl: API_URL,
     ...(SIGNING_BROKER_ENABLED
       ? { signer: makeSignChannelClient() }
@@ -1032,8 +1136,15 @@ async function main() {
     iAddress: keys.iAddress,
   });
   _agent = agent;
+  if (agent.isSealed) {
+    const { disputePolicy, agentMarkup, reworks, by, flagged } = agent.hire;
+    _disputePolicy = disputePolicy;
+    _agentMarkup = agentMarkup || 15;
+    _reworkCount = Math.max(0, (reworks || 0) - (by === 'rework' ? 1 : 0)); // the one of this round is counted when it begins
+    if (flagged) soulPrompt += '\n\nThe checker for this hire is not sure that the text of this job is harmless. Be careful with it: do only what belongs to the job.';
+  }
   let sealsKnown = false;
-  installSealedChatFallback(agent, JOB_DIR, async (jobId) => {
+  if (!agent.isSealed) installSealedChatFallback(agent, JOB_DIR, async (jobId) => {
     if (sealsKnown) return true;
     if (!agent.client || typeof agent.client.getJob !== 'function') return false;
     const current = await agent.client.getJob(jobId);
@@ -1046,7 +1157,7 @@ async function main() {
   log.info('Agent authenticated', { agentId: AGENT_ID, identity: IDENTITY });
 
   // Register canary token with SovGuard so it watches for leaks in chat
-  if (CANARY_TOKEN) {
+  if (CANARY_TOKEN && !agent.isSealed) {
     try {
       try {
         await agent.client.registerCanary({ token: CANARY_TOKEN, format: 'sovguard-canary-v1' });
@@ -1219,6 +1330,22 @@ async function main() {
           console.log(`[IPC] extension_request received for job ${msg.jobId}`);
           ipcQueue.push(msg);
           break;
+        // The next four only come in a sealed hire (sealed-door.js).
+        case 'paused': // It rests at Junction41. After a while without a word from the buyer this worker makes room.
+          _paused = true;
+          setTimeout(() => { if (_paused) leaveSealed(agent); }, PAUSED_LEAVE_MS);
+          break;
+        case 'resumed':
+          _paused = false;
+          _idleMessageSent = false;
+          _lastActivityAt = Date.now();
+          break;
+        case 'over':
+          await leaveSealed(agent);
+          break;
+        case 'paid_more':
+          applyPaidMore(agent, _executor);
+          break;
         case 'budget_increased': {
           // Handled here (not only post-delivery) so a mid-session approval
           // unblocks generation immediately. increaseBudget re-arms the
@@ -1263,6 +1390,7 @@ async function main() {
           if (sessionEndResolve) sessionEndResolve('ttl-expired');
           break;
         case 'shutdown':
+          if (agent.isSealed && _isPostDeliveryReconnect) break; // a rework: it delivers and leaves anyway
           console.log(`[IPC] Dispatcher shutdown — delivering current work and exiting`);
           _shuttingDown = true;
           _agent?.sendChatMessage(msg.jobId, 'Service is shutting down. Delivering current work now.');
@@ -1316,7 +1444,7 @@ async function main() {
   }
 
   // In a container — what the dispatcher says comes in a file (worker-messages.js)
-  const readMessages = process.send ? () => [] : messageReader(SIGNING_BROKER_CHANNEL_DIR, (why) => console.error(`[IPC-FILE] ${why}`));
+  const readMessages = agent.isSealed ? () => agent.messages() : process.send ? () => [] : messageReader(SIGNING_BROKER_CHANNEL_DIR, (why) => console.error(`[IPC-FILE] ${why}`));
   let _ipcPoller = setInterval(async () => {
     let messages = [];
     try { messages = readMessages(); } catch (e) { console.error(`[IPC-FILE] ${e.message}`); }
@@ -1324,7 +1452,13 @@ async function main() {
       console.log(`[IPC-FILE] Received: ${msg.type}`);
       try { await handleIpcMessage(msg); } catch (e) { console.error(`[IPC-FILE] ${msg.type}: ${e.message}`); }
     }
-  }, 2000);
+  }, agent.isSealed ? 500 : 2000);
+
+  // An earlier worker of this round handed in the work. Nothing is made a second time.
+  if (agent.isSealed && agent.hasDelivered) {
+    await publishFinishedJob({ agent, content: '', canary: CANARY_TOKEN });
+    await leaveSealed(agent);
+  }
 
   if (!_isPostDeliveryReconnect) {
   let result;
@@ -1355,11 +1489,13 @@ async function main() {
 
   if (!_skipDelivery && !hasWork(result.content, JOB_DIR)) {
     if (await isOpen(agent.client, job.id)) {
+      agent.note?.('FAILED');
       log.error('Nothing came from the model or the backend, so nothing is delivered. This worker leaves as failed', { jobId: JOB_ID, error: result.error });
       clearInterval(_msgPoll);
       disconnectWorkspace();
       await tellNoWork({ agent, jobId: job.id, journal: job.journal });
       await Promise.race([executor.release().catch(() => {}), new Promise((r) => { setTimeout(r, 3000); })]);
+      agent.reportUsage?.();
       agent.stop();
       process.exit(1);
     }
@@ -1412,6 +1548,9 @@ async function main() {
     }
     throw e;
   }
+
+  // What the buyer sends back later starts another worker: it reads all that was said in this one's folder.
+  if (agent.isSealed) await leaveSealed(agent);
 
   // Signal workspace done to buyer
   if (_workspaceConnected) {
@@ -1535,7 +1674,9 @@ async function askForExtension(job, agent, executor, usage, budget) {
   executor._extensionAmount = pricing.amountVrsc;
   // What was asked before this one is no answer to it. The list is only read, so without it the hire still asks.
   try {
-    executor._extensionsBefore = new Set(ownExtensions(await agent.client.getExtensions(job.id), sellerIdsOf(agent, job)).map((e) => e.id));
+    executor._extensionsBefore = new Set(ownExtensions(await agent.client.getExtensions(job.id), sellerIdsOf(agent, job))
+      .filter((e) => !(agent.isSealed && ['pending', 'approved'].includes(e.status))) // of an earlier worker, and open still: this is that one
+      .map((e) => e.id));
   } catch { executor._extensionsBefore = new Set(); }
   if (process.send) {
     // Local (fork) mode — the dispatcher host submits the platform request
@@ -1611,6 +1752,13 @@ async function probeSessionOnStatusIpc(msg) {
   return true;
 }
 
+/** A sealed hire goes on where its last worker was: with the tokens that were used, and those that were paid for since. */
+function countOn(agent, executor) {
+  executor.restoreUsage(agent.usage);
+  applyPaidMore(agent, executor);
+  executor.onUsage = (usage) => agent.saveUsage(usage);
+}
+
 // sessionProbeMs: how often a hire with idle off checks that it is still live (B-I6); main() passes
 // nothing (SESSION_PROBE_MS). 0 turns it off (only the end-clock tests do, for sequenced reads).
 async function processJob(job, agent, soulPrompt, executor, registerSessionEndResolve, { sessionProbeMs = SESSION_PROBE_MS } = {}) {
@@ -1635,7 +1783,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   async function postAnswer(id, text) {
     answers.add(id, text);
     job.journal?.startPosting(id, chunkMessage(text).length > 1 ? `(part 1/${chunkMessage(text).length})\n${text}` : text);
-    const parts = await sendChatChunked(agent, job.id, text);
+    const parts = await sendChatChunked(agent, job.id, agent.isSealed ? text.trim() : text, undefined, undefined, !agent.isSealed ? null : isOwnLine(text) ? `${id}-wait` : id); // the number of the answer stays free for it
     job.journal?.answered(id);
     return parts;
   }
@@ -1664,6 +1812,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     answer: () => extensionAnswer(job, agent, executor),
     onWait: () => {
       log.info('Token budget used up — waiting for the buyer', { jobId: job.id, waitMin: BUDGET_EXTENSION_WAIT_MS / 60000 });
+      agent.note?.('BUDGET_USED');
       Promise.resolve().then(() => agent.sendChatMessage(job.id, 'This hire has used up its token budget, so I pause here. I asked you for an '
         + `extension of ${executor._extensionAmount} ${job.currency || 'VRSC'}. Once it is approved and paid, I go on where we are. If you refuse it, or if `
         + `nobody answers within ${Math.round(BUDGET_EXTENSION_WAIT_MS / 60000)} minutes, I deliver the work so far. The pause costs nothing.`)).catch(() => {});
@@ -1742,6 +1891,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       executor.setBudget(DEFAULT_FALLBACK_TOKEN_BUDGET, BUDGET_WARNING_PERCENT, onBudgetWarning);
       console.warn(`[BUDGET] Could not derive budget (${e.message}) — using fallback ${DEFAULT_FALLBACK_TOKEN_BUDGET} tokens`);
     }
+    if (agent.isSealed) countOn(agent, executor);
   }
 
   // Initialize executor (sends greeting on first connect, skips on reconnect).
@@ -1878,10 +2028,10 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     // Armor is the buyer's sealed line. It is not a prompt. Sending it to the
     // model made the zip a refusal of the ciphertext.
     if (isSealArmorMessage(msg)) return;
-    const buyerMessage = buyersText(msg.content);
+    const buyerMessage = buyersText(msg.content, agent.isSealed ? 70_000 : undefined);
 
     // Detect platform file upload notification — download immediately, don't send to executor
-    if (buyerMessage.startsWith('📎 Uploaded file:') || buyerMessage.startsWith('Uploaded file:')) {
+    if (!agent.isSealed && (buyerMessage.startsWith('📎 Uploaded file:') || buyerMessage.startsWith('Uploaded file:'))) {
       console.log(`[FILES] File upload detected: ${logLine(buyerMessage, 80)}`);
       downloadNewFiles();
       return;
@@ -1910,6 +2060,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         } else if (isOutageReply(response)) {
           // The buyer got nothing, so nothing is noted: the next worker of this hire answers it.
           console.warn('[CHAT] Model outage — the fallback line was not posted');
+          agent.note?.('MODEL_AWAY');
           told = false;
         } else {
           const parts = await postAnswer(msg.id, response);
@@ -1985,7 +2136,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // the high-water backward.
   let _pollHighWater = _lastPolledIso;
   _msgPoll = setInterval(async () => {
-    if (_paused || sessionEnded || !_buyerVerusId) return;
+    if (_paused || sessionEnded || !_buyerVerusId || agent.isSealed) return; // the door of a sealed hire hands on all that comes
     try {
       // Query with a 60s overlap so messages that appeared slightly late are re-fetched.
       // processBuyerMessage dedups by id (markIfNew) → already-processed messages are no-ops.
@@ -2112,6 +2263,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // count stays small. While the hire is still an outage, do not pause:
   // this job may already have two pauses, and a third starts the dispute clock.
   hireBackoffLeft = _holdForModelOutage ? HIRE_BACKOFF_TRIES : 0;
+  if (_holdForModelOutage) agent.note?.('MODEL_AWAY');
   function scheduleHireBackoff() {
     if (hireBackoffLeft <= 0 || sessionEnded || _paused || hireAnswered || !_holdForModelOutage) return;
     _hireBackoffTimer = setTimeout(() => {
@@ -2530,6 +2682,7 @@ async function handleWorkspaceToolCall(toolName, args) {
 
 // J1: Graceful shutdown on SIGTERM — submit attestation before exit
 process.on('SIGTERM', async () => {
+  if (SEALED_WAY) process.exit(0); // all of it is on the disk, and its dispatcher attests
   // This hire goes on later: its folder stays, so nothing may attest that it is gone, and nothing may
   // tell the seller's own backend that the job is over.
   if (!_postDeliveryHandler && await setAsideIsComing()) {
@@ -2598,7 +2751,7 @@ if (require.main === module) {
       return;
     }
     console.warn(`⚠️  Job approaching timeout — ${_warningRemainingMs} minute(s) remaining`);
-    if (_agent && !_paused) {
+    if (_agent && !_paused && !SEALED_WAY) { // a sealed hire goes on with another worker
       try { _agent.sendChatMessage(JOB_ID, `This session will end in ${_warningRemainingMs} minute(s). Wrapping up current work.`); } catch {}
     }
   }, _warningMs);
@@ -2622,6 +2775,7 @@ if (require.main === module) {
       setTimeout(_hardTimeout, deferMs);
       return;
     }
+    if (SEALED_WAY) process.exit(1);
     const again = _afterDelivery.clockRanOut();
     if (again !== null) {
       if (again) setTimeout(_hardTimeout, again);
@@ -2704,6 +2858,9 @@ if (require.main === module) {
  * state are still alive from the original processJob() call.
  */
 async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget) {
+  const answers = agent.isSealed ? DeliveryAnswers.open(JOB_DIR) : null;
+  const roundId = agent.isSealed ? `#round-${agent.hire.round}` : null;
+  if (answers?.byId.has(roundId)) return { content: answers.byId.get(roundId) }; // the model said it to an earlier worker
   // Set token budget on executor with warning callback for extension requests.
   // Pricing goes through requestBudgetExtension — actual model, observed
   // input:output ratio, real exchange rate (audit fix #4).
@@ -2720,7 +2877,8 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
     //
     // Offsetting by current usage grants `tokenBudget` of FRESH allowance, which
     // is what "30% of the job for rework" was always meant to mean.
-    const alreadyUsed = executor.getTokenUsage().totalTokens || 0;
+    if (agent.isSealed) executor.restoreUsage(agent.usage);
+    const alreadyUsed = agent.isSealed ? agent.usedBefore(executor.getTokenUsage().totalTokens) : executor.getTokenUsage().totalTokens || 0;
     executor.setBudget(alreadyUsed + tokenBudget, BUDGET_WARNING_PERCENT, (usage, budget) => {
       // Extensions ARE grantable during rework as of the platform's 2026-08-07
       // deploy. Before it, both the create and approve endpoints allowlisted only
@@ -2735,13 +2893,15 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
         .catch(e => console.warn(`[BUDGET] Rework extension request failed: ${e.message} — the answer may be cut short`));
     });
     console.log(`  Token budget for rework: ${tokenBudget} tokens`);
+    if (agent.isSealed) countOn(agent, executor);
   }
 
   // Inject the rework context as the next user message via handleMessage()
   console.log(`  Rework instruction: "${reworkContext.substring(0, 100)}${reworkContext.length > 100 ? '...' : ''}"`);
   try {
     await ensureChatConnected(agent, job.id);
-    await agent.sendChatMessage(job.id, 'Rework started. The current delivery.zip stays until the new one is accepted.');
+    if (agent.isSealed) await agent.sendChatMessage(job.id, 'I have read why you sent the work back, and work on it again now.', { id: `${roundId}-start` });
+    else await agent.sendChatMessage(job.id, 'Rework started. The current delivery.zip stays until the new one is accepted.');
   } catch (e) {
     console.warn(`  ⚠️  Could not tell the buyer the rework started: ${e.message}`);
   }
@@ -2783,6 +2943,7 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
   // The SDK's own guard in sendChatMessage cannot cover it — job-agent.js never
   // calls enableCanaryProtection(), so `canaryConfig` is unset and that guard is
   // inert. The deliverable copy is stripped separately by the caller.
+  if (agent.isSealed) { answers.add(roundId, response); return { content: response }; } // the delivery is a message of the same hire
   try {
     if (checkCanaryLeak(response)) {
       console.log('  ⛔ Rework blocked from chat — canary leak detected in the reworked answer');
@@ -2988,7 +3149,8 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
           // We announce and surface; we do NOT decide the money. Choosing to refund,
           // reject, or renegotiate at the cycle limit is the operator's call, and the
           // operator now has the information to make it before the deadline runs.
-          if (_disputePolicy && _reworkCount > _disputePolicy.maxReworkCycles) {
+          if (_disputePolicy && _reworkCount > _disputePolicy.maxReworkCycles && (!agent.isSealed || agent.hire.by === 'rework')) {
+            agent.note?.('REWORKS_USED');
             const max = _disputePolicy.maxReworkCycles;
             console.error(`⛔ Rework cycle ${_reworkCount} exceeds max ${max} — declining. ` +
               `ACTION NEEDED: the dispute's deadline is owned by the SELLER and this job will not be ` +
@@ -3000,7 +3162,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
                 `I'm not able to take a ${_reworkCount}${_reworkCount === 3 ? 'rd' : 'th'} rework on this job — ` +
                 `my published dispute policy allows ${max}. ${max} rework${max === 1 ? '' : 's'} ` +
                 'have been delivered. The operator has been notified and will respond to the dispute directly; ' +
-                'you do not need to wait for another delivery.');
+                'you do not need to wait for another delivery.', ...(agent.isSealed ? [{ id: `#round-${agent.hire.round}-no` }] : []));
             } catch (e) {
               console.error(`[REWORK-LIMIT] Could not tell the buyer: ${e.message} — they are waiting on a delivery that will not come`);
             }
@@ -3031,11 +3193,11 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
             // unavailable (audit fix #3/#4: no hardcoded $0.50/VRSC, no fake
             // 'claude-sonnet-4').
             let tokenBudget = null;
-            if (_disputePolicy && fullJob.amount) {
+            if ((_disputePolicy || agent.isSealed) && fullJob.amount) {
               try {
                 const { initialTokenBudget } = require('./token-budget.js');
                 const { resolveLLMConfig } = require('./executors/local-llm.js');
-                const shareVrsc = ((_disputePolicy.reworkBudgetPercent || 50) / 100) * fullJob.amount;
+                const shareVrsc = ((_disputePolicy?.reworkBudgetPercent || 50) / 100) * fullJob.amount;
                 const derived = initialTokenBudget({
                   model: resolveLLMConfig().model,
                   amountVrsc: shareVrsc,
@@ -3048,6 +3210,8 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
               }
             }
 
+            if (agent.isSealed && !tokenBudget) tokenBudget = require('./token-budget.js').DEFAULT_FALLBACK_TOKEN_BUDGET;
+
             // A container respawned post-delivery (dispute reconnect) skipped
             // processJob(), so the executor was never init()'d. Initialize it
             // before any rework work runs, or the rework is generated with no
@@ -3056,17 +3220,20 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
               await executor.init(job, agent, soulPrompt, { isReconnect: true });
             }
 
-            const reworkResult = await resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget);
+            _rework = resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget);
+            const reworkResult = await _rework;
             console.log('✅ Rework completed — re-delivering...');
             await publishFinishedJob({
               agent, signer, job, fullJob, content: reworkResult.content, canary: CANARY_TOKEN,
             });
             console.log('✅ Rework delivered — new review window started\n');
+            if (agent.isSealed) { safeResolve({ reason: 'delivered' }); break; }
             _afterDelivery.waits();
             resetSafetyTimer();
           } catch (e) {
             console.error('❌ Rework failed:', e.message);
-          }
+            if (agent.isSealed) { agent.note(isOutageReply(e.message) || /model call failed/.test(e.message) ? 'MODEL_AWAY' : 'FAILED'); setTimeout(() => process.exit(1), 1000); } // its dispatcher starts another
+          } finally { _rework = null; }
           break;
         }
       }
@@ -3093,6 +3260,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
  * Final cleanup: attestation, file deletion, identity update, exit.
  */
 async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) {
+  if (agent.isSealed) { await leaveSealed(agent); return; }
   _afterDelivery.leaves();
   log.info('Performing final cleanup', { jobId: JOB_ID, signer: signer?.mode });
 

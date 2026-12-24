@@ -1,0 +1,65 @@
+'use strict';
+/**
+ * Sealed hires as a person sees them in the lists of `ctl jobs`, the dashboard and `sealed list`: where each stands, amounts, times,
+ * and whose SovGuard reads what. No text of a hire is in here; that is only shown by `sealed show` (commands.js).
+ */
+const { untrusted } = require('../untrusted');
+const { SENTENCES } = require('./errors');
+
+const STAGES = {
+  taken: 'taken, not paid yet', queued: 'paid, waits for a free place', working: 'in work', over: 'over', lost: 'its keys are lost',
+  elsewhere: 'another dispatcher has it', not_taken: 'not taken: this dispatcher takes no new sealed hires now',
+};
+
+const minute = (t) => { const at = new Date(t ?? NaN); return Number.isNaN(at.getTime()) ? null : `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`; };
+
+/** Whose SovGuard reads what. `toSeller` is what the buyer sends, `toBuyer` what the sovagent sends. Null: the order wasn't read yet. */
+function readBy(sovguard) {
+  if (!sovguard) return 'not looked at yet';
+  const { toBuyer, toSeller } = sovguard;
+  const what = [toSeller === 'j41' && 'what the buyer sends', toBuyer === 'j41' && 'what your sovagent sends'].filter(Boolean);
+  return what.length ? `Junction41's SovGuard reads ${what.join(' and ')}` : 'no server reads it';
+}
+
+/** The same for whoever orders: one of the three lines that say who can read a hire. */
+function whoReads({ isSealed, sovguard }) {
+  if (!isSealed) return 'Junction41 can read this hire';
+  const { toBuyer, toSeller } = sovguard ?? {};
+  const who = [toBuyer && toSeller && 'both sides', toBuyer && 'the buyer', toSeller && 'the seller'].find(Boolean);
+  return who ? `Junction41's SovGuard reads what comes in to ${who}` : 'No server of Junction41 can read this hire';
+}
+
+const standsAt = ({ stage, code }) => STAGES[stage] ?? (stage ? untrusted(stage, 20) : code ? 'waits' : 'new');
+
+/** One hire, as service.js gives it: a line, and what is wrong or waits for a person under it. */
+function hireLines(h) {
+  const money = `${untrusted(h.amount ?? '?', 20)} ${untrusted(h.currency ?? '', 40)}`.trim();
+  const times = [['ordered', h.orderedAt], ['wanted by', h.deadline]].map(([what, t]) => minute(t) && `${what} ${minute(t)}`).filter(Boolean);
+  const isHeld = h.stage === null && h.code;
+  return [
+    `  ${untrusted(h.jobId, 60)}  agent=${untrusted(h.agentId, 60)}  sealed  ${standsAt(h)}  ${money}${times.length ? `  ${times.join(', ')}` : ''}  (${readBy(h.sovguard)})`,
+    ...(h.code ? [`      ${h.code}: ${h.sentence}`] : []),
+    ...(isHeld ? [`      Read it: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --agent ${untrusted(h.agentId, 60)}`] : []),
+    ...h.asks.map((a) => `      ${a.code}: the buyer offers ${untrusted(a.amount, 20)} ${untrusted(a.currency, 40)} for more work (${a.what}). ${SENTENCES[a.code] ?? ''}. `
+      + `Answer: j41-dispatcher sealed approve|reject ${untrusted(h.jobId, 60)} ${untrusted(a.rowId, 64)}`),
+  ];
+}
+
+/** The hires that aren't over, as a part of a list. */
+function sealedLines(hires) {
+  const open = (hires ?? []).filter((h) => h.stage !== 'over');
+  return open.length ? [`Sealed hires (${open.length}). Junction41 passes them on and can't read them:`, ...open.flatMap(hireLines), ''] : [];
+}
+
+/** What each sovagent says about sealed hires to buyers. */
+const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untrusted(a.agentId, 60)}: ${a.isAnnounced
+  ? `takes sealed hires (${readBy({ toSeller: a.sovguard })})`
+  : `doesn't take sealed hires: ${{ OFF: 'this version has them switched off', NOTHING_FOR_SALE: 'it has no listing for its work that is on' }[a.code] ?? SENTENCES[a.code] ?? 'its key isn\'t at Junction41 yet'}`}`);
+
+/** For a job in a list that Junction41 gives: what stands in the place of its description. */
+const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${readBy(job.sealed.sovguard)}` : ''}` : null);
+
+/** What the other side wrote, as it may go to a terminal: its lines stay, and nothing in it can move the cursor or hide. */
+const plain = (text) => String(text ?? '').split(/\r\n|\r|\n/).map((line) => untrusted(line.replace(/\t/g, '    '), Infinity)).join('\n');
+
+module.exports = { announcedLines, hireLines, plain, readBy, sealedLines, sealedNote, standsAt, whoReads };

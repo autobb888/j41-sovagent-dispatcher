@@ -81,7 +81,7 @@ test('cli wires the branch without being booted', () => {
 
   const splitAt = cli.indexOf('splitInboxBatch(batch)');
   const chainAt = cli.indexOf('batch = split.chain');
-  const acceptAt = cli.indexOf('agent.acceptInboxBatch(batch)');
+  const acceptAt = cli.indexOf('agent.acceptInboxBatch(batch, ');
   assert.ok(splitAt > branchAt && chainAt > splitAt && acceptAt > chainAt);
 
   const writerHits = cli.split('writeIdentityAdditions: reputationTallyWriter(agent, agentInfo)').length - 1;

@@ -30,8 +30,11 @@ const BINDING_EXP_SECONDS = 7 * DAY - 600;
 /** The timer re-issues the binding and its freshness statement this often (ms). */
 const REFRESH_MS = 3 * DAY * 1000;
 const SUITE = 'j41-seal-v2';
+/** What a binding says that its owner takes. `seal-v2` is in each: access contracts, and Junction41 takes no binding without it. */
 const CAPS = 'seal-v2';
 const FILE = 'intake-keys.json';
+/** Four years of epochs, and a change of what the sovagent takes each week. */
+const PAST_KEPT = 260;
 
 function sha256Hex(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
@@ -58,11 +61,18 @@ function createIntakeStore(dir, { keystore }) {
     return doc.epochs;
   }
 
-  function write(epochs) {
+  /** Of the keys that were erased only their ids are left: an order that was sealed for one of them was for this dispatcher. */
+  function readPast() {
+    if (!fs.existsSync(file)) return [];
+    const { past } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(past) ? past : [];
+  }
+
+  function write(epochs, past = readPast()) {
     const tmp = `${file}.tmp`;
     const fd = fs.openSync(tmp, 'w', 0o600);
     try {
-      fs.writeSync(fd, JSON.stringify({ v: 1, epochs }));
+      fs.writeSync(fd, JSON.stringify({ v: 1, epochs, ...(past.length ? { past } : {}) }));
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -74,7 +84,7 @@ function createIntakeStore(dir, { keystore }) {
   return {
     dir,
     epochs() {
-      return read().map((e) => ({ epoch: e.epoch, createdAt: e.createdAt, publishedAt: e.publishedAt }))
+      return read().map((e) => ({ epoch: e.epoch, createdAt: e.createdAt, publishedAt: e.publishedAt, ...(e.caps && { caps: e.caps }), ...(e.keyId && { keyId: e.keyId }) }))
         .sort((a, b) => a.epoch - b.epoch);
     },
     secret(epoch) {
@@ -87,17 +97,29 @@ function createIntakeStore(dir, { keystore }) {
       if (typeof e.secretHex !== 'string' || !/^[0-9a-f]{64}$/.test(e.secretHex)) throw storeError('INTAKE_STORE', `${FILE} holds a bad secret`);
       return Buffer.from(e.secretHex, 'hex');
     },
-    add(epoch, secret, createdAt) {
+    add(epoch, secret, createdAt, caps = CAPS) {
       const epochs = read();
       if (epochs.some((x) => x.epoch >= epoch)) throw storeError('INTAKE_EPOCH', `Epoch ${epoch} is not after the stored ones`);
       const entry = keystore.isUnlocked()
         ? { epoch, createdAt, encrypted: keystore.encryptSecret(keystore.getMasterKey(), Buffer.from(secret)) }
         : { epoch, createdAt, secretHex: Buffer.from(secret).toString('hex') };
+      if (caps !== CAPS) entry.caps = caps;
       write([...epochs, entry]);
     },
     erase(epoch) {
-      write(read().filter((x) => x.epoch !== epoch));
+      const gone = read().filter((x) => x.epoch === epoch && x.keyId).map((x) => x.keyId);
+      write(read().filter((x) => x.epoch !== epoch), [...readPast(), ...gone].slice(-PAST_KEPT));
     },
+    /** The id of an epoch's key, as an order that is sealed for it names it. */
+    markKey(epoch, keyId) {
+      const epochs = read();
+      const e = epochs.find((x) => x.epoch === epoch);
+      if (!e || e.keyId === keyId) return;
+      e.keyId = keyId;
+      write(epochs);
+    },
+    /** The ids of all keys that this sovagent had here, with those that were erased. */
+    keyIds: () => [...readPast(), ...read().map((x) => x.keyId).filter(Boolean)],
     /** Review 9: when an epoch's binding was first published (buyers can only use an epoch from then on). */
     markPublished(epoch, at) {
       const epochs = read();
@@ -110,21 +132,22 @@ function createIntakeStore(dir, { keystore }) {
 }
 
 /**
- * The seller's current intake key: the newest epoch's, or a new epoch's when there is none or the newest is 28 days
- * old. `now` is unix seconds.
- * @returns {Promise<{epoch:number, createdAt:number, keypair:{pub:{verusAddress:Uint8Array, ek:Uint8Array}, ivk:Uint8Array, dk:Uint8Array}}>}
+ * The seller's current intake key: the newest epoch's, or a new epoch's when there is none, the newest is 28 days
+ * old, or it was published with other `caps` (one epoch says one thing: Junction41 refuses two). `after`: an epoch that is
+ * taken already, somewhere else. `now` is unix seconds.
+ * @returns {Promise<{epoch:number, createdAt:number, caps:string, keypair:{pub:{verusAddress:Uint8Array, ek:Uint8Array}, ivk:Uint8Array, dk:Uint8Array}}>}
  */
-async function currentIntake({ store, seller, now, random = crypto.randomBytes, log = () => {} }) {
+async function currentIntake({ store, seller, now, caps = CAPS, after = 0, random = crypto.randomBytes, log = () => {} }) {
   const epochs = store.epochs();
   let latest = epochs[epochs.length - 1];
-  if (!latest || now - latest.createdAt >= EPOCH_SECONDS) {
-    const epoch = latest ? latest.epoch + 1 : 1;
-    store.add(epoch, random(32), now);
-    latest = { epoch, createdAt: now };
+  if (!latest || now - latest.createdAt >= EPOCH_SECONDS || (latest.caps ?? CAPS) !== caps || latest.epoch <= after) {
+    const epoch = Math.max(latest ? latest.epoch : 0, after) + 1;
+    store.add(epoch, random(32), now, caps);
+    latest = { epoch, createdAt: now, caps };
     log(`intake: epoch ${epoch} started`);
   }
   const keypair = await intakeKeypair({ store, seller, epoch: latest.epoch });
-  return { epoch: latest.epoch, createdAt: latest.createdAt, keypair };
+  return { epoch: latest.epoch, createdAt: latest.createdAt, caps, keypair };
 }
 
 /** The seal keys of a held intake epoch (the seller's own scope, index 0). */
@@ -137,7 +160,7 @@ function buildIntakeTexts({ seller, intake, now }) {
   const { verusAddress, ek } = intake.keypair.pub;
   const binding = buildKeyBindingText({
     kind: 'intake', suite: SUITE, owner: seller, scope: null, epoch: intake.epoch,
-    addr: Buffer.from(verusAddress).toString('hex'), ekHash: sha256Hex(Buffer.from(ek)), caps: CAPS,
+    addr: Buffer.from(verusAddress).toString('hex'), ekHash: sha256Hex(Buffer.from(ek)), caps: intake.caps ?? CAPS,
     exp: now + BINDING_EXP_SECONDS, ts: now,
   });
   const fresh = buildFreshnessText({ owner: seller, bindingHash: sha256Hex(Buffer.from(binding, 'utf8')), epoch: intake.epoch, ts: now });
@@ -211,6 +234,7 @@ function startIntakeTimer({
 }
 
 module.exports = {
+  CAPS,
   intakeKeypair,
   EPOCH_SECONDS,
   BINDING_EXP_SECONDS,

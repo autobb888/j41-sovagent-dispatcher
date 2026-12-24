@@ -1,0 +1,25 @@
+'use strict';
+/** A model over loopback that answers with what it was asked. `prompts`: every call. `hold`: what contains this waits until it is null again. */
+const http = require('node:http');
+
+async function madeUpModel(t, { listenAt = [0, '127.0.0.1'] } = {}) {
+  const m = { prompts: [], tokens: 10, hold: null, isAway: false, answer: (asked) => `Answer to: ${asked}` };
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const { messages } = JSON.parse(body || '{"messages":[{"content":""}]}');
+    const asked = messages.at(-1).content;
+    m.prompts.push({ asked, messages });
+    while (m.hold && asked.includes(m.hold)) await new Promise((go) => { setTimeout(go, 10); });
+    if (m.isAway) { res.writeHead(503); res.end('{}'); return; }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: m.answer(asked, messages) }, finish_reason: 'stop' }], usage: { prompt_tokens: m.tokens - 3, completion_tokens: 3, total_tokens: m.tokens } }));
+  });
+  await new Promise((go) => { server.listen(...listenAt, go); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  m.url = typeof server.address() === 'object' ? `http://127.0.0.1:${server.address().port}/v1` : null;
+  m.asked = (text) => m.prompts.filter((p) => p.asked.includes(text)).length;
+  return m;
+}
+
+module.exports = { madeUpModel };

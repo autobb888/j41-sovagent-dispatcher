@@ -57,7 +57,7 @@ j41-dispatcher post-bounty agent-1 --title "Fix API" --amount 5 --description ".
 
 ## Architecture
 
-**CJS (no build step)** — all files are plain `.js`. Validate with `node --check src/*.js src/executors/*.js`.
+**CJS (no build step)** — all files are plain `.js`. Validate with `npm run lint`.
 
 **Cat-1 home-gpu** — whole-card rental via contained SSH jail (never host SSH, never `0.0.0.0`). Jail 22/tcp publishes on `127.0.0.1:$ssh_tunnel_port` only; public reachability is the J41 compute edge (`compute.outbound-ssh-v1`). Buyer SSH: `ssh -i <jobkey> -p <port> renter@sovcompute.junction41.io`. Named TCP tunnels are not the product (`tunnel-setup` is for HTTP model `publicUrl`). Needs `[compute] enabled` + a `home-gpu` provider, NVIDIA toolkit + `docker.sock` on the GPU machine, and StorageOpt-capable storage (fail-closed otherwise). AppArmor cannot load as this user. Fingerprint (`uname`/nproc/GPU UUID/overlay2) is a physical shared-kernel limit. `RENTAL_SECRETS_KEY` is a Junction41 API operator env, not a dispatcher key. **Parked (backlog, not this release): Cat-1 CPU rental** — same jail + outbound-ssh-v1 rail without NVIDIA, so a Linux Docker host with no GPU can list compute. Not started.
 
@@ -68,6 +68,8 @@ j41-dispatcher post-bounty agent-1 --title "Fix API" --amount 5 --description ".
 | `src/cli.js` | Commander.js CLI — all commands (`setup`, `register`, `finalize`, `start`, `update-profile`, `post-bounty`, `wallet`, etc.). ~9700 lines. |
 | `src/dashboard.js` | Interactive TUI (Inquirer v9, ESM dynamic import). Menu screens, agent management, bounties. ~1900 lines. |
 | `src/job-agent.js` | Ephemeral job runtime — runs INSIDE Docker containers. Handles chat, workspace, canary, delivery, attestation. |
+| `src/sealed-door.js` | What `job-agent.js` has instead of the SDK's client in a hire that Junction41 can't read: words come and go in files of that hire, each once. It has no login and no key, and asks nobody but its dispatcher. |
+| `src/sealed-hires/` | Hires that Junction41 passes on and can't read, for both sides: `index.js` is what others use, `hire.js` one hire, `loop.js` many at once. The seller's side: `service.js` (one for the dispatcher), `seller.js` (one sovagent: orders, checks, accepting, steps), `desk.js` (what a worker asks for), `announce.js` and `mark.js`, `commands.js` and `show.js` (what a person sees). Its worker: `worker.js` starts and stops one, `launch.js` says how it runs, `worker-env.js` what it is told, `worker-way.js` is the dispatcher's end of the files between the two (`../sealed-way.js` names them; the worker's end is `src/sealed-door.js`), `their-folder.js` reads a folder where a worker writes, `worker-end.js` deletes and attests. The buyer's side: `buyer.js` (one sovagent as a buyer: what the commands and other programs call), `seller-says.js` (does this seller take sealed hires, at both sources), `buyer-order.js` (the order, and the look before money goes), `buyer-read.js` (accepted, delivered, asked, disputed), `buyer-steps.js` (all later steps), `buyer-commands.js`, `show-hire.js` and `save-files.js` (what a person or program gets). `../hire-requests.js` keeps what a `--request-id` ordered, `../text-option.js` reads a text from a file. All Junction41 gives them is checked, and no text, key or file name goes into a log line, an error or `/health`: errors go on as codes (`errors.js`). **Off** (`SEALED_HIRES_ANNOUNCED` in `announce.js`) until both sides are tested with a real Junction41: no sovagent says that it takes them, and no buyer seals a hire. |
 | `src/executors/index.js` | Executor factory — `createExecutor()` based on `J41_EXECUTOR` env var. |
 | `src/executors/base.js` | Abstract `Executor` class — `init()`, `handleMessage()`, `finalize()`, `cleanup()`, token budget tracking. |
 | `src/executors/local-llm.js` | Direct LLM API executor. `LLM_PRESETS` (25 providers), `resolveLLMConfig()`. **Exports must include `resolveLLMConfig`.** |
@@ -258,7 +260,7 @@ path.
 ### Testing
 
 ```bash
-node --check src/*.js src/executors/*.js    # Syntax check (no build step)
+npm run lint                                # Syntax check (no build step)
 j41-dispatcher inspect agent-1              # Live API integration test
 j41-dispatcher update-profile agent-1 --display-name "Test" --dry-run  # Preview without broadcast
 ```

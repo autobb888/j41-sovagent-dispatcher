@@ -323,7 +323,14 @@ function buildStatus(state, startedAt) {
     salesWaiting: salesWaiting(state),
     // Hires a stop set aside that have not gone on yet.
     setAside: listSetAside(state.reactivationQueue, state),
+    // Hires that Junction41 can't read (`ctl jobs` and `j41-dispatcher sealed list` name them).
+    sealed: sealedCounts(state),
   };
+}
+
+function sealedCounts(state) {
+  const { open = 0, held = 0, heldPaid = 0 } = state.sealedHires?.health() ?? {};
+  return { open, held, heldPaid };
 }
 
 function buildJobs(state) {
@@ -340,7 +347,7 @@ function buildJobs(state) {
       tokens: active.tokenUsage || null,
     });
   }
-  return { active: jobs, queue: state.queue.length, setAside: listSetAside(state.reactivationQueue, state) };
+  return { active: jobs, queue: state.queue.length, setAside: listSetAside(state.reactivationQueue, state), sealed: state.sealedHires?.list?.() ?? [] };
 }
 
 /** Detail for one active job, or null if it's not running. */
@@ -663,6 +670,9 @@ function buildHealthDocument(state, startedAt) {
   const locksBlocked = listBlockedLocks(now);
   const unserialized = sendHistoryUnserializedWrites();
 
+  // What is wrong with sealed hires: codes, places and jobs' numbers, no text. Only a fault of this computer degrades, or a paid hire that waits long.
+  const sealedHires = state.sealedHires?.health() ?? { isDegraded: false, troubles: [] };
+
   // Sampled tanks that cannot afford even one on-chain write. Deliberately NOT
   // folded into `status`: `_agentErrors` already carries FEE TANK EMPTY into
   // `agents[].lastError`, and an empty tank on a freshly-created agent is normal
@@ -690,6 +700,7 @@ function buildHealthDocument(state, startedAt) {
       // record was written unserialized since this process started.
       || locksBlocked.length > 0
       || unserialized.count > 0
+      || sealedHires.isDegraded
       // An agent carrying a live error cannot work, whatever its status axes say.
       // Both axes read `unknown` when the pre-start status check fails — which is
       // what happens during the daily platform outage — so a restart into that
@@ -729,6 +740,7 @@ function buildHealthDocument(state, startedAt) {
     heldHires,
     salesWaiting: salesWaiting(state),
     sessionsUnreadable,
+    sealedHires: sealedHires.troubles,
     locks: { blocked: locksBlocked, sendHistoryUnserializedWrites: unserialized },
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
@@ -761,12 +773,16 @@ function buildHealthDocument(state, startedAt) {
       sessions_unreadable: sessionsUnreadable.length,
       locks_blocked: locksBlocked.length,
       send_history_unserialized_writes: unserialized.count,
+      sealed_hire_troubles: sealedHires.troubles.length,
+      sealed_hires_open: sealedHires.open ?? 0,
+      sealed_hires_held: sealedHires.held ?? 0,
+      sealed_hires_held_paid: sealedHires.heldPaid ?? 0,
     },
   };
 }
 
 /** Every command `ctl` takes: one list for the CLI's check and for the control plane's own answer. */
-const CTL_COMMANDS = ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'inbox-redrive', 'leases', 'stop-rental', 'held-dismiss', 'shutdown', 'canary'];
+const CTL_COMMANDS = ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'inbox-redrive', 'leases', 'stop-rental', 'held-dismiss', 'sealed', 'shutdown', 'canary'];
 
 async function handleCommand(cmd, state, handlers, startedAt) {
   const action = cmd.action || cmd.command || cmd.cmd;
@@ -811,6 +827,13 @@ async function handleCommand(cmd, state, handlers, startedAt) {
       if (!jobId) return { error: 'jobId required' };
       return dismissHeldHire(state, jobId, readRefundLedger());
     }
+
+    // Sealed hires: where each stands, without a word of it (`j41-dispatcher sealed` shows more).
+    case 'sealed':
+      return { hires: state.sealedHires?.list() ?? [], bought: state.sealedHires?.bought() ?? [], announced: state.sealedHires?.announced() ?? [] };
+
+    case 'sealed-take-over':
+      return state.sealedHires ? state.sealedHires.takeOver(cmd.agentId) : { isAnnounced: false, code: 'OFF' };
 
     case 'stop-rental': {
       const jobId = cmd.jobId || cmd.job;

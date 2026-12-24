@@ -100,18 +100,19 @@ test('only the door has the words', () => {
   assert.deepEqual([has('not yet reviewed by anybody'), has('Signing: ')], [['signer/index.js'], ['signer/index.js']]);
 });
 
-/** Every field of /health with one sovagent and nothing to do, as version 2.39.0 has them. Its paths are a promise (README, "Health document"). */
+/** Every field of /health with one sovagent and nothing to do, as version 2.39.0 has them, and what sealed hires added. Its paths are a promise (README, "Health document"). */
 const HEALTH = `
 status inbox.deadLettered inbox.retrying inbox.ackFailed inbox.pendingWrites uptime
 version.dispatcher version.commit version.node version.jobAgentImage
 agents.0.id agents.0.identity agents.0.status agents.0.platformStatus agents.0.chainStatus agents.0.currentJob agents.0.lastError agents.0.feeTank
-containers heldHires salesWaiting sessionsUnreadable
+containers heldHires salesWaiting sessionsUnreadable sealedHires
 locks.blocked locks.sendHistoryUnserializedWrites.count locks.sendHistoryUnserializedWrites.lastAt
 active queue available
 summary.agents_total summary.agents_busy summary.agents_available summary.containers_total summary.containers_unhealthy
 summary.fee_tanks_empty summary.auth_backoff_agents summary.poll_cycles_skipped summary.fee_tank_cycles_skipped
 summary.jobs_active summary.jobs_queued summary.jobs_seen summary.hires_held summary.hires_held_paid summary.sales_waiting
-summary.sessions_unreadable summary.locks_blocked summary.send_history_unserialized_writes`.trim().split(/\s+/);
+summary.sessions_unreadable summary.locks_blocked summary.send_history_unserialized_writes summary.sealed_hire_troubles
+summary.sealed_hires_open summary.sealed_hires_held summary.sealed_hires_held_paid`.trim().split(/\s+/);
 
 const pathsOf = (value, at = []) => (value && typeof value === 'object' && Object.keys(value).length
   ? Object.entries(value).flatMap(([name, inner]) => pathsOf(inner, [...at, name])) : [at.join('.')]);

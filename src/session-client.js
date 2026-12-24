@@ -16,6 +16,9 @@
 const AsyncGeneratorFunction = Object.getPrototypeOf(async function* generator() { /* its constructor's prototype */ });
 const AsyncFunction = Object.getPrototypeOf(async () => {});
 
+/** These give a promise, without being written as an async method. */
+const ANSWERS_LATER = new Set(['request']);
+
 /** 'stream' | 'async' | 'sync' | null, as the SDK's client class has it. */
 function kindOfMember(name) {
   const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
@@ -23,7 +26,7 @@ function kindOfMember(name) {
   const f = J41Client.prototype[name];
   if (typeof f !== 'function') return null;
   const proto = Object.getPrototypeOf(f);
-  return proto === AsyncGeneratorFunction ? 'stream' : proto === AsyncFunction ? 'async' : 'sync';
+  return proto === AsyncGeneratorFunction ? 'stream' : proto === AsyncFunction || ANSWERS_LATER.has(name) ? 'async' : 'sync';
 }
 
 /** @param {() => Promise<object>} session - the signed-in SDK client (cached by the caller; re-login included) */

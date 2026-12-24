@@ -9,6 +9,7 @@ const CONTRACT_VERSION = 1;
 
 let jsonMode = false;
 let realLog = console.log;
+let always = {};
 
 function writeStdout(text) {
   process.stdout.write(text);
@@ -47,9 +48,12 @@ function restoreBuyerJsonMode() {
   jsonMode = false;
 }
 
+/** What stands in every answer of this command from now on, a refusal too: whether Junction41 can read the hire that it is about. */
+function inEveryBuyerJson(facts) { always = facts; }
+
 function emitBuyerJson(obj) {
   const payload = obj && typeof obj === 'object' && !Array.isArray(obj)
-    ? { ...obj, contractVersion: CONTRACT_VERSION }
+    ? { ...always, ...obj, contractVersion: CONTRACT_VERSION }
     : {
       ok: false,
       code: 'BUYER_CONTRACT',
@@ -211,6 +215,7 @@ module.exports = {
   installBuyerJsonMode,
   restoreBuyerJsonMode,
   emitBuyerJson,
+  inEveryBuyerJson,
   presentWitness,
   publishView,
   decideCompleteReceipt,

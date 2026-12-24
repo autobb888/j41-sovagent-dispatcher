@@ -13,6 +13,7 @@
  *    and the platform fee); when Junction41 has one of them already, only the other is paid.
  */
 const { buyerOwnsJob } = require('./hire-pay');
+const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { isVerusAddr, loadSellerRecipientSet } = require('./hire');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
@@ -160,7 +161,7 @@ async function runBuyerPayRework({
   payeeFor, node, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
 }) {
   let job;
-  try { job = await client.getJob(jobId); } catch (e) { return fail('REWORK_PAY_FAILED', e.message || String(e)); }
+  try { job = await client.getJob(jobId); } catch (e) { return fail(hireCode(e, 'REWORK_PAY_FAILED'), e.message || String(e)); }
   if (!job || !job.id) return fail('REWORK_NO_INVOICE', `Job ${jobId} not found.`);
   if (!buyerOwnsJob(keys, job)) return fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
   const refuse = (r, id, extra = {}) => fail(r.code, r.message, {

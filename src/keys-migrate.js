@@ -13,6 +13,7 @@ const path = require('path');
 const keystore = require('./keystore.js');
 const { writeKeysFile } = require('./keys-file.js');
 const { ifThere, replace } = require('./disk-files.js');
+const { countSealedHires } = require('./sealed-hires/folder.js');
 
 /** Node's own words for a file that isn't JSON have a part of it, and so of a secret. */
 const reason = (e) => (e instanceof SyntaxError ? 'it isn\'t valid JSON' : e.message);
@@ -84,6 +85,9 @@ function encryptAllKeys(agentsDir) {
   return count;
 }
 
+/** Sealed hires are only ever kept encrypted: without the master key nobody could read them again. */
+const sealedHiresStay = (n) => `${n === 1 ? 'One sealed hire is' : `${n} sealed hires are`} kept with this master key, and can only be read with it.`;
+
 /** The files that have a locked secret now, with their text as it is when every secret in it is plain. */
 function lockedFiles(agentsDir) {
   const found = [];
@@ -114,6 +118,8 @@ function lockedFiles(agentsDir) {
 function decryptAllKeys(agentsDir) {
   let changed = 0;
   try {
+    const sealed = countSealedHires(agentsDir);
+    if (sealed) throw new Error(sealedHiresStay(sealed));
     for (const { file, plain } of lockedFiles(agentsDir)) {
       try { replace(file, plain); } catch (e) { throw about(file, 'written', e); }
       changed += 1;
@@ -143,4 +149,4 @@ function listPlaintextKeys(agentsDir) {
   return out;
 }
 
-module.exports = { encryptAllKeys, decryptAllKeys, listPlaintextKeys };
+module.exports = { encryptAllKeys, decryptAllKeys, listPlaintextKeys, countSealedHires, sealedHiresStay };

@@ -29,7 +29,7 @@ async function tellNoWork({ agent, jobId, journal }) {
   journal?.again(FIRST_WORK);
   if (journal?.has(TOLD)) return;
   try {
-    await agent.sendChatMessage(jobId, NO_WORK);
+    await agent.sendChatMessage(jobId, NO_WORK, ...(agent.isSealed ? [{ id: TOLD }] : []));
     journal?.answered(TOLD);
     await new Promise((r) => { setTimeout(r, 1500); }); // the chat socket has no receipt
   } catch (e) { console.warn(`[CHAT] The buyer could not be told that there is no work: ${e.message}`); }

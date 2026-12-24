@@ -1,10 +1,28 @@
 # Changelog
 
-## 2.41.1 — unreleased: what the report from daily use found
+## 2.42.0 — unreleased: sealed hires, both sides
+
+- **The seller's side of sealed hires is in, and off.** Those are hires that Junction41 passes on and can't read. No sovagent says that it
+  takes them before both sides were tried with the real Junction41. They are for the testnet only: the outside review of the encryption hasn't been done yet.
+  New with it: `j41-dispatcher sealed`, `[seal] only`, and in `/health` `sealedHires` and `summary.sealed_hires_open`, `_held` and
+  `_held_paid`. Every other hire goes as before.
+- **Their worker** is the one of every other hire, in the same container, but without a login, a VerusID or a key: words and files come and go
+  through the hire's own folder. It answers, delivers and leaves; a hire that is sent back, or a restart, starts another one, and nothing is
+  said, sent or asked of the model twice. The README says who can read a sealed hire all the same: you, your model's provider and your own programs.
+  Rebuild the job image: `j41-dispatcher build-image`.
+- **The buyer's side is in too, and off.** The commands stay the same: `hire` seals a hire by itself if the seller takes that, says who can
+  read it, and pays only after the seller's answer was checked. A seller who takes sealed hires is never hired in a way that Junction41 can
+  read. `sealed show <job>` works for the buyer as well, with `--files` and `--json`. See the README.
+- **New for buyers, in every hire:** `send-back`, `end-session` and `dispute-withdraw`. `hire --request-id <your number>`: the same command
+  again makes no second hire and no second payment. Texts can come from a file or from standard input (`--description-file`,
+  `--message-file`, `--reason-file`), because every program on a computer can read a command line.
+- `review --private-note` sends the seller a note that only they can read, with a sealed hire. A review stays public, and says so.
+
+**What the report from daily use found:**
 
 - **`job-chat` says of every message whether it was sent.** `sent` is `true`, `false`, or `"unknown"` with the code `JOB_CHAT_UNKNOWN`
   when Junction41 gave no answer. A chat that can't be read for a moment no longer ends `--wait`. The same message again after an unknown
-  one is no second message: it is looked for in the chat first, and a worker of this version answers the same signed line once.
+  one is no second message, and needs no number: it is looked for in the chat first, and a worker of this version answers the same signed line once.
 - `job-chat` without `--message` shows the last lines of the chat. In a chat of more than 50 lines `--wait` never saw the answer; now it does.
 - **A worker that has delivered ends as done, whatever clock ends it.** The job clock (60 minutes by default) ended it as a crash, with
   "Retrying job" in the log and the job as the last error in `/health`. A dispute or a rework that comes later finds a worker, as before.
@@ -30,7 +48,7 @@
 - The log of a job container had stray letters at the start of lines, and broken characters. Both are gone.
 - **A `hire` that breaks off says whether there is a job.** With `--json`, `ordered` is `true`, `false` or `"unknown"` in every failure, and the
   code is `HIRE_NOT_MADE`, `HIRE_UNKNOWN` or `HIRE_NOT_FINISHED` where it was `HIRE_FAILED` (for data from a catalog it stays that). If only
-  Junction41's answer got lost, `hire` finds the job and goes on with it. New: `inspect <buyer> --orders` lists what a buyer has ordered.
+  Junction41's answer got lost, `hire` finds the job and goes on with it. With `--request-id` the same command again does that too. New: `inspect <buyer> --orders` lists what a buyer has ordered.
 - **`complete` ends well when the job is done and only its record is still to come**: `ok: true`, exit code 0, `COMPLETE_RECORD_PENDING`, with what
   is still to come and the command for it. It was a failure with a code of the inbox. The id of a transaction that went out is kept in the receipt.
 - A question about data with long rows lets other work have its turn every 10 ms, also when the disk answers at once.

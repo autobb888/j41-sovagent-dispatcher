@@ -8,7 +8,8 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { create, makeFolder, replace, ownTmp } = require('./disk-files');
+const { create } = require('./disk-create');
+const { makeFolder, replace, ownTmp } = require('./disk-files');
 const { oneSpelling } = require('./job-id');
 
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;

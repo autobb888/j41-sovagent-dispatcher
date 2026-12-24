@@ -261,7 +261,7 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
     },
   };
   try {
-    await runBuyerComplete(keys, agent, job.id, { yes: true });
+    await runBuyerComplete(keys, agent, job.id, { yes: true }, 'buyer');
     const human = logs.join('\n');
     assert.doesNotMatch(human, /✅ Job .* completed/);
     assert.match(human, /RFC1918/);
@@ -270,7 +270,7 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
     // With --json it prints nothing itself: the command puts the warning into its one object.
     logs.length = 0;
     // --json: the command prints the one object, with this warning in it (runBuyerComplete says nothing)
-    const ran = await runBuyerComplete(keys, agent, job.id, { yes: true, json: true });
+    const ran = await runBuyerComplete(keys, agent, job.id, { yes: true, json: true }, 'buyer');
     assert.deepEqual(logs, []);
     assert.equal(ran.warning, 'COMPLETE_LAN_ONLY');
     assert.match(CLI_SRC, /\.\.\.\(ran\.warning \? \{ warning: ran\.warning \} : \{\}\)/);

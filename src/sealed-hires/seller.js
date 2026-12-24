@@ -1,0 +1,437 @@
+'use strict';
+/**
+ * One sovagent's sealed hires, as the seller: from the order to the end. The poll, the webhooks and a person's commands all end in
+ * `look(job)`, which does what is due for that hire now, one piece of work at a time for each. The messages come through the loop
+ * (loop.js) with `handlers`.
+ *
+ * Nothing of an order gets further until each check before it has passed: the line against what this sovagent publishes
+ * (order-check.js), whether it was here before (orders-book.js), the buyer's signature at both sources, the rules of whoever runs the
+ * sovagent; then it is opened and SovGuard looks at it. What is taken is on the disk before Junction41 hears of it.
+ *
+ * Junction41 says how far a job is: paid, delivered, sent back. It can't be proven wrong in all of it, but whatever the buyer signs
+ * is only believed with their signature: that the work was sent back, that a rework was agreed to, that more is offered.
+ */
+const { parseAccept, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { jobPaymentReady } = require('../job-payment');
+const { watchUnpaid } = require('../payment-signal');
+const { createAsks } = require('./asks');
+const { createDesk } = require('./desk');
+const { HireError, codeOf, sentenceOf } = require('./errors');
+const { createInbox } = require('./inbox');
+const { partsOf, waitOf } = require('./junction41');
+const { checkOrder, checkView, orderOf } = require('./order-check');
+const { createSteps, OVER } = require('./steps');
+const { endWork } = require('./worker-end');
+
+const FIRST_WAIT_MS = 60_000;
+const LONGEST_WAIT_MS = 30 * 60_000;
+const ASK_AGAIN_MS = 5 * 60_000;
+const DAY_MS = 24 * 3600 * 1000;
+/** To the buyer, who asked for one. */
+const NO_JAILBOX = 'This hire is sealed, so it has no JailBox: what goes through a JailBox passes Junction41 readable. Send me the files in this chat instead.';
+/** Nothing more is to be done here for a hire in these. */
+const IS_DONE = new Set(['over', 'elsewhere', 'not_taken']);
+/** The worker's part is over in these too, until the buyer sends the work back. */
+const AT_WORK = new Set(['in_progress', 'accepted', 'rework']);
+/** For the worker: messages that are its business. The others are for the program or a person. What a dispute is about tells it what to do better in a rework. */
+const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'dispute_reason']);
+
+/**
+ * @param {object} o
+ * @param {object} o.sealed - createSealedHires of this sovagent
+ * @param {object} o.book - orders-book.js
+ * @param {object} o.announcer - announce.js
+ * @param {object} o.published - published.js
+ * @param {() => object} o.client
+ * @param {(text: string) => Promise<string>} o.sign
+ * @param {(facts: object) => Promise<object>} o.attest - signs that what a worker had is deleted (sign-broker.js)
+ * @param {(o: {by: string, text: string, signature: string}) => Promise<boolean|null>} o.checkSigned
+ * @param {(job: object) => Promise<{ok: boolean, code?: string, message?: string, laterMs?: number}>} o.checkBuyer - the buyer's signature under
+ *   the line, at both sources (hire-signature.js)
+ * @param {(job: object, line: object) => Promise<{code: string, message: string}|null>} o.rules - today's rules for a hire
+ * @param {() => boolean} o.hasRoom - may one more worker start now?
+ * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
+ * @param {(hire: object, sealed: object) => Promise<{message: Function, step: Function, stop: Function}>} o.startWork - see desk.js
+ * @param {(o: {jobId: string, who: string, amount: string, line: string}) => void} [o.notePayer] - throws where this job was another's before
+ * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
+ */
+function createSeller({
+  sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, hasRoom, mayExtend, startWork, notePayer = () => {},
+  takesOrders = () => true, emit = () => {}, log = (line) => console.log(line), now = Date.now,
+}) {
+  const { me } = sealed;
+  const states = new Map(); // ref -> what this run knows of the hire
+  const steps = createSteps({ client, sign, book, now });
+  const asks = createAsks({ client, mayExtend, now });
+  let isStopping = false;
+
+  const stateOf = (job) => {
+    const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
+    const s = states.get(key);
+    s.job = { ...s.job, ...job };
+    return s;
+  };
+  const say = (s, text) => log(`[HIRE] ${s.jobId} for ${me.id}, sealed: ${text}`);
+  /** Says a thing once, until it is another one. */
+  const tell = (s, code, text) => { if (s.told !== code) { s.told = code; say(s, text); } };
+
+  function later(s, e) {
+    const code = codeOf(e);
+    const wait = waitOf(e) ?? Math.min(s.wait ? s.wait * 2 : FIRST_WAIT_MS, LONGEST_WAIT_MS);
+    Object.assign(s, { code, sentence: sentenceOf(e), wait, until: now() + wait, since: s.code === code ? s.since : now() });
+    if (code === 'HIRE_KEYS_LOST_HERE') s.stage = 'lost';
+    tell(s, code, `${code}: ${sentenceOf(e)}`);
+    emit('job.held', { jobId: s.jobId, agentId: me.id, code, sealed: true });
+  }
+  const clear = (s) => { Object.assign(s, { code: null, sentence: null, wait: 0, until: 0, since: null }); };
+
+  // ── a new order ─────────────────────────────────────────────────────────────
+
+  /** Another dispatcher of this sovagent has this one. */
+  function leave(s) {
+    s.stage = 'elsewhere';
+    tell(s, 'HIRE_ELSEWHERE', sentenceOf(new HireError('HIRE_ELSEWHERE')));
+  }
+
+  async function takeOrder(s, job) {
+    if (!takesOrders()) { s.stage = 'not_taken'; tell(s, 'not_taken', 'not taken: this dispatcher takes no new sealed hires now.'); return; }
+    const { text, order, line } = orderOf(job);
+    let keyId = null;
+    try { keyId = JSON.parse(order.packet).h.intakeKey; } catch { /* the SDK says below what is wrong with it */ }
+    if (typeof keyId === 'string' && !(await announcer.keyIds()).includes(keyId)) { leave(s); return; }
+
+    const listing = line.to === me.iAddress ? await published.listing(line.service, { termsHash: line.termsHash }) : null;
+    checkOrder(job, { me: me.iAddress, listing, sovguard: announcer.sovguard(), now: Math.floor(now() / 1000) });
+    const entry = { ref: s.ref, ts: line.ts, jobId: s.jobId };
+    const { isAllowed } = book.look(entry);
+    const signed = await checkBuyer(job);
+    if (!signed.ok) throw new HireError(signed.code, { laterMs: signed.laterMs, sentence: signed.message });
+    const no = await rules(job, line);
+    if (no) throw new HireError(no.code, { laterMs: no.laterMs, sentence: no.message });
+
+    await book.note(entry);
+    const opened = await sealed.openOrder({ line: text, order, intakeKeys: await announcer.keys(), isAllowed });
+    const hire = await opened.take({ jobId: s.jobId });
+    await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure });
+    await answer(s, hire);
+  }
+
+  /** The accept: signed once, and the same bytes each time it goes. Before that this order counts as taken. */
+  async function answer(s, hire) {
+    const { from, amount, currency, ts } = hire.facts();
+    await book.taken({ ref: s.ref, ts, jobId: s.jobId });
+    notePayer({ jobId: s.jobId, who: from, amount, line: hire.line });
+    if (!hire.kept().signature) {
+      const signature = await sign(hire.answer().text);
+      await hire.change((kept) => { kept.signature ??= signature; });
+    }
+    try { await client().acceptSealedHire(s.jobId, hire.answer()); } catch (e) {
+      if (codeOf(e) !== 'ACCEPT_EXISTS') throw e;
+      await whoseAnswer(s, hire, await sealed.junction41().job(s.jobId));
+      return;
+    }
+    s.stage = 'taken';
+    clear(s);
+    tell(s, 'taken', `taken, ${amount} ${currency}. It begins when the buyer has paid.`);
+    emit('job.accepted', { jobId: s.jobId, agentId: me.id, sealed: true });
+  }
+
+  /** Junction41 has another answer than the one from here. True: ours is there after all. */
+  async function whoseAnswer(s, hire, job) {
+    const { accept } = partsOf(job);
+    if (accept?.text === hire.answer().text) return true;
+    let ref = null;
+    try { ({ ref } = parseAccept(accept.text)); } catch { /* none that says anything */ }
+    const isByUs = ref === s.ref ? await checkSigned({ by: me.iAddress, text: accept.text, signature: accept.signature }) : false;
+    if (isByUs === null || isByUs === undefined) throw new HireError('HIRE_SIGNATURE_UNCHECKED', { laterMs: 30_000 });
+    // Only an answer that this sovagent's VerusID signed takes the keys away from here.
+    if (!isByUs) throw new HireError('HIRE_ACCEPT_NOT_OURS');
+    await sealed.drop(s.ref);
+    leave(s);
+    return false;
+  }
+
+  /** A hire that was taken, and has no folder here. */
+  async function findKeys(s, job) {
+    const where = sealed.where(job, await announcer.keyIds());
+    if (where === 'elsewhere') { leave(s); return; }
+    if (where === 'lost') {
+      s.stage = 'lost';
+      tell(s, 'HIRE_KEYS_LOST_HERE', `${sentenceOf(new HireError('HIRE_KEYS_LOST_HERE'))} The buyer is told, and can end it.`);
+      if (!OVER.has(job.status)) await sealed.lose({ ref: s.ref, jobId: s.jobId });
+    }
+  }
+
+  // ── a hire that is here ─────────────────────────────────────────────────────
+
+  /**
+   * The round of work that is due, or null: the first one when it is paid, and another one each time the buyer sent the work back
+   * (their signed message names the delivery) or agreed to a rework (their VerusID signed it, and it costs what was offered).
+   */
+  async function dueRound(s, hire, job) {
+    const kept = hire.kept();
+    const round = kept.round ?? { no: 0, because: null, reworks: 0 };
+    const next = async (because) => {
+      if (round.because === because) return round;
+      const is = { no: round.no + 1, because, reworks: (round.reworks ?? 0) + (because.startsWith('rework') ? 1 : 0) };
+      await hire.change((more) => { more.round = is; });
+      return is;
+    };
+    if (job.status === 'rework') {
+      const said = book.answer(s.ref);
+      if (said?.action !== 'rework' || !kept.reworkAccepted) throw new HireError('HIRE_REJECTION_UNPROVEN', { laterMs: 60_000 });
+      const [asked, shown] = [Number(said.reworkCost) || 0, Number(job.reworkCost) || 0];
+      if (asked !== shown) throw new HireError('HIRE_AMOUNT_DIFFERS');
+      if (job.reworkInvoice && job.reworkInvoice.status !== 'paid') return null;
+      if (watchUnpaid(job)) return null; // what was paid for the hire itself never came, or is late
+      return next(`rework ${kept.reworkAccepted.no}`);
+    }
+    if (!jobPaymentReady(job)) return null;
+    if (round.no === 0) return next('paid');
+    if (kept.delivery?.round !== round.no) return round;
+    if (Object.hasOwn(kept.rejections ?? {}, kept.delivery.hash)) return next(`rejected ${kept.delivery.commit}`);
+    if (kept.delivery.at >= s.viewAt) return null; // it went out after Junction41 was asked
+    throw new HireError('HIRE_REJECTION_UNPROVEN', { laterMs: 60_000 });
+  }
+
+  const inboxes = new Map();
+  const inboxOf = (hire) => {
+    if (!inboxes.has(hire.ref)) inboxes.set(hire.ref, createInbox(hire));
+    return inboxes.get(hire.ref);
+  };
+  const tellWorker = (hire, job, key, step) => inboxOf(hire).put({ no: Number(job.sealed.last) || 0, key, step });
+
+  /** Hands the worker what waits for it. When it doesn't take it, it stays and comes again. */
+  async function drain(s, hire) {
+    if (!s.ends) return;
+    await inboxOf(hire).drain(async ({ key, step, message }) => {
+      if (step) await s.ends.step({ key, ...step }); else await s.ends.message(message);
+    }).catch((e) => { throw new HireError('HIRE_NOT_HANDLED', { why: codeOf(e), laterMs: waitOf(e) ?? undefined }); });
+  }
+
+  async function begin(s, hire, job, round) {
+    if (s.ends) return;
+    if (!hasRoom()) { s.stage = 'queued'; tell(s, 'queued', 'paid. It begins when a place for a worker is free.'); return; }
+    const facts = hire.facts();
+    const isAgain = Boolean(hire.kept().hasWorked);
+    const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, kick: () => { kick(s); }, gone: ({ code = 'WORKER_ENDED' } = {}) => {
+        if (!s.ends) return;
+        s.ends = null;
+        const { delivery } = hire.kept();
+        // After its delivery it leaves, and when the hire rests. What the buyer sends back later, or the end of the rest, starts another one.
+        if (delivery?.round >= round.no || s.isResting) kick(s); else later(s, new HireError(code));
+      } });
+    try {
+      s.ends = await startWork({
+        ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
+        buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ?? null,
+        lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: round.reworks ?? 0, isAgain,
+        flagged: Boolean(hire.kept().isUnsure),
+      }, desk);
+      s.endsAt = job.session?.endsAt ?? null;
+    } catch (e) {
+      // The buyer's refund hangs on it, so it is said, and only as a code: an error may hold the words of the order.
+      if (!isAgain) await client().reportWorkerAttachFailed(s.jobId, 'WORKER_NOT_STARTED').catch(() => {});
+      throw new HireError('WORKER_NOT_STARTED', { why: codeOf(e) });
+    }
+    await hire.change((kept) => { kept.hasWorked = true; kept.box ??= { kind: startWork.box ?? 'container', since: new Date(now()).toISOString() }; });
+    if (!isAgain) await client().request('POST', `/v1/jobs/${s.jobId}/worker-attached`, {}).catch(() => {}); // the work goes on without it
+    s.stage = 'working';
+    tell(s, `working ${round.no}`, isAgain ? 'the work goes on.' : 'paid, and the work has begun.');
+    emit('job.started', { jobId: s.jobId, agentId: me.id, sealed: true });
+  }
+
+  async function stopWork(s, why, o) {
+    const { ends } = s;
+    s.ends = null;
+    if (ends) await ends.stop(why, o);
+  }
+
+  /** Requests for more money, on both sides. */
+  async function settleAsks(s, hire, job, isAsked) {
+    if (!isAsked && !asks.isOpen(hire)) { s.asks = []; s.askAt = 0; return; }
+    const { waits, isLater, news } = await asks.settle(hire);
+    for (const item of news) { await tellWorker(hire, job, item.key, item.step); await asks.told(hire, item); }
+    s.asks = waits;
+    // That a request was refused changes nothing in the list of jobs, so without webhooks only asking shows it.
+    s.askAt = isLater ? now() : asks.isOpen(hire) || waits.length ? now() + ASK_AGAIN_MS : 0;
+    for (const { code, what, amount, currency, rowId } of waits) {
+      if (s.toldAsks.has(`${rowId} ${code}`)) continue;
+      s.toldAsks.add(`${rowId} ${code}`);
+      say(s, `${code}: a request for ${amount} ${currency} (${what}) waits. ${sentenceOf(new HireError(code))}`);
+    }
+  }
+
+  async function goOn(s, hire, job, { isAsked }) {
+    const { status } = job;
+    if (job.hire?.text !== hire.line) throw new HireError('HIRE_ORDER_VIEW', { field: 'the line' });
+    if (status === 'requested') { await answer(s, hire); return; }
+    if (OVER.has(status)) {
+      await steps.goOn(hire, status);
+      await stopWork(s, status);
+      s.stage = 'over';
+      await endWork({ hire, jobId: s.jobId, client, attest, now });
+      tell(s, status, `over (${status}).`);
+      return;
+    }
+    if (!await whoseAnswer(s, hire, job)) return;
+    checkView(job, hire.facts(), { isTaken: true });
+    if (s.stage === null) s.stage = 'taken';
+    const waiting = await steps.goOn(hire, status);
+    await settleAsks(s, hire, job, isAsked);
+    if (AT_WORK.has(status)) {
+      const round = await dueRound(s, hire, job);
+      if (round) {
+        if (hire.kept().toldRound !== round.no && round.no > 1) {
+          await tellWorker(hire, job, `round-${round.no}`, { what: 'again', round: round.no, by: round.because.split(' ')[0] });
+        }
+        if (hire.kept().toldRound !== round.no) await hire.keep({ toldRound: round.no });
+        await begin(s, hire, job, round);
+        if (s.ends) s.stage = 'working';
+      }
+    } else s.stage = status;
+    const isResting = status === 'paused';
+    if (s.ends && isResting !== Boolean(s.isResting)) { await s.ends.step({ key: `${isResting ? 'rest' : 'go-on'}-${now()}`, what: isResting ? 'paused' : 'resumed' }); }
+    s.isResting = isResting;
+    const { endsAt = null, minutes = null } = job.session ?? {};
+    if (s.ends && endsAt !== s.endsAt && Number.isFinite(Date.parse(endsAt))) {
+      await s.ends.step({ key: `time-${Date.parse(endsAt)}`, what: 'time', endsAt, minutes });
+      s.endsAt = endsAt;
+    }
+    await drain(s, hire);
+    const stuck = waiting.find((w) => w.code);
+    if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined });
+  }
+
+  /** What of a job's view has to change before it is looked at again. */
+  const markOf = (job) => JSON.stringify([job.status, job.sealed.last, job.sealed.accepted, jobPaymentReady(job), watchUnpaid(job), Number(job.amount), job.reworkInvoice?.status ?? null, job.session?.endsAt ?? null]);
+
+  async function once(s, { isForced, isAsked }) {
+    const said = book.said(s.ref);
+    const isDecided = said !== s.said;
+    s.said = said;
+    const mark = markOf(s.job);
+    const isDue = isForced || isDecided || mark !== s.mark || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || s.stage === 'queued';
+    if (!isDue || (s.until > now() && !isForced && !isDecided && mark === s.mark)) return;
+    try {
+      s.viewAt = now();
+      const job = await sealed.junction41().job(s.jobId);
+      if (!job?.sealed || job.jobHash !== s.ref || job.sellerVerusId !== me.iAddress) throw new HireError('HIRE_ORDER_VIEW', { field: 'job' });
+      s.job = job;
+      try { s.line = parseHireLine(job.hire.text); } catch { /* what is wrong with it is said below */ }
+      const hire = sealed.open(s.ref);
+      if (hire?.jobId && hire.jobId !== s.jobId) throw new HireError('HIRE_ORDER_USED');
+      if (hire) await goOn(s, hire, job, { isAsked });
+      else if (job.status === 'requested') await takeOrder(s, job);
+      else if (!OVER.has(job.status) || job.sealed.accepted) await findKeys(s, job);
+      s.mark = markOf(s.job);
+      clear(s);
+    } catch (e) {
+      s.mark = markOf(s.job);
+      later(s, e);
+    }
+  }
+
+  function run(s, o) {
+    if (isStopping) return Promise.resolve();
+    if (s.running) { s.isAgain = { isForced: s.isAgain.isForced || o.isForced, isAsked: s.isAgain.isAsked || o.isAsked }; return s.running; }
+    s.running = (async () => {
+      try {
+        for (let next = o; next; next = s.isAgain, s.isAgain = false) { s.isAgain = false; await once(s, next); }
+      } finally { s.running = null; }
+    })();
+    return s.running;
+  }
+  /** Something of this hire changed here: it is looked at once more, after what runs now. */
+  const kick = (s) => { setImmediate(() => { run(s, { isForced: true }).catch((e) => log(`[HIRE] ${s.jobId} ${codeOf(e)}`)); }); };
+
+  return {
+    me,
+    sealed,
+    steps,
+    book,
+    announcer,
+    /** A job of a list or a webhook. `isForced`: something happened in it. `isAsked`: a request for more came. */
+    async look(job, { isForced = false, isAsked = false } = {}) {
+      if (!job?.sealed || typeof job.jobHash !== 'string' || job.sellerVerusId !== me.iAddress) return;
+      await run(stateOf(job), { isForced, isAsked });
+    },
+    /** Hires that are over here and at Junction41, so in no list of its any more, and where a last step is due again. */
+    lastSteps: () => [...states.values()].filter((s) => s.stage === 'over' && s.until > 0 && s.until <= now()).map((s) => s.job),
+    /** What nothing happens in any more goes from the lists after a day. Its folder stays. */
+    forgetOver() {
+      for (const [key, s] of states) if (IS_DONE.has(s.stage) && !s.running && !s.ends && s.viewAt < now() - DAY_MS) { states.delete(key); inboxes.delete(s.ref); }
+    },
+
+    /** What comes in this hire, for the loop. Null where this side bought it. */
+    handlers(hire) {
+      if (hire.role !== 'seller') return null;
+      const stateHere = () => states.get(`${hire.ref} ${hire.jobId}`);
+      return {
+        async message(m) {
+          const s = stateHere();
+          const { kind, commit, no, about } = m;
+          if (asks.isReason(kind)) await asks.keep(hire, m);
+          if (kind === 'rejection_reason') await hire.change((kept) => { (kept.rejections ??= {})[about.delivery] ??= { no, commit }; });
+          if (FOR_WORKER.has(kind)) {
+            const { at, ts, text, hash, unseen, missing, repeated, flagged } = m;
+            // What opens a file stays here: whoever does the work gets the file, and no key.
+            if (m.files?.length) await hire.change((kept) => { for (const f of m.files) (kept.files ??= {})[f.stored] = f; });
+            const files = m.files?.map(({ stored, name, type, size }) => ({ stored, name, type, size }));
+            await inboxOf(hire).put({ no, key: commit, message: { no, at, ts, kind, text, about, files, hash, commit, unseen, missing, repeated, flagged } });
+          }
+          if (kind === 'dispute_reason' && s) say(s, `the buyer wrote why they opened a dispute. Read it: j41-dispatcher sealed show ${s.jobId}`);
+          if (s) kick(s);
+        },
+        async event({ event, isMine, no }) {
+          const s = stateHere();
+          if (event === 'rework_accepted' && !isMine) await hire.change((kept) => { kept.reworkAccepted = { no }; });
+          if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
+          if (s) kick(s);
+        },
+        async notice({ code, no, text }) {
+          const s = stateHere();
+          if (s && code === 'SOVGUARD_AWAY') {
+            if (s.toldAway !== text) { s.toldAway = text; say(s, text); }
+            kick(s); // its times moved
+          }
+          if (s && (code === 'SOVGUARD_STOPPED' || code === 'HIRE_OLD_COPY')) say(s, `${code}${no ? ` at ${no}` : ''}: ${sentenceOf(new HireError(code))}`);
+        },
+      };
+    },
+
+    /** The buyer ends the session, and gave no reason with it: the worker brings what it has. */
+    async askedToEnd(jobId) {
+      const s = [...states.values()].find((x) => x.jobId === jobId);
+      const hire = s && sealed.open(s.ref);
+      if (!hire || hire.jobId !== jobId) return;
+      await tellWorker(hire, s.job, `end-${hire.kept().round?.no ?? 0}`, { what: 'end' });
+      await run(s, { isForced: true });
+    },
+    /** The buyer wants a JailBox for this hire. There is none, and they hear why. */
+    async noJailbox(jobId) {
+      const s = [...states.values()].find((x) => x.jobId === jobId);
+      const hire = s && sealed.open(s.ref);
+      if (!hire || hire.jobId !== jobId || s.isJailboxTold) return;
+      s.isJailboxTold = true;
+      say(s, `HIRE_NO_JAILBOX: ${sentenceOf(new HireError('HIRE_NO_JAILBOX'))}`);
+      if (AT_WORK.has(s.job.status)) await hire.say({ id: 'no-jailbox', kind: 'chat', text: NO_JAILBOX }).catch((e) => say(s, `${codeOf(e)}: the buyer couldn't be told about the JailBox.`));
+    },
+    /** A person's answer to a request for more. */
+    decideAsk: (hire, rowId, isYes) => asks.decide(hire, rowId, isYes),
+    paidBeside: (hire) => asks.paid(hire),
+    /** The hires that have a worker now. */
+    workingOn: () => [...states.values()].filter((s) => s.ends).map((s) => s.jobId),
+    /** What is known of each hire, for the lists: `line` is what the buyer signed, null before it was read. No text and no name of a file. */
+    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line }) => ({ ref, jobId, agentId: me.id, stage, code, sentence, until, since, asks: waits, job, line })),
+    /** `isFinish`: each worker brings its work first. Without it they leave, and the hires go on at the next start. `onWait`: called while that takes. */
+    async stop({ isFinish = false, onWait } = {}) {
+      isStopping = true;
+      await Promise.all([...states.values()].map((s) => s.running));
+      await Promise.all([...states.values()].map((s) => stopWork(s, isFinish && !s.isResting ? 'finish' : 'dispatcher_stops', { onWait }).catch(() => {})));
+    },
+  };
+}
+
+module.exports = { createSeller };

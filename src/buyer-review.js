@@ -173,6 +173,8 @@ async function submitBuyerJobReview({
     message: text,
     timestamp,
     signature,
+    // What is said about a sealed hire here is public all the same, and Junction41 wants to hear that it is meant.
+    ...(job.sealed && text ? { prosePublic: true } : {}),
   };
 
   let result;

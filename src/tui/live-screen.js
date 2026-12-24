@@ -1,5 +1,7 @@
 'use strict';
 
+const { sealedLines } = require('../sealed-hires/show');
+
 const DIM = '\x1b[2m', GREEN = '\x1b[32m', YELLOW = '\x1b[33m', RED = '\x1b[31m', RESET = '\x1b[0m';
 
 function pad(s, n) {
@@ -45,6 +47,9 @@ function renderActiveJobs(data) {
       lines.push(`  ${DIM}[${i + 1}]${RESET} ${pad(short, 8)}  ${pad(j.agentId, 11)}  ${pad(j.runningFor, 6)}  ${pad(tok, 8)}  ${state}${ws}${mem}`);
     });
   }
+
+  const sealed = sealedLines(data?.jobs?.sealed);
+  if (sealed.length) lines.push('', ...sealed.slice(0, -1).map((line) => `  ${line}`));
 
   lines.push('');
   lines.push(`  Queue: ${queue} pending`);

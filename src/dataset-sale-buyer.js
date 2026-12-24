@@ -24,7 +24,8 @@ const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchase
 const { hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
 const { SEAL_NETWORK, readHire, jobHashOf } = require('./dataset-sale-seller');
-const { create, makeFolder, replace } = require('./disk-files');
+const { create } = require('./disk-create');
+const { makeFolder, replace } = require('./disk-files');
 const { holdFile } = require('./file-lock');
 const { printableText } = require('./hire');
 const { PAGE, MAX_PAGES, readPages } = require('./job-pages');

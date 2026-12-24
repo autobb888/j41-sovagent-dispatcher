@@ -406,13 +406,17 @@ test('no external URL, inline script, inline handler or HTML-injection API appea
   }
 });
 
-test('the words on the page say sovagent, never agent; nothing says sealed or encrypted', () => {
+/** The one thing here that is sealed: the hires that Junction41 can't read, by their name, with the command that shows them. */
+const SEALED_HIRES = ["'sealed', 'Sealed hires'", "h('h2', null, 'Sealed hires')", 'j41-dispatcher sealed show <job>', 'const sealed = list(j.sealed)', 'sealed.length ? ', '], sealed, o.limit'];
+
+test('the words on the page say sovagent, never agent; only sealed hires are called sealed, and nothing encrypted', () => {
   for (const f of FILES) {
     const t = read(f);
     assert.doesNotMatch(t, /\bagents?\b/i, `${f}: "agent"`);
-    assert.doesNotMatch(t, /sealed|encrypt/i, `${f}`);
+    assert.doesNotMatch(SEALED_HIRES.reduce((left, known) => left.replaceAll(known, ''), t), /sealed|encrypt/i, `${f}`);
   }
   assert.match(read('index.html') + read('app.js'), /sovagent/i);
+  assert.match(read('app.js'), /'Sealed hires'\), h\('p', null, '[^\n]*The outside review of how that is done is still to come/, 'said with its limits');
 });
 
 // ── the panels ──

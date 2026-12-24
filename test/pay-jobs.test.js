@@ -125,6 +125,12 @@ test('I6 (iv): a job the platform holds a payment txid for is not paid, verified
   }
 });
 
+test('a sealed hire isn\'t paid here: its numbers are in what both sides signed, and Junction41\'s aren\'t taken for them', async () => {
+  const h = payOneHarness({ job: { sealed: { v: 2, accepted: true, last: 0 } } });
+  assert.equal((await h.run()).code, 'PAY_SEALED');
+  assert.deepEqual([h.calls, h.gate], [[], []]);
+});
+
 test('M1: an unreadable send history refuses (its per-job cap cannot be applied)', async () => {
   const h = payOneHarness({ history: { ok: false, error: 'Unexpected token' } });
   assert.equal((await h.run()).code, 'REFUSED');

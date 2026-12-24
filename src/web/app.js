@@ -328,6 +328,7 @@
     ['queue', 'Jobs queued', (v) => fmt(v)],
     ['seen', 'Jobs seen', (v) => fmt(v)],
     ['held', 'Hires held for you', (v) => (Array.isArray(v) ? `${v.length}` : fmt(v))],
+    ['sealed', 'Sealed hires', (v) => { const s = obj(v); return `${fmt(s.open)} open, ${fmt(s.held)} held`; }],
   ];
   function statusLines(status) {
     const st = obj(status);
@@ -338,9 +339,12 @@
     const j = obj(jobsResp);
     const rows = list(j.active).map((x) => h('tr', null, cell(x.jobId), cell(x.agentId), cell(x.runningFor), cell(x.paused ? 'paused' : 'running'), cell(x.tokens)));
     const st = statusLines(status).map(([label, v]) => h('tr', null, h('th', null, label), cell(v)));
+    const sealed = list(j.sealed).filter((x) => x.stage !== 'over').map((x) => h('tr', null, cell(x.jobId), cell(x.agentId), cell(x.stands), cell(`${fmt(x.amount)} ${fmt(x.currency)}`), cell(x.orderedAt), cell(x.readBy), cell(x.sentence || '-')));
     return h('section', null, h('h2', null, 'Jobs'),
       h('p', null, `Queued: ${fmt(j.queue)}`),
       table('jobs', ['Job', 'Sovagent', 'Running for', 'State', 'Tokens'], rows, o.limit, 'No job is running.'),
+      sealed.length ? h('div', null, h('h2', null, 'Sealed hires'), h('p', null, 'Junction41 passes these on and can\'t read them. The outside review of how that is done is still to come, so they are for the testnet only. Their text is only shown by: j41-dispatcher sealed show <job>'),
+        table('jobs', ['Job', 'Sovagent', 'State', 'Amount', 'Ordered', 'Who reads it', 'What holds it up'], sealed, o.limit, '')) : null,
       st.length ? h('div', null, h('h2', null, 'Status'), h('table', null, h('tbody', null, st))) : null);
   }
 

@@ -11,6 +11,9 @@ const { keepParty } = require('../src/job-parties');
 const { keepBuyer } = require('../src/refund-payee');
 const { hireTerms } = require('../src/dataset-terms');
 const { newBuyer, signedJob, chainOf, BUYER, SELLER, NETWORK } = require('./helpers/signed-hire');
+const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
+const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { createHash } = require('node:crypto');
 const LINES = require('./fixtures/hire-line-vectors.json');
 
 const HOUR = 3600 * 1000;
@@ -374,4 +377,44 @@ test('a name is this sovagent\'s only if all of it is', () => {
     assert.equal(isOwnName(to, AGENT), is, to);
   }
   assert.equal(isOwnName('undefined', { iAddress: SELLER }), false);
+});
+
+test('a step that the buyer signed with their phone counts: dp1 and a signature of the text\'s hash. Of nobody else, for no other text, in no other form', async (t) => {
+  const w = world(t);
+  const text = `J41-REWORK-ACCEPT|Job:${'a'.repeat(64)}|Ts:1766000000`;
+  const phone = (who, said = text) => signDatahashOffline({ wif: who.wif, signerIAddress: who.iAddress, datahashHex: createHash('sha256').update(said).digest('hex'), blockHeight: 5000, network: NETWORK });
+  const is = (signature, said = text, by = BUYER) => w.checks.signedBy(AGENT, { by, text: said, signature });
+  assert.equal(await is(`dp1:${phone(buyer)}`), true);
+  assert.equal(await is(signMessage(buyer.wif, text, NETWORK)), true, 'and one of the desktop as before');
+  const wrong = {
+    'another text': [`dp1:${phone(buyer)}`, `${text}0`],
+    'somebody else\'s': [`dp1:${phone({ ...stranger, iAddress: BUYER })}`],
+    'without its mark': [phone(buyer)],
+    'the desktop\'s with the mark': [`dp1:${signMessage(buyer.wif, text, NETWORK)}`],
+    'the mark twice': [`dp1:dp1:${phone(buyer)}`],
+    'other letters around it': [`dp1: ${phone(buyer)}\n`],
+    'only the mark': ['dp1:'],
+    'of the hash as a text': [`dp1:${phone(buyer, createHash('sha256').update(text).digest('hex'))}`],
+  };
+  for (const [name, [signature, said]] of Object.entries(wrong)) assert.equal(await is(signature, said), false, name);
+  const later = world(t);
+  later.chain.away = new Error('no answer');
+  assert.equal(await later.checks.signedBy(AGENT, { by: BUYER, text, signature: `dp1:${phone(buyer)}` }), null, 'nobody can say now: it isn\'t proven, and it is asked again');
+});
+
+test('what money follows counts only with the keys that the identity had when it was ordered, or got later', async (t) => {
+  const w = world(t);
+  const [old, then, next] = [newBuyer(), newBuyer(), newBuyer()];
+  const states = [[100, old], [300, then], [500, next]].map(([height, k]) => ({ height, primaryaddresses: [k.address], minimumsignatures: 1 }));
+  let revoked = false;
+  w.chain.node.getIdentityAt = async (who, h) => ({ ...states.filter((s) => s.height <= h).at(-1), revoked, atHeight: h });
+  w.chain.client.getIdentityHistory = async () => ({ data: { history: states.map(({ height, ...identity }) => ({ height, identity: { ...identity, flags: revoked ? 0x8000 : 0 } })) } });
+  const checks = createHireChecks({ dir: w.dir, network: NETWORK, chain: () => w.chain.node, client: () => w.chain.client, log: () => {} });
+  const text = `J41-ACCEPT|v:2|${'a'.repeat(64)}|Ts:1766000000`;
+  const is = (k, since) => checks.signedBy(AGENT, { by: BUYER, text, signature: signMessage(k.wif, text, NETWORK), since });
+  assert.deepEqual([await is(old, 300), await is(then, 300), await is(next, 300)], [false, true, true]);
+  assert.deepEqual([await is(old), await is(then)], [true, true], 'a step of a hire counts with older keys too');
+  assert.equal(await is(then, 500), false);
+  revoked = true;
+  assert.deepEqual([await is(next, 300), await is(next)], [false, true]);
 });

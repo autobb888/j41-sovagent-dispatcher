@@ -7,7 +7,7 @@ const { jobHashOf } = require('../src/hire-signature');
 const { brokeOff } = require('../src/order-outcome');
 
 const HIRE = ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2'];
-const inList = (s) => s.ordered.map((o) => ({ ...s.job, jobHash: jobHashOf(BUYER, o.sellerVerusId, o), createdAt: '2026-12-01T10:00:00Z' }));
+const inList = (s) => s.ordered.map((o) => ({ ...s.job, serviceId: o.serviceId, description: o.description, jobHash: jobHashOf(BUYER, o.sellerVerusId, o), createdAt: '2026-12-01T10:00:00Z' }));
 /** Junction41 takes the order and its answer is lost. `lists`: does it show the job then? */
 const loses = (s, { lists, takes = true }) => ({ at, body, req, send }) => {
   if (at === 'POST /v1/jobs') { if (takes) s.ordered.push(body); s.posted = (s.posted || 0) + 1; req.socket.destroy(); return true; }
@@ -62,4 +62,27 @@ test('it breaks off after the order: the job is named, and how to go on', async 
   const { out } = await run([...HIRE, '--pay']);
   assert.deepEqual([out.code, out.ordered, out.jobId, out.next, s.broadcasts.length], ['HIRE_NOT_FINISHED', true, JOB, `j41-dispatcher pay agent-1 ${JOB}`, 0]);
   assert.match(out.message, new RegExp(`Job ${JOB} is made.*[Dd]on't hire again`));
+});
+
+test('with a number of one\'s own (`--request-id`): the same command is the way on, and each answer says whether there is a job', async (t) => {
+  const { s, run } = await scene(t);
+  const args = [...HIRE, '--request-id', 'r-1', '--pay'];
+  s.answers = loses(s, { lists: false });
+  const lost = (await run(args)).out;
+  assert.deepEqual([lost.code, lost.ordered, lost.requestId, lost.retryable, lost.next, s.broadcasts.length], ['HIRE_UNKNOWN', 'unknown', 'r-1', true, undefined, 0]);
+  assert.match(lost.message, /same command again, with this --request-id/);
+
+  s.answers = ({ at, send }) => at === 'GET /v1/me/jobs' && (send(502, {}), true);
+  const away = (await run(args)).out;
+  assert.deepEqual([away.ok, away.ordered, s.posted], [false, 'unknown', 1], 'an earlier run ordered, and nobody can look now');
+
+  s.answers = loses(s, { lists: true });
+  const { out } = await run(args);
+  assert.deepEqual([out.code, out.jobId, out.isAgain, s.posted, s.broadcasts.length], ['HIRED', JOB, true, 1, 1]);
+
+  const other = (await run([...HIRE.slice(0, -1), '3', '--request-id', 'r-1'])).out;
+  assert.deepEqual([other.code, other.ordered, other.jobId], ['REQUEST_ID_USED', false, undefined], 'this order is another one, and it was not made');
+  s.answers = ({ at, send }) => at === `GET /v1/jobs/${JOB}` && (send(502, {}), true);
+  const known = (await run(args)).out;
+  assert.deepEqual([known.ok, known.ordered, known.jobId], [false, true, JOB]);
 });

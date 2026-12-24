@@ -3,6 +3,7 @@
 const { jobHashOf } = require('./hire-signature');
 const { datasetTermsHash } = require('./dataset-terms');
 const { mayHaveArrived } = require('./post-outcome');
+const { fateOf } = require('./sealed-hires/junction41');
 const { untrusted } = require('./untrusted');
 
 /** When it looks for an order that got no answer: Junction41 may still be at it. */
@@ -47,6 +48,24 @@ function noteOrder(client, at, { buyer, sleep = (ms) => new Promise((r) => setTi
       return client.getJob(jobId);
     }
   };
+  const seal = client.createSealedHire?.bind(client);
+  if (!seal) return;
+  client.createSealedHire = async (order) => { // the same bytes again are the same order, so nobody has to look for it
+    at.ordered = 'unknown';
+    try {
+      const job = await seal(order);
+      Object.assign(at, { ordered: true, jobId: job.id });
+      return job;
+    } catch (e) {
+      if (fateOf(e) !== 'later') at.ordered = false; // sealed-hires/buyer-order.js drops it then
+      throw e;
+    }
+  };
+}
+
+/** An order that was begun by an earlier run with the same --request-id: there is a job, or nobody here knows whether there is one. */
+function knownOrder(at, jobId) {
+  Object.assign(at, jobId ? { ordered: true, jobId } : { ordered: 'unknown' });
 }
 
 /** The code and the words for a hire that broke off without a code of its own. */
@@ -57,6 +76,7 @@ function brokeOff(at, why, buyerId) {
     return { code: 'HIRE_NOT_FINISHED', next, message: `Job ${at.jobId} is made, and then it broke off: ${reason}. Don't hire again. This pays it, or finds the payment if there is one: ${next}` };
   }
   if (at.ordered === 'unknown') {
+    if (at.requestId) return { code: 'HIRE_UNKNOWN', retryable: true, message: `Junction41 gave no answer to this order (${reason}). It may have been made all the same. Nothing was paid. Run the same command again, with this --request-id: it goes on with the job that is there, or makes it.` };
     const next = `j41-dispatcher inspect ${buyerId} --orders`;
     return { code: 'HIRE_UNKNOWN', next, message: `Junction41 gave no answer to this order (${reason}), and the job isn't among your orders now. It may have been made all the same. Nothing was paid. Don't hire again before you have looked: ${next}` };
   }
@@ -64,4 +84,4 @@ function brokeOff(at, why, buyerId) {
   return { code: 'HIRE_FAILED', message: reason }; // data from a catalog: see dataset-sale-buyer.js
 }
 
-module.exports = { noteOrder, brokeOff, newestOrders };
+module.exports = { noteOrder, knownOrder, brokeOff, newestOrders };

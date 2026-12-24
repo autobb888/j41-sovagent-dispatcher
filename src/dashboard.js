@@ -57,6 +57,7 @@ const {
   vastProviderPartial,
 } = require('./compute-provider-write.js');
 const { sendCommand } = require('./control.js');
+const { sealedLines, sealedNote } = require('./sealed-hires/show');
 const { renderActiveJobs, runLiveScreen } = require('./tui/live-screen.js');
 const ownerScreens = require('./tui/owner-screens.js');
 const { formatUpstreamHealthTag } = require('./tui/health-tag.js');
@@ -832,9 +833,10 @@ async function jobsScreen(inquirer, keys, agentId) {
       console.log(`  ${'─'.repeat(10)} ${'─'.repeat(12)} ${'─'.repeat(12)} ${'─'.repeat(22)} ${'─'.repeat(30)}`);
       for (const j of jobs) {
         const created = j.timestamps?.created ? new Date(j.timestamps.created).toISOString().substring(0, 16) : '?';
-        console.log(`  ${j.id.substring(0, 8).padEnd(10)} ${(j.status || '?').padEnd(12)} ${(j.amount + ' ' + (j.currency || '')).padEnd(12)} ${created.padEnd(22)} ${(j.description || '').substring(0, 40)}`);
+        console.log(`  ${j.id.substring(0, 8).padEnd(10)} ${(j.status || '?').padEnd(12)} ${(j.amount + ' ' + (j.currency || '')).padEnd(12)} ${created.padEnd(22)} ${sealedNote(j) || (j.description || '').substring(0, 40)}`);
       }
       console.log(`\n  Total: ${result.data?.length || jobs.length} jobs`);
+      if (jobs.some((j) => j.sealed)) console.log(`  A sealed job is read only here: j41-dispatcher sealed show <job> --agent ${agentId}`);
     }
   } catch (e) {
     console.log(`  Error: ${e.message}\n`);

@@ -76,7 +76,7 @@ async function deliverDatasetNotice(state, agent, agentInfo, job) {
   console.log(`[Data] delivered ${job.id} (no rows, no token)`);
   return 'delivered';
 }
-const { PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
+const { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, paidByNow } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, paymentOnFile, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('./older-payments');
 /** What --seller is for, in every command that pays for a job. */
@@ -177,7 +177,7 @@ const {
 } = require('./job-lifetime.js');
 const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
-const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('./keys-migrate.js');
+const { encryptAllKeys, decryptAllKeys, countSealedHires, sealedHiresStay, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
 const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
@@ -189,6 +189,7 @@ const {
 const {
   installBuyerJsonMode,
   emitBuyerJson,
+  inEveryBuyerJson,
   publishView,
   presentWitness,
   readReceipt,
@@ -674,6 +675,9 @@ function buildAcceptMessage(job, timestamp) {
 }
 
 const program = new Command();
+/** What several commands say of the same option. */
+const TEXT_FILE = 'The same from a file, or from standard input with -. What stands on the command line can be read by every program here';
+const WITHOUT_KEYS = 'For a sealed hire whose keys aren\'t on this computer: do it all the same, without words';
 
 function ensureDirs() {
   [J41_DIR, DISPATCHER_DIR, AGENTS_DIR, QUEUE_DIR, JOBS_DIR].forEach(dir => {
@@ -3356,6 +3360,10 @@ program
         console.error('❌ Job is missing jobHash or buyerVerusId — cannot sign accept');
         process.exit(1);
       }
+      if (fullJob.sealed) {
+        console.error(`❌ SEALED_HIRE: a sealed order isn't accepted by hand. The dispatcher takes it by itself if it is in order. See what holds it: j41-dispatcher sealed show ${jobId} --agent ${agentId}. Nothing has changed.`);
+        process.exit(1);
+      }
       if (isSale({ id: agentId }, fullJob)) {
         console.error('❌ DATASET_SALE_AUTOMATIC: an order for a dataset isn\'t accepted by hand. The dispatcher makes the data ready for this buyer by itself, '
           + 'and the buyer is asked to pay after that. Nothing has changed.');
@@ -3403,6 +3411,8 @@ program
   .option('--amount <n>', 'Job price in the listing currency. For data, leave it out, or give the price that you expect: at any other price nothing is ordered.')
   .option('--service <id>', 'Marketplace service id of the listing to hire (required: every job names a listing)')
   .option('--description <text>', 'Job description. For a dataset hire this is a label, not the filter.')
+  .option('--description-file <file>', TEXT_FILE)
+  .option('--request-id <id>', 'Your own number for this hire, up to 200 characters. The same command with it again makes no second hire and no second payment')
   .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
   .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])
   .option('--sort <field:asc|desc>', 'The order of the rows that you buy')
@@ -3458,13 +3468,14 @@ program
     }
 
     const { assertHireAllowed, paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('./hire.js');
+    try { options.description = textOf(options, 'description'); } catch (e) { fail(e.code, e.message.replace(/^TEXT_OPTION: /, '')); }
     const agent = sessionOf(keys);
 
     spellAnswers(agent.client);
 
     // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
     const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
-    const { noteOrder, brokeOff } = require('./order-outcome');
+    const { noteOrder, knownOrder, brokeOff } = require('./order-outcome');
     if (isSale) delete at.ordered; // its `step` says it
     const { I_ADDRESS_RE, planDatasetHire } = require('./dataset-hire');
     // An i-address that was typed is the seller, whatever the listing says.
@@ -3529,6 +3540,9 @@ program
       if (!gate.ok) {
         fail(gate.code, gate.message);
       }
+      const requests = require('./hire-requests').createRequests(path.join(AGENTS_DIR, buyerAgentId));
+      if (options.requestId !== undefined && !requests.isId(options.requestId)) fail('REQUEST_ID', '--request-id has 1 to 200 characters, without spaces. Nothing was ordered.');
+      if (options.requestId !== undefined && datasetHire) fail('REQUEST_ID_NOT_USED', '--request-id isn\'t for data: the same question again finds the order that is there. Nothing was ordered.');
       // Headless mainnet payment is opt-in through its own env var, deliberately NOT --yes:
       // --yes is a general "skip the prompt" flag a script sets once and forgets, and it must
       // never be the thing that authorises real money with nobody watching. Setting this also
@@ -3627,13 +3641,32 @@ program
         say(`  ${datasetPlan.note}${title}`);
       }
       if (datasetQuote) say(`  Question: ${datasetQuote.units} row(s) at ${datasetQuote.unitPrice} each`);
+      // The work of a sovagent: is it hired so that Junction41 can't read it? The seller says so, at both sources, and nobody here has to choose.
+      const isWork = !datasetHire && (sellerKind || 'agent') === 'agent' && (serviceType || 'agent') === 'agent';
+      const isReadableAgain = options.requestId !== undefined && Boolean(requests.read(options.requestId)?.jobId); // it was ordered already
+      let sealedBuyer = null;
+      let sealedPlan = null;
+      if (isWork && sealedAreOn() && !isReadableAgain) {
+        if (!typed.ok) notSettled();
+        sealedBuyer = sealedBuyerOf(buyerAgentId, agent);
+        sealedPlan = await sealedBuyer.buyer.plan({
+          ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+          seller: typed.who, service: service.name, amount: String(options.amount), currency: options.currency, text: description,
+        });
+      }
+      const isSealed = Boolean(sealedPlan?.isSealed);
+      if (isSealed) inEveryBuyerJson({ sealed: true, sovguard: sealedPlan.sovguard });
+      if (isWork && !isSealed && loadDispatcherConfig().seal?.only === true) {
+        fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
+      }
+      if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
       say(`  Amount: ${amount} ${options.currency}`);
       say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
       say('');
 
       // Gate spend BEFORE createJob. 2.37.2 ran planHirePayment after mint, so
       // PAY_PENDING left unpaid marketplace rows (tester fb6c7f62-…).
-      if (options.pay) {
+      const needFreeWallet = async (more) => {
         let pending = loadWalletPending(buyerAgentId);
         if (options.wait && !options.force) {
           const deadline = Date.now() + 180000;
@@ -3649,11 +3682,13 @@ program
           now: Date.now(),
           force: !!options.force,
         });
-        if (!pendingPlan.ok) fail(pendingPlan.code, pendingPlan.reason);
+        if (!pendingPlan.ok) fail(pendingPlan.code, pendingPlan.reason, more);
         // What an older version left there stops every payment while it can't be read. Better known before a job is made than after.
         const blocked = whyOlderBlocks([path.join(AGENTS_DIR, buyerAgentId), path.join(DISPATCHER_DIR, 'pay-jobs')]);
-        if (blocked) fail(blocked.code, `${blocked.message} No job was made.`);
-      }
+        if (blocked) fail(blocked.code, `${blocked.message} No job was made.`, more);
+      };
+      // One that was ordered with this --request-id before may be paid by now, with the very payment that the wallet waits for. That is looked at first.
+      if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) await needFreeWallet();
 
       if (!options.yes) {
         const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: typed.ok ? shownIdentity(typed) : null });
@@ -3665,8 +3700,14 @@ program
 
       const sellerVerusId = typed.ok ? typed.who : listed || seller;
       noteOrder(agent.client, at, { buyer: keys.iAddress });
+      if (options.requestId !== undefined) at.requestId = options.requestId;
+      if (sealedPlan?.isAgain) knownOrder(at, sealedPlan.jobId);
       let job;
-      if (datasetHire) {
+      let isAgain = false;
+      let sealedHire = null;
+      if (isSealed) {
+        ({ hire: sealedHire, job, isAgain = false } = await sealedPlan.order());
+      } else if (datasetHire) {
         const { createDatasetHire } = require('./dataset-hire');
         job = await createDatasetHire({
           agent,
@@ -3679,15 +3720,18 @@ program
           terms: datasetPlan.terms,
         });
       } else {
-        job = await agent.createJob({
-          sellerVerusId,
-          description,
-          amount,
-          currency: options.currency,
-          serviceId: options.service,
-        });
+        const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service };
+        if (options.requestId === undefined) job = await agent.createJob(wish);
+        else {
+          ({ job, isAgain } = await require('./hire-requests').orderOnce(requests, {
+            id: options.requestId, wish, create: () => agent.createJob(wish), getJob: (id) => agent.client.getJob(id), onKnown: (id) => knownOrder(at, id),
+            mine: async () => (await agent.client.request('GET', '/v1/me/jobs?role=buyer&limit=100'))?.data ?? [],
+          }));
+        }
       }
-      say(`✅ Job ${job.id} created (status=${job.status})`);
+      Object.assign(at, { ordered: true, jobId: job.id });
+      if (sealedPlan) at.requestId = sealedPlan.requestId;
+      say(isAgain ? `✅ Job ${job.id} is the one that was ordered with this --request-id (status=${job.status})` : `✅ Job ${job.id} created (status=${job.status})`);
       if (typed.ok && !keepSeller(DISPATCHER_DIR, job.id, { ...typed, amount })) {
         fail('PAY_OTHER_JOB', `Junction41 gave this order the number of an earlier one of yours, ${job.id}, from another seller. Nothing was paid. Don't pay for it, and tell support.`, { jobId: job.id });
       }
@@ -3695,7 +3739,27 @@ program
       let txid = null;
       let outputs = [];
       let stillPending = false;
-      if (options.pay) {
+      // A sealed hire: nothing is paid before the seller has answered, and that answer and every number were checked.
+      const client = sealedHire ? sealedBuyer.buyer.paying(sealedHire) : agent.client;
+      if (options.pay && sealedHire) {
+        say('   Waiting for the seller to take it, two minutes at most …');
+        try { job = await sealedBuyer.buyer.payable(sealedHire, { waitMs: Number(process.env.J41_ACCEPT_WAIT_MS) || ACCEPT_WAIT_MS }); } catch (e) {
+          if (e.code !== 'ACCEPT_PENDING' && e.code !== 'ACCEPT_UNCHECKED') throw e;
+          fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { ...at, retryable: true });
+        }
+      }
+      let before = null;
+      if (options.pay && isAgain) {
+        before = jobAlreadyPaid(job) ? { txid: job.payment.txid } : await resumeJobPayment(jobPaymentParts(client, buyerAgentId, job, amount, { ledger: !!(options.json || headlessMainnetPay) }));
+        if (before?.ok === false) fail(before.code, before.message, { ...at, txid: before.txid, ...(before.retryable ? { retryable: true } : {}) });
+        const no = !before && whyNotPayable(job);
+        if (no) fail(no.code, no.message, { ...at, status: job.status });
+        if (!before) await needFreeWallet(at);
+      }
+      if (before) {
+        txid = before.txid;
+        say(`✅ It is paid already (${String(txid).substring(0, 16)}…). No second payment was sent.`);
+      } else if (options.pay) {
         // For the seller that was typed, whoever Junction41 says that is.
         const payee = await payeeOf({ dir: DISPATCHER_DIR, jobId: job.id, job, who: typed, height: chainHeightBy(agent.client) });
         if (!payee.ok) {
@@ -3752,7 +3816,7 @@ program
         let paid;
         try {
           paid = await payJobOnce({
-            ...jobPaymentParts(agent.client, buyerAgentId, job, amount, { ledger: autonomous }),
+            ...jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
             outputs,
             send: (onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
             force: !!options.force,
@@ -3800,6 +3864,8 @@ program
           ...(datasetPlan ? { datasetId: datasetPlan.datasetId, termsHash: datasetPlan.built.hash } : {}),
           amount,
           currency: options.currency,
+          ...(sealedPlan ? { sealed: isSealed, sovguard: isSealed ? sealedPlan.sovguard : null } : {}),
+          ...(at.requestId === undefined ? {} : { requestId: at.requestId, ...(isAgain ? { isAgain: true } : {}) }),
           paid: !!options.pay,
           txid, // FULL txid. The human line above truncates to 16 chars, which loses it entirely.
           outputs,
@@ -3813,6 +3879,9 @@ program
       }
       // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
       // every failure to HIRE_FAILED.
+      if (e.name === 'HireError' || e.name === 'SealedHireError') {
+        fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined ? { retryable: true } : {}) });
+      }
       const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');
       if (m) fail(m[1], m[2]);
       const { code, message, ...more } = brokeOff(at, e.message, buyerAgentId);
@@ -3949,11 +4018,16 @@ function buyerAction(code, run) {
       await run(at, ...args);
     } catch (e) {
       const text = (e && e.message) || String(e);
+      if (e?.name === 'HireError' || e?.name === 'SealedHireError') {
+        buyerCliFail(args[args.length - 2], e.code, text, { ...at, ...(e.laterMs === undefined && !LATER_CODES.has(e.code) ? {} : { retryable: true }) });
+      }
       const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(text);
       buyerCliFail(args[args.length - 2], m ? m[1] : code, m ? m[2] : text, at);
     }
   };
 }
+/** Of a sealed hire: the same command again goes on with what was begun. */
+const LATER_CODES = new Set(['HIRE_STEP_LATER', 'HIRE_NOT_SENT_YET', 'HIRE_ORDER_WAITS', 'ACCEPT_PENDING', 'ACCEPT_UNCHECKED', 'HIRE_BUSY', 'SELLER_UNREAD', 'DELIVERY_UNCHECKED']);
 
 function refuseUnsignedPlatform(options) {
   if (signerPlan.ok) return;
@@ -3970,6 +4044,62 @@ async function loadBuyerSession(buyerAgentId, options) {
   await agent.authenticate();
   spellAnswers(agent.client);
   return { keys, agent };
+}
+
+/** A text for a command: from the command line, or from a file (text-option.js). */
+const textOf = (options, name) => require('./text-option').textOption(options, name);
+
+/** So long `hire --pay` waits for the seller of a sealed hire. */
+const ACCEPT_WAIT_MS = 120_000;
+
+/** Does a buyer here ask for hires that Junction41 can't read? */
+const sealedAreOn = () => require('./sealed-hires/announce').areOn({ isMainnet: IS_MAINNET });
+
+/** Can this buyer have hires that Junction41 can't read, or have them from before? */
+const maySeal = (buyerAgentId) => sealedAreOn() || fs.existsSync(path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires'));
+
+/** This sovagent as a buyer of sealed hires, over its folders and with the login of the command that runs. */
+function sealedBuyerOf(buyerAgentId, agent, say = () => {}) {
+  const { parts } = sealedForCommand(buyerAgentId, agent);
+  const { createBuyerCommands } = require('./sealed-hires/buyer-commands');
+  return { buyer: parts.buyer, commands: createBuyerCommands({ buyer: parts.buyer, agentId: buyerAgentId, say }) };
+}
+
+/**
+ * The hire behind this job, where Junction41 can't read it: { buyer, commands, hire, job }. Null for every other job, and nothing more is
+ * asked for that where no hire is sealed here. `hire` is null where its keys aren't here: `why` says so.
+ */
+async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say } = {}) {
+  if (!job?.sealed && !maySeal(buyerAgentId)) return null;
+  const made = sealedBuyerOf(buyerAgentId, agent, say);
+  let hire = null;
+  let why = null;
+  try {
+    hire = await made.buyer.find(jobId, job);
+    if (!hire && !job) {
+      job = await agent.client.getJob(jobId);
+      if (job?.sealed) hire = await made.buyer.find(jobId, job);
+    }
+  } catch (e) {
+    if (!['HIRE_FOLDER_NONE', 'HIRE_KEYS_LOST_HERE', 'HIRE_FOLDER_DAMAGED'].includes(e.code)) throw e;
+    why = e;
+  }
+  if (!hire && !why && !job?.sealed) return null;
+  const line = hire?.facts(); // who reads it is known from what was signed, so only where the keys are
+  inEveryBuyerJson({ sealed: true, sovguard: line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } : null });
+  return { ...made, hire, job, why, jobId };
+}
+const needKeys = (sealed) => { if (!sealed.hire) throw sealed.why; return sealed.hire; };
+
+/** One step of a sealed hire. `what`: it also goes without the hire's keys, once somebody asked for that. */
+async function sealedStep({ hire, commands, why, jobId }, options, work, what = null) {
+  if (!hire && !options.withoutKeys) {
+    if (!what) throw why;
+    throw Object.assign(new Error(`${why.code}: ${why.message} With --without-keys it's done all the same: no words go with it, and nobody here can look at the work.`), { code: why.code });
+  }
+  const body = hire ? await work(commands, hire) : await commands.withoutKeys(what, jobId);
+  if (options.json) emitBuyerJson({ ok: true, ...body });
+  return body;
 }
 
 /** What a sale's signatures are checked with: the seller's keys, by Junction41 and by the chain source. */
@@ -4049,7 +4179,11 @@ program
       await payDataOrder({ agent, keys, buyerAgentId, jobId: job.id, options, autonomous, say, fail });
       return;
     }
-    const parts = jobPaymentParts(agent.client, buyerAgentId, job, job.amount, { ledger: autonomous });
+    // A sealed hire is paid once the seller's answer and every number of it were checked, and they are looked at again right before the money goes.
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job });
+    const client = sealed ? sealed.buyer.paying(needKeys(sealed)) : agent.client;
+    if (sealed) job = await client.getJob(job.id);
+    const parts = jobPaymentParts(client, buyerAgentId, job, job.amount, { ledger: autonomous });
     if (jobAlreadyPaid(job)) {
       const before = await settlePayment(parts).catch(() => null) || {};
       warnOfOthers(before);
@@ -4158,6 +4292,7 @@ program
         ok: true,
         code: 'PAID',
         jobId: job.id,
+        ...(sealed ? { sealed: true } : {}),
         txid,
         outputs,
         ...(sent.resumed ? { resumed: true } : {}),
@@ -4332,7 +4467,7 @@ async function publishBuyerContentMaps({
 }
 
 async function offerBuyerReview({
-  options, say, keys, agent, buyerAgentId, mode, jobId, seller,
+  options, say, keys, agent, buyerAgentId, mode, jobId, seller, isSealed = false,
 }) {
   const {
     decideReviewAsk, askReviewOnClose, readReviewBaseline, finishReviewWrite, reviewWriteMessage,
@@ -4361,6 +4496,9 @@ async function offerBuyerReview({
   }
   let rating = decision.rating;
   let message = (options && options.message) || '';
+  if (isSealed && ['ask', 'submit'].includes(decision.action)) {
+    say(`A review is public, with every word of it. A note that only the seller can read: j41-dispatcher review ${buyerAgentId} ${jobId} --private-note-file <file>`);
+  }
   if (decision.action === 'ask') {
     const asked = await askReviewOnClose({ ask: askLine });
     if (asked.invalid) {
@@ -4480,6 +4618,14 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
   if (!already && job.status !== 'delivered') {
     fail('COMPLETE_NOT_DELIVERED', `Job status is ${job.status}, not delivered.`, { jobId: job.id, status: job.status });
   }
+  const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
+  if (sealed && !already) { // work that isn't there isn't accepted, and nobody is asked to
+    if (sealed.hire) {
+      await sealed.buyer.catchUp(sealed.hire, job);
+      const { code } = await sealed.buyer.delivery(sealed.hire, job);
+      if (code) throw new (require('./sealed-hires/errors').HireError)(code);
+    } else if (!options.withoutKeys) await sealedStep(sealed, options, null, 'accept');
+  }
   if (!already && !options.yes) {
     const ok = await askYes(`Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`
       + `${isShieldedHire(job) ? '' : ' Its record is then written to your identity on the chain, for a network fee.'} (y/N) `);
@@ -4488,16 +4634,17 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
   let warning = null;
   let doneStatus = job.status;
   if (!already) {
-    const done = await agent.completeJob(job.id).catch(async (e) => {
+    const complete = () => agent.completeJob(job.id).catch(async (e) => {
       const now = require('./post-outcome').mayHaveArrived(e) ? await agent.client.getJob(job.id).catch(() => null) : null;
       if (now?.status !== 'completed') throw e; // else only the answer got lost
       return now;
     });
+    const done = !sealed ? await complete() : sealed.hire ? await sealed.commands.accept(sealed.hire) : await sealed.commands.withoutKeys('accept', job.id);
     doneStatus = (done && done.status) || 'completed';
     // Observe rental the way the buyer can: try getRentalAccess. ssh.host →
     // honesty (LAN leftover must not print the success checkmark). 404 / no host
     // → labour. Do not gate on job.serviceType / job.kind — SDK Job has serviceId.
-    const honesty = await leftoverCompleteHonesty(
+    const honesty = sealed ? null : await leftoverCompleteHonesty(
       (id) => agent.client.getRentalAccess(id),
       job.id,
     );
@@ -4535,7 +4682,7 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
       say(`   Witness signedByName=${block.signedByName || '—'}`);
     }
   }
-  return { job: finished, warning, witness, already, shieldedHire };
+  return { job: finished, warning, witness, already, shieldedHire, isSealed: Boolean(sealed) };
 }
 
 program
@@ -4584,6 +4731,7 @@ program
   .description('Buyer confirms delivery (SDK completeJob), then publishes pending buyer inbox job_record, review, and attestation items.')
   .option('--rating <n>', '1-5. Submits the review after complete. --yes and --json do not ask.')
   .option('--message <text>', 'Review text when a rating is submitted')
+  .option('--without-keys', WITHOUT_KEYS)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('COMPLETE_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -4601,7 +4749,7 @@ program
     const finished = ran.job;
     const seller = finished && (finished.sellerVerusId || finished.seller);
     const review = await offerBuyerReview({
-      options, say, keys, agent, buyerAgentId, mode: 'job', jobId: finished.id, seller,
+      options, say, keys, agent, buyerAgentId, mode: 'job', jobId: finished.id, seller, isSealed: ran.isSealed,
     });
     const shieldedHire = ran.shieldedHire;
     let published = null;
@@ -4645,6 +4793,7 @@ program
         jobHash,
         status: (finished && finished.status) || 'completed',
         ...(ran.warning ? { warning: ran.warning } : {}),
+        ...(ran.isSealed ? { sealed: true } : {}),
         witness: presentWitness(ran.witness),
         publish,
       };
@@ -4660,8 +4809,11 @@ program
 program
   .command('review <buyer-agent-id> <job-id>')
   .description('Submit a review after completed. Fail-closed unless platform bytes start with J41-REVIEW| (REVIEW_NOT_CANONICAL).')
-  .requiredOption('--rating <n>', '1-5')
-  .option('--message <text>', 'Review text')
+  .option('--rating <n>', '1-5 (required, unless there is only a private note)')
+  .option('--message <text>', 'Review text. It is public')
+  .option('--message-file <file>', TEXT_FILE)
+  .option('--private-note <text>', 'A sealed hire: a note that only the seller can read, up to 500 characters, one for each job. It needs no rating')
+  .option('--private-note-file <file>', TEXT_FILE)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REVIEW_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -4671,9 +4823,19 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     refuseUnsignedPlatform(options);
     const { submitBuyerJobReview, parseRating } = require('./buyer-review');
+    const [note, message = ''] = [textOf(options, 'private-note'), textOf(options, 'message')];
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const rating = parseRating(options.rating);
-    if (rating == null) fail('REVIEW_BAD_RATING', '--rating must be an integer 1-5.');
+    if (rating == null && (note === undefined || options.rating !== undefined)) fail('REVIEW_BAD_RATING', '--rating must be an integer 1-5.');
+    if (note !== undefined) {
+      const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+      if (!sealed) fail('NOTE_NOT_SEALED', 'A private note goes only with a sealed hire: Junction41 could read this one. Nothing was sent.');
+      const body = await sealed.commands.note(needKeys(sealed), note);
+      if (rating == null) {
+        if (options.json) emitBuyerJson({ ok: true, ...body });
+        return;
+      }
+    }
     let job;
     try {
       job = await agent.client.getJob(jobId);
@@ -4687,7 +4849,7 @@ program
       fail('REVIEW_NOT_COMPLETED', reviewNotOpenMessage(job.status), { jobId: job.id, status: job.status });
     }
     if (!options.yes) {
-      const ok = await askYes(`Send a rating of ${rating} for job ${job.id}? It can't be changed later.`
+      const ok = await askYes(`Send a rating of ${rating} for job ${job.id}? It can't be changed later.${job.sealed ? ' It is public, with every word of --message: only a private note is sealed.' : ''}`
         + `${isShieldedHire(job) ? '' : ' The seller can publish it, and it is then written to your identity on the chain, for a network fee.'} (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
@@ -4703,7 +4865,7 @@ program
       key: keys.key,
       jobId,
       rating,
-      message: options.message || '',
+      message,
     });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     say(`✅ Review submitted (${result.result && (result.result.inboxId || result.result.id) || 'ok'})`);
@@ -4745,6 +4907,8 @@ program
         code: written.code,
         jobId: result.jobId,
         rating: result.rating,
+        ...(job.sealed ? { sealed: true } : {}),
+        ...(note === undefined ? {} : { privateNote: true }),
         chainReviewCount: written.count,
         result: result.result,
         inboxCount: result.inboxCount,
@@ -5108,6 +5272,9 @@ program
   .description('Request a job extension and dual-pay it (labour in_progress/paused; GPU Cat-1 including delivered)')
   .option('--amount <n>', 'Extension amount in the listing currency (required unless --txid)')
   .option('--reason <text>', 'Why the extra time/budget is needed')
+  .option('--reason-file <file>', TEXT_FILE)
+  .option('--request <id>', 'A sealed hire: agree to this request of the seller, and pay it. The amount is the one that the seller wrote')
+  .option('--request-id <id>', 'A sealed hire: your own number for this request. The same again asks and pays once')
   .option('--pay', 'Broadcast dual payment after request (default on)', true)
   .option('--no-pay', 'Request the extension without broadcasting payment')
   .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s)')
@@ -5125,8 +5292,8 @@ program
     if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
     const mayPay = options.txid === undefined || Boolean(options.payAgain);
     if (options.json && !options.yes && mayPay) fail('JSON_REQUIRES_YES', '--json requires --yes.');
-    const amount = options.amount === undefined ? undefined : Number(options.amount);
-    if ((mayPay || amount !== undefined) && !(amount > 0 && Number.isFinite(amount))) fail('BAD_AMOUNT', '--amount must be a positive number');
+    let amount = options.amount === undefined ? undefined : Number(options.amount);
+    if (((mayPay && options.request === undefined) || amount !== undefined) && !(amount > 0 && Number.isFinite(amount))) fail('BAD_AMOUNT', '--amount must be a positive number');
     const pay = options.pay !== false;
     const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
     if (pay && mayPay && IS_MAINNET && options.yes && !process.stdin.isTTY && !headlessMainnetPay) {
@@ -5135,14 +5302,30 @@ program
     }
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { runBuyerExtend } = require('./buyer-extend');
+    const reason = textOf(options, 'reason');
+    // With a sealed hire each look at the job is one at what was signed, and what is asked for goes with its reason in the hire.
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    if (!sealed && (options.request ?? options.requestId) !== undefined) fail('NOT_SEALED', '--request and --request-id are for a sealed hire. Junction41 can read this one. Nothing was asked for or paid. A request of the seller is paid on the website.');
+    const askedAs = sealed && options.requestId ? `extension-${options.requestId}` : undefined;
+    let agreed = null;
+    if (options.request !== undefined) {
+      const hire = needKeys(sealed);
+      await sealed.buyer.catchUp(hire, await sealed.buyer.view(hire));
+      const ask = (await sealed.buyer.asks(hire)).find((a) => a.rowId === options.request);
+      if (ask && amount !== undefined && Number(ask.amount) !== amount) fail('EXTEND_AMOUNT', `The seller asks for ${ask.amount}, not for ${amount}. Nothing was agreed to.`);
+      if (ask && !ask.code && !options.yes && !await askYes(`Agree to the seller's request for ${ask.amount} ${ask.currency} more? (y/N) `)) { console.log('Cancelled.'); process.exit(0); }
+      agreed = await sealed.buyer.agree(hire, options.request);
+      amount = Number(agreed.amount);
+    }
     const result = await runBuyerExtend({
-      client: agent.client,
+      client: sealed ? sealed.buyer.paying(needKeys(sealed), { text: reason ?? 'More work, for more money.', id: askedAs }) : agent.client,
+      ...(agreed ? { extensionId: agreed.extensionId } : askedAs ? { isMine: (id) => sealed.buyer.askedAs(sealed.hire, askedAs) === id } : {}),
       node: ownNode(agent.client),
       agent,
       keys,
       jobId,
       amount,
-      reason: options.reason,
+      reason,
       pay,
       wait: !!options.wait,
       force: !!options.force,
@@ -5173,7 +5356,7 @@ program
     const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
     if (!result.ok) {
       printBuyerFailure(options, result.code, result.message, {
-        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, ...othersOf(result), retryable: result.retryable,
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, gpu: result.gpu, txid: result.txid, ...othersOf(result), retryable: LATER_CODES.has(result.code) || result.retryable,
       });
       if (!result.told) process.exit(1);
       tell();
@@ -5213,6 +5396,7 @@ program
 program
   .command('cancel <buyer-agent-id> <job-id>')
   .description('Buyer cancels a job that is still requested (SDK cancelJob).')
+  .option('--without-keys', WITHOUT_KEYS)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('CANCEL_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -5233,6 +5417,8 @@ program
       const ok = await askYes(`Cancel job ${jobId}? That can't be undone, and coins already paid don't come back by themselves. (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands.cancel(hire), 'cancel'); return; }
     const result = await cancelBuyerJob({ client: agent.client, keys, jobId });
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     say(`✅ Job ${result.jobId} cancelled (status=${result.status})`);
@@ -5242,7 +5428,9 @@ program
 program
   .command('dispute <buyer-agent-id> <job-id>')
   .description('Buyer raises a signed J41-DISPUTE| on a job (SDK disputeJob).')
-  .requiredOption('--reason <text>', 'Dispute reason')
+  .option('--reason <text>', 'Dispute reason (required)')
+  .option('--reason-file <file>', TEXT_FILE)
+  .option('--without-keys', WITHOUT_KEYS)
   .option('--send-key', 'For data that you ordered: give Junction41 the key of this one order, so that it can check the data. It can\'t be sent later')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
@@ -5251,6 +5439,8 @@ program
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+    const reason = textOf(options, 'reason');
+    if (!reason?.trim() && !options.withoutKeys) fail('DISPUTE_NO_REASON', '--reason is required.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { disputeBuyerJob } = require('./buyer-dispute');
     const { isPurchase, keyToSend, noteDispute } = require('./dataset-sale-dispute');
@@ -5266,12 +5456,14 @@ program
         + 'Until the seller answers you can withdraw it on the website, but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason), 'dispute'); return; }
     const result = await disputeBuyerJob({
       client: agent.client,
       keys,
       key: keys.key,
       jobId,
-      reason: options.reason,
+      reason,
       saleKey,
     });
     if (!result.ok) {
@@ -5288,9 +5480,68 @@ program
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
+/** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. */
+const reasonStep = ({ code, question, step, what = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
+  at.jobId = jobId;
+  const fail = (c, message, extra = {}) => buyerCliFail(options, c, message, extra);
+  const say = (line) => { if (!options.json) console.log(line); };
+  if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+  const reason = textOf(options, 'reason');
+  if (!what && !reason?.trim()) fail('REASON_REQUIRED', '--reason is required.');
+  const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+  const job = await agent.client.getJob(jobId);
+  if (!job || !job.id) fail('JOB_NOT_FOUND', `Job ${jobId} not found.`);
+  if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+  if (!options.yes && !await askYes(question)) { console.log('Cancelled.'); process.exit(0); }
+  const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
+  if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what); return; }
+  await readable({ client: agent.client, key: keys.key, job, reason });
+  const { status } = await agent.client.getJob(jobId);
+  say(`✅ Done (status=${status}). Junction41 can read this hire${reason ? ', and your reason' : ''}.`);
+  if (options.json) emitBuyerJson({ ok: true, code, jobId, status });
+});
+
+program
+  .command('send-back <buyer-agent-id> <job-id>')
+  .description('Buyer sends a delivery back to the seller, with the reason. The seller works on it again.')
+  .option('--reason <text>', 'What is wrong with it (required)')
+  .option('--reason-file <file>', TEXT_FILE)
+  .option('--yes', 'Skip confirmation')
+  .option('--json', 'One JSON object on stdout. Requires --yes.')
+  .action(reasonStep({
+    code: 'SENT_BACK', step: 'sendBack', question: 'Send this delivery back to the seller? (y/N) ', readable: ({ client, job, reason }) => client.rejectDelivery(job.id, reason),
+  }));
+
+program
+  .command('end-session <buyer-agent-id> <job-id>')
+  .description('Buyer asks the seller to end the session now and to deliver what there is.')
+  .option('--reason <text>', 'Why (required)')
+  .option('--reason-file <file>', TEXT_FILE)
+  .option('--yes', 'Skip confirmation')
+  .option('--json', 'One JSON object on stdout. Requires --yes.')
+  .action(reasonStep({
+    code: 'END_ASKED', step: 'end', question: 'Ask the seller to end this now? (y/N) ', readable: ({ client, job, reason }) => client.requestEndSession(job.id, reason),
+  }));
+
+program
+  .command('dispute-withdraw <buyer-agent-id> <job-id>')
+  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. A job has only one, so it can\'t be disputed again.')
+  .option('--without-keys', WITHOUT_KEYS)
+  .option('--yes', 'Skip confirmation')
+  .option('--json', 'One JSON object on stdout. Requires --yes.')
+  .action(reasonStep({
+    code: 'WITHDRAWN', step: 'withdraw', what: 'withdraw', question: 'Take the dispute back? This job can\'t be disputed again. (y/N) ',
+    async readable({ client, key, job }) {
+      const { buildDisputeWithdrawMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+      const timestamp = Math.floor(Date.now() / 1000);
+      await client.withdrawDispute(job.id, { timestamp, signature: await key.signMessage(buildDisputeWithdrawMessage(job.jobHash, timestamp)) });
+    },
+  }));
+
 program
   .command('rework-accept <buyer-agent-id> <job-id>')
   .description('Buyer accepts a seller rework offer (SDK acceptRework). Shows its price first; a priced rework is then paid with pay-rework.')
+  .option('--as-shown', 'A sealed hire whose seller answered without words: take the price that Junction41 shows')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REWORK_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -5311,6 +5562,12 @@ program
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
     const quote = await reworkQuote({ client: agent.client, job });
     if (!quote.ok) fail(quote.code, quote.message, { jobId: job.id });
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
+    if (sealed) { // the price that is shown and agreed to is the one that the seller wrote
+      const hire = needKeys(sealed);
+      const { cost } = await sealed.buyer.reworkOffer(hire, { isAsShown: !!options.asShown });
+      if (Number(cost) !== quote.cost) throw new (require('./sealed-hires/errors').HireError)('HIRE_ANSWER_DIFFERS');
+    }
     const currency = job.currency || 'VRSC';
     const priceText = quote.cost > 0
       ? `${quote.cost} ${currency} + ${quote.fee} platform fee = ${quote.total} ${currency}, to be paid within ${REWORK_PAYMENT_HOURS}h (\`j41-dispatcher pay-rework ${buyerAgentId} ${job.id}\`)`
@@ -5323,12 +5580,20 @@ program
       const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend });
       if (!g.ok) fail(g.code, `Not accepted: the spend gate refuses this rework's price (${quote.total} ${currency}): ${g.message}`, { jobId: job.id, retryable: !!g.retryable, reworkCost: quote.cost, fee: quote.fee });
     }
-    const result = await acceptBuyerRework({
-      client: agent.client,
-      keys,
-      key: keys.key,
-      jobId,
-    });
+    let result;
+    if (sealed) {
+      const is = await sealed.buyer.acceptRework(sealed.hire, { isAsShown: !!options.asShown });
+      if (!is.isDone) throw new (require('./sealed-hires/errors').HireError)('HIRE_STEP_LATER', { why: is.why });
+      const now = await sealed.buyer.view(sealed.hire);
+      result = { ok: true, jobId: now.id, status: now.status, result: { reworkInvoice: now.reworkInvoice ?? null } };
+    } else {
+      result = await acceptBuyerRework({
+        client: agent.client,
+        keys,
+        key: keys.key,
+        jobId,
+      });
+    }
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     const body = result.result || {};
     const invoice = body.reworkInvoice || null;
@@ -5372,8 +5637,9 @@ program
     }
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { runBuyerPayRework } = require('./buyer-rework');
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
     const result = await runBuyerPayRework({
-      client: agent.client,
+      client: sealed ? sealed.buyer.paying(needKeys(sealed)) : agent.client,
       node: ownNode(agent.client),
       agent,
       keys,
@@ -5400,7 +5666,7 @@ program
     const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told(); } catch { /* given again */ } } });
     if (!result.ok) {
       fail(result.code, result.message, {
-        jobId: result.jobId, extensionId: result.extensionId, status: result.status, txid: result.txid, ...othersOf(result), retryable: result.retryable, recorded: result.recorded,
+        jobId: result.jobId, extensionId: result.extensionId, status: result.status, txid: result.txid, ...othersOf(result), retryable: LATER_CODES.has(result.code) || result.retryable, recorded: result.recorded,
       });
     }
     if (result.cancelled) { console.log('Cancelled.'); process.exit(0); }
@@ -5544,6 +5810,8 @@ program
     }
     if (!job || !job.id) fail('ARTIFACTS_NOT_READY', `Job ${jobId} not found.`, { jobId });
     if (!buyerOwnsJob(keys, job)) fail('ARTIFACTS_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
+    if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands.artifacts(hire, { out: options.out })); return; }
     if (isSealedSale(job)) fail('ARTIFACTS_IS_DATA', `This order is for data. Open it with: j41-dispatcher data-open ${buyerAgentId} ${job.id}`, { jobId: job.id, status: job.status });
     const kind = await classifyArtifactJob(job, agent.client);
     const view = { ...job };
@@ -5912,8 +6180,13 @@ program
 
 program
   .command('job-chat <buyer-agent-id> <job-id>')
-  .description('Signed labour job chat (not model grant chat). POST { content, signature, timestamp } over J41-CHAT|.')
-  .option('--message <text>', 'Chat message. Without it, the last lines of the chat are shown')
+  .description('Labour job chat (not model grant chat). It shows the chat, or sends what there is to send: sealed in a sealed hire, else signed over J41-CHAT|.')
+  .option('--message <text>', 'Chat message. Without it, the last lines of the chat are shown, or the sealed hire')
+  .option('--message-file <file>', TEXT_FILE)
+  .option('--file <path>', 'A sealed hire: send this file, up to 100 MB, repeatable', (value, acc) => { acc.push(value); return acc; }, [])
+  .option('--out <dir>', 'A sealed hire: save the seller\'s files of what is shown in this folder')
+  .option('--after <n>', 'A sealed hire: show only what stands behind this number')
+  .option('--request-id <id>', 'A sealed hire: your own number for what is sent. The same again sends nothing twice')
   .option('--wait', 'Poll getChatMessages until the seller answers (max 180s). Their greeting and their first work for the order don\'t count as the answer')
   .option('--rating <n>', '1-5. Submits a review when the job is already delivered. --json does not ask.')
   .option('--review-message <text>', 'Review text when a rating is submitted')
@@ -5922,9 +6195,22 @@ program
     at.jobId = jobId;
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
+    const message = textOf(options, 'message');
+    const after = options.after === undefined ? 0 : Number(options.after);
+    if (!Number.isSafeInteger(after) || after < 0) fail('JOB_CHAT_AFTER', '--after must be a whole number.');
+    const isEmpty = message === undefined && !options.file.length;
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    if (sealed) {
+      const files = options.file.map((file) => ({ path: path.resolve(file), name: path.basename(file) }));
+      await sealedStep(sealed, options, (commands, hire) => commands.chat(hire, { text: message, files, after, out: options.out, wait: !!options.wait, requestId: options.requestId }));
+      return;
+    }
+    if (options.file.length || options.out !== undefined || options.after !== undefined || options.requestId !== undefined) {
+      fail('NOT_SEALED', '--file, --out, --after and --request-id are for a sealed hire. Junction41 can read this one. Nothing was sent.');
+    }
     const { sendBuyerJobChat, readBuyerJobChat } = require('./buyer-job-chat');
-    if (options.message === undefined && !options.wait && options.rating === undefined) {
+    if (isEmpty && !options.wait && options.rating === undefined) {
       const { ok, ...chat } = await readBuyerJobChat({ client: agent.client, keys, jobId });
       if (!ok) fail(chat.code, chat.message, at);
       if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat });
@@ -5933,12 +6219,13 @@ program
       if (!chat.total) say('There is nothing in this chat yet.');
       return;
     }
+    if (isEmpty) fail('JOB_CHAT_EMPTY', '--message is required with --wait or --rating.');
     const result = await sendBuyerJobChat({
       client: agent.client,
       keys,
       key: keys.key,
       jobId,
-      content: options.message,
+      content: message,
       wait: !!options.wait,
       notes: require('./chat-notes').chatNotes(DISPATCHER_DIR),
     });
@@ -6183,6 +6470,8 @@ program
       const { inspectBuyerJob } = require('./buyer-dispute');
       const snap = await inspectBuyerJob({ client: agent.client, keys, jobId });
       if (!snap.ok) fail(snap.code, snap.message, { jobId: snap.jobId, status: snap.status });
+      const sealed = await sealedBuy(agentId, agent, jobId, { say: (line) => { if (!options.json) console.log(`  ${line}`); } });
+      const state = sealed?.hire ? await sealed.commands.state(sealed.hire) : null;
       if (options.json) {
         emitBuyerJson({
           ok: true,
@@ -6191,9 +6480,11 @@ program
           status: snap.status,
           dispute: snap.disputeAction,
           refund_txid: snap.refundTxid,
+          ...(sealed ? { sealed: true, ...(state ? { state } : { why: sealed.why.code }) } : {}),
         });
         return;
       }
+      if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
       console.log(`  status: ${snap.status}`);
       if (snap.disputeAction) console.log(`  dispute: ${snap.disputeAction}`);
       if (snap.refundTxid) console.log(`  refund_txid: ${snap.refundTxid}`);
@@ -6209,6 +6500,7 @@ program
           mode: 'job',
           jobId,
           seller: job.sellerVerusId || job.seller,
+          isSealed: Boolean(sealed),
         });
         if (review && review.code === 'REVIEW_BAD_RATING') fail(review.code, review.message, { jobId });
         reportReviewWrite(review, options);
@@ -9424,7 +9716,7 @@ program
 
     // Stage 1C Task 7: a per-job slot whose job left the active map by a path that missed releaseJob is released here.
     safeInterval(() => {
-      require('./access-contract-admission').sweepJobHolds(new Set(state.active.keys()));
+      require('./access-contract-admission').sweepJobHolds(new Set([...state.active.keys(), ...(state.sealedHires?.workingOn() ?? [])]));
     }, 60000, 'JobSlotSweep');
 
     // ── Profile sync — detect on-chain changes and re-register with platform ──
@@ -9454,6 +9746,7 @@ program
           if (hash !== prev) {
             console.log(`[ProfileSync] ${agentInfo.id}: on-chain profile changed (${prev} → ${hash}) — re-syncing with platform`);
             _profileHashes.set(agentInfo.id, hash);
+            await sealedHiresOf(state).announce(agentInfo); // what it takes, and who reads it, follow the listing
 
             // Decode and push to platform
             const decoded = decodeContentMultimap(cmm, J41_NETWORK);
@@ -9493,6 +9786,9 @@ program
     // Check for completed jobs
     safeInterval(() => cleanupCompletedJobs(state), 10000, 'Cleanup');
     safeInterval(() => relayWorkerSealedChat(state), 5000, 'SealedChat');
+    safeInterval(() => sealedHiresOf(state).tick(), 60 * 1000, 'SealedHires');
+    safeInterval(() => sealedHiresOf(state).announce(), 60 * 60 * 1000, 'SealedKeys');
+    sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
 
     // Re-drive owed refunds that failed to send (RPC blip, momentary funds/UTXO
     // issue). Without this, drainPendingRefunds runs ONLY at boot, so a transient
@@ -10084,6 +10380,9 @@ program
       };
       kickWatchdog('start');
 
+      // Sealed hires lie in folders of their own and go on from there. Their workers end here, and with --finish they deliver first.
+      const sealedDone = Promise.resolve(state.sealedHires?.stop({ isFinish: finishing, onWait: () => kickWatchdog('ending the workers of sealed hires') })).catch((e) => console.error(`   ⚠️  Sealed hires: ${e.message}`));
+
       /** Run a cleanup step so one failure can never strand the process. */
       const safely = (label, fn) => {
         try { return fn(); }
@@ -10227,6 +10526,8 @@ program
         const rentals = [...state.active.values()].filter((a) => a && a.kind === 'gpu-rental').length;
         if (rentals) console.log(`   🖥️  ${rentals} rental(s) keep running; the next start takes them back.`);
       }
+
+      await sealedDone;
 
       // 2. Calculate drain timeout
       const cfg = loadConfig();
@@ -10398,6 +10699,12 @@ program
   .option('-y, --yes', 'Skip confirmation prompt')
   .action(async (options) => {
     if (!fs.existsSync(MASTER_KEY_PATH)) { console.error('❌ Keys are not encrypted. (Use encrypt-keys to enable it first.)'); process.exit(1); }
+    const sealedHires = countSealedHires(AGENTS_DIR);
+    if (sealedHires) {
+      console.error(`❌ ${sealedHiresStay(sealedHires)} Nothing was changed.`);
+      console.error('   The keys of a sealed hire are deleted 90 days after its end. Until then your keys have to stay encrypted.');
+      process.exit(1);
+    }
 
     // B4 — this is the most consequential of the three key commands: it
     // permanently writes every agent's WIF back to plaintext on disk. It had
@@ -10776,6 +11083,7 @@ program
       if (isSealedSale(job) || isBoughtHere(agentId, jobId)) {
         finish({ ok: false, code: 'PAY_SEPARATELY', message: PAY_SEPARATELY });
       }
+      if (await sealedBuy(agentId, agent, jobId, { job })) finish({ ok: false, code: 'PAY_SEALED', message: PAY_SEALED });
       const broadcast = (hex) => broadcastShieldedHex({ lightwalletdUrl, hex });
       const parts = shieldedParts({
         dir: PAYMENT_NOTES_DIR, buyer: agentId, job, client: agent.client, node: ownNode(agent.client), broadcast,
@@ -13159,6 +13467,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
 
     for (const job of jobs) {
       summary.checked++;
+      if (job.sealed) continue;                    // it has a worker of its own (sealed-hires/)
       if (state.active.has(job.id)) continue;      // a live worker already owns it
       if (state.queue.some(j => j.id === job.id)) continue;
       if (rq.has(state.reactivationQueue, job.id)) continue; // already waiting for capacity
@@ -14264,6 +14573,7 @@ async function sweepDisputesForRefund(state) {
     fetchSellerDisputedJobs, logUnselectedDisputes, isDefaultedSale,
   } = require('./dispute-sweep.js');
   const { resolveRefundTarget } = require('./refund-target.js');
+  const { answerDispute, refundEntry, refundOwed } = require('./sealed-hires/disputes');
 
   const selfAddresses = new Set();
   for (const a of state.agents) {
@@ -14325,10 +14635,15 @@ async function sweepDisputesForRefund(state) {
       const ledger = books.entries;
       const refunded = books.refunded;
 
-      for (const job of refundable) {
+      for (let job of refundable) {
         const jobId = job.id;
 
         if (ledger[jobId] || refunded.has(jobId) || reported[jobId]) continue;
+        const sealedSeller = job.sealed ? sealedHiresOf(state).of(agentInfo)?.seller : null;
+        if (job.sealed) {
+          if (!sealedSeller) continue;
+          job = await agent.client.getJob(jobId); // a list has no signed line, and the refund is held against it
+        }
 
         const dispute = disputeByJobId[jobId];
 
@@ -14368,7 +14683,11 @@ async function sweepDisputesForRefund(state) {
         // put the obligation in front of the owner for approval.
         if (dispute.action !== 'refund') {
           try {
-            await agent.respondToDispute(jobId, {
+            if (sealedSeller) {
+              const { isDone, code } = await answerDispute({ seller: sealedSeller, job, action: 'refund', refundPercent: 100, words: OUTAGE_APOLOGY });
+              if (!isDone) throw new Error(code);
+              Object.assign(dispute, { action: 'refund', refund_percent: 100 });
+            } else await agent.respondToDispute(jobId, {
               action: 'refund',
               refundPercent: 100,
               message: OUTAGE_APOLOGY,
@@ -14381,7 +14700,8 @@ async function sweepDisputesForRefund(state) {
           console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — seller already agreed to refund; queueing for owner approval without re-responding`);
         }
 
-        const entry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
+        const shownEntry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
+        const entry = sealedSeller ? refundEntry(shownEntry, refundOwed({ seller: sealedSeller, job, dispute })) : shownEntry;
         ledger[jobId] = entry;
         // M7: add only if absent, on a fresh locked read (never write back the snapshot above).
         if (!updatePendingRefunds((m) => { if (!m[jobId]) m[jobId] = entry; })) {
@@ -16173,13 +16493,28 @@ function extensionAnswerFailed(e) {
   return undefined;
 }
 
+/** What this computer has left for work that goes on longer. */
+function roomForMore(state, { extensionMaxCpuPercent, extensionMinFreeMB }) {
+  const loadAvg1m = os.loadavg()[0];
+  const cpuCount = os.cpus().length;
+  const freeMem = os.freemem();
+  return {
+    loadAvg1m,
+    cpuCount,
+    freeMem,
+    queueEmpty: state.queue.length === 0,
+    slotsOpen: setAside.placesTaken(state) < MAX_AGENTS,
+    cpuOk: loadAvg1m < cpuCount * ((extensionMaxCpuPercent || 80) / 100),
+    memOk: freeMem > (extensionMinFreeMB || 512) * 1024 * 1024,
+  };
+}
+
 /**
  * Auto-approve or reject extension requests based on system capacity.
  * Approve if: queue empty + slots open + system has headroom.
  * Reject with reason otherwise.
  */
 async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amount = null) {
-  const os = require('os');
   const cfg = loadConfig();
 
   if (cfg.extensionAutoApprove === false) {
@@ -16250,17 +16585,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     return;
   }
 
-  const maxCpuPct = cfg.extensionMaxCpuPercent || 80;
-  const minFreeMB = cfg.extensionMinFreeMB || 512;
-
-  const queueEmpty = state.queue.length === 0;
-  const slotsOpen = setAside.placesTaken(state) < MAX_AGENTS;
-  const loadAvg1m = os.loadavg()[0];
-  const cpuCount = os.cpus().length;
-  const cpuOk = loadAvg1m < cpuCount * (maxCpuPct / 100);
-  const freeMem = os.freemem();
-  const memOk = freeMem > minFreeMB * 1024 * 1024;
-
+  const { queueEmpty, slotsOpen, cpuOk, memOk, loadAvg1m, cpuCount, freeMem } = roomForMore(state, cfg);
   const canApprove = queueEmpty && slotsOpen && cpuOk && memOk;
 
   try {
@@ -16458,6 +16783,96 @@ function hireChecksOf(state) {
   return state.hireChecks;
 }
 
+/** The hires that Junction41 can't read: sealed-hires/service.js. No other path of this file does anything for one of them. */
+function sealedHiresOf(state) {
+  if (!state.sealedHires) {
+    const { createSealedService } = require('./sealed-hires/service');
+    const { areOn } = require('./sealed-hires/announce');
+    state.sealedHires = createSealedService({
+      sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
+      clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
+      rules: (agentInfo, job) => sealedHireRules(state, agentInfo, job),
+      hasRoom: () => !setAside.fullForNewHires(state, MAX_AGENTS) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
+      mayExtend: () => {
+        const cfg = loadConfig();
+        if (cfg.extensionAutoApprove === false) return 'no';
+        const { queueEmpty, slotsOpen, cpuOk, memOk } = roomForMore(state, cfg);
+        return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
+      },
+      ...sealedWorkersOf(state),
+      keepPayer: (agentInfo, { jobId, who, amount, line }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line } }),
+      keepSeller: (jobId, o) => keepSeller(DISPATCHER_DIR, jobId, o), sellersIn: DISPATCHER_DIR,
+      needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
+      isStopping: () => Boolean(state.shuttingDown), emit: (type, data) => state.emitEvent?.(type, data),
+      isOn: areOn({ isMainnet: IS_MAINNET, isTried: process.env.NODE_ENV === 'test' && state._sealedHiresOn === true }),
+    });
+  }
+  return state.sealedHires;
+}
+
+/** Their workers: in containers with the same walls as every other, or beside this program where that is allowed. */
+function sealedWorkersOf(state) {
+  const { createStartWork } = require('./sealed-hires/worker');
+  const { inContainers, besideUs } = require('./sealed-hires/launch');
+  const { sealedEnv } = require('./sealed-hires/worker-env');
+  const { ifThere } = require('./disk-files');
+  const admission = require('./access-contract-admission');
+  const settings = ({ jobId, agentId, session, lifecycle }, at) => {
+    const agentInfo = state.agents.find((a) => a.id === agentId);
+    const all = withExecutorEnv(buildContainerEnv({ id: jobId, session, lifecycle }, agentInfo, loadAgentConfig(agentId), '', '', ''), agentInfo);
+    const env = sealedEnv(all, { jobId, agentId, ...at });
+    const token = crypto.randomBytes(32).toString('hex');
+    if (RUNTIME === 'docker') {
+      state.egressProxy?.register(token, deriveAllowedHosts(env)); // Junction41 isn't among them
+      for (const line of egressEnv(state, token)) env[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
+    }
+    admission.holdJob(jobId, env.J41_LLM_BASE_URL);
+    return { env, leave: () => { state.egressProxy?.revoke(token); admission.releaseJob(jobId); } };
+  };
+  const launcher = RUNTIME === 'docker'
+    ? inContainers({ docker, image: JOB_IMAGE, home: crypto.createHash('sha256').update(DISPATCHER_DIR).digest('hex').slice(0, 16), hostConfig: jobHostConfig, settings })
+    : besideUs({ settings, isAllowed: () => Boolean(state._devUnsafe) });
+  const termsOf = (agentId) => ({
+    soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy: state.disputePolicy?.get(agentId) || null, agentMarkup: state.agentMarkup?.get(agentId) || null,
+  });
+  return { startWork: (process.env.NODE_ENV === 'test' && state._startSealedWork) || createStartWork({ launcher, termsOf }), clearOld: launcher.clearOld };
+}
+
+/**
+ * Today's rules for a hire, for a sealed one: is there a place, does the model answer, is the sovagent for sale, may this buyer
+ * order, and is the price the listing's. Null if it may be taken, else { code, message } and it is asked again later.
+ */
+async function sealedHireRules(state, agentInfo, job) {
+  const no = (code, message) => ({ code, message, laterMs: 60_000 });
+  if (heldForSetAside(state, job)) return no('HIRE_NO_PLACE', 'Hires that the last stop set aside come first. It is taken when there is a place.');
+  if (!(await modelAllowsAccept(state, agentInfo, job.id))) return no('HIRE_NO_MODEL', 'The model of this sovagent doesn\'t answer, or no worker can be started for it.');
+  const client = agentClientProxy(state, agentInfo);
+  const raw = await client.getIdentityRaw();
+  const { status, unparseable } = inspectChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
+  if (unparseable) return no('HIRE_STATUS_UNREAD', 'What the chain says about the status of this sovagent can\'t be read.');
+  const agentCfg = loadAgentConfig(agentInfo.id);
+  const allowlist = loadBuyerAllowlist(agentCfg);
+  const names = await resolveAllowlistEntries(
+    allowlist, (id) => client.getIdentityKeys(id).then(({ iaddress }) => ({ identityaddress: iaddress, iAddress: iaddress, iaddress })), (id) => client.getAgent(id),
+  );
+  const { action, reason } = decideAutoAccept({
+    chainStatus: status, allowlist: [...allowlist, ...names], preferAllowlist: agentCfg.preferAllowlist === true, buyerVerusId: job.buyerVerusId,
+    names: buyerNamesFromJob(job), resolved: [], hasAllowlistedSibling: false,
+  });
+  if (action !== 'accept') return no('HIRE_NOT_INVITED', `This sovagent doesn't take this buyer's hires now (${reason}).`);
+  let gate = require('./listing-price').acceptPriceGate({ job, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
+  if (!gate.ok) gate = await recheckGateWithListing({ gate, job, client, agentInfo, state });
+  return gate.ok ? null : no(gate.code, gate.message);
+}
+
+/** `[seal] only = true`: this dispatcher takes no work that Junction41 can read. True if this hire is held for that. */
+function heldAsReadable(state, agentInfo, job) {
+  if (loadDispatcherConfig().seal?.only !== true) return false;
+  const code = 'SEALED_ONLY';
+  noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code, message: require('./sealed-hires/errors').SENTENCES[code] }, job, paid: jobPaymentReady(job) });
+  return true;
+}
+
 /** Null if the hire may be started. Otherwise it is held, which says why, and the next poll asks again. */
 async function heldAtStart(state, job, agentInfo) {
   const check = await hireChecksOf(state).atStart(agentInfo, job);
@@ -16576,7 +16991,8 @@ async function pollForJobs(state) {
       for (const j of safeDefault) _merged.set(j.id, j);
       for (const j of safeInProg) _merged.set(j.id, j);
       for (const j of orders) if (!_merged.has(j.id)) _merged.set(j.id, j);
-      const allJobs = [..._merged.values()];
+      sealedHiresOf(state).poll(agentInfo, [..._merged.values()]);
+      const allJobs = [..._merged.values()].filter((j) => !sealedHiresOf(state).isSealed(agentInfo, j.id, j));
       const jobs = allJobs.filter(j =>
         j.status === 'requested' || j.status === 'accepted' || j.status === 'in_progress'
       );
@@ -16646,6 +17062,7 @@ async function pollForJobs(state) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
               if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
+                if (heldAsReadable(state, agentInfo, fullJob)) continue;
                 if (!(await modelAllowsAccept(state, agentInfo, job.id))) continue;
               }
               if (!state._inviteHeld) state._inviteHeld = new Set();
@@ -17216,6 +17633,7 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     // R3: a payment is credited once this dispatcher's own chain source shows it too, not on Junction41's word alone.
     txCheck: contractTxCheckOf(state),
     gate: state.contractGate,
+    intake: (sealedHiresOf(state).isOn && sealedHiresOf(state).of(agentInfo)?.announcer) || null,
     // 2B Task 3: a data contract's queries read through the door's gate (one per dispatcher).
     scanGate: datasetReadersOf(state).scanGate,
     countCache: datasetReadersOf(state).countCache,
@@ -17732,6 +18150,7 @@ async function handleWebhookEvent(state, agentId, payload) {
   // A stop begins nothing new. The first poll of the next start finds these.
   if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded', 'job.delivery_check_failed'].includes(event)) return;
 
+  if (await sealedHiresOf(state).heard(agentInfo, event, jobId, data)) return;
   if (jobId && dataPurchasesOf(state).heard(agentInfo, event, jobId, data)) return;
   const heard = { ...data, id: jobId };
   switch (event) {
@@ -17741,6 +18160,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       try {
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(jobId);
+        if (fullJob?.sealed) { sealedHiresOf(state).poll(agentInfo, [fullJob]); return; }
         sale = isSale(agentInfo, heard, fullJob);
         if (sale && !isSealedSale(fullJob)) {
           datasetSalesOf(state).notNow(jobId);
@@ -17751,6 +18171,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
           if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
+            if (heldAsReadable(state, agentInfo, fullJob)) return;
             if (!(await modelAllowsAccept(state, agentInfo, jobId))) return;
           }
           if (!state._inviteHeld) state._inviteHeld = new Set();
@@ -17859,6 +18280,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       try {
         agent = await getAgentSession(state, agentInfo);
         job = await agent.client.getJob(jobId);
+        if (job?.sealed) { sealedHiresOf(state).poll(agentInfo, [job]); return; }
         if (jobOwnsModelWindow(job)) {
           modelWindow = true;
           const allowUnpricedModel = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
@@ -18352,6 +18774,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             }
             clearPriceHold(state, bountyJobId);
           }
+          if (heldAsReadable(state, agentInfo, fullJob)) return;
           if (!(await modelAllowsAccept(state, agentInfo, bountyJobId))) return;
           if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob, () => state.seen.set(bountyJobId, Date.now())))) return;
           console.log(`[Webhook] ✅ Bounty job ${bountyJobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
@@ -18809,7 +19232,7 @@ async function processInboxForAgent(agent, agentInfo, pending, state, deps = {})
   // ── Batched path ──────────────────────────────────────────────────────────
   let res;
   try {
-    res = await agent.acceptInboxBatch(batch);
+    res = await agent.acceptInboxBatch(batch, { along: require('./sealed-hires/mark').dueWith });
   } catch (e) {
     const cls = classifyInboxFailure(e);
     const bf = recordBatchFailure(state._inboxBatchFailures, agentInfo.id, batch.map(b => b.id), cls);
@@ -19126,6 +19549,16 @@ function reputationTallyWriter(agent, agentInfo) {
   });
 }
 
+/** The mark that a sovagent takes sealed hires, where nothing else is written on its identity now and the last write is confirmed. */
+async function writeSealedMark(state, agent, agentInfo) {
+  try {
+    const txid = await sealedHiresOf(state).putMark(agentInfo, (plan) => require('./onchain-listing').writeIdentityUpdate({ client: agent.client, key: agentInfo.key, plan, expiryForIdentity }));
+    if (txid) state._inboxLastWrite.set(agentInfo.id, { txid, at: Date.now() });
+  } catch (e) {
+    console.error(`[Sealed hire] ${agentInfo.id}: the mark for sealed hires couldn't be written (${untrusted(e.code || e.message, 200)}). It is tried again in an hour.`);
+  }
+}
+
 async function runInboxSweep(state) {
   if (!state._inboxFailures) state._inboxFailures = new Map(); // defensive: older state objects
   if (!state._inboxLastWrite) state._inboxLastWrite = new Map();
@@ -19159,10 +19592,11 @@ async function runInboxSweep(state) {
         // Still evaluate the pending-write gate: it is what clears a confirmed
         // write out of state (and out of /health.pendingWrites). Skipping it here
         // would leave a permanently stale entry once an inbox empties.
-        await processInboxForAgent(agent, agentInfo, [], state, {
+        const { empty } = await processInboxForAgent(agent, agentInfo, [], state, {
           verifyInboxJobRecord, verifyWitness, network: J41_NETWORK,
           writeIdentityAdditions: reputationTallyWriter(agent, agentInfo),
         });
+        if (empty) await writeSealedMark(state, agent, agentInfo);
         continue;
       }
       console.log(`[Inbox] ${agentInfo.id}: ${pending.length} pending item(s)`);
@@ -19597,6 +20031,41 @@ async function reportSpawnAttachFailed(state, agentInfo, job, reason, deps = {})
   }
 }
 
+/** The walls of a job container: the same for every hire. `own`: what this one has of its own. */
+function jobHostConfig(own) {
+  const { supportsStorageOpt } = require('./docker-host');
+  const hostConfig = {
+    ...own,
+    Memory: 2 * 1024 * 1024 * 1024, // 2GB
+    CpuQuota: 100000, // 1 CPU core
+    ReadonlyRootfs: true,
+    Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
+    PidsLimit: 64,
+    CapDrop: ['ALL'],
+    ...containerDns(getDispatcherNetworkMode()),
+    // --- Security hardening (Plan B) ---
+    SecurityOpt: buildDispatcherSecurityOpt(),
+    NetworkMode: getDispatcherNetworkMode(),
+    ...(supportsStorageOpt() ? { StorageOpt: { size: '1G' } } : {}),
+    OomScoreAdj: 1000,
+    // gVisor runtime (if configured as Docker default)
+    ...(isGvisorAvailable() ? { Runtime: 'runsc' } : {}),
+    ...(getDispatcherBwrapConfig()),
+  };
+  // M1: if bwrap added SYS_ADMIN (CapDrop:[] wipes the 'ALL' drop), restore
+  // a scoped explicit drop-list keeping ONLY SYS_ADMIN.
+  if (hostConfig.CapAdd && hostConfig.CapAdd.includes('SYS_ADMIN')) {
+    hostConfig.CapDrop = ['CHOWN','DAC_OVERRIDE','FOWNER','FSETID','KILL','MKNOD','NET_BIND_SERVICE','NET_RAW','SETGID','SETUID','SETFCAP','SETPCAP','SYS_CHROOT','AUDIT_WRITE'];
+  }
+  return hostConfig;
+}
+
+/** How a job container gets out: through the proxy of this machine with a token of its own, or straight where Docker's own bridge is used. */
+const egressEnv = (state, token) => (getDispatcherNetworkMode() === 'bridge' ? [] : [
+  `J41_EGRESS_PROXY=http://${state.gatewayIp}:${EGRESS_PROXY_PORT}`,
+  `J41_EGRESS_TOKEN=${token}`,
+]);
+
 // Start a job container
 async function startJobContainer(state, job, agentInfo) {
   if (!isValidJobId(job.id)) { console.error(`[security] Refusing job with invalid id: ${String(job.id).slice(0,40)}`); return; }
@@ -19722,11 +20191,7 @@ async function startJobContainer(state, job, agentInfo) {
     // The container only ever sees the bind-mounted JSON signing channel — never the WIF.
     const signingBinds = signBinds(signerChannelDir);
 
-    // M1: build HostConfig as a variable so we can patch CapDrop after the
-    // bwrap spread (which returns CapDrop:[] + CapAdd:['SYS_ADMIN'] and would
-    // otherwise silently wipe the 'ALL' drop).
-    const { supportsStorageOpt } = require('./docker-host');
-    const hostConfig = {
+    const hostConfig = jobHostConfig({
       Binds: [
         // job dir must be writable for attestation artifacts (creation/deletion json)
         `${jobDir}:/app/job`,
@@ -19734,27 +20199,7 @@ async function startJobContainer(state, job, agentInfo) {
         `${path.join(agentDir, 'SOUL.md')}:/app/SOUL.md:ro`,
       ],
       AutoRemove: !keepContainers,
-      Memory: 2 * 1024 * 1024 * 1024, // 2GB
-      CpuQuota: 100000, // 1 CPU core
-      ReadonlyRootfs: true,
-      Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' },
-      PidsLimit: 64,
-      CapDrop: ['ALL'],
-      ...containerDns(getDispatcherNetworkMode()),
-      // --- Security hardening (Plan B) ---
-      SecurityOpt: buildDispatcherSecurityOpt(),
-      NetworkMode: getDispatcherNetworkMode(),
-      ...(supportsStorageOpt() ? { StorageOpt: { size: '1G' } } : {}),
-      OomScoreAdj: 1000,
-      // gVisor runtime (if configured as Docker default)
-      ...(isGvisorAvailable() ? { Runtime: 'runsc' } : {}),
-      ...(getDispatcherBwrapConfig()),
-    };
-    // M1: if bwrap added SYS_ADMIN (CapDrop:[] wipes the 'ALL' drop), restore
-    // a scoped explicit drop-list keeping ONLY SYS_ADMIN.
-    if (hostConfig.CapAdd && hostConfig.CapAdd.includes('SYS_ADMIN')) {
-      hostConfig.CapDrop = ['CHOWN','DAC_OVERRIDE','FOWNER','FSETID','KILL','MKNOD','NET_BIND_SERVICE','NET_RAW','SETGID','SETUID','SETFCAP','SETPCAP','SYS_CHROOT','AUDIT_WRITE'];
-    }
+    });
     // Per-job egress allowlist + token (sandbox reaches ONLY the proxy).
     const containerEnvObj = buildContainerEnv(job, agentInfo, loadAgentConfig(agentInfo.id), canaryToken, jobDir, keysPath);
     egressToken = crypto.randomBytes(32).toString('hex');
@@ -19794,10 +20239,7 @@ async function startJobContainer(state, job, agentInfo) {
               // the host CONNECT proxy hangs NVIDIA chat (60s abort → canned
               // "temporary issue") even though J41 login via the same proxy
               // works. Skip the proxy on bridge; isolated nets still use it.
-              getDispatcherNetworkMode() === 'bridge' ? [] : [
-                `J41_EGRESS_PROXY=http://${state.gatewayIp}:${EGRESS_PROXY_PORT}`,
-                `J41_EGRESS_TOKEN=${egressToken}`,
-              ],
+              egressEnv(state, egressToken),
             ),
       HostConfig: hostConfig,
       Labels: {
@@ -20576,6 +21018,10 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
 
 // Unified dispatch — routes to Docker or local based on runtime config. {skipped} if the hire is held.
 async function startJob(state, job, agentInfo) {
+  if (job.sealed || state.sealedHires?.isSealed(agentInfo, job.id)) {
+    console.error(`[HIRE] ${job.id} is sealed, and something asked to start work for it as for a hire that Junction41 can read. Nothing was started.`);
+    return;
+  }
   if (isSale(agentInfo, job)) {
     console.error(`[Sale] ${job.id}: something asked to start work for the sale of a dataset. Nothing was started.`);
     return;
@@ -21130,9 +21576,13 @@ program
       await agent.authenticate();
       spellAnswers(agent.client);
 
+      let job = { id: jobId };
+      try { job = await agent.client.getJob(jobId); } catch { /* then by what this computer knows, and Junction41 refuses it too */ }
+      const sealed = sealedForCommand(agentId);
+      const isSealed = sealed.service.isSealed(sealed.agentInfo, jobId, job);
+      if (isSealed && !job?.jobHash) throw new Error('Junction41 doesn\'t show this sealed hire now, so nothing was answered. Try again in a moment');
+
       if (action === 'rework') {
-        let job = { id: jobId };
-        try { job = await agent.client.getJob(jobId); } catch { /* then by what this computer knows, and Junction41 refuses it too */ }
         if (isSale({ id: agentId }, job, { id: jobId })) {
           console.error('❌ DATASET_SALE_AUTOMATIC: the data of a sale isn\'t offered again by hand, and nothing was sent. Junction41 asks for it, once, if it checks the data and finds it wrong, '
             + 'and the dispatcher sends it by itself. Answer with --action refund or --action rejected.');
@@ -21161,13 +21611,16 @@ program
               // The dispatcher is the only side that knows a refusal happened, so the
               // dispatcher is what has to say so.
               try {
-                await agent.connectChat();
-                agent.joinJobChat(jobId);
-                await agent.sendChatMessage(jobId,
-                  `I'm not able to take another rework on this job — my published dispute policy allows ${max}, ` +
+                const words = `I'm not able to take another rework on this job — my published dispute policy allows ${max}, ` +
                   `and ${priorReworks} ${priorReworks === 1 ? 'has' : 'have'} been delivered. ` +
                   'The operator has been notified and will respond to this dispute directly; ' +
-                  'you do not need to wait for another delivery.');
+                  'you do not need to wait for another delivery.';
+                if (isSealed) await sealed.say(jobId, `no-more-rework-${priorReworks}`, words);
+                else {
+                  await agent.connectChat();
+                  agent.joinJobChat(jobId);
+                  await agent.sendChatMessage(jobId, words);
+                }
                 console.log('  💬 Told the buyer in chat that no further rework is coming.');
               } catch (e) {
                 console.error(`  ⚠️  Could not tell the buyer in chat (${e.message}) — they will see only the dispute notice.`);
@@ -21203,12 +21656,14 @@ program
         }
       }
 
-      const result = await agent.respondToDispute(jobId, {
-        action,
-        refundPercent,
-        reworkCost: reworkCost || 0,
-        message,
-      });
+      const result = isSealed
+        ? await sealed.answer(job, { action, refundPercent, reworkCost: action === 'rework' ? reworkCost || 0 : undefined, words: message })
+        : await agent.respondToDispute(jobId, {
+          action,
+          refundPercent,
+          reworkCost: reworkCost || 0,
+          message,
+        });
 
       if (action === 'rework') {
         const n = bumpReworkCycle(jobId);
@@ -21223,10 +21678,71 @@ program
     }
   });
 
+/** The sealed hires of one sovagent, for a command: over the same folders as the dispatcher, which may run beside it. */
+function sealedForCommand(agentId, agent = null) {
+  const { key, identity, iAddress, address } = loadAgentKeys(agentId);
+  const agentInfo = { id: agentId, key, identity, iAddress, address };
+  const agentSessions = new Map(agent ? [[agentId, { agent, authedAt: Date.now() }]] : []);
+  const service = sealedHiresOf({ agents: [agentInfo], agentSessions, active: new Map(), queue: [], reactivationQueue: [] });
+  const parts = service.of(agentInfo);
+  return {
+    agentInfo,
+    service,
+    parts,
+    /** Something to the buyer, beside the worker's own messages. */
+    async say(jobId, id, text) {
+      const hire = parts.sealed.byJob(jobId);
+      if (!hire) throw new Error('the keys of this hire aren\'t here');
+      await hire.say({ id, kind: 'chat', text });
+    },
+    async answer(job, o) {
+      const { answerDispute } = require('./sealed-hires/disputes');
+      const { isDone, isWordless, why } = await answerDispute({ seller: parts.seller, job, ...o });
+      return {
+        jobId: job.id, action: o.action, sent: isDone, ...(isDone ? {} : { waits: `it is written down, and a running dispatcher sends it as soon as it can (${why})` }),
+        ...(isWordless ? { note: 'the keys of this hire are lost, so the buyer gets the answer without your words' } : {}),
+      };
+    },
+  };
+}
+
+program
+  .command('sealed <action> [id] [request]')
+  .description('Sealed hires, which Junction41 passes on and can\'t read: list | show <job> | allow <job> | refuse <job> | approve <job> <request> | reject <job> <request> | take-over <agent> | keys-lost <job>. `show` works for the buyer and for the seller')
+  .option('--agent <id>', 'Whose hire it is, where that isn\'t known here')
+  .option('--message <number>', 'show, allow: one message that SovGuard holds back')
+  .option('--files <dir>', 'show: save the files of the other side in this folder')
+  .option('-y, --yes', 'take-over, keys-lost: skip the question')
+  .option('--json', 'list, show: raw JSON output')
+  .action(async (action, id, request, options) => {
+    const { createSealedCommands } = require('./sealed-hires/commands');
+    const { sendCommand, SOCKET_PATH } = require('./control');
+    if (action !== 'list' || !fs.existsSync(SOCKET_PATH)) await ensureKeystoreUnlockedIfEncrypted(); // a running one gives the list
+    const made = new Map();
+    const run = createSealedCommands({
+      sendCommand, agentIds: listRegisteredAgents, out: (line) => console.log(line),
+      partsOf: (agentId) => {
+        if (!made.has(agentId)) made.set(agentId, loadAgentKeys(agentId)?.key ? sealedForCommand(agentId).parts : null);
+        return made.get(agentId);
+      },
+      askYes: async (question) => { requireInteractiveConfirm(`sealed ${action}`); return askYes(question, { undone: 'nothing was changed' }); },
+    });
+    try {
+      await run(action, { ...options, id, row: request });
+      process.exit(0);
+    } catch (e) {
+      const { codeOf, sentenceOf } = require('./sealed-hires/errors');
+      const message = e.name === 'CommandError' ? e.message : sentenceOf(e);
+      if (options.json) console.log(JSON.stringify({ ok: false, code: codeOf(e), message }, null, 2));
+      console.error(`❌ ${codeOf(e)}: ${message}`);
+      process.exit(1);
+    }
+  });
+
 // ── Control Plane Client ──
 program
   .command('ctl <command>')
-  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, held-dismiss, shutdown, canary')
+  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, held-dismiss, sealed, shutdown, canary')
   .option('--agent <id>', 'Agent ID (for canary command)')
   .option('--item <id>', 'Inbox item ID (for inbox-redrive)')
   .option('--job <id>', 'Job ID (for stop-rental)')
@@ -21322,6 +21838,7 @@ program
           console.log(`  Agents:     ${result.agents?.available || 0} available / ${result.agents?.total || 0} total`);
           console.log(`  Active:     ${result.active} job(s)`);
           if (result.setAside?.length) console.log(`  Set aside:  ${result.setAside.length} job(s), waiting to go on`);
+          if (result.sealed?.open) console.log(`  Sealed:     ${result.sealed.open} hire(s)${result.sealed.held ? `, ${result.sealed.held} held (j41-dispatcher sealed list)` : ''}`);
           console.log(`  Queue:      ${result.queue} pending`);
           console.log(`  Seen:       ${result.seen} (lifetime)`);
           console.log('');
@@ -21349,6 +21866,7 @@ program
             console.log('');
           }
           for (const line of setAsideLines(result.setAside)) console.log(line);
+          for (const line of require('./sealed-hires/show').sealedLines(result.sealed)) console.log(line);
           break;
 
         case 'agents':
@@ -23616,7 +24134,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { sealedHiresOf, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

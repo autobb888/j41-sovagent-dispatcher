@@ -84,6 +84,8 @@ function createContractRuntime({
   // 1F Task 8: the dispatcher's bus (contract.disputed, contract.dispute_resolved for the seller's owner).
   emit = () => {},
   scanGate = null, countCache = null, gate = null,
+  // Where this sovagent takes sealed hires, those publish the keys for both (sealed-hires/announce.js): one binding, one timer.
+  intake: shared = null,
 }) {
   const { network } = key;
   const intakeStore = createIntakeStore(agentDir, { keystore });
@@ -131,6 +133,7 @@ function createContractRuntime({
   const intakeSigner = createIntakeSigner({ key, seller: iAddress, getHeight: () => j41.getHeight() });
 
   async function tick() {
+    if (shared) { await shared.tick(); return; }
     const t = now();
     const intake = await currentIntake({ store: intakeStore, seller: iAddress, now: t, log });
     await publishIntake({ client, signer: intakeSigner, seller: iAddress, intake, now: t, log });

@@ -346,7 +346,7 @@ test('a labour extension waits for a free slot instead of being rejected', () =>
 test('cli.js decides rental extensions on the lease, not on host CPU/RAM', () => {
   const handler = CLI.slice(CLI.indexOf('async function handleExtensionRequest'), CLI.indexOf('Insert a job into the priority queue'));
   const rentalBranch = handler.indexOf("kind === 'gpu-rental'");
-  const cpuGate = handler.indexOf('extensionMaxCpuPercent');
+  const cpuGate = handler.indexOf('roomForMore(');
   assert.ok(rentalBranch > 0, 'rental jobs need their own decision');
   assert.ok(cpuGate > rentalBranch, 'the rental branch must return before the host-capacity gate');
   assert.match(handler.slice(rentalBranch, cpuGate), /decideRentalExtension\(/);

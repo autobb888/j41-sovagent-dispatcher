@@ -21,7 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment, settlePayment, attemptsOf, besides } = require('../src/hire-payment.js');
-const { PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
+const { PAY_SEALED, PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
 const { payeeOf, ownNode } = require('../src/seller-address.js');
 const { oneSpelling, spellAnswers } = require('../src/job-id.js');
@@ -97,6 +97,7 @@ async function payOneJob({
   try {
     let job = await client.getJob(jobId);
     if (isSealedSale(job)) return no('PAY_SEPARATELY', PAY_SEPARATELY);
+    if (job.sealed) return no('PAY_SEALED', PAY_SEALED);
 
     let expected = [job.payment?.address, platformFeeAddress].filter(Boolean);
     let plan = planPayJob(job, { platformFeeAddress, expected });

@@ -1,0 +1,157 @@
+'use strict';
+/**
+ * What a sealed hire refuses: a code for programs, and one sentence that says what is wrong and what to do. The sentences
+ * are fixed. What the SDK refuses has a code and a fixed sentence of its own (SealedHireError). What Junction41, the disk or a
+ * caller says in words goes no further than its code, because it could repeat a text, a key or a file's name.
+ */
+const SENTENCES = {
+  // The keystore
+  KEYSTORE_NEEDED: 'Sealed hires are only kept encrypted, and this dispatcher has no passphrase yet. Nothing was written or sent. Stop the dispatcher, run j41-dispatcher encrypt-keys, and start it again',
+  KEYSTORE_LOCKED: 'The keys are locked, so sealed hires can\'t be opened. Nothing is lost. Set J41_KEYS_PASSPHRASE to the right passphrase, or run this in a terminal, and try again',
+  // The folder
+  HIRE_VALUE: 'Nothing was written or sent, because a value isn\'t as it has to be',
+  HIRE_FOLDER_EXISTS: 'This hire is here already',
+  HIRE_FOLDER_NONE: 'The keys of this hire aren\'t on this computer. If it was made with another one, go on there',
+  HIRE_FOLDER_DAMAGED: 'The keys of this hire can\'t be read any more. If you have a copy of the hire\'s folder, put it back. Without one, nothing in this hire can be read or written from here',
+  HIRE_NOTES_DAMAGED: 'The note of which messages were sent and handled can\'t be read. Take notes.json in the hire\'s folder back from a copy, or delete it: then every message of the hire comes once more, marked as one that came before',
+  HIRE_BUSY: 'Another program works on this hire just now. Try again in a moment',
+  HIRE_OTHER_JOB: 'Junction41 gives this hire another number than before. Nothing was changed. Don\'t pay; ask support',
+  // Where the hire is
+  HIRE_NOT_ACCEPTED: 'The seller hasn\'t taken this hire yet. Until they have, nothing can be written in it',
+  HIRE_ACCEPT_OTHER: 'The seller\'s answer isn\'t the one that this hire has already. The first one counts, and nothing was changed. Don\'t pay to anything that the second one says; ask the seller',
+  HIRE_WRONG_SIDE: 'Only the other side of a hire does this step',
+  HIRE_KEYS_LOST_HERE: 'The keys of this hire are lost on this side, and the other side was told. Nothing more can be read or written in it. It can still be ended, disputed and refunded',
+  HIRE_KEYS_LOST_THERE: 'The other side has lost its keys of this hire and couldn\'t read this, so it wasn\'t sent. The hire can still be ended, disputed and refunded',
+  HIRE_KEYS_HERE: 'The keys of this hire are here and can be read, so nobody was told that they are lost',
+  TEXTS_REMOVED: 'The texts of this hire were removed 90 days after its end. Nothing more can be written in it',
+  NO_CONNECTION: 'Junction41 can\'t be reached just now. What waits goes out once it can',
+  // A new order, before it is opened
+  HIRE_ORDER_MISSING: 'Junction41 doesn\'t give the whole order, so nobody can say what was ordered. It is asked for again',
+  HIRE_ORDER_VIEW: 'What Junction41 shows of this hire isn\'t what its buyer signed. It wasn\'t taken',
+  HIRE_ORDER_NOT_MINE: 'This order is for another sovagent, or its buyer is the sovagent itself. It wasn\'t taken',
+  HIRE_ORDER_LISTING: 'This sovagent has no listing with the name in the order that is on. Look at its listings: j41-dispatcher inspect',
+  HIRE_ORDER_TERMS: 'The listing isn\'t what it was when the buyer ordered. The buyer can order again',
+  HIRE_ORDER_PRICE: 'The order pays less than the listing asks, or in another currency. It wasn\'t taken',
+  HIRE_ORDER_PAYMENT: 'The order isn\'t paid before the work begins, and this sovagent takes no other. It wasn\'t taken',
+  HIRE_ORDER_PAYTO: 'The order names an address to pay that isn\'t this sovagent\'s. It wasn\'t taken',
+  HIRE_ORDER_SOVGUARD: 'The order says something else about SovGuard than this sovagent does now. The buyer can order again',
+  HIRE_ORDER_FEE: 'The fee in the order isn\'t Junction41\'s 5 %. It wasn\'t taken',
+  HIRE_ORDER_DATA: 'The buyer allows less or more with their data than this sovagent agrees to. It wasn\'t taken',
+  HIRE_ORDER_OLD: 'The order is older than a day, so it isn\'t taken any more. The buyer can order again',
+  HIRE_ORDER_AHEAD: 'The time in the order is still to come. Look at the clock of this computer. It is tried again',
+  HIRE_ORDER_DEADLINE: 'The day until which the buyer wanted the work is past. It wasn\'t taken',
+  HIRE_ORDER_USED: 'This order was here before, and each counts once. It wasn\'t taken. The buyer can order again',
+  HIRE_ORDER_REFUSED: 'You refused this order, so it isn\'t taken',
+  HIRE_ORDERS_DAMAGED: 'The list of the orders that were here can\'t be read, so no sealed hire is taken. Take sealed-orders.json in the sovagent\'s folder back from a copy, or delete it: then an order of the last day could count twice',
+  HIRE_LISTING_UNSURE: 'Junction41 and the Verus node don\'t say the same about this sovagent\'s listing. One of them may be some blocks behind. It is tried again',
+  HIRE_LISTING_UNREAD: 'This sovagent\'s listing can\'t be read from the chain just now. It is tried again',
+  HIRE_ELSEWHERE: 'Another dispatcher holds the key that this order was sealed for. The hire is left to it',
+  HIRE_ACCEPT_NOT_OURS: 'Junction41 shows an answer to this hire that this sovagent didn\'t sign. Nothing is started for it',
+  SEALED_ONLY: 'This dispatcher takes only sealed hires ([seal] only = true in config.toml), and this one can be read by Junction41. The buyer can order it again with a program that seals hires',
+  // A buyer: before anything is ordered or paid
+  SELLER_UNREAD: 'What this seller says about sealed hires can\'t be read from the Verus node and Junction41 just now, so nothing was ordered. Try again in a minute',
+  SELLER_UNSURE: 'Junction41 and the Verus node don\'t say the same about this seller\'s listing, so nothing was ordered. One of them may be some blocks behind. Try again in a few minutes',
+  SELLER_KEY_HIDDEN: 'This seller takes sealed hires, and Junction41 gives no key of theirs for one. A hire that Junction41 can read is never made with them, so nothing was ordered. Try again later, or ask the seller',
+  SELLER_KEY_OLD: 'The seller\'s key for sealed hires has run out, so nothing was ordered. It is renewed while their dispatcher runs. Try again later, or ask the seller',
+  SELLER_KEY_WRONG: 'The key that Junction41 gives for this seller isn\'t one that the seller stands behind now, so nothing was ordered. Ask the seller',
+  SELLER_REVOKED: 'This seller\'s VerusID is revoked, so nothing was ordered',
+  SELLER_LISTING: 'The chain has no listing of this seller\'s work with that name that is on, so nothing was ordered',
+  SELLER_PRICE: 'On the chain this listing costs more than you offer, or it is in another currency. Nothing was ordered',
+  SEALED_SELLERS_DAMAGED: 'The list of the sellers that take sealed hires can\'t be read, so nobody is hired. Take sealed-sellers.json in the dispatcher\'s folder back from a copy, or delete it: then a seller is known again once they have said it again',
+  REQUEST_ID_USED: 'This --request-id was used for another order. Nothing was ordered. Take a new one for a new order',
+  REQUESTS_DAMAGED: 'What was ordered with this --request-id can\'t be read, so nothing was ordered. Look at your hires first: j41-dispatcher sealed list',
+  HIRE_ORDER_NOT_TAKEN: 'Junction41 didn\'t take the order, so there is no hire, and nothing is paid',
+  HIRE_ORDER_WAITS: 'Junction41 hasn\'t said yet that it has the order. It is kept here, and nothing is paid. Do the same again with the same --request-id: that makes no second hire',
+  ACCEPT_PENDING: 'The seller hasn\'t taken this hire yet, so nothing is paid. Pay later with: j41-dispatcher pay',
+  ACCEPT_UNSIGNED: 'What Junction41 shows as the seller\'s answer isn\'t signed by the seller. Nothing is paid. Don\'t pay in another way, and ask the seller',
+  ACCEPT_UNCHECKED: 'The seller\'s signature can\'t be checked on the chain just now, so nothing is paid. Try again in a minute',
+  ACCEPT_NEVER: 'This hire ended before the seller took it, so nothing is paid',
+  HIRE_VIEW_DIFFERS: 'What Junction41 shows of this hire isn\'t what stands in the order that you signed. Nothing is paid. Ask support',
+  PAY_OTHER_JOB: 'Junction41 gave this order the number of an earlier one of yours, from another seller. Nothing is paid. Don\'t pay for it, and tell support',
+  DELIVERY_NONE: 'Nothing was delivered in this hire',
+  DELIVERY_MISSING: 'Junction41 says that the work was delivered, and the seller\'s message with it isn\'t there. Nothing is accepted. Ask the seller to send it again, or open a dispute',
+  DELIVERY_UNPROVEN: 'Junction41 says that the work was delivered, and the seller didn\'t sign that. Nothing is accepted. Ask the seller',
+  DELIVERY_UNCHECKED: 'The seller\'s signature under the delivery can\'t be checked on the chain just now. Try again in a minute',
+  DELIVERY_AGAIN: 'What Junction41 shows as the delivery is one that you sent back before. Nothing is accepted. Ask the seller',
+  HIRE_NOT_NOW: 'Junction41 says that this hire is at a point where this can\'t be done. Nothing was sent',
+  HIRE_NOTE_LONG: 'A private note has at most 500 characters. Nothing was sent',
+  HIRE_ANSWER_NONE: 'The seller hasn\'t answered this dispute with a rework that you could accept. Nothing was sent',
+  HIRE_ANSWER_DIFFERS: 'What Junction41 shows as the seller\'s answer to the dispute isn\'t what the seller wrote to you. Nothing is agreed to. Ask the seller, and then support',
+  HIRE_ANSWER_UNPROVEN: 'Junction41 says that the seller answered the dispute, and the seller\'s signature for that isn\'t here. Nothing is agreed to',
+  HIRE_ANSWER_WORDLESS: 'The seller\'s answer came without words. Its numbers are only what Junction41 says',
+  // Steps of a hire
+  HIRE_AMOUNT_DIFFERS: 'What Junction41 shows of this request isn\'t what the other side wrote in the hire. It wasn\'t approved',
+  HIRE_ASK_UNSEEN: 'When the other side asked for this, they hadn\'t seen the last messages from here. It isn\'t approved by itself. Read the hire and decide',
+  HIRE_ASK_NONE: 'There is no such request in this hire that waits for an answer',
+  HIRE_STEP_LATER: 'It is kept, and Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',
+  HIRE_STEP_BEFORE: 'An earlier step like this was on its way still, so that one goes first, and this one wasn\'t sent. Look at the hire, and do it again if it is needed still',
+  HIRE_REJECTION_UNPROVEN: 'Junction41 says that the buyer sent the work back, and the buyer\'s own message about it isn\'t here. Nothing is done again until it comes',
+  HIRE_ANSWER_WAITS: 'Another answer to this dispute was given here already, and goes out as soon as it can. This one wasn\'t taken',
+  HIRE_DISPUTE_ANSWERED: 'This dispute is over, or was answered already, and not with this answer. Nothing was sent',
+  HIRE_REFUND_DIFFERS: 'What Junction41 says about the refund isn\'t what this sovagent agreed to. Nothing is paid until you have looked at it',
+  WORKER_NOT_STARTED: 'The worker for this hire didn\'t start. It is tried again',
+  WORKER_ENDED: 'The worker for this hire ended before the work was done. It is started again',
+  WORKER_STUCK: 'The worker for this hire showed no sign of life for minutes, so it was ended. It is started again',
+  WORKER_ASK_WRONG: 'The worker for this hire asked for something in a form that isn\'t taken. It got nothing for that, and the hire goes on',
+  WORKER_FOLDER_WRONG: 'In the folder of this hire\'s worker lies something else than a plain file, or one that is too large. It isn\'t read',
+  HIRE_NO_JAILBOX: 'A sealed hire has no JailBox: all that goes through a JailBox passes Junction41 readable. The buyer can send files in the hire',
+  // Messages
+  HIRE_ID_USED: 'This number was used for another message of this hire. Nothing was sent',
+  HIRE_NOT_SENT_YET: 'It is sealed and kept, but Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',
+  FRAMES_FULL: 'This side\'s messages in this hire take up all the room that there is. This one wasn\'t sent. Send long texts as a file',
+  NOTE_EXISTS: 'This hire has its private note for the seller already. This one wasn\'t sent',
+  HIRE_MESSAGE_NONE: 'There is no such message in this hire, or it doesn\'t wait for anything',
+  HIRE_LAST_BEFORE: 'Junction41 has fewer messages of this hire than it had before. It may have gone back to a copy of its data. The hire is read once more from its start',
+  HIRE_ENTRY_MISSING: 'Junction41 leaves out something in this hire: a message, or a step of the other side. It is asked for again later. If you wait for something, ask the other side',
+  HIRE_PAGE_WRONG: 'What Junction41 gives for this hire isn\'t in the form that it has to be. Nothing of it was taken. It is asked again later',
+  HIRE_MISSING: 'Messages of the other side before this one haven\'t come',
+  HIRE_BROKEN: 'This message was written after another one than the one that came before it. The other side goes on from an old copy of the hire\'s folder',
+  HIRE_UNSEEN: 'When the other side wrote this, they hadn\'t seen the last messages from here. It may answer an earlier one',
+  HIRE_OLD_COPY: 'This hire\'s folder is an old copy of itself. What may not have come from here is sealed and sent once more',
+  HIRE_SEALED_AGAIN: 'A message from here was sealed once more, because Junction41 had another one with its number. The other side handles it once',
+  HIRE_OWN_LOST: 'A message from here may not have come, and nobody has it any more. If it was needed, write it again',
+  HIRE_OWN_MISSING: 'Junction41 doesn\'t have all messages that were sent from here any more. If the other side asks for something, send it once more',
+  HIRE_EVENT_UNPROVEN: 'Junction41 says that the other side did something, and the signature for it isn\'t theirs. It wasn\'t taken',
+  HIRE_EVENT_AGAIN: 'Junction41 gave a step of this hire a second time. It counts once',
+  HIRE_SIGNATURE_UNCHECKED: 'The signature of a step of this hire can\'t be checked on the chain just now. It is tried again',
+  HIRE_NOT_HANDLED: 'A message came and couldn\'t be handed on here, so it is given again',
+  // SovGuard
+  SOVGUARD_STOPPED: 'SovGuard found something in this, so it is held back. Only you can let it through',
+  SOVGUARD_NOT_CHECKED: 'SovGuard hasn\'t checked this yet, so it waits',
+  // Files
+  HIRE_SOURCE: 'This file can\'t be read, or it isn\'t a plain file. Nothing of it was sent',
+  HIRE_FILE_NONE: 'There are no files to send',
+  HIRE_FILE_ABSENT: 'Junction41 doesn\'t have this file. It may have been removed, or never came all the way. Ask the other side to send it once more',
+  HIRE_FILE_WAITS: 'This file hasn\'t come all the way yet. What is here stays, and the next try goes on from there',
+  FILE_TOO_LARGE: 'A file of a hire has at most 100 MB. Split it into smaller ones. Nothing was sent to the other side',
+  FILES_FULL: 'The files of one hire are at most 50, with 500 MB together, from both sides. This one doesn\'t fit any more, and nothing was sent to the other side',
+  JOB_CLOSED: 'This hire is over, so no more files are taken for it',
+};
+
+const CODE = /^[A-Z][A-Z0-9_]{1,59}$/;
+/** The code of an error, if it may be shown: one that somebody else made up could hold words. */
+const codeOf = (e, otherwise = 'UNKNOWN') => (CODE.test(String(e?.code)) ? String(e.code) : otherwise);
+
+class HireError extends Error {
+  /**
+   * @param {string} code - one of SENTENCES
+   * @param {{field?: string, why?: string, laterMs?: number, sentence?: string}} [more] - `field`: the name of a value; `why`: the code of what is
+   *   behind it; `laterMs`: when to try again; `sentence`: for a code of another part of this program
+   */
+  constructor(code, { field, why, laterMs, sentence = SENTENCES[code] } = {}) {
+    super(`${String(sentence).replace(/\.$/, '')}${field ? ` (${field})` : ''}${why ? ` (${why})` : ''}.`);
+    this.name = 'HireError';
+    this.code = code;
+    if (field) this.field = field;
+    if (why) this.why = why;
+    if (laterMs !== undefined) this.laterMs = laterMs;
+  }
+}
+
+/** What a sealed hire refused keeps its code on the ways of paying that every hire goes. All else has theirs. */
+const hireCode = (e, otherwise) => (e instanceof HireError || e?.name === 'SealedHireError' ? e.code : otherwise);
+
+/** One sentence for this error that holds nothing of what was read or sent. */
+const sentenceOf = (e) => (e instanceof HireError || e?.name === 'SealedHireError' ? e.message : `${SENTENCES[codeOf(e)] || 'It didn\'t work'} (${codeOf(e)}).`);
+
+module.exports = { HireError, codeOf, hireCode, sentenceOf, SENTENCES };

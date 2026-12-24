@@ -3,7 +3,6 @@
  * Small files that must be right after a crash. A call that writes returns when the disk itself has the file, so it holds
  * up its thread for as long as the disk takes. An error names its file: one from a bad sector doesn't by itself.
  */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -81,21 +80,7 @@ function replace(file, text, { tmp: next = `${file}.tmp` } = {}) {
   flushFolder(path.dirname(file));
 }
 
-/** A file that is whole from its first moment, on the disk itself. False if there is one: that one stays. */
-function create(file, text) {
-  const next = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  try {
-    write(next, text, 'wx');
-    fs.linkSync(next, file);
-  } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    return false;
-  } finally { cleanUp(() => fs.rmSync(next, { force: true })); }
-  flushFolder(path.dirname(file));
-  return true;
-}
-
 /** A name for a half-written file that no other program uses. */
 const ownTmp = (file) => `${file}.${process.pid}.tmp`;
 
-module.exports = { ownTmp, isMissing, ifThere, withFile, flushFolder, makeFolder, write, cleanUp, replace, create };
+module.exports = { ownTmp, isMissing, ifThere, withFile, flushFolder, makeFolder, write, cleanUp, replace };
