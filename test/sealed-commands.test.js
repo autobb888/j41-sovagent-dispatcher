@@ -112,10 +112,15 @@ test('a message that SovGuard stopped: shown only when it is asked for by its nu
   assert.match(all, new RegExp(`SOVGUARD_STOPPED[^]*Its number: ${hash}`));
   assert.doesNotMatch(all, /Held words/);
   assert.match(await p.do('show', { id: job.id, message: hash }), /Held words\./);
+  const list = await p.do('list');
+  assert.match(list, new RegExp(`\n +SOVGUARD_STOPPED: a message is held back\\. Read it and decide: j41-dispatcher sealed show ${job.id} --message ${hash}\n`));
+  assert.doesNotMatch(list, /Held words/);
+  assert.deepEqual(JSON.parse(await p.do('list', { json: true })).hires[0].held, [{ stored: hash, kind: 'chat', code: 'SOVGUARD_STOPPED', why: null }]);
   assert.deepEqual(got, []);
   await p.do('allow', { id: job.id, message: hash });
   await until(async () => { await d.service.heard(d.sovagents[0], 'message.new', job.id, { sealed: true }); return got.length > 0; });
   assert.deepEqual(got, ['Held words.']);
+  assert.doesNotMatch(await p.do('list'), /held back/);
   await assert.rejects(p.do('allow', { id: job.id, message: 'f'.repeat(64) }), { code: 'HIRE_MESSAGE_NONE' });
   await assert.rejects(p.do('show', { id: job.id, message: '../x' }), { code: 'HIRE_VALUE' });
 });

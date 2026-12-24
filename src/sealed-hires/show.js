@@ -43,6 +43,9 @@ const SHOWN_IN_DISPUTE = 'In a dispute about a sealed hire either side can show 
 
 const standsAt = ({ stage, code }) => STAGES[stage] ?? (stage ? untrusted(stage, 20) : code ? 'waits' : 'new');
 
+/** What SovGuard holds back in a hire, a message or a file, each with the command that a person needs. */
+const heldLines = (h) => (h.held ?? []).map(({ stored, kind, code }) => `      ${untrusted(code, 40)}: a ${kind === 'file' ? 'file' : 'message'} is held back. Read it and decide: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --message ${untrusted(stored, 64)}`);
+
 /** One hire, as service.js gives it: a line, and what is wrong or waits for a person under it. */
 function hireLines(h) {
   const money = `${untrusted(h.amount ?? '?', 20)} ${untrusted(h.currency ?? '', 40)}`.trim();
@@ -52,6 +55,7 @@ function hireLines(h) {
     `  ${untrusted(h.jobId, 60)}  agent=${untrusted(h.agentId, 60)}  sealed  ${standsAt(h)}  ${money}${times.length ? `  ${times.join(', ')}` : ''}  (${readBy(h.sovguard)})`,
     ...(h.code ? [`      ${h.code}: ${h.sentence}`] : []),
     ...(isHeld ? [`      Read it: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --agent ${untrusted(h.agentId, 60)}`] : []),
+    ...heldLines(h),
     // Each command is a line of its own, to be copied. With another amount than the buyer wrote nobody can say yes.
     ...h.asks.flatMap((a) => [
       `      ${a.code}: the buyer offers ${untrusted(a.amount, 20)} ${untrusted(a.currency, 40)} for more work (${a.what}). ${SENTENCES[a.code] ?? ''}.`,
@@ -79,4 +83,4 @@ const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${r
 /** What the other side wrote, as it may go to a terminal: its lines stay, and nothing in it can move the cursor or hide. */
 const plain = (text) => String(text ?? '').split(/\r\n|\r|\n/).map((line) => untrusted(line.replace(/\t/g, '    '), Infinity)).join('\n');
 
-module.exports = { announcedLines, BOTH_KINDS, hireLines, plain, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt, whoReads };
+module.exports = { announcedLines, BOTH_KINDS, heldLines, hireLines, plain, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt, whoReads };

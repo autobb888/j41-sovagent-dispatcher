@@ -89,6 +89,10 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   /** What SovGuard held back, and a person then let through with the line that the terminal showed. */
   const held = [];
   const letThrough = async (who, out) => {
+    // The seller's list names the command that shows it, and that one names the next.
+    for (const [, line, hash] of out.matchAll(/Read it and decide: (j41-dispatcher sealed show \S+ --message ([\w-]+))/g)) {
+      if (!held.some((h) => h.line.endsWith(hash) && h.who === who.who)) await letThrough(who, await types(who, line, new RegExp(`j41-dispatcher sealed allow \\S+ --message ${hash}`)));
+    }
     for (const [, line] of out.matchAll(/(j41-dispatcher sealed allow \S+ --message [\w-]+)/g)) {
       if (held.some((h) => h.line === line && h.who === who.who)) continue;
       held.push({ who: who.who, line, why: out.split('\n').findLast((l, i, all) => all.slice(i).join('\n').includes(line) && /SOVGUARD_/.test(l))?.trim().slice(0, 200) ?? '' });
@@ -120,6 +124,10 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     assert.deepEqual([h.LogConfig.Type, h.ReadonlyRootfs, h.CapDrop], ['none', true, ['ALL']]);
     assert.ok(h.SecurityOpt.some((o) => o.startsWith('seccomp=')));
   });
+  if (guard?.known) await step('the listing says of SovGuard what the key says', () => until('the listing', async () => {
+    const { out } = await seller.types('j41-dispatcher sealed list');
+    return /sue: takes sealed hires/.test(out) && !/says something else about SovGuard/.test(out);
+  }, 300_000));
   const big = Buffer.concat([Buffer.from(w('a file')), crypto.randomBytes((FAST ? 1 : 100) * 1024 * 1024 - 100), Buffer.from(w('a file'))]);
   words.whole('a file', big);
   const fileName = `${w('the name of a file')}.pdf`;
@@ -130,8 +138,11 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await types(seller, 'j41-dispatcher sealed list', new RegExp(`${job} +agent=sue +sealed .*\\(${inList}\\)`));
     await look(`j41-dispatcher sealed show ${job}`, new RegExp(fileName), 60_000, seller);
     await types(seller, `j41-dispatcher sealed show ${job}`, [/── the order ──\nTranslate this letter into Dutch\./, /the buyer: chat ──/]);
-    await types(seller, `j41-dispatcher sealed show ${job} --files incoming`, new RegExp(fileName));
-    const got = fs.readdirSync(path.join(seller.home, 'incoming'), { recursive: true }).map(String).find((f) => f.endsWith(fileName));
+    const got = await until('the file in the folder', async () => {
+      await letAllThrough(); // SovGuard can't look into these bytes, so a person decides
+      await types(seller, `j41-dispatcher sealed show ${job} --files incoming`, new RegExp(fileName));
+      return (fs.existsSync(path.join(seller.home, 'incoming')) ? fs.readdirSync(path.join(seller.home, 'incoming'), { recursive: true }) : []).map(String).find((f) => f.endsWith(fileName));
+    }, 120_000);
     assert.ok(fs.readFileSync(path.join(seller.home, 'incoming', got)).equals(big), 'the same bytes');
   });
   if (!SHORT) await step('the buyer wants more', async () => {
@@ -170,8 +181,9 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   await step('the work comes, and goes back once', async () => {
     await ends(job);
     await inspect(/status: delivered/);
-    await types(buyer, `j41-dispatcher artifacts ben ${job} --out work`, /Saved .*work/);
-    const all = fs.readdirSync(path.join(buyer.home, 'work'), { recursive: true }).map((f) => fs.readFileSync(path.join(buyer.home, 'work', String(f)), 'utf8')).join('\n');
+    // A short work without a file is shown on the terminal; else it is saved.
+    const shown = await types(buyer, `j41-dispatcher artifacts ben ${job} --out work`, SHORT ? /Friday is fine\./ : /Saved .*work/);
+    const all = SHORT ? shown : fs.readdirSync(path.join(buyer.home, 'work'), { recursive: true }).map((f) => fs.readFileSync(path.join(buyer.home, 'work', String(f)), 'utf8')).join('\n');
     for (const text of Object.values(ANSWERS)) assert.ok(all.includes(text.trim().slice(0, 4000)), 'each answer is in the work');
     put(buyer, 'back.txt', `The date is missing. ${w('why it goes back')}\n`);
     await types(buyer, `j41-dispatcher send-back ben ${job} --reason-file back.txt`, /✅ Sent back to the seller, with your reason\./, [YES]);

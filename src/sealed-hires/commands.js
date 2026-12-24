@@ -10,7 +10,7 @@ const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { orderOf } = require('./order-check');
 const { heldSentence } = require('./look-at');
 const { saveFiles, savedLines } = require('./save-files');
-const { announcedLines, plain, sealedLines, whoReads } = require('./show');
+const { announcedLines, heldLines, plain, sealedLines, whoReads } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
 const ACTIONS = ['list', 'show', 'allow', 'refuse', 'approve', 'reject', 'take-over', 'keys-lost'];
@@ -95,7 +95,9 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
     async list({ json }) {
       const said = await live();
       const here = said ? [] : agentIds().flatMap((agentId) => (partsOf(agentId)?.sealed.list() ?? []).map((h) => ({ ...h, agentId })));
-      const hires = said ? said.hires : here.filter((h) => h.role !== 'buyer').map((h) => ({ jobId: h.jobId, agentId: h.agentId, code: h.code ?? null, sealed: true }));
+      // What SovGuard holds back lies in the folder of the hire, so it is said while the dispatcher is off too.
+      const heldIn = async (h) => ((await partsOf(h.agentId)?.sealed.byJob(h.jobId)?.notes())?.held ?? []).map(({ hash, kind, code = 'SOVGUARD_STOPPED', why = null }) => ({ stored: hash, kind, code, why }));
+      const hires = await Promise.all((said ? said.hires : here.filter((h) => h.role !== 'buyer').map((h) => ({ jobId: h.jobId, agentId: h.agentId, code: h.code ?? null, sealed: true }))).map(async (h) => ({ ...h, held: await heldIn(h) })));
       const bought = said ? said.bought ?? [] : here.filter((h) => h.role === 'buyer').map(({ jobId, agentId, at }) => ({ jobId, agentId, at, sealed: true }));
       const limits = agentIds().flatMap((agentId) => partsOf(agentId)?.sovguard?.limits?.() ?? []);
       if (json) { out(JSON.stringify({ isLive: Boolean(said), hires, bought, announced: said?.announced ?? null, limits }, null, 2)); return; }
@@ -113,7 +115,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
         return;
       }
       out(`The dispatcher isn't running, so nothing is known but what lies on this computer: ${hires.length ? `${hires.length} sealed hire(s).` : 'no sealed hires.'}`);
-      for (const h of hires) out(`  ${h.jobId ?? '(no number yet)'}  agent=${h.agentId}${h.code ? `  ${h.code}: ${SENTENCES[h.code]}` : ''}`);
+      for (const h of hires) for (const line of [`  ${h.jobId ?? '(no number yet)'}  agent=${h.agentId}${h.code ? `  ${h.code}: ${SENTENCES[h.code]}` : ''}`, ...heldLines(h)]) out(line);
       showBought();
     },
 
