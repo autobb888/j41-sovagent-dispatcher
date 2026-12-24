@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
 const path = require('node:path');
 const { createRig, canRun } = require('./rig');
 const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until } = require('./sealed-scene');
@@ -60,6 +61,9 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     for (let i = 0; from === oldBuyer && is.json.code === 'PAY_PENDING' && i < 30; i += 1) { await rest(5000); await from.cli('wallet', 'show', from.who, '--json'); is = await go(); }
     return is;
   };
+  /** The transactions that spend this computer's coins: each has their change. A seller's program writes to the chain too. */
+  const { address } = createRequire(require.resolve('@junction41/sovagent-sdk/dist/index.js'))('@bitgo/utxo-lib');
+  const paidBy = (c) => rig.node.broadcasts.filter((b) => b.hex.includes(address.fromBase58Check(c.address).hash.toString('hex'))).length;
   const good = async (is) => { const r = await is; assert.equal(r.json.ok, true, r.out.slice(-900)); return r.json; };
   const ends = async (from, job) => {
     await until('the first answer', async () => ['in_progress', 'delivered'].includes((await jobOf(job)).status), 300_000);
@@ -100,33 +104,47 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     assert.equal((await rig.sql('SELECT count(*) AS n FROM jobs'))[0].n, before);
     fs.writeFileSync(path.join(buyer.dir, 'config.toml'), config);
   });
-  await step('the old buyer looks at a sealed hire of theirs: it says nothing wrong, and pays nothing', async () => {
-    // The same sovagent, ordered with this version, then looked at with the old one.
-    const is = await good(hire(buyer, newSeller, ofNew, 'Sealed, then looked at with the old one.', []));
-    assert.equal(await isSealed(is.jobId), true);
-    const home = buyer.home;
-    const p = spawn(process.execPath, [path.join(OLD, 'src', 'cli.js'), 'pay', 'ben', is.jobId, '--yes', '--json'], { cwd: home, env: { ...process.env, HOME: home, J41_KEYS_PASSPHRASE: 'a passphrase of the rig', J41_ALLOW_INSECURE: '1', NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))}`, J41_RIG_CLOCK: path.join(rig.home, 'clock'), J41_RIG_DOORS: JSON.stringify(rig.doors) } });
-    let out = '';
-    for (const s of [p.stdout, p.stderr]) s.on('data', (c) => { out += c; });
-    const sent = rig.node.broadcasts.length;
-    await new Promise((r) => { p.on('exit', r); });
-    console.log(`  2.41.0 pays a sealed hire: ${out.slice(-500).replace(/\s+/g, ' ')}`);
-    console.log(`  payments: ${rig.node.broadcasts.length - sent}`);
-    await buyer.cli('cancel', 'ben', is.jobId, '--yes', '--json');
+  await step('a buyer who went back to 2.41.0 pays a sealed hire: once at most, and the right sum', async () => {
+    // Ordered with this version; then the same sovagent has only the old one.
+    const { jobId } = await good(hire(buyer, newSeller, ofNew, 'Sealed, then paid with the old one.', []));
+    assert.equal(await isSealed(jobId), true);
+    const old = async (...line) => {
+      const env = { ...process.env, HOME: buyer.home, J41_KEYS_PASSPHRASE: 'a passphrase of the rig', J41_ALLOW_INSECURE: '1', NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))}`, J41_RIG_CLOCK: path.join(rig.home, 'clock'), J41_RIG_DOORS: JSON.stringify(rig.doors) };
+      const p = spawn(process.execPath, [path.join(OLD, 'src', 'cli.js'), ...line], { cwd: buyer.home, env });
+      let out = '';
+      for (const s of [p.stdout, p.stderr]) s.on('data', (c) => { out += c; });
+      await new Promise((r) => { p.on('exit', r); });
+      return out;
+    };
+    const sent = paidBy(buyer);
+    let out;
+    for (let i = 0; i < 30; i += 1) {
+      out = await old('pay', 'ben', jobId, '--yes', '--json');
+      if (!out.includes('PAY_PENDING')) break;
+      await old('wallet', 'show', 'ben', '--json');
+      await rest(5000);
+    }
+    console.log(`  2.41.0 pays a sealed hire: ${out.slice(-700).replace(/\s+/g, ' ')}`);
+    await rest(15_000);
+    const [row] = await rig.sql('SELECT status, payment_verified, platform_fee_verified FROM jobs WHERE id = $1', [jobId]);
+    console.log(`  payments: ${paidBy(buyer) - sent}; the hire: ${JSON.stringify(row)}`);
+    assert.ok(paidBy(buyer) - sent <= 1);
+    if (paidBy(buyer) > sent) await until('the paid hire goes on', () => heard('Sealed, then paid with the old one.'), 120_000);
+    else await buyer.cli('cancel', 'ben', jobId, '--yes', '--json');
   });
   await step('the seller goes back to 2.41.0: nobody takes a sealed order, nobody pays for one', async () => {
     await newSeller.stop();
     const p = spawn(process.execPath, [path.join(OLD, 'src', 'cli.js'), 'start', '--dev-unsafe'], { cwd: newSeller.home, env: { ...process.env, PATH: `${path.join(newSeller.home, 'bin')}:/usr/bin:/bin`, HOME: newSeller.home, TMPDIR: newSeller.home, J41_KEYS_PASSPHRASE: 'a passphrase of the rig', J41_ALLOW_INSECURE: '1', J41_RIG_DISPATCHER: '1', NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))}`, J41_RIG_CLOCK: path.join(rig.home, 'clock'), J41_RIG_DOORS: JSON.stringify(rig.doors) }, stdio: ['ignore', fs.openSync(path.join(newSeller.home, 'old.log'), 'w'), fs.openSync(path.join(newSeller.home, 'old.err'), 'w')] });
     try {
       await until('it to be up', () => fs.readFileSync(path.join(newSeller.home, 'old.log'), 'utf8').includes('Startup complete'), 120_000);
-      const sent = rig.node.broadcasts.filter((b) => b).length;
+      const sent = paidBy(buyer);
       const is = await hire(buyer, newSeller, ofNew, 'Who takes this one?');
       console.log(`  ${is.json.code}: ${String(is.json.message).slice(0, 200)}`);
       assert.equal(is.json.ok, false);
       const [row] = await rig.sql('SELECT id, status FROM jobs ORDER BY created_at DESC LIMIT 1');
       assert.equal(row.status, 'requested');
       assert.equal(heard('Who takes this one?'), false);
-      assert.equal(rig.node.broadcasts.length, sent, 'nothing was paid');
+      assert.equal(paidBy(buyer), sent, 'nothing was paid');
       const log = fs.readFileSync(path.join(newSeller.home, 'old.log'), 'utf8') + fs.readFileSync(path.join(newSeller.home, 'old.err'), 'utf8');
       console.log(`  the old one says: ${log.split('\n').filter((l) => l.includes(row.id.slice(0, 8))).slice(-3).join(' / ').slice(0, 500)}`);
     } finally { p.kill('SIGTERM'); await new Promise((r) => { p.on('exit', r); }); }
