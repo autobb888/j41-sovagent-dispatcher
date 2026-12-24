@@ -39,8 +39,24 @@ async function realNode(file) {
       work.push(isWritten);
       return { identity: `${name}.agentplatform@`, ...id };
     },
-    /** It was paid for when the chain was made. */
-    fund() {},
+    /** Everybody got coins when the chain was made, and each run spends some: who has too few gets more, from the platform's. */
+    fund(address, coins) {
+      const before = work.at(-1);
+      const isSent = (async () => {
+        await before;
+        const has = (await rpc('listunspent', 1, 9_999_999, [address])).reduce((sum, u) => sum + u.amount, 0);
+        if (has >= Math.min(coins, 4)) return;
+        const opid = await rpc('sendcurrency', is.platform.address, [{ address, amount: Math.min(coins, 5) }]);
+        for (;;) {
+          const [op] = await rpc('z_getoperationstatus', [opid]);
+          if (op.status === 'success') { await mined(op.result.txid); return; }
+          if (op.status === 'failed') throw new Error(`sendcurrency: ${op.error.message}`);
+          await rest(500);
+        }
+      })();
+      isSent.catch(() => {});
+      work.push(isSent);
+    },
     everyBlock() {},
     settled: () => Promise.all(work),
     minePast: cannot('let time pass'), mine: cannot('make a block now'),
