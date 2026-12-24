@@ -184,9 +184,14 @@ function placesTaken(state) {
   return [...state.active.keys()].filter((jobId) => !waitsOnDispute(state, jobId)).length + (state.sealedHires?.working() ?? 0);
 }
 
+/** How many more by jobs that are just being started: a job stands in `active` only once its worker runs. `but`: the one that asks. */
+function placesStarting(state, but = null) {
+  return [...(state._startingJobs ?? [])].filter((jobId) => jobId !== but && !state.active.has(jobId)).length;
+}
+
 /** Is there no place left for a hire that is not running yet? */
-function fullForNewHires(state, maxAgents) {
-  return placesTaken(state) + placesKept(state) >= maxAgents;
+function fullForNewHires(state, maxAgents, { but = null } = {}) {
+  return placesTaken(state) + placesStarting(state, but) + placesKept(state) >= maxAgents;
 }
 
 /** Order of starting: hires that were set aside, the oldest hire first; one that failed waits. */
@@ -325,5 +330,5 @@ function listSetAside(queue, state = {}) {
 
 module.exports = {
   WORKER_FINISH_MS, WORKER_LEAVE_MS, setAsideEntry, liveHires, parkLiveHires, signalSetAside, drainSetAside,
-  setAsideVerdict, mayStart, placesKept, fullForNewHires, placesTaken, waitsOnDispute, nextToStart, resumeSetAside, listSetAside,
+  setAsideVerdict, mayStart, placesKept, fullForNewHires, placesTaken, placesStarting, waitsOnDispute, nextToStart, resumeSetAside, listSetAside,
 };

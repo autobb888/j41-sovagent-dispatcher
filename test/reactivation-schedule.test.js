@@ -11,6 +11,7 @@ process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-reactivation-sched
 test.after(() => fs.rmSync(process.env.HOME, { recursive: true, force: true }));
 
 const { respawnReadyResumes } = require('../src/cli.js');
+const setAside = require('../src/set-aside.js');
 
 test('respawns ready resumes oldest-first, respects capacity, dequeues on success', async () => {
   const started = [];
@@ -35,6 +36,20 @@ test('respawns ready resumes oldest-first, respects capacity, dequeues on succes
   assert.ok(!state.reactivationQueue.find(e => e.job.id === 'r1')); // dequeued
   assert.ok(!state.reactivationQueue.find(e => e.job.id === 'r2'));
   assert.ok(state.reactivationQueue.find(e => e.job.id === 'notready')); // untouched
+});
+
+test('two passes at once, and a start that takes its time: no more go on than there are places', async () => {
+  const entry = (id, pausedAt) => ({ job: { id }, agentId: 'a', pausedAt, pauseTtlMin: 60, readyToRespawn: true });
+  const state = { active: new Map(), reactivationQueue: [entry('r1', 1), entry('r2', 2)] };
+  const started = [];
+  let runs;
+  const isUp = new Promise((go) => { runs = go; });
+  const deps = { startJob: async (st, job) => { started.push(job.id); await isUp; st.active.set(job.id, {}); }, findAgentById: () => ({ id: 'a' }), maxAgents: 1 };
+  const passes = [respawnReadyResumes(state, deps), respawnReadyResumes(state, deps)];
+  assert.deepStrictEqual([started, setAside.fullForNewHires(state, 1), setAside.fullForNewHires(state, 2)], [['r1'], true, false], 'the one that is being started has its place already');
+  runs();
+  assert.deepStrictEqual(await Promise.all(passes), [1, 0]);
+  assert.deepStrictEqual([started, state.reactivationQueue.map((e) => e.job.id)], [['r1'], ['r2']]);
 });
 
 test('does nothing when at capacity', async () => {

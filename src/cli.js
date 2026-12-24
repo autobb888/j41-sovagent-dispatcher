@@ -12701,7 +12701,7 @@ async function respawnReadyResumes(state, deps = {}) {
     state._setAsideFails.set(entry.job.id, (state._setAsideFails.get(entry.job.id) || 0) + 1);
     return true;
   };
-  while (setAside.placesTaken(state) < cap && !state.shuttingDown) {
+  while (setAside.placesTaken(state) + setAside.placesStarting(state) < cap && !state.shuttingDown) {
     if (!hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes)) {
       console.warn('[Reactivation] Low free memory — deferring respawn');
       break;
@@ -18407,7 +18407,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         }
         const _startSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
         if (shouldRefuseLanGpuRental(agentInfo.id, job, _startSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
-        if (setAside.fullForNewHires(state, MAX_AGENTS)) {
+        if (setAside.fullForNewHires(state, MAX_AGENTS, { but: jobId })) {
           queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
           console.log(`[Webhook] Job ${jobId.substring(0, 8)} queued (priority, ${job.amount || '?'} ${job.currency || NATIVE_COIN})`);
         } else {
