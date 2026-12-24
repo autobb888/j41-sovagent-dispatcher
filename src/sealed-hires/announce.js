@@ -102,14 +102,8 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     return { caps: capsFor({ takesHires: true, sovguard: mine.kind }), code: null };
   }
 
-  /** What is published and what isn't, brought up to date. Throws when Junction41 or the chain doesn't answer: the timer comes again. */
-  async function publish({ isTakeover = false } = {}) {
-    const { caps, code } = await wanted();
-    if (code && code !== 'OFF') {
-      tell(code, code === 'NOTHING_FOR_SALE' ? 'has no listing for its work that is on, so it takes no sealed hires.' : `${code === 'MARK_WAITS' ? 'takes no sealed hires yet.' : 'doesn\'t announce sealed hires.'} ${sentenceOf({ code })}`);
-    }
-    state = { isAnnounced: false, code };
-    if (!caps) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }
+  /** The key with these words goes to Junction41 when it is due. False: another dispatcher's is there. */
+  async function bring(caps, { isTakeover, isSaid }) {
     const latest = store.epochs().at(-1);
     const isSame = latest && (latest.caps ?? CAPS) === caps;
     const t = seconds();
@@ -120,20 +114,38 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
         tell('HIRE_ELSEWHERE', 'has a key at Junction41 that another dispatcher made. It is left as it is, so sealed hires go there. Is that dispatcher gone for good? '
           + `Then run: j41-dispatcher sealed take-over ${me.id}`);
         noteAnnounced(false);
-        return state;
+        return false;
       }
       const intake = await currentIntake({ store, seller: me.iAddress, now: t, caps, after: other?.epoch ?? 0, log });
       store.markKey(intake.epoch, hex((await pairOf(intake.epoch)).pub.keyId));
       await publishIntake({ client: client(), signer, seller: me.iAddress, intake, now: t, log });
       store.markPublished(intake.epoch, t);
       publishedAt = t;
-      if (!code) saidBefore.note({ said: said() }); // the older keys are erased one day
+      if (isSaid) saidBefore.note({ said: said() }); // the older keys are erased one day
       const epochs = store.epochs();
       for (const epoch of retireEpochs({ store, currentEpoch: intake.epoch, log, isPending: (e) => {
         const next = epochs.find((x) => x.epoch > e);
         return next?.publishedAt === undefined || t - next.publishedAt < KEY_KEPT_S;
       } })) pairs.delete(epoch);
     }
+    return true;
+  }
+
+  /** What is published and what isn't, brought up to date. Throws when Junction41 or the chain doesn't answer: the timer comes again. */
+  async function publish({ isTakeover = false } = {}) {
+    let is;
+    try { is = await wanted(); } catch (e) {
+      // Contracts don't wait for what is about hires: their key goes out with the words that it had last.
+      if (needsContracts()) await bring(store.epochs().at(-1)?.caps ?? CAPS, { isTakeover, isSaid: false });
+      throw e;
+    }
+    const { caps, code } = is;
+    if (code && code !== 'OFF') {
+      tell(code, code === 'NOTHING_FOR_SALE' ? 'has no listing for its work that is on, so it takes no sealed hires.' : `${code === 'MARK_WAITS' ? 'takes no sealed hires yet.' : 'doesn\'t announce sealed hires.'} ${sentenceOf({ code })}`);
+    }
+    state = { isAnnounced: false, code };
+    if (!caps) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }
+    if (!await bring(caps, { isTakeover, isSaid: !code })) return state;
     state = { isAnnounced: !code, code };
     if (code) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }
     noteAnnounced(true);

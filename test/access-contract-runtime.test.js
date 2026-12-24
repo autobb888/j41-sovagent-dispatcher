@@ -48,7 +48,7 @@ function fakeClient({ sellerKey, buyerKey }) {
     getIdentityRaw: async (iaddr) => (iaddr === SELLER ? identityWith([ENTRY]) : null),
     putKeyBinding: async (b) => { if (fail.putKeyBinding) throw new Error('Junction41 is down'); calls.bindings.push(b); return { ok: true }; },
     listContracts: async (q) => { calls.lists += 1; return [...records.values()].filter((r) => r.state === q.state); },
-    getKeyBinding: async () => { throw new Error('not used'); },
+    getKeyBinding: async () => { throw Object.assign(new Error('it has none yet'), { statusCode: 404 }); },
     getContract: async (id) => records.get(id),
     acceptContract: async (id, body) => { calls.answers.push({ id, body }); return { id }; },
   };

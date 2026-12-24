@@ -148,6 +148,31 @@ test('no key goes to Junction41 before the mark is on the chain, and nobody is t
   assert.match(s.lines.join('\n'), /takes sealed hires\. No SovGuard reads what buyers send it/);
 });
 
+test('access contracts don\'t wait for the listing: while it can\'t be read their key goes out all the same, and is kept up to date', async (t) => {
+  const s = await createSellerScene(t);
+  const { getIdentityNow } = s.o.node;
+  const away = async () => { throw Object.assign(new Error('the node is away'), { code: 'CHAIN_SOURCE_DOWN' }); };
+  s.o.node.getIdentityNow = away;
+  s.o.needsContracts = () => true;
+  await s.restart();
+  const before = s.j41.bindings.get(SELLER).binding;
+  s.clock.at += 3 * DAY + 1000;
+  await assert.rejects(s.program.announcer.tick(), { code: 'HIRE_LISTING_UNREAD' });
+  assert.notEqual(s.j41.bindings.get(SELLER).binding, before, 'published anew, and the timer comes again for the hires');
+  assert.equal(capsOf(s), 'seal-v2,hires-v2,sovguard-off', 'it says what it said last');
+  s.o.node.getIdentityNow = getIdentityNow;
+  assert.deepEqual(await s.program.announcer.tick(), { isAnnounced: true, code: null });
+
+  // One that never said anything yet: for contracts only.
+  const first = await createSellerScene(t, { needsContracts: () => true });
+  first.j41.bindings.delete(SELLER);
+  for (const f of fs.readdirSync(path.join(first.root, 'seller')).filter((x) => /intake/.test(x))) fs.rmSync(path.join(first.root, 'seller', f), { recursive: true });
+  first.o.node.getIdentityNow = away;
+  await first.restart();
+  await assert.rejects(first.program.announcer.tick(), { code: 'HIRE_LISTING_UNREAD' });
+  assert.equal(capsOf(first), 'seal-v2');
+});
+
 test('an identity with the old names of the keys announces nothing sealed, and hears what to do', async (t) => {
   const { textAdditions } = require('../src/onchain-listing');
   const s = await createSellerScene(t);

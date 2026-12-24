@@ -62,16 +62,19 @@ const fakeDoor = (answer) => listen((req, res) => {
   send(res, 404, { error: 'not found' });
 });
 
+const ON_CHAIN = { identityaddress: SELLER, primaryaddresses: ['RKey'], minimumsignatures: 1, flags: 0 };
 const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res, raw) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   // The Verus node that this computer asks.
   if (u.pathname === '/chain') {
     const { id, method } = JSON.parse(raw);
     const result = { getinfo: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, getblockcount: 1000,
-      getidentity: { status: 'active', blockheight: 900, identity: { identityaddress: SELLER, primaryaddresses: ['RKey'], minimumsignatures: 1, flags: 0 } } }[method];
+      getidentity: { status: 'active', blockheight: 900, identity: ON_CHAIN } }[method];
     send(res, 200, { id, result, error: null });
     return;
   }
+  // The seller doesn't take sealed hires: the chain says so, from both sources.
+  if (u.pathname === `/v1/identity/${SELLER}/history`) { send(res, 200, { data: { history: [{ height: 900, identity: ON_CHAIN }] } }); return; }
   if (u.pathname === '/v1/tx/info') { send(res, 200, { data: { blockHeight: 1000, longestChain: 1000, connections: 8 } }); return; }
   if (req.method === 'GET' && u.pathname === '/auth/consent/challenge') {
     send(res, 200, { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
