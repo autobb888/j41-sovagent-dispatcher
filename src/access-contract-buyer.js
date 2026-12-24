@@ -62,7 +62,7 @@ const { MODES, modeSold, saysNotSold, modeNotSold } = require('./contract-modes'
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { gateExternalSend, recordSendOutcome, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
+const { gateExternalSend, recordSendOutcome, giveBackSend, allowContractRecipient, removeContractRecipient } = require('./spend-policy');
 const { planHirePayment, sendOutcome } = require('./hire-pay');
 const { feeAddressProblem } = require('./platform-fee');
 const { payableAddresses } = require('./seller-address');
@@ -1033,13 +1033,15 @@ function createBuyerEngine({
     if (!g.allowed) return finish(nonce, 'gate_refused', g.reason);
     const outputs = [{ address: rec.pay, amount: Number(rec.price) }];
     if (toSats(rec.fee) > 0n) outputs.push({ address: rec.feePay, amount: Number(rec.fee) });
-    saveBeforePaying(nonce, { payIntent: { at: now(), outputs } });
+    const unsent = () => giveBackSend({ kind: 'contract_initial', jobId: nonce });
+    try { saveBeforePaying(nonce, { payIntent: { at: now(), outputs } }); } catch (e) { unsent(); throw e; }
     let sent;
     try {
       sent = sendOutcome(await wallet.send(outputs), null);
     } catch (e) {
       sent = sendOutcome(null, e);
       if (!sent) {
+        unsent();
         // Nothing was sent. W3 (M2): a wallet whose money is all in the change of its last payment has it again once that
         // confirms: the payment waits, as for a pending spend.
         if (!isFundingFailure(e) || !(await changeUnconfirmed())) return finish(nonce, 'gate_refused', `wallet: ${String(e && e.message).slice(0, 80)}`);
@@ -2707,13 +2709,15 @@ function createBuyerEngine({
     const outputs = [{ address: r.pay, amount: Number(value) }];
     if (toSats(fee) > 0n) outputs.push({ address: r.feePay, amount: Number(fee) });
     const i = (r.topups || []).length;
-    saveBeforePaying(nonce, { topups: [...(r.topups || []), { amount: value, fee, at: now(), txid: null }] });
+    const unsent = () => giveBackSend({ kind: 'contract_topup', jobId: nonce });
+    try { saveBeforePaying(nonce, { topups: [...(r.topups || []), { amount: value, fee, at: now(), txid: null }] }); } catch (e) { unsent(); throw e; }
     let sent;
     try {
       sent = sendOutcome(await wallet.send(outputs), null);
     } catch (e) {
       sent = sendOutcome(null, e);
       if (!sent) {
+        unsent();
         markTopup(nonce, i, { failed: `wallet: ${String(e && e.message).slice(0, 80)}` });
         throw codeErr('wallet', `The wallet did not send the top-up: ${e && e.message}`);
       }

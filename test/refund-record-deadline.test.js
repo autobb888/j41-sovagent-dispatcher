@@ -1026,4 +1026,10 @@ test('M9 (final review): a funding error after this attempt\'s own marker still 
   await attemptPendingRefund(stateWith(sess), 'job-m9b', entry(), LEDGER);
   assert.equal(sess.calls.send, 1);
   assert.equal(readRefundInflight('job-m9b'), null, 'own marker cleared: the next drain retries');
+  const placesOf = (key) => require('../src/spend-policy').loadSendHistory().global.filter((r) => r.reserved === key).length;
+  assert.equal(placesOf('job-m9b'), 0, 'and its place in the hour is free again');
+  reset({ 'job-m9c': entry() });
+  const unclear = session({ send: async () => { throw Object.assign(new Error('no answer'), { broadcastAmbiguous: true, txid: TX2 }); } });
+  await attemptPendingRefund(stateWith(unclear), 'job-m9c', entry(), LEDGER);
+  assert.equal(placesOf('job-m9c'), 1, 'nobody knows whether that one left');
 });

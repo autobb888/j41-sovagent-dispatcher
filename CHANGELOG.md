@@ -84,6 +84,8 @@
 - **A rework is paid at the price that you accepted.** `rework-accept` keeps that price, and `pay-rework` refuses to pay more. A program that pays a
   rework accepted on the website, or with an older version, gives the price with `--amount` (`PAY_AMOUNT_UNKNOWN`). If the invoice isn't the price
   that was shown, `rework-accept --json` says `priceChanged: true`.
+- **The hourly limit of payments holds for programs that pay at the same moment.** A payment is counted before it leaves, and no more if surely
+  nothing left. One that was cut off in the middle stays counted for that hour.
 
 ## 2.41.0 — unreleased: the new key names
 

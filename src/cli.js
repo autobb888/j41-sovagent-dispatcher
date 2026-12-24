@@ -608,7 +608,7 @@ const {
   SEND_HISTORY_PATH, loadSendHistory,
   FINANCIAL_SUSPENDED_PATH, isFinanciallySuspended, setFinancialSuspended,
   checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit,
-  gateExternalSend, recordSendOutcome, effectiveLimits,
+  gateExternalSend, recordSendOutcome, giveBackSend, effectiveLimits,
 } = _spendPolicy;
 
 // ── Dispatcher-side allowlist sweep timer ──
@@ -3778,6 +3778,7 @@ program
         // (1000 VRSC per tx, 3 sends per job for life, hourly limit) to the interactive command
         // would silently break hires that work today. Gating that path too is filed, not done here.
         const autonomous = !!(options.json || headlessMainnetPay);
+        assertPaysJobAddress(outputs, job);
         if (autonomous) {
           // expectedRecipients comes from Junction41's lookups of the seller, and from what the Verus node said, never from job.payment.address.
           // Deriving the expected set from the value under test is what makes the existing
@@ -3813,7 +3814,6 @@ program
           }
         }
 
-        assertPaysJobAddress(outputs, job);
         let paid;
         try {
           paid = await payJobOnce({
@@ -4284,6 +4284,11 @@ program
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     payee.keep();
+    try {
+      assertPaysJobAddress(outputs, job);
+    } catch (e) {
+      fail('PAY_ADDRESS_MISMATCH', e.message || String(e), { jobId: job.id });
+    }
     if (autonomous) {
       const sellerId = job.sellerVerusId || job.seller;
       let payInfo = null;
@@ -4299,11 +4304,6 @@ program
         kind: 'payment', expectedRecipients: expected,
       });
       if (!g.allowed) fail('SPEND_DENIED', g.reason, { jobId: job.id, retryable: !!g.retryable });
-    }
-    try {
-      assertPaysJobAddress(outputs, job);
-    } catch (e) {
-      fail('PAY_ADDRESS_MISMATCH', e.message || String(e), { jobId: job.id });
     }
     let sent;
     try {
@@ -5657,7 +5657,7 @@ program
         + (quote.cost > 0 ? `It comes on top of what you paid, and costs ${priceText}. (y/N) ` : 'It is free. (y/N) '));
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     } else if (quote.cost > 0 && (options.json || process.env.J41_HEADLESS_MAINNET_PAY === '1')) {
-      const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend });
+      const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend, isOnlyAsked: true });
       if (!g.ok) fail(g.code, `Not accepted: the spend gate refuses this rework's price (${quote.total} ${currency}): ${g.message}`, { jobId: job.id, retryable: !!g.retryable, reworkCost: quote.cost, fee: quote.fee });
     }
     const agreed = (invoice) => require('./rework-price').keepPrice(DISPATCHER_DIR, job.id, { amount: quote.cost, invoice });
@@ -14247,6 +14247,7 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
     const e = outcome.error;
     if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
       clearRefundInflight(jobId);
+      giveBackSend({ kind: 'refund', jobId });
       console.error(`  [refund] ${short}: the late send failed BEFORE broadcast (${e.message}) — nothing was sent; it retries next drain.`);
       return;
     }
@@ -14293,6 +14294,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
   if (!acquireSendLock(jobId)) return false;
   // I1: a send past the drain's deadline keeps the lock until it settles (settleLateRefundSend).
   let keepLock = false;
+  let hasPlace = false; // one of the hour's places, for a refund that surely hasn't left
   try {
     // Item 21: a marker means a send of this refund may be live — one slower than the lock's
     // staleness (whose lock was then taken), or one the drain's start-of-run list predates.
@@ -14404,6 +14406,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       return false;
     }
 
+    hasPlace = true;
     // Intent BEFORE the irreversible broadcast — see refundInflightPath. If we
     // die after this line, the next drain finds the marker and refuses to pay
     // again rather than guessing. Created only if absent (I2): a marker that
@@ -14433,6 +14436,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       return false;
     }
     console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
+    hasPlace = false;
     const sending = Promise.resolve().then(() => agent.sendCurrency(buyerAddress, refundAmount));
     const out = sendDeadlineMs
       ? await withDeadline(sending, sendDeadlineMs)
@@ -14497,6 +14501,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       // Final review M9: only the marker THIS attempt created (pid, boot nonce, no txid). A throw
       // from before our create (the session, the gate) must not remove another send's marker.
       const cleared = clearOwnRefundInflight(jobId);
+      if (cleared) hasPlace = true;
       console.error(`  [refund] ❌ ${short}: send failed BEFORE broadcast (${e.message}).`);
       if (cleared || !readRefundInflight(jobId)) {
         console.error('  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.');
@@ -14518,6 +14523,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     }
     return false;
   } finally {
+    if (hasPlace) giveBackSend({ kind: 'refund', jobId });
     if (!keepLock) releaseSendLock(jobId);
   }
 }
@@ -22808,6 +22814,7 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) 
     recordSend: (txid) => {
       if (ledger) recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: job.payment && job.payment.address, amount, txid });
     },
+    unsent: () => { if (ledger) giveBackSend({ kind: 'payment', jobId: job.id }); },
   };
 }
 

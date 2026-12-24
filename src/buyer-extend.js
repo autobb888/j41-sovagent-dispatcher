@@ -218,6 +218,7 @@ async function runBuyerExtend({
           recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount: Number(ext.amount), txid: id });
         }
       },
+      unsent: () => { if (autonomous) require('./spend-policy').giveBackSend({ kind: 'payment', jobId: job.id }); },
     };
   };
   const told = (ext) => () => {

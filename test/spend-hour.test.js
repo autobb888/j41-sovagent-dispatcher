@@ -1,0 +1,97 @@
+'use strict';
+/**
+ * How many payments may leave in an hour: a place is taken in the same step that asks for it, so programs that pay at once can't
+ * all have the last one. It is given back if surely nothing was sent, and stays if that isn't sure.
+ */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-spend-hour-'));
+process.env.HOME = HOME;
+os.homedir = () => HOME;
+test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+
+const SP = require('../src/spend-policy');
+const { scene, JOB } = require('./helpers/pay-scene');
+
+const ADDRESS = 'RSe11erAddr1111111111111111111111';
+const HOUR = 3_600_000;
+const sent = (n, at = Date.now() - 60_000) => ({ perJob: {}, global: Array.from({ length: n }, () => ({ timestamp: at, amount: 1 })) });
+const ask = (jobId, more = {}) => SP.gateExternalSend({ kind: 'payment', jobId, toAddress: ADDRESS, amount: 1, jobPrice: 1, expectedRecipients: [ADDRESS], ...more });
+
+test('programs that ask at the same moment: only as many are let through as there are places left', async () => {
+  SP.saveSendHistory(sent(8)); // of 10
+  const program = `const SP = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'spend-policy.js'))});
+    const g = SP.gateExternalSend({ kind: 'payment', jobId: process.argv[1], toAddress: '${ADDRESS}', amount: 1, jobPrice: 1, expectedRecipients: ['${ADDRESS}'] });
+    console.log(JSON.stringify([g.allowed, g.retryable, g.reason]));`;
+  const answers = await Promise.all([1, 2, 3, 4, 5].map((n) => new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', program, `job-${n}`], { env: { ...process.env, HOME } }, (e, out) => (e ? reject(e) : resolve(JSON.parse(out.trim().split('\n').at(-1)))));
+  })));
+  assert.equal(answers.filter(([allowed]) => allowed).length, 2, JSON.stringify(answers));
+  for (const [allowed, ...why] of answers) if (!allowed) assert.deepEqual(why, [true, 'Hourly global limit (10)']);
+});
+
+test('a place becomes the payment, or is given back; one program\'s crash costs a place for an hour, and none of the hire\'s own three', () => {
+  SP.saveSendHistory(sent(9));
+  assert.equal(ask('job-a').allowed, true);
+  assert.equal(ask('job-b').allowed, false);
+  assert.equal(ask('job-a').allowed, true, 'the same payment asks again: it has its place');
+  SP.recordSendOutcome({ kind: 'payment', jobId: 'job-a', toAddress: ADDRESS, amount: 1, txid: 'ab'.repeat(32) });
+  let h = SP.loadSendHistory();
+  assert.deepEqual([h.global.length, h.global.filter((r) => r.reserved).length, h.perJob['payment:job-a'].length], [10, 0, 1]);
+
+  SP.saveSendHistory(sent(9));
+  assert.equal(ask('job-a').allowed, true);
+  SP.giveBackSend({ kind: 'payment', jobId: 'job-a' });
+  assert.equal(SP.loadSendHistory().global.length, 9);
+  assert.equal(ask('job-b').allowed, true);
+  SP.giveBackSend({ kind: 'payment', jobId: 'job-a' }); // has none
+  h = SP.loadSendHistory();
+  assert.deepEqual([h.global.length, h.perJob], [10, {}]);
+  assert.equal(ask('job-c').allowed, false);
+  assert.equal(ask('job-c', { now: Date.now() + HOUR + 1000 }).allowed, true);
+
+  SP.saveSendHistory(sent(8));
+  ask('job-a'); // and its program died, perhaps while it was sending
+  ask('job-a');
+  SP.giveBackSend({ kind: 'payment', jobId: 'job-a' });
+  assert.equal(SP.loadSendHistory().global.length, 9, 'the second try sent nothing, and nobody knows of the first');
+});
+
+test('what is refused, or only asked for, takes no place', () => {
+  SP.saveSendHistory(sent(0));
+  assert.equal(ask('job-a', { amount: 5000, jobPrice: 5000 }).allowed, false, 'more than one payment may be');
+  assert.equal(ask('job-a', { toAddress: 'RSomebodyE1se' }).allowed, false);
+  assert.equal(ask('job-a', { isOnlyAsked: true }).allowed, true);
+  assert.deepEqual(SP.loadSendHistory().global, []);
+});
+
+/** `pay` with this many payments in the last hour. */
+async function paying(t, n, over) {
+  const w = await scene(t, { looks: true, ...over });
+  const file = path.join(w.home, '.j41', 'dispatcher', 'send-history.json');
+  fs.writeFileSync(file, JSON.stringify(sent(n)));
+  return { ...w, hour: () => JSON.parse(fs.readFileSync(file, 'utf8')).global.length };
+}
+
+test('pay: its place is taken before the money leaves, so no crash hides it', async (t) => {
+  const w = await paying(t, 9);
+  await w.run(['pay', 'agent-1', JOB], { kill: true });
+  assert.deepEqual([w.s.broadcasts.length, w.hour()], [1, 10]);
+  w.s.network.add(w.s.txid);
+  const { out } = await w.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([out.ok, w.hour(), w.ledger().length], [true, 10, 1], `it became the payment: ${JSON.stringify(out)}`);
+});
+
+test('pay: nothing was sent, so its place is free again; an unclear end keeps it', async (t) => {
+  const empty = await paying(t, 9, { coins: [] });
+  assert.deepEqual([(await empty.run(['pay', 'agent-1', JOB])).out.ok, empty.s.broadcasts.length, empty.hour()], [false, 0, 9]);
+  empty.s.coins = [['77'.repeat(32), 900_000_000]];
+  empty.s.onBroadcast = 'lost';
+  assert.deepEqual([(await empty.run(['pay', 'agent-1', JOB])).out.ok, new Set(empty.s.broadcasts).size, empty.hour()], [false, 1, 10]);
+});

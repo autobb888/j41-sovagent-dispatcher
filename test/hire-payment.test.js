@@ -1330,7 +1330,9 @@ test('the line for the spend limits that could not be written is written by the 
   const dir = tmp();
   const a = wallet(dir, {});
   a.args.recordSend = () => { throw new Error('no space'); };
+  a.args.unsent = () => { a.log.push('given back'); };
   const r = await payJobOnce(a.args);
+  assert.ok(!a.log.includes('given back'), 'it left, so it keeps its place in the hour, although the line is missing');
   assert.deepEqual([r.ok, r.code, r.recorded, r.txid], [false, 'PAY_LOCAL_WRITE_FAILED', true, TXID]);
   assert.match(r.message, /the line for the spend limits/);
   const b = wallet(dir, { net: { knows: new Set([TXID]) } });

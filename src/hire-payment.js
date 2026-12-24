@@ -637,7 +637,7 @@ async function adoptPayment({ txid, ...more }) {
 /**
  * Pay a job. Throws only when nothing was sent. `stamps` is the agent's wallet stamp { load, save, clear, lockPath }: it
  * keeps every other spend of this wallet waiting. `recordSend(txid | null)` writes the spend ledger; null is a payment
- * that may be live. `again` sends a new payment in place of one that can never go through; `mayPayTwice`: also if it can spend no
+ * that may be live. `unsent()` is called if this call sent nothing: the place that the spend gate took is given back. `again` sends a new payment in place of one that can never go through; `mayPayTwice`: also if it can spend no
  * coin of that one, by the owner's word; `force` ignores the stamp.
  * `askPlatform` gives the transaction Junction41 has for this payment by now: it may have been paid on the website or a phone.
  * `send(onBuilt, {spendOneOf})` hands the signed transaction to onBuilt before it leaves, and spends one of these coins if there
@@ -646,6 +646,15 @@ async function adoptPayment({ txid, ...more }) {
  * from the wallet, and `fromNote` says from which. A caller without `resend` has a `send` that doesn't name its transaction.
  */
 async function payJobOnce(p) {
+  let mayHaveLeft = false;
+  try {
+    return await payOnce({ ...p, leaves: () => { mayHaveLeft = true; } });
+  } finally {
+    if (!mayHaveLeft && p.unsent) soft(p, null, 'that nothing was sent', p.unsent);
+  }
+}
+
+async function payOnce(p) {
   await tidyUp(p);
   const no = await takeOlder(p);
   if (no) return no;
@@ -780,6 +789,7 @@ async function send(p, file, replaces) {
     if (isAlone) for (const o of others) if (o.file !== file) writeNote(o.file, { ...o.note, coins: undefined }); // the owner gave them up
     stamp(txid);
     hasLeft = true;
+    p.leaves();
   };
   let sent;
   let failure = null;
@@ -801,6 +811,7 @@ async function send(p, file, replaces) {
     failure = e;
   }
   // From here the money may be gone: nothing below may hide that.
+  p.leaves();
   const txid = sent.txid || note.txid;
   const unsaved = [];
   const save = (what, fn) => soft(p, txid, what, fn) || !unsaved.push(what);

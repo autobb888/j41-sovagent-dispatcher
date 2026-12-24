@@ -63,9 +63,9 @@ async function reworkQuote({ client, job }) {
  * The spend gate for a priced rework (the accept commits to it, the pay sends it). Returns
  * { ok: true } or { ok: false, code: 'SPEND_DENIED'|'RECIPIENT_UNRESOLVED', message, retryable }.
  * amount: what leaves the wallet; the job's price for the value ceiling is what it already cost
- * plus this, and plus what `attempts` earlier payments of this same invoice may have cost.
+ * plus this, and plus what `attempts` earlier payments of this same invoice may have cost. `isOnlyAsked`: nothing is paid now.
  */
-async function gateRework({ client, job, amount, gate, attempts = 0 }) {
+async function gateRework({ client, job, amount, gate, attempts = 0, isOnlyAsked = false }) {
   const sellerId = job.sellerVerusId || job.seller;
   let payInfo = null;
   if (client && typeof client.getAgentPaymentAddress === 'function') {
@@ -83,6 +83,7 @@ async function gateRework({ client, job, amount, gate, attempts = 0 }) {
     jobPrice: round8((Number(job.amount) || 0) + amount * (1 + attempts)),
     kind: 'payment',
     expectedRecipients: expected,
+    isOnlyAsked,
   });
   if (!g.allowed) return fail('SPEND_DENIED', g.reason, { jobId: job.id, retryable: !!g.retryable });
   return { ok: true };
@@ -194,6 +195,7 @@ async function runBuyerPayRework({
     recordSend: (txid) => {
       if (recordSendOutcome) recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: outputs && outputs[0] && outputs[0].address, amount: total, txid });
     },
+    unsent: () => { if (autonomous) require('./spend-policy').giveBackSend({ kind: 'payment', jobId: job.id }); },
   });
   const paid = (id, { legs, outputs, total, amount, fee }, r) => ({
     ok: true, paid: true, jobId: job.id, extensionId: id, amount, fee, total, legs, txid: r.txid, outputs: outputs || [], ...(r.resumed ? { resumed: true } : {}), ...othersOf(r),
@@ -252,12 +254,12 @@ async function runBuyerPayRework({
     if (!ok) return { ok: true, cancelled: true };
   }
   if (payee) payee.keep();
-  if (autonomous) {
+  try { if (freeWallet) await freeWallet(); } catch (e) { return thrown(e, id, 'Nothing was sent: '); }
+  if (autonomous) { // the last thing before the payment: a yes takes one of the hour's places
     const g = await gateRework({ client, job, amount: plan.total, gate: gateExternalSend, attempts: attemptsOf(notesDir, id) });
     if (!g.ok) return refuse(g, id);
   }
   try {
-    if (freeWallet) await freeWallet();
     const sent = await payJobOnce({ ...partsOf(id, { ...plan, legs }), again: payAgain, mayPayTwice, send: (onBuilt, more) => send(plan.outputs, onBuilt, more) });
     return sent.ok ? paid(id, { ...plan, legs }, sent) : refuse(sent, id);
   } catch (e) { return thrown(e, id, 'Nothing was sent: '); }

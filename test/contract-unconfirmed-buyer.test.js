@@ -559,6 +559,7 @@ test('M2: a wallet that is short with nothing unconfirmed ends the purchase as b
     assert.equal(await w.engine.whenDone(localId), 'gate_refused');
     assert.match(w.store.get(localId).outcomeReason, /^wallet: /);
     assert.equal(w.sends.length, 0);
+    assert.deepEqual(require('../src/spend-policy').loadSendHistory().global.filter((r) => r.reserved), [], 'its place in the hour is free again');
   }
 });
 

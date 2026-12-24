@@ -88,7 +88,7 @@ function planPayJob(job, opts = {}) {
  */
 async function payOneJob({
   client, send, jobId, identity, iAddress, platformFeeAddress = null, gateExternalSend, recordSendOutcome, sendHistoryReadable,
-  seller, most, payAgain = false, mayPayTwice = false, notesDir = PAYMENT_NOTES, chain, log = console.log, logError = console.error,
+  giveBackSend = () => {}, seller, most, payAgain = false, mayPayTwice = false, notesDir = PAYMENT_NOTES, chain, log = console.log, logError = console.error,
 }) {
   const short = String(jobId).slice(0, 8);
   const no = (code, reason, line = `refused — ${reason}`) => { logError(`  ${short}: ${line}`); return { ok: false, code, reason }; };
@@ -113,6 +113,7 @@ async function payOneJob({
       node: ownNode(client, chain),
       report: (txid) => client.recordPaymentCombined(jobId, txid),
       recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId, toAddress: job.payment?.address, amount: totalVrsc, amountSats: totalSats, txid }),
+      unsent: () => giveBackSend({ kind: 'payment', jobId }),
       hint: { report: `node scripts/pay-jobs.js ${jobId}`, again: `node scripts/pay-jobs.js ${jobId} --pay-again` },
     };
     const warn = (r) => { const text = besides(r || {}); if (text) logError(`  ${short}: ${text}`); };
@@ -168,7 +169,7 @@ async function payOneJob({
 
 async function main() {
   const { J41Agent } = require('@junction41/sovagent-sdk');
-  const { gateExternalSend, recordSendOutcome, sendHistoryReadable } = require('../src/spend-policy.js');
+  const { gateExternalSend, recordSendOutcome, giveBackSend, sendHistoryReadable } = require('../src/spend-policy.js');
 
   const WIF = process.env.J41_WIF;
   const API_URL = process.env.J41_API_URL || 'https://api.junction41.io';
@@ -206,6 +207,7 @@ async function main() {
       platformFeeAddress: PLATFORM_FEE_ADDRESS,
       gateExternalSend,
       recordSendOutcome,
+      giveBackSend,
       sendHistoryReadable,
     });
   }

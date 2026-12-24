@@ -411,7 +411,8 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
   }
 
   const oneHourAgo = now - 3_600_000;
-  const recentGlobal = H.global.filter(r => r.timestamp > oneHourAgo);
+  // The place that this payment holds already (reserveSend) isn't another one's.
+  const recentGlobal = H.global.filter(r => r.timestamp > oneHourAgo && r.reserved !== jobId);
   if (recentGlobal.length >= LIM.maxSendsPerHour) {
     return { allowed: false, retryable: true, reason: `Hourly global limit (${LIM.maxSendsPerHour})` };
   }
@@ -444,11 +445,44 @@ function recordDispatcherSend(jobId, amount, now = Date.now()) {
   return withSendHistoryLock(() => _recordDispatcherSendLocked(jobId, amount, now));
 }
 
+/**
+ * Takes a place among the hour's payments for one that is about to leave, in the same step that looks whether there is one:
+ * programs that pay at the same moment would all get the last one otherwise. A key has one place at a time, so a payment that is
+ * tried again takes no second one, and `isOlder` then says that the first try may have left. It isn't in the job's own list, which
+ * is for life: a program that dies with its place costs one for an hour, and none of the job's three.
+ */
+function reserveSend(limiterKey, amount, check, now) {
+  return withSendHistoryLock(() => {
+    const answer = check();
+    if (answer.allowed) {
+      const H = loadSendHistory();
+      const recent = H.global.filter(r => r.timestamp > now - 3_600_000);
+      H.global = recent.filter(r => r.reserved !== limiterKey);
+      H.global.push({ timestamp: now, amount, reserved: limiterKey, isOlder: recent.length > H.global.length || undefined });
+      saveSendHistory(H);
+    }
+    return answer;
+  });
+}
+
+/** The payment that the gate let through surely didn't leave: its place is free again. Where that isn't sure, also of an earlier try, it stays. */
+function giveBackSend({ kind, jobId }) {
+  const key = limiterKeyOf(kind, jobId);
+  const isIts = (r) => r.reserved === key && !r.isOlder;
+  if (!loadSendHistory().global.some(isIts)) return;
+  withSendHistoryLock(() => {
+    const H = loadSendHistory();
+    H.global = H.global.filter(r => !isIts(r));
+    saveSendHistory(H);
+  });
+}
+
 function _recordDispatcherSendLocked(jobId, amount, now) {
   const H = loadSendHistory();
   const record = { timestamp: now, amount: _sendAmount(amount) };
   if (!H.perJob[jobId]) H.perJob[jobId] = [];
   H.perJob[jobId].push(record);
+  H.global = H.global.filter(r => r.reserved !== jobId); // its place becomes the payment
   H.global.push(record);
 
   // Prune the GLOBAL list only — it backs the hourly window, so anything older is
@@ -688,12 +722,13 @@ function depositAlreadySent(limiterKey) {
 }
 
 /**
- * The single gate before an outbound broadcast.
+ * The single gate before an outbound broadcast. A yes takes one of the hour's places: whoever got it says what became of the
+ * payment, with recordSendOutcome, or giveBackSend if surely nothing left. `isOnlyAsked`: nothing is about to be sent.
  * @returns {{allowed:boolean, retryable:boolean, reason?:string, checks:object}}
  *   `retryable` distinguishes "wait and retry" from "needs operator action";
  *   callers must not drop a retryable send.
  */
-function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind, expectedRecipients, now = Date.now() }) {
+function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind, expectedRecipients, isOnlyAsked = false, now = Date.now() }) {
   const checks = {
     suspension: 'skip', counterparty: 'skip', perJobCap: 'skip',
     valueCeiling: 'skip', hourlyCap: 'skip', cooldown: 'skip', absoluteCap: 'skip',
@@ -762,11 +797,13 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   }
 
   // 2. Suspension + rate family.
+  let askLimits = null;
   if (external) {
     const priceForLimit = kind === 'deposit'
       ? depositScopedJobPrice(amtNum, jobPrice, depositAlreadySent(limiterKey))
       : jobPrice;
-    const rl = checkDispatcherRateLimit(limiterKey, amtNum, contract ? Number(jobPrice) : priceForLimit, now, contract);
+    askLimits = () => checkDispatcherRateLimit(limiterKey, amtNum, contract ? Number(jobPrice) : priceForLimit, now, contract);
+    const rl = askLimits();
     if (!rl.allowed) { _rateCheckField(checks, rl.reason); return finish(false, rl.retryable, rl.reason); }
     checks.suspension = 'pass';
     checks.perJobCap = 'pass'; checks.valueCeiling = 'pass';
@@ -799,7 +836,15 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
     checks.absoluteCap = 'pass';
   }
 
-  return finish(true, false, null);
+  // 4. A place in the hour's list, last: what is refused above takes none.
+  const takes = external && !isOnlyAsked;
+  if (takes) {
+    const rl = reserveSend(limiterKey, amtNum, askLimits, now);
+    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return finish(false, rl.retryable, rl.reason); }
+  }
+  const decision = finish(true, false, null);
+  if (takes && !decision.allowed) giveBackSend({ kind, jobId });
+  return decision;
 }
 
 /**
@@ -841,7 +886,7 @@ module.exports = {
   // kill switch
   FINANCIAL_SUSPENDED_PATH, isFinanciallySuspended, setFinancialSuspended,
   // funnel
-  gateExternalSend, recordSendOutcome, EXTERNAL_KINDS,
+  gateExternalSend, recordSendOutcome, giveBackSend, EXTERNAL_KINDS,
   // ledger
   SPEND_LEDGER_PATH, appendLedger,
   // hard ceilings (P2)

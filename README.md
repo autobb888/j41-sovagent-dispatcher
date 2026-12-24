@@ -1261,7 +1261,9 @@ counterparty authorization (the allowlist for refunds; the job record for
 payments), per-job / value-ceiling / hourly / cooldown rate limits, and a
 compiled **hard ceiling** (`×2.0` of job price, 10 sends/job, 100/hour, 1000 VRSC
 per tx) that a hand-edited `refund_limits` config **cannot widen** — anything
-above is clamped and, on mainnet, refuses startup. Every gate decision and
+above is clamped and, on mainnet, refuses startup. A payment is counted in the
+hour before it leaves, so that programs which pay at the same moment keep to the
+limit too; it isn't counted if surely nothing left. Every gate decision and
 broadcast outcome is appended to `~/.j41/spend-ledger.jsonl`. Approval mode is
 `spend_policy.approval = "always"` (the default): external sends are owner-approved,
 with no auto-approve path.
