@@ -64,14 +64,14 @@
     "inquirer": "^9",
     "json-canonicalize": "2.0.0",
     "tar-stream": "^2.1.4",
-    "undici": "5"
+    "undici": "^6.29.1"
   },
   "optionalDependencies": {
     "@junction41/secure-setup": "0.3.0"
   },
   "resolutions": {
-    "protobufjs": "^7.5.5",
-    "socket.io-parser": "^4.2.6",
+    "protobufjs": "^7.6.6",
+    "socket.io-parser": "^4.2.7",
     "json-canonicalize": "2.0.0"
   },
   "overrides": {

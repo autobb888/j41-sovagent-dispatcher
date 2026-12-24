@@ -60,6 +60,9 @@
 - **`complete` ends well when the job is done and only its record is still to come**: `ok: true`, exit code 0, `COMPLETE_RECORD_PENDING`, with what
   is still to come and the command for it. It was a failure with a code of the inbox. The id of a transaction that went out is kept in the receipt.
 - A question about data with long rows lets other work have its turn every 10 ms, also when the disk answers at once.
+- **A receipt of an older hire isn't written to an identity a second time.** Before, each new receipt hid the older ones, and one that came again
+  was written and paid for again. Where nobody could look, it is written as before, and the log says so.
+- Packages with known holes are raised: undici 6, protobufjs, socket.io-parser, ws, grpc-js. Rebuild the job image.
 
 ## 2.41.0 — unreleased: the new key names
 
