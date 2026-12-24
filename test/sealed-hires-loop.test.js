@@ -78,7 +78,12 @@ test('while a command takes the messages of a hire, the loop comes back later an
 test('at most four hires are worked on at once', async (t) => {
   let inside = 0;
   let most = 0;
-  const { s, loop, texts } = await setUp(t, { onMessage: async () => { most = Math.max(most, ++inside); await until(30); inside--; } });
+  const { s, loop, texts } = await setUp(t, { onMessage: async () => {
+    most = Math.max(most, ++inside);
+    for (let i = 0; i < 250 && most < 4; i++) await until(20); // on a busy machine the others take a while to get here
+    await until(30);
+    inside--;
+  } });
   const hires = [];
   for (let i = 0; i < 12; i++) { hires.push(await s.hire()); await hires[i].buyer.say({ id: '1', kind: 'chat', text: 'x' }); }
   await loop.tick();
