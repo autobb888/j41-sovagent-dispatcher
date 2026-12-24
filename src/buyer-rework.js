@@ -17,6 +17,7 @@ const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { isVerusAddr, loadSellerRecipientSet } = require('./hire');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
+const { whyNotThisPrice } = require('./rework-price');
 
 // The backend's PLATFORM_FEE_RATE (src/api/routes/jobs.ts), used only when the job does not say.
 const DEFAULT_FEE_RATE = 0.05;
@@ -152,13 +153,14 @@ function invoiceOutputs(job, invoice, legs) {
 
 /**
  * Pay the open rework invoice of a job. A payment that this machine started before is finished first. `notesDir` is this job's
- * own folder for them, `stamps` the wallet's stamp, `payeeFor(job)` payeeOf (seller-address.js). Call the result's
+ * own folder for them, `stamps` the wallet's stamp, `payeeFor(job)` payeeOf (seller-address.js), `agreed` the price that was
+ * accepted here (rework-price.js) and `most` the one that the person gives with --amount. Call the result's
  * `told()` once it has been printed. Returns { ok: true, jobId, extensionId, amount, fee, total, legs, txid, outputs, told },
  * { ok: true, cancelled: true }, or { ok: false, code, message, … }.
  */
 async function runBuyerPayRework({
   client, agent, keys, jobId, buyerAgentId, yes = false, autonomous = false, payAgain = false, mayPayTwice = false, force = false, txid: foundTxid,
-  payeeFor, node, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
+  payeeFor, agreed = null, most, node, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
 }) {
   let job;
   try { job = await client.getJob(jobId); } catch (e) { return fail(hireCode(e, 'REWORK_PAY_FAILED'), e.message || String(e)); }
@@ -230,6 +232,8 @@ async function runBuyerPayRework({
   if (Number(first.row.amount) !== plan.amount) {
     return refuse({ code: 'REWORK_BAD_INVOICE', message: `The rework's invoice is for ${plan.amount}, and its extension for ${first.row.amount}. Nothing was sent.` }, id);
   }
+  const badPrice = whyNotThisPrice({ agreed, most, id, amount: plan.amount, mayAsk: !yes && Boolean(confirm) });
+  if (badPrice) return refuse(badPrice, id);
   const legs = first.need;
   let payee = null;
   if (legs.agent) {

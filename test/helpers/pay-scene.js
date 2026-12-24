@@ -13,6 +13,7 @@ const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signin
 const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { outputScriptFor } = require('../../src/shield-live');
 const { keepSeller } = require('../../src/seller-address');
+const { keepPrice } = require('../../src/rework-price');
 
 /** A transaction's id, as the network counts it. */
 const idOf = (rawhex) => {
@@ -127,10 +128,11 @@ async function platform(s) {
 }
 
 /**
- * `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. `me`,
+ * `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. `redoAt`:
+ * the price at which a rework of it was accepted here, null for one that was accepted on the website or before 2.42.0. `me`,
  * `payTo` and `feesTo`: the buyer's key and the two addresses that are paid, where they mustn't be new ones.
  */
-async function scene(t, { noted = SELLER, me = generateKeypair('verustest'), payTo = generateKeypair('verustest').address, feesTo = generateKeypair('verustest').address, ...over } = {}) {
+async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('verustest'), payTo = generateKeypair('verustest').address, feesTo = generateKeypair('verustest').address, ...over } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pay-cli-'));
   const agent = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
   fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
@@ -142,6 +144,7 @@ async function scene(t, { noted = SELLER, me = generateKeypair('verustest'), pay
     ...over,
   };
   if (noted) keepSeller(path.join(home, '.j41', 'dispatcher'), JOB, { who: noted, name: NAME, amount: s.job.amount }); // as `hire` does
+  if (redoAt !== null) keepPrice(path.join(home, '.j41', 'dispatcher'), JOB, { amount: redoAt }); // as `rework-accept` does before it asks
   const { server, url } = await platform(s);
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
   /** One command. With `kill`, the process is killed while its broadcast is on the way; `at`: as KILL_AT of fixtures/buyer-kill.js says. */

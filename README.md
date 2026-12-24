@@ -923,6 +923,9 @@ is a job, and keeps that i-address in `~/.j41/dispatcher/hired/`. Every later pa
 node has them; with `--yes` or `--json` you name the seller yourself, with `--seller <name or i-address>`, and
 what you agreed to pay, with `--amount <coins>` (`pay` and `pay-shielded`).
 
+`rework-accept` keeps the price that it showed in `~/.j41/dispatcher/reworks/`, and `pay-rework` pays no more than that. For a rework
+that was accepted on the website the question shows the price; with `--yes` or `--json` you give it yourself, with `--amount <coins>`.
+
 The seller is paid at the address that Junction41 names if it is theirs: the identity's own or, while one key alone controls
 it, one of its primary addresses. If it isn't, the payment goes to the identity's own address. While the node doesn't answer,
 or is more than 3 blocks behind, nothing is paid (`PAY_NOT_CHECKED`). `hire --pay` always asks it, and a typed name always

@@ -82,6 +82,7 @@ const { whyBlocked: whyOlderBlocks } = require('./older-payments');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
 const AMOUNT_OPTION = 'What you agreed to pay for this job, without the fee. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 asks for more';
+const REWORK_AMOUNT_OPTION = 'What you agreed to pay for the rework, without the fee. Needed with --yes or --json if you accepted it on the website, or with an older version: nothing is paid if Junction41 asks for more';
 const { sellerTyped, payeeOf, ownChain, ownNode, keepSeller, shownIdentity } = require('./seller-address');
 const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
@@ -5659,6 +5660,8 @@ program
       const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend });
       if (!g.ok) fail(g.code, `Not accepted: the spend gate refuses this rework's price (${quote.total} ${currency}): ${g.message}`, { jobId: job.id, retryable: !!g.retryable, reworkCost: quote.cost, fee: quote.fee });
     }
+    const agreed = (invoice) => require('./rework-price').keepPrice(DISPATCHER_DIR, job.id, { amount: quote.cost, invoice });
+    agreed(null); // before the yes goes out: whatever is heard of it, pay-rework knows the price
     let result;
     if (sealed) {
       const is = await sealed.buyer.acceptRework(sealed.hire, { isAsShown: !!options.asShown });
@@ -5676,12 +5679,14 @@ program
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     const body = result.result || {};
     const invoice = body.reworkInvoice || null;
+    if (typeof invoice?.extensionId === 'string') { try { agreed(invoice.extensionId); } catch { /* the note from before the yes counts */ } }
+    const isOtherPrice = Boolean(invoice) && Number(invoice.amount) !== quote.cost;
     say(`✅ Rework accepted on ${result.jobId} (status=${result.status})`);
     if (body.message) say(`   ${body.message}`);
     if (invoice) {
       say(`   Invoice ${invoice.extensionId}: ${invoice.amount} + ${invoice.fee} fee. Pay it: j41-dispatcher pay-rework ${buyerAgentId} ${result.jobId}`);
-      if (Number(invoice.amount) !== quote.cost) {
-        console.warn(`⚠️  The invoice amount (${invoice.amount}) is not the price shown (${quote.cost}): the offer changed meanwhile. Pay only if you agree; otherwise let it lapse (${REWORK_PAYMENT_HOURS}h).`);
+      if (isOtherPrice) {
+        console.warn(`⚠️  The invoice is for ${invoice.amount}, and the price that you accepted was ${quote.cost}. pay-rework pays no more than that. If it is higher, don't pay it in another way either, and tell support.`);
       }
     }
     if (options.json) {
@@ -5689,6 +5694,7 @@ program
         ok: true, code: 'REWORK_ACCEPTED', jobId: result.jobId, status: result.status, reworkCost: quote.cost, fee: quote.fee,
         ...(body.message ? { message: body.message } : {}),
         reworkInvoice: invoice,
+        ...(isOtherPrice ? { priceChanged: true } : {}),
       });
     }
   }));
@@ -5701,6 +5707,7 @@ program
   .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
+  .option('--amount <coins>', REWORK_AMOUNT_OPTION)
   .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REWORK_PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -5736,6 +5743,8 @@ program
       say,
       confirm: ({ amount, fee, total, legs, payee }) => askYes(`Pay ${legs.agent && legs.fee ? `${total} (${amount} to ${payee.text}, and a fee of ${fee})`
         : legs.agent ? `${amount} to ${payee.text} (the fee is paid already)` : `the platform fee of ${fee} (the seller's part is paid already)`} for the rework of job ${jobId} from your wallet? A payment can't be taken back. (y/N) `),
+      agreed: require('./rework-price').priceOf(DISPATCHER_DIR, jobId),
+      most: options.amount,
       payeeFor: payeeFor({ jobId, options, client: agent.client }),
       recordSendOutcome,
       gateExternalSend,

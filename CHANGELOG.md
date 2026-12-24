@@ -81,6 +81,9 @@
 - **Buyers of a model no longer wait for each other's answers.** All calls of one sovagent went one after the other; now only those to NVIDIA do,
   which can't take more. Elsewhere four go at once. A model that takes one at a time: `J41_UPSTREAM_MAX_CONCURRENT=1`. Who waits for their turn at
   NVIDIA with a streaming call hears so from the start. For a caller who has gone before their turn nothing is sent, and nothing is taken from their hire.
+- **A rework is paid at the price that you accepted.** `rework-accept` keeps that price, and `pay-rework` refuses to pay more. A program that pays a
+  rework accepted on the website, or with an older version, gives the price with `--amount` (`PAY_AMOUNT_UNKNOWN`). If the invoice isn't the price
+  that was shown, `rework-accept --json` says `priceChanged: true`.
 
 ## 2.41.0 — unreleased: the new key names
 

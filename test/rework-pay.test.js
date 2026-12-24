@@ -180,6 +180,57 @@ test('a rework is paid to the seller that the job was ordered from, and to nobod
   assert.deepEqual([(await onlyFee.run(PAY, { env: { J41_PLATFORM_FEE_ADDRESS: SELLER } })).out.code, onlyFee.s.broadcasts], ['PAY_FEE_ADDRESS', []], 'also where only the fee is open');
 });
 
+test('a rework is paid at the price that was accepted here, and at none that Junction41 names later', async (t) => {
+  const { s, run } = await scene(t, { looks: true, redoAt: null });
+  s.job.status = 'disputed';
+  const bill = (id, amount) => {
+    s.job = { ...s.job, status: 'rework', reworkInvoice: { extensionId: id, amount, fee: amount * 0.05, status: 'approved' } };
+    s.extensions = [{ id, kind: 'rework', amount, status: 'approved', requester: BUYER, agentTxid: null, feeTxid: null }];
+    return s.job.reworkInvoice;
+  };
+  s.answers = ({ at, send }) => {
+    if (at === `GET /v1/jobs/${JOB_ID}/dispute`) send(200, { dispute: { action: 'rework', rework_cost: 1 } });
+    else if (at === `POST /v1/jobs/${JOB_ID}/dispute/rework-accept`) send(200, { status: 'rework', reworkInvoice: bill('rw-1', 4) });
+    else return false;
+    return true;
+  };
+  const accepted = await run(['rework-accept', 'agent-1', JOB_ID]);
+  assert.deepEqual([accepted.out.ok, accepted.out.code, accepted.out.reworkCost, accepted.out.priceChanged], [true, 'REWORK_ACCEPTED', 1, true], JSON.stringify(accepted.out));
+  for (const more of [[], ['--amount', '4'], ['--force']]) {
+    const { out } = await run([...PAY, ...more]);
+    assert.deepEqual([out.code, out.extensionId, s.broadcasts], ['PAY_AMOUNT_DIFFERS', 'rw-1', []], JSON.stringify(out));
+  }
+  const asked = await run(PAY, { typed: 'y\n' });
+  assert.deepEqual([asked.status, s.broadcasts], [1, []], 'and no person is asked for it either');
+  bill('rw-1', 1);
+  assert.deepEqual([(await run([...PAY, '--amount', '0.5'])).out.code, s.broadcasts], ['PAY_AMOUNT_DIFFERS', []]);
+  const { out } = await run(PAY);
+  assert.deepEqual([out.ok, out.total, s.broadcasts.length], [true, 1.05, 1], JSON.stringify(out));
+  // The next one was accepted on the website: what was agreed to for this one says nothing about it.
+  bill('rw-2', 1);
+  assert.deepEqual([(await run(PAY)).out.code, s.broadcasts.length], ['PAY_AMOUNT_UNKNOWN', 1]);
+});
+
+test('a rework that was accepted on the website: a program says with --amount what was agreed to, a person sees it, and what was started is finished', async (t) => {
+  const { s, run } = await invoiced(t, { redoAt: null });
+  const none = await run(PAY);
+  assert.deepEqual([none.out.code, s.broadcasts], ['PAY_AMOUNT_UNKNOWN', []], JSON.stringify(none.out));
+  assert.match(none.out.message, /asks for 1 .*--amount/s);
+  for (const [amount, code] of [['0.99', 'PAY_AMOUNT_DIFFERS'], ['x', 'BAD_AMOUNT'], ['0', 'BAD_AMOUNT']]) assert.deepEqual([(await run([...PAY, '--amount', amount])).out.code, s.broadcasts], [code, []]);
+  const no = await run(PAY, { typed: 'n\n' });
+  assert.deepEqual([no.stdout.includes('1.05'), s.broadcasts], [true, []], no.stdout);
+  await run([...PAY, '--amount', '1'], { kill: true });
+  s.network.add(s.txid);
+  const { out } = await run(PAY);
+  assert.deepEqual([out.ok, out.resumed, new Set(s.broadcasts).size], [true, true, 1], JSON.stringify(out));
+});
+
+test('an accept that nobody heard the end of: the price that was shown counts, and the person\'s own word before it', async (t) => {
+  const w = await invoiced(t, { redoAt: 0.5 });
+  assert.deepEqual([(await w.run(PAY)).out.code, w.s.broadcasts], ['PAY_AMOUNT_DIFFERS', []]);
+  assert.equal((await w.run([...PAY, '--amount', '1'])).out.ok, true, 'they have accepted another offer on the website since');
+});
+
 /** Junction41's side of runBuyerPayRework, and its caller's. */
 function unit({ rows, send = async () => TX }) {
   const calls = [];
@@ -197,7 +248,7 @@ function unit({ rows, send = async () => TX }) {
   return {
     calls,
     pay: (more) => require('../src/buyer-rework').runBuyerPayRework({
-      client, keys: { identity: 'buyer1@' }, jobId: 'job-1', buyerAgentId: 'buyer1', yes: true, notesDir, payeeFor: async (job) => ({ ok: true, job, text: 'the seller', keep: () => {} }),
+      client, keys: { identity: 'buyer1@' }, jobId: 'job-1', buyerAgentId: 'buyer1', yes: true, agreed: { amount: 2, invoice: null }, notesDir, payeeFor: async (job) => ({ ok: true, job, text: 'the seller', keep: () => {} }),
       stamps: { load: () => stamp, save: (r) => { stamp = r; }, clear: () => { stamp = null; } },
       sendMultiPayment: async (outputs) => { calls.push(['send', outputs.length]); return send(); }, ...more,
     }),

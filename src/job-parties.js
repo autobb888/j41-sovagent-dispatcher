@@ -56,4 +56,4 @@ function keepParty(dir, side, jobId, { who, name = null, amount = null, isLate, 
   return Boolean(is) && is.who === who && !(asked && is.asked && is.asked !== asked);
 }
 
-module.exports = { partyOf, keepParty, isIAddress, lineHashOf };
+module.exports = { fileOf, partyOf, keepParty, isIAddress, lineHashOf };
