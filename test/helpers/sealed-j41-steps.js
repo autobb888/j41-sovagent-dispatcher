@@ -17,7 +17,7 @@ const BODIES = {
 /** Ten times the listing's price. */
 const REWORK_MAX = 10;
 
-function createSteps({ No, add, now, checkSigned }) {
+function createSteps({ No, add, now, checkSigned, shownOf }) {
   const bindings = new Map();
   const attestations = []; // `isAway`: they can't be taken now
   const identities = new Map();
@@ -137,7 +137,7 @@ function createSteps({ No, add, now, checkSigned }) {
       const [, owner] = /^\/v1\/keys\/bindings\/(i\w+)$/.exec(path) ?? [];
       if (owner) { if (!bindings.has(owner)) throw new No(404, 'NOT_FOUND'); return [200, { data: bindings.get(owner) }]; }
       if (!job) return null;
-      if (method === 'GET' && rest === '/dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); return [200, { dispute: { ...job.dispute, raised_by: job.dispute.by, reason: null } }]; }
+      if (method === 'GET' && rest === '/dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); return [200, { dispute: { ...job.dispute, raised_by: job.dispute.by, reason: null }, shown: shownOf(job, who) }]; }
       if (method === 'GET' && rest === '/extensions') return [200, { data: job.extensions }];
       if (method === 'GET' && rest === '/budget-requests') return [200, { data: job.budgets.filter((r) => r.status === 'pending') }];
       if (method !== 'POST') return null;

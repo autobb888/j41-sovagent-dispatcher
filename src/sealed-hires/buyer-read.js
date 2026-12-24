@@ -60,6 +60,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
         const [, action] = /\|Action:([a-z]+)\|/.exec(text) ?? [];
         await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, action }; });
       }
+      if (event === 'line_shown') say(hire, `the seller showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${hire.jobId}`);
       if (event === 'keys_lost') say(hire, sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')));
     },
     async notice({ code, no, why, hash }) { if (HELD.has(code)) say(hire, `${code} at ${no}: ${heldSentence(code, why)}. Read it: j41-dispatcher sealed show ${hire.jobId} --message ${hash}`); },

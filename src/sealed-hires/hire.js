@@ -10,7 +10,7 @@
  */
 const crypto = require('node:crypto');
 const {
-  HireFrames, hireFrameHash, jobKeys, openAccept, openPacketWithKey, packetKey, parseHireFrame, parseHireLine,
+  HireFrames, hireFrameHash, jobKeys, openAccept, openPacketWithKey, packetKey, parseHireFrame, parseHireLine, showOrder,
 } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
@@ -209,6 +209,8 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
     },
     /** Opens a message of either side for a dispute: { frame, kf, content }. Nothing else gets readable by it. */
     show: (frame) => framesOf().show(frame),
+    /** The same for the text of the order: { text, kd }. */
+    showOrder: () => { const { order, kHire } = folder.facts(); return showOrder({ line: lineText, packet: order.packet }, bytes(kHire)); },
 
     /** A person lets through what SovGuard holds back or hasn't checked: the hash of a message, or `stored` of a file. */
     async allow(hash) {

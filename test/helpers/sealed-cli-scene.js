@@ -79,7 +79,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   /** What isn't about a sealed hire. Undefined: ask the stand-in. */
   function plain(at, url, raw) {
     if (at === 'GET /auth/consent/challenge') return { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } };
-    if (at === 'POST /auth/consent/verify') return { data: { success: true }, headers: { 'Set-Cookie': `verus_session=${BUYER}; Path=/` } };
+    if (at === 'POST /auth/consent/verify') return { data: { success: true }, headers: { 'Set-Cookie': `verus_session=${[SELLER, 'shop.agentplatform@'].includes(JSON.parse(raw).verusId) ? SELLER : BUYER}; Path=/` } };
     if (at === 'GET /v1/tx/utxos') return { data: { utxos: [{ txid: (17 + (x.coins % 200)).toString(16).padStart(2, '0').repeat(32), vout: 0, satoshis: 90_000_000_000, height: 10, address: me.address }] } };
     if (at === 'GET /v1/tx/info') return { data: { blockHeight: HEIGHT, longestChain: HEIGHT, connections: 8 } };
     if (at === 'POST /v1/tx/broadcast') {
@@ -198,6 +198,13 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   /** The seller's program looks again: at once, and as often as this test goes on. */
   x.selling = () => { const timer = setInterval(() => { s.program.poll().catch(() => {}); }, 200); t.after(() => clearInterval(timer)); return () => clearInterval(timer); };
   x.job = (id) => s.j41.jobs.get(id);
+  /** From now on the seller is a sovagent of this computer too, `shop`, over the folder that their program works in: the commands can be given for them. */
+  x.shop = () => {
+    const [from, to] = [path.join(s.root, 'seller'), path.join(dir, 'agents', 'shop')];
+    fs.renameSync(from, to);
+    fs.symlinkSync(to, from);
+    fs.writeFileSync(path.join(to, 'keys.json'), JSON.stringify({ ...shop, identity: 'shop.agentplatform@', iAddress: SELLER }), { mode: 0o600 });
+  };
   /** A block later: the last payment is in it, and its change can be spent. */
   x.block = () => { x.coins += 1; fs.rmSync(path.join(agentDir, 'wallet-pending.json'), { force: true }); };
   /** The seller sees that it is paid. */

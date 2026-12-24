@@ -38,6 +38,9 @@ function whoReads({ isSealed, sovguard }) {
   ].filter(Boolean).join('. ');
 }
 
+/** Both sides read this before a hire. */
+const SHOWN_IN_DISPUTE = 'In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.';
+
 const standsAt = ({ stage, code }) => STAGES[stage] ?? (stage ? untrusted(stage, 20) : code ? 'waits' : 'new');
 
 /** One hire, as service.js gives it: a line, and what is wrong or waits for a person under it. */
@@ -72,4 +75,4 @@ const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${r
 /** What the other side wrote, as it may go to a terminal: its lines stay, and nothing in it can move the cursor or hide. */
 const plain = (text) => String(text ?? '').split(/\r\n|\r|\n/).map((line) => untrusted(line.replace(/\t/g, '    '), Infinity)).join('\n');
 
-module.exports = { announcedLines, BOTH_KINDS, hireLines, plain, readBy, sealedLines, sealedNote, standsAt, whoReads };
+module.exports = { announcedLines, BOTH_KINDS, hireLines, plain, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt, whoReads };

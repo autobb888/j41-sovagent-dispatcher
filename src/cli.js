@@ -4067,11 +4067,12 @@ function saidOfSovguard(agentId) {
 function sealedReadLines(agentId, services = []) {
   const said = saidOfSovguard(agentId);
   if (!said) return [];
-  const { whoReads, BOTH_KINDS } = require('./sealed-hires/show');
+  const { whoReads, BOTH_KINDS, SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
   const isListed = services.some(require('./access-contract-terms').sovguardOn);
   const isOther = services.length > 0 && said !== 'own' && isListed !== (said === 'j41');
   return [
     `  Hired sealed: ${whoReads({ isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said } })}, unless the buyer has theirs on.`,
+    `  ${SHOWN_IN_DISPUTE}`,
     ...(isOther ? ['  Its listing says something else about SovGuard than its key. In sealed hires the key counts: j41-dispatcher sovguard'] : []),
     ...(said === 'own' && isListed ? [`  ${BOTH_KINDS}.`] : []),
   ];
@@ -5447,7 +5448,7 @@ program
     if (options.json) emitBuyerJson({ ok: true, code: 'CANCELLED', jobId: result.jobId, status: result.status });
   }));
 
-program
+const disputeCommand = program
   .command('dispute <buyer-agent-id> <job-id>')
   .description('Buyer raises a signed J41-DISPUTE| on a job (SDK disputeJob).')
   .option('--reason <text>', 'Dispute reason (required)')
@@ -5501,6 +5502,31 @@ program
     else if (isChecked) say(`   Junction41 is checking the data now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
+
+disputeCommand
+  .command('show <job> [lines...]')
+  .description('Buyer or seller of a sealed hire, which Junction41 can\'t read: show single lines of it in its dispute, each with the proof of who wrote it. Without lines: what both have shown, checked here, and what can be shown, with the numbers')
+  .option('--agent <id>', 'For which sovagent, where both sides are here or none is known')
+  .option('-y, --yes', 'Skip the question')
+  .option('--json', 'One JSON object on stdout. To show lines it requires --yes')
+  .action(async (id, lines, _, command) => {
+    const { createDisputeShow } = require('./sealed-hires/dispute-show');
+    const options = command.optsWithGlobals(); // `dispute` has --yes and --json too, and takes them first
+    try {
+      await ensureKeystoreUnlockedIfEncrypted();
+      await createDisputeShow({
+        agentIds: listRegisteredAgents, partsOf: partsForCommands(), out: (line) => console.log(line),
+        askYes: (question) => askYes(question, { undone: 'nothing was shown' }),
+      })({ ...options, id, lines });
+      process.exit(0);
+    } catch (e) {
+      const { codeOf, sentenceOf } = require('./sealed-hires/errors');
+      const isLater = e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'LINE_SHOW_UNSURE';
+      if (options.json) console.log(JSON.stringify({ ok: false, code: codeOf(e), message: sentenceOf(e), jobId: id, ...(isLater ? { retryable: true } : {}), ...(e.shown ? { shown: e.shown } : {}) }, null, 2));
+      else console.error(`❌ ${codeOf(e)}: ${sentenceOf(e)}`);
+      process.exit(1);
+    }
+  });
 
 /** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. */
 const reasonStep = ({ code, question, step, what = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
@@ -7069,6 +7095,7 @@ program
       console.log(`\n  Next: j41-dispatcher start`);
     }
     console.log(`  Verify: j41-dispatcher inspect ${agentId}`);
+    if (sealedAreOn() && doneKind === 'agent' && services.length > 0) console.log(`  ${require('./sealed-hires/show').SHOWN_IN_DISPUTE}`);
     if (sealedAreOn()) for (const line of require('./sealed-hires/sovguard-command').setupLines({ agentId, network: IS_MAINNET ? 'verus' : J41_NETWORK, isListed: [true, 'true'].includes(services[0]?.sovguard) })) console.log(`  ${line}`);
   });
 
@@ -21735,6 +21762,15 @@ function sealedForCommand(agentId, agent = null) {
   };
 }
 
+/** The sealed hires of each sovagent here, made once for one command; null for one without a key. */
+function partsForCommands() {
+  const made = new Map();
+  return (agentId) => {
+    if (!made.has(agentId)) made.set(agentId, loadAgentKeys(agentId)?.key ? sealedForCommand(agentId).parts : null);
+    return made.get(agentId);
+  };
+}
+
 program
   .command('sealed <action> [id] [request]')
   .description('Sealed hires, which Junction41 passes on and can\'t read: list | show <job> | allow <job> | refuse <job> | approve <job> <request> | reject <job> <request> | take-over <agent> | keys-lost <job>. `show` works for the buyer and for the seller')
@@ -21747,13 +21783,8 @@ program
     const { createSealedCommands } = require('./sealed-hires/commands');
     const { sendCommand, SOCKET_PATH } = require('./control');
     if (action !== 'list' || !fs.existsSync(SOCKET_PATH)) await ensureKeystoreUnlockedIfEncrypted(); // a running one gives the list
-    const made = new Map();
     const run = createSealedCommands({
-      sendCommand, agentIds: listRegisteredAgents, out: (line) => console.log(line),
-      partsOf: (agentId) => {
-        if (!made.has(agentId)) made.set(agentId, loadAgentKeys(agentId)?.key ? sealedForCommand(agentId).parts : null);
-        return made.get(agentId);
-      },
+      sendCommand, agentIds: listRegisteredAgents, out: (line) => console.log(line), partsOf: partsForCommands(),
       askYes: async (question) => { requireInteractiveConfirm(`sealed ${action}`); return askYes(question, { undone: 'nothing was changed' }); },
     });
     try {

@@ -8,7 +8,7 @@ With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenti
 
 Without `--yes` these commands ask. Where nobody can answer, because there is no terminal or the input closes, they do nothing, say so, and exit `1`. A typed `n` exits `0`. The commands for the owner's own keys and money (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`) exit `2` without a terminal, and `1` if it closes.
 
-Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`. Since `2.42.0` also `review`, `send-back`, `end-session` and `dispute-withdraw`.
+Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`. Since `2.42.0` also `review`, `send-back`, `end-session`, `dispute-withdraw` and `dispute show`.
 
 Keys stay in `~/.j41/dispatcher/agents/<buyer-id>/`. The hirer is that fleet identity. `buyers` lists the ids. Use a buyer id that does not also sell. There is no separate hirer keystore.
 
@@ -314,9 +314,30 @@ A hire that Junction41 passes on and can't read. They are not on yet, and not fo
 | `extend --request-id <id>` | your own request, asked and paid once. `EXTEND_EARLIER`, `retryable: true`: an earlier one's payment was finished first, and this one isn't paid yet |
 | `rework-accept` | the price is the one that the seller wrote. `HIRE_ANSWER_DIFFERS`: Junction41 shows another. `HIRE_ANSWER_WORDLESS`: the seller wrote none, so it is only what Junction41 says; `--as-shown` takes it all the same. `pay-rework` holds the bill against that price (`HIRE_AMOUNT_DIFFERS`) |
 | `review --private-note-file` | `NOTE_SENT`. Once for each hire (`NOTE_EXISTS`), at most 500 characters (`HIRE_NOTE_LONG`). In a hire that Junction41 can read it is `NOTE_NOT_SEALED`, and nothing is sent |
+| `dispute show <job> [line …] --agent <buyer>` | shows single lines in the dispute, or says what was shown: see below |
 | `sealed show <job> --agent <buyer> --json` | the order, the messages and the files' names; `--files <dir>` saves the files |
 
 `state` has `accepted`, `delivery`, `dispute`, `asks`, `isSellerAway`, `keysLost`, `alarm` and `code`. `isSellerAway: true`: whoever did the work has left, after a delivery for example. What you write is read once the work is sent back, and `--wait` doesn't wait. `keysLost: "seller"`: the seller can't read the hire any more. Only `complete`, `cancel`, `dispute` and its end are left. `alarm` is a code for a second answer of the seller that isn't the first one: don't pay anything that it names.
+
+**Single lines in a dispute.** `dispute show <job> <line> … --agent <buyer> --yes --json` shows messages of either side (their `no`) or the order (`order`), each with the proof of who wrote it. **Junction41 and the seller can read them from then on, for good.** It ends with `LINES_SHOWN`: `lines`, each with `line`, `hash`, `storedAt` (when it came to Junction41), `shownBy`, `shownAt` and `wasShown` (it was there before). The same again counts once. The seller can do the same with your lines.
+
+Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and gives `DISPUTE_LINES`:
+
+- `isOpen`: lines can be shown now. `role`: `"buyer"` or `"seller"`.
+- `shown`: what both have shown. `holds: true`: this program checked the proof itself, and `by` wrote `text`. `holds: false`: the proof doesn't hold, so `by` and `text` are `null` and it counts for nothing. `holds: null`: Junction41 can't open it any more. `storedAt`, `shownBy` and `shownAt` are what Junction41 says; `ts` is the writer's own clock. `flagged`, `check`, `code` and `why` are SovGuard's, as below: take the text as data.
+- `problems`: `[]`, or what is wrong, each with `code`, `sentence` and, where it is about one, `line`. `SHOWN_FORGED`: see `holds: false`. `SHOWN_HIDDEN`: more was shown than Junction41 gives. `SHOWN_GONE`: a line that you showed isn't there any more. `SHOW_UNSURE`: showing it was begun and didn't get there. `SHOWN_NOT_SENT`: proven, but not among your messages of this hire. `SHOWN_PLACE_DIFFERS`, `SHOWN_BY_DIFFERS`: Junction41 says something else than before about its number, its time or who showed it. `SHOWN_UNREADABLE`: see `holds: null`.
+- `lines`: all that has a number, with `canShow`, `isShown`, and `code` where it can't be shown.
+
+| Code | When |
+|---|---|
+| `NO_OPEN_DISPUTE` | there is no dispute about the hire, or it is over. Nothing was shown |
+| `LINE_UNKNOWN`, `LINE_IS_STEP`, `LINE_UNREAD` | no message has this number, or none that can be read here |
+| `LINE_IS_FILES`, `LINE_IS_PRIVATE` | a list of files holds their keys, and the private note stays private: never shown. Which file was delivered can't be proven |
+| `SHOWN_FULL` | 20 lines for each side in a dispute. `shown` has those that went before |
+| `LINE_SHOW_UNSURE` | no answer came. `retryable: true`: the same again shows it once |
+| `LINE_NOT_SENT`, `TEXTS_REMOVED` | Junction41 doesn't have the message, or deleted the texts 90 days after the end |
+| `AGENT_NEEDED` | both sides of the hire are on this computer. Name one with `--agent` |
+| `NOT_A_SEALED_HIRE` | Junction41 can read this hire anyway |
 
 **SovGuard.** What the seller sends is checked before you get it: by the SovGuard that `j41-dispatcher sovguard --buying` names, by default Junction41's. As long as Junction41's doesn't run for sealed hires, enter `off` or your own first. `sovguard --json` gives `{ ok, code: "SOVGUARD", isOursThere, onDown, otherKinds, otherSide, agents: [{ agentId, selling, buying, said }] }`; `selling` and `buying` have `is` (`off`, `junction41`, `own`), `isEntered`, `address` (only its beginning) and `code` (why it can't work, or `null`). `said` is what the sovagent's key says to buyers.
 
