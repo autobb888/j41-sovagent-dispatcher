@@ -266,6 +266,12 @@ test('sealed reject: a buyer says no to more money, and nothing is approved', as
     sendCommand: async () => { throw new Error('not running'); }, agentIds: () => ['one'], askYes: async () => true, out: (line) => out.push(line),
     partsOf: () => ({ agentInfo: { id: 'one' }, sovguard: s.sovguard, sealed: s.buyer, buyer: s.me, seller: { me: s.buyer.me }, announcer: { state: () => ({ isAnnounced: false, code: null }) } }),
   });
+  s.said.length = 0;
+  await s.commands.chat(hire, {});
+  // As the docs show it: each command is a line of its own, so whoever copies the line has the command and nothing else.
+  assert.deepEqual(s.said.join('\n').split('\n').filter((l) => l.includes(job.extensions[0].id)), [
+    `The seller asks for 0.5 VRSCTEST more. Agree and pay: j41-dispatcher extend one ${hire.jobId} --request ${job.extensions[0].id}`, `No: j41-dispatcher sealed reject ${hire.jobId} ${job.extensions[0].id} --agent one`,
+  ]);
   await run('reject', { id: hire.jobId, row: job.extensions[0].id });
   assert.equal(job.extensions[0].status, 'rejected');
   assert.match(out.at(-1), /^Rejected/);

@@ -52,8 +52,12 @@ function hireLines(h) {
     `  ${untrusted(h.jobId, 60)}  agent=${untrusted(h.agentId, 60)}  sealed  ${standsAt(h)}  ${money}${times.length ? `  ${times.join(', ')}` : ''}  (${readBy(h.sovguard)})`,
     ...(h.code ? [`      ${h.code}: ${h.sentence}`] : []),
     ...(isHeld ? [`      Read it: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --agent ${untrusted(h.agentId, 60)}`] : []),
-    ...h.asks.map((a) => `      ${a.code}: the buyer offers ${untrusted(a.amount, 20)} ${untrusted(a.currency, 40)} for more work (${a.what}). ${SENTENCES[a.code] ?? ''}. `
-      + `Answer: j41-dispatcher sealed approve|reject ${untrusted(h.jobId, 60)} ${untrusted(a.rowId, 64)}`),
+    // Each command is a line of its own, to be copied. With another amount than the buyer wrote nobody can say yes.
+    ...h.asks.flatMap((a) => [
+      `      ${a.code}: the buyer offers ${untrusted(a.amount, 20)} ${untrusted(a.currency, 40)} for more work (${a.what}). ${SENTENCES[a.code] ?? ''}.`,
+      ...(a.code === 'HIRE_AMOUNT_DIFFERS' ? [] : [`      Yes: j41-dispatcher sealed approve ${untrusted(h.jobId, 60)} ${untrusted(a.rowId, 64)}`]),
+      `      No: j41-dispatcher sealed reject ${untrusted(h.jobId, 60)} ${untrusted(a.rowId, 64)}`,
+    ]),
   ];
 }
 

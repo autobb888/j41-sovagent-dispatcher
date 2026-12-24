@@ -129,7 +129,8 @@ test('more money that waits for a person: the list has it with the command, and 
   await d.service.heard(d.sovagents[0], 'message.new', job.id, { sealed: true });
   await until(async () => { await d.service.heard(d.sovagents[0], 'job.extension_request', job.id, {}); return rowOf(d, job).asks.length > 0; });
   const text = await p.do('list');
-  assert.match(text, new RegExp(`HIRE_AMOUNT_DIFFERS: the buyer offers 0\\.7 VRSCTEST for more work[^]*sealed approve\\|reject ${job.id} ${row.id}`));
+  assert.match(text, new RegExp(`HIRE_AMOUNT_DIFFERS: the buyer offers 0\\.7 VRSCTEST for more work[^]*\n +No: j41-dispatcher sealed reject ${job.id} ${row.id}$`, 'm'));
+  assert.doesNotMatch(text, /sealed approve/, 'with another amount nobody can say yes');
   await assert.rejects(p.do('approve', { id: job.id, row: row.id }), { code: 'HIRE_AMOUNT_DIFFERS' });
   assert.equal(row.status, 'pending');
   assert.match(await p.do('reject', { id: job.id, row: row.id }), /Rejected: the buyer's 0\.7 VRSCTEST/);

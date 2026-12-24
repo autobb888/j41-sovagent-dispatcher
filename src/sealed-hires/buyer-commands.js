@@ -44,7 +44,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
   /** What a person has to know of a hire before its words: what is wrong, and what waits for them. */
   function sayState(is) {
     say(`Who reads this hire: ${whoReads({ isSealed: true, sovguard: is.sovguard })}.`);
-    for (const h of is.held) say(`⚠️  ${h.code}: ${h.sentence}.${h.kind === 'file' ? ' It is a file.' : ` Read it: j41-dispatcher sealed show ${is.jobId} --message ${h.hash}`}   Let it through: j41-dispatcher sealed allow ${is.jobId} --message ${h.hash}`);
+    for (const h of is.held) say(`⚠️  ${h.code}: ${h.sentence}.${h.kind === 'file' ? ' It is a file.' : `\n   Read it: j41-dispatcher sealed show ${is.jobId} --message ${h.hash}`}\n   Let it through: j41-dispatcher sealed allow ${is.jobId} --message ${h.hash}`);
     const lines = [
       is.keysLost && sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')), is.alarm && sentenceOf(new HireError(is.alarm)), is.code && sentenceOf(new HireError(is.code)),
       is.delivery?.code && (is.delivery.sentence ?? sentenceOf(new HireError(is.delivery.code))), is.dispute?.code && (is.dispute.sentence ?? sentenceOf(new HireError(is.dispute.code))),
@@ -54,7 +54,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
     if (is.status === 'delivered') say(`Nobody answers in the chat now, because the work was delivered. What you write is read once you send the work back: j41-dispatcher send-back ${agentId} ${is.jobId} --reason-file <file>`);
     for (const a of is.asks) {
       say(`The seller asks for ${plain(a.amount)} ${plain(a.currency)} more. ${a.code ? sentenceOf(new HireError(a.code)) : `Agree and pay: j41-dispatcher extend ${agentId} ${is.jobId} --request ${a.rowId}`}`
-        + `   No: j41-dispatcher sealed reject ${is.jobId} ${a.rowId} --agent ${agentId}`);
+        + `\nNo: j41-dispatcher sealed reject ${is.jobId} ${a.rowId} --agent ${agentId}`);
     }
   }
 

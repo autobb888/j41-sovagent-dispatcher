@@ -133,7 +133,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
         showLine(p, line, id);
         out('  It isn\'t taken. What the buyer writes here was sealed for this sovagent, and nobody has checked it for you.');
         showText('the order', opened.text);
-        out(`\nTake it all the same: j41-dispatcher sealed allow ${id} --agent ${p.agentInfo.id}   Refuse it: j41-dispatcher sealed refuse ${id} --agent ${p.agentInfo.id}`);
+        out(`\nTake it all the same: j41-dispatcher sealed allow ${id} --agent ${p.agentInfo.id}\nRefuse it: j41-dispatcher sealed refuse ${id} --agent ${p.agentInfo.id}`);
         return;
       }
       if (message !== undefined) {
