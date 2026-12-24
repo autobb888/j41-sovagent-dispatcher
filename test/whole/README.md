@@ -45,7 +45,6 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 | `J41_RIG_JUST=<pattern>` | Only the steps with such a name, while you write one. The first ones are usually needed |
 | `J41_RIG_SAID` | A file that gets every command and what the terminal showed |
 | `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server |
-| `J41_RIG_MANY` | How many hires at once, 30 if not set |
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 
