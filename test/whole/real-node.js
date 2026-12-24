@@ -28,16 +28,21 @@ async function realNode(file) {
       if (name === 'platformfees') return { address: is.fees };
       const id = is.ids[name];
       if (!id) throw new Error(`the private chain has no ${name}`);
-      work.push((async () => {
+      // One after the other: two at once would pay their fee with the same coin.
+      const sent = (async () => {
+        await work.at(-1)?.sent;
         const { identity } = await rpc('getidentity', id.iAddress);
-        await mined(await rpc('updateidentity', { name, parent: identity.parent, primaryaddresses: identity.primaryaddresses, minimumsignatures: 1, contentmultimap }));
-      })());
+        return rpc('updateidentity', { name, parent: identity.parent, primaryaddresses: identity.primaryaddresses, minimumsignatures: 1, contentmultimap });
+      })();
+      const isMined = sent.then(mined);
+      isMined.catch(() => {}); // `settled` says it
+      work.push({ sent, isMined });
       return { identity: `${name}.agentplatform@`, ...id };
     },
     /** It was paid for when the chain was made. */
     fund() {},
     everyBlock() {},
-    settled: () => Promise.all(work),
+    settled: () => Promise.all(work.map((w) => w.isMined)),
     minePast: cannot('let time pass'), mine: cannot('make a block now'),
     async close() {},
   };
