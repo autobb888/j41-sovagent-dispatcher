@@ -319,8 +319,9 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
       if (b.length === 0) throw new RpcError(-8, 'Invalid signature');
       return identityAccepts(identity, messageHash(message), signature);
     },
+    // With the keys that the identity had at the signature's block, as a real node does without `checklatest`.
     verifysignature: ({ address, datahash, message, signature }) => {
-      const { identity } = stateOf(find(address));
+      const { identity } = stateOf(find(address), partsOf(Buffer.from(signature, 'base64'))?.height);
       return { signaturestatus: identityAccepts(identity, datahash ? Buffer.from(datahash, 'hex') : messageHash(message), signature) ? 'verified' : 'invalid', address, datahash, signature };
     },
     signdata: ({ address, datahash, message }) => {
