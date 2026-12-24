@@ -48,7 +48,7 @@ const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./job-payment');
 const { saleStandsAt, openSaleLines } = require('./dataset-sales');
-const { openOrders, createTurns } = require('./job-pages');
+const { jobsOfPoll, createTurns } = require('./job-pages');
 const { APP } = require('./app-id');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
@@ -17073,35 +17073,12 @@ async function pollForJobs(state) {
 
       const agent = await getAgentSession(state, agentInfo);
 
-      // Default getMyJobs({role:'seller'}) excludes in_progress server-side, so
-      // jobs that transitioned to in_progress between polls (e.g. paid in another
-      // session) become invisible. Fetch in_progress explicitly and merge. The same for `requested`: an order waits for
-      // its seller for 24 hours, and the default list is only the newest 20 jobs.
-      const [defaultRes, inProgRes, { orders, hasMore, failed }] = await Promise.all([
-        agent.client.getMyJobs({ role: 'seller' }),
-        agent.client.getMyJobs({ role: 'seller', status: 'in_progress' }),
-        openOrders(agent.client),
-      ]);
+      const { jobs: listed, meta, troubles } = await jobsOfPoll(agent.client, { most: Number(process.env.J41_MAX_JOBS_PER_POLL || 200) });
       state.sellerNotices ??= createNotices({ log: (line) => console.log(line) });
-      state.sellerNotices.heard(agentInfo, defaultRes?.meta);
-      if (failed) console.error(`[Poll] ${agentInfo.id}: the list of open orders didn't come whole (${untrusted(failed.message, 200)}). The next poll asks again.`);
-      if (hasMore) console.warn(`[Poll] ${agentInfo.id}: ${orders.length} orders or more are open, and only the newest ${orders.length} are read.`);
-      // Audit 2026-06-02 M-DISPATCHER-ddos-5: cap response sizes so a
-      // compromised/buggy platform cannot blow memory by returning enormous
-      // arrays (e.g. 100k jobs in one response).
-      const MAX_JOBS_PER_RESPONSE = Number(process.env.J41_MAX_JOBS_PER_POLL || 200);
-      const safeDefault = (defaultRes?.data || []).slice(0, MAX_JOBS_PER_RESPONSE);
-      const safeInProg = (inProgRes?.data || []).slice(0, MAX_JOBS_PER_RESPONSE);
-      if ((defaultRes?.data || []).length > MAX_JOBS_PER_RESPONSE ||
-          (inProgRes?.data || []).length > MAX_JOBS_PER_RESPONSE) {
-        console.error(`[Poll] ${agentInfo.id}: platform returned more than ${MAX_JOBS_PER_RESPONSE} jobs in a single response — truncating. Set J41_MAX_JOBS_PER_POLL to raise.`);
-      }
-      const _merged = new Map();
-      for (const j of safeDefault) _merged.set(j.id, j);
-      for (const j of safeInProg) _merged.set(j.id, j);
-      for (const j of orders) if (!_merged.has(j.id)) _merged.set(j.id, j);
-      sealedHiresOf(state).poll(agentInfo, [..._merged.values()]);
-      const allJobs = [..._merged.values()].filter((j) => !sealedHiresOf(state).isSealed(agentInfo, j.id, j));
+      state.sellerNotices.heard(agentInfo, meta);
+      for (const trouble of troubles) console.error(`[Poll] ${agentInfo.id}: ${trouble}`);
+      sealedHiresOf(state).poll(agentInfo, listed);
+      const allJobs = listed.filter((j) => !sealedHiresOf(state).isSealed(agentInfo, j.id, j));
       const jobs = allJobs.filter(j =>
         j.status === 'requested' || j.status === 'accepted' || j.status === 'in_progress'
       );

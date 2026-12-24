@@ -7,8 +7,12 @@
  * of one that they hold back, and while they do no other agent has its turn.
  */
 
+const { untrusted } = require('./untrusted');
+
 const PAGE = 100; // Junction41 gives no more at once
 const MAX_PAGES = 20; // a session may ask 30 times a minute, and the poll asks for four other lists
+/** What Junction41 gives without a number: a list as long as this may have more behind it. */
+const UNASKED = 20;
 /** How many orders of an agent a poll looks at. Junction41's two lists of 20 were the end before. */
 const AT_ONCE = 50;
 
@@ -29,19 +33,54 @@ async function readPages(fetchPage, { pageSize, maxPages }) {
   return { jobs: [...jobs.values()], hasMore: true };
 }
 
-/** A seller's open orders, the newest first. Never throws: `failed` is why a page didn't come, and those before it count. */
-async function openOrders(client) {
+/** All jobs of a seller with this status, the newest first. Never throws: `failed` is why a page didn't come, and those before it count. */
+async function allWith(client, status) {
   let failed = null;
   const { jobs, hasMore } = await readPages(async ({ limit, offset }) => {
     try {
-      const answer = await client.getMyJobs({ role: 'seller', status: 'requested', limit, offset });
+      const answer = await client.getMyJobs({ role: 'seller', status, limit, offset });
       return ((answer && answer.data) || []).slice(0, limit);
     } catch (e) {
       failed = e;
       return [];
     }
   }, { pageSize: PAGE, maxPages: MAX_PAGES });
-  return { orders: jobs, hasMore, failed };
+  return { jobs, hasMore, failed };
+}
+
+async function openOrders(client) {
+  const { jobs, ...more } = await allWith(client, 'requested');
+  return { orders: jobs, ...more };
+}
+
+/**
+ * What a poll looks at: the newest jobs of a seller whatever they are, and behind them each one that waits for the seller or that
+ * the seller works on. A hire that was paid long after its order, or that waits for a free place, is behind many newer ones.
+ * @returns {Promise<{jobs: object[], meta: object|undefined, troubles: string[]}>} each job once, as the list says that was asked for its status
+ */
+async function jobsOfPoll(client, { most }) {
+  const LISTS = { requested: 'open orders', in_progress: 'running hires', accepted: 'accepted hires' };
+  const [newest, ...lists] = await Promise.all([
+    client.getMyJobs({ role: 'seller' }),
+    allWith(client, 'requested').then((list) => ({ status: 'requested', ...list })),
+    allWith(client, 'in_progress').then((list) => ({ status: 'in_progress', ...list })),
+  ]);
+  const rows = Array.isArray(newest?.data) ? newest.data : [];
+  if (rows.length >= UNASKED) lists.push({ status: 'accepted', ...await allWith(client, 'accepted') }); // a free hire stays in this one while it runs
+  const jobs = new Map();
+  for (const job of rows.slice(0, most)) if (job) jobs.set(job.id, job);
+  for (const { status, jobs: more } of lists) for (const job of more) if (status !== 'requested' || !jobs.has(job.id)) jobs.set(job.id, job);
+  return {
+    jobs: [...jobs.values()],
+    meta: newest?.meta,
+    troubles: [
+      ...(rows.length > most ? [`Junction41 gave ${rows.length} jobs at once, and only ${most} are read. Set J41_MAX_JOBS_PER_POLL to raise that.`] : []),
+      ...lists.flatMap(({ status, jobs: { length }, failed, hasMore }) => [
+        ...(failed ? [`the list of ${LISTS[status]} didn't come whole (${untrusted(failed.message, 200)}). The next poll asks again.`] : []),
+        ...(hasMore ? [`it has ${length} ${LISTS[status]} or more, and only the newest ${length} are read.`] : []),
+      ]),
+    ],
+  };
 }
 
 /** Whose turn it is. `waitTheirTurn(ids)` gets the open orders of a poll, the newest first, and returns those that it leaves out. */
@@ -60,4 +99,4 @@ function createTurns({ atOnce = AT_ONCE } = {}) {
   };
 }
 
-module.exports = { PAGE, MAX_PAGES, AT_ONCE, readPages, openOrders, createTurns };
+module.exports = { PAGE, MAX_PAGES, AT_ONCE, readPages, openOrders, jobsOfPoll, createTurns };
