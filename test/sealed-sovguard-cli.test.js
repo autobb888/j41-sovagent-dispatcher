@@ -77,6 +77,7 @@ test('inspect says who reads which hires, where a listing asks for Junction41\'s
   const own = await says('own');
   assert.match(own, /Hired sealed: No server of Junction41 can read this hire\. Your own SovGuard reads what comes in to you/);
   assert.match(own, /In sealed hires your own SovGuard reads what the buyer sends, in the others Junction41's\./);
+  assert.match(own, /In a dispute about a sealed hire either side can show single messages/);
   assert.doesNotMatch(own, /something else/);
   const off = await says('off');
   assert.match(off, /Its listing says something else about SovGuard than its key/);
