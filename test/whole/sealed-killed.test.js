@@ -112,7 +112,7 @@ test('every program is killed once in the middle of a sealed hire', { skip, time
     for (let i = 0; i < 4 && !is.json.ok; i += 1) { console.log(`  ${is.json.code}`); await rest(10_000); is = await buyer.cli(...args); }
     assert.equal(is.json.ok, true, is.out.slice(-800));
     const files = await until('the seller to have it', async () => { const { json } = await seller.cli('sealed', 'show', job, '--json'); const all = json.entries.flatMap((e) => e.files ?? []); return all.length && all; }, 300_000);
-    console.log(`  the file stands ${files.length} time(s) in the hire`);
+    assert.equal(files.length, 1, 'the same line again goes on with the file that waited');
     assert.equal((await seller.types(`j41-dispatcher sealed show ${job} --files incoming`)).code, 0);
     const got = fs.readdirSync(path.join(seller.home, 'incoming'), { recursive: true }).map(String).filter((f) => f.endsWith('big.bin'));
     for (const f of got) assert.ok(fs.readFileSync(path.join(seller.home, 'incoming', f)).equals(big), 'the same bytes');

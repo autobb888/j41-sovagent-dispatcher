@@ -147,6 +147,27 @@ test('before the hire is paid a file is kept, holds up nothing, and goes once it
   assert.deepEqual(inUp(w.buyer), []);
 });
 
+test('the same files once more, while they still wait here, are the ones that wait: nobody gets them twice, and they take no more room', async (t) => {
+  const w = await setUp(t);
+  const file = w.file('a.txt', 'one');
+  w.j41.lie.answer = (r) => (isUpload(r) ? 'cut' : null);
+  const send = (id, files, isAgain = true) => w.buyer.sendFiles({ id, files, isAgain });
+  for (const id of ['1', '2', '3']) assert.equal((await send(id, [file])).sent, false);
+  assert.equal(w.job.files.size, 1, 'one room for it');
+  assert.equal((await send('4', [file], false)).sent, false);
+  assert.equal(w.job.files.size, 2, 'a number of one\'s own is a list of its own');
+  assert.equal((await send('5', [file, w.file('b.txt', 'two')])).sent, false);
+  fs.writeFileSync(file.path, 'one, and more');
+  assert.equal((await send('6', [file])).sent, false);
+  w.j41.lie.answer = null;
+  const now = await send('7', [file]);
+  assert.deepEqual([now.sent, now.id], [true, '6'], 'the answer is about the one that waited');
+  await w.buyer.push();
+  assert.deepEqual([...w.job.files.values()].map((f) => f.complete), Array(5).fill(true), 'the file, the numbered one, two in one list, and the changed one');
+  assert.deepEqual(inUp(w.buyer), []);
+  assert.equal((await send('8', [file])).id, '8', 'once it has gone, the same line sends it anew');
+});
+
 test('more names than one message holds go as several messages, in their order; for a delivery they are refused before anything is sealed', async (t) => {
   const w = await setUp(t);
   // Names of 200 letters that take three bytes each: about twenty of them fill a message.

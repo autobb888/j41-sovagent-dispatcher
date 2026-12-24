@@ -58,7 +58,7 @@ async function openPlain(file) {
     f = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const s = await f.stat();
     if (!s.isFile()) throw new HireError('HIRE_SOURCE');
-    return { f, size: s.size };
+    return { f, size: s.size, changed: s.mtimeMs };
   } catch (e) {
     await f?.close();
     throw e instanceof HireError ? e : new HireError('HIRE_SOURCE', { why: codeOf(e) });
@@ -96,6 +96,13 @@ function createFiles(h, { say, said, flush }) {
   function forget(record) {
     for (const { sealed } of record.files) if (sealed) fs.rmSync(path.join(up, sealed.stored), { force: true });
     fs.rmSync(recordOf(record.id), { force: true });
+  }
+
+  /** A list that waits here with these very files, unchanged since: whoever gives them once more, because a command broke off, means that one. `not`: numbers that are taken. */
+  function waiting(files, not) {
+    const is = (list) => JSON.stringify(list.map((f) => [f.path, f.name, f.type, f.was]));
+    const names = ifThere(() => fs.readdirSync(up)) ?? [];
+    return names.filter((n) => n.endsWith('.json')).map((n) => load(path.join(up, n))).find((r) => !not.includes(r.id) && is(r.files) === is(files)) ?? null;
   }
 
   /** Copies that no note knows: a program was killed while it sealed. Only under the lock. */
@@ -203,9 +210,10 @@ function createFiles(h, { say, said, flush }) {
   /**
    * Sends files and then their list. The same `id` again goes on where it stopped, also after a crash; then the files themselves are
    * read again only if one wasn't sealed yet. Names that don't fit into one message go in several, each with its files. `isOne`: for a
-   * delivery, which names one list by the `hash` that this gives, once `sent` is true.
+   * delivery, which names one list by the `hash` that this gives, once `sent` is true. `isAgain`: nobody gave a number, so the same
+   * files that still wait here are gone on with, under the number they have.
    */
-  async function sendFiles({ id, files, waitMs = 5000, isOne = false }) {
+  async function sendFiles({ id, files, waitMs = 5000, isOne = false, isAgain = false }) {
     if (!Array.isArray(files) || files.length === 0) throw new HireError('HIRE_FILE_NONE');
     if (files.length > HIRE_FILES_MAX) throw new HireError('FILES_FULL');
     if (files.some((f) => typeof f?.name !== 'string')) throw new HireError('HIRE_VALUE', { field: 'name' });
@@ -227,7 +235,14 @@ function createFiles(h, { say, said, flush }) {
       const due = [];
       let all = 0;
       for (const part of parts) {
-        const record = load(recordOf(part.id));
+        for (const item of isAgain ? part.files : []) {
+          const { f, size, changed } = await openPlain(item.path);
+          await f.close();
+          item.was = [size, changed];
+        }
+        const same = isAgain ? waiting(part.files, due.map((d) => d.id)) : null;
+        if (same) part.id = same.id;
+        const record = same ?? load(recordOf(part.id));
         if (record && JSON.stringify(record.files.map((f) => [f.name, f.type])) !== JSON.stringify(part.files.map((f) => [f.name, f.type]))) throw new HireError('HIRE_ID_USED');
         const before = record ? null : await said(part.id);
         if (before && before.kind !== 'file') throw new HireError('HIRE_ID_USED');

@@ -187,7 +187,7 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     },
 
     say: (hire, text, { id = randomUUID() } = {}) => hire.say({ id, kind: 'chat', text }),
-    sendFiles: (hire, files, { id = randomUUID() } = {}) => hire.sendFiles({ id, files }),
+    sendFiles: (hire, files, { id } = {}) => hire.sendFiles({ id: id ?? randomUUID(), files, isAgain: id === undefined }),
     /** The private note for the seller: one for each hire, also after its end. */
     async note(hire, text) {
       if (typeof text !== 'string' || !text.trim()) throw new HireError('HIRE_VALUE', { field: 'private note' });
