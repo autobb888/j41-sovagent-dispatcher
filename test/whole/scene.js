@@ -21,6 +21,7 @@ const listingContent = ({ name, kind, website, services = [] }) => buildAgentCon
 
 /** A test's step: a failure says which one it was. */
 async function step(name, fn) {
+  if (process.env.J41_RIG_JUST && !new RegExp(process.env.J41_RIG_JUST).test(name)) return undefined;
   const from = performance.now();
   try {
     const got = await fn();

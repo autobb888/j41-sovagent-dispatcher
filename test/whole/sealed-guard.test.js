@@ -181,6 +181,7 @@ test('SovGuard goes away and comes back', { skip, timeout: 3_000_000 }, async (t
     const is = await seller.cli('sealed', 'show', job, '--json');
     const file = is.json.entries.flatMap((e) => e.files ?? []).find((f) => f.name === 'late.txt');
     console.log(`  the file: ${JSON.stringify(file)?.slice(0, 300)}`);
+    assert.match((await seller.cli('sealed', 'list')).out, /has read as much for hire/, 'and it stands in the list');
   });
   await step('broken and strange files', async () => {
     const other = await order('Look at some files, please.');
@@ -198,9 +199,15 @@ test('SovGuard goes away and comes back', { skip, timeout: 3_000_000 }, async (t
     }
     await say(other, 'These were all the files.');
     await until('SovGuard still answers after them', () => heard('These were all the files'), 900_000);
-    const is = await seller.cli('sealed', 'show', other, '--json');
-    for (const e of is.json.entries) for (const f of e.files ?? []) console.log(`  ${f.name}: ${f.code ?? f.check ?? 'passed'} ${f.why ?? ''}`);
-    const of = (name) => is.json.entries.flatMap((e) => e.files ?? []).find((f) => f.name === name);
-    assert.ok(of('attack.txt').code, 'the attack is held back');
+    const names = new Map((await seller.cli('sealed', 'show', other, '--json')).json.entries.flatMap((e) => e.files ?? []).map((f) => [f.stored, f.name]));
+    assert.equal(names.size, Object.keys(files).length);
+    const heldNow = async () => Object.fromEntries((await seller.cli('sealed', 'list', '--json')).json.hires.find((h) => h.jobId === other).held.map((f) => [names.get(f.stored), `${f.code} ${f.why ?? ''}`.trim()]));
+    // A file is looked at when the work asks for it, one after the other.
+    let held = {};
+    await until('the attack in a file is held back', async () => { held = await heldNow(); return held['attack.txt']; }, 900_000).finally(() => {
+      for (const name of Object.keys(files)) console.log(`  ${name}: ${held[name] ?? 'not held'}`);
+    });
+    assert.match(held['attack.txt'], /SOVGUARD_(FLAGGED|STOPPED)/);
+    assert.match(held['not-utf8.txt'] ?? '', /SOVGUARD_CANT_CHECK/);
   });
 });

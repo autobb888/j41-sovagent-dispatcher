@@ -42,6 +42,7 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 | `J41_RIG_IMAGE` | `name:tag` of an image of the worker (`J41_JOB_IMAGE=name J41_JOB_TAG=tag scripts/build-image.sh`): its run has real job containers, on the network `j41-isolated` if there is one |
 | `J41_RIG_FAST=1` | The seller is ready at once, and the file has 1 MB and not 100 |
 | `J41_RIG_SHORT=1` | One answer, no large file, no more money: a quick look at how a hire ends |
+| `J41_RIG_JUST=<pattern>` | Only the steps with such a name, while you write one. The first ones are usually needed |
 | `J41_RIG_SAID` | A file that gets every command and what the terminal showed |
 | `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server |
 | `J41_RIG_MANY` | How many hires at once, 30 if not set |
