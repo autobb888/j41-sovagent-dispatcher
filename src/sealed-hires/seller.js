@@ -76,7 +76,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, laters: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -88,7 +88,7 @@ function createSeller({
   function later(s, e) {
     const code = codeOf(e);
     const wait = waitOf(e) ?? Math.min(s.wait ? s.wait * 2 : FIRST_WAIT_MS, LONGEST_WAIT_MS);
-    Object.assign(s, { code, sentence: sentenceOf(e), wait, until: now() + wait, since: s.code === code ? s.since : now() });
+    Object.assign(s, { code, sentence: sentenceOf(e), wait, until: now() + wait, since: s.code === code ? s.since : now(), laters: s.laters + 1 });
     if (code === 'HIRE_KEYS_LOST_HERE') s.stage = 'lost';
     tell(s, code, `${code}: ${sentenceOf(e)}`);
     emit('job.held', { jobId: s.jobId, agentId: me.id, code, sealed: true });
@@ -369,6 +369,7 @@ function createSeller({
     const mark = markOf(s.job);
     const isDue = isForced || isDecided || mark !== s.mark || isAtEnd(s) || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || s.stage === 'queued' || (s.stage === 'failed' && goesOnAfterFailing(s.jobId));
     if (!isDue || (s.until > now() && !isForced && !isDecided && mark === s.mark)) return;
+    const { laters } = s;
     try {
       s.viewAt = now();
       const job = await sealed.junction41().job(s.jobId);
@@ -382,7 +383,7 @@ function createSeller({
       else if (job.status === 'requested') await takeOrder(s, job);
       else if (!OVER.has(job.status) || job.sealed.accepted) await findKeys(s, job);
       s.mark = markOf(s.job);
-      clear(s);
+      if (s.laters === laters) clear(s); // a worker that ended meanwhile has its own time to be started again
     } catch (e) {
       s.mark = markOf(s.job);
       later(s, e);

@@ -542,6 +542,33 @@ test('the worker doesn\'t start: Junction41 gets a fixed code, the log no word o
   assert.equal(s.worker.starts.length, 1);
 });
 
+test('a worker that dies while it is handed something: the next one starts after a minute, also when nothing else happens in the hire', async (t) => {
+  let dies = false;
+  const starts = [];
+  const startWork = async (hire, desk) => {
+    starts.push(hire);
+    return { step: async () => {}, stop: async () => {}, message: async () => {
+      if (!dies) return;
+      dies = false;
+      desk.gone();
+      await new Promise((go) => { setTimeout(go, 50); }); // its end is noted while the look at the hire still runs
+    } };
+  };
+  const s = await createSellerScene(t, { startWork });
+  const h = await s.hired('Translate this.');
+  assert.equal(starts.length, 1);
+  dies = true;
+  assert.equal((await h.buyer.say({ id: 'q', kind: 'chat', text: 'Is Friday all right?' })).sent, true);
+  await s.program.poll();
+  assert.equal(dies, false, 'it got the message');
+  assert.equal(stateOf(s, h.job).code, 'WORKER_ENDED');
+  await s.program.poll();
+  assert.equal(starts.length, 1, 'not at once');
+  s.pass(61_000);
+  await s.program.poll();
+  assert.deepEqual([starts.length, starts[1]?.isAgain], [2, true]);
+});
+
 test('no room for a worker: it waits, and begins when there is some', async (t) => {
   let room = false;
   const s = await createSellerScene(t, { hasRoom: () => room });
