@@ -55,8 +55,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   await step('Junction41', () => rig.j41.start());
   if (guard?.known) rig.node.addIdentity('guard', { key: guard.key });
   const env = guard?.known ? { NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))} --require ${JSON.stringify(path.join(__dirname, '..', 'fixtures', 'sovguard-ours.js'))}`, SOVGUARD_OURS: JSON.stringify(guard.known) } : {};
-  const seller = worker(rig, 'sue', model, { env: { ...env, ...(image ? { J41_RIG_DOCKER: '1', J41_JOB_IMAGE: image.split(':')[0], J41_JOB_TAG: image.split(':')[1], ...(process.env.J41_RIG_EGRESS_PORT ? { J41_EGRESS_PROXY_PORT: process.env.J41_RIG_EGRESS_PORT } : {}) } : {}) }, isReady: FAST, ...(image ? { runtime: 'docker' } : {}) });
-  if (image) fs.copyFileSync(path.join(__dirname, '..', '..', 'node_modules', '@junction41', 'secure-setup', 'profiles', 'seccomp-agent.json'), path.join(seller.home, '.j41', 'seccomp-agent.json'));
+  const seller = worker(rig, 'sue', model, { env, image, isReady: FAST });
   const buyer = buyerOf(rig, 'ben', { env });
   if (node) await step('their identities on the real chain', () => node.settled());
   await step('they are known', () => seller.listed());

@@ -33,8 +33,18 @@ async function standInModel({ host = '127.0.0.1' } = {}) {
 
 const withPass = (more = {}) => ({ J41_KEYS_PASSPHRASE: PASS, J41_BUYER_INBOX_TIMEOUT_MS: '0', ...more });
 const NEW = { network: 'verustest', form: 'new' };
-/** A sovagent that sells work. `isReady`: its keys have the new names and the mark for sealed hires already, which saves the run some minutes. */
-const worker = (rig, who, model, { env = {}, listing = WORK, agentConfig = {}, isReady = false, ...more } = {}) => rig.createComputer(who, {
+/** What a seller needs whose jobs run in containers of `image`, with the signing broker, as an installed dispatcher has it. */
+const inContainers = (image) => ({
+  J41_RIG_DOCKER: '1', J41_SIGNING_BROKER: '1', J41_JOB_IMAGE: image.split(':')[0], J41_JOB_TAG: image.split(':')[1],
+  ...(process.env.J41_RIG_EGRESS_PORT ? { J41_EGRESS_PROXY_PORT: process.env.J41_RIG_EGRESS_PORT } : {}),
+});
+/** A sovagent that sells work. `isReady`: its keys have the new names and the mark for sealed hires already, which saves the run some minutes. `image`: its jobs run in containers of it. */
+function worker(rig, who, model, { image = null, env = {}, ...more } = {}) {
+  const c = beside(rig, who, model, { ...more, env: { ...env, ...(image ? inContainers(image) : {}) }, ...(image ? { runtime: 'docker' } : {}) });
+  if (image) fs.copyFileSync(path.join(__dirname, '..', '..', 'node_modules', '@junction41', 'secure-setup', 'profiles', 'seccomp-agent.json'), path.join(c.home, '.j41', 'seccomp-agent.json'));
+  return c;
+}
+const beside = (rig, who, model, { env = {}, listing = WORK, agentConfig = {}, isReady = false, ...more } = {}) => rig.createComputer(who, {
   kind: 'agent', contentmultimap: ((content) => (isReady ? { ...renameKeys(content, NEW), ...textAdditions('listing.sealkeys', 'hires-v2', NEW) } : content))(listingContent({ name: who, kind: 'agent', services: [].concat(listing) })), agentConfig: { llmBaseUrl: model.url, llmModel: 'stand-in', llmApiKey: 'none', ...agentConfig }, env: withPass(env), ...more,
 });
 const buyerOf = (rig, who, { env = {}, ...more } = {}) => rig.createComputer(who, { kind: 'agent', env: withPass(env), ...more });
