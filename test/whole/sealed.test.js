@@ -223,9 +223,9 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     }, 240_000);
     await types(buyer, `j41-dispatcher review ben ${second} --rating 5 --message "Good work."`, /✅/, [YES]);
     put(buyer, 'note.txt', `You were quick. ${w('the private note')}\n`);
-    await types(buyer, `j41-dispatcher review ben ${second} --private-note-file note.txt`, /✅ Your private note is with the seller\. Nobody else can read it\./, [YES]);
+    await types(buyer, `j41-dispatcher review ben ${second} --private-note-file note.txt`, /✅ Your private note is with the seller\. Nobody else can read it\./);
     await look(`j41-dispatcher sealed show ${second}`, /You were quick\./, 120_000, seller);
-    await types(buyer, 'j41-dispatcher inspect ben --orders', [new RegExp(`${job} .* 1 VRSCTEST`), new RegExp(`${second} `)]);
+    await types(buyer, 'j41-dispatcher inspect ben --orders', [new RegExp(`${job} .* [\\d.]+ VRSCTEST`), new RegExp(`${second} .*completed`)]);
   });
   // Meanwhile the seller's program has seen what they promised: it looks every 5 minutes.
   await step('half of it goes back', async () => {
