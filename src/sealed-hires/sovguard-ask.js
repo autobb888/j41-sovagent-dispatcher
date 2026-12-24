@@ -92,7 +92,7 @@ function createAsker({ network, agentId, settings, client, sources, dir, times =
   const { wordsMs, fileMs } = { ...TIMES, ...times };
   const seen = createSeenKeys({ dir });
   const guards = new Map(); // one object for each SovGuard: it knows its keys for ten minutes
-  const passes = new Map(); // job -> { pass, until }
+  const passes = new Map(); // job -> { pass, kind, until }
   const seconds = () => Math.floor(now() / 1000);
 
   function guardOf(target) {
@@ -105,13 +105,14 @@ function createAsker({ network, agentId, settings, client, sources, dir, times =
     return guards.get(name);
   }
 
-  /** { pass }, or { no }: why there is none. */
-  async function passFor(jobId, { isNew = false } = {}) {
+  /** { pass }, or { no }: why there is none. The one for an order that nobody has taken yet allows less, so it isn't used in the hire. */
+  async function passFor(jobId, { isNew = false, isOrder = false } = {}) {
     for (const [id, { until }] of passes) if (until <= now()) passes.delete(id);
-    if (!isNew && passes.has(jobId)) return passes.get(jobId);
+    const has = passes.get(jobId);
+    if (!isNew && has && (isOrder || has.kind !== 'request')) return has;
     try {
-      const { pass, validUntil } = await client().getSovguardPass(jobId, { deadlineMs: 8000 });
-      const is = { pass, until: Date.parse(validUntil) - PASS_SLACK_MS };
+      const { pass, kind, validUntil } = await client().getSovguardPass(jobId, { deadlineMs: 8000 });
+      const is = { pass, kind, until: Date.parse(validUntil) - PASS_SLACK_MS };
       passes.set(jobId, is);
       return is;
     } catch (e) {
@@ -123,7 +124,7 @@ function createAsker({ network, agentId, settings, client, sources, dir, times =
 
   async function once(q, target, o) {
     const { what, words, name, type, read, hire } = q;
-    const { pass = null, no } = target.kind === 'j41' ? await passFor(hire.jobId, o) : {};
+    const { pass = null, no } = target.kind === 'j41' ? await passFor(hire.jobId, { ...o, isOrder: what === 'order' }) : {};
     if (no) return no;
     const all = what === 'file' ? { name, type: type || 'application/octet-stream', read } : { words: words.length > TEXTS_MAX ? [...words.slice(0, TEXTS_MAX - 1), words.slice(TEXTS_MAX - 1).join('\n')] : words };
     const said = await askSovguard(guardOf(target), { what, ...all, mode: modeOf(q), ...(pass ? { pass } : {}) }, { timeoutMs: what === 'file' ? fileMs : wordsMs });

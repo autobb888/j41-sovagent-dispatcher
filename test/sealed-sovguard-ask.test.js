@@ -112,6 +112,19 @@ test('Junction41\'s is asked with the pass of this hire; a pass that it refuses 
   assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'limit_reached', 90_000));
 });
 
+test('the pass for an order that nobody has taken yet allows less: it isn\'t used in the hire', async (t) => {
+  const g = await madeUpSovguard(t, { isOurs: true });
+  asOurs(t, g);
+  const x = await asks(t, { guard: g, isOurs: true });
+  let kind = 'request';
+  x.pass = () => ({ pass: `for-${kind}`, kind, validUntil: new Date(Date.now() + 3600_000).toISOString() });
+  for (let i = 0; i < 2; i++) await x.words(['The order.'], { what: 'order' });
+  kind = 'hire';
+  for (let i = 0; i < 2; i++) await x.words(['A message.']);
+  await x.file();
+  assert.deepEqual([g.asked.map((q) => q.pass), x.passes.length], [['for-request', 'for-request', 'for-hire', 'for-hire', 'for-hire'], 2]);
+});
+
 test('the order says that Junction41\'s reads: that one is asked, whatever is entered, and never nobody', async (t) => {
   const x = await asks(t, { isOurs: true });
   for (const choice of [OFF, OURS, null, x.own]) {
