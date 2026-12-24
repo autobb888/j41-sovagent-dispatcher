@@ -233,7 +233,15 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     put(buyer, 'why.txt', 'They lost it.');
     const dispute = await buyer.types(`j41-dispatcher dispute ben ${jobId} --reason-file why.txt`, [YES], { mayAsk: true });
     console.log(`  dispute: ${dispute.out.trim().split('\n').slice(-2).join(' / ').slice(0, 400)}`);
-    const refunds = await newSeller.types('j41-dispatcher refunds');
-    console.log(`  refunds: ${refunds.out.split('\n').filter((l) => l.includes(jobId.slice(0, 8))).join(' / ').slice(0, 400)}`);
+    // "It can still be ended, disputed and refunded": all of it goes back, and no word of the answer is sent anywhere.
+    const answer = await newSeller.types(`j41-dispatcher respond-dispute ${jobId} --agent sue --action refund --refund-percent 100 --message "We lost it."`, [YES], { mayAsk: true });
+    console.log(`  the seller answers: ${answer.out.trim().split('\n').slice(-3).join(' / ').slice(0, 500)}`);
+    assert.equal(answer.code, 0, answer.out.slice(-900));
+    await until('the refund to be asked for', async () => (await newSeller.types('j41-dispatcher refunds')).out.includes(jobId.slice(0, 8)), 400_000);
+    let sent;
+    await until('the refund to go out', async () => { sent = await newSeller.types(`j41-dispatcher refunds approve ${jobId.slice(0, 8)}`, [YES], { mayAsk: true }); return /txid|refunded|sent/i.test(sent.out) && !/HELD/.test(sent.out); }, 300_000);
+    const seen = await buyer.types(`j41-dispatcher inspect ben ${jobId}`);
+    console.log(`  the buyer sees: ${seen.out.split('\n').filter((l) => /refund|status|keys/i.test(l)).join(' / ').slice(0, 500)}`);
+    assert.match(seen.out, /refund_txid[^\n]*[0-9a-f]{64}/);
   });
 });
