@@ -1,0 +1,21 @@
+'use strict';
+/**
+ * Until when the buyer can do something about a delivery. Junction41 sets it with the delivery (`reviewWindowExpiresAt` of the job):
+ * an hour, a day where its own clock ended the hire, and the rest of the lease for a rental. After it the hire becomes completed by
+ * itself, and that can't be undone.
+ */
+
+/** As ISO text, or null: nothing is delivered, or Junction41 names no time. */
+function reviewUntil(job) {
+  const at = job?.status === 'delivered' && job.reviewWindowExpiresAt ? Date.parse(job.reviewWindowExpiresAt) : NaN;
+  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+}
+
+/** The same for a person. Data that was bought can't be sent back. */
+function reviewLine(until, { isSale = false, now = Date.now() } = {}) {
+  const at = `${until.slice(0, 16).replace('T', ' ')} UTC`;
+  if (Date.parse(until) <= now) return `The time to open a dispute ended ${at}. The hire becomes completed by itself.`;
+  return `Until ${at} you can ${isSale ? '' : 'send the work back or '}open a dispute. After that the hire becomes completed by itself, and it is too late for ${isSale ? 'that' : 'both'}.`;
+}
+
+module.exports = { reviewUntil, reviewLine };

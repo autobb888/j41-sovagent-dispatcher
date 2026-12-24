@@ -104,6 +104,8 @@
 - **`encrypt-keys` and `doctor` say that `~/.j41/dispatcher/master-key.json` belongs into every backup**, with the passphrase: without it a copy of
   `agents/` can't be opened, your private keys included. `doctor` names `sealed-hires/` too. `encrypt-keys` makes no new master key where
   something was locked with another one.
+- **`inspect` and `job-chat` say until when a delivery can be sent back or disputed**, mostly an hour. After that the hire becomes completed by
+  itself. With `--json` it is `review_until` and `reviewUntil`.
 
 ## 2.41.0 — unreleased: the new key names
 

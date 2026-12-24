@@ -49,6 +49,7 @@ const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardin
 const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./job-payment');
 const { saleStandsAt, openSaleLines } = require('./dataset-sales');
 const { jobsOfPoll, createTurns } = require('./job-pages');
+const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
@@ -6303,6 +6304,7 @@ program
       if (chat.total > chat.lines.length) say(`The last ${chat.lines.length} of ${chat.total} lines:`);
       for (const { from, text, createdAt } of chat.lines) say(quoted(`${untrusted(createdAt, 40)} ${from}:`, text));
       if (!chat.total) say('There is nothing in this chat yet.');
+      if (chat.reviewUntil) say(reviewLine(chat.reviewUntil));
       return;
     }
     if (isEmpty) fail('JOB_CHAT_EMPTY', '--message is required with --wait or --rating.');
@@ -6324,8 +6326,11 @@ program
     if (result.mayBeEarlier) say('⚠ This may be the seller\'s greeting, or their work for the order, and not the answer to your message. Nothing else came within 180s');
     else if (options.wait && result.timedOut) say('⚠ No seller reply within 180s');
     let review = null;
+    let until = null;
     try {
       const job = await agent.client.getJob(result.jobId);
+      until = reviewUntil(job);
+      if (until) say(reviewLine(until));
       const { reviewableJobStatus } = require('./buyer-review');
       if (job && reviewableJobStatus(job.status)) {
         review = await offerBuyerReview({
@@ -6354,6 +6359,7 @@ program
         sellerReply: result.sellerReply || null,
         timedOut: !!result.timedOut,
         ...(result.readError && { readError: result.readError }),
+        ...(until && { reviewUntil: until }),
         ...(review && !review.skipped ? { review } : {}),
       });
     }
@@ -6567,6 +6573,7 @@ program
           dispute: snap.disputeAction,
           refund_txid: snap.refundTxid,
           ...(snap.endsAt ? { ends_at: snap.endsAt } : {}),
+          ...(snap.reviewUntil ? { review_until: snap.reviewUntil } : {}),
           ...(sealed ? { sealed: true, ...(state ? { state } : { why: sealed.why.code }) } : {}),
         });
         return;
@@ -6574,6 +6581,7 @@ program
       if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
       console.log(`  status: ${untrusted(snap.status, 60)}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
+      if (snap.reviewUntil && !state) console.log(`  ${reviewLine(snap.reviewUntil, { isSale: snap.isSale })}`);
       if (snap.disputeAction) console.log(`  dispute: ${untrusted(snap.disputeAction, 60)}`);
       if (snap.refundTxid) console.log(`  refund_txid: ${untrusted(snap.refundTxid, 80)}`);
       const job = await agent.client.getJob(jobId);

@@ -108,10 +108,13 @@ test('job-chat --wait with no answer says so; and a Junction41 that takes nothin
 });
 
 test('after a delivery nobody answers: that is said, nobody waits for it, and what was written is read once the work is sent back', async (t) => {
-  const { s, hire } = await hired(t);
+  const { s, hire, job } = await hired(t);
   await s.worker.desk.deliver({ text: 'Here it is.' });
   const since = s.clock.at;
+  job.reviewWindowExpiresAt = new Date(since + 3_600_000).toISOString();
   const is = await s.commands.chat(hire, { text: 'And the title?', wait: true });
+  assert.equal(is.state.reviewUntil, job.reviewWindowExpiresAt);
+  assert.ok(s.said.some((line) => line.startsWith(`Until ${job.reviewWindowExpiresAt.slice(0, 16).replace('T', ' ')} UTC you can send the work back or open a dispute.`)), s.said.join('\n'));
   assert.deepEqual([is.state.isSellerAway, is.timedOut, is.sent.no > 0, s.clock.at - since], [true, true, true, 0]);
   assert.match(s.said.join('\n'), /Nobody answers in the chat now[^]*send-back one/);
   s.said.length = 0;
