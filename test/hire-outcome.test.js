@@ -9,7 +9,7 @@ const { jobHashOf } = require('../src/hire-signature');
 const { brokeOff } = require('../src/order-outcome');
 
 const HIRE = ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2'];
-const inList = (s) => s.ordered.map((o) => ({ ...s.job, serviceId: o.serviceId, description: o.description, jobHash: jobHashOf(BUYER, o.sellerVerusId, o), createdAt: '2026-12-01T10:00:00Z' }));
+const inList = (s) => s.ordered.map((o) => ({ ...s.job, serviceId: o.serviceId, description: o.description, jobHash: jobHashOf(BUYER, o.sellerVerusId, o), timestamps: { created: '2026-12-01T10:00:00Z' } }));
 /** Junction41 takes the order and its answer is lost. `lists`: does it show the job then? */
 const loses = (s, { lists, takes = true }) => ({ at, body, req, send }) => {
   if (at === 'POST /v1/jobs') { if (takes) s.ordered.push(body); s.posted = (s.posted || 0) + 1; req.socket.destroy(); return true; }
@@ -48,7 +48,7 @@ test('no answer, and no job in the list: nobody can tell, it says how to look, a
 
   s.answers = loses(s, { lists: true });
   const orders = await run(out.next.split(' ').slice(1), { typed: '' });
-  assert.match(orders.stdout, new RegExp(`${JOB} .*accepted`));
+  assert.match(orders.stdout, new RegExp(`${JOB}  2026-12-01T10:00:00Z  accepted`));
   const { stdout } = await run([...out.next.split(' ').slice(1), '--json'], { typed: '' });
   const listed = JSON.parse(stdout);
   assert.deepEqual([listed.ok, listed.code, listed.orders[1]], [true, 'ORDERS', { jobId: JOB, jobHash: out.jobHash, status: 'accepted', seller: SELLER, amount: 2, currency: 'VRSCTEST', createdAt: '2026-12-01T10:00:00Z' }]);

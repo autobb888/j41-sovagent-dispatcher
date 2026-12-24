@@ -13,7 +13,7 @@ const MOST = 100;
 /** The newest orders of the identity that `client` is signed in as. */
 async function newestOrders(client) {
   const { data } = await client.getMyJobs({ role: 'buyer', limit: MOST });
-  return (data || []).map((j) => ({ jobId: j.id, jobHash: j.jobHash, status: j.status, seller: j.sellerVerusId, amount: j.amount, currency: j.currency, createdAt: j.createdAt }));
+  return (data || []).map((j) => ({ jobId: j.id, jobHash: j.jobHash, status: j.status, seller: j.sellerVerusId, amount: j.amount, currency: j.currency, createdAt: j.timestamps?.created ?? null }));
 }
 
 /**

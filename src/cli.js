@@ -6530,7 +6530,7 @@ program
       const { agent } = await loadBuyerSession(agentId, options);
       const orders = await require('./order-outcome').newestOrders(agent.client);
       if (options.json) emitBuyerJson({ ok: true, code: 'ORDERS', orders });
-      else console.log(orders.map((o) => `  ${o.jobId}  ${o.createdAt}  ${o.status}  ${o.amount} ${o.currency}  ${o.seller}`).map((line) => untrusted(line, 200)).join('\n') || '  No orders.');
+      else console.log(orders.map((o) => `  ${o.jobId}  ${o.createdAt ?? '?'}  ${o.status}  ${o.amount} ${o.currency}  ${o.seller}`).map((line) => untrusted(line, 200)).join('\n') || '  No orders.');
       return;
     }
 
