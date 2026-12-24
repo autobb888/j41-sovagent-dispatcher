@@ -57,7 +57,7 @@ test('a whole hire with the same commands as today: Junction41 reads no word of 
   const note = await x.run(['review', 'one', out.jobId, '--private-note', 'Kind and fast.']);
   assert.deepEqual([note.status, note.out.code], [0, 'NOTE_SENT']);
   const read = await x.run(['sealed', 'show', out.jobId], { typed: '' });
-  assert.match(read.stdout, /Translate this letter of Marta\.[^]*you: chat ──\nIs Friday all right\?[^]*the seller: delivery ──\nWith the accent\./);
+  assert.match(read.stdout, /Translate this letter of Marta\.[^]*you: chat ──\n│ Is Friday all right\?[^]*the seller: delivery ──\n│ With the accent\./);
   for (const word of ['Marta', 'Friday', 'accent', 'Kind and fast', 'brief.txt', 'letter.txt']) assert.ok(!seen(x).includes(word), word);
 });
 

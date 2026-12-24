@@ -1,35 +1,48 @@
 'use strict';
 const { StringDecoder } = require('node:string_decoder');
+const { untrusted } = require('./untrusted');
 
 const HEAD = 8; // one byte for the stream, three empty ones, four for the length of what comes
 /** Longer than this without a line break is given out in parts. */
 const LONGEST = 64 * 1024;
 
 /**
- * The lines of a container's output, from the stream of Docker's `logs`. Each output has its own decoder and its own open line:
- * a character or a line can be cut anywhere, and the other output can come in between.
+ * The lines of one output, whole whatever the pieces they come in, and harmless: a worker prints what buyers wrote, and its lines go
+ * to the dispatcher's window and its log.
  *
  * @param {(line: string) => void} onLine
  * @returns {{ write: (chunk: Buffer) => void, end: () => void }}
  */
+function linesFrom(onLine) {
+  const decoder = new StringDecoder('utf8');
+  let open = ''; // the line so far
+  const take = (text) => {
+    const lines = (open + text).split('\n');
+    open = lines.pop();
+    if (open.length >= LONGEST) { lines.push(open); open = ''; }
+    for (const line of lines) onLine(untrusted(line.replace(/\r$/, '').replace(/\t/g, '    '), Infinity));
+  };
+  return {
+    write: (chunk) => take(decoder.write(chunk)),
+    end() {
+      const rest = open + decoder.end();
+      open = '';
+      if (rest) take(`${rest}\n`);
+    },
+  };
+}
+
+/** The same from the stream of Docker's `logs`, where the pieces of two outputs come in turns: each has its own open line. */
 function linesFromDocker(onLine) {
-  const outputs = new Map(); // stream number → { decoder, open: its line so far }
+  const outputs = new Map(); // stream number → linesFrom
   let head = Buffer.alloc(0);
   let left = 0;
   let now = null;
 
   const outputOf = (stream) => {
-    if (!outputs.has(stream)) outputs.set(stream, { decoder: new StringDecoder('utf8'), open: '' });
+    if (!outputs.has(stream)) outputs.set(stream, linesFrom(onLine));
     return outputs.get(stream);
   };
-
-  function take(output, text) {
-    const lines = (output.open + text).split('\n');
-    output.open = lines.pop();
-    if (output.open.length >= LONGEST) { lines.push(output.open); output.open = ''; }
-    // eslint-disable-next-line no-control-regex
-    for (const line of lines) onLine(line.replace(/[\x00-\x08]|\r$/g, ''));
-  }
 
   return {
     write(chunk) {
@@ -47,18 +60,14 @@ function linesFromDocker(onLine) {
           const part = chunk.subarray(at, at + left);
           at += part.length;
           left -= part.length;
-          take(now, now.decoder.write(part));
+          now.write(part);
         }
       }
     },
     end() {
-      for (const output of outputs.values()) {
-        const rest = output.open + output.decoder.end();
-        output.open = '';
-        if (rest) take(output, `${rest}\n`);
-      }
+      for (const output of outputs.values()) output.end();
     },
   };
 }
 
-module.exports = { linesFromDocker, LONGEST };
+module.exports = { linesFrom, linesFromDocker, LONGEST };

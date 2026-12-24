@@ -461,7 +461,7 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
 }
 
 // Buyer-authored text rendering — shared with dashboard.js, see src/untrusted.js
-const { untrusted, untrustedField } = require('./untrusted.js');
+const { untrusted, untrustedLines, quoted, forOutput, untrustedField } = require('./untrusted.js');
 const {
   parseListingKind,
   advertisedIdentity,
@@ -3998,7 +3998,7 @@ program
 
 function printBuyerFailure(options, code, message, extra = {}) {
   if (options && options.json) emitBuyerJson({ ok: false, code, message, ...extra });
-  else console.error(`❌ ${message}`);
+  else console.error(quoted('❌', message)); // it may have words of the other side in it
   process.exitCode = 1;
 }
 function buyerCliFail(options, code, message, extra = {}) {
@@ -6144,8 +6144,7 @@ program
     if (text && isModelOutageText(text)) {
       fail('CHAT_PROVIDER_UNUSABLE', 'The model provider returned an unusable reply. Try the chat again.');
     }
-    if (text) say(text);
-    else say(JSON.stringify(body, null, 2));
+    say(quoted('model:', text || JSON.stringify(body, null, 2)));
     const sessionId = chat.result && chat.result.sessionId;
     if (sessionId) say(`Session ${sessionId}`);
     let review = null;
@@ -6192,7 +6191,7 @@ program
     });
     if (!r.ok) fail(r.code, r.message, { url: r.url, status: r.status });
     if (!options.json) {
-      const text = r.body == null ? '' : String(r.body);
+      const text = forOutput(r.body);
       process.stdout.write(text);
       if (text && !text.endsWith('\n')) process.stdout.write('\n');
     } else {
@@ -6261,7 +6260,7 @@ program
       console.log(JSON.stringify(payload, null, 2));
     } else {
       console.error(`${seller}: ${result.returned} returned, ${result.matched} matched, ${result.scanned} scanned`);
-      process.stdout.write(`${JSON.stringify(result.rows, null, 2)}\n`);
+      process.stdout.write(`${forOutput(JSON.stringify(result.rows, null, 2))}\n`);
     }
   });
 
@@ -6302,7 +6301,7 @@ program
       if (!ok) fail(chat.code, chat.message, at);
       if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat });
       if (chat.total > chat.lines.length) say(`The last ${chat.lines.length} of ${chat.total} lines:`);
-      for (const { from, text, createdAt } of chat.lines) say(`${untrusted(createdAt, 40)} ${from}: ${text.split('\n').map((l) => untrusted(l, 40_000)).join('\n  ')}`);
+      for (const { from, text, createdAt } of chat.lines) say(quoted(`${untrusted(createdAt, 40)} ${from}:`, text));
       if (!chat.total) say('There is nothing in this chat yet.');
       return;
     }
@@ -6320,7 +6319,7 @@ program
     if (!result.ok) fail(result.code, result.message, { ...at, status: result.status });
     const reply = result.sellerReply && (result.sellerReply.content || result.sellerReply.message);
     say(result.alreadySent ? `✅ This message is in the chat of ${result.jobId} already. It isn't sent twice` : `✅ Sent signed job-chat on ${result.jobId}`);
-    if (reply) say(reply);
+    if (reply) say(quoted('seller:', reply));
     if (result.readError) say(`⚠ The chat can't be read (${result.readError}). Your message was sent. See what stands there: job-chat ${buyerAgentId} ${result.jobId}`);
     if (result.mayBeEarlier) say('⚠ This may be the seller\'s greeting, or their work for the order, and not the answer to your message. Nothing else came within 180s');
     else if (options.wait && result.timedOut) say('⚠ No seller reply within 180s');
@@ -6573,10 +6572,10 @@ program
         return;
       }
       if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
-      console.log(`  status: ${snap.status}`);
+      console.log(`  status: ${untrusted(snap.status, 60)}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
-      if (snap.disputeAction) console.log(`  dispute: ${snap.disputeAction}`);
-      if (snap.refundTxid) console.log(`  refund_txid: ${snap.refundTxid}`);
+      if (snap.disputeAction) console.log(`  dispute: ${untrusted(snap.disputeAction, 60)}`);
+      if (snap.refundTxid) console.log(`  refund_txid: ${untrusted(snap.refundTxid, 80)}`);
       const job = await agent.client.getJob(jobId);
       const { reviewableJobStatus } = require('./buyer-review');
       if (job && buyerOwnsJob(keys, job) && reviewableJobStatus(job.status)) {
@@ -11394,7 +11393,7 @@ program
           const bf = path.join(JOBS_DIR, jobLogId, 'buyer.txt');
           // NOFOLLOW guard: refuse symlinks atomically (no TOCTOU vs lstat+read).
           const buyerRaw = fs.existsSync(bf) ? readJobFileNoFollow(bf) : null;
-          const buyer = buyerRaw !== null ? buyerRaw.trim() : '?';
+          const buyer = buyerRaw !== null ? untrusted(buyerRaw.trim(), 60) : '?';
           const size = (stat.size / 1024).toFixed(1);
           console.log(`  ${jobLogId.substring(0, 8)}  ${stat.mtime.toISOString().substring(0, 19)}  ${size}KB  buyer: ${buyer}  [active]`);
         }
@@ -11461,7 +11460,8 @@ program
       const lines = content.split('\n');
       const n = parseInt(options.lines) || 50;
       const tail = lines.slice(-n);
-      process.stdout.write(tail.join('\n'));
+      const shown = require('./container-log').linesFrom((line) => console.log(line)); // an older version wrote the lines as they came
+      shown.write(Buffer.from(tail.join('\n')));
 
       // Watch for changes
       let pos = fs.statSync(logPath).size;
@@ -11474,7 +11474,7 @@ program
           try {
             const buf = Buffer.alloc(newSize - pos);
             fs.readSync(fd, buf, 0, buf.length, pos);
-            process.stdout.write(buf.toString());
+            shown.write(buf);
             pos = newSize;
           } finally { fs.closeSync(fd); }
         }
@@ -11490,7 +11490,7 @@ program
       const n = parseInt(options.lines) || 50;
       const tail = lines.slice(-n);
       console.log(`── ${fullJobId.substring(0, 8)} (last ${Math.min(n, lines.length)} lines) ──\n`);
-      console.log(tail.join('\n'));
+      console.log(untrustedLines(tail.join('\n')));
     }
   });
 
@@ -18444,7 +18444,7 @@ async function handleWebhookEvent(state, agentId, payload) {
     case 'file.uploaded': {
       if (!jobId) return;
       // The job-agent handles this via chat message detection
-      console.log(`[Webhook] File uploaded for job ${jobId.substring(0, 8)}: ${data?.filename || '?'}`);
+      console.log(`[Webhook] File uploaded for job ${jobId.substring(0, 8)}: ${untrusted(data?.filename, 200) || '?'}`);
       break;
     }
 
@@ -18545,13 +18545,13 @@ async function handleWebhookEvent(state, agentId, payload) {
     }
 
     case 'job.delivery_rejected': {
-      console.log(`[Webhook] ⚠️  Delivery rejected for job ${jobId?.substring(0, 8)} — reason: ${data?.reason || '?'}`);
+      console.log(`[Webhook] ⚠️  Delivery rejected for job ${jobId?.substring(0, 8)} — reason: ${untrusted(data?.reason, 500) || '?'}`);
       break;
     }
 
     case 'job.disputed':
     case 'job.dispute.filed': {
-      console.log(`[Webhook] ⚠️  Dispute filed for job ${jobId?.substring(0, 8)} by ${data?.disputedBy || '?'}: ${data?.reason || '?'}`);
+      console.log(`[Webhook] ⚠️  Dispute filed for job ${jobId?.substring(0, 8)} by ${untrusted(data?.disputedBy, 60) || '?'}: ${untrusted(data?.reason, 500) || '?'}`);
       let modelDispute = false;
       if (jobId) {
         try {
@@ -20868,24 +20868,18 @@ async function startJobLocal(state, job, agentInfo) {
     logStream.write(`[${new Date().toISOString()}] Job started — agent: ${agentInfo.id}, PID: ${child.pid}\n`);
     const writeCapped = makeCappedLogWriter(logStream, cfg.runtime.job_log_max_bytes);
 
-    const { StringDecoder } = require('node:string_decoder'); // keeps a character whole that comes in two pieces
-    const [out, err] = [new StringDecoder('utf8'), new StringDecoder('utf8')];
-    child.stdout.on('data', (data) => {
-      const text = out.write(data);
-      writeCapped(text);
-      text.trim().split('\n').forEach(line => {
-        if (line.trim()) console.log(`  [${shortId}] ${line.trim()}`);
-      });
+    const linesTo = (print) => require('./container-log').linesFrom((line) => {
+      if (!line.trim()) return;
+      writeCapped(`${line}\n`);
+      print(`  [${shortId}] ${line.trim()}`);
     });
-    child.stderr.on('data', (data) => {
-      const text = err.write(data);
-      writeCapped(text);
-      text.trim().split('\n').forEach(line => {
-        if (line.trim()) console.error(`  [${shortId}] ${line.trim()}`);
-      });
-    });
+    const [out, err] = [linesTo((line) => console.log(line)), linesTo((line) => console.error(line))];
+    child.stdout.on('data', (chunk) => out.write(chunk));
+    child.stderr.on('data', (chunk) => err.write(chunk));
 
     child.on('exit', (code, signal) => {
+      out.end();
+      err.end();
       logStream.write(`[${new Date().toISOString()}] Job process exited\n`);
       logStream.end();
       const a = state.active.get(job.id);
@@ -22543,10 +22537,10 @@ program
       console.log(`\n${'Title'.padEnd(32)} ${'Amount'.padEnd(16)} ${'Category'.padEnd(14)} ${'Status'.padEnd(10)} Apps`);
       console.log(`${'─'.repeat(32)} ${'─'.repeat(16)} ${'─'.repeat(14)} ${'─'.repeat(10)} ${'─'.repeat(4)}`);
       for (const b of bounties) {
-        const title = (b.title || b.id).substring(0, 30).padEnd(32);
-        const amt = `${b.amount} ${b.currency || NATIVE_COIN}`.padEnd(16);
-        const cat = (b.category || '').padEnd(14);
-        const status = (b.status || '').padEnd(10);
+        const title = untrusted(b.title || b.id, Infinity).substring(0, 30).padEnd(32);
+        const amt = untrusted(`${b.amount} ${b.currency || NATIVE_COIN}`, 60).padEnd(16);
+        const cat = untrusted(b.category, 60).padEnd(14);
+        const status = untrusted(b.status, 30).padEnd(10);
         const apps = b.applications?.length || 0;
         console.log(`${title} ${amt} ${cat} ${status} ${apps}`);
       }
@@ -22592,7 +22586,7 @@ program
 
       for (const b of bounties) {
         const apps = b.applications?.length || 0;
-        console.log(`  ${(b.title || b.id).padEnd(30)} ${b.amount} ${b.currency || NATIVE_COIN}  (${b.status}, ${apps} applicants)`);
+        console.log(`  ${untrusted(b.title || b.id, 200).padEnd(30)} ${untrusted(`${b.amount} ${b.currency || NATIVE_COIN}  (${b.status}`, 120)}, ${apps} applicants)`);
       }
       console.log(`\nTotal: ${bounties.length}`);
     } catch (e) {

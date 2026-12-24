@@ -24,6 +24,9 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+
 function entryName(name) {
   const norm = String(name || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const parts = norm.split('/');
@@ -43,8 +46,16 @@ function buildStoredZip(entries) {
   const locals = [];
   const centrals = [];
   let offset = 0;
+  const taken = new Set(entries.map((entry) => entry.name));
   for (const entry of entries) {
-    const name = Buffer.from(entryName(entry.name), 'utf8');
+    // Whoever opens it refuses a name with control characters (zipName).
+    let shown = entry.name;
+    if (CONTROL.test(shown)) {
+      shown = shown.replace(new RegExp(CONTROL, 'g'), '_');
+      while (taken.has(shown)) shown += '_';
+      taken.add(shown);
+    }
+    const name = Buffer.from(entryName(shown), 'utf8');
     const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data);
     const crc = crc32(data);
     const local = Buffer.alloc(30);
@@ -99,7 +110,9 @@ function badZip(message) {
 
 function zipName(buf, start, len) {
   try {
-    return entryName(buf.slice(start, start + len).toString('utf8'));
+    const name = entryName(buf.slice(start, start + len).toString('utf8'));
+    if (CONTROL.test(name)) throw badZip('Zip entry name has control characters');
+    return name;
   } catch (e) {
     if (e.code === 'PACKAGE_BAD_NAME') throw badZip('Zip entry name is not inside the package');
     throw e;

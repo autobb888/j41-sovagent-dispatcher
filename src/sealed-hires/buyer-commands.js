@@ -10,7 +10,7 @@ const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
-const { plain, SHOWN_IN_DISPUTE, whoReads } = require('./show');
+const { marked, plain, SHOWN_IN_DISPUTE, whoReads } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { defaultLine } = require('./sovguard-command');
 
@@ -120,7 +120,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       if (d.check) say(`About the words of this delivery: ${CHECKS[d.check]}.`);
       const files = await saveFiles(hire, d.files, out);
       const notice = d.text ? await saveText(d.text, out, 'notice.txt') : null; // as with a hire that Junction41 can read
-      if (d.text) say(plain(d.text));
+      if (d.text) say(marked(d.text));
       for (const f of files) savedLines(f, hire.jobId).forEach(say);
       const bad = files.find((f) => f.code);
       if (bad) throw new HireError(bad.code, { sentence: bad.sentence });

@@ -46,11 +46,11 @@ test('a person is told who can read it from then on, and a no, or nobody there, 
   const no = await numbers();
   const line = no['Friday is no problem.'];
   const declined = await show('one', [line], { typed: 'n\n' });
-  assert.match(declined.stdout, /the seller: chat ──\nFriday is no problem\.[^]*Junction41 and the seller can read this line from then on, for good[^]*Nothing was shown\./);
+  assert.match(declined.stdout, /the seller: chat ──\n│ Friday is no problem\.[^]*Junction41 and the seller can read this line from then on, for good[^]*Nothing was shown\./);
   const nobody = await show('one', [line], { typed: '' });
   assert.equal(nobody.status, 1, nobody.stdout);
   assert.deepEqual([job.shown ?? [], x.j41.seen.join('\n').includes('Friday')], [[], false]);
   const done = await show('one', [line], { typed: 'y\n' });
   assert.deepEqual([done.status, job.shown.length], [0, 1], `${done.stdout}${done.stderr}`);
-  assert.match((await show('shop', [], { typed: '' })).stdout, /Shown until now \(1\)[^]*you wrote: chat ──\nFriday is no problem\.\n {3}The proof holds, checked here[^]*Shown by the buyer on/);
+  assert.match((await show('shop', [], { typed: '' })).stdout, /Shown until now \(1\)[^]*you wrote: chat ──\n│ Friday is no problem\.\n {3}The proof holds, checked here[^]*Shown by the buyer on/);
 });

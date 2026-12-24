@@ -57,6 +57,17 @@ function untrusted(s, max = 120) {
   return chars.join('');
 }
 
+/** The same for a text of several lines, uncut: its lines stay, and nothing in one can move the cursor or hide. */
+function untrustedLines(s) {
+  return String(s ?? '').split(/\r\n|\r|\n/).map((line) => untrusted(line.replace(/\t/g, '    '), Infinity)).join('\n');
+}
+
+/** A text of somebody else behind `head`, which says whose it is. Its other lines are indented: none passes for one of ours. */
+const quoted = (head, s) => `${head} ${untrustedLines(s).replaceAll('\n', '\n  ')}`;
+
+/** For what a person looks at and a program may take on: harmless on a terminal, and as it came anywhere else. */
+const forOutput = (s, out = process.stdout) => (out.isTTY ? untrustedLines(s) : String(s ?? ''));
+
 /**
  * Render buyer-authored text fenced by a LEADING marker.
  *
@@ -69,4 +80,4 @@ function untrustedField(s, max = 120) {
   return t ? `«buyer-supplied: ${t}»` : '(none)';
 }
 
-module.exports = { untrusted, untrustedField };
+module.exports = { untrusted, untrustedLines, quoted, forOutput, untrustedField };

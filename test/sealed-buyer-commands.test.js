@@ -85,7 +85,8 @@ test('job-chat: it sends once, waits for the answer, shows what is new and saves
   assert.deepEqual(fs.readdirSync(out), ['a plan_.txt']);
   assert.equal(fs.readFileSync(is.saved[0].path, 'utf8'), 'the plan');
   assert.doesNotMatch(s.said.join('\n'), /\x1b/); // eslint-disable-line no-control-regex
-  assert.match(s.said.join('\n'), /the seller: chat ──\nFriday/);
+  assert.match(s.said.join('\n'), /the seller: chat ──\n│ Friday/);
+  assert.match(s.said.join('\n'), /the seller: file ──\n {3}file: a plan/, 'a file without words shows none');
   const last = is.next;
   assert.equal((await s.commands.chat(hire, send)).sent.no, is.sent.no, 'the same request again sends nothing');
   assert.deepEqual((await s.commands.chat(hire, { after: last })).messages, []);
@@ -308,7 +309,7 @@ test('sealed show and list: the buyer reads their hire and gets its files; the s
   const files = path.join(s.root, 'shown');
   await run('show', { id: hire.jobId, files });
   const text = out.join('\n');
-  assert.match(text, /ordered from i\w+[^]*── the order ──\nTranslate this into Dutch\.[^]*the seller: delivery ──\nHere it is\.[^]*Saved .*vertaling\.txt/);
+  assert.match(text, /ordered from i\w+[^]*── the order ──\n│ Translate this into Dutch\.[^]*the seller: delivery ──\n│ Here it is\.[^]*Saved .*vertaling\.txt/);
   assert.doesNotMatch(text, /[\x00-\x09\x0b-\x1f\x7f]/); // eslint-disable-line no-control-regex
   assert.equal(fs.readFileSync(path.join(files, 'vertaling.txt'), 'utf8'), 'one');
   out.length = 0;

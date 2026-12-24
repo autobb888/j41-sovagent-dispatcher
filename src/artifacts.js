@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { readStoredZip, PACKAGE_FILENAME } = require('./delivery-package');
+const { untrusted } = require('./untrusted');
 const { isDatasetJob } = require('./job-payment');
 const { isGpuRentalJob, jobIsGpuRental } = require('./buyer-extend');
 
@@ -99,7 +100,8 @@ function planArtifacts(job, files) {
 }
 
 function safeBasename(filename) {
-  const base = path.basename(String(filename || ''));
+  // eslint-disable-next-line no-control-regex
+  const base = path.basename(String(filename || '')).replace(/[\x00-\x1f\x7f-\x9f]/g, '_');
   if (!base || base === '.' || base === '..') {
     const err = new Error('Refusing a file name that leaves --out');
     err.code = 'ARTIFACTS_BAD_NAME';
@@ -225,7 +227,7 @@ async function fetchArtifacts({ job, files, outDir, downloadFile }) {
   const summary = sealed
     ? 'sha256 matched delivery.hash. The package is sealed. seal.bin was not decrypted.'
     : (entries.length
-      ? `sha256 matched delivery.hash. Entries: ${entries.join(', ')}.`
+      ? `sha256 matched delivery.hash. Entries: ${entries.map((name) => untrusted(name, 300)).join(', ')}.`
       : 'sha256 matched delivery.hash.');
   return {
     ok: true,

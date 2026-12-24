@@ -2,13 +2,13 @@
 /** One entry of a sealed hire, for the terminal of either side, and as plain data for a program. Its words go nowhere else. */
 const { sentenceOf } = require('./errors');
 const { CHECKS, HELD, heldSentence } = require('./look-at');
-const { plain } = require('./show');
+const { marked, plain } = require('./show');
 
 /** @param {'buyer'|'seller'} me - whose terminal this is @param {(line: string) => void} out */
 function createEntries(me, out) {
   const other = me === 'buyer' ? 'the seller' : 'the buyer';
   const WHO = me === 'buyer' ? { buyer: 'you', seller: other } : { buyer: other, seller: 'your sovagent' };
-  const showText = (who, text) => { out(`\n── ${who} ──`); out(plain(text)); };
+  const showText = (who, text) => { out(`\n── ${who} ──`); if (text) out(marked(text)); };
   return {
     showText,
     showEntry(e) {

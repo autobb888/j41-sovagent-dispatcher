@@ -78,18 +78,18 @@ test('a person reads first what is shown and who can read it then; without a yes
   const s = await scene(t);
   s.yes = false;
   const text = await s.reading('seller', [s.ask]);
-  assert.match(text, /the buyer: chat ──\nIs Friday all right\?[^]*Junction41 and the buyer can read this line from then on, for good: nobody can take it back\.[^]*Nothing else in this hire becomes readable\.[^]*Nothing was shown\./);
+  assert.match(text, /the buyer: chat ──\n│ Is Friday all right\?[^]*Junction41 and the buyer can read this line from then on, for good: nobody can take it back\.[^]*Nothing else in this hire becomes readable\.[^]*Nothing was shown\./);
   assert.deepEqual([s.questions, s.job.shown ?? [], s.events()], [['Show it? (y/N) '], [], 0]);
   assert.ok(!s.j41.seen.join('\n').includes('Friday'));
   await assert.rejects(s.run('seller', [s.ask], { json: true }), { code: 'JSON_REQUIRES_YES' });
   s.yes = true;
   assert.match(await s.reading('seller', [s.ask, 'order']), /these 2 lines from then on[^]*✅ Shown: \d+, order\. Both of you find them/);
   const read = await s.reading('buyer');
-  assert.match(read, /Shown until now \(2\)[^]*order\. you wrote: order ──\nTranslate this[^]*── \d+\. you wrote: chat ──\nIs Friday all right\?\n {3}The proof holds, checked here: you wrote it\. It came to Junction41 on 20[^]*Shown by the seller on 20/);
+  assert.match(read, /Shown until now \(2\)[^]*order\. you wrote: order ──\n│ Translate this[^]*── \d+\. you wrote: chat ──\n│ Is Friday all right\?\n {3}The proof holds, checked here: you wrote it\. It came to Junction41 on 20[^]*Shown by the seller on 20/);
   const dirty = await s.put('buyer', 'Look\x1b[2J\x1b]0;x\x07here.');
   await s.does('buyer', [dirty]);
   const cleaned = await s.reading('seller');
-  assert.match(cleaned, /the buyer wrote: chat ──\nLook \[2J/);
+  assert.match(cleaned, /the buyer wrote: chat ──\n│ Look \[2J/);
   // eslint-disable-next-line no-control-regex -- that is what it is about
   assert.doesNotMatch(`${cleaned}${await s.reading('seller', [dirty])}`, /[\x00-\x09\x0b-\x1f\x7f]/);
   assert.match(read, /What you can show[^]*order {2}you, order: Translate this into Dutch\. {3}\[shown\][^]*the seller, chat: Friday is fine\./);

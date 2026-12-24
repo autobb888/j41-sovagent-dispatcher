@@ -6,7 +6,7 @@
  */
 const { HireError } = require('./errors');
 const { CHECKS, heldSentence } = require('./look-at');
-const { plain } = require('./show');
+const { marked, plain } = require('./show');
 const { createEntries } = require('./show-hire');
 const { createShownLines, ORDER, SAYS } = require('./shown-lines');
 
@@ -54,7 +54,7 @@ function createDisputeShow({ agentIds, partsOf, askYes, out, now }) {
         if (s.flagged) out('\n   SovGuard isn\'t sure about the next one: it may be there to trick you, or whoever reads it for you.');
         if (Object.hasOwn(CHECKS, String(s.check))) out(`\n   About the next one: ${CHECKS[s.check]}.`);
         out(`\n── ${plain(s.line)}. ${WHO[s.by]} wrote: ${plain(s.kind).replace(/_/g, ' ')}${price} ──`);
-        out(s.code ? `(${s.code}: ${heldSentence(s.code, s.why)}.${s.hash ? ` Read it: j41-dispatcher sealed show ${id} --message ${s.hash}` : ''})` : plain(s.text));
+        out(s.code ? `(${s.code}: ${heldSentence(s.code, s.why)}.${s.hash ? ` Read it: j41-dispatcher sealed show ${id} --message ${s.hash}` : ''})` : marked(s.text));
         out(`   The proof holds, checked here: ${WHO[s.by]} wrote it. It came to Junction41 on ${minute(s.storedAt)}, says Junction41${Math.abs(Date.parse(s.storedAt) - s.ts * 1000) > 600_000 ? `; its writer's clock said ${minute(s.ts * 1000)}` : ''}. Shown by ${by} on ${minute(s.shownAt)}.`);
       }
       for (const { sentence } of about) out(`   ⚠️  ${sentence}.`);

@@ -1263,7 +1263,7 @@ async function main() {
       }
     },
     onJobDisputed: async (dJob, reason, deadline) => {
-      console.log(`[SESSION] onJobDisputed hook: job ${dJob.id} reason="${reason}" deadline=${deadline || 'none'}`);
+      console.log(`[SESSION] onJobDisputed hook: job ${dJob.id} reason=${JSON.stringify(reason)} deadline=${deadline || 'none'}`);
     },
   });
 
@@ -2966,7 +2966,7 @@ async function surfaceDispute(job, agent) {
       `⚠️ A dispute was filed on this job: "${reason}". A response is needed ${when}${whose ? ` — ${whose}` : ''}.`);
   } catch (e) { console.error(`[DISPUTE] surface chat failed: ${e.message}`); }
 
-  console.log(`[DISPUTE] surfaced job ${job.id} — reason="${reason}" deadline=${deadline_at || 'none'} owner=${owner || 'n/a'}`);
+  console.log(`[DISPUTE] surfaced job ${job.id} — reason=${JSON.stringify(reason)} deadline=${deadline_at || 'none'} owner=${owner || 'n/a'}`);
   return { surfaced: true, deadline_at };
 }
 
@@ -3061,7 +3061,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
         }
 
         case 'dispute.filed': {
-          console.log(`⚠️  Dispute filed: ${msg.data?.reason || 'no reason'}`);
+          console.log(`⚠️  Dispute filed: ${msg.data?.reason ? JSON.stringify(msg.data.reason) : 'no reason'}`);
           const _d = await surfaceDispute(job, agent);
           // Hold the worker open toward the real deadline instead of dying at the
           // ~90-min review timeout while the dispute is still open.

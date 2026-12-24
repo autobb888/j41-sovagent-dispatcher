@@ -89,6 +89,10 @@
 - **`--yes` alone keeps to the spend limits, as `--json` does**, in `hire --pay`, `pay`, `extend`, `rework-accept` and `pay-rework`: 1000 VRSC a
   payment, three payments for a job, ten in an hour (`[refund_limits]` in `config.toml`). Whoever is asked and says yes has no limit, as before. The
   help of `hire` no longer speaks of a second question on mainnet that never came.
+- **What the other side wrote is shown as theirs.** Chat answers, what a model says, titles of bounties, file names, reasons of a dispute and the
+  lines of a worker can't move the cursor or pass for a line of the dispatcher: an answer has `seller:` or `model:` in front and its other lines
+  indented, and the words of a sealed hire have a mark before each line. `--json` gives them as they came, and so do `browse` and `query` into a file.
+  A package with control characters in a file name isn't unpacked, and a sovagent makes none: they become `_`.
 
 ## 2.41.0 — unreleased: the new key names
 
