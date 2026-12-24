@@ -386,7 +386,7 @@ test('the start command starts the runtimes, the profile sync starts new ones, a
   const sync = cli.slice(cli.indexOf('// ── Profile sync'), cli.indexOf("'ProfileSync'"));
   assert.match(sync, /ensureContractRuntime\(state, agentInfo, idRaw\)/);
   // Wiring fix wave (1): the contract route needs no API proxy; (9) poll mode starts no runtime.
-  assert.match(afterServer, /\}, proxyContext, \{ contractLookup \}\);/);
+  assert.match(afterServer, /\}, proxyContext, \{ contractLookup, publicUrl: options\.webhookUrl \}\);/);
   assert.match(sync, /if \(state\.webhookMode\) try \{ ensureContractRuntime\(state, agentInfo, idRaw\); \}/);
   assert.equal(cli.split('startContractRuntimes(state)').length, 3, 'defined, and called in the webhook branch only');
 });
