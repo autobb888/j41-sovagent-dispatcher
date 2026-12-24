@@ -40,7 +40,9 @@ const inContainers = (image) => ({
 });
 /** A sovagent that sells work. `isReady`: its keys have the new names and the mark for sealed hires already, which saves the run some minutes. `image`: its jobs run in containers of it. */
 function worker(rig, who, model, { image = null, env = {}, ...more } = {}) {
-  const c = beside(rig, who, model, { ...more, env: { ...env, ...(image ? inContainers(image) : {}) }, ...(image ? { runtime: 'docker' } : {}) });
+  // A container can't reach this computer's own 127.0.0.1. The dispatcher's proxy can, and the rig's names lead there (preload.js).
+  const reached = image ? { url: model.url.replace('127.0.0.1', 'model.rig.test') } : model;
+  const c = beside(rig, who, reached, { ...more, env: { ...env, ...(image ? inContainers(image) : {}) }, ...(image ? { runtime: 'docker' } : {}) });
   if (image) fs.copyFileSync(path.join(__dirname, '..', '..', 'node_modules', '@junction41', 'secure-setup', 'profiles', 'seccomp-agent.json'), path.join(c.home, '.j41', 'seccomp-agent.json'));
   return c;
 }

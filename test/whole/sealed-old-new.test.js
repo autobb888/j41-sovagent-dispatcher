@@ -11,8 +11,6 @@ const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until } =
 
 const OLD = process.env.J41_RIG_OLD241;
 const MCP = process.env.J41_RIG_MCP;
-// A worker beside the dispatcher (for development only) can't do a readable hire for a sovagent with encrypted keys. With an image the new seller's jobs run in containers.
-const IMAGE = process.env.J41_RIG_IMAGE;
 const skip = (!canRun() && 'no built Junction41 (README.md)') || (!OLD && 'J41_RIG_OLD241 names no 2.41.0');
 const YES = [/\(y\/N\)/, 'y'];
 const HOUR = 3_600_000;
@@ -39,15 +37,17 @@ test('the version before and this one, the MCP server, a day away, and lost fold
   const rig = await createRig({ name: 'sealedold', isBetween: true });
   t.after(() => rig.close());
   await rig.j41.start();
-  const newSeller = worker(rig, 'sue', model, { isReady: true, image: IMAGE });
+  const newSeller = worker(rig, 'sue', model, { isReady: true });
+  // Its keys aren't encrypted: a worker beside the dispatcher (for development only) can't do a readable hire with keys that are.
+  const plainSeller = worker(rig, 'pia', model);
   const oldSeller = worker(rig, 'old1', model, { code: OLD });
   const buyer = buyerOf(rig, 'ben');
   const oldBuyer = buyerOf(rig, 'old2', { code: OLD });
-  await newSeller.listed(); await oldSeller.listed();
+  await newSeller.listed(); await oldSeller.listed(); await plainSeller.listed();
   for (const c of [newSeller, buyer]) { await encrypts(c); for (const buying of ['', ' --buying']) await c.types(`j41-dispatcher sovguard off${buying}`); }
-  await newSeller.start(); await oldSeller.start();
+  await newSeller.start(); await oldSeller.start(); await plainSeller.start();
   await until('it takes sealed hires', () => /sue takes sealed hires\./.test(newSeller.said()), 400_000);
-  const [ofNew, ofOld] = [await serviceOf(rig, newSeller), await serviceOf(rig, oldSeller)];
+  const [ofNew, ofOld, ofPlain] = [await serviceOf(rig, newSeller), await serviceOf(rig, oldSeller), await serviceOf(rig, plainSeller)];
   const jobOf = async (id) => (await rig.sql('SELECT status, description, amount FROM jobs WHERE id = $1', [id]))[0];
   const isSealed = async (id) => (await rig.sql('SELECT 1 FROM job_sealed_hires WHERE job_id = $1', [id])).length === 1;
   const heard = (text) => model.prompts.some((p) => p.asked.includes(text));
@@ -75,10 +75,14 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     await until('its model hears it', () => heard('An order for the old one.'), 300_000);
     await ends(buyer, is.jobId);
   });
-  await step('the old buyer, this seller: the same', async () => {
-    const is = await good(hire(oldBuyer, newSeller, ofNew, 'An order of the old one.'));
+  await step('the old buyer, a seller of this version who takes sealed hires: readable, taken and paid', async () => {
+    const is = await good(hire(oldBuyer, newSeller, ofNew, 'An order to who takes sealed ones.'));
     assert.equal(await isSealed(is.jobId), false);
-    if (!IMAGE) { await until('it is paid', async () => (await jobOf(is.jobId)).status === 'in_progress', 120_000); return; }
+    await until('it is paid', async () => (await jobOf(is.jobId)).status === 'in_progress', 120_000);
+  });
+  await step('the old buyer, this seller: the whole hire', async () => {
+    const is = await good(hire(oldBuyer, plainSeller, ofPlain, 'An order of the old one.'));
+    assert.equal(await isSealed(is.jobId), false);
     await until('its model hears it', () => heard('An order of the old one.'), 300_000);
     await ends(oldBuyer, is.jobId);
   });
@@ -108,9 +112,6 @@ test('the version before and this one, the MCP server, a day away, and lost fold
   });
   await step('the seller goes back to 2.41.0: nobody takes a sealed order, nobody pays for one', async () => {
     await newSeller.stop();
-    const config = fs.readFileSync(path.join(newSeller.dir, 'config.toml'), 'utf8');
-    fs.writeFileSync(path.join(newSeller.dir, 'config.toml'), config.replace('mode = "docker"', 'mode = "local"'));
-    fs.writeFileSync(path.join(newSeller.dir, 'config.json'), JSON.stringify({ runtime: 'local' }));
     const p = spawn(process.execPath, [path.join(OLD, 'src', 'cli.js'), 'start', '--dev-unsafe'], { cwd: newSeller.home, env: { ...process.env, PATH: `${path.join(newSeller.home, 'bin')}:/usr/bin:/bin`, HOME: newSeller.home, TMPDIR: newSeller.home, J41_KEYS_PASSPHRASE: 'a passphrase of the rig', J41_ALLOW_INSECURE: '1', J41_RIG_DISPATCHER: '1', NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))}`, J41_RIG_CLOCK: path.join(rig.home, 'clock'), J41_RIG_DOORS: JSON.stringify(rig.doors) }, stdio: ['ignore', fs.openSync(path.join(newSeller.home, 'old.log'), 'w'), fs.openSync(path.join(newSeller.home, 'old.err'), 'w')] });
     try {
       await until('it to be up', () => fs.readFileSync(path.join(newSeller.home, 'old.log'), 'utf8').includes('Startup complete'), 120_000);
@@ -125,8 +126,6 @@ test('the version before and this one, the MCP server, a day away, and lost fold
       const log = fs.readFileSync(path.join(newSeller.home, 'old.log'), 'utf8') + fs.readFileSync(path.join(newSeller.home, 'old.err'), 'utf8');
       console.log(`  the old one says: ${log.split('\n').filter((l) => l.includes(row.id.slice(0, 8))).slice(-3).join(' / ').slice(0, 500)}`);
     } finally { p.kill('SIGTERM'); await new Promise((r) => { p.on('exit', r); }); }
-    fs.writeFileSync(path.join(newSeller.dir, 'config.toml'), config);
-    fs.writeFileSync(path.join(newSeller.dir, 'config.json'), JSON.stringify({ runtime: IMAGE ? 'docker' : 'local' }));
     await newSeller.start();
     await until('the new one takes it after all', () => heard('Who takes this one?') || rig.sql("SELECT status FROM jobs ORDER BY created_at DESC LIMIT 1").then(([r]) => r.status !== 'requested'), 300_000);
   });
