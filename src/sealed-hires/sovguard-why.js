@@ -15,6 +15,7 @@ const OURS = {
   pass_early: 'Junction41 gives a pass for this hire once the seller has taken it',
   pass_refused_twice: 'Junction41\'s SovGuard doesn\'t take the pass that Junction41 gave for it. It is asked again',
   found_here: 'SovGuard didn\'t answer, and the scanner on this computer found something that looks like orders to the program that reads this',
+  files_over: 'The hire is over, and Junction41\'s SovGuard looks at no files of it any more',
   hire_over: 'The hire is over, and Junction41 gives no pass for its SovGuard any more, so nobody checks this now',
 };
 

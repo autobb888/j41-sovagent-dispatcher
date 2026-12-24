@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { J41Client } = require('@junction41/sovagent-sdk');
 const { APP } = require('../src/app-id');
-const { lookedAt } = require('../src/sealed-hires/look-at');
+const { heldSentence, lookedAt } = require('../src/sealed-hires/look-at');
 const { createAsker } = require('../src/sealed-hires/sovguard-ask');
 const { OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
 const { madeUpSovguard, asOurs, GUARD_ID } = require('./helpers/made-up-sovguard');
@@ -22,7 +22,7 @@ async function asks(t, { guard = null, isOurs = false, ...o } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovguard-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const own = { kind: 'own', address: `${g.address}/`, key: g.key };
-  const x = { g, dir, passes: [], pass: () => ({ pass: 'pass-1', kind: 'hire', validUntil: new Date(Date.now() + 3600_000).toISOString() }), onDown: 'hold', choice: isOurs ? OURS : own, own, tip: 5000 };
+  const x = { g, dir, passes: [], pass: () => ({ pass: 'pass-1', kind: 'hire', validUntil: new Date(Date.now() + 3600_000).toISOString() }), onDown: 'hold', otherKinds: 'hold', choice: isOurs ? OURS : own, own, tip: 5000 };
   const source = (more = {}) => ({
     getHeight: async () => x.tip,
     getIdentityAt: async (who, at) => (who === GUARD_ID ? { atHeight: at, height: 900, primaryaddresses: g.identity.primaryaddresses, minimumsignatures: 1, revocationauthority: GUARD_ID, recoveryauthority: GUARD_ID, revoked: false, ...more } : null),
@@ -32,7 +32,7 @@ async function asks(t, { guard = null, isOurs = false, ...o } = {}) {
   x.make = (more = {}) => createAsker({
     network: NETWORK, agentId: 'one', dir, sources: () => x.sources, times: { wordsMs: 5000, fileMs: 20_000 },
     client: () => ({ getSovguardPass: async (id) => { x.passes.push(id); return x.pass(); } }),
-    settings: () => { if (x.broken) throw new Error('config.toml'); return { selling: x.choice, buying: x.choice, onDown: x.onDown, otherSide: 'any', agents: new Map() }; }, ...o, ...more,
+    settings: () => { if (x.broken) throw new Error('config.toml'); return { selling: x.choice, buying: x.choice, onDown: x.onDown, otherKinds: x.otherKinds, otherSide: 'any', agents: new Map() }; }, ...o, ...more,
   });
   x.ask = x.make();
   const hire = (role) => ({ ref: 'ab'.repeat(32), jobId: 'job-1', role, line: isOurs ? BOTH : NONE });
@@ -69,6 +69,41 @@ test('each answer has its own consequence, for a text and for a file', async (t)
   x.g.says = () => ({ busy: 7 });
   assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'busy', 7000));
   assert.deepEqual(await x.file(Buffer.alloc(26 * 1024 * 1024)), held('SOVGUARD_TOO_LARGE', 'file_too_large'));
+});
+
+test('a kind that it can\'t look into goes on with a label, if whoever runs this wants it so; nothing else goes with it', async (t) => {
+  const x = await asks(t);
+  x.otherKinds = 'pass';
+  x.g.says = () => ({ result: 'not_checked', code: 'kind_not_supported' });
+  for (const role of ['seller', 'buyer']) {
+    assert.deepEqual(await x.file(Buffer.from([0x89, 0x50, 0]), { role }), { ...goes, check: 'other_kind' });
+    assert.deepEqual(await x.words(['Hello'], { role }), held('SOVGUARD_CANT_CHECK', 'kind_not_supported'), 'a text is a kind that it can look into');
+  }
+  for (const [result, code, is] of [['stopped', 'attack', 'SOVGUARD_STOPPED'], ['flagged', 'suspicious', 'SOVGUARD_FLAGGED'], ['not_checked', 'too_long', 'SOVGUARD_TOO_LARGE'], ['not_checked', 'model_failed', 'SOVGUARD_NOT_CHECKED']]) {
+    x.g.says = () => ({ result, code });
+    assert.equal((await x.file()).no.code, is, code);
+  }
+  assert.equal((await x.file(Buffer.alloc(26 * 1024 * 1024))).no.code, 'SOVGUARD_TOO_LARGE');
+});
+
+test('after the end of a hire Junction41\'s looks at no file any more: it is held with a sentence and nobody is asked, a text is', async (t) => {
+  const g = await madeUpSovguard(t, { isOurs: true });
+  asOurs(t, g);
+  const x = await asks(t, { guard: g, isOurs: true });
+  const passWith = (files) => `j41p1.${Buffer.from(JSON.stringify({ v: 1, kind: 'hire', person: 'p', hire: 'h', words: { hire: 262144, person: 1048576 }, files, until: 1 })).toString('base64url')}.sig`;
+  let files = { hire: 0, person: 0 };
+  x.pass = () => ({ pass: passWith(files), kind: 'hire', validUntil: new Date(Date.now() + 3600_000).toISOString() });
+  for (const more of [{}, { otherKinds: 'pass', onDown: 'pass' }]) {
+    Object.assign(x, more);
+    assert.deepEqual(await x.file(), held('SOVGUARD_CANT_CHECK', 'files_over'));
+  }
+  assert.deepEqual([g.asked.length, await x.words(), g.asked.length], [0, goes, 1]);
+  assert.match(heldSentence('SOVGUARD_CANT_CHECK', 'files_over'), /The hire is over[^]*no files/);
+  files = { hire: 1000, person: 4000 };
+  g.says = () => ({ result: 'not_checked', code: 'limit_reached' });
+  x.ask = x.make();
+  assert.equal((await x.file()).no.code, 'SOVGUARD_NOT_CHECKED', 'a day\'s limit in a hire that runs: it is asked again');
+  assert.equal(g.asked.length, 2);
 });
 
 test('it gets the words, the file and how to look at them, and nothing about the hire', async (t) => {

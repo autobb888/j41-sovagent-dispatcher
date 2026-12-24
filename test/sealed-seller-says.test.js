@@ -122,3 +122,12 @@ test('the seller\'s signed key says what SovGuard reads: one answer, and it coun
   await s.sayInKey('sovguard-j41', 'sovguard-j41,sovguard-off');
   await refuses(s, 'SELLER_KEY_WRONG');
 });
+
+test('a seller with a SovGuard of their own, and Junction41\'s in the listing for the other hires: that is no disagreement', async (t) => {
+  const s = await createBuyerScene(t, { services: [{ ...LISTING, sovguard: true }] });
+  await s.sayInKey('sovguard-j41', 'sovguard-own');
+  const is = await s.ask(SELLER);
+  assert.deepEqual([is.guard, is.sovguard, is.isSovguardOther], ['own', null, false]);
+  await s.sayInKey('sovguard-own', 'sovguard-off');
+  assert.equal((await s.ask(SELLER)).isSovguardOther, true);
+});

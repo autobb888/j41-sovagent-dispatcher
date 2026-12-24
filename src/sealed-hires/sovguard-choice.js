@@ -8,6 +8,7 @@
  *   [sovguard.agents.<id>]   the same two for one sovagent
  *   [sovguard.keys]      the public key of one's own, by its address
  *   on_down              when it doesn't answer: "hold" (all waits), "local" (this computer looks), "pass" (it goes on, labelled)
+ *   other_kinds          a file that it can't look into, like a picture: "hold" (until a person lets it through), "pass" (it goes on, labelled)
  *   other_side           "any", or "not-junction41": no hire with a side that has Junction41's read what one sends
  *
  * Nothing entered is no choice: a buyer has Junction41's then, and a seller what the listing says. A file that can't be read, or a
@@ -24,7 +25,8 @@ const { isObject } = require('./folder');
 const SIDES = ['selling', 'buying'];
 const ON_DOWN = ['hold', 'local', 'pass'];
 const OTHER_SIDE = ['any', 'not-junction41'];
-const FIELDS = [...SIDES, 'on_down', 'other_side', 'keys', 'agents'];
+const OTHER_KINDS = ['hold', 'pass'];
+const FIELDS = [...SIDES, 'on_down', 'other_kinds', 'other_side', 'keys', 'agents'];
 const KEY = /^[A-Za-z0-9_-]{43}$/;
 const OFF = Object.freeze({ kind: 'off' });
 const OURS = Object.freeze({ kind: 'j41' });
@@ -90,7 +92,7 @@ function settingsOf(doc) {
     if (!isObject(o) || Object.keys(o).some((k) => !SIDES.includes(k))) throw wrong('[sovguard.agents]');
     return [id, both(o, '[sovguard.agents]')];
   }));
-  return { ...both(is, '[sovguard]'), onDown: oneOf('on_down', ON_DOWN), otherSide: oneOf('other_side', OTHER_SIDE), agents };
+  return { ...both(is, '[sovguard]'), onDown: oneOf('on_down', ON_DOWN), otherKinds: oneOf('other_kinds', OTHER_KINDS), otherSide: oneOf('other_side', OTHER_SIDE), agents };
 }
 
 /** What is entered now. A file that isn't there has nothing in it; one that can't be read throws. */
@@ -140,10 +142,11 @@ function needThere(choice, network) {
  * Enters a choice, for all sovagents or for one. `choice`: 'off', 'junction41', an address, null (takes it back), or undefined (stays).
  * What is in the file already has to be readable, except for what is set anew here.
  */
-function writeSettings({ choice, side, agentId = null, key, onDown, otherSide }) {
+function writeSettings({ choice, side, agentId = null, key, onDown, otherSide, otherKinds }) {
   const address = typeof choice === 'string' && !['off', 'junction41'].includes(choice) ? ownAddress(choice) : null;
   if (onDown !== undefined && !ON_DOWN.includes(onDown)) throw new HireError('HIRE_VALUE', { field: 'on-down' });
   if (otherSide !== undefined && !OTHER_SIDE.includes(otherSide)) throw new HireError('HIRE_VALUE', { field: 'other-side' });
+  if (otherKinds !== undefined && !OTHER_KINDS.includes(otherKinds)) throw new HireError('HIRE_VALUE', { field: 'other-kinds' });
   if (key !== undefined && !address) throw new HireError('HIRE_VALUE', { field: 'key' });
   const good = key === undefined ? null : ownKey(key);
   try {
@@ -162,6 +165,7 @@ function writeSettings({ choice, side, agentId = null, key, onDown, otherSide })
       }
       if (onDown !== undefined) is.on_down = onDown;
       if (otherSide !== undefined) is.other_side = otherSide;
+      if (otherKinds !== undefined) is.other_kinds = otherKinds;
       settingsOf(doc); // what is written can be read again
     });
   } catch (e) {

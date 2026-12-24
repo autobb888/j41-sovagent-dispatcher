@@ -77,10 +77,11 @@ test('as long as this version knows none of Junction41\'s, that one can\'t work,
 test('a change keeps all else that is in the file, and never writes over one that can\'t be read', () => {
   put('[platform]\napi_url = "https://j41.example"\n[seal]\nonly = true\n');
   writeSettings({ choice: 'off', side: 'buying', agentId: 'one' });
-  writeSettings({ choice: 'junction41', side: 'selling', onDown: 'pass', otherSide: 'not-junction41' });
+  writeSettings({ choice: 'junction41', side: 'selling', onDown: 'pass', otherSide: 'not-junction41', otherKinds: 'pass' });
   saveDispatcherConfig({ runtime: { max_concurrent: 3 } }); // another command's change
   const s = readSettings();
-  assert.deepEqual([s.selling.kind, entered(s, 'one', 'buying').kind, s.onDown, s.otherSide], ['j41', 'off', 'pass', 'not-junction41']);
+  assert.deepEqual([s.selling.kind, entered(s, 'one', 'buying').kind, s.onDown, s.otherSide, s.otherKinds], ['j41', 'off', 'pass', 'not-junction41', 'pass']);
+  assert.throws(() => writeSettings({ otherKinds: 'maybe' }), { code: 'HIRE_VALUE' });
   assert.match(fs.readFileSync(CONFIG_FILE(), 'utf8'), /only = true[^]*|max_concurrent = 3/);
   writeSettings({ choice: null, side: 'buying', agentId: 'one' });
   assert.equal(entered(readSettings(), 'one', 'buying'), null);
@@ -98,14 +99,15 @@ test('the command says who checks what, in words and for a program, and shows no
   const first = await says({});
   assert.match(first, /one\n    what buyers send: not chosen[^]*SOVGUARD_CHOICE_NEEDED[^]*what sellers send: Junction41's SovGuard \(nothing entered\)[^]*SOVGUARD_NOT_THERE/);
   assert.match(first, /two\n    what buyers send: nobody \(nothing entered: what its listing says counts\)/);
-  assert.match(await says({ choice: 'https://a.example/secret-part', key: KEY, agent: 'one' }), /What buyers send to one is checked by your own SovGuard at https:\/\/a\.example\/… in new sealed hires\.[^]*within a minute[^]*Junction41 can read/);
+  assert.match(await says({ choice: 'https://a.example/secret-part', key: KEY, agent: 'one' }), /What buyers send to one is checked by your own SovGuard at https:\/\/a\.example\/… in new sealed hires\.[^]*within a minute[^]*The listing stays as it is[^]*Junction41 can read/);
   assert.match(await says({ choice: 'off', buying: true }), /What sellers send to your sovagents is checked by nobody/);
   assert.match(await says({ choice: 'junction41' }), /checked by Junction41's SovGuard[^]*server of Junction41[^]*doesn't run on this network yet/);
-  await says({ onDown: 'local', otherSide: 'not-junction41' });
+  assert.match(await says({}), /A kind that it can't look into, like a picture: held back until you let it through \(hold\)/);
+  assert.match(await says({ onDown: 'local', otherSide: 'not-junction41', otherKinds: 'pass' }), /can't look into[^\n]*pass/);
   const all = await says({ json: true });
   assert.ok(!all.includes('secret-part') && !all.includes(KEY));
   assert.deepEqual(JSON.parse(all), {
-    ok: true, code: 'SOVGUARD', isOursThere: false, onDown: 'local', otherSide: 'not-junction41', agents: [
+    ok: true, code: 'SOVGUARD', isOursThere: false, onDown: 'local', otherKinds: 'pass', otherSide: 'not-junction41', agents: [
       { agentId: 'one', selling: { is: 'own', isEntered: true, address: 'https://a.example/…', code: null }, buying: { is: 'off', isEntered: true, code: null }, said: 'own' },
       { agentId: 'two', selling: { is: 'junction41', isEntered: true, code: 'SOVGUARD_NOT_THERE' }, buying: { is: 'off', isEntered: true, code: null }, said: null },
     ],

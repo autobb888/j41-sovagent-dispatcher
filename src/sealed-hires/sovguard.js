@@ -40,10 +40,11 @@ function createSovguard({ agentId, network, client, node, dir, settings = readSe
 }
 
 /**
- * The listings of its work with `sovguard` as chosen: true for Junction41's, false for one's own and for none. Null where they say so already.
- * It is the field that hires which Junction41 can read follow too.
+ * The listings of its work with `sovguard` as chosen: true for Junction41's, false for none. Null where they say so already. The field is about
+ * the hires that Junction41 can read. So one's own changes nothing in it: there Junction41's goes on, or nobody does.
  */
 function listingFor(identityData, kind) {
+  if (kind === 'own') return { why: null, additions: null };
   const read = readOnChainServices(identityData);
   if (!read.ok) return { why: read.code, additions: null };
   const isIts = (e) => Boolean(e) && typeof e === 'object' && !Array.isArray(e) && serviceStatusOf(e) === 'active' && serviceTypeOf(e, null) === 'agent' && sovguardOn(e) !== (kind === 'j41');

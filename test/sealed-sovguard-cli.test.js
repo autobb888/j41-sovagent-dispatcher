@@ -9,6 +9,7 @@ const { createCliScene } = require('./helpers/sealed-cli-scene');
 const { madeUpSovguard, asOurs } = require('./helpers/made-up-sovguard');
 const { setupLines } = require('../src/sealed-hires/sovguard-command');
 const { CONFIG_FILE } = require('../src/config-loader');
+const { identityOf, BUYER, LISTING } = require('./helpers/sealed-seller-scene');
 
 const orders = (x) => x.hits.filter((h) => h === 'POST /v1/jobs').length;
 
@@ -27,7 +28,8 @@ test('entered with the command, it counts from the next order on; a mistake in t
 
   const shown = await x.run(['sovguard'], { typed: '' });
   assert.match(shown.stdout, /one\n    what buyers send: nobody \(nothing entered: what its listing says counts\)\n    what sellers send: your own SovGuard at http:\/\/127\.0\.0\.1:\d+\n/);
-  for (const [args, code] of [[['http://guard.example.org', '--key', g.key], 'SOVGUARD_ADDRESS'], [['https://sovguard.io', '--key', g.key], 'SOVGUARD_ADDRESS_OURS'], [['https://guard.example.org'], 'SOVGUARD_KEY'], [['of'], 'SOVGUARD_ADDRESS'], [['off', '--agent', 'nobody'], 'HIRE_VALUE']]) {
+  assert.match(shown.stdout, /like a picture: held back until you let it through \(hold\)/);
+  for (const [args, code] of [[['--other-kinds', 'maybe'], 'HIRE_VALUE'], [['http://guard.example.org', '--key', g.key], 'SOVGUARD_ADDRESS'], [['https://sovguard.io', '--key', g.key], 'SOVGUARD_ADDRESS_OURS'], [['https://guard.example.org'], 'SOVGUARD_KEY'], [['of'], 'SOVGUARD_ADDRESS'], [['off', '--agent', 'nobody'], 'HIRE_VALUE']]) {
     const before = fs.readFileSync(file, 'utf8');
     const is = await x.run(['sovguard', ...args]);
     assert.deepEqual([is.status, is.out.ok, is.out.code, fs.readFileSync(file, 'utf8') === before], [1, false, code, true], args.join(' '));
@@ -62,4 +64,21 @@ test('setup says in one line that it is on, or that it can\'t work yet, and noth
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   assert.deepEqual(says(false).map((l) => /SovGuard is on for what sellers send you in sealed hires: Junction41's server checks it, and can read it then\. Not wanted: j41-dispatcher sovguard off --buying/.test(l)), [true]);
   assert.equal(says(true).length, 2);
+});
+
+test('inspect says who reads which hires, where a listing asks for Junction41\'s and its sealed hires have another', { timeout: 120_000 }, async (t) => {
+  const x = await createCliScene(t);
+  const { contentmultimap } = identityOf([{ ...LISTING, sovguard: true }]);
+  x.j41.identities.set(BUYER, { ...x.j41.identities.get(BUYER), contentmultimap });
+  const says = async (said) => {
+    fs.writeFileSync(path.join(x.agentDir, 'sovguard-said.json'), JSON.stringify({ said }));
+    return (await x.run(['inspect', 'one'], { typed: '' })).stdout;
+  };
+  const own = await says('own');
+  assert.match(own, /Hired sealed: No server of Junction41 can read this hire\. Your own SovGuard reads what comes in to you/);
+  assert.match(own, /In sealed hires your own SovGuard reads what the buyer sends, in the others Junction41's\./);
+  assert.doesNotMatch(own, /something else/);
+  const off = await says('off');
+  assert.match(off, /Its listing says something else about SovGuard than its key/);
+  assert.doesNotMatch(off, /in the others/);
 });

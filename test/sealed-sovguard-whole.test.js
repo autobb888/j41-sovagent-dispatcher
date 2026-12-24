@@ -16,7 +16,7 @@ const { OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
 
 const SAYS = {
   FLAG: { result: 'flagged', code: 'suspicious' }, STOP: { result: 'stopped', code: 'attack' }, PART: { result: 'not_checked', code: 'patterns_only' },
-  LONG: { result: 'not_checked', code: 'too_long' }, LATE: { result: 'not_checked', code: 'model_failed' },
+  LONG: { result: 'not_checked', code: 'too_long' }, PICTURE: { result: 'not_checked', code: 'kind_not_supported' }, LATE: { result: 'not_checked', code: 'model_failed' },
 };
 /** `side`-FLAG in what it reads is "flagged", and so on. Once `g.isWell`, LATE passes. */
 function byWord(g, side) {
@@ -28,13 +28,13 @@ function byWord(g, side) {
   return g;
 }
 const own = (g) => ({ kind: 'own', address: `${g.address}/`, key: g.key });
-const settingsFor = (choice) => () => ({ selling: choice, buying: null, onDown: 'hold', otherSide: 'any', agents: new Map() });
+const settingsFor = (choice, more) => () => ({ selling: choice, buying: null, onDown: 'hold', otherKinds: 'hold', otherSide: 'any', agents: new Map(), ...more });
 
 /** A seller's program with this choice, and a buyer's commands with this config.toml. */
-async function scene(t, { choice, toml, ours = null, listing = LISTING, times }) {
+async function scene(t, { choice, toml, ours = null, listing = LISTING, times, more }) {
   let x = null;
   let looks = null;
-  const sellerLooks = (q) => (looks ??= createSovguard({ agentId: 'seller', network: 'verustest', client: () => x.program.client, node: () => x.node, dir: x.root, settings: settingsFor(choice), times }).lookAt)(q);
+  const sellerLooks = (q) => (looks ??= createSovguard({ agentId: 'seller', network: 'verustest', client: () => x.program.client, node: () => x.node, dir: x.root, settings: settingsFor(choice, more), times }).lookAt)(q);
   x = await createCliScene(t, { work: {}, services: [listing], sellerLooks, choice: () => choice, toml });
   x.sellsAtOnce = true;
   if (ours) { asOurs(t, ours, { chains: [x.chain], j41: x.j41 }); x.ours = ours; }
@@ -169,6 +169,29 @@ test('one\'s own on both sides: what each answer does to a file', { timeout: 600
   assert.equal(gb.asked.filter((q) => q.file?.name === 'STOP.txt').length, 1, 'what is held back isn\'t asked about again');
   assert.deepEqual(new Set([...gs.asked, ...gb.asked].filter((q) => q.file).map((q) => q.mode)), new Set(['untrusted_content']));
   assert.doesNotMatch([...x.lines, ...h.said].join('\n'), /MARKER|good\.txt|STOP\.txt/);
+});
+
+test('a picture: held on the side that chose nothing, with its label on the side that lets such kinds pass', { timeout: 600_000 }, async (t) => {
+  const [gs, gb] = [byWord(await madeUpSovguard(t), 'S'), byWord(await madeUpSovguard(t), 'B')];
+  const x = await scene(t, { choice: own(gs), toml: gb.toml(`buying = "${gb.address}"`), more: { otherKinds: 'pass' } });
+  const h = await hired(x, 'Look at the picture.');
+  await h.answer('Look at the picture.');
+  await h.run('job-chat', '--file', put(x, 'photo.png', 'S-PICTURE MARKER-PHOTO'));
+  await x.goes(() => h.prompt('photo.png'));
+  assert.match(h.prompt('photo.png'), /--- photo\.png [^\n]*this is no text[^\n]*\n\(A remark of the program: This file was not checked, because SovGuard can not look into this kind/);
+  assert.doesNotMatch(h.prompt('photo.png'), /MARKER-PHOTO/);
+
+  await h.theirs().sendFiles({ id: 'theirs', files: ['one', 'two'].map((n) => ({ path: put(x, `their-${n}`, 'B-PICTURE'), name: `${n}.png`, type: 'image/png' })) });
+  const into = path.join(x.root, 'got');
+  const saved = async () => (await h.run('job-chat', '--out', into)).out.saved.map((f) => [f.name, f.code, f.check ?? null]);
+  assert.deepEqual(await saved(), [['one.png', 'SOVGUARD_CANT_CHECK', null], ['two.png', 'SOVGUARD_CANT_CHECK', null]]);
+  const set = await x.run(['sovguard', '--other-kinds', 'pass']);
+  assert.deepEqual([set.status, set.out.otherKinds], [0, 'pass']);
+  assert.equal((await saved())[0][1], 'SOVGUARD_CANT_CHECK', 'what was held before is let through by a person only');
+  await h.theirs().sendFiles({ id: 'more', files: [{ path: put(x, 'their-three', 'B-PICTURE'), name: 'three.png', type: 'image/png' }] });
+  assert.deepEqual((await saved()).at(-1), ['three.png', null, 'other_kind']);
+  const shown = await x.run(['job-chat', 'one', h.id, '--out', into, '--after', '0'], { typed: '' });
+  assert.match(shown.stdout, /three\.png\n   About it: not checked, SovGuard can't look into this kind\./);
 });
 
 test('Junction41\'s on both sides, with nothing entered: it is said once, each question has a pass, and while it is away all waits', { timeout: 600_000 }, async (t) => {

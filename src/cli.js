@@ -4067,11 +4067,13 @@ function saidOfSovguard(agentId) {
 function sealedReadLines(agentId, services = []) {
   const said = saidOfSovguard(agentId);
   if (!said) return [];
-  const { whoReads } = require('./sealed-hires/show');
-  const isOther = services.length > 0 && services.some(require('./access-contract-terms').sovguardOn) !== (said === 'j41');
+  const { whoReads, BOTH_KINDS } = require('./sealed-hires/show');
+  const isListed = services.some(require('./access-contract-terms').sovguardOn);
+  const isOther = services.length > 0 && said !== 'own' && isListed !== (said === 'j41');
   return [
     `  Hired sealed: ${whoReads({ isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said } })}, unless the buyer has theirs on.`,
     ...(isOther ? ['  Its listing says something else about SovGuard than its key. In sealed hires the key counts: j41-dispatcher sovguard'] : []),
+    ...(said === 'own' && isListed ? [`  ${BOTH_KINDS}.`] : []),
   ];
 }
 
@@ -21773,6 +21775,7 @@ program
   .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
   .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')
   .option('--on-down <what>', 'While it doesn\'t answer: hold (all waits) | local (this computer looks) | pass (it goes on, unchecked)')
+  .option('--other-kinds <what>', 'A file that it can\'t look into, like a picture: hold (until you let it through) | pass (it goes on, called not checked)')
   .option('--other-side <whose>', 'any | not-junction41 (no hire with a side that has Junction41\'s SovGuard read what you send)')
   .option('--json', 'Raw JSON output')
   .action(async (choice, options) => {

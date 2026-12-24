@@ -35,6 +35,11 @@ const NO_PASS = {
   SOVGUARD_NOT_THERE: 'pass_not_there', SOVGUARD_PASS_OFF: 'pass_off', SOVGUARD_NOT_ON: 'pass_not_on', ACCEPT_PENDING: 'pass_early', HIRE_OVER: 'hire_over', TOO_MANY_REQUESTS_OPEN: 'limit_reached',
 };
 
+/** After the end of a hire Junction41's pass is for texts only: `files` in it is 0. A pass that can't be read is SovGuard's to refuse. */
+function isWithoutFiles(pass) {
+  try { return JSON.parse(Buffer.from(String(pass).split('.')[1], 'base64url').toString('utf8')).files.hire === 0; } catch { return false; }
+}
+
 const unchecked = (code, retryAfter = null) => ({ result: 'not_checked', code, retryAfter });
 
 /** Which keys each SovGuard had last, for all programs of this dispatcher: old ones that are served again are noticed. */
@@ -126,6 +131,7 @@ function createAsker({ network, agentId, settings, client, sources, dir, times =
     const { what, words, name, type, read, hire } = q;
     const { pass = null, no } = target.kind === 'j41' ? await passFor(hire.jobId, { ...o, isOrder: what === 'order' }) : {};
     if (no) return no;
+    if (what === 'file' && isWithoutFiles(pass)) return unchecked('files_over');
     const all = what === 'file' ? { name, type: type || 'application/octet-stream', read } : { words: words.length > TEXTS_MAX ? [...words.slice(0, TEXTS_MAX - 1), words.slice(TEXTS_MAX - 1).join('\n')] : words };
     const said = await askSovguard(guardOf(target), { what, ...all, mode: modeOf(q), ...(pass ? { pass } : {}) }, { timeoutMs: what === 'file' ? fileMs : wordsMs });
     if (what === 'file' && said.result === 'passed' && !await isPassedFile(said, read)) return unchecked('file_changed');
@@ -140,7 +146,9 @@ function createAsker({ network, agentId, settings, client, sources, dir, times =
     let said = await once(q, target);
     if (target.kind === 'j41' && said.code === 'pass_refused') said = await once(q, target, { isNew: true });
     if (said.code === 'pass_refused') return unchecked('pass_refused_twice');
-    if (said.result !== 'not_checked' || !AWAY.has(said.code)) return said;
+    if (said.result !== 'not_checked') return said;
+    if (said.code === 'kind_not_supported' && q.what === 'file' && settings().otherKinds === 'pass') return { result: 'goes_on', code: said.code, check: 'other_kind' };
+    if (!AWAY.has(said.code)) return said;
     const { onDown } = settings();
     if (onDown === 'pass') return { result: 'goes_on', code: said.code, check: 'not_checked' };
     const here = onDown === 'local' ? await lookHere(q, scan()) : null;

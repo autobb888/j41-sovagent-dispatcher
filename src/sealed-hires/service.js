@@ -160,6 +160,7 @@ function createSealedService({
 
   /**
    * What the listing has to say of SovGuard: the choice that a person entered, once the key says it, and once for each choice. Null: nothing.
+   * One's own changes nothing in it (listingFor), and is noted all the same: the next choice is a new one.
    * A listing that was changed by hand afterwards stays as it is, and `isListingOther` says that the two differ.
    */
   function dueInListing(p) {
@@ -263,7 +264,7 @@ function createSealedService({
     /** The hires that these sovagents bought, as their folders have them. */
     bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
     /** What each sovagent says about sealed hires. */
-    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther() })),
+    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther(), isOthersOurs: p.announcer.isOthersOurs() })),
     /** A person says that this dispatcher takes the sealed hires of that sovagent from now on, whoever did before. */
     async takeOver(agentId) {
       const p = of(sovagents().find((a) => a.id === agentId));

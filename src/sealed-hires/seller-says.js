@@ -108,8 +108,8 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
       sovguard,
       /** Whose they have: 'off', 'own' or 'j41'. In the order there is no word for one of their own. */
       guard,
-      /** Their listing on the chain says something else about SovGuard than their key. The key counts. */
-      isSovguardOther: await published.sovguard().catch(() => sovguard) !== sovguard,
+      /** Their listing on the chain says something else about SovGuard than their key. The key counts. No listing can say that they have their own. */
+      isSovguardOther: guard !== 'own' && await published.sovguard().catch(() => sovguard) !== sovguard,
       /** { entry, payTo } of the listing with that name, as both sources have it. */
       async listing(name) {
         const found = await forBuyer(() => published.listing(name));

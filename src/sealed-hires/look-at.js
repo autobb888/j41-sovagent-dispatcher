@@ -13,7 +13,7 @@
  *   stopped        held back until a person lets it through      the same
  *   not_checked    `patterns_only`: goes on, and it is said that the model can't judge this kind. Too large, or a kind that is never
  *                  checked: held back until a person lets it through. All else waits, and is asked for again. The same for a file
- *   goes_on        whoever runs this wants it so while SovGuard doesn't answer; `check` says what was done instead
+ *   goes_on        whoever runs this wants it so while SovGuard doesn't answer, or for a kind that it can't look into; `check` says which
  *   off            nobody is asked: whoever runs this sovagent doesn't want SovGuard for it
  *
  * The file is handed over right after its answer, from a folder where nobody else writes.
@@ -27,10 +27,11 @@ const CHECKS = {
   patterns_only: 'SovGuard\'s word patterns found nothing in this, and its model can\'t judge a text of this kind',
   local: 'SovGuard didn\'t answer, so this was checked on this computer only',
   not_checked: 'SovGuard didn\'t answer, so this is not checked',
+  other_kind: 'not checked, SovGuard can\'t look into this kind',
 };
 const TOO_LARGE = new Set(['too_long', 'file_too_large']);
 /** Asking again changes nothing about these. */
-const NEVER = new Set(['kind_not_supported', 'hire_over', 'pass_not_on']);
+const NEVER = new Set(['kind_not_supported', 'hire_over', 'files_over', 'pass_not_on']);
 /** The codes of what a person has to let through. */
 const HELD = new Set(['SOVGUARD_STOPPED', 'SOVGUARD_FLAGGED', 'SOVGUARD_TOO_LARGE', 'SOVGUARD_CANT_CHECK']);
 

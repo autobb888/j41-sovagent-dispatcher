@@ -152,6 +152,7 @@ only = false
 # selling = "off"             # what buyers send: "off", "junction41", or the address of your own
 # buying = "junction41"       # what sellers send
 # on_down = "hold"            # it doesn't answer: "hold" (all waits), "local" (this computer looks), "pass" (goes on, not checked)
+# other_kinds = "hold"        # a file that it can't look into, like a picture: "hold" (until you let it through), "pass" (goes on, not checked)
 # other_side = "any"          # or "not-junction41": no hire with a side that has Junction41's read what you send
 # [sovguard.keys]             # the public key of your own: ./sovguard key shows it
 # "https://guard.example.org/your-part/" = "43 characters"

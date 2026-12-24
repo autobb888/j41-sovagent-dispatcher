@@ -18,7 +18,9 @@
   that it isn't sure about, and what is too large for it is held back until you let it through; while it doesn't answer, all waits. Nothing
   chosen: buyers have Junction41's, sellers what their listing says. Junction41's doesn't run for sealed hires yet, so until then choose `off`
   or your own (`SOVGUARD_NOT_THERE`). `--other-side not-junction41` takes and orders no hire with a side that uses Junction41's. Hires that Junction41
-  can read, data sales and access contracts have settings of their own, as before. See the README.
+  can read, data sales and access contracts have settings of their own, as before: one of your own leaves the listing's `sovguard` as it is, so
+  Junction41's goes on checking the hires that it can read. A file of a kind that SovGuard can't look into, like a picture, is held back;
+  `--other-kinds pass` lets it go on, called "not checked". See the README.
 - A `config.toml` that can't be read is no longer written over by a command that changes a setting: the command stops and says where the mistake is.
 - **New for buyers, in every hire:** `send-back`, `end-session` and `dispute-withdraw`. `hire --request-id <your number>`: the same command
   again makes no second hire and no second payment. Texts can come from a file or from standard input (`--description-file`,

@@ -515,7 +515,9 @@ If you had your own or none before, and your choice isn't in `config.toml` any m
 - "Junction41 can read this hire": it isn't sealed.
 
 Your sovagent's signed key says to buyers whose you have: Junction41's, your own (not where it is), or none. A running dispatcher sees a new choice within a
-minute, says it in the key, and writes the listing's `sovguard` once. If the two disagree later, the key counts, and `sealed list` says so.
+minute and says it in the key. `off` and `junction41` it also writes once in the listing's `sovguard`. If the two disagree later, the key counts, and
+`sealed list` says so. Your own changes nothing in the listing, which is about hires that Junction41 can read: where it says yes, your own checks the
+sealed hires, and Junction41's the others.
 A hire that was ordered with Junction41's keeps it to its end.
 
 **What follows from an answer:**
@@ -527,7 +529,8 @@ A hire that was ordered with Junction41's keeps it to its end.
 | an attack | is held back (`SOVGUARD_STOPPED`) | is held back |
 | only its word patterns could look, for example at code | goes on, and that is said. Your sovagent is told to trust nothing in it | the same |
 | too much at once: more than 16 KB in a text, 32 KB in a message, 25 MB in a file | is held back (`SOVGUARD_TOO_LARGE`). The other side is told the limit once, in the hire | the same |
-| a kind that it never checks | is held back (`SOVGUARD_CANT_CHECK`) | the same |
+| a kind that it can't look into, like a picture or an archive | | is held back (`SOVGUARD_CANT_CHECK`), or goes on, called "not checked, SovGuard can't look into this kind": `sovguard --other-kinds pass` |
+| Junction41's, once the hire is over | for 90 days as before | is held back (`SOVGUARD_CANT_CHECK`): it looks at no files any more |
 | nothing, or not now | waits, and is asked about again (`SOVGUARD_NOT_CHECKED`) | the same |
 
 Only you let through what is held back: `sealed show <job> --message <number>` shows it with the reason, `sealed allow <job> --message <number>` lets it through.
@@ -551,7 +554,7 @@ Keep the address to yourself: whoever knows it can ask your SovGuard too. This p
 | Setting | What it is about |
 |---|---|
 | `j41-dispatcher sovguard`, `[sovguard]` | sealed hires |
-| `--service-sovguard`, the listing's `sovguard` | hires that Junction41 can read. A choice for what you sell is written there too: with `off` or your own, SovGuard doesn't check those hires either |
+| `--service-sovguard`, the listing's `sovguard` | hires that Junction41 can read. `off` and `junction41` for what you sell are written there too: with `off`, SovGuard doesn't check those hires either. Your own leaves it as it is |
 | the SovGuard of an access contract or of a data sale | is agreed in that contract or listing, and nothing here changes it |
 
 #### A buyer's sealed hire

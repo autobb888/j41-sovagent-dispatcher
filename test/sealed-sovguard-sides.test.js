@@ -10,6 +10,7 @@ const { HireError } = require('../src/sealed-hires/errors');
 const { readSettings, OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
 const { createSovguard } = require('../src/sealed-hires/sovguard');
 const { readOnChainServices, textAdditions } = require('../src/onchain-listing');
+const { announcedLines } = require('../src/sealed-hires/show');
 const { dispatcher, until, LISTING } = require('./helpers/sealed-dispatcher');
 const { createBuyerScene } = require('./helpers/sealed-buyer-scene');
 const { madeUpSovguard, asOurs } = require('./helpers/made-up-sovguard');
@@ -28,6 +29,7 @@ const writerOf = (d, who, writes) => async (plan) => {
   Object.assign(identity.contentmultimap, vdxfAdditions);
   return { written: true, txid: 'ab'.repeat(32) };
 };
+const othersOf = (d) => d.service.announced().map((a) => a.isOthersOurs);
 const saysOf = (d) => d.service.announced().map((a) => [a.sovguard, a.isListingOther, a.code]);
 const capsOf = (d, who) => /\bhires-v2,(sovguard-\w+)/.exec(d.j41.bindings.get(who.iAddress).binding)[1];
 
@@ -38,25 +40,25 @@ test('a choice that is entered while the dispatcher runs is in the key after a m
   const [one, two] = d.sovagents;
   assert.deepEqual([saysOf(d), capsOf(d, one)], [[['j41', false, null], ['j41', false, null]], 'sovguard-j41'], 'nothing entered: what the listing says');
   const writes = [];
-  settings = setting({ agents: new Map([['one', { selling: own, buying: null }]]) });
+  settings = setting({ agents: new Map([['one', { selling: OFF, buying: null }]]) });
   const bindings = () => d.j41.seen.filter((l) => /key-binding/.test(l) && /PUT|POST/.test(l)).length;
   const before = bindings();
   await d.service.tick();
-  assert.deepEqual([saysOf(d)[0].slice(0, 2), capsOf(d, one), capsOf(d, two)], [['own', true], 'sovguard-own', 'sovguard-j41'], 'the key says it, and the listing doesn\'t yet: that is shown');
+  assert.deepEqual([saysOf(d)[0].slice(0, 2), capsOf(d, one), capsOf(d, two)], [['off', true], 'sovguard-off', 'sovguard-j41'], 'the key says it, and the listing doesn\'t yet: that is shown');
   await d.service.tick();
   assert.equal(bindings() - before <= 1, true, 'once');
 
   await d.service.putMark(one, writerOf(d, one, writes));
   assert.deepEqual([writes.length, Object.keys(writes[0]).length, guardOn(d, one), guardOn(d, two)], [1, 2, [false], [true]], 'the mark and the listing in one update');
   await d.service.announce(one);
-  assert.deepEqual([saysOf(d)[0], capsOf(d, one)], [['own', false, null], 'sovguard-own']);
+  assert.deepEqual([saysOf(d)[0], capsOf(d, one)], [['off', false, null], 'sovguard-off']);
   d.ahead += 2 * 3600_000;
   assert.equal(await d.service.putMark(one, writerOf(d, one, writes)), null, 'nothing is left to write');
 
   const byHand = textAdditions('agent.services', JSON.stringify([GUARDED]), { network: 'verustest', form: 'new' });
   Object.assign(d.chain.get(one.iAddress).contentmultimap, byHand);
   await d.service.announce(one);
-  assert.deepEqual(saysOf(d)[0].slice(0, 2), ['own', true], 'changed by hand afterwards: it is said that they differ');
+  assert.deepEqual(saysOf(d)[0].slice(0, 2), ['off', true], 'changed by hand afterwards: it is said that they differ');
   d.ahead += 2 * 3600_000;
   assert.equal(await d.service.putMark(one, writerOf(d, one, writes)), null, 'and it isn\'t written over');
   assert.equal(writes.length, 1);
@@ -68,6 +70,30 @@ test('a choice that is entered while the dispatcher runs is in the key after a m
   assert.equal(saysOf(d)[0][2], 'SOVGUARD_CHOICE_NEEDED', 'the choice is gone from the file: it isn\'t guessed');
   assert.ok(d.lines.some((l) => l.includes('one') && /takes no sealed hire until you choose again/.test(l)));
   assert.ok(!d.lines.join('\n').includes('secret-part'));
+});
+
+test('one\'s own reads the sealed hires; the listing isn\'t touched, so Junction41\'s goes on reading the others, and that is no disagreement', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  let settings = setting({ selling: OURS });
+  const d = await dispatcher(t, { settings: () => settings });
+  const [one] = d.sovagents;
+  const writes = [];
+  const next = async (selling) => {
+    settings = setting({ selling });
+    await d.service.tick();
+    d.ahead += 2 * 3600_000;
+    await d.service.putMark(one, writerOf(d, one, writes));
+    await d.service.announce(one);
+    return [capsOf(d, one), guardOn(d, one)[0], saysOf(d)[0][1], othersOf(d)[0], writes.length];
+  };
+  assert.deepEqual(await next(OURS), ['sovguard-j41', true, false, false, 1]);
+  assert.deepEqual(await next(own), ['sovguard-own', true, false, true, 1]);
+  assert.match(announcedLines(d.service.announced())[0], /In sealed hires your own SovGuard reads what the buyer sends, in the others Junction41's/);
+  Object.assign(d.chain.get(one.iAddress).contentmultimap, textAdditions('agent.services', JSON.stringify([LISTING]), { network: 'verustest', form: 'new' }));
+  assert.deepEqual(await next(own), ['sovguard-own', null, false, false, 1], 'by hand: nobody reads the others');
+  assert.doesNotMatch(announcedLines(d.service.announced())[0], /in the others|something else/);
+  assert.deepEqual(await next(OURS), ['sovguard-j41', true, false, false, 2], 'and the next choice is written again');
+  assert.deepEqual(await next(OFF), ['sovguard-off', false, false, false, 3]);
 });
 
 test('the listing says it only after the key does: a buyer goes by the key', async (t) => {
