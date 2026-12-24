@@ -5345,12 +5345,18 @@ program
     if (!sealed && (options.request ?? options.requestId) !== undefined) fail('NOT_SEALED', '--request and --request-id are for a sealed hire. Junction41 can read this one. Nothing was asked for or paid. A request of the seller is paid on the website.');
     const askedAs = sealed && options.requestId ? `extension-${options.requestId}` : undefined;
     let agreed = null;
+    let isSaid = false; // the yes to the request was one to its payment too
     if (options.request !== undefined) {
       const hire = needKeys(sealed);
       await sealed.buyer.catchUp(hire, await sealed.buyer.view(hire));
       const ask = (await sealed.buyer.asks(hire)).find((a) => a.rowId === options.request);
       if (ask && amount !== undefined && Number(ask.amount) !== amount) fail('EXTEND_AMOUNT', `The seller asks for ${ask.amount}, not for ${amount}. Nothing was agreed to.`);
-      if (ask && !ask.code && !options.yes && !await askYes(`Agree to the seller's request for ${ask.amount} ${ask.currency} more? (y/N) `)) { console.log('Cancelled.'); process.exit(0); }
+      if (ask && !ask.code && !options.yes) {
+        isSaid = await askYes(pay
+          ? `Agree to the seller's request, and pay ${ask.amount} ${ask.currency} and the platform fee from your wallet? A payment can't be taken back. (y/N) `
+          : `Agree to the seller's request for ${ask.amount} ${ask.currency} more? Nothing is paid yet. (y/N) `);
+        if (!isSaid) { console.log('Cancelled.'); process.exit(0); }
+      }
       agreed = await sealed.buyer.agree(hire, options.request);
       amount = Number(agreed.amount);
     }
@@ -5380,8 +5386,8 @@ program
         ...opts,
       }),
       say,
-      confirm: ({ amountText, payee }) => askYes(pay
-        ? `Extend job ${jobId} for ${amountText}? If the seller, ${payee.text}, approves, that and the platform fee are paid from your wallet, and a payment can't be taken back. (y/N) `
+      confirm: ({ amountText, payee }) => (isSaid || (agreed && !pay)) || askYes(pay
+        ? agreed ? `The seller asked for ${amountText}, and you agreed. Pay that and the platform fee to ${payee.text} from your wallet? A payment can't be taken back. (y/N) ` : `Extend job ${jobId} for ${amountText}? If the seller, ${payee.text}, approves, that and the platform fee are paid from your wallet, and a payment can't be taken back. (y/N) `
         : `Ask the seller to extend job ${jobId} for ${amountText}? Nothing is paid yet. (y/N) `),
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,

@@ -168,6 +168,27 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
   assert.deepEqual([out.ok, x.broadcasts.length, row.status], [true, 2, 'paid'], JSON.stringify(out));
 });
 
+test('a person says yes once to a request of the seller, and that pays it', async (t) => {
+  const x = await createCliScene(t);
+  const { id, job } = await x.hired();
+  await x.worker.desk.askMore({ id: 'more', amount: 0.5, why: 'It is longer than it seemed.' });
+  const [ask] = (await x.run(['job-chat', 'one', id])).out.state.asks;
+  const row = job.extensions.find((r) => r.id === ask.rowId);
+  const args = ['extend', 'one', id, '--request', ask.rowId];
+  const no = await x.run(args, { typed: 'n\n' });
+  assert.deepEqual([no.status, row.status, x.broadcasts.length], [0, 'pending', 1], no.stdout);
+  // Agreed to, and stopped before the money went: the second time only the money is asked about, and the seller doesn't have to agree to anything.
+  assert.equal((await x.run([...args, '--pay'], { env: { J41_REFUND_COOLDOWN_MS: '60000' } })).out.code, 'SPEND_DENIED');
+  const again = await x.run(args, { typed: 'n\n' });
+  assert.match(again.stdout, /The seller asked for 0\.5, and you agreed\. Pay that and the platform fee to \S.* from your wallet\? A payment can't be taken back\. \(y\/N\)/);
+  assert.deepEqual([row.status, x.broadcasts.length], ['approved', 1]);
+  row.status = 'pending';
+  const yes = await x.run(args, { typed: 'y\n' });
+  assert.match(yes.stdout, /Agree to the seller's request, and pay 0\.5 VRSCTEST and the platform fee from your wallet\? A payment can't be taken back\. \(y\/N\)/);
+  assert.equal(yes.stdout.split('(y/N)').length, 2, `one question: ${yes.stdout}`);
+  assert.deepEqual([yes.status, x.broadcasts.length, row.status], [0, 2, 'paid'], `${yes.stdout}\n${yes.stderr}`);
+});
+
 test('the buyer wants more: the reason goes sealed, and the same request again asks and pays once', async (t) => {
   const x = await createCliScene(t);
   const { id, job } = await x.hired();
