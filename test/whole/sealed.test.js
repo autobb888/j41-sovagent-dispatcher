@@ -16,10 +16,13 @@ const YES = [/\(y\/N\)/, 'y'];
 const NO_RATING = [/Rating 1-5, or press Enter to skip:/, '']; // of a hire that has its work
 /** J41_RIG_FAST=1: the seller's keys have the new names and the mark already, and the large file has 1 MB. */
 const FAST = process.env.J41_RIG_FAST === '1';
+/** J41_RIG_SHORT=1: one answer, no large file and no more money, for a quick look at how a hire ends. */
+const SHORT = process.env.J41_RIG_SHORT === '1';
 const NOBODY = 'No server of Junction41 can read this hire';
 const LONG = 'word '.repeat(4096); // 20 KB
 /** What the seller's model answers, by what it is asked for. */
 const ANSWERS = { short: 'Friday is fine.', five: LONG.slice(0, 5000), long: LONG, longer: LONG.repeat(4).slice(0, 70_000), lines: 'a line\n'.repeat(3000), japanese: '金曜日で大丈夫です。'.repeat(700) };
+if (SHORT) for (const k of Object.keys(ANSWERS)) if (k !== 'short') delete ANSWERS[k];
 /** What a person at the website or at Junction41 may still find of a sealed hire: nothing of these. */
 const HAS_WORDS = (at) => /\/(sealed-hires|incoming|work2?|again|ask\.txt|h)(\/|$)/.test(at);
 
@@ -121,7 +124,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   words.whole('a file', big);
   const fileName = `${w('the name of a file')}.pdf`;
   words.whole('the name of a file', fileName);
-  await step('a file of 100 MB', async () => {
+  if (!SHORT) await step('a file of 100 MB', async () => {
     fs.writeFileSync(path.join(buyer.home, fileName), big);
     await types(buyer, chat(` --file ${fileName}`), new RegExp(fileName));
     await types(seller, 'j41-dispatcher sealed list', new RegExp(`${job} +agent=sue +sealed .*\\(${inList}\\)`));
@@ -131,7 +134,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     const got = fs.readdirSync(path.join(seller.home, 'incoming'), { recursive: true }).map(String).find((f) => f.endsWith(fileName));
     assert.ok(fs.readFileSync(path.join(seller.home, 'incoming', got)).equals(big), 'the same bytes');
   });
-  await step('the buyer wants more', async () => {
+  if (!SHORT) await step('the buyer wants more', async () => {
     put(buyer, 'why.txt', `Two more letters. ${w('why more is wanted')}\n`);
     const more = `j41-dispatcher extend ben ${job} --amount 0.5 --reason-file why.txt`;
     for (let i = 0; ; i++) {
@@ -146,7 +149,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
       await rest(10_000);
     }
   });
-  await step('the seller wants more', async () => {
+  if (!SHORT) await step('the seller wants more', async () => {
     model.tokens = 90_000;
     put(buyer, 'question.txt', 'Please answer short, once more.\n');
     await types(buyer, chat(' --message-file question.txt'), /once more/);
@@ -188,12 +191,6 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await types(seller, `j41-dispatcher sealed show ${job}`, /Half of it is missing\./);
     await types(seller, `j41-dispatcher respond-dispute ${job} --agent sue --action refund --refund-percent 50 --message "Half of it was missing. ${w('the answer to the dispute')}"`, /./, [YES]);
     await inspect(/The seller's answer to your dispute: 50 % of the money back\./);
-    const list = await look('j41-dispatcher refunds', new RegExp(job), 400_000, seller); // the running dispatcher looks every 5 minutes
-    assert.doesNotMatch(list, /HELD/);
-    const [, id] = /(\S*[0-9a-f]{8}-[0-9a-f-]{27}\S*)/.exec(list.slice(list.indexOf(job) - 200));
-    said(seller, 'the id of the refund', id);
-    await types(seller, `j41-dispatcher refunds approve ${id}`, /./, [YES]);
-    await inspect(/refund_txid[^\n]*[0-9a-f]{64}/);
   });
 
   // A second hire that ends well.
@@ -210,6 +207,18 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await types(buyer, `j41-dispatcher review ben ${second} --private-note-file note.txt`, /✅ Your private note is with the seller\. Nobody else can read it\./, [YES]);
     await look(`j41-dispatcher sealed show ${second}`, /You were quick\./, 120_000, seller);
     await types(buyer, 'j41-dispatcher inspect ben --orders', [new RegExp(`${job} .* 1 VRSCTEST`), new RegExp(`${second} `)]);
+  });
+  // Meanwhile the seller's program has seen what they promised: it looks every 5 minutes.
+  await step('half of it goes back', async () => {
+    const list = await look('j41-dispatcher refunds', new RegExp(job.slice(0, 8)), 400_000, seller);
+    assert.match(list, new RegExp(`${job.slice(0, 10)} +sue +[\\d.]+ VRSCTEST +pending_approval`));
+    await until('the refund to go out', async () => {
+      const line = `j41-dispatcher refunds approve ${job.slice(0, 8)}`;
+      const is = await seller.types(line, [YES], { mayAsk: true });
+      said(seller, line, is.out, is.code);
+      return /txid|refunded|sent/i.test(is.out) && !/HELD/.test(is.out);
+    }, 300_000);
+    await inspect(/refund_txid[^\n]*[0-9a-f]{64}/);
   });
   if (guard) console.log(`# held back and let through: ${JSON.stringify(held, null, 1)}`);
   return { rig, model, words, seller, buyer, job, second, guard, held };
