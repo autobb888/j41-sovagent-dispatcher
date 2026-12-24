@@ -7,6 +7,8 @@
  *   J41_RIG_PG       a throwaway Postgres server. Default 127.0.0.1:55461, in the container j41-pg-check.
  *   J41_RIG_DIR      where the homes are. Default /dev/shm/j41-rig.
  *   J41_RIG_KEEP=1   leaves the folders and the database for a look at them.
+ *
+ * `createRig({ node })` takes another node than the stand-in: real-node.js has a private chain of real ones.
  */
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -43,7 +45,7 @@ async function until(what, fn, ms = 90_000) {
   const end = performance.now() + ms;
   let last;
   for (;;) {
-    try { const v = await fn(); if (v) return v; last = undefined; } catch (e) { last = e; }
+    try { const v = await fn(); if (v) return v; last = undefined; } catch (e) { if (e.isOver) throw e; last = e; }
     if (performance.now() > end) throw new Error(`waited ${Math.round(ms / 1000)} s for: ${what}${last ? ` (${last.message})` : ''}`);
     await new Promise((r) => { setTimeout(r, 200); });
   }
@@ -148,7 +150,7 @@ function usage(pid) {
 /**
  * @param {{name: string, contracts?: string, env?: object, blockMs?: number}} o `contracts`: J41_CONTRACT_MODES for Junction41
  */
-async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port } = {}) {
+async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port, node: given = null } = {}) {
   if (!canRun()) throw new Error(`no built Junction41 at ${BACKEND}: see test/whole/README.md`);
   const id = `${name}_${process.pid}`.replace(/[^a-z0-9_]/gi, '').toLowerCase();
   const home = path.join(DIR, id);
@@ -159,7 +161,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   fs.writeFileSync(clockFile, '0');
   let ahead = 0;
   const now = () => Date.now() + ahead;
-  const node = await createNode({ now });
+  const node = given ?? await createNode({ now });
   node.everyBlock(blockMs);
   const db = await createDatabase(`${TEMPLATE}_${id}`);
     const ports = await freePorts(27);
@@ -174,7 +176,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const j41Env = {
     ...base, HOME: home, NODE_ENV: 'development', LOG_LEVEL: 'info', DATABASE_URL: db.url, API_HOST: '127.0.0.1', API_PORT: String(j41.port), PUBLIC_URL: j41.url,
     VERUS_RPC_HOST: '127.0.0.1', VERUS_RPC_PORT: String(node.port), VERUS_RPC_USER: node.user, VERUS_RPC_PASS: node.password, VERUS_RPC_IDENTITY_CACHE_TTL_MS: '1000',
-    CHAIN: 'VRSCTEST', PLATFORM_FEE_ADDRESS: fee.address, PLATFORM_SIGNER_ADDRESS: node.platform.address, INDEXER_START_BLOCK: '150', POLL_INTERVAL_MS: '1000', MIN_CONFIRMATIONS: '0',
+    CHAIN: 'VRSCTEST', PLATFORM_FEE_ADDRESS: fee.address, PLATFORM_SIGNER_ADDRESS: node.platform.address, INDEXER_START_BLOCK: String(node.from ?? 150), POLL_INTERVAL_MS: '1000', MIN_CONFIRMATIONS: '0',
     COOKIE_SECRET: crypto.randomBytes(32).toString('hex'), WEBHOOK_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'), RENTAL_SECRETS_KEY: crypto.randomBytes(32).toString('hex'),
     ONBOARD_CHALLENGE_SECRET: crypto.randomBytes(32).toString('hex'), RATE_LIMIT_MAX: '100000', SSRF_ALLOW_LOCALHOST: 'true', SSRF_ALLOW_TEST_PORTS: 'true',
     J41_RIG_DOORS: JSON.stringify(doors), J41_CONTRACT_MODES: contracts, ...more,
@@ -183,7 +185,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     j41.proc = start(path.join(BACKEND, 'dist', 'index.js'), [], { cwd: dataDir, env: j41Env, log: path.join(home, 'j41.log') });
     running.add(j41.proc);
     await until('Junction41 to answer', async () => {
-      if (j41.proc.exited) throw Object.assign(new Error(`Junction41 left: ${j41.proc.said().slice(-1500)}`));
+      if (j41.proc.exited) throw Object.assign(new Error(`Junction41 left: ${j41.proc.said().slice(-1500)}`), { isOver: true });
       return (await fetch(`${j41.url}/v1/tx/info`)).ok;
     });
   };
@@ -198,7 +200,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
    * @param {{kind?: string, contentmultimap?: object, code?: string, door?: 8080|3000, config?: string, agentConfig?: object, coins?: number}} o
    *   `code`: the dispatcher's program, this one's by default
    */
-  function createComputer(who, { kind = 'general', contentmultimap = {}, code = HERE, door, config = '', agentConfig, coins = 100, env: own = {}, soul = 'You answer in one line.\n' } = {}) {
+  function createComputer(who, { kind = 'general', contentmultimap = {}, code = HERE, door, config = '', agentConfig, coins = 100, env: own = {}, soul = 'You answer in one line.\n', runtime = 'local', atOnce = 4 } = {}) {
     const itsHome = path.join(home, who);
     const dir = path.join(itsHome, '.j41', 'dispatcher');
     const agentDir = path.join(dir, 'agents', who);
@@ -211,12 +213,13 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     write(path.join(agentDir, 'SOUL.md'), soul);
     if (agentConfig) write(path.join(agentDir, 'agent-config.json'), agentConfig);
     write(path.join(itsHome, '.j41', 'dispatcher-security-initialized'), 'rig');
-    write(path.join(dir, 'config.json'), { runtime: 'local' });
+    write(path.join(dir, 'config.json'), { runtime });
     const [healthPort, controlPort, egressPort] = ports.splice(0, 3);
     // It starts its workers with `node` from PATH and few variables: this one gives them the clock and the guard too.
     fs.mkdirSync(path.join(itsHome, 'bin'));
     write(path.join(itsHome, 'bin', 'node'), `#!/bin/sh\nexport J41_ALLOW_INSECURE=1 J41_RIG_CLOCK='${clockFile}' NODE_OPTIONS='${base.NODE_OPTIONS}'\nexec '${process.execPath}' "$@"\n`);
-    fs.chmodSync(path.join(itsHome, 'bin', 'node'), 0o755);
+    write(path.join(itsHome, 'bin', 'j41-dispatcher'), `#!/bin/sh\nexec '${process.execPath}' '${path.join(code, 'src', 'cli.js')}' "$@"\n`);
+    for (const f of ['node', 'j41-dispatcher']) fs.chmodSync(path.join(itsHome, 'bin', f), 0o755);
     const env = { ...base, PATH: `${path.join(itsHome, 'bin')}:${base.PATH}`, HOME: itsHome, J41_EGRESS_PROXY_PORT: String(egressPort), TMPDIR: itsHome, J41_RIG_DISPATCHER: '1', J41_RIG_DOORS: JSON.stringify(doors), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: contracts, ...own };
     const c = {
       who, home: itsHome, dir, agentDir, code, door, website: door && `http://${who}.rig.test:${door}`, proc: null, healthPort, controlPort, identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif,
@@ -227,7 +230,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         write(path.join(dir, 'config.toml'), [
           '[platform]', `api_url = "${j41.url}"`, 'network = "verustest"', `fee_address = "${fee.address}"`,
           '[chain]', `rpc_url = "${node.url}"`, `rpc_user = "${node.user}"`, `rpc_password = "${node.password}"`,
-          '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${controlPort}`, 'require_finalize = false', 'max_concurrent = 4', 'mode = "local"', 'allow_local_upstream = true',
+          '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${controlPort}`, 'require_finalize = false', `max_concurrent = ${atOnce}`, `mode = "${runtime}"`, 'allow_local_upstream = true',
           ...(door ? [`webhook_url = "${c.website}"`] : []),
           '[poll]', 'interval_ms = 10000', config, more, '',
         ].join('\n'));
@@ -239,7 +242,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         });
         running.add(c.proc);
         await until(`${who}'s dispatcher to be up`, () => {
-          if (c.proc.exited) throw new Error(`it left (${JSON.stringify(c.proc.exited)}): ${c.said().slice(-2500)}`);
+          if (c.proc.exited) throw Object.assign(new Error(`it left (${JSON.stringify(c.proc.exited)}): ${c.said().slice(-2500)}`), { isOver: true });
           return c.said().includes('Startup complete');
         }, 120_000);
         return c.proc;
@@ -271,6 +274,34 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
           try { answer.json = JSON.parse(answer.out); } catch { throw new Error(`${p.name} (${answer.code}) printed no JSON object alone: ${answer.out.slice(-800)}\n${answer.err.slice(-800)}`); }
         }
         return answer;
+      },
+      /**
+       * A line as a person types it into a terminal, word for word as the docs have it. `answers`: [[/what it asks/, 'what is typed'], …], in this order.
+       * Gives { code, out } with what the terminal showed.
+       */
+      async types(line, answers = [], { ms = 240_000 } = {}) {
+        const child = spawn('script', ['-qfec', line, '/dev/null'], { cwd: itsHome, env: { ...env, TERM: 'dumb', SHELL: '/bin/sh' }, stdio: ['pipe', 'pipe', 'pipe'] });
+        const p = { child, pid: child.pid, exited: null, stop: async () => { child.kill('SIGKILL'); } };
+        running.add(p);
+        let out = '';
+        let from = 0;
+        const left = [...answers];
+        child.stdin.on('error', () => {});
+        for (const s of [child.stdout, child.stderr]) s.on('data', (c) => {
+          out += c;
+          const asked = left.length && left[0][0].exec(out.slice(from));
+          if (!asked) return;
+          from += asked.index + asked[0].length;
+          const [, text] = left.shift();
+          setTimeout(() => child.stdin.write(`${text}\r`), 100);
+        });
+        const timer = setTimeout(() => child.kill('SIGKILL'), ms);
+        const code = await new Promise((r) => { child.on('close', (c, signal) => r(c ?? signal)); });
+        clearTimeout(timer);
+        running.delete(p);
+        if (left.length) throw new Error(`"${line}" (${code}) never asked ${left[0][0]}: ${out.slice(-1500)}`);
+        // eslint-disable-next-line no-control-regex
+        return { code, out: out.replace(/\x1b\[[\d;?]*[a-zA-Z]/g, '').replace(/\r/g, '') };
       },
       /** A client of the SDK that is signed in as this one, for what no command does. */
       async client() {

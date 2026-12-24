@@ -10,7 +10,8 @@
  *    says where those lead, and each run has doors of its own.
  *  - A seller who cheats (cheat.js), for as long as `cheat` is in their home.
  *  - With J41_RIG_OPENER=1, a buyer's dispatcher that is killed while it opens data (opener.js).
- *  - The dispatcher asks neither Docker nor secure-setup, which would look at this computer and change it.
+ *  - The dispatcher asks neither Docker nor secure-setup, which would look at this computer and change it. With J41_RIG_DOCKER=1 it
+ *    has Docker, for a run whose jobs are in real containers.
  */
 const fs = require('node:fs');
 const http = require('node:http');
@@ -89,10 +90,10 @@ if (process.env.J41_RIG_DISPATCHER) {
   const fine = { success: true, passed: true, score: 10, mode: 'rig', log: [], checks: [] };
   Module._load = function rigLoad(request, parent, isMain) {
     if (request === '@junction41/secure-setup') return { setup: async () => fine, quickCheck: async () => fine };
-    if (request === 'dockerode') return function Docker() { throw new Error('the rig has no Docker'); };
+    if (request === 'dockerode' && !process.env.J41_RIG_DOCKER) return function Docker() { throw new Error('the rig has no Docker'); };
     const loaded = opener(request, load.call(this, request, parent, isMain));
     if (request === 'node:worker_threads') return { ...loaded, Worker: CheatingWorker };
-    if (request !== 'child_process' && request !== 'node:child_process') return loaded;
+    if (process.env.J41_RIG_DOCKER || (request !== 'child_process' && request !== 'node:child_process')) return loaded;
     return { ...loaded, execFileSync: (file, ...rest) => (file === 'docker' ? '127.0.0.1\n' : loaded.execFileSync(file, ...rest)) };
   };
 }

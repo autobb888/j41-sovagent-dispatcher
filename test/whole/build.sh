@@ -10,6 +10,6 @@ rm -rf "$to"
 mkdir -p "$to"
 git -C "$source" archive "$at" | tar x -C "$to"
 ln -s "$source/node_modules" "$to/node_modules"
-(cd "$to" && node node_modules/typescript/bin/tsc -p .)
+(cd "$to" && npm run --silent build)
 echo "$at" > "$to/.rig-commit"
 echo "$to is $at"
