@@ -161,7 +161,7 @@ function createSteps({ client, sign, book, now, more = () => ({}) }) {
       }
       let manifest = null;
       if (files?.length) {
-        const sent = await hire.sendFiles({ id: `${id}-files`, files });
+        const sent = await hire.sendFiles({ id: `${id}-files`, files, isOne: true });
         if (!sent.sent) return later(sent.why, sent.laterMs);
         manifest = sent.hash;
       }

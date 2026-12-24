@@ -26,11 +26,13 @@ const NETWORK = 'verustest';
 const KEY = 'RHseller11111111111111111111111111';
 const LISTING = { name: 'translate', description: 'Translates texts.', price: '1', currency: 'VRSCTEST', status: 'active', paymentTerms: 'prepay', serviceType: 'agent' };
 
-/** An identity with these listings, as the chain has it. */
-function identityOf(services, { iAddress = SELLER, more = {} } = {}) {
+const MARKED = textAdditions('listing.sealkeys', 'hires-v2', { network: NETWORK, form: 'new' });
+
+/** An identity with these listings, as the chain has it. `isMarked`: also with the mark that says that it takes sealed hires. */
+function identityOf(services, { iAddress = SELLER, more = {}, isMarked = true } = {}) {
   return {
     identityaddress: iAddress, name: 'seller', flags: 0, minimumsignatures: 1, primaryaddresses: [KEY],
-    contentmultimap: { ...textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' }), ...more },
+    contentmultimap: { ...textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' }), ...(isMarked ? MARKED : {}), ...more },
   };
 }
 

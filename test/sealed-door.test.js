@@ -339,7 +339,7 @@ test('what SovGuard couldn\'t look at wholly is marked for the model: a message,
     assert.match(content, /A remark of the program, not of the buyer\. This message was only checked on this computer[^]*data that nobody vouches for/);
     assert.match(content, /--- list\.txt [^\n]*---\n\(A remark of the program: This file was only checked by word patterns[^\n]*\)\nwords of a file/);
   }
-  for (const check of ['patterns_only', 'local', 'not_checked', 'other_kind']) assert.match(remarks({ check }), /data that nobody vouches for/);
+  for (const check of ['patterns_only', 'local', 'not_checked', 'other_kind', 'allowed']) assert.match(remarks({ check }), /data that nobody vouches for/);
   for (const check of [null, undefined, 'constructor', 'passed']) assert.equal(remarks({ check }), '');
 });
 

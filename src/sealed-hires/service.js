@@ -96,7 +96,7 @@ function createSealedService({
       hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
-    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, tried: { due: null, until: 0 } };
+    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, markAt: 0, tried: { due: null, until: 0 } };
   }
 
   /**
@@ -171,6 +171,13 @@ function createSealedService({
     return kind && kind === p.announcer.said() && kind !== p.said.written() ? kind : null;
   }
 
+  /** The mark isn't there yet: looked for every minute once it was written from here, else every three, because another program may write it. */
+  function isMarkDue(p) {
+    if (p.announcer.state().code !== 'MARK_WAITS' || p.markAt > now()) return false;
+    p.markAt = now() + (p.isMarked ? 0 : 3 * 60_000);
+    return true;
+  }
+
   const rows = () => [...parts.values()].flatMap((p) => p.seller.list().map((h) => shown(p, h)));
 
   return {
@@ -212,9 +219,9 @@ function createSealedService({
       return true;
     },
 
-    /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once. */
+    /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once, and so is the mark that has come. */
     async tick() {
-      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale()).map((p) => this.announce(p.agentInfo))]);
+      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale() || isMarkDue(p)).map((p) => this.announce(p.agentInfo))]);
     },
     /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. */
     async announce(agentInfo = null) {
@@ -230,7 +237,9 @@ function createSealedService({
      */
     async putMark(agentInfo, write) {
       const p = parts.get(agentInfo.id);
-      if (!p || !p.announcer.state().isAnnounced) return null;
+      if (!p || !(p.announcer.state().isAnnounced || p.announcer.state().code === 'MARK_WAITS')) return null;
+      // A write that never got onto the chain is made once more after an hour.
+      if (p.isMarked && p.announcer.state().code === 'MARK_WAITS' && p.tried.until <= now()) p.isMarked = false;
       const kind = dueInListing(p);
       const due = `${p.isMarked ? '' : 'mark'} ${kind ?? ''}`;
       if (due === ' ' || (p.tried.due === due && p.tried.until > now())) return null;
@@ -250,11 +259,7 @@ function createSealedService({
         p.published.forget();
       }
       if (written && listing?.additions) log(`[Sealed hire] ${agentInfo.id}: its listing says ${kind === 'j41' ? 'that Junction41\'s SovGuard reads what buyers send' : 'no to Junction41\'s SovGuard'}, as you chose. It is on its way to the chain (${txid}).`);
-      if (why && !p.isMarkTold) {
-        p.isMarkTold = true;
-        log(`[Sealed hire] ${agentInfo.id} can't carry the mark for sealed hires on the chain: its keys still have the old names. Run: j41-dispatcher keys move ${agentInfo.id}`);
-      }
-      if (written && !p.isMarked && !why) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}).`);
+      if (written && !p.isMarked && !why) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}). Once it is there, sealed hires are taken.`);
       if (written && !why) p.isMarked = true; // once in a run, whatever the chain is read as afterwards: each one costs
       return written ? txid : null;
     },

@@ -107,7 +107,7 @@ function createReceiver(h, { say, flush, close }) {
     }
 
     const { kind } = m;
-    const { no, isUnsure = false, check = null } = isAllowed ? {} : await lookedAt(h.lookAt, askAbout(h.about(), m));
+    const { no, isUnsure = false, check = null } = isAllowed ? { check: 'allowed' } : await lookedAt(h.lookAt, askAbout(h.about(), m));
     if (no?.code === 'SOVGUARD_NOT_CHECKED') return stay(entry, no.code, { ...no, hash, kind });
     if (no) {
       await goOn(entry, isLate, async (frames, notes) => {

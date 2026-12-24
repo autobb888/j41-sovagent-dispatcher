@@ -132,14 +132,75 @@ test('one that never works is given up after a few rounds, and kept for later', 
   assert.deepEqual(await w.seller.push(), { code: null });
 });
 
+test('before the hire is paid a file is kept, holds up nothing, and goes once it is', async (t) => {
+  const w = await setUp(t);
+  w.job.status = 'accepted';
+  const now = await w.buyer.sendFiles({ id: 'f', files: [w.file('a.txt', 'one')] });
+  assert.deepEqual([now.sent, now.code, now.why, now.isRefused], [false, 'HIRE_NOT_SENT_YET', 'HIRE_NOT_PAID', false]);
+  assert.equal(w.j41.hits.filter(isUpload).length, 0);
+  assert.equal((await w.buyer.say({ id: 'c', kind: 'chat', text: 'It comes once I have paid.' })).sent, true);
+  const again = await w.buyer.push();
+  assert.deepEqual([again.code, again.isRefused, again.laterMs], ['HIRE_NOT_PAID', false, 60_000]);
+  w.job.status = 'in_progress';
+  assert.deepEqual(await w.buyer.push(), { code: null });
+  assert.equal([...w.job.files.values()].filter((f) => f.complete).length, 1);
+  assert.deepEqual(inUp(w.buyer), []);
+});
+
+test('more names than one message holds go as several messages, in their order; for a delivery they are refused before anything is sealed', async (t) => {
+  const w = await setUp(t);
+  // Names of 200 letters that take three bytes each: about twenty of them fill a message.
+  const files = Array.from({ length: 45 }, (_, i) => w.file(`${i}`, `${i}`, `${i}-${'の'.repeat(75)}.txt`));
+  const sent = await w.seller.sendFiles({ id: 'f', files });
+  assert.equal(sent.sent, true);
+  const got = reader();
+  await w.buyer.receive(got);
+  const lists = got.messages.filter((m) => m.kind === 'file');
+  assert.ok(lists.length > 1, `${lists.length} messages`);
+  assert.deepEqual(lists.flatMap((m) => m.files.map((f) => f.name)), files.map((f) => f.name));
+  assert.deepEqual(await w.seller.sendFiles({ id: 'f', files }), sent, 'the same again sends nothing');
+  w.j41.hits.length = 0;
+  await assert.rejects(w.seller.sendFiles({ id: 'd', files, isOne: true }), isCode('HIRE_FILES_TOO_MANY'));
+  await assert.rejects(w.seller.sendFiles({ id: 'x', files: Array.from({ length: 51 }, (_, i) => w.file(`${i}`)) }), isCode('FILES_FULL'));
+  assert.deepEqual([w.j41.hits.length, inUp(w.seller)], [0, []]);
+});
+
+test('files that can\'t go any more hold up neither the other files nor the messages', async (t) => {
+  const w = await setUp(t);
+  w.job.status = 'accepted';
+  const lost = w.file('lost.txt');
+  await w.seller.sendFiles({ id: 'a', files: [lost] });
+  await w.seller.sendFiles({ id: 'b', files: [w.file('good.txt', 'good')] });
+  // The sealed copy of the first and the file itself are both gone.
+  const up = path.join(w.seller.dir, 'up');
+  const list = path.join(up, `${crypto.createHash('sha256').update('a').digest('hex').slice(0, 32)}.json`);
+  const stored = w.seller.decrypted(JSON.parse(fs.readFileSync(list, 'utf8')).encrypted).files[0].sealed.stored;
+  fs.rmSync(path.join(up, stored));
+  fs.rmSync(lost.path);
+  w.j41.lie.answer = ({ path: at, method, stage }) => (at.endsWith('/frames') && method === 'POST' && stage === 'before' ? { status: 503, code: 'BUSY', message: 'x' } : undefined);
+  await w.seller.say({ id: 'c', kind: 'chat', text: 'words' }).catch(() => {});
+  w.j41.lie.answer = null;
+  w.job.status = 'in_progress';
+  const now = await w.seller.push();
+  assert.equal(now.code, 'HIRE_SOURCE');
+  const got = reader();
+  await w.buyer.receive(got);
+  assert.deepEqual(got.messages.map((m) => m.text || m.files.map((f) => f.name).join()).sort(), ['good.txt', 'words']);
+});
+
 test('no room for all of them: none is sent, and what was announced makes room again', async (t) => {
   const w = await setUp(t);
-  for (let i = 0; i < 48; i++) w.job.files.set(`${i}`.padStart(32, '0'), { stored: `${i}`.padStart(32, '0'), bytes: 10, sha256: 'x', by: 'other', complete: true, parts: new Map() });
+  const has = (by, from, to) => { for (let i = from; i < to; i++) w.job.files.set(`${i}`.padStart(32, '0'), { stored: `${i}`.padStart(32, '0'), bytes: 10, sha256: 'x', by, complete: true, parts: new Map() }); };
+  has(w.job.buyer, 0, 48);
+  assert.equal((await w.seller.sendFiles({ id: 'e', files: [w.file('a'), w.file('b'), w.file('c')] })).sent, true, 'the other side has room of its own');
+  w.job.files.clear();
+  w.j41.hits.length = 0;
+  has(w.job.seller, 0, 48);
   await assert.rejects(w.seller.sendFiles({ id: 'f', files: [w.file('a'), w.file('b'), w.file('c')] }), isCode('FILES_FULL'));
   assert.equal(w.job.files.size, 48);
   assert.equal(w.j41.hits.filter(isUpload).length, 0);
   assert.deepEqual(inUp(w.seller), []);
-  assert.equal((await w.buyer.history()).entries.length, 0);
+  assert.equal((await w.buyer.history()).entries.length, 1);
   w.job.files.clear();
   w.job.status = 'completed';
   await assert.rejects(w.seller.sendFiles({ id: 'g', files: [w.file('a')] }), isCode('JOB_CLOSED'));

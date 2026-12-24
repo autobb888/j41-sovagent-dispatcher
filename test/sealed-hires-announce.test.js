@@ -107,8 +107,8 @@ test('a binding of another dispatcher that has run out is no obstacle', async (t
 test('the mark on the chain: once, with the next write, and not on an identity with the old names', async (t) => {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mark-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const data = { identity: identityOf([LISTING]) };
-  assert.equal(dueWith(data, { dir }), null, 'nothing is announced from here');
+  const data = { identity: identityOf([LISTING], { isMarked: false }) };
+  assert.equal(dueWith(data, { dir }), null, 'nobody here needs it');
   noteAnnounced(SELLER, true, { dir });
   const [[key, [value]]] = Object.entries(dueWith(data, { dir }));
   assert.equal(key, 'iHsyczvMtUT9guc7KRZW7DLQhsJXaydetn', 'listing.sealkeys');
@@ -120,4 +120,41 @@ test('the mark on the chain: once, with the next write, and not on an identity w
   const old = { identity: { ...data.identity, contentmultimap: textAdditions('agent.services', JSON.stringify([LISTING]), { network: 'verustest', form: 'before' }) } };
   assert.deepEqual(markFor(old), { why: 'KEY_NAMES_OLD', additions: null });
   assert.ok(signedBy);
+});
+
+test('no key goes to Junction41 before the mark is on the chain, and nobody is told that sealed hires are taken', async (t) => {
+  const s = await createSellerScene(t);
+  await s.program.stop();
+  s.j41.bindings.clear();
+  s.lines.length = 0;
+  const show = (o) => { const is = identityOf([LISTING], o); s.chain[SELLER] = is; s.j41.identities.set(SELLER, is); s.pass(61_000); };
+  show({ isMarked: false });
+  await s.restart();
+  assert.deepEqual([await s.program.announcer.tick(), s.j41.bindings.size], [{ isAnnounced: false, code: 'MARK_WAITS' }, 0]);
+  assert.match(s.lines.join('\n'), /takes no sealed hires yet\. Buyers go by a mark on the chain[^]*The dispatcher writes it by itself/);
+  assert.doesNotMatch(s.lines.join('\n'), /takes sealed hires\. /);
+
+  // Access contracts go on meanwhile, with a key that says nothing of sealed hires.
+  s.o.needsContracts = () => true;
+  await s.restart();
+  await s.program.announcer.tick();
+  assert.equal(capsOf(s), 'seal-v2');
+
+  show({});
+  assert.deepEqual(await s.program.announcer.tick(), { isAnnounced: true, code: null });
+  assert.match(capsOf(s), /hires-v2/);
+  assert.match(s.lines.join('\n'), /takes sealed hires\. No SovGuard reads what buyers send it/);
+});
+
+test('an identity with the old names of the keys announces nothing sealed, and hears what to do', async (t) => {
+  const { textAdditions } = require('../src/onchain-listing');
+  const s = await createSellerScene(t);
+  await s.program.stop();
+  s.j41.bindings.clear();
+  const is = { ...identityOf([LISTING]), contentmultimap: textAdditions('agent.services', JSON.stringify([LISTING]), { network: 'verustest', form: 'before' }) };
+  s.chain[SELLER] = is;
+  s.j41.identities.set(SELLER, is);
+  await s.restart();
+  assert.deepEqual([await s.program.announcer.tick(), s.j41.bindings.size], [{ isAnnounced: false, code: 'KEY_NAMES_OLD' }, 0]);
+  assert.match(s.lines.join('\n'), /j41-dispatcher keys move/);
 });

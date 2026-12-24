@@ -90,43 +90,51 @@ test('the lists say what a person needs, and no word of the order', async (t) =>
   assert.deepEqual(d.service.announced().map((a) => [a.agentId, a.isAnnounced]), [['one', true], ['two', true]], d.lines.join('\n'));
 });
 
-test('the mark goes on the chain once, only for a sovagent that is announced; one with the old key names is told once', async (t) => {
-  const d = await dispatcher(t);
+test('the mark goes on the chain first and once, and sealed hires are taken once it is there; one with the old key names is told once', async (t) => {
+  const d = await dispatcher(t, { isMarked: false });
   const [one, two] = d.sovagents;
+  const codes = () => d.service.announced().map((a) => a.code);
+  assert.deepEqual([codes(), d.j41.bindings.size], [['MARK_WAITS', 'MARK_WAITS'], 0]);
   const writes = [];
-  const write = (identity) => async (plan) => {
-    const { vdxfAdditions } = plan({ identity: identity() });
+  let onChain = {};
+  const own = async (plan) => {
+    const { vdxfAdditions } = plan({ identity: d.chain.get(one.iAddress) });
     if (!vdxfAdditions) return { written: false };
     writes.push(vdxfAdditions);
-    Object.assign(identity().contentmultimap, vdxfAdditions);
+    onChain = vdxfAdditions;
     return { written: true, txid: 'ab'.repeat(32) };
   };
-  const own = write(() => d.chain.get(one.iAddress));
   assert.equal(await d.service.putMark(one, own), 'ab'.repeat(32));
   assert.equal(await d.service.putMark(one, own), null, 'not again within the hour');
-  d.ahead = 61 * 60_000;
-  const [[address]] = Object.entries(writes[0]);
+  await d.service.tick();
+  assert.deepEqual([codes()[0], d.j41.bindings.size], ['MARK_WAITS', 0], 'it is on its way, and nothing is said yet');
+  d.ahead += 61 * 60_000;
+  assert.equal(await d.service.putMark(one, own), 'ab'.repeat(32), 'it never got there: once more');
+  Object.assign(d.chain.get(one.iAddress).contentmultimap, onChain);
+  d.ahead += 61_000;
+  await d.service.tick();
+  assert.deepEqual([codes(), [...d.j41.bindings.keys()]], [[null, 'MARK_WAITS'], [one.iAddress]], 'a minute after it is there');
+  assert.equal(d.lines.filter((l) => l.includes('one takes sealed hires')).length, 1);
+
+  const [address] = Object.keys(onChain);
   const mark = d.chain.get(one.iAddress).contentmultimap[address];
   delete d.chain.get(one.iAddress).contentmultimap[address];
-  assert.equal(await d.service.putMark(one, own), null, 'once in a run, also when the chain doesn\'t show it');
+  d.ahead += 61 * 60_000;
+  assert.equal(await d.service.putMark(one, own), null, 'a chain that doesn\'t show it any more costs no transaction');
   d.chain.get(one.iAddress).contentmultimap[address] = mark;
   await d.service.stop();
   d.service = d.make();
   await d.service.announce();
   assert.equal(await d.service.putMark(one, own), null, 'it is there');
-  assert.equal(writes.length, 1);
-  assert.equal(d.lines.filter((l) => l.includes('is on its way to the chain')).length, 1);
+  assert.equal(writes.length, 2);
 
   d.chain.get(two.iAddress).contentmultimap = textAdditions('agent.services', JSON.stringify([LISTING]), { network: NETWORK, form: 'before' });
-  for (let i = 0; i < 2; i++) { assert.equal(await d.service.putMark(two, write(() => d.chain.get(two.iAddress))), null); d.ahead += 61 * 60_000; }
-  assert.deepEqual([writes.length, d.lines.filter((l) => l.includes('keys move two')).length], [1, 1]);
-
-  d.service.of(one).isMarked = false;
-  d.service.of(one).markAt = 0;
-  delete d.chain.get(one.iAddress).contentmultimap[Object.keys(writes[0])[0]];
-  d.service.of(one).announcer.state = () => ({ isAnnounced: false });
-  assert.equal(await d.service.putMark(one, own), null, 'nothing is announced, so nothing is marked');
-  assert.equal(writes.length, 1);
+  for (let i = 0; i < 2; i++) {
+    d.ahead += 61 * 60_000;
+    await d.service.announce();
+    assert.equal(await d.service.putMark(two, async () => assert.fail('nothing is written')), null);
+  }
+  assert.deepEqual([codes()[1], d.lines.filter((l) => l.includes('keys move')).length], ['KEY_NAMES_OLD', 1]);
 });
 
 test('a paid hire that is held for long turns /health to degraded; one that isn\'t paid doesn\'t', async (t) => {

@@ -4,6 +4,7 @@
  *
  * Up: each file is sealed into the hire's folder, and its key saved, before Junction41 hears of it. So a crash or a broken line
  * costs the part that was under way. Once all are there, their list goes as one message, and the sealed copies are deleted.
+ * Junction41 takes none before the hire is paid: until then they wait here.
  *
  * Down: the sealed bytes come into the hire's folder and go on from where they stopped. They are opened there, to the end,
  * where it shows whether this is the file that was sent; SovGuard looks at it; only then does it get to its place. That
@@ -14,6 +15,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { HIRE_FILE_MAX, HIRE_FILES_MAX, openFileInto, sealedFileSize, sealFile } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { filesFit } = require('../sealed-measure');
 const { cleanUp, flushFolder, ifThere, isMissing, makeFolder } = require('../disk-files');
 const { HireError, codeOf } = require('./errors');
 const { replaceSoon } = require('./folder');
@@ -24,14 +26,26 @@ const { tellLimit } = require('./sovguard-limit');
 const { isOurs } = require('./send');
 
 const STORED = /^[0-9a-f]{32}$/;
-/** For all files of a hire, from both sides, sealed. Junction41 has the same number. */
-const ALL_MAX = 5 * 104_883_224;
+/** For all files that this side sends in a hire, sealed: 250 MB. Junction41 has the same number. */
+const ALL_MAX = 2.5 * 104_883_224;
+/** Until a hire is paid, its files are tried this often. */
+const UNPAID_MS = 60_000;
 /** How often a file is sealed again, or read again from its start, in one go. */
 const ROUNDS = 3;
 /** Junction41 will never take the files of this list. */
-const NEVER = new Set(['FILES_FULL', 'JOB_CLOSED', 'FILE_TOO_LARGE', 'TEXTS_REMOVED']);
+const NEVER = new Set(['FILES_FULL', 'JOB_CLOSED', 'FILE_TOO_LARGE', 'TEXTS_REMOVED', 'HIRE_FILES_TOO_MANY']);
 /** Junction41 has other bytes under this name, or the ones here aren't what was announced: another sealed copy is needed. */
 const SEAL_ANEW = new Set(['FILE_NAME_TAKEN', 'PART_EXISTS', 'FILE_NOT_SEALED', 'PART_LENGTH', 'PART_HASH']);
+
+/** These files as lists of which each fits into one message, in their order. */
+function listsOf(files) {
+  const lists = [[]];
+  for (const f of files) {
+    if (lists.at(-1).length && !filesFit([...lists.at(-1), f])) lists.push([]);
+    lists.at(-1).push(f);
+  }
+  return lists;
+}
 
 const sizeOf = (file) => ifThere(() => fs.statSync(file).size) ?? 0;
 
@@ -67,6 +81,7 @@ async function hashOf(file) {
 function createFiles(h, { say, said, flush }) {
   const up = path.join(h.folder.dir, 'up');
   const down = path.join(h.folder.dir, 'down');
+  let lastAt = 0; // lists go in the order in which they were given
   const recordOf = (id) => path.join(up, `${crypto.createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`);
 
   const save = (record) => replaceSoon(recordOf(record.id), JSON.stringify({ v: 1, encrypted: h.folder.encrypted(record) }));
@@ -169,65 +184,97 @@ function createFiles(h, { say, said, flush }) {
         if (NEVER.has(code)) return giveUp(record, code);
         const isRefused = fateOf(e) !== 'later';
         await h.batch((frames, notes) => h.note(notes, code, { slot: 'up' }));
-        return { id: record.id, hash: null, commit: null, no: null, sent: false, code: 'HIRE_NOT_SENT_YET', why: code, laterMs: waitOf(e), isRefused };
+        return { id: record.id, hash: null, commit: null, no: null, sent: false, code: 'HIRE_NOT_SENT_YET', why: code, laterMs: code === 'HIRE_NOT_PAID' ? UNPAID_MS : waitOf(e), isRefused };
       }
     }
     await h.batch((frames, notes) => clearTrouble(notes, 'up'));
     const list = record.files.map(({ sealed: { stored, key, size, hash, name, type } }) => ({ stored, key, size, hash, name, type }));
-    const now = await say({ id: record.id, kind: 'file', files: list, waitMs });
+    let now;
+    try { now = await say({ id: record.id, kind: 'file', files: list, waitMs }); } catch (e) {
+      if (NEVER.has(codeOf(e))) return giveUp(record, codeOf(e));
+      throw e;
+    }
     forget(record);
     return now;
   }
 
   /**
-   * Sends files and then their list, as one message. The same `id` again goes on where it stopped, also after a crash; then
-   * the files themselves are read again only if one wasn't sealed yet. A delivery names the `hash` that this gives, once `sent` is true.
+   * Sends files and then their list. The same `id` again goes on where it stopped, also after a crash; then the files themselves are
+   * read again only if one wasn't sealed yet. Names that don't fit into one message go in several, each with its files. `isOne`: for a
+   * delivery, which names one list by the `hash` that this gives, once `sent` is true.
    */
-  async function sendFiles({ id, files, waitMs = 5000 }) {
+  async function sendFiles({ id, files, waitMs = 5000, isOne = false }) {
     if (!Array.isArray(files) || files.length === 0) throw new HireError('HIRE_FILE_NONE');
     if (files.length > HIRE_FILES_MAX) throw new HireError('FILES_FULL');
-    const items = files.map(({ path: from, name, type }) => {
-      if (typeof from !== 'string' || !path.isAbsolute(from)) throw new HireError('HIRE_VALUE', { field: 'path' });
-      if (typeof name !== 'string') throw new HireError('HIRE_VALUE', { field: 'name' });
-      return { path: from, name, type: type || 'application/octet-stream', sealed: null };
-    });
+    if (files.some((f) => typeof f?.name !== 'string')) throw new HireError('HIRE_VALUE', { field: 'name' });
+    // Measured before anything is opened, so with the size that takes the most room.
+    const lists = listsOf(files.map(({ path: from, name, type }) => ({ path: from, name, type: type || 'application/octet-stream', size: HIRE_FILE_MAX })));
+    if ((isOne && lists.length > 1) || !lists.every(filesFit)) throw new HireError('HIRE_FILES_TOO_MANY');
+    const parts = lists.map((list, i) => ({
+      id: lists.length === 1 ? id : `${id}-${i + 1}of${lists.length}`,
+      files: list.map(({ path: from, name, type }) => {
+        if (typeof from !== 'string' || !path.isAbsolute(from)) throw new HireError('HIRE_VALUE', { field: 'path' });
+        return { path: from, name, type, sealed: null };
+      }),
+    }));
     if (!h.isAccepted()) throw new HireError('HIRE_NOT_ACCEPTED');
     const letGo = await h.folder.hold('up', { waitMs: Math.max(waitMs, 1000) });
     try {
       makeFolder(up);
       sweepUp();
-      let record = load(recordOf(id));
-      if (record && JSON.stringify(record.files.map((f) => [f.name, f.type])) !== JSON.stringify(items.map((f) => [f.name, f.type]))) throw new HireError('HIRE_ID_USED');
-      if (!record) {
-        const before = await said(id);
-        if (before?.kind === 'file') { await flush({ waitMs }); return await said(id); }
-        if (before) throw new HireError('HIRE_ID_USED');
-        let all = 0;
-        for (const item of items) {
+      const due = [];
+      let all = 0;
+      for (const part of parts) {
+        const record = load(recordOf(part.id));
+        if (record && JSON.stringify(record.files.map((f) => [f.name, f.type])) !== JSON.stringify(part.files.map((f) => [f.name, f.type]))) throw new HireError('HIRE_ID_USED');
+        const before = record ? null : await said(part.id);
+        if (before && before.kind !== 'file') throw new HireError('HIRE_ID_USED');
+        due.push({ id: part.id, record: record ?? (before ? null : { ...part, at: lastAt = Math.max(h.now(), lastAt + 1) }), isNew: !record && !before });
+        for (const item of due.at(-1).isNew ? part.files : []) {
           const { f, size } = await openPlain(item.path);
           await f.close();
           if (size > HIRE_FILE_MAX) throw new HireError('FILE_TOO_LARGE');
           all += sealedFileSize(size);
         }
-        if (all > ALL_MAX) throw new HireError('FILES_FULL');
-        record = { id, files: items };
-        await save(record);
       }
-      return await push(record, waitMs);
+      if (all > ALL_MAX) throw new HireError('FILES_FULL');
+      for (const { record, isNew } of due) if (isNew) await save(record); // all of them, so none is left out when this program ends now
+      let now = null;
+      while (due.length) {
+        const { id: its, record } = due.shift();
+        try { now = record ? await push(record, waitMs) : await flush({ waitMs }).then(() => said(its)); } catch (e) {
+          for (const d of due) if (d.isNew) forget(d.record); // whoever hears of an error doesn't expect that the rest goes later
+          throw e;
+        }
+        if (!now.sent) return now;
+      }
+      return now;
     } finally { letGo(); }
   }
 
-  /** Goes on with all lists that a crash or a broken line left. The code of the first that has to wait, or null. */
+  /**
+   * Goes on with all lists that a crash or a broken line left. The code of the first that has to wait, or null. One that can't go for a
+   * reason of its own, because its file is gone or it will never be taken, holds up nothing else: neither the other lists nor the messages.
+   */
   async function goOn() {
     if (!hasMore()) return { code: null };
     const letGo = await h.folder.hold('up', { waitMs: 100 });
     try {
       sweepUp();
-      for (const name of fs.readdirSync(up)) {
-        const now = name.endsWith('.json') ? await push(load(path.join(up, name)), 5000) : null;
-        if (now && !now.sent) return { code: now.why, laterMs: now.laterMs, isRefused: now.isRefused };
+      let wrong = { code: null };
+      const records = fs.readdirSync(up).filter((n) => n.endsWith('.json')).map((n) => load(path.join(up, n))).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+      for (const record of records) {
+        let now;
+        try { now = await push(record, 5000); } catch (e) {
+          const code = codeOf(e);
+          if (NEVER.has(code)) continue; // given up, and noted
+          await h.batch((frames, notes) => h.note(notes, code, { slot: 'up' }));
+          wrong = { code };
+          continue;
+        }
+        if (!now.sent) return { code: now.why, laterMs: now.laterMs, isRefused: now.isRefused };
       }
-      return { code: null };
+      return wrong;
     } finally { letGo(); }
   }
 
@@ -321,7 +368,7 @@ function createFiles(h, { say, said, flush }) {
       try {
         const { name, type, size, stored } = file;
         const { allowed } = await h.folder.notes();
-        const { no, check = null } = allowed.includes(stored) ? {} : await lookedAt(h.lookAt, { hire: h.about(), what: 'file', name, type, size, read: () => fs.createReadStream(plain) });
+        const { no, check = null } = allowed.includes(stored) ? { check: 'allowed' } : await lookedAt(h.lookAt, { hire: h.about(), what: 'file', name, type, size, read: () => fs.createReadStream(plain) });
         if (no) {
           await h.batch((frames, notes) => {
             const isHeld = no.code !== 'SOVGUARD_NOT_CHECKED';

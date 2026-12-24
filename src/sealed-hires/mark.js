@@ -1,10 +1,11 @@
 'use strict';
 /**
  * The mark on the chain that says of a sovagent that it takes sealed hires: `hires-v2` under `listing.sealkeys`. A buyer who sees
- * it and gets no key for the sovagent knows that somebody holds the key back, and doesn't order in the open instead.
+ * it and gets no key for the sovagent knows that somebody holds the key back, and doesn't order in the open instead. So it comes
+ * first: a sovagent gives its key to Junction41, and says that it takes sealed hires, only once the mark is there (announce.js).
  *
  * It costs a transaction, so it goes along with whatever else is written on the identity (onchain-listing.js: writeIdentityUpdate),
- * in this program or in a command. Only when nothing else is due it goes by itself. Which sovagents have announced it from here
+ * in this program or in a command. Only when nothing else is due it goes by itself. Which sovagents need it from here
  * stands in sealed-announced.json, by their i-address. An identity that still has the old names of the keys can't carry it.
  */
 const fs = require('node:fs');
@@ -25,7 +26,7 @@ function readAnnounced(dir) {
   } catch { return {}; } // then the mark waits for the next announcement
 }
 
-/** This sovagent's signed key says that it takes sealed hires, or doesn't any more. */
+/** This sovagent takes sealed hires from here, or will once the mark is there; or it doesn't any more. */
 function noteAnnounced(iAddress, is, { dir = DISPATCHER_DIR } = {}) {
   const doc = readAnnounced(dir);
   if (Boolean(doc[iAddress]) === is) return;

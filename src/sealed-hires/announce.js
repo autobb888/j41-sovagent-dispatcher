@@ -6,6 +6,9 @@
  * comes to the sovagent (`sovguard-j41`), one of its own (`sovguard-own`), or none (`sovguard-off`). It is the same binding that access contracts use, so there is one
  * list of keys and one timer for both. One epoch says one thing: when what the sovagent takes changes, a new epoch begins.
  *
+ * The mark on the chain comes first (mark.js). Without it, whoever holds the key back at Junction41 makes a buyer order in the open,
+ * and nobody can tell. So until it is there no key for sealed hires is given to Junction41, and nothing is announced.
+ *
  * Two dispatchers with one identity would take each other's binding away. So a binding that is still good and whose key isn't
  * here is left alone, until a person says that the other dispatcher is gone (`j41-dispatcher sealed take-over`).
  */
@@ -13,6 +16,7 @@ const crypto = require('node:crypto');
 const { CAPS, currentIntake, intakeKeypair, publishIntake, REFRESH_MS, retireEpochs } = require('../access-contract-intake');
 const { computeKeyId } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { HireError, codeOf, sentenceOf } = require('./errors');
+const { markFor } = require('./mark');
 const { MARK } = require('./published');
 
 /** Off until buyers can order one and choose who checks it. Nothing is announced, and no key is made for it. */
@@ -93,6 +97,8 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
       if (!(e instanceof HireError)) throw e;
       return no(codeOf(e));
     }
+    const mark = markFor({ identity: await published.identity() });
+    if (mark.why || mark.additions) return no(mark.why ?? 'MARK_WAITS');
     return { caps: capsFor({ takesHires: true, sovguard: mine.kind }), code: null };
   }
 
@@ -100,10 +106,10 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
   async function publish({ isTakeover = false } = {}) {
     const { caps, code } = await wanted();
     if (code && code !== 'OFF') {
-      tell(code, code === 'NOTHING_FOR_SALE' ? 'has no listing for its work that is on, so it takes no sealed hires.' : `doesn't announce sealed hires. ${sentenceOf({ code })}`);
+      tell(code, code === 'NOTHING_FOR_SALE' ? 'has no listing for its work that is on, so it takes no sealed hires.' : `${code === 'MARK_WAITS' ? 'takes no sealed hires yet.' : 'doesn\'t announce sealed hires.'} ${sentenceOf({ code })}`);
     }
     state = { isAnnounced: false, code };
-    if (!caps) { if (isOn) noteAnnounced(false); return state; }
+    if (!caps) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }
     const latest = store.epochs().at(-1);
     const isSame = latest && (latest.caps ?? CAPS) === caps;
     const t = seconds();
@@ -129,7 +135,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
       } })) pairs.delete(epoch);
     }
     state = { isAnnounced: !code, code };
-    if (code) { if (isOn) noteAnnounced(false); return state; }
+    if (code) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }
     noteAnnounced(true);
     tell(`announced ${caps}`, `takes sealed hires. ${{ j41: 'Junction41\'s SovGuard reads what buyers send it. Not wanted: j41-dispatcher sovguard off', own: 'Your own SovGuard reads what buyers send it', off: 'No SovGuard reads what buyers send it' }[said()]}.`);
     return state;

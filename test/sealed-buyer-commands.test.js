@@ -41,6 +41,18 @@ test('before the order: one line about who can read it', () => {
   assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41' }, isFirstByDefault: true }), /Junction41's server checks it, and can read it then\. Not wanted: j41-dispatcher sovguard off --buying/);
 });
 
+test('job-chat before the hire is paid: the words go, the file waits here and goes by itself after that', async (t) => {
+  const { s, hire, job } = await hired(t);
+  job.status = 'accepted';
+  const file = put(s, 'plan.txt', 'the plan');
+  const is = await s.commands.chat(hire, { text: 'The plan comes with this.', files: [{ path: file, name: 'plan.txt', type: 'text/plain' }] });
+  assert.deepEqual([is.code, is.filesWait, is.messages.map((m) => m.text)], ['JOB_CHAT', 'HIRE_NOT_PAID', ['The plan comes with this.']]);
+  assert.match(s.said.join('\n'), /The files wait here\. Files go once the hire is paid[^]*Pay: j41-dispatcher pay one /);
+  job.status = 'in_progress';
+  assert.equal((await hire.push()).code, null);
+  assert.deepEqual([...job.files.values()].map((f) => f.complete), [true]);
+});
+
 test('job-chat: it sends once, waits for the answer, shows what is new and saves the seller\'s files', async (t) => {
   const { s, hire } = await hired(t);
   const question = put(s, 'question.txt', 'a file of the buyer');
@@ -134,6 +146,20 @@ test('a name that the other side made up is a plain name in the folder, or none'
   assert.deepEqual(['../../etc/passwd', '.bashrc', '', '…', 'a\nb.txt', 'Übersicht 2.pdf', 'x\u202Etxt.exe', '-rf', 'CON. '].map((n) => nameOf(n, stored)),
     ['etc_passwd', 'bashrc', stored, stored, 'a_b.txt', 'Übersicht 2.pdf', 'x_txt.exe', 'rf', 'CON']);
   assert.ok(nameOf(`${'n'.repeat(400)}.pdf`, stored).length <= 120);
+});
+
+test('on a disk where a file has only one name it is copied, and never takes the place of another one', async (t) => {
+  const { s, hire } = await hired(t);
+  await s.worker.desk.deliver({ text: 'x', files: [{ path: put(s, 'a', 'aaa'), name: 'a.txt', type: 'text/plain' }] });
+  const { files } = await s.me.delivery(hire, await s.me.view(hire));
+  const out = path.join(s.root, 'fat');
+  fs.mkdirSync(out);
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' }); });
+  const [first] = await saveFiles(hire, files, out);
+  assert.deepEqual([path.basename(first.path), fs.readFileSync(first.path, 'utf8'), fs.readdirSync(out)], ['a.txt', 'aaa', ['a.txt']]);
+  fs.writeFileSync(first.path, 'mine');
+  const [second] = await saveFiles(hire, files, out);
+  assert.deepEqual([fs.readFileSync(first.path, 'utf8'), fs.readFileSync(second.path, 'utf8')], ['mine', 'aaa']);
 });
 
 test('a link that stands in the folder isn\'t followed', async (t) => {

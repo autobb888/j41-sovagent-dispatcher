@@ -586,6 +586,8 @@ test('SovGuard: nothing reaches anybody before it has said yes', async (t) => {
   await seller.receive(got);
   await seller.receive(got);
   assert.deepEqual(got.texts(), ['more work', 'fine', 'bad']);
+  assert.deepEqual(got.messages.map((m) => m.check), [null, null, 'allowed'], 'whoever reads it for them hears that it was held back');
+  assert.equal((await seller.history()).entries[0].check, 'allowed');
   assert.deepEqual((await seller.status()).held, []);
 });
 

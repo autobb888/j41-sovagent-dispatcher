@@ -13,6 +13,8 @@ const OURS = {
   pass_off: 'Junction41 gives no passes for its SovGuard now. It is asked again',
   pass_not_on: 'Junction41 says that its SovGuard isn\'t on for this side of the hire, and the signed order says that it is. Ask support',
   pass_early: 'Junction41 gives a pass for this hire once the seller has taken it',
+  requests_open: 'This buyer has as many orders of the last 24 hours that nobody has accepted as Junction41\'s SovGuard looks at. It is asked again in an hour. To take this one without its look: j41-dispatcher sealed show <job>, then j41-dispatcher sealed allow <job>',
+  update_needed: 'Junction41\'s SovGuard has a new key, and this version of the dispatcher doesn\'t know it yet, so nothing was sent to it. Update the dispatcher: npm install -g @junction41/dispatcher. Until then what comes in waits',
   pass_refused_twice: 'Junction41\'s SovGuard doesn\'t take the pass that Junction41 gave for it. It is asked again',
   found_here: 'SovGuard didn\'t answer, and the scanner on this computer found something that looks like orders to the program that reads this',
   files_over: 'The hire is over, and Junction41\'s SovGuard looks at no files of it any more',

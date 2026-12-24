@@ -8,6 +8,7 @@ const { j41Source } = require('../access-contract-keycheck');
 const { readOnChainServices, serviceStatusOf, serviceTypeOf, servicesAdditions } = require('../onchain-listing');
 const { createLookAt } = require('./look-at');
 const { createAsker } = require('./sovguard-ask');
+const { createUsed } = require('./sovguard-used');
 const { buyersChoice, entered, guardOfHire, needThere, readSettings, sellersChoice } = require('./sovguard-choice');
 
 /**
@@ -31,6 +32,8 @@ function createSovguard({ agentId, network, client, node, dir, settings = readSe
     asBuyer: () => there(buyersChoice(settings(), agentId)),
     /** What was entered for that side, or null: nobody was asked. */
     entered: (side) => entered(settings(), agentId, side),
+    /** What waits because today's share at Junction41's is used up: a sentence for each hire. */
+    limits: () => createUsed({ dir, agentId }).lines(),
     refusesOurs: () => settings().otherSide === 'not-junction41',
     /** Whose looks at what comes in to this side of a hire: 'off', 'own', 'j41', or null while the settings can't be read. */
     kindFor(hire) {

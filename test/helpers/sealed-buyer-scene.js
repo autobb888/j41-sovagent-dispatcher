@@ -39,7 +39,7 @@ async function createBuyerScene(t, { isMarked = true, services = [LISTING], ...o
   s.keys = keys;
   /** What the chain has of the seller; each of the two sources can be given another one. */
   s.show = ({ list = services, marked = isMarked, ...more } = {}, { node = true, j41 = true } = {}) => {
-    const is = { ...identityOf(list, { more: marked ? mark() : {} }), primaryaddresses: [keys.address], ...more };
+    const is = { ...identityOf(list, { isMarked: marked }), primaryaddresses: [keys.address], ...more };
     if (node) s.chain[SELLER] = is;
     if (j41) s.j41.identities.set(SELLER, is);
     return is;

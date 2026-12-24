@@ -22,8 +22,9 @@ const { HireError, SENTENCES } = require('./errors');
 const { whyOf } = require('./sovguard-why');
 
 const NOT_CHECKED_MS = 30_000;
-/** What was looked at only in part, by this computer alone, or not at all. It goes on, and this goes with it. */
+/** What was looked at only in part, by this computer alone, or not at all, or was held back first. It goes on, and this goes with it. */
 const CHECKS = {
+  allowed: 'SovGuard held this back, and somebody here let it through',
   patterns_only: 'SovGuard\'s word patterns found nothing in this, and its model can\'t judge a text of this kind',
   local: 'SovGuard didn\'t answer, so this was checked on this computer only',
   not_checked: 'SovGuard didn\'t answer, so this is not checked',

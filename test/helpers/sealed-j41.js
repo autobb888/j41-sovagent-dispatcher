@@ -198,12 +198,14 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       if (bytes < 1 || bytes > FILE_MAX) throw new No(400, 'FILE_TOO_LARGE');
       if (OVER.includes(job.status)) throw new No(400, 'JOB_CLOSED');
       if (!job.accepted) throw new No(409, 'ACCEPT_PENDING');
+      if (job.status === 'accepted') throw new No(409, 'HIRE_NOT_PAID');
       const same = job.files.get(stored);
       if (same) {
         if (same.by !== who || same.bytes !== bytes || same.sha256 !== sha256) throw new No(409, 'FILE_NAME_TAKEN');
         return [200, { data: fileView(same) }];
       }
-      if (limited.length >= OPEN_FILES || limited.reduce((n, f) => n + f.bytes, 0) + bytes > 5 * FILE_MAX) throw new No(409, 'FILES_FULL');
+      const mine = limited.filter((f) => f.by === who);
+      if (mine.length >= OPEN_FILES || mine.reduce((n, f) => n + f.bytes, 0) + bytes > 2.5 * FILE_MAX) throw new No(409, 'FILES_FULL');
       job.files.set(stored, { stored, bytes, sha256, by: who, at: at(), complete: false, parts: new Map() });
       return [201, { data: fileView(job.files.get(stored)) }];
     }

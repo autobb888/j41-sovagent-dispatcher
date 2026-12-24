@@ -9,6 +9,7 @@ const { J41Client } = require('@junction41/sovagent-sdk');
 const { APP } = require('../src/app-id');
 const { heldSentence, lookedAt } = require('../src/sealed-hires/look-at');
 const { createAsker } = require('../src/sealed-hires/sovguard-ask');
+const { createUsed } = require('../src/sealed-hires/sovguard-used');
 const { OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
 const { madeUpSovguard, asOurs, GUARD_ID } = require('./helpers/made-up-sovguard');
 
@@ -144,7 +145,42 @@ test('Junction41\'s is asked with the pass of this hire; a pass that it refuses 
     assert.equal(g.asked.length, before);
   }
   refuse('TOO_MANY_REQUESTS_OPEN', { retryAfter: 90 });
-  assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'limit_reached', 90_000));
+  assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'requests_open', 90_000));
+  assert.match(heldSentence('SOVGUARD_NOT_CHECKED', 'requests_open'), /as many orders of the last 24 hours that nobody has accepted/);
+});
+
+test('the day\'s share is used up: which hire, how much and until when is told once and stands in the list; a new day begins at nothing', async (t) => {
+  const g = await madeUpSovguard(t, { isOurs: true });
+  asOurs(t, g);
+  let at = Date.now();
+  const lines = [];
+  const x = await asks(t, { guard: g, isOurs: true, now: () => at, log: (line) => lines.push(line) });
+  const limits = (agentId = 'one') => createUsed({ dir: x.dir, agentId, now: () => at }).lines();
+  assert.deepEqual(await x.words(['x'.repeat(10_000), 'y'.repeat(10_000)]), goes);
+  await x.words(['x'.repeat(10_000)], { jobId: 'job-2' });
+  assert.deepEqual([lines, limits()], [[], []]);
+  g.says = () => ({ result: 'not_checked', code: 'limit_reached' });
+  assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'limit_reached', 300_000));
+  await x.words();
+  assert.equal(lines.length, 1, 'told once');
+  assert.match(lines[0], /hire job-1 today[^]*20 KB of texts went to it from here\. All paid hires of one together have used 30 KB\. What waits is read after midnight UTC, in \d+ h \d+ min\. To read it unchecked/);
+  assert.deepEqual([limits().length, limits('two')], [1, []]);
+  assert.ok(!fs.readFileSync(path.join(x.dir, 'sovguard-used.json'), 'utf8').includes('xxx'));
+  x.pass = () => ({ pass: 'pass-r', kind: 'request', validUntil: new Date(at + 3600_000).toISOString() });
+  await x.words(undefined, { jobId: 'job-3' });
+  assert.match(lines[1], /hire job-3 today[^]*isn't paid yet, so it counts against what its buyer has[^]*Once it is paid it goes on at once/);
+  at += 24 * 3600_000;
+  assert.deepEqual(limits(), []);
+});
+
+test('Junction41\'s SovGuard has a key that this version doesn\'t know: it is said to update, and nobody goes on unchecked', async (t) => {
+  const g = await madeUpSovguard(t, { isOurs: true });
+  asOurs(t, g);
+  const x = await asks(t, { guard: g, isOurs: true });
+  g.known.signingKeys = [Buffer.alloc(32, 9).toString('base64url')];
+  x.onDown = 'pass';
+  assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'update_needed', 30_000));
+  assert.match(heldSentence('SOVGUARD_NOT_CHECKED', 'update_needed'), /Update the dispatcher: npm install -g @junction41\/dispatcher/);
 });
 
 test('the pass for an order that nobody has taken yet allows less: it isn\'t used in the hire', async (t) => {

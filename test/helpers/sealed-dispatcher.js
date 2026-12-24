@@ -19,12 +19,12 @@ const NETWORK = 'verustest';
 const TWO = ['iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', 'i84T3MWcb6zWcwgNZoU3TXtrUn9EqM84A4'];
 const until = async (is) => { for (let i = 0; i < 400; i++) { if (await is()) return; await new Promise((go) => { setTimeout(go, 25); }); } assert.fail('it never came'); };
 
-/** @param {object} [o] - goes to the service; `looks`: what SovGuard says to an order or a message, when the listing has it on */
-async function dispatcher(t, { listing = LISTING, ...o } = {}) {
+/** @param {object} [o] - goes to the service; `isMarked`: the mark is on the chain already; `looks`: what SovGuard says to an order or a message, when the listing has it on */
+async function dispatcher(t, { listing = LISTING, isMarked = true, ...o } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-two-'));
   unlock(root);
   const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6 });
-  const chain = new Map(TWO.map((i) => [i, identityOf([listing], { iAddress: i })]));
+  const chain = new Map(TWO.map((i) => [i, identityOf([listing], { iAddress: i, isMarked })]));
   const sovagents = TWO.map((iAddress, i) => {
     const { wif, address } = testKey();
     j41.identities.set(iAddress, chain.get(iAddress));

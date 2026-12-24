@@ -18,6 +18,7 @@ const { getScanContext } = require('../sovguard-context');
 const { codeOf } = require('./errors');
 const { isObject } = require('./folder');
 const { guardOfHire, oursOn } = require('./sovguard-choice');
+const { createUsed, untilNextDay } = require('./sovguard-used');
 
 const FILE = 'sovguard-keys.json';
 /** For one question with all that belongs to it: the model may take seconds, and 25 MB have to go up. */
@@ -26,13 +27,15 @@ const TIMES = { wordsMs: 30_000, fileMs: 10 * 60_000 };
 const TEXTS_MAX = 20;
 /** Before a pass runs out it is asked for anew. */
 const PASS_SLACK_MS = 60_000;
+/** The day's share is used up. A hire that gets paid has another one, so it isn't left until the next day. */
+const LIMIT_AGAIN_S = 300;
 /** A larger file isn't scanned on this computer: that would hold up everything else here. */
 const LOCAL_BYTES = 256 * 1024;
 /** SovGuard doesn't answer, or can't look now. Only then `on_down` counts: an answer that isn't SovGuard's is no reason to go on without it. */
 const AWAY = new Set(['no_answer', 'too_late', 'model_failed', 'model_late', 'model_missing', 'pass_none', 'pass_not_there', 'pass_off']);
 /** Why Junction41 gives no pass, as a reason of ours. */
 const NO_PASS = {
-  SOVGUARD_NOT_THERE: 'pass_not_there', SOVGUARD_PASS_OFF: 'pass_off', SOVGUARD_NOT_ON: 'pass_not_on', ACCEPT_PENDING: 'pass_early', HIRE_OVER: 'hire_over', TOO_MANY_REQUESTS_OPEN: 'limit_reached',
+  SOVGUARD_NOT_THERE: 'pass_not_there', SOVGUARD_PASS_OFF: 'pass_off', SOVGUARD_NOT_ON: 'pass_not_on', ACCEPT_PENDING: 'pass_early', HIRE_OVER: 'hire_over', TOO_MANY_REQUESTS_OPEN: 'requests_open',
 };
 
 /** After the end of a hire Junction41's pass is for texts only: `files` in it is 0. A pass that can't be read is SovGuard's to refuse. */
@@ -91,11 +94,13 @@ async function lookHere({ what, words, size, read, hire }, scan) {
  * @param {() => object[]} o.sources - two places where the VerusID of Junction41's SovGuard is looked up
  * @param {string} o.dir - the dispatcher's folder
  * @param {{wordsMs: number, fileMs: number}} [o.times]
+ * @param {(line: string) => void} [o.log]
  * @returns {(question: object) => Promise<string|object>} - `ask` of look-at.js. It throws nothing that a caller would have to look at: an error is no yes
  */
-function createAsker({ network, agentId, settings, client, sources, dir, times = {}, now = Date.now, scan = getScanContext }) {
+function createAsker({ network, agentId, settings, client, sources, dir, times = {}, now = Date.now, scan = getScanContext, log = (line) => console.log(line) }) {
   const { wordsMs, fileMs } = { ...TIMES, ...times };
   const seen = createSeenKeys({ dir });
+  const used = createUsed({ dir, agentId, now });
   const guards = new Map(); // one object for each SovGuard: it knows its keys for ten minutes
   const passes = new Map(); // job -> { pass, kind, until }
   const seconds = () => Math.floor(now() / 1000);
@@ -129,11 +134,21 @@ function createAsker({ network, agentId, settings, client, sources, dir, times =
 
   async function once(q, target, o) {
     const { what, words, name, type, read, hire } = q;
-    const { pass = null, no } = target.kind === 'j41' ? await passFor(hire.jobId, { ...o, isOrder: what === 'order' }) : {};
+    const { pass = null, kind = null, no } = target.kind === 'j41' ? await passFor(hire.jobId, { ...o, isOrder: what === 'order' }) : {};
     if (no) return no;
     if (what === 'file' && isWithoutFiles(pass)) return unchecked('files_over');
     const all = what === 'file' ? { name, type: type || 'application/octet-stream', read } : { words: words.length > TEXTS_MAX ? [...words.slice(0, TEXTS_MAX - 1), words.slice(TEXTS_MAX - 1).join('\n')] : words };
     const said = await askSovguard(guardOf(target), { what, ...all, mode: modeOf(q), ...(pass ? { pass } : {}) }, { timeoutMs: what === 'file' ? fileMs : wordsMs });
+    if (target.kind === 'j41') {
+      const share = what === 'file' ? 'files' : 'words';
+      if (said.code === 'limit_reached') {
+        const line = await used.full(hire.jobId, { what: share, kind });
+        if (line) log(`[Sealed hire] ${line}.`);
+        return { ...said, retryAfter: Math.min(LIMIT_AGAIN_S, Math.ceil(untilNextDay(now()) / 1000) + 5) };
+      }
+      if (said.code === 'keys_unknown') return unchecked('update_needed');
+      if (said.result !== 'not_checked') await used.count(hire.jobId, { what: share, kind, bytes: what === 'file' ? q.size : words.reduce((n, w) => n + Buffer.byteLength(w), 0) });
+    }
     if (what === 'file' && said.result === 'passed' && !await isPassedFile(said, read)) return unchecked('file_changed');
     return said;
   }

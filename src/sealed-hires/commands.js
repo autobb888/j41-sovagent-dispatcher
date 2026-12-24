@@ -97,8 +97,10 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out }) {
       const here = said ? [] : agentIds().flatMap((agentId) => (partsOf(agentId)?.sealed.list() ?? []).map((h) => ({ ...h, agentId })));
       const hires = said ? said.hires : here.filter((h) => h.role !== 'buyer').map((h) => ({ jobId: h.jobId, agentId: h.agentId, code: h.code ?? null, sealed: true }));
       const bought = said ? said.bought ?? [] : here.filter((h) => h.role === 'buyer').map(({ jobId, agentId, at }) => ({ jobId, agentId, at, sealed: true }));
-      if (json) { out(JSON.stringify({ isLive: Boolean(said), hires, bought, announced: said?.announced ?? null }, null, 2)); return; }
+      const limits = agentIds().flatMap((agentId) => partsOf(agentId)?.sovguard?.limits?.() ?? []);
+      if (json) { out(JSON.stringify({ isLive: Boolean(said), hires, bought, announced: said?.announced ?? null, limits }, null, 2)); return; }
       const showBought = () => {
+        for (const line of limits) out(`⚠️  ${line}.`);
         if (bought.length) out(`\nBought from here (${bought.length}):`);
         for (const h of bought) out(`  ${h.jobId ?? '(no number yet)'}  buyer=${plain(h.agentId)}   Read it: j41-dispatcher sealed show ${h.jobId ?? '<job>'}`);
       };

@@ -21,7 +21,7 @@ const JOBS_MAX = 5000;
 /** The states in which a hire isn't over. */
 const OPEN = ['requested', 'accepted', 'in_progress', 'paused', 'delivered', 'disputed', 'rework', 'defaulted', 'attach_failed'];
 
-const LATER = new Set(['STATE_CONFLICT', 'ACCEPT_PENDING', 'PARSE_ERROR', 'HIRE_PAGE_WRONG', 'TIMEOUT', 'PART_INCOMPLETE']);
+const LATER = new Set(['STATE_CONFLICT', 'ACCEPT_PENDING', 'HIRE_NOT_PAID', 'PARSE_ERROR', 'HIRE_PAGE_WRONG', 'TIMEOUT', 'PART_INCOMPLETE']);
 const REFUSED_SIGNATURE = /SIGNATURE/;
 /**
  * What an error of a request means for what was sent:

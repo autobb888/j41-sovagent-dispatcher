@@ -33,7 +33,7 @@ const othersOf = (d) => d.service.announced().map((a) => a.isOthersOurs);
 const saysOf = (d) => d.service.announced().map((a) => [a.sovguard, a.isListingOther, a.code]);
 const capsOf = (d, who) => /\bhires-v2,(sovguard-\w+)/.exec(d.j41.bindings.get(who.iAddress).binding)[1];
 
-test('a choice that is entered while the dispatcher runs is in the key after a minute, and in the listing once, in one write with the mark', async (t) => {
+test('a choice that is entered while the dispatcher runs is in the key after a minute, and in the listing once', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   let settings = setting();
   const d = await dispatcher(t, { listing: GUARDED, settings: () => settings });
@@ -49,7 +49,7 @@ test('a choice that is entered while the dispatcher runs is in the key after a m
   assert.equal(bindings() - before <= 1, true, 'once');
 
   await d.service.putMark(one, writerOf(d, one, writes));
-  assert.deepEqual([writes.length, Object.keys(writes[0]).length, guardOn(d, one), guardOn(d, two)], [1, 2, [false], [true]], 'the mark and the listing in one update');
+  assert.deepEqual([writes.length, Object.keys(writes[0]).length, guardOn(d, one), guardOn(d, two)], [1, 1, [false], [true]]);
   await d.service.announce(one);
   assert.deepEqual([saysOf(d)[0], capsOf(d, one)], [['off', false, null], 'sovguard-off']);
   d.ahead += 2 * 3600_000;
@@ -96,15 +96,16 @@ test('one\'s own reads the sealed hires; the listing isn\'t touched, so Junction
   assert.deepEqual(await next(OFF), ['sovguard-off', false, false, false, 3]);
 });
 
-test('the listing says it only after the key does: a buyer goes by the key', async (t) => {
+test('first the mark, then the key, and the listing says it only after the key does: a buyer goes by the key', async (t) => {
   let settings = setting({ selling: OFF });
-  const d = await dispatcher(t, { settings: () => settings });
+  const d = await dispatcher(t, { settings: () => settings, isMarked: false });
   const [one] = d.sovagents;
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   const writes = [];
   settings = setting({ selling: OURS });
   await d.service.putMark(one, writerOf(d, one, writes));
-  assert.deepEqual([writes.length, guardOn(d, one), saysOf(d)[0][0]], [1, [null], 'off'], 'only the mark');
+  assert.deepEqual([writes.length, guardOn(d, one), saysOf(d)[0][0]], [1, [null], null], 'only the mark');
+  d.ahead += 61_000;
   await d.service.tick();
   await d.service.putMark(one, writerOf(d, one, writes));
   assert.deepEqual([writes.length, guardOn(d, one), capsOf(d, one)], [2, [true], 'sovguard-j41']);

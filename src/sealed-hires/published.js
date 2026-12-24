@@ -95,6 +95,8 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     },
     /** Whether each source shows the mark for sealed hires, the node's answer first. */
     marks: async () => (await read()).map((i) => isMarked(i, network)),
+    /** The identity as the node of [chain] has it, or Junction41 where there is no node. */
+    identity: async () => (await read())[0],
     /** Does it sell its work at all? */
     sellsWork: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
     forget() { kept = null; },

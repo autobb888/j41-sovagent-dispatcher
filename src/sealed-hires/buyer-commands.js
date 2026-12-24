@@ -6,7 +6,7 @@
  * Each gives { code, jobId, sealed: true, … } once it is done, and throws a HireError where it isn't.
  */
 const path = require('node:path');
-const { HireError, sentenceOf } = require('./errors');
+const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
@@ -70,9 +70,12 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       if (text !== undefined) needFit('chat', text); // before the files go
       if (files.length) sent.push(await buyer.sendFiles(hire, files, requestId && { id: `${requestId}-files` }));
       if (text !== undefined) sent.push(await buyer.say(hire, text, requestId && { id: requestId }));
-      const waits = sent.find((x) => !x.sent);
+      const unpaid = sent.find((x) => !x.sent && x.why === 'HIRE_NOT_PAID');
+      if (unpaid) say(`The files wait here. ${SENTENCES.HIRE_NOT_PAID}. Pay: j41-dispatcher pay ${agentId} ${hire.jobId}`);
+      const waits = sent.find((x) => !x.sent && x !== unpaid);
       if (waits) throw new HireError('HIRE_NOT_SENT_YET', { why: waits.why, laterMs: waits.laterMs ?? undefined });
-      const from = sent.at(-1)?.no ?? null;
+      const last = sent.findLast((x) => x.sent) ?? null;
+      const from = last?.no ?? null;
       let until = now() + (wait ? WAIT_MS : 0);
       let state;
       let messages;
@@ -92,7 +95,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       const saved = out === undefined ? null : await saveFiles(hire, theirs, out);
       for (const f of saved ?? []) savedLines(f, hire.jobId).forEach(say);
       return result(hire, 'JOB_CHAT', {
-        status: state.status, sent: from === null ? null : { no: from, hash: sent.at(-1).hash }, messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state,
+        status: state.status, sent: last && { no: from, hash: last.hash }, ...(unpaid ? { filesWait: 'HIRE_NOT_PAID' } : {}), messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state,
         ...(saved ? { saved } : {}), ...(wait ? { sellerReply: reply && { no: reply.no, content: reply.text ?? null }, timedOut: !reply } : {}),
       });
     },

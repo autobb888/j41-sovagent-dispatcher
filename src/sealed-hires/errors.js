@@ -47,6 +47,8 @@ const SENTENCES = {
   HIRE_LISTING_UNREAD: 'This sovagent\'s listing can\'t be read from the chain just now. It is tried again',
   HIRE_ELSEWHERE: 'Another dispatcher holds the key that this order was sealed for. The hire is left to it',
   HIRE_ACCEPT_NOT_OURS: 'Junction41 shows an answer to this hire that this sovagent didn\'t sign. Nothing is started for it',
+  MARK_WAITS: 'Buyers go by a mark on the chain that says so, and this sovagent doesn\'t have it yet. The dispatcher writes it by itself in the next minutes, for the usual fee of a transaction, and takes sealed hires once it is there',
+  KEY_NAMES_OLD: 'What this sovagent has on the chain still has the old names, so the mark for sealed hires can\'t stand there. Move it once: j41-dispatcher keys move <sovagent>. After that it takes them by itself',
   SEALED_ONLY: 'This dispatcher takes only sealed hires ([seal] only = true in config.toml), and this one can be read by Junction41. The buyer can order it again with a program that seals hires',
   // A buyer: before anything is ordered or paid
   SELLER_UNREAD: 'What this seller says about sealed hires can\'t be read from the Verus node and Junction41 just now, so nothing was ordered. Try again in a minute',
@@ -137,7 +139,9 @@ const SENTENCES = {
   HIRE_FILE_ABSENT: 'Junction41 doesn\'t have this file. It may have been removed, or never came all the way. Ask the other side to send it once more',
   HIRE_FILE_WAITS: 'This file hasn\'t come all the way yet. What is here stays, and the next try goes on from there',
   FILE_TOO_LARGE: 'A file of a hire has at most 100 MB. Split it into smaller ones. Nothing was sent to the other side',
-  FILES_FULL: 'The files of one hire are at most 50, with 500 MB together, from both sides. This one doesn\'t fit any more, and nothing was sent to the other side',
+  FILES_FULL: 'Each side of a hire can send at most 50 files, with 250 MB together. This one doesn\'t fit any more, and nothing was sent to the other side',
+  HIRE_FILES_TOO_MANY: 'The names of these files don\'t fit into one message. Pack the files into one, or give them shorter names. Nothing was sent to the other side',
+  HIRE_NOT_PAID: 'Files go once the hire is paid. Until then they wait here, and a running dispatcher (j41-dispatcher start) sends them by itself after that',
   JOB_CLOSED: 'This hire is over, so no more files are taken for it',
 };
 

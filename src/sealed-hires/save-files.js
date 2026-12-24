@@ -33,13 +33,23 @@ function isSame(a, b) {
   } finally { fs.closeSync(x); fs.closeSync(y); }
 }
 
+/** A disk that has no second name for a file, like FAT, or one that another user owns. */
+const NO_LINK = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK', 'EXDEV', 'EACCES', 'EINVAL']);
+/** `from` gets the name `to`, only if nothing has it. Throws EEXIST where something does. */
+function putAt(from, to) {
+  try { fs.linkSync(from, to); } catch (e) {
+    if (!NO_LINK.has(e.code)) throw e;
+    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL); // a rename would take the place of what is there
+  }
+}
+
 /** Moves `from` to a name of its own in `into`. Gives the path. */
 function place(from, into, { name, stored }) {
   const good = nameOf(name, stored);
   for (const n of [good, `${stored.slice(0, 8)}-${good}`, stored]) {
     const to = path.join(into, n);
     if (to === from) return from;
-    try { fs.linkSync(from, to); } catch (e) {
+    try { putAt(from, to); } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       if (!fs.lstatSync(to).isFile() || !isSame(from, to)) continue;
     }
