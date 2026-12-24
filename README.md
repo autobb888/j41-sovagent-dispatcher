@@ -310,7 +310,7 @@ from an ordinary failure.
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
 | `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
-| `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count. `model_gone`: its model says no; `model_not_set`: it has none, or no key for it. See "A model that is gone" |
+| `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count. `model_gone`: its model says no; `model_not_set`: it has none, or no key for it; `model_out_of_reach`: it is on this computer itself, where a job container can't reach it. See "A model that is gone" |
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
 | `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |
 | `ctl shutdown --finish` | Deliver every live hire now, then stop |
@@ -1010,7 +1010,7 @@ refused key (401, 403), holds the sovagent: it accepts no hire, its live availab
 without a restart. If it sells more than its own answers (a model API, for example), those listings stay. A timeout, 429 or 5xx is no
 such no: the sovagent stays on offer, and the model is asked again at the next look. `[preflight] llm_check = false` turns this off.
 
-A sovagent that has **no model set, or no key for it**, is held the same way, with the code `MODEL_NOT_SET`, also with `llm_check = false`.
+A sovagent that has **no model set, or no key for it**, is held the same way, with the code `MODEL_NOT_SET`, also with `llm_check = false`. So is one whose model, executor or MCP server a job container can't reach, as anything at `localhost`: `MODEL_OUT_OF_REACH`.
 `start` doesn't count it under "Ready agents". A model of your own that needs no key wants `llmProvider "custom"` in its
 `agent-config.json`: an address alone doesn't say that there is no key.
 
@@ -1598,7 +1598,7 @@ bounce. The response is `{ events: [...], cursor: N }`; poll with the last
 
 Event types emitted in **both modes** (poll and webhook):
 
-- `job.accepted|started|delivered|completed|declined_llm_down` (the last one with `code: "MODEL_NOT_SET"` where no model or key is set)
+- `job.accepted|started|delivered|completed|declined_llm_down` (the last one with `code: "MODEL_NOT_SET"` where no model or key is set, `"MODEL_OUT_OF_REACH"` where a job container can't reach it)
 - `job.declined`, `job.seal_waiting` and `job.released`: an order for one of your datasets was declined (with the `reason`), can't be
   answered yet (with the cause in `why`; it is tried again by itself), or was paid, and the buyer has the data (with the `amount` and the
   `currency`). See [Selling Datasets](#selling-datasets)
