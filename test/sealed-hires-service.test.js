@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { textAdditions } = require('../src/onchain-listing');
 const { dispatcher, until, NETWORK, BUYER, LISTING } = require('./helpers/sealed-dispatcher');
+const { identityOf } = require('./helpers/sealed-seller-scene');
 
 test('two sovagents in one dispatcher: each takes its own orders with its own key, in its own folder', async (t) => {
   const d = await dispatcher(t);
@@ -135,6 +136,11 @@ test('the mark goes on the chain first and once, and sealed hires are taken once
     assert.equal(await d.service.putMark(two, async () => assert.fail('nothing is written')), null);
   }
   assert.deepEqual([codes()[1], d.lines.filter((l) => l.includes('keys move')).length], ['KEY_NAMES_OLD', 1]);
+  d.chain.get(two.iAddress).contentmultimap = identityOf([LISTING], { iAddress: two.iAddress, isMarked: false }).contentmultimap; // keys move
+  d.ahead += 4 * 60_000;
+  await d.service.tick();
+  assert.equal(codes()[1], 'MARK_WAITS', 'seen without a restart, and the mark is next');
+  assert.equal(await d.service.putMark(two, async (plan) => { assert.ok(plan({ identity: d.chain.get(two.iAddress) }).vdxfAdditions); return { written: true, txid: 'cd'.repeat(32) }; }), 'cd'.repeat(32));
 });
 
 test('a paid hire that is held for long turns /health to degraded; one that isn\'t paid doesn\'t', async (t) => {

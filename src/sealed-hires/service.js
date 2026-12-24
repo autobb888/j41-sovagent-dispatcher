@@ -171,9 +171,9 @@ function createSealedService({
     return kind && kind === p.announcer.said() && kind !== p.said.written() ? kind : null;
   }
 
-  /** The mark isn't there yet: looked for every minute once it was written from here, else every three, because another program may write it. */
+  /** What is on the chain isn't ready yet, the mark or the names of the keys: looked for every minute once it was written from here, else every three, because another program may write it. */
   function isMarkDue(p) {
-    if (p.announcer.state().code !== 'MARK_WAITS' || p.markAt > now()) return false;
+    if (!['MARK_WAITS', 'KEY_NAMES_OLD'].includes(p.announcer.state().code) || p.markAt > now()) return false;
     p.markAt = now() + (p.isMarked ? 0 : 3 * 60_000);
     return true;
   }

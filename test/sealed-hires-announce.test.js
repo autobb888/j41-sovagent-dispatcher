@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { SEALED_HIRES_ANNOUNCED, areOn, KEY_KEPT_S } = require('../src/sealed-hires/announce');
 const { dueWith, markFor, noteAnnounced } = require('../src/sealed-hires/mark');
+const { announcedLines } = require('../src/sealed-hires/show');
 const { createSellerScene, identityOf, LISTING, SELLER, signedBy } = require('./helpers/sealed-seller-scene');
 const keystore = require('../src/keystore');
 
@@ -156,5 +157,7 @@ test('an identity with the old names of the keys announces nothing sealed, and h
   s.j41.identities.set(SELLER, is);
   await s.restart();
   assert.deepEqual([await s.program.announcer.tick(), s.j41.bindings.size], [{ isAnnounced: false, code: 'KEY_NAMES_OLD' }, 0]);
-  assert.match(s.lines.join('\n'), /j41-dispatcher keys move/);
+  assert.match(s.lines.join('\n'), new RegExp(`j41-dispatcher keys move ${s.seller.me.id}\\.`), 'ready to copy');
+  const [shown] = announcedLines([{ agentId: 'sue', isAnnounced: false, code: 'KEY_NAMES_OLD' }]);
+  assert.match(shown, /sue: doesn't take sealed hires: .*j41-dispatcher keys move sue\./);
 });

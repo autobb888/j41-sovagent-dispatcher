@@ -59,7 +59,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
   let state = { isAnnounced: false, code: null };
   let told = null;
   let isListed = null; // does the listing ask for Junction41's? Null: not read yet
-  const tell = (what, line) => { if (told !== what) { told = what; log(`[Sealed hire] ${me.id} ${line}`); } };
+  const tell = (what, line) => { if (told !== what) { told = what; log(`[Sealed hire] ${me.id} ${line.replaceAll('<sovagent>', me.id)}`); } };
   const seconds = () => Math.floor(now() / 1000);
   const { said } = saidBefore;
 
