@@ -3,7 +3,7 @@
 // talked about, a file each way, more money, sent back, delivered, disputed with a shown line, and reviewed. J41_RIG_SAID=<file> keeps what the terminals showed.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -13,6 +13,8 @@ const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until, CO
 
 const skip = !canRun() && 'no built Junction41 (README.md)';
 const YES = [/\(y\/N\)/, 'y'];
+/** J41_RIG_FAST=1: the seller's keys have the new names and the mark already, and the large file has 1 MB. */
+const FAST = process.env.J41_RIG_FAST === '1';
 const NOBODY = 'No server of Junction41 can read this hire';
 const LONG = 'word '.repeat(4096); // 20 KB
 /** What the seller's model answers, by what it is asked for. */
@@ -23,9 +25,9 @@ const HAS_WORDS = (at) => /\/(sealed-hires|incoming|work2?|ask\.txt|h)(\/|$)/.te
 /** Types a line of the docs, and it has to go well and show this. */
 const rest = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const said = (c, line, out, code = 0) => { if (process.env.J41_RIG_SAID) fs.appendFileSync(process.env.J41_RIG_SAID, `\n$ ${c.who}: ${line}   [${code}]\n${out}\n`); };
-async function types(c, line, shows, answers = [], { code = 0 } = {}) {
+async function types(c, line, shows, answers = [], { code = 0, ...more } = {}) {
   const from = Date.now();
-  const is = await c.types(line, answers);
+  const is = await c.types(line, answers, more);
   if (process.env.J41_RIG_SAID) fs.appendFileSync(process.env.J41_RIG_SAID, `\n$ ${c.who}: ${line}   [${is.code}, ${((Date.now() - from) / 1000).toFixed(1)} s]\n${is.out}`);
   assert.equal(is.code, code, `${line}: ${is.out.slice(-1500)}`);
   for (const what of [shows].flat()) assert.match(is.out, what, line);
@@ -33,26 +35,28 @@ async function types(c, line, shows, answers = [], { code = 0 } = {}) {
 }
 
 
-/** The whole hire. `name`: the rig's; `said`: how the lines name who reads it. */
-async function wholeHire(t, { name, buying, selling, reads, guard = null }) {
+/** The whole hire. `node`: real-node.js, or the stand-in. `name`: the rig's; `reads`: who reads it, as the buyer is told before they order; `inList`: the same in the seller's list. */
+async function wholeHire(t, { name, buying, selling, reads, inList, guard = null, node = null }) {
   const model = await standInModel();
   t.after(() => model.close());
   const words = createMarkers();
   const w = (kind) => words.of(kind);
   model.answer = (asked) => { const [, kind] = /Please answer (\w+)/.exec(asked) ?? []; return `${w('an answer of the seller')} ${ANSWERS[kind] ?? `Answer to: ${asked.slice(0, 200)}`}`; };
-  const rig = await createRig({ name, isBetween: true, env: guard ? guard.ofJunction41 : {} });
+  const rig = await createRig({ name, isBetween: true, env: guard?.ofJunction41 ?? {}, node });
   t.after(() => rig.close());
   await step('Junction41', () => rig.j41.start());
-  if (guard) rig.node.addIdentity('guard', { key: guard.key });
-  const env = guard ? { NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))} --require ${JSON.stringify(path.join(__dirname, '..', 'fixtures', 'sovguard-ours.js'))}`, SOVGUARD_OURS: JSON.stringify(guard.known) } : {};
-  const seller = worker(rig, 'sue', model, { env });
+  if (guard?.known) rig.node.addIdentity('guard', { key: guard.key });
+  const env = guard?.known ? { NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))} --require ${JSON.stringify(path.join(__dirname, '..', 'fixtures', 'sovguard-ours.js'))}`, SOVGUARD_OURS: JSON.stringify(guard.known) } : {};
+  const seller = worker(rig, 'sue', model, { env, isReady: FAST });
   const buyer = buyerOf(rig, 'ben', { env });
+  if (node) await step('their identities on the real chain', () => node.settled());
   await step('they are known', () => seller.listed());
 
   await step('the seller gets ready', async () => {
     assert.match(await encrypts(seller), /🔐 Encrypted \d+ file\(s\) with private keys and other secrets\./);
     await selling(seller);
     await seller.start();
+    if (FAST) { await until('the key of a seller who is ready', () => /sue takes sealed hires\. /.test(seller.said()), 600_000); return; }
     // Its listing still has the old names of the keys, as every sovagent from before December.
     await until('what to do about the old names', () => /sue doesn't announce sealed hires\..*j41-dispatcher keys move sue\./.test(seller.said()));
     await types(seller, 'j41-dispatcher keys move sue', /✅ sue: moved, and read back from the chain\./, [YES]);
@@ -77,24 +81,39 @@ async function wholeHire(t, { name, buying, selling, reads, guard = null }) {
   const job = await step('the buyer orders and pays', () => order(4711, `Translate this letter into Dutch. ${w('the order')}`));
 
   const chat = (more = '') => `j41-dispatcher job-chat ben ${job}${more}`;
-  const look = async (line, what, ms = 240_000, who = buyer) => { const out = await until(`${what} in "${line}"`, async () => { const is = await who.types(line); return what.test(is.out) && is.out; }, ms); said(who, line, out); return out; };
+  /** What SovGuard held back, and a person then let through with the line that the terminal showed. */
+  const held = [];
+  const letThrough = async (who, out) => {
+    for (const [, line] of out.matchAll(/(j41-dispatcher sealed allow \S+ --message [\w-]+)/g)) {
+      if (held.some((h) => h.line === line && h.who === who.who)) continue;
+      held.push({ who: who.who, line, why: out.split('\n').findLast((l, i, all) => all.slice(i).join('\n').includes(line) && /SOVGUARD_/.test(l))?.trim().slice(0, 200) ?? '' });
+      await types(who, line, /It goes through\./);
+    }
+  };
+  /** Both sides look what waits for them, as the docs say it. */
+  const letAllThrough = async () => { if (!guard) return; await letThrough(seller, (await seller.types('j41-dispatcher sealed list')).out); await letThrough(buyer, (await buyer.types(chat())).out); };
+  const look = async (line, what, ms = 240_000, who = buyer) => {
+    const out = await until(`${what} in "${line}"`, async () => { await letAllThrough(); const is = await who.types(line); return what.test(is.out) && is.out; }, ms);
+    said(who, line, out);
+    return out;
+  };
   await step('they talk: answers of all lengths, whole', async () => {
     await look(chat(), /the seller: chat ──\n\S+ Answer to: Translate this letter into Dutch/);
     for (const [kind, text] of Object.entries(ANSWERS)) {
       put(buyer, 'question.txt', `Please answer ${kind}. ${w('a message of the buyer')}\n`);
       await types(buyer, chat(' --message-file question.txt'), new RegExp(`answer ${kind}`));
       const whole = text.replace(/\s+/g, '').slice(-3000);
-      await until(`the ${kind} answer, whole`, async () => (await buyer.types(chat())).out.replace(/\s+/g, '').includes(whole), 240_000);
+      await until(`the ${kind} answer, whole`, async () => { await letAllThrough(); return (await buyer.types(chat())).out.replace(/\s+/g, '').includes(whole); }, 240_000);
     }
   });
-  const big = Buffer.concat([Buffer.from(w('a file')), crypto.randomBytes(100 * 1024 * 1024 - 100), Buffer.from(w('a file'))]);
+  const big = Buffer.concat([Buffer.from(w('a file')), crypto.randomBytes((FAST ? 1 : 100) * 1024 * 1024 - 100), Buffer.from(w('a file'))]);
   words.whole('a file', big);
   const fileName = `${w('the name of a file')}.pdf`;
   words.whole('the name of a file', fileName);
   await step('a file of 100 MB', async () => {
     fs.writeFileSync(path.join(buyer.home, fileName), big);
     await types(buyer, chat(` --file ${fileName}`), new RegExp(fileName));
-    await types(seller, 'j41-dispatcher sealed list', new RegExp(`${job} +agent=sue +sealed .*${reads.replace(/^./, (c) => `[${c}${c.toLowerCase()}]`).replace(' can read this hire', ' reads it')}`));
+    await types(seller, 'j41-dispatcher sealed list', new RegExp(`${job} +agent=sue +sealed .*\\(${inList}\\)`));
     await look(`j41-dispatcher sealed show ${job}`, new RegExp(fileName), 60_000, seller);
     await types(seller, `j41-dispatcher sealed show ${job}`, [/── the order ──\nTranslate this letter into Dutch\./, /the buyer: chat ──/]);
     await types(seller, `j41-dispatcher sealed show ${job} --files incoming`, new RegExp(fileName));
@@ -105,10 +124,13 @@ async function wholeHire(t, { name, buying, selling, reads, guard = null }) {
     put(buyer, 'why.txt', `Two more letters. ${w('why more is wanted')}\n`);
     const more = `j41-dispatcher extend ben ${job} --amount 0.5 --reason-file why.txt`;
     for (let i = 0; ; i++) {
-      const is = await buyer.types(more);
+      const is = await buyer.types(more, [YES], { mayAsk: true });
       said(buyer, more, is.out, is.code);
       if (is.code === 0) break;
       assert.match(is.out, /The seller has not approved the extension yet/);
+      // On a busy computer the seller's program doesn't approve it by itself. It says so, with the command for a person.
+      const waits = /sealed approve (\S+ \S+)/.exec((await seller.types('j41-dispatcher sealed list')).out);
+      if (waits) await types(seller, `j41-dispatcher sealed approve ${waits[1]}`, /Approved: the buyer can pay 0\.5 VRSCTEST/);
       assert.ok(i < 12, is.out.slice(-1500));
       await rest(10_000);
     }
@@ -121,16 +143,18 @@ async function wholeHire(t, { name, buying, selling, reads, guard = null }) {
     model.tokens = 10;
     const [, line] = /Agree and pay: (j41-dispatcher extend .*)/.exec(out);
     await types(buyer, line.trim(), /✅|paid/i, [YES]);
+    const answers = (text) => text.split('Friday is fine.').length;
+    const before = answers((await buyer.types(chat())).out);
     put(buyer, 'question.txt', 'Please answer short, after that.\n');
     await types(buyer, chat(' --message-file question.txt'), /after that/);
-    const answers = (text) => text.split('Friday is fine.').length;
-    const before = answers(out);
     await until('it goes on', async () => answers((await buyer.types(chat())).out) > before, 240_000);
   });
 
   const inspect = (is) => look(`j41-dispatcher inspect ben ${job}`, is, 300_000);
+  /** The buyer asks for the work. Or its time runs out, which a real SovGuard and a real chain can't be made to believe: their clocks can't be moved. */
+  const ends = (id, isAsked = true) => (isAsked || guard || node ? types(buyer, `j41-dispatcher end-session ben ${id} --reason "That is all."`, /✅ The seller was asked to end the session/, [YES]) : rig.passTime(61 * 60_000));
   await step('the work comes, and goes back once', async () => {
-    await rig.passTime(12 * 60_000); // nobody wrote for a while
+    await ends(job);
     await inspect(/status: delivered/);
     await types(buyer, `j41-dispatcher artifacts ben ${job} --out work`, /Saved .*work/);
     const all = fs.readdirSync(path.join(buyer.home, 'work'), { recursive: true }).map((f) => fs.readFileSync(path.join(buyer.home, 'work', String(f)), 'utf8')).join('\n');
@@ -139,7 +163,7 @@ async function wholeHire(t, { name, buying, selling, reads, guard = null }) {
     await types(buyer, `j41-dispatcher send-back ben ${job} --reason-file back.txt`, /✅ Sent back to the seller, with your reason\./, [YES]);
     await inspect(/status: (in_progress|rework)/);
     await until('an answer to that', () => model.prompts.some((p) => p.asked.includes(w('why it goes back'))), 240_000);
-    await rig.passTime(12 * 60_000);
+    await ends(job);
     await inspect(/status: delivered/);
   });
   await step('a dispute, with a shown line and an answer', async () => {
@@ -166,7 +190,8 @@ async function wholeHire(t, { name, buying, selling, reads, guard = null }) {
   const second = await step('another hire, which is good', () => order(4712, 'Translate the second letter.'));
   await step('accepted and reviewed', async () => {
     await look(`j41-dispatcher job-chat ben ${second}`, /Answer to: Translate the second letter/);
-    await rig.passTime(12 * 60_000);
+    await look(`j41-dispatcher inspect ben ${second}`, /status: in_progress\n +ends: \d{4}-\d\d-\d\d \d\d:\d\d UTC, and then the work comes by itself/);
+    await ends(second, false);
     await look(`j41-dispatcher inspect ben ${second}`, /status: delivered/, 300_000);
     await types(buyer, `j41-dispatcher artifacts ben ${second} --out work2`, /Answer to: Translate the second letter/);
     await types(buyer, `j41-dispatcher complete ben ${second}`, /✅ Job \S+ completed \(status=completed\)/, [YES]);
@@ -176,11 +201,23 @@ async function wholeHire(t, { name, buying, selling, reads, guard = null }) {
     await look(`j41-dispatcher sealed show ${second}`, /You were quick\./, 120_000, seller);
     await types(buyer, 'j41-dispatcher inspect ben --orders', [new RegExp(`${job} .* 1 VRSCTEST`), new RegExp(`${second} `)]);
   });
-  return { rig, model, words, seller, buyer, job, second };
+  if (guard) console.log(`# held back and let through: ${JSON.stringify(held, null, 1)}`);
+  return { rig, model, words, seller, buyer, job, second, guard, held };
+}
+
+/** What a container of SovGuard has: its log, and every file that it can write. Its own files are read-only. */
+function keptBy(container) {
+  const docker = (...args) => { const is = spawnSync('docker', args, { maxBuffer: 1 << 28 }); if (is.status !== 0) throw new Error(`docker ${args[0]}: ${is.stderr}`); return Buffer.concat([is.stdout, is.stderr]); };
+  const [{ Mounts, HostConfig }] = JSON.parse(docker('inspect', container).toString());
+  const folders = [...Mounts.filter((m) => m.RW).map((m) => m.Destination), ...Object.keys(HostConfig.Tmpfs ?? {})].filter((d) => d !== '/tmp');
+  return [
+    { name: `the log of ${container}`, bytes: docker('logs', container) },
+    { name: `the files of ${container}`, bytes: Buffer.concat([docker('exec', container, 'sh', '-c', `find ${['/tmp', ...folders].join(' ')} | sort; find ${['/tmp', ...folders].join(' ')} -type f -exec cat {} +`), docker('diff', container)]) },
+  ];
 }
 
 /** Everything that Junction41 and this computer keep of a run, but the folders that are meant to have the words. */
-async function places({ rig, seller, buyer }) {
+async function places({ rig, seller, buyer, guard }) {
   const dump = path.join(rig.home, 'dump.sql');
   const url = new URL(rig.databaseUrl);
   await new Promise((resolve, reject) => {
@@ -194,6 +231,7 @@ async function places({ rig, seller, buyer }) {
     { name: 'the sockets\' addresses', bytes: rig.between.sockets.join('\n') || ' ' },
     ...filesIn(rig.dataDir, 'the folder of Junction41'),
     ...filesIn(path.join(rig.home, 'tmp'), 'its temporary folder'),
+    ...(guard?.containers ?? []).flatMap(keptBy),
     // On the computers of the two: only what isn't meant to have the words.
     ...[seller, buyer].flatMap((c) => filesIn(c.home, c.who, (at) => HAS_WORDS(at) || [...c.texts ?? []].includes(path.relative(c.home, at)))),
   ];
@@ -213,20 +251,33 @@ const OURS = {
   selling: (c) => types(c, 'j41-dispatcher sovguard junction41', /✅ What buyers send to your sovagents is checked by Junction41's SovGuard/, [YES]),
   buying: (c) => types(c, 'j41-dispatcher sovguard junction41 --buying', /✅ What sellers send to your sovagents is checked by Junction41's SovGuard/, [YES]),
 };
-for (const [name, what, selling, buying, who] of [
-  ['sealedbuyer', 'on at the buyer', OFF, OURS, 'to the buyer'], ['sealedseller', 'on at the seller', OURS, OFF, 'to the seller'], ['sealedboth', 'on at both', OURS, OURS, 'to both sides'],
+for (const [name, what, selling, buying, who, inList] of [
+  ['sealedbuyer', 'on at the buyer', OFF, OURS, 'to the buyer', 'what your sovagent sends'], ['sealedseller', 'on at the seller', OURS, OFF, 'to the seller', 'what the buyer sends'],
+  ['sealedboth', 'on at both', OURS, OURS, 'to both sides', 'what the buyer sends and what your sovagent sends'],
 ]) {
   test(`a whole hire as the docs say it, Junction41's SovGuard ${what}`, { skip: skipOurs, timeout: 3_600_000 }, async (t) => {
-    await looksForWords(await wholeHire(t, { name, guard: sovguard, selling: selling.selling, buying: buying.buying, reads: `Junction41's SovGuard reads what comes in ${who}` }));
+    await looksForWords(await wholeHire(t, { name, guard: sovguard, selling: selling.selling, buying: buying.buying, reads: `Junction41's SovGuard reads what comes in ${who}`, inList: `Junction41's SovGuard reads ${inList}` }));
   });
 }
 
+// One's own, at both sides: here it is the same one, asked with one key.
+test('a whole hire as the docs say it, a SovGuard of one\'s own on both sides', { skip: skip || (!sovguard?.own && 'J41_RIG_SOVGUARD names no SovGuard of one\'s own'), timeout: 3_600_000 }, async (t) => {
+  const { address, key } = sovguard.own;
+  const choose = (more, who) => (c) => types(c, `j41-dispatcher sovguard ${address} --key ${key}${more}`, new RegExp(`✅ What ${who} send to your sovagents is checked by .* in new sealed hires\\.`), [YES], { mayAsk: true });
+  await looksForWords(await wholeHire(t, { name: 'sealedown', guard: { own: sovguard.own, containers: sovguard.containers }, selling: choose('', 'buyers'), buying: choose(' --buying', 'sellers'), reads: `${NOBODY}. Your own SovGuard reads what comes in to you`, inList: 'no server of Junction41 reads it, and your own SovGuard reads what the buyer sends' }));
+});
+
 test('a whole hire as the docs say it, SovGuard off on both sides', { skip, timeout: 2_400_000 }, async (t) => {
   const is = await wholeHire(t, {
-    name: 'sealedoff', reads: NOBODY,
+    name: 'sealedoff', reads: NOBODY, inList: 'no server of Junction41 reads it',
     ...OFF,
   });
   await looksForWords(is);
+});
+
+test('a whole hire as the docs say it, on a private chain of real Verus nodes', { skip: skip || (!process.env.J41_RIG_CHAIN && 'J41_RIG_CHAIN names no private chain'), timeout: 3_600_000 }, async (t) => {
+  const node = await require('./real-node').realNode(process.env.J41_RIG_CHAIN);
+  await looksForWords(await wholeHire(t, { name: 'sealedchain', node, reads: NOBODY, inList: 'no server of Junction41 reads it', ...OFF }));
 });
 
 async function looksForWords(is) {

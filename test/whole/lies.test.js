@@ -129,7 +129,7 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
   await step('the work', async () => {
     const accept = () => buyer.cli('complete', 'ben', job, '--yes', '--json');
     await lie('that the work was delivered', inJob((v) => { v.status = 'delivered'; }), accept, (is) => is.json?.ok === false);
-    await rig.passTime(12 * 60_000);
+    await rig.passTime(61 * 60_000);
     await until('the work', async () => (await rig.sql('SELECT status FROM jobs WHERE id = $1', [job]))[0].status === 'delivered', 240_000);
     await lie('a delivery of another hire', inJob((v) => { v.sealed.delivery = { ...v.sealed.delivery, text: v.sealed.delivery.text.replace(/[0-9a-f]{64}/, 'b'.repeat(64)) }; }), accept, (is) => is.json?.ok === false);
     await lie('a delivery without the seller\'s signature', inJob((v) => { v.sealed.delivery.signature = v.sealed.accept.signature; }), accept, (is) => is.json?.ok === false);

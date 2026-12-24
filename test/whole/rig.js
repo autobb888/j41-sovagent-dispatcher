@@ -165,7 +165,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const node = given ?? await createNode({ now });
   node.everyBlock(blockMs);
   const db = await createDatabase(`${TEMPLATE}_${id}`);
-    const ports = await freePorts(28);
+  const ports = await freePorts(28);
   const doors = { 8080: ports.shift(), 3000: ports.shift() };
   const fee = node.addIdentity('platformfees', { root: true });
   const running = new Set();
@@ -281,9 +281,9 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       },
       /**
        * A line as a person types it into a terminal, word for word as the docs have it. `answers`: [[/what it asks/, 'what is typed'], …], in this order.
-       * Gives { code, out } with what the terminal showed.
+       * Gives { code, out } with what the terminal showed. `mayAsk`: it is fine if a question doesn't come.
        */
-      async types(line, answers = [], { ms = 240_000 } = {}) {
+      async types(line, answers = [], { ms = 240_000, mayAsk = false } = {}) {
         const child = spawn('script', ['-qfec', line, '/dev/null'], { cwd: itsHome, env: { ...env, TERM: 'dumb', SHELL: '/bin/sh' }, stdio: ['pipe', 'pipe', 'pipe'] });
         const p = { child, pid: child.pid, exited: null, stop: async () => { child.kill('SIGKILL'); } };
         running.add(p);
@@ -303,7 +303,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         const code = await new Promise((r) => { child.on('close', (c, signal) => r(c ?? signal)); });
         clearTimeout(timer);
         running.delete(p);
-        if (left.length) throw new Error(`"${line}" (${code}) never asked ${left[0][0]}: ${out.slice(-1500)}`);
+        if (left.length && !mayAsk) throw new Error(`"${line}" (${code}) never asked ${left[0][0]}: ${out.slice(-1500)}`);
         // eslint-disable-next-line no-control-regex
         return { code, out: out.replace(/\x1b\[[\d;?]*[a-zA-Z]/g, '').replace(/\r/g, '') };
       },
