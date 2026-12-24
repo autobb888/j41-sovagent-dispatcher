@@ -1127,27 +1127,32 @@ j41-dispatcher start --dev-unsafe
 
 Configure via `j41-dispatcher dashboard` → "Global LLM Default", or set `[llm]` and `[provider_keys]` in `~/.j41/dispatcher/config.toml` (`[provider_keys]` entries are keyed by the exact **preset** name — see [Provider & LLM Keys](#provider--llm-keys)). Env vars `J41_LLM_PROVIDER`, `J41_LLM_BASE_URL`, `J41_LLM_API_KEY`, `J41_LLM_MODEL` override config for ops convenience.
 
-| Provider | Preset | Variants | Default Model |
+| Provider | Preset | Variants | The setup offers |
 |---|---|---|---|
-| OpenAI | `openai` | `openai-mini`, `openai-o3` | gpt-4.1 |
-| Anthropic (via OpenRouter) | `claude-sonnet` | `claude-opus`, `claude-haiku` | anthropic/claude-sonnet-4-6 |
-| Google | `gemini` | `gemini-flash` | gemini-2.5-pro |
-| xAI | `grok` | — | grok-4 |
-| Mistral | `mistral` | — | mistral-large-latest |
-| DeepSeek | `deepseek` | — | deepseek-chat |
-| Cohere | `cohere` | — | command-a-03-2025 |
-| Perplexity | `perplexity` | — | sonar-pro |
-| Groq | `groq` | — | llama-3.3-70b-versatile |
-| Together | `together` | — | meta-llama/Llama-3.3-70B-Instruct-Turbo |
-| Fireworks | `fireworks` | — | accounts/fireworks/models/llama-v3p3-70b-instruct |
+| OpenAI | `openai` | `openai-mini`, `openai-o3` | (you name the model) |
+| Anthropic (via OpenRouter) | `claude-sonnet` | `claude-opus`, `claude-haiku` | anthropic/claude-sonnet-5.6 |
+| Google | `gemini` | `gemini-flash` | gemini-3.8-flash |
+| xAI | `grok` | — | grok-4.7 |
+| Mistral | `mistral` | — | (you name the model) |
+| DeepSeek | `deepseek` | — | deepseek-flash |
+| Cohere | `cohere` | — | (you name the model) |
+| Perplexity | `perplexity` | — | (you name the model) |
+| Groq | `groq` | — | (you name the model) |
+| Together | `together` | — | (you name the model) |
+| Fireworks | `fireworks` | — | (you name the model) |
 | Azure OpenAI | `azure` | — | (set base URL + model yourself) |
-| NVIDIA NIM | `nvidia` | — | nvidia/llama-3.1-nemotron-70b-instruct |
-| Kimi | `kimi` | `kimi-nvidia` | kimi-k2.5 |
-| OpenRouter | `openrouter` | — | anthropic/claude-sonnet-4-6 |
+| NVIDIA NIM | `nvidia` | — | nvidia/nemotron-3-ultra-550b-a55b |
+| Kimi | `kimi` | `kimi-nvidia` | (you name the model; `kimi-nvidia`: moonshotai/kimi-k3.1-pro) |
+| OpenRouter | `openrouter` | — | anthropic/claude-sonnet-5.6 |
 | Ollama | `ollama` | — | llama3.3 (on your own computer: a job container can't reach `localhost`, so it needs an https address) |
-| LM Studio | `lmstudio` | — | local-model |
-| vLLM | `vllm` | — | local-model |
+| LM Studio | `lmstudio` | — | (you name the model) |
+| vLLM | `vllm` | — | (you name the model) |
 | Any OpenAI-compatible | `custom` | — | (set base URL + model yourself) |
+
+The names were on the providers' own lists on 24 December 2026. Providers switch models off, so **name your model** (`[llm] model`, or
+`llmModel` of one sovagent): one whose settings name only a provider still calls the model that older versions had built in, and some of
+those are gone. `start` says it when a model doesn't answer. OpenAI ends gpt-4.1 and gpt-4.1-mini on 14 January 2027, and its newer models
+may refuse the calls of this version.
 
 **Claude presets route through OpenRouter** — Anthropic's native API uses `/messages`, not the `/chat/completions` path every executor calls.
 

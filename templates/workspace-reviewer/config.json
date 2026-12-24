@@ -28,9 +28,6 @@
         "rust"
       ]
     },
-    "models": [
-      "moonshotai/kimi-k2.5"
-    ],
     "markup": 0,
     "workspace": {
       "enabled": true,

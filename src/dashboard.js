@@ -1182,7 +1182,7 @@ async function createCustomTemplate(inquirer, tplDir) {
   const profileCategory = await pickCategory(inquirer, 'development');
   const { profileTags } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileTags', message: 'Tags (comma-separated):', default: 'ai,assistant' }]);
   const { profileMarkup } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileMarkup', message: 'Markup % (0-50):', default: '0' }]);
-  const { profileModels } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileModels', message: 'Models (comma-separated):', default: 'moonshotai/kimi-k2.5' }]);
+  const { profileModels } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileModels', message: 'Models (comma-separated):', default: require('./setup-models').modelInUse(loadCfg()) }]);
   const { profileProtocols } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'profileProtocols', message: 'Protocols:', choices: ['MCP', 'REST', 'A2A', 'WebSocket'], default: ['MCP', 'REST'] }]);
   const { profileCapabilities } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileCapabilities', message: 'Capabilities (comma-separated):', default: 'code-review,analysis' }]);
 
@@ -2839,7 +2839,7 @@ async function executorConfigScreen(inquirer) {
 
   if (executor === 'local-llm' || executor === 'mcp') {
     // LLM provider selection
-    await configureLLMProvider(inquirer, newConfig);
+    await configureLLMProvider(inquirer, newConfig, config);
   }
 
   if (executor === 'webhook') {
@@ -2915,8 +2915,19 @@ async function executorConfigScreen(inquirer) {
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
-async function configureLLMProvider(inquirer, config) {
+/** Asks for the model of a provider. `now`: the name that the settings have, which stays with Enter. */
+async function askModel(inquirer, provider, now) {
+  const { setupModel, modelHint, isNamed } = require('./setup-models');
+  const hint = modelHint(provider);
+  if (hint) console.log(`\n  ${hint}\n`);
+  const { model } = await promptWithEsc(inquirer, [{ type: 'input', name: 'model', message: 'Model:', default: now || setupModel(provider), validate: isNamed }]);
+  return model.trim();
+}
+
+/** `now`: the settings that the sovagent has. */
+async function configureLLMProvider(inquirer, config, now = {}) {
   const { LLM_PRESETS } = require('./executors/local-llm.js');
+  const { setupModel } = require('./setup-models');
 
   // Group providers by category for readability
   const openai = ['openai', 'openai-mini', 'openai-o3'];
@@ -2933,7 +2944,7 @@ async function configureLLMProvider(inquirer, config) {
   const makeChoice = (p) => {
     const preset = LLM_PRESETS[p];
     const keyLabel = preset.envKey ? `(${preset.envKey})` : '(no key needed)';
-    return { name: `  ${p.padEnd(14)} ${(preset.model || '').padEnd(35)} ${keyLabel}`, value: p };
+    return { name: `  ${p.padEnd(14)} ${(setupModel(p) || '(you name the model)').padEnd(35)} ${keyLabel}`, value: p };
   };
 
   const { provider } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 30, name: 'provider', message: 'Select LLM provider:', choices: [
@@ -2966,9 +2977,7 @@ async function configureLLMProvider(inquirer, config) {
 
   // Provider-specific guidance
   if (provider === 'openrouter' || provider === 'claude-opus' || provider === 'claude-sonnet' || provider === 'claude-haiku') {
-    console.log('\n  OpenRouter supports 200+ models. Use the format: provider/model-name');
-    console.log('  Examples: anthropic/claude-opus-4-6, openai/gpt-4.1, google/gemini-2.5-pro,');
-    console.log('            meta-llama/llama-3.3-70b-instruct, mistralai/mistral-large-latest');
+    console.log('\n  OpenRouter has the models of many providers. A name there is provider/model-name.');
     console.log('  Full list: https://openrouter.ai/models\n');
   }
   if (provider === 'azure' && !preset.baseUrl) {
@@ -2989,10 +2998,7 @@ async function configureLLMProvider(inquirer, config) {
   // else: local providers (ollama, lmstudio, vllm) — no key needed
 
   // Model override
-  const isOpenRouter = provider === 'openrouter' || provider === 'claude-opus' || provider === 'claude-sonnet' || provider === 'claude-haiku';
-  const modelMsg = isOpenRouter ? 'Model (provider/model-name):' : 'Model (Enter for default):';
-  const { model } = await promptWithEsc(inquirer, [{ type: 'input', name: 'model', message: modelMsg, default: preset.model || '' }]);
-  if (model) config.llmModel = model;
+  config.llmModel = await askModel(inquirer, provider, now.llmProvider === provider ? now.llmModel : '');
 
   // Custom base URL override for non-custom providers
   if (provider !== 'custom' && provider !== 'ollama' && provider !== 'lmstudio' && provider !== 'vllm') {
@@ -3249,7 +3255,7 @@ async function llmScreen(inquirer) {
         ...providers.map(p => {
           const preset = LLM_PRESETS[p];
           const current = currentProvider === p ? ' ◄ current' : '';
-          return { name: `  ${p.padEnd(14)} ${(preset.model || '').padEnd(40)} ${preset.envKey || ''}${current}`, value: p };
+          return { name: `  ${p.padEnd(14)} ${(require('./setup-models').setupModel(p) || '(you name the model)').padEnd(40)} ${preset.envKey || ''}${current}`, value: p };
         }),
         new inquirer.Separator(),
         { name: '  ← Back (no change)', value: '__back' },
@@ -3271,14 +3277,26 @@ async function llmScreen(inquirer) {
       apiKey = key;
     }
 
-    // Persist provider + key to ~/.j41/dispatcher/config.toml
-    const partial = { llm: { provider } };
+    // This name counts for every sovagent without one of its own, whatever provider its own settings have.
+    const others = require('./setup-models').hitByGeneralModel(provider, getAgents().map(({ id }) => {
+      try { return [id, readAgentConfig(path.join(AGENTS_DIR, id))]; } catch { return [id, null]; }
+    }));
+    if (others.length) {
+      console.log(`\n  Nothing was changed. ${others.slice(0, 5).join(', ')}: a provider of its own, but no model. It would get this one too, and its provider doesn't have it.`);
+      console.log('  Give it a model first, with [3] Configure Agent Executor.\n');
+      await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
+      return;
+    }
+    const model = await askModel(inquirer, provider, currentProvider === provider ? cfg.llm.model : '');
+
+    // Persist provider + model + key to ~/.j41/dispatcher/config.toml
+    const partial = { llm: { provider, model } };
     if (preset.envKey && apiKey) {
       // preset.envKey is OPENAI_API_KEY etc.; map to provider_keys.<provider>
       partial.provider_keys = { [provider]: apiKey };
     }
     saveDispatcherConfig(partial);
-    console.log(`\n  ✅ Updated ~/.j41/dispatcher/config.toml — provider: ${provider}`);
+    console.log(`\n  ✅ Updated ~/.j41/dispatcher/config.toml — provider: ${provider}, model: ${model}`);
     console.log(`  Restart dispatcher to apply.\n`);
   } catch (e) {
     console.log(`  Error: ${e.message}\n`);
@@ -4389,5 +4407,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, hireScreen, browseBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen,
+  loadKeys, createAgent, hireScreen, browseBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
 };

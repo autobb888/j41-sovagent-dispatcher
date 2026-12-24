@@ -207,6 +207,20 @@ test('quickstart: the terminal closes halfway: exit code 1, and nothing was save
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).runtime, 'local');
 });
 
+test('quickstart saves the model beside its provider: the one that it offers, or the one that it asks for', async (t) => {
+  const { dir, run } = await setUp(t);
+  const llm = () => require('@iarna/toml').parse(fs.readFileSync(path.join(dir, 'config.toml'), 'utf8')).llm;
+  const start = ['agent', 'box', 'general-assistant'];
+  const offered = await run(['quickstart'], { terminal: true, typed: [...start, 'claude-sonnet', '', 'key-1', 'local'] });
+  assert.deepEqual([offered.code, llm()], [0, { provider: 'claude-sonnet', model: 'anthropic/claude-sonnet-5.6' }], offered.stdout);
+  const asked = await run(['quickstart'], { terminal: true, typed: [...start, 'groq', '', 'a-model', 'key-2', 'local'] });
+  assert.match(asked.stdout, /console\.groq\.com[^]*✗ Type the name of the model/);
+  assert.deepEqual([asked.code, llm()], [0, { provider: 'groq', model: 'a-model' }], asked.stdout);
+  fs.writeFileSync(path.join(dir, 'agents', 'agent-2', 'agent-config.json'), JSON.stringify({ llmProvider: 'mistral' }));
+  const mixed = await run(['quickstart'], { terminal: true, typed: [...start, 'grok', '', 'key-3', 'local'] });
+  assert.match(mixed.stdout, /The model wasn't saved: agent-2 would get it too/);
+});
+
 test('setup, register and finalize --interactive: the terminal closes halfway: exit code 1, nothing was saved, and how to go on', async (t) => {
   const { s, run, files, writes } = await setUp(t);
   const before = files();

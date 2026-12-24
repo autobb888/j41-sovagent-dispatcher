@@ -1088,7 +1088,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
 
   // ── LLM Model ──
   console.log('\n── AI Model ──');
-  const modelsRaw = await ask('  Which LLM model does this agent use?', 'claude-sonnet-4-6');
+  const modelsRaw = await ask('  Which LLM model does this agent use?', require('./setup-models').modelInUse(cfg));
   const models = modelsRaw ? modelsRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
 
   // ── How buyers reach your agent ──
@@ -1820,6 +1820,7 @@ program
 
     let template = '';
     let provider = '';
+    let model = '';
     let apiKey = '';
     if (kind === 'agent') {
       const tplDir = path.join(__dirname, '..', 'templates');
@@ -1837,6 +1838,11 @@ program
       while (provider && !_PRESETS[provider]) {
         console.log(`  ✗ "${provider}" is not a known provider. Valid: ${Object.keys(_PRESETS).join(', ')}`);
         provider = await ask('LLM provider', 'openai');
+      }
+      if (provider) {
+        const { setupModel, modelHint, isNamed } = require('./setup-models');
+        if (modelHint(provider)) console.log(`  ${modelHint(provider)}`);
+        for (model = await ask('Model', setupModel(provider)); isNamed(model) !== true; model = await ask('Model', setupModel(provider))) console.log(`  ✗ ${isNamed(model)}`);
       }
 
       if (provider !== 'ollama' && provider !== 'lmstudio' && provider !== 'vllm') {
@@ -1873,7 +1879,7 @@ program
     console.log(`  Kind:     ${kind}`);
     console.log(`  Identity: ${preview}`);
     if (template) console.log(`  Template: ${template}`);
-    if (provider) console.log(`  LLM:      ${provider}`);
+    if (provider) console.log(`  LLM:      ${provider}, ${model}`);
     console.log(`  Runtime:  ${runtime}`);
     console.log('');
 
@@ -1890,9 +1896,11 @@ program
     if (kind === 'agent' && provider) {
       try {
         const { saveDispatcherConfig } = require('./config-loader.js');
-        const partial = { llm: { provider } };
+        const others = require('./setup-models').hitByGeneralModel(provider, listRegisteredAgents().map((id) => [id, loadAgentConfig(id)]));
+        const partial = { llm: { provider, ...(others.length ? {} : { model: model.trim() }) } };
         if (apiKey) partial.provider_keys = { [provider]: apiKey };
         saveDispatcherConfig(partial);
+        if (others.length) console.log(`\n  ⚠️  The model wasn't saved: ${others.slice(0, 5).join(', ')} would get it too, and has another provider. Set it for the new sovagent in the dashboard, [3].`);
         console.log(`\n  ✅ Saved provider${apiKey ? ' + API key' : ''} to ~/.j41/dispatcher/config.toml`);
       } catch (e) {
         console.log(`\n  ⚠️  Could not write config.toml (${e.message}).`);
@@ -7154,6 +7162,7 @@ program
   .action(() => {
     const { LLM_PRESETS, LLM_CONFIG } = require('./executors/local-llm.js');
     const { EXECUTOR_ALIASES } = require('./executors/index.js');
+    const { setupModel } = require('./setup-models');
 
     console.log('\n╔══════════════════════════════════════════╗');
     console.log('║     LLM Providers & Executors            ║');
@@ -7161,7 +7170,7 @@ program
 
     console.log('LLM Providers\n');
     console.log('  Set the provider and its key in ~/.j41/dispatcher/config.toml:');
-    console.log('    [llm]           provider = "<name from the list below>"');
+    console.log('    [llm]           provider = "<name from the list below>", and model = "<name of the model>"');
     console.log('    [provider_keys] <name>   = "<your api key>"');
     console.log('  or run: j41-dispatcher quickstart');
     console.log('  The env-var column below is the UPSTREAM vendor\'s own convention — the');
@@ -7169,7 +7178,7 @@ program
     for (const [name, preset] of Object.entries(LLM_PRESETS)) {
       if (name === 'custom') continue;
       const current = LLM_CONFIG.provider === name ? ' ← current' : '';
-      console.log(`  ${name.padEnd(14)} ${(preset.model || '(configure)').padEnd(40)} ${preset.envKey || '(no key)'}${current}`);
+      console.log(`  ${name.padEnd(14)} ${(setupModel(name) || '(you name the model)').padEnd(40)} ${preset.envKey || '(no key)'}${current}`);
     }
 
     console.log('\nExecutor Types (set J41_EXECUTOR):\n');

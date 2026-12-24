@@ -24,9 +24,6 @@
         "interactive"
       ]
     },
-    "models": [
-      "moonshotai/kimi-k2.5"
-    ],
     "markup": 15
   },
   "service": {

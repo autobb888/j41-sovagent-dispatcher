@@ -109,6 +109,10 @@
 - **A model gets a price when it is listed.** `api-setup` needs `--price`, and menus [5] and [18] ask for it: what a buyer pays for one hire, and can
   then use up at your prices per token. Until now all three listed a model at 0, which nobody can hire. For such a listing:
   `service-price <agent-id> <service-id> --price <amount> --yes`.
+- **The setup offers only models that stand on their provider's own list today,** and asks for the name where there is none: many of the built-in
+  names are switched off or will be. Quickstart and menu [4] save the model now, not the provider alone. Nothing changes for a sovagent that
+  runs: what its settings say stays, and one that names only a provider still calls the model that was built in for it. Name one: some are gone,
+  and OpenAI ends gpt-4.1 on 14 January 2027.
 - The words about selling calls to a model no longer advise to pass on access to a provider's. Whether that is allowed stands in the provider's terms.
 
 ## 2.41.0 — unreleased: the new key names
