@@ -193,7 +193,7 @@ test('a file that is short, too long, or another one never gets to its place', a
 });
 
 test('SovGuard looks at the opened file, before it has its place', async (t) => {
-  let say = 'stopped';
+  let say = 'not_checked';
   const asked = [];
   const w = await setUp(t, {
     buyerLooks: async (q) => {
@@ -206,11 +206,11 @@ test('SovGuard looks at the opened file, before it has its place', async (t) => 
   });
   await w.seller.sendFiles({ id: 'f', files: [w.file('a', 'words')] });
   const [file] = await w.list();
-  await assert.rejects(w.buyer.getFile({ file, into: w.into }), isCode('SOVGUARD_STOPPED'));
-  say = 'not_checked';
   await assert.rejects(w.buyer.getFile({ file, into: w.into }), (e) => isCode('SOVGUARD_NOT_CHECKED')(e) && e.laterMs > 0);
   say = 'flagged';
-  await assert.rejects(w.buyer.getFile({ file, into: w.into }), isCode('SOVGUARD_STOPPED'), 'not sure is no yes for a file');
+  await assert.rejects(w.buyer.getFile({ file, into: w.into }), isCode('SOVGUARD_FLAGGED'), 'not sure is no yes for a file');
+  await assert.rejects(w.buyer.getFile({ file, into: w.into }), isCode('SOVGUARD_FLAGGED'));
+  assert.equal(asked.length, 2, 'what is held back isn\'t asked about again');
   assert.deepEqual(asked[0], { name: 'a', type: 'text/plain', size: 5, content: 'words', there: 0 });
   assert.deepEqual([fs.readdirSync(w.into), inDown(w.buyer).filter((n) => n.endsWith('.open'))], [[], []]);
   assert.equal(w.j41.hits.filter(isDownload).length, 1, 'the sealed bytes stay for the next try');

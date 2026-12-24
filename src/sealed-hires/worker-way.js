@@ -19,6 +19,7 @@ const { fileOf, LIMITS, NUMBER_MAX, numberOf, WAY, WORK } = require('../sealed-w
 const { HireError, SENTENCES, codeOf } = require('./errors');
 const { isObject } = require('./folder');
 const { fateOf, waitOf } = require('./junction41');
+const { HELD } = require('./look-at');
 const { theirFolder } = require('./their-folder');
 
 const TO_SEND = 'to-send';
@@ -39,7 +40,7 @@ const NOTES = {
 };
 
 /** These may go later, though the desk has a code of its own for them. */
-const LATER = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG', 'HIRE_BUSY', 'HIRE_NOT_ACCEPTED', 'HIRE_FILE_WAITS', 'HIRE_FILE_ABSENT', 'SOVGUARD_NOT_CHECKED', 'SOVGUARD_STOPPED', 'HIRE_DISK']);
+const LATER = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG', 'HIRE_BUSY', 'HIRE_NOT_ACCEPTED', 'HIRE_FILE_WAITS', 'HIRE_FILE_ABSENT', 'SOVGUARD_NOT_CHECKED', 'HIRE_DISK', ...HELD]);
 const isForGood = (e) => (e?.name === 'SealedHireError' || e?.name === 'HireError' ? !LATER.has(e.code) : !e?.syscall && fateOf(e) !== 'later');
 
 /** Files that this hire has no room for. The buyer gets the text, and hears of it. */
@@ -156,8 +157,8 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     async file({ stored }) {
       const into = at('files');
       makeFolder(into);
-      const { size } = await sealed.getFile({ stored, into });
-      return { isDone: true, result: { stored, size } };
+      const { size, check = null } = await sealed.getFile({ stored, into });
+      return { isDone: true, result: { stored, size, ...(check ? { check } : {}) } };
     },
     async deliver({ round, text, files }, n) {
       if (round !== sealed.round()) throw new HireError('WORKER_ASK_WRONG');

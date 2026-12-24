@@ -6,14 +6,14 @@
  *   startWork(hire, sealed) → Promise<{ message(m), step(e), stop(why) }>     (worker.js; throws when the worker can't start)
  *
  *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, lifecycle,
- *              round, by ('paid', or why it is done again: 'rejected', 'rework'), reworks (how many the buyer agreed to), isAgain, flagged }
- *            `text` is the order, opened, checked and looked at by SovGuard; `flagged`: SovGuard isn't sure about it. `dir`: the hire's own folder; what is written there goes
- *            with it. `isAgain`: a worker began on it before, so it goes on with what lies in its folder.
+ *              round, by ('paid', or why it is done again: 'rejected', 'rework'), reworks (how many the buyer agreed to), isAgain, flagged, check }
+ *            `text` is the order, opened, checked and looked at by SovGuard; `flagged`: SovGuard isn't sure about it. `check`: it was looked at only in part, on this
+ *            computer only, or not at all (look-at.js). `dir`: the hire's own folder; what is written there goes with it. `isAgain`: a worker began on it before, so it goes on with what lies in its folder.
  *   sealed   the functions below. Each needs an `id` of the worker's own: the same id again is the same thing, so after a crash it
  *            asks once more and nothing goes twice. They give { isDone or sent, code, why, laterMs } and throw what can never go.
  *
  *   message(m)   resolves once the worker has it on its disk. { no, at, ts, kind: 'chat'|'file'|'end_reason'|'rejection_reason'|'dispute_reason', text, about,
- *                files ({ stored, name, type, size }), hash, commit, unseen, missing, repeated, flagged }. `commit` is its number: the same one may come twice. `unseen` > 0: when
+ *                files ({ stored, name, type, size }), hash, commit, unseen, missing, repeated, flagged, check }. `commit` is its number: the same one may come twice. `unseen` > 0: when
  *                they wrote it they hadn't seen the last messages from here, so it is no answer to those. `flagged`: SovGuard isn't sure about it
  *   step(e)      { key, what, … }, the same way: 'again' { round, by: 'rejected'|'rework' }, 'agreed' { by, amount, currency, tokens, id } not paid yet,
  *                'more' (the same, paid for), 'no_more' { id }, 'end' (the buyer ends it: bring what there is), 'paused', 'resumed', 'time' { endsAt, minutes }

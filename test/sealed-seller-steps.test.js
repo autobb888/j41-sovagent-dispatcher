@@ -20,7 +20,7 @@ test('paid: the worker begins with the opened text and the facts of the line, on
   const h = await s.hired('Translate this.');
   assert.equal(s.worker.starts.length, 1, JSON.stringify(stateOf(s, h.job)));
   const { dir, session, dataTerms, ...facts } = s.worker.starts[0];
-  assert.deepEqual(facts, { ref: h.hire.ref, jobId: h.job.id, agentId: 'seller', service: 'translate', text: 'Translate this.', amount: '1', currency: 'VRSCTEST', buyer: BUYER, deadline: null, lifecycle: { idleAutoPause: null, idleTimeout: null }, round: 1, by: 'paid', reworks: 0, isAgain: false, flagged: false });
+  assert.deepEqual(facts, { ref: h.hire.ref, jobId: h.job.id, agentId: 'seller', service: 'translate', text: 'Translate this.', amount: '1', currency: 'VRSCTEST', buyer: BUYER, deadline: null, lifecycle: { idleAutoPause: null, idleTimeout: null }, round: 1, by: 'paid', reworks: 0, isAgain: false, flagged: false, check: null });
   assert.equal(dir, h.hire.dir);
   await s.program.poll();
   assert.deepEqual([s.worker.starts.length, h.job.attached], [1, 1]);

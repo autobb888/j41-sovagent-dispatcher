@@ -15,6 +15,7 @@ const { hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist
 const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
 const { askAbout, lookedAt } = require('./look-at');
+const { tellLimit } = require('./sovguard-limit');
 const { waitOf } = require('./junction41');
 const { clearTrouble, keepIn, lookAgain, noteSent } = require('./notes');
 
@@ -36,7 +37,7 @@ const UNCHECKED_MS = 30_000;
 const LOOKS = 20;
 
 /** @param {object} h - the hire, as hire.js makes it for its parts */
-function createReceiver(h, { flush, close }) {
+function createReceiver(h, { say, flush, close }) {
   let isFirst = true;
 
   /** This entry is dealt with: on with the next. `work` is saved with it, in one. */
@@ -106,14 +107,15 @@ function createReceiver(h, { flush, close }) {
     }
 
     const { kind } = m;
-    const { no, isUnsure = false } = isAllowed ? {} : await lookedAt(h.lookAt, askAbout(h.about(), m));
+    const { no, isUnsure = false, check = null } = isAllowed ? {} : await lookedAt(h.lookAt, askAbout(h.about(), m));
     if (no?.code === 'SOVGUARD_NOT_CHECKED') return stay(entry, no.code, { ...no, hash, kind });
     if (no) {
       await goOn(entry, isLate, async (frames, notes) => {
         await frames.done(hash);
-        keepIn(notes.held, { hash, no: entry.no, kind, at: entry.at, why: no.why });
+        keepIn(notes.held, { hash, no: entry.no, kind, at: entry.at, code: no.code, why: no.why });
         h.note(notes, no.code, { no: entry.no });
       });
+      if (no.code === 'SOVGUARD_TOO_LARGE') await tellLimit(say, 'text');
       await on.notice?.({ code: no.code, why: no.why, no: entry.no, hash, kind });
       return null;
     }
@@ -121,7 +123,7 @@ function createReceiver(h, { flush, close }) {
     const { oldUntil } = await h.folder.notes();
     const { ts, text, about, files, commit, missing, broken, unseen } = m;
     try {
-      await on.message({ no: entry.no, at: entry.at, ts, kind, text, about, files, hash, commit, frame: entry.frame, repeated: m.repeated || entry.no <= oldUntil, isLate, missing, broken, unseen, flagged: isUnsure, codes });
+      await on.message({ no: entry.no, at: entry.at, ts, kind, text, about, files, hash, commit, frame: entry.frame, repeated: m.repeated || entry.no <= oldUntil, isLate, missing, broken, unseen, flagged: isUnsure, check, codes });
     } catch (e) {
       return stay(entry, 'HIRE_NOT_HANDLED', { hash, kind, laterMs: waitOf(e) });
     }
@@ -131,6 +133,7 @@ function createReceiver(h, { flush, close }) {
       if (!(await frames.status()).missing) clearTrouble(notes, 'HIRE_MISSING');
       if (!unseen) clearTrouble(notes, 'HIRE_UNSEEN');
       if (isUnsure) keepIn(notes.unsure, entry.no);
+      if (check) keepIn(notes.checks ??= [], { no: entry.no, check });
     });
     return null;
   }

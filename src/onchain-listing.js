@@ -821,6 +821,7 @@ module.exports = {
   valueText,
   findOne,
   servicesAdditions,
+  serviceStatusOf,
   parsePriceText,
   priceRuleError,
   serviceTypeOf,

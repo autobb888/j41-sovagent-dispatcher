@@ -45,7 +45,7 @@ function checkShown(hire, job, { isToPay = false } = {}) {
  * @param {() => object} o.client
  * @param {(text: string) => Promise<string>} o.sign - createSealedBuyerSigner
  * @param {(o: object) => Promise<boolean|null>} o.checkSigned - signedBy of hire-signature.js
- * @param {() => 'j41'|null} o.sovguard - what reads what comes in here
+ * @param {object} o.sovguard - sovguard.js: whose this side has, and whom it doesn't order from
  * @param {(jobId: string, o: {who: string, amount: number}) => boolean} o.noteSeller - whom each payment for this job goes to; false: it was somebody else's
  */
 function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned, sovguard, noteSeller, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
@@ -65,7 +65,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire;
   }
 
-  async function make(id, wish, says) {
+  async function make(id, wish, says, guard) {
     const { entry } = await says.listing(wish.service);
     const { price, currency } = listedPriceOf(entry);
     let asked = null;
@@ -75,9 +75,9 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
-      const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, line: {
+      const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
         service: wish.service, termsHash: listingTermsHash(entry), amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: wish.seller,
-        sovguardToBuyer: sovguard(), sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
+        sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
       } });
       await hire.keep({ signature: await sign(hire.line), keysSince: says.keysSince, request: { id, wish } });
       requests.write(id, { ref: hire.ref });
@@ -118,6 +118,9 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return { hire, job, requestId: id };
   }
 
+  /** No order where this buyer doesn't want Junction41's SovGuard to read what they send. */
+  const refuseOurs = (toSeller) => { if (toSeller === 'j41' && sovguard.refusesOurs()) throw new HireError('SOVGUARD_OTHER_SIDE'); };
+
   /**
    * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
    * and `order()`, which orders and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
@@ -131,8 +134,9 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const before = isReadable ? null : madeBefore(requestId, wish);
     if (before) {
       const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = before.facts();
+      if (!before.jobId) refuseOurs(toSeller);
       return {
-        isSealed: true, isAgain: true, jobId: before.jobId ?? null, requestId, sovguard: { toBuyer, toSeller },
+        isSealed: true, isAgain: true, jobId: before.jobId ?? null, requestId, sovguard: { toBuyer, toSeller, mine: before.guard?.kind ?? null },
         async order() {
           try { return { ...await send(before, requestId), isAgain: true }; } catch (e) {
             if (e.code !== 'HIRE_ORDER_NOT_TAKEN' || e.why !== 'INVALID_TIMESTAMP') throw e;
@@ -146,9 +150,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep();
     if (trouble) throw new HireError(trouble.code);
+    const guard = sovguard.asBuyer(); // throws where what is entered can't be read, or where Junction41's isn't there
+    refuseOurs(says.sovguard);
     return {
-      isSealed: true, isAgain: false, requestId, sovguard: { toBuyer: sovguard(), toSeller: says.sovguard }, isSovguardOther: says.isSovguardOther,
-      order: async () => send(await make(requestId, wish, says), requestId),
+      isSealed: true, isAgain: false, requestId, isSovguardOther: says.isSovguardOther,
+      sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
+      isFirstByDefault: guard.kind === 'j41' && !sovguard.entered('buying') && !sealed.list().some((h) => h.role === 'buyer'),
+      order: async () => send(await make(requestId, wish, says, guard), requestId),
     };
   }
 

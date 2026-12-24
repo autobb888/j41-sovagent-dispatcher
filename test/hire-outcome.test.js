@@ -2,6 +2,8 @@
 // `hire` that breaks off says whether there is a job: `ordered` is true, false or "unknown", and each has a code of its own. The real command against a small Junction41.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { scene, JOB, SELLER, BUYER } = require('./helpers/pay-scene');
 const { jobHashOf } = require('../src/hire-signature');
 const { brokeOff } = require('../src/order-outcome');
@@ -65,16 +67,19 @@ test('it breaks off after the order: the job is named, and how to go on', async 
 });
 
 test('with a number of one\'s own (`--request-id`): the same command is the way on, and each answer says whether there is a job', async (t) => {
-  const { s, run } = await scene(t);
+  const { s, run, home } = await scene(t);
   const args = [...HIRE, '--request-id', 'r-1', '--pay'];
   s.answers = loses(s, { lists: false });
   const lost = (await run(args)).out;
   assert.deepEqual([lost.code, lost.ordered, lost.requestId, lost.retryable, lost.next, s.broadcasts.length], ['HIRE_UNKNOWN', 'unknown', 'r-1', true, undefined, 0]);
-  assert.match(lost.message, /same command again, with this --request-id/);
+  assert.match(lost.message, /^Nobody here can tell now whether there is a job.*same command again, with this --request-id/);
 
   s.answers = ({ at, send }) => at === 'GET /v1/me/jobs' && (send(502, {}), true);
   const away = (await run(args)).out;
   assert.deepEqual([away.ok, away.ordered, s.posted], [false, 'unknown', 1], 'an earlier run ordered, and nobody can look now');
+  s.answers = ({ at, send }) => at === 'GET /v1/services/svc-1' && (send(502, {}), true);
+  const early = (await run(args)).out;
+  assert.deepEqual([early.code, early.ordered, early.requestId], ['HIRE_UNKNOWN', 'unknown', 'r-1'], 'also before it comes to the order');
 
   s.answers = loses(s, { lists: true });
   const { out } = await run(args);
@@ -85,4 +90,8 @@ test('with a number of one\'s own (`--request-id`): the same command is the way 
   s.answers = ({ at, send }) => at === `GET /v1/jobs/${JOB}` && (send(502, {}), true);
   const known = (await run(args)).out;
   assert.deepEqual([known.ok, known.ordered, known.jobId], [false, true, JOB]);
+  const notes = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1', 'hire-requests');
+  fs.writeFileSync(path.join(notes, fs.readdirSync(notes).find((f) => f.endsWith('.json'))), 'no JSON');
+  const damaged = (await run(args)).out;
+  assert.deepEqual([damaged.code, damaged.ordered], ['REQUESTS_DAMAGED', 'unknown']);
 });

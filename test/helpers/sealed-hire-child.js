@@ -3,11 +3,13 @@
 // with SIGKILL right before its n-th step: a file gets its name or goes away, a lock is taken or let go, a request leaves. What
 // happens between two steps leaves no trace outside, so these are all the states that a kill can leave.
 // It prints lines of JSON, and at its end how many steps there were and how much memory it took at the most.
+// `guard`: the address and key of a SovGuard of its own, which looks at all that comes in. `killAfterAnswer`: it ends right when the
+// n-th answer of SovGuard is there, before anything is done with it.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 
-const { work, killAt = 0, ...o } = JSON.parse(process.argv[2]);
+const { work, killAt = 0, guard = null, killAfterAnswer = 0, ...o } = JSON.parse(process.argv[2]);
 let steps = 0;
 const step = () => { if (++steps === killAt) process.kill(process.pid, 'SIGKILL'); };
 const isMine = (p) => typeof p === 'string' && p.startsWith(o.root);
@@ -23,12 +25,21 @@ globalThis.fetch = (...args) => { step(); return realFetch(...args); };
 
 const { sideOf, signedBy, unlock, BUYER, SELLER, LINE } = require('./sealed-scene');
 const { createLoop } = require('../../src/sealed-hires/loop');
+const { createAsker } = require('../../src/sealed-hires/sovguard-ask');
 
 const say = (what) => process.stdout.write(`${JSON.stringify(what)}\n`);
 const me = o.name === 'buyer' ? BUYER : SELLER;
 const until = (ms) => new Promise((r) => { setTimeout(r, ms); });
 unlock(o.root);
-const sealed = sideOf({ ...o, iAddress: me, now: Date.now, lines: { push: (line) => say({ log: line }) } });
+const settings = () => ({ selling: { kind: 'own', ...guard }, buying: { kind: 'own', ...guard }, onDown: 'hold', otherSide: 'any', agents: new Map() });
+const ask = guard && createAsker({ network: 'verustest', agentId: o.name, settings, dir: o.root });
+let answers = 0;
+const lookAt = async (q) => {
+  const said = await ask(q);
+  if (++answers === killAfterAnswer) process.kill(process.pid, 'SIGKILL');
+  return said;
+};
+const sealed = sideOf({ ...o, ...(guard && { lookAt }), iAddress: me, now: Date.now, lines: { push: (line) => say({ log: line }) } });
 const post = async (body) => (await (await fetch(`${o.url}/v1/jobs`, { method: 'POST', headers: { cookie: `verus_session=${me}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()).data;
 
 /** What came, written down as a worker's inbox would: on the disk before the promise resolves. */
@@ -69,6 +80,15 @@ const WORKS = {
   async keeps() {
     const hire = sealed.open(o.ref);
     for (let i = 0; i < o.count; i++) await hire.keep({ [`${o.as}-${i}`]: i });
+  },
+  /** All that is there, with its files in `into`. */
+  async getsAll() {
+    const hire = sealed.open(o.ref);
+    const { code } = await hire.receive({ ...inbox, message: async (m) => {
+      for (const file of m.files ?? []) await hire.getFile({ file, into: o.into });
+      await inbox.message(m);
+    } });
+    if (code) throw new Error(code);
   },
   /** A running dispatcher, for a while. */
   async loop() {

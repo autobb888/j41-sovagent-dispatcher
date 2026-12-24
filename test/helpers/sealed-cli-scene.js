@@ -4,6 +4,7 @@
  * (sealed-j41.js) with a seller's program behind it, a wallet, and a Verus node. Buyer and seller have keys of their own, and every
  * signature is a real one: the commands check them as they will with real money.
  *
+ * `x.ours`: a made-up SovGuard (made-up-sovguard.js) that the commands' SDK names as Junction41's.
  * `x.sellsAtOnce`: the seller has taken an order, or agreed to more, before its buyer hears that it arrived. `x.front(req)` may answer a request before anybody else does, or change the answer: { status, data } / { status, code }.
  */
 const assert = require('node:assert/strict');
@@ -22,12 +23,13 @@ const { realWorker } = require('./sealed-work-scene');
 
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const ON = path.join(__dirname, '..', 'fixtures', 'sealed-hires-on.js');
+const OURS = path.join(__dirname, '..', 'fixtures', 'sovguard-ours.js');
 const KILL = path.join(__dirname, '..', 'fixtures', 'buyer-kill.js');
 const PASS = 'a passphrase for a test';
 const NAME = 'shop.agentplatform.VRSCTEST@';
 const TESTNET = { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' };
 const HEIGHT = 5000;
-const ASKS_NOTHING = ['job-chat', 'sealed'];
+const ASKS_NOTHING = ['job-chat', 'sealed', 'sovguard'];
 
 const idOf = (rawhex) => {
   const once = createHash('sha256').update(Buffer.from(rawhex, 'hex')).digest();
@@ -58,7 +60,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
   fs.copyFileSync(path.join(s.root, 'master-key.json'), path.join(dir, 'master-key.json'));
   fs.writeFileSync(path.join(agentDir, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
-  fs.writeFileSync(path.join(dir, 'config.toml'), toml);
+  fs.writeFileSync(path.join(dir, 'config.toml'), toml.includes('[sovguard') ? toml : `${toml}\n[sovguard]\nbuying = "off"\n`); // nothing entered is Junction41's, and this version knows none
 
   const x = { ...s, s, model, boxes, SELLER, me, home, dir, agentDir, hits: [], broadcasts: [], network: new Set(), readable: [], ordered: [], coins: 0, front: null };
 
@@ -153,7 +155,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     const child = spawn(process.execPath, [CLI, ...args, ...(typed !== null ? [] : ASKS_NOTHING.includes(args[0]) ? ['--json'] : ['--json', '--yes'])], {
       env: {
         ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', J41_KEYS_PASSPHRASE: PASS, J41_ACCEPT_WAIT_MS: '1', J41_BUYER_INBOX_TIMEOUT_MS: '0', J41_REFUND_COOLDOWN_MS: '0',
-        NODE_OPTIONS: `${isOn ? `--require ${ON} ` : ''}--require ${KILL}`, KILL_AT: kill, KILL_FILES: files, ...env,
+        NODE_OPTIONS: `${isOn ? `--require ${ON} ` : ''}${x.ours ? `--require ${OURS} ` : ''}--require ${KILL}`, ...(x.ours && { SOVGUARD_OURS: JSON.stringify(x.ours.known) }), KILL_AT: kill, KILL_FILES: files, ...env,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

@@ -84,8 +84,8 @@ test('the lists say what a person needs, and no word of the order', async (t) =>
   await until(() => job.accepted);
   await until(() => d.service.list()[0].stage === 'taken');
   const [{ ref, orderedAt, stands, readBy, ...row }] = d.service.list();
-  assert.deepEqual(row, { jobId: job.id, agentId: 'one', stage: 'taken', code: null, sentence: null, until: 0, since: null, asks: [], sealed: true, buyer: BUYER, paid: false, status: row.status, amount: row.amount, currency: 'VRSCTEST', deadline: null, sovguard: { toBuyer: null, toSeller: null } });
-  assert.deepEqual([stands, readBy], ['taken, not paid yet', 'no server reads it']);
+  assert.deepEqual(row, { jobId: job.id, agentId: 'one', stage: 'taken', code: null, sentence: null, until: 0, since: null, asks: [], sealed: true, buyer: BUYER, paid: false, status: row.status, amount: row.amount, currency: 'VRSCTEST', deadline: null, sovguard: { toBuyer: null, toSeller: null, mine: 'off' } });
+  assert.deepEqual([stands, readBy], ['taken, not paid yet', 'no server of Junction41 reads it']);
   assert.doesNotMatch(JSON.stringify([d.service.list(), d.service.announced(), d.service.health(), d.lines]), /secret/);
   assert.deepEqual(d.service.announced().map((a) => [a.agentId, a.isAnnounced]), [['one', true], ['two', true]], d.lines.join('\n'));
 });

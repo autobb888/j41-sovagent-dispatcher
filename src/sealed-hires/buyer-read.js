@@ -10,6 +10,7 @@ const { parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/inde
 const { sameCurrency } = require('../dataset-price');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { partsOf } = require('./junction41');
+const { HELD, heldSentence } = require('./look-at');
 const { OVER } = require('./steps');
 
 const KEPT_ANSWERS = 20;
@@ -39,8 +40,9 @@ function isAnswer(is, said, line) {
  * @param {object} o.asks - asks.js
  * @param {object} o.steps - steps.js
  * @param {(o: object) => Promise<boolean|null>} o.checkSigned
+ * @param {object} o.sovguard - sovguard.js
  */
-function createReading({ orders, asks, steps, checkSigned, log }) {
+function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   const say = (hire, text) => log(`[HIRE] ${hire.jobId}: ${text}`);
 
   /** What comes, for a pass of the loop or of a command. Its words stay in the hire; here only what steps follow from. */
@@ -60,7 +62,7 @@ function createReading({ orders, asks, steps, checkSigned, log }) {
       }
       if (event === 'keys_lost') say(hire, sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')));
     },
-    async notice({ code, no }) { if (code === 'SOVGUARD_STOPPED') say(hire, `${code}${no ? ` at ${no}` : ''}: ${sentenceOf(new HireError(code))}`); },
+    async notice({ code, no, why, hash }) { if (HELD.has(code)) say(hire, `${code} at ${no}: ${heldSentence(code, why)}. Read it: j41-dispatcher sealed show ${hire.jobId} --message ${hash}`); },
   });
 
   /** Why something that has to be there isn't: Junction41 leaves it out, or SovGuard has it. */
@@ -74,12 +76,12 @@ function createReading({ orders, asks, steps, checkSigned, log }) {
   async function filesOf(hire, hash) {
     if (!hash) return { files: [], code: null };
     const m = await named(hire, hash, 'file', 'its files');
-    return { files: m.files ?? [], code: m.code ?? null };
+    return { files: m.files ?? [], code: m.code ?? null, why: m.why ?? null, held: m.code ? hash : null };
   }
 
   /**
-   * The delivery that counts now: { hash, commit, no, at, text, files, code }. `code`: SovGuard holds its words or its files back, and
-   * they aren't here. Throws where Junction41 shows none, or one that the seller didn't sign and send for this hire, or one that was sent back.
+   * The delivery that counts now: { hash, commit, no, at, text, files, flagged, check, code, why, held }. `code`: SovGuard holds its words or its
+   * files back, and they aren't here; `why` is its reason, and `held` the number of the message. Throws where Junction41 shows none, or one that the seller didn't sign and send for this hire, or one that was sent back.
    */
   async function delivery(hire, job) {
     const { delivery: is } = partsOf(job);
@@ -91,9 +93,9 @@ function createReading({ orders, asks, steps, checkSigned, log }) {
     if (isIts === false) throw new HireError('DELIVERY_UNPROVEN');
     if (isIts !== true) throw new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 });
     if ((hire.kept().sentBack ?? []).includes(line.delivery)) throw new HireError('DELIVERY_AGAIN');
-    const { hash, commit, no, at, text = null, about, flagged = false, code: stopped = null } = await named(hire, line.delivery, 'delivery', 'its message');
-    const { files, code } = await filesOf(hire, about?.manifest);
-    return { hash, commit, no, at, text, files, flagged, code: stopped ?? code };
+    const { hash, commit, no, at, text = null, about, flagged = false, check = null, code: stopped = null, why = null } = await named(hire, line.delivery, 'delivery', 'its message');
+    if (stopped) return { hash, commit, no, at, text, files: [], flagged, check, code: stopped, why, held: hash };
+    return { hash, commit, no, at, text, flagged, check, ...await filesOf(hire, about?.manifest) };
   }
 
   /**
@@ -133,13 +135,13 @@ function createReading({ orders, asks, steps, checkSigned, log }) {
     const has = isAnswered && partsOf(job).delivery ? await orCode(() => delivery(hire, job)) : null;
     const isDelivered = job.status === 'delivered';
     return {
-      jobId: hire.jobId, ref: hire.ref, status: job.status, sealed: true, sovguard: { toBuyer, toSeller }, accepted: isAnswered,
-      delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? null } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
+      jobId: hire.jobId, ref: hire.ref, status: job.status, sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, accepted: isAnswered,
+      delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null,
       asks: isAnswered && !OVER.has(job.status) ? await orCode(async () => await asks.open(hire)).then((a) => (Array.isArray(a) ? a : [])) : [],
       isSellerAway: isDelivered || job.status === 'disputed' || OVER.has(job.status), // whoever did the work has left: what is written now is read once the work is sent back
       keysLost: isLostThere ? 'seller' : null, alarm: hire.kept().alarm?.code ?? null, code: stopped.code ?? null,
-      waits: steps.open(hire), held: held.map(({ hash, kind }) => ({ hash, kind })), stopsAt: waits, missing, troubles: troubles.map((x) => x.code),
+      waits: steps.open(hire), held: held.map(({ hash, kind, code = 'SOVGUARD_STOPPED', why = null }) => ({ hash, kind, code, why, sentence: heldSentence(code, why) })), stopsAt: waits, missing, troubles: troubles.map((x) => x.code),
     };
   }
 

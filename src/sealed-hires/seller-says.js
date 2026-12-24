@@ -20,7 +20,7 @@ const FILE = 'sealed-sellers.json';
 const SOON_MS = 60_000;
 /** A binding that only ran out was signed by the seller all the same. */
 const RAN_OUT = new Set(['expired', 'stale']);
-const SOVGUARD = { 'sovguard-off': null, 'sovguard-own': null, 'sovguard-j41': 'j41' };
+const SOVGUARD = { 'sovguard-off': 'off', 'sovguard-own': 'own', 'sovguard-j41': 'j41' };
 /** What a key check refuses, as a buyer has to hear it. */
 const REFUSED = {
   expired: 'SELLER_KEY_OLD', stale: 'SELLER_KEY_OLD', bad_signature: 'SELLER_KEY_WRONG', epoch_rollback: 'SELLER_KEY_WRONG', revoked: 'SELLER_REVOKED',
@@ -99,12 +99,15 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
     if (!is.ok) throw new HireError(REFUSED[is.reason] ?? 'SELLER_UNREAD', { why: REFUSED[is.reason] ? undefined : is.reason.toUpperCase(), laterMs: SOON_MS });
     const sovguards = is.caps.filter((c) => c.startsWith('sovguard-'));
     if (sovguards.length !== 1 || !Object.hasOwn(SOVGUARD, sovguards[0])) throw new HireError('SELLER_KEY_WRONG');
-    const sovguard = SOVGUARD[sovguards[0]];
+    const guard = SOVGUARD[sovguards[0]];
+    const sovguard = guard === 'j41' ? 'j41' : null;
     return {
       isSealed: true,
       key: is.pub,
       keysSince: is.keysSince,
       sovguard,
+      /** Whose they have: 'off', 'own' or 'j41'. In the order there is no word for one of their own. */
+      guard,
       /** Their listing on the chain says something else about SovGuard than their key. The key counts. */
       isSovguardOther: await published.sovguard().catch(() => sovguard) !== sovguard,
       /** { entry, payTo } of the listing with that name, as both sources have it. */

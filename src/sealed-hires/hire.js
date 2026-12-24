@@ -4,7 +4,7 @@
  * encrypted in its folder (folder.js); what changes with each message stands in its notes.
  *
  * The notes: `frames` (what HireFrames remembers), `place` (all that Junction41 has up to here is dealt with), `said` (this
- * side's messages by the caller's own number), `look` (places to ask for again), `held` and `allowed` (SovGuard), `events` (steps
+ * side's messages by the caller's own number), `look` (places to ask for again), `held`, `allowed`, `unsure` and `checks` (SovGuard), `events` (steps
  * that counted), `troubles`, `waits` (what all is waiting for), `closed`, `lostThere`, `endedAt`, `oldUntil` (what is before it may
  * have been handled before).
  */
@@ -16,7 +16,7 @@ const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
 const { createFiles } = require('./files');
 const { askAbout, lookedAt } = require('./look-at');
-const { lineFor, lookAgain, noteTrouble } = require('./notes');
+const { clearTrouble, lineFor, lookAgain, noteTrouble } = require('./notes');
 const { createReceiver } = require('./receive');
 const { createSender } = require('./send');
 
@@ -33,7 +33,7 @@ const text64 = (b) => Buffer.from(b).toString('base64url');
 function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
   const { ref } = folder;
   const role = folder.role;
-  const { line: lineText } = folder.facts();
+  const { line: lineText, guard = null } = folder.facts();
   const line = parseHireLine(lineText);
   let frames = null;
   let notesNow = null;
@@ -74,7 +74,7 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       if (!folder.jobId) throw new HireError('HIRE_NOT_ACCEPTED');
       return folder.jobId;
     },
-    about: () => ({ ref, jobId: folder.jobId, role, line }),
+    about: () => ({ ref, jobId: folder.jobId, role, line, guard }),
     sideOf: (iAddress) => ({ [line.from]: 'buyer', [line.to]: 'seller' }[iAddress] ?? null),
     /** What a message says, as a mark that tells nobody what it says. */
     mark: (what) => crypto.createHmac('sha256', bytes(folder.facts().kHire)).update(JSON.stringify(what)).digest('hex'),
@@ -85,8 +85,8 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       try { return await work(f, notes); } finally { notesNow = null; }
     }),
     /** Notes a trouble, and says it in the log: each message's own always, one that stays only once. */
-    note(notes, code, { no, slot } = {}) {
-      if (noteTrouble(notes, code, { no, slot, now: now() }) || !slot) log(lineFor({ ref, jobId: folder.jobId }, code, no));
+    note(notes, code, { no, slot, file } = {}) {
+      if (noteTrouble(notes, code, { no, slot, now: now() }) || !slot) log(lineFor({ ref, jobId: folder.jobId }, code, no, file));
     },
   };
   const sender = createSender(h);
@@ -101,12 +101,12 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       const { sender: by, kind, text, about, files: list, ts, hash } = framesOf().read(e.frame);
       const { commit } = parseHireFrame(e.frame).header;
       const message = { ...place, by, kind, ts, hash, commit, frame: e.frame };
-      const isHeld = notes.held.some((x) => x.hash === hash);
-      const wasPassed = by === role || notes.allowed.includes(hash) || (!isHeld && e.no <= notes.place && !notes.look.some((l) => l.no === e.no));
-      if (isHeld && !isHeldToo) return { ...message, code: 'SOVGUARD_STOPPED' };
-      const { no, isUnsure } = wasPassed || isHeldToo ? { isUnsure: notes.unsure.includes(e.no) } : await lookedAt(lookAt, askAbout(h.about(), { kind, text, about, files: list }));
-      if (no) return { ...message, code: no.code };
-      return { ...message, text, about, files: list, ...(isUnsure ? { flagged: true } : {}) };
+      const held = notes.held.find((x) => x.hash === hash);
+      const wasPassed = by === role || notes.allowed.includes(hash) || (!held && e.no <= notes.place && !notes.look.some((l) => l.no === e.no));
+      if (held && !isHeldToo) return { ...message, code: held.code ?? 'SOVGUARD_STOPPED', why: held.why ?? null };
+      const { no, isUnsure, check } = wasPassed || isHeldToo ? { isUnsure: notes.unsure.includes(e.no), check: (notes.checks ?? []).find((c) => c.no === e.no)?.check } : await lookedAt(lookAt, askAbout(h.about(), { kind, text, about, files: list }));
+      if (no) return { ...message, code: no.code, why: no.why };
+      return { ...message, text, about, files: list, ...(isUnsure ? { flagged: true } : {}), ...(check ? { check } : {}), ...(isHeldToo && held ? { heldFor: { code: held.code ?? 'SOVGUARD_STOPPED', why: held.why ?? null } } : {}) };
     } catch (err) {
       if (err?.name !== 'SealedHireError') throw err;
       return { ...place, code: codeOf(err) };
@@ -138,6 +138,8 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
     },
     /** What the line says, read. */
     facts: () => ({ ...line, dataTerms: { ...line.dataTerms } }),
+    /** Whose SovGuard this side had when the hire began: { kind, … }, or null for one from before. */
+    guard: guard && { ...guard },
     /** What the caller wants to have again after a crash: plain JSON, kept encrypted. `signature` is this side's under its line. */
     keep: (more) => folder.change((facts) => { Object.assign(facts.more, more); }),
     kept: () => folder.facts().more,
@@ -217,7 +219,10 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
         if (!notes.allowed.includes(hash)) notes.allowed.push(hash);
         if (!held) return;
         notes.held = notes.held.filter((x) => x !== held);
-        lookAgain(notes, held.no, 'SOVGUARD_STOPPED', now());
+        const codeFor = (x) => x.code ?? 'SOVGUARD_STOPPED';
+        if (!notes.held.some((x) => codeFor(x) === codeFor(held))) clearTrouble(notes, codeFor(held));
+        if (held.no === null) return; // a file: whoever needs it asks for it again
+        lookAgain(notes, held.no, codeFor(held), now());
         notes.look.find((l) => l.no === held.no).next = 0; // the next pass brings it
       });
     },

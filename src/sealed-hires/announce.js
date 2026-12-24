@@ -3,7 +3,7 @@
  * Says that a sovagent takes sealed hires, and holds the keys that orders are sealed for.
  *
  * The sovagent's signed key binding says it: `hires-v2` among what it takes, and with it whether a server of Junction41 reads what
- * comes to the sovagent (`sovguard-j41` or `sovguard-off`). It is the same binding that access contracts use, so there is one
+ * comes to the sovagent (`sovguard-j41`), one of its own (`sovguard-own`), or none (`sovguard-off`). It is the same binding that access contracts use, so there is one
  * list of keys and one timer for both. One epoch says one thing: when what the sovagent takes changes, a new epoch begins.
  *
  * Two dispatchers with one identity would take each other's binding away. So a binding that is still good and whose key isn't
@@ -12,7 +12,7 @@
 const crypto = require('node:crypto');
 const { CAPS, currentIntake, intakeKeypair, publishIntake, REFRESH_MS, retireEpochs } = require('../access-contract-intake');
 const { computeKeyId } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
-const { sentenceOf } = require('./errors');
+const { HireError, codeOf, sentenceOf } = require('./errors');
 const { MARK } = require('./published');
 
 /** Off until buyers can order one and choose who checks it. Nothing is announced, and no key is made for it. */
@@ -27,7 +27,13 @@ const BINDING = /^J41-KEY-V2\|intake\|j41-seal-v2\|(i\w+)\|-\|(\d{1,10})\|[0-9a-
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const hex = (b) => Buffer.from(b).toString('hex');
 
-const capsFor = ({ takesHires, sovguard }) => [CAPS, ...(takesHires ? [MARK, sovguard === 'j41' ? 'sovguard-j41' : 'sovguard-off'] : [])].join(',');
+/** `sovguard`: whose, 'off', 'own' or 'j41'. Another word is refused: it would be said to buyers as "nobody". */
+function capsFor({ takesHires, sovguard }) {
+  if (!takesHires) return CAPS;
+  if (!SOVGUARDS.includes(sovguard)) throw new HireError('HIRE_VALUE', { field: 'sovguard' });
+  return [CAPS, MARK, `sovguard-${sovguard}`].join(',');
+}
+const SOVGUARDS = ['off', 'own', 'j41'];
 
 /**
  * @param {object} o
@@ -37,16 +43,21 @@ const capsFor = ({ takesHires, sovguard }) => [CAPS, ...(takesHires ? [MARK, sov
  * @param {{signdata: Function}} o.signer - signs only bindings of this sovagent (sign-broker.js)
  * @param {object} o.published - published.js
  * @param {() => ({code: string}|null)} o.canKeep - why no sealed hire can be kept here
+ * @param {(o: {last: string|null, isListed: boolean}) => {kind: string}} o.choice - whose SovGuard this sovagent has (sovguard-choice.js). Throws where that can't be
+ *   said, or where it can't work: then no sealed hire is announced
+ * @param {object} o.saidBefore - sovguard-said.js
  * @param {() => boolean} [o.needsContracts] - whether access contracts need the binding too
  * @param {(is: boolean) => void} [o.noteAnnounced]
  */
-function createAnnouncer({ me, store, client, signer, published, canKeep, needsContracts = () => false, noteAnnounced = () => {}, log = console.log, now = Date.now, isOn = SEALED_HIRES_ANNOUNCED }) {
+function createAnnouncer({ me, store, client, signer, published, canKeep, choice, saidBefore, needsContracts = () => false, noteAnnounced = () => {}, log = console.log, now = Date.now, isOn = SEALED_HIRES_ANNOUNCED }) {
   const pairs = new Map(); // epoch -> its keys: making them takes a while
   let publishedAt = null; // by this run
   let state = { isAnnounced: false, code: null };
   let told = null;
+  let isListed = null; // does the listing ask for Junction41's? Null: not read yet
   const tell = (what, line) => { if (told !== what) { told = what; log(`[Sealed hire] ${me.id} ${line}`); } };
   const seconds = () => Math.floor(now() / 1000);
+  const { said } = saidBefore;
 
   async function pairOf(epoch) {
     if (!pairs.has(epoch)) {
@@ -76,7 +87,13 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
     const trouble = canKeep();
     if (trouble) return no(trouble.code);
     if (!await published.sellsWork()) return no('NOTHING_FOR_SALE');
-    return { caps: capsFor({ takesHires: true, sovguard: await published.sovguard() }), code: null };
+    isListed = await published.sovguard() === 'j41';
+    let mine = null;
+    try { mine = choice({ last: said(), isListed }); } catch (e) {
+      if (!(e instanceof HireError)) throw e;
+      return no(codeOf(e));
+    }
+    return { caps: capsFor({ takesHires: true, sovguard: mine.kind }), code: null };
   }
 
   /** What is published and what isn't, brought up to date. Throws when Junction41 or the chain doesn't answer: the timer comes again. */
@@ -104,6 +121,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
       await publishIntake({ client: client(), signer, seller: me.iAddress, intake, now: t, log });
       store.markPublished(intake.epoch, t);
       publishedAt = t;
+      if (!code) saidBefore.note({ said: said() }); // the older keys are erased one day
       const epochs = store.epochs();
       for (const epoch of retireEpochs({ store, currentEpoch: intake.epoch, log, isPending: (e) => {
         const next = epochs.find((x) => x.epoch > e);
@@ -113,7 +131,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
     state = { isAnnounced: !code, code };
     if (code) { if (isOn) noteAnnounced(false); return state; }
     noteAnnounced(true);
-    tell('announced', `takes sealed hires${caps.includes('sovguard-j41') ? '. Junction41\'s SovGuard reads what buyers send it' : ''}.`);
+    tell(`announced ${caps}`, `takes sealed hires. ${{ j41: 'Junction41\'s SovGuard reads what buyers send it. Not wanted: j41-dispatcher sovguard off', own: 'Your own SovGuard reads what buyers send it', off: 'No SovGuard reads what buyers send it' }[said()]}.`);
     return state;
   }
 
@@ -127,7 +145,20 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, needsC
     },
     state: () => state,
     /** What the signed binding says about SovGuard: a new order has to say the same. */
-    sovguard: () => ((store.epochs().at(-1)?.caps ?? '').split(',').includes('sovguard-j41') ? 'j41' : null),
+    sovguard: () => (said() === 'j41' ? 'j41' : null),
+    /** Whose it says: 'off', 'own', 'j41', or null before the first. */
+    said,
+    /** Does the listing say something else about SovGuard than the key? The key counts. False while the listing wasn't read. */
+    isListingOther: () => state.isAnnounced && isListed !== null && isListed !== (said() === 'j41'),
+    /** Whose SovGuard this sovagent has now. Throws where it can't take a hire for that reason. */
+    choice: () => choice({ last: said(), isListed: isListed ?? said() === 'j41' }),
+    /** What is entered isn't what the key says, or not any more what kept this sovagent from taking hires. */
+    isStale() {
+      if (!isOn || !(state.isAnnounced || /^SOVGUARD_/.test(state.code ?? ''))) return false;
+      let now = null;
+      try { now = this.choice().kind; } catch (e) { now = codeOf(e); }
+      return now !== (state.isAnnounced ? said() : state.code);
+    },
     /** All keys that orders may be sealed for, the newest first. */
     async keys() {
       const all = [];

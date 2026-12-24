@@ -145,6 +145,19 @@ public_reviews = true
 # version says that sealed hires are on: before that nobody can order one.
 only = false
 
+# Who checks what comes in, in SEALED hires. Better set with: j41-dispatcher sovguard. Hires that Junction41 can read follow the listing's
+# own sovguard, and access contracts what was agreed in them. Nothing here: buyers have Junction41's, sellers what their listing says.
+# A mistake in this part is an error: then no sealed hire is taken or ordered.
+# [sovguard]
+# selling = "off"             # what buyers send: "off", "junction41", or the address of your own
+# buying = "junction41"       # what sellers send
+# on_down = "hold"            # it doesn't answer: "hold" (all waits), "local" (this computer looks), "pass" (goes on, not checked)
+# other_side = "any"          # or "not-junction41": no hire with a side that has Junction41's read what you send
+# [sovguard.keys]             # the public key of your own: ./sovguard key shows it
+# "https://guard.example.org/your-part/" = "43 characters"
+# [sovguard.agents.agent-1]   # for one sovagent only
+# selling = "junction41"
+
 # ── Compute-provider seam (S5). Disabled by default; enabling changes nothing
 #    until at least one [compute.providers.*] is declared. See docs/superpowers/
 #    plans/2026-08-18-s5-compute-provider-seam.md. ──

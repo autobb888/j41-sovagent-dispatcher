@@ -13,6 +13,7 @@ const path = require('node:path');
 const { createBuyer } = require('../../src/sealed-hires/buyer');
 const { createRequests } = require('../../src/hire-requests');
 const { signedBy, checkSigned } = require('./sealed-scene');
+const { OFF } = require('../../src/sealed-hires/sovguard-choice');
 const { createKnownSellers, createSellerSays } = require('../../src/sealed-hires/seller-says');
 const { createIntakeSigner } = require('../../src/sign-broker');
 const { textAdditions } = require('../../src/onchain-listing');
@@ -71,11 +72,13 @@ async function createBuyerScene(t, { isMarked = true, services = [LISTING], ...o
   s.sellers = new Map(); // job -> whom it was ordered from, as job-parties.js keeps it
   s.makeBuyer = (more = {}) => createBuyer({
     sealed: s.again('buyer'), sellerSays: s.ask, requests: createRequests(path.join(s.root, 'buyer')), client: () => s.client, sign: async (text) => signedBy(BUYER, text),
-    checkSigned: async (is) => { s.checked.push(is); return s.signature === undefined ? checkSigned(is) : s.signature; }, sovguard: () => null, now,
+    checkSigned: async (is) => { s.checked.push(is); return s.signature === undefined ? checkSigned(is) : s.signature; }, sovguard: s.sovguard, now,
     noteSeller: (jobId, { who }) => { if (s.sellers.has(jobId) && s.sellers.get(jobId) !== who) return false; s.sellers.set(jobId, who); return true; },
     sleep: async (ms) => { s.clock.at += ms; await s.onSleep?.(); }, log: (line) => { s.lines.push(line); }, ...more,
   });
   s.checked = [];
+  /** Whose SovGuard the buyer has: nobody's, unless a test says so. As sovguard.js. */
+  s.sovguard = { asBuyer: () => OFF, entered: () => OFF, refusesOurs: () => false, kindFor: () => 'off' };
   s.me = s.makeBuyer();
   s.wish = { seller: SELLER, service: 'translate', amount: '1', currency: 'VRSCTEST', text: 'Translate this into Dutch.' };
   /** An order through the buyer's own program. */
