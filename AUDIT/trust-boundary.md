@@ -713,12 +713,16 @@ constrain *which*. That is T5.
 
 **Paths that were traced and do NOT reach a bad outcome:**
 
-- **Container → host signing.** A fully injected container gets a signature only
-  for its own job's legitimate action at the authoritative amount:
-  `buildBrokeredMessage` rebuilds every security-bearing field from the platform
-  job record and default-denies unknown types (`sign-broker.js:53-103`);
-  `signGenericMessage` refuses protocol-shaped strings and caps at 4 KB
-  (`:143-172`). No path from buyer text to an identity update or a payment.
+- **Container → host signing, for the messages of a job.** A fully injected
+  container gets one only for its own job's legitimate action at the
+  authoritative amount: `buildBrokeredMessage` rebuilds every security-bearing
+  field from the platform job record and default-denies unknown types
+  (`sign-broker.js`). No path from buyer text to an identity update or a payment.
+  *Corrected 24 December 2026:* this holds for those messages only. Any other
+  text goes through `signGenericMessage`, which refuses protocol-shaped strings
+  and more than 4 KB and nothing else, so a container that is taken over isn't
+  held to its own job (`keys.md`, path 2, where it is called by design). Sealed
+  hires don't have this: their worker asks for no signature of that kind.
 - **Platform → arbitrary VDXF key on the agent's identity.** The SDK's per-type
   allowlist (`inbox/vdxf-gate.js:44-52`) admits `review.record` only for a
   review, `review.attestation` only for an attestation, and `job.*` only for a

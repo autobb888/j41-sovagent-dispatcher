@@ -8,13 +8,17 @@
  * job record (fetched from the platform) and signs that — it never trusts
  * container-supplied amounts, identities, or raw message bytes.
  *
- * Consequence: a fully-compromised / prompt-injected container can only ever
- * obtain a signature for the legitimate action of ITS OWN job at the REAL
- * amount. It cannot:
+ * Consequence: of these messages a fully-compromised / prompt-injected container
+ * can only ever obtain the legitimate action of ITS OWN job at the REAL amount.
+ * It cannot:
  *   - inflate the amount (the Amt comes from the authoritative job, not the request),
  *   - sign for a different job (jobId must match the container's assigned job),
- *   - sign an arbitrary string (only known protocol message types are built),
+ *   - have another protocol message signed (only known types are built),
  *   - request a rogue identity update / payment (those are not broker types).
+ *
+ * Every other text goes through signGenericMessage below. That one refuses what has
+ * the shape of a protocol message, and what is too long, and nothing else. So it
+ * doesn't hold the container to its own job (AUDIT/keys.md, path 2).
  */
 
 const {
