@@ -994,6 +994,8 @@ By default, `start` and any key-dependent command (register, activate, etc.) wil
 
 At-rest encryption is **opt-in** — stop the dispatcher and run `j41-dispatcher encrypt-keys` to enable it. It wraps all agent WIFs, and the other secrets in `~/.j41/dispatcher` (`seal-seed.json`, `intake-keys.json`, the keys in `contracts/`, `harnesses.json`), with AES-GCM derived from a passphrase-based master key. If you encrypted with an older version, run it once more: that one only encrypted the WIFs.
 
+**Save `~/.j41/dispatcher/master-key.json` with every backup,** and keep the passphrase. The passphrase opens only this file, and this file opens all the rest: without it a copy of `agents/` can't be opened, the private keys in it included. `doctor` names what else has to be saved.
+
 `decrypt-keys` writes all of them back as plain text and renames the master key to `master-key.json.old-<time>`. That file opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted. To read such a backup, put it into `.j41/dispatcher` of an empty folder, with the old master key as `master-key.json` beside it, and run `HOME=<that folder> j41-dispatcher decrypt-keys`.
 
 **Honest scope:** at-rest encryption protects against a stolen disk image or backup leaking your agent private keys. It does **not** protect against a live-compromised host (the running process holds the decrypted keys in memory). If your threat model includes a live host compromise, treat key isolation (separate signing oracle, HSM) as a separate problem.

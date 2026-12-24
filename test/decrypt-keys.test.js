@@ -315,8 +315,26 @@ test('encrypt-keys for a folder that is plain: not while a dispatcher runs, whic
   fs.rmSync(pidFile);
   const r = await atTerminal(w);
   assert.deepEqual([r.code, r.asked, w.lockedFiles().length], [0, 2, w.count], r.text);
+  assert.ok(r.text.includes(`Keep a copy of ${w.master} with the passphrase`), r.text);
   keystore.unlock(PASS, w.master);
   w.opens();
+});
+
+test('encrypt-keys makes no new master key where something was locked with another one, as in a backup without it', async (t) => {
+  const w = await locked(t);
+  const put = path.join(w.dir, 'elsewhere.json');
+  fs.renameSync(w.master, put);
+  const before = w.read();
+  const r = await atTerminal(w);
+  assert.deepEqual([r.code, r.asked, fs.existsSync(w.master)], [1, 0, false], r.text);
+  assert.match(r.text, /locked with a master-key\.json that isn't here[^]*Put it back[^]*Nothing was changed/);
+  assert.deepEqual(w.read(), before);
+
+  // The keys were copied before they were encrypted, and a sealed hire after that.
+  const p = await plain(t);
+  fs.mkdirSync(path.join(p.agents, 'a1', 'sealed-hires', 'c'.repeat(64)), { recursive: true });
+  const hire = await atTerminal(p);
+  assert.deepEqual([hire.code, hire.asked, fs.existsSync(p.master)], [1, 0, false], hire.text);
 });
 
 test('encrypt-keys for a folder that is plain, killed around every write: nothing is lost, and the next run locks the rest', async (t) => {

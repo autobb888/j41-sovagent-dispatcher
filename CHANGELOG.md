@@ -101,6 +101,9 @@
   `J41_BEHIND_CLOUDFLARE=1`.
 - **The health page answers only to this machine's own names**, `127.0.0.1` and `localhost`, as the control server does. A probe that asks under
   another name gets 403.
+- **`encrypt-keys` and `doctor` say that `~/.j41/dispatcher/master-key.json` belongs into every backup**, with the passphrase: without it a copy of
+  `agents/` can't be opened, your private keys included. `doctor` names `sealed-hires/` too. `encrypt-keys` makes no new master key where
+  something was locked with another one.
 
 ## 2.41.0 — unreleased: the new key names
 

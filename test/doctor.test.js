@@ -150,6 +150,18 @@ test('the files that cannot be made again are named for a backup, each with what
   writeKeys(home, 'orchard-1', { identity: 'o.sovdata@', iAddress: 'iO', kind: 'data' });
   writeKeys(home, 'scribe-1', { identity: 's.sovagent@', iAddress: 'iS', kind: 'agent' });
   assert.equal((await backup()).status, 'skip', 'nothing to save yet');
+  const master = path.join(agents, '..', 'master-key.json');
+  fs.writeFileSync(master, '{}');
+  const locked = await backup();
+  assert.equal(locked.status, 'pass');
+  assert.ok(locked.detail.includes(master), locked.detail);
+  assert.match(locked.detail, /passphrase.*without both.*keys\.json/, 'where only the keys are kept encrypted, a copy of them needs it too');
+  fs.rmSync(master);
+  fs.mkdirSync(path.join(agents, 'scribe-1', 'sealed-hires'));
+  assert.equal((await backup()).status, 'skip', 'a folder without a hire');
+  fs.mkdirSync(path.join(agents, 'scribe-1', 'sealed-hires', 'c'.repeat(64)));
+  assert.match((await backup()).detail, /sealed-hires \(scribe-1\): without it your sealed hires can't be opened/);
+  fs.rmSync(path.join(agents, 'scribe-1', 'sealed-hires'), { recursive: true });
 
   fs.mkdirSync(path.join(agents, 'orchard-1', 'datasets'));
   fs.writeFileSync(path.join(agents, 'orchard-1', 'datasets', 'row-salt.key'), 'secret-salt-bytes');
@@ -166,7 +178,7 @@ test('the files that cannot be made again are named for a backup, each with what
   assert.ok(named.detail.includes(agents), named.detail);
   assert.doesNotMatch(named.detail, /secret|master-key/);
   fs.writeFileSync(path.join(agents, '..', 'master-key.json'), '{}');
-  assert.match((await backup()).detail, /\. And master-key\.json .*passphrase/, 'a backup of encrypted files needs what opens them');
+  assert.match((await backup()).detail, /\. And .*master-key\.json, .*passphrase/, 'a backup of encrypted files needs what opens them');
   fs.rmSync(path.join(agents, '..', 'master-key.json'));
 
   // Many sovagents: the count stays, and the line is not cut.

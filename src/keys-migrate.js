@@ -149,4 +149,15 @@ function listPlaintextKeys(agentsDir) {
   return out;
 }
 
-module.exports = { encryptAllKeys, decryptAllKeys, listPlaintextKeys, countSealedHires, sealedHiresStay };
+/** Whether something here was locked with a master key already. With a new one it can never be opened. */
+function hasLocked(agentsDir) {
+  if (countSealedHires(agentsDir)) return true;
+  return secretFiles(agentsDir, () => {}).some(({ file, name }) => {
+    try {
+      const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return name ? /"encrypted":\s*\{/.test(JSON.stringify(doc)) : doc.v === 2;
+    } catch { return false; } // encryptAllKeys names it
+  });
+}
+
+module.exports = { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, countSealedHires, sealedHiresStay };

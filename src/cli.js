@@ -178,7 +178,7 @@ const {
 } = require('./job-lifetime.js');
 const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
-const { encryptAllKeys, decryptAllKeys, countSealedHires, sealedHiresStay, listPlaintextKeys } = require('./keys-migrate.js');
+const { encryptAllKeys, decryptAllKeys, hasLocked, countSealedHires, sealedHiresStay, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
 const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
@@ -10727,6 +10727,10 @@ program
   .command('encrypt-keys')
   .description('Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first')
   .action(async () => {
+    const sayBackup = () => {
+      console.log(`   Keep a copy of ${MASTER_KEY_PATH} with the passphrase, and with every backup of your sovagents.`);
+      console.log('   The passphrase opens only this file, and this file opens all the rest. Without it such a backup can\'t be opened.');
+    };
     if (fs.existsSync(MASTER_KEY_PATH)) {
       // A master key alone does not mean the pool is encrypted. encrypt-keys
       // writes the master key first and then encrypts one file after the other, so
@@ -10762,7 +10766,14 @@ program
       const done = encryptAllKeys(AGENTS_DIR);
       keystore.lock();
       console.log(`\n🔐 Completed encryption for ${done} remaining file(s).`);
+      sayBackup();
       return;
+    }
+    if (hasLocked(AGENTS_DIR)) {
+      console.error(`❌ Something in ${AGENTS_DIR} was locked with a master-key.json that isn't here, and only that one opens it.`);
+      console.error(`   Put it back as ${MASTER_KEY_PATH}, from your backup, and use its passphrase. Nothing was changed.`);
+      console.error('   If it is gone for good, what it locked is too: move those files out of that folder first.');
+      process.exit(1);
     }
     // Setting a NEW passphrase is deliberate, so it is not read from the
     // environment — but a non-TTY must fail loudly rather than silently leave
@@ -10781,6 +10792,7 @@ program
     const n = encryptAllKeys(AGENTS_DIR);
     keystore.lock();
     console.log(`\n🔐 Encrypted ${n} file(s) with private keys and other secrets.`);
+    sayBackup();
     console.log('   The daemon will prompt for this passphrase on `start`.');
     console.log('   Unattended: set J41_KEYS_PASSPHRASE or a systemd credential (j41-keys-passphrase).');
     console.log('   Note: at-rest encryption protects a stolen disk/backup, not a live-compromised host.');

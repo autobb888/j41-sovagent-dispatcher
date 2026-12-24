@@ -68,10 +68,14 @@ const BACKUP_FILES = {
   'datasets/row-salt.key': 'the rows of your published editions can no longer be proved, and sales of them that are not delivered yet fail',
   'datasets/editions.json': 'this computer no longer knows which "edition" numbers are used up, and Junction41 names them only when a publish uses one again',
   'seal-seed.json': 'the data that you bought and the deliveries that were meant only for you can\'t be opened any more',
+  'sealed-hires': 'your sealed hires can\'t be opened any more, on either side of them',
 };
 
 function backupCheck(identities, agentsDir, fileSystem) {
-  const has = (id, file) => fileSystem.existsSync(path.join(agentsDir, id, ...file.split('/')));
+  const hasHires = (folder) => {
+    try { return fileSystem.readdirSync(folder).some((name) => require('./sealed-hires/folder').REF.test(name)); } catch { return false; }
+  };
+  const has = (id, file) => (file === 'sealed-hires' ? hasHires(path.join(agentsDir, id, file)) : fileSystem.existsSync(path.join(agentsDir, id, ...file.split('/'))));
   const idsWhere = (test) => identities.map((r) => r.id).filter(test);
   const shown = (ids) => `${ids.slice(0, 3).map((id) => id.slice(0, 40)).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''}`;
   const needsSecret = (id) => {
@@ -82,13 +86,14 @@ function backupCheck(identities, agentsDir, fileSystem) {
     return ids.length && `${file} (${shown(ids)}): without it ${lost}`;
   }).filter(Boolean);
   const save = named.length > 0 && `beside keys.json, also save these, which cannot be made again. In ${agentsDir}/<id>/: ${named.join('; ')}.`;
-  const locked = fileSystem.existsSync(path.join(agentsDir, '..', 'master-key.json'))
-    && ' And master-key.json in the folder above, with its passphrase: without them no key that is kept encrypted can be read.';
+  const master = path.join(agentsDir, '..', 'master-key.json');
+  const locked = fileSystem.existsSync(master)
+    && `${master}, and keep its passphrase: without both nothing here that is encrypted can be opened, and no copy of it, keys.json neither.`;
   const lost = idsWhere((id) => !has(id, 'seal-seed.json') && needsSecret(id));
   const missing = lost.length > 0 && `seal-seed.json is missing for ${shown(lost)}, and the data that was bought only opens with it. Put it back from a backup.`;
-  if (!save && !missing) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
+  if (!save && !missing && !locked) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
   // Longer than mkCheck lets a line be: it cuts the messages of others, and these are ours.
-  return { ...mkCheck('backup', 'Backup', missing ? 'fail' : 'pass'), detail: [missing, save && save + (locked || '')].filter(Boolean).join(' Then, ') };
+  return { ...mkCheck('backup', 'Backup', missing ? 'fail' : 'pass'), detail: [missing, save ? save + (locked ? ` And ${locked}` : '') : locked && `beside keys.json, also save ${locked}`].filter(Boolean).join(' Then, ') };
 }
 
 /** Data that was paid for and not opened: Junction41 keeps it for 7 days. No line if there is none. */
