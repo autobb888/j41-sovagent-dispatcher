@@ -178,6 +178,9 @@ function createSealedService({
     return true;
   }
 
+  /** What the listing says was written from here, and the chain doesn't show it yet: looked for every minute, for an hour. Until then the two don't differ by anybody's doing. */
+  const isListingOnWay = (p) => p.wroteListing > now() - HOUR && p.announcer.isListingOther();
+
   const rows = () => [...parts.values()].flatMap((p) => p.seller.list().map((h) => shown(p, h)));
 
   return {
@@ -221,7 +224,7 @@ function createSealedService({
 
     /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once, and so is the mark that has come. */
     async tick() {
-      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale() || isMarkDue(p)).map((p) => this.announce(p.agentInfo))]);
+      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale() || isMarkDue(p) || isListingOnWay(p)).map((p) => this.announce(p.agentInfo))]);
     },
     /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. */
     async announce(agentInfo = null) {
@@ -257,6 +260,7 @@ function createSealedService({
       if (kind && !listing.why && (written || !listing.additions)) {
         p.said.note({ written: kind });
         p.published.forget();
+        p.wroteListing = now();
       }
       if (written && listing?.additions) log(`[Sealed hire] ${agentInfo.id}: its listing says ${kind === 'j41' ? 'that Junction41\'s SovGuard reads what buyers send' : 'no to Junction41\'s SovGuard'}, as you chose. It is on its way to the chain (${txid}).`);
       if (written && !p.isMarked && !why) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}). Once it is there, sealed hires are taken.`);
@@ -271,7 +275,7 @@ function createSealedService({
     /** The hires that these sovagents bought, as their folders have them. */
     bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
     /** What each sovagent says about sealed hires. */
-    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther(), isOthersOurs: p.announcer.isOthersOurs() })),
+    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther() && !isListingOnWay(p), isOthersOurs: p.announcer.isOthersOurs() })),
     /** A person says that this dispatcher takes the sealed hires of that sovagent from now on, whoever did before. */
     async takeOver(agentId) {
       const p = of(sovagents().find((a) => a.id === agentId));

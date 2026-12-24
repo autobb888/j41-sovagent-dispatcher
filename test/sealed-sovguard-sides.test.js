@@ -72,6 +72,36 @@ test('a choice that is entered while the dispatcher runs is in the key after a m
   assert.ok(!d.lines.join('\n').includes('secret-part'));
 });
 
+test('a listing that was just written from here is no disagreement, and it is read again each minute until it says so', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  let settings = setting();
+  const d = await dispatcher(t, { listing: GUARDED, settings: () => settings });
+  const [one] = d.sovagents;
+  settings = setting({ selling: OFF });
+  await d.service.tick();
+  assert.equal(saysOf(d)[0][1], true);
+  const was = structuredClone(d.chain.get(one.iAddress).contentmultimap);
+  await d.service.putMark(one, writerOf(d, one, []));
+  const is = d.chain.get(one.iAddress).contentmultimap;
+  d.chain.get(one.iAddress).contentmultimap = was; // it isn't in a block yet
+  for (let i = 0; i < 3; i += 1) { d.ahead += 61_000; await d.service.tick(); }
+  assert.equal(saysOf(d)[0][1], false, 'on its way: nobody is told to say it anew');
+  d.chain.get(one.iAddress).contentmultimap = is;
+  d.ahead += 61_000;
+  await d.service.tick();
+  d.ahead += 2 * 3600_000;
+  assert.equal(saysOf(d)[0][1], false, 'and it is there');
+  // One that never came: after an hour it is said.
+  settings = setting({ selling: OURS });
+  await d.service.tick();
+  const now = structuredClone(d.chain.get(one.iAddress).contentmultimap);
+  await d.service.putMark(one, writerOf(d, one, []));
+  d.chain.get(one.iAddress).contentmultimap = now;
+  d.ahead += 2 * 3600_000;
+  await d.service.announce(one);
+  assert.equal(saysOf(d)[0][1], true);
+});
+
 test('one\'s own reads the sealed hires; the listing isn\'t touched, so Junction41\'s goes on reading the others, and that is no disagreement', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   let settings = setting({ selling: OURS });
