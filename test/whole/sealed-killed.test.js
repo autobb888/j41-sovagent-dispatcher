@@ -103,14 +103,16 @@ test('every program is killed once in the middle of a sealed hire', { skip, time
     await rest(6000);
     await first.stop('SIGKILL');
     const second = buyer.command(...args);
-    await rest(5000);
+    await rest(2500);
     await rig.j41.stop('SIGKILL');
     await second.exit;
     console.log(`  with Junction41 gone: ${second.out().slice(0, 200).replace(/\s+/g, ' ')}`);
     await rig.j41.start();
-    let is = await buyer.cli(...args);
-    for (let i = 0; i < 4 && !is.json.ok; i += 1) { console.log(`  ${is.json.code}`); await rest(10_000); is = await buyer.cli(...args); }
-    assert.equal(is.json.ok, true, is.out.slice(-800));
+    // On a quick computer all of it was up before that. Then the command said so, and the same line again would be a new sending.
+    const isThere = /"ok": true/.test(second.out());
+    let is = isThere ? null : await buyer.cli(...args);
+    for (let i = 0; i < 4 && is && !is.json.ok; i += 1) { console.log(`  ${is.json.code}`); await rest(10_000); is = await buyer.cli(...args); }
+    if (is) assert.equal(is.json.ok, true, is.out.slice(-800));
     const files = await until('the seller to have it', async () => { const { json } = await seller.cli('sealed', 'show', job, '--json'); const all = json.entries.flatMap((e) => e.files ?? []); return all.length && all; }, 300_000);
     assert.equal(files.length, 1, 'the same line again goes on with the file that waited');
     assert.equal((await seller.types(`j41-dispatcher sealed show ${job} --files incoming`)).code, 0);
