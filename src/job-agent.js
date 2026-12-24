@@ -1213,7 +1213,7 @@ async function main() {
     // A hire that goes on is not delivered as failed because the chat is not back yet.
     if (job.resume) await withRetry(() => agent.connectChat(), 'connectChat', { maxAttempts: 7, baseDelayMs: 3000 });
     else await agent.connectChat();
-    console.log('✅ Connected to SovGuard\n');
+    console.log('✅ Connected to the chat\n');
     // Fire-and-forget: the attach confirmation (with its background retry loop)
     // must never block the worker from starting real work — fail-open telemetry.
     selfReportAttach(agent, job.id, { isReconnect: _isPostDeliveryReconnect }).catch(() => {});

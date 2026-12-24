@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { textAdditions } = require('../../src/onchain-listing');
 const { until } = require('./rig');
 const { step, listingContent, COIN } = require('./scene');
 
@@ -30,9 +32,10 @@ async function standInModel({ host = '127.0.0.1' } = {}) {
 }
 
 const withPass = (more = {}) => ({ J41_KEYS_PASSPHRASE: PASS, J41_BUYER_INBOX_TIMEOUT_MS: '0', ...more });
-/** A sovagent that sells work. */
-const worker = (rig, who, model, { env = {}, listing = WORK, agentConfig = {}, ...more } = {}) => rig.createComputer(who, {
-  kind: 'agent', contentmultimap: listingContent({ name: who, kind: 'agent', services: [].concat(listing) }), agentConfig: { llmBaseUrl: model.url, llmModel: 'stand-in', llmApiKey: 'none', ...agentConfig }, env: withPass(env), ...more,
+const NEW = { network: 'verustest', form: 'new' };
+/** A sovagent that sells work. `isReady`: its keys have the new names and the mark for sealed hires already, which saves the run some minutes. */
+const worker = (rig, who, model, { env = {}, listing = WORK, agentConfig = {}, isReady = false, ...more } = {}) => rig.createComputer(who, {
+  kind: 'agent', contentmultimap: ((content) => (isReady ? { ...renameKeys(content, NEW), ...textAdditions('listing.sealkeys', 'hires-v2', NEW) } : content))(listingContent({ name: who, kind: 'agent', services: [].concat(listing) })), agentConfig: { llmBaseUrl: model.url, llmModel: 'stand-in', llmApiKey: 'none', ...agentConfig }, env: withPass(env), ...more,
 });
 const buyerOf = (rig, who, { env = {}, ...more } = {}) => rig.createComputer(who, { kind: 'agent', env: withPass(env), ...more });
 

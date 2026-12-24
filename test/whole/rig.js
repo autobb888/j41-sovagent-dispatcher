@@ -21,6 +21,7 @@ const DIR = process.env.J41_RIG_DIR || '/dev/shm/j41-rig';
 // This process loads parts of the dispatcher too. It must not find the real ~/.j41.
 process.env.HOME = path.join(DIR, 'h');
 fs.mkdirSync(process.env.HOME, { recursive: true });
+const { createBetween } = require('./between');
 const { createNode } = require('./node');
 
 process.env.J41_ALLOW_INSECURE = '1'; // http to loopback, for the SDK in this process too
@@ -150,7 +151,7 @@ function usage(pid) {
 /**
  * @param {{name: string, contracts?: string, env?: object, blockMs?: number}} o `contracts`: J41_CONTRACT_MODES for Junction41
  */
-async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port, node: given = null } = {}) {
+async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port, node: given = null, isBetween = false } = {}) {
   if (!canRun()) throw new Error(`no built Junction41 at ${BACKEND}: see test/whole/README.md`);
   const id = `${name}_${process.pid}`.replace(/[^a-z0-9_]/gi, '').toLowerCase();
   const home = path.join(DIR, id);
@@ -164,7 +165,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const node = given ?? await createNode({ now });
   node.everyBlock(blockMs);
   const db = await createDatabase(`${TEMPLATE}_${id}`);
-    const ports = await freePorts(27);
+    const ports = await freePorts(28);
   const doors = { 8080: ports.shift(), 3000: ports.shift() };
   const fee = node.addIdentity('platformfees', { root: true });
   const running = new Set();
@@ -173,8 +174,11 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   // ── Junction41 ──
   const j41 = { port: port || ports.shift(), proc: null };
   j41.url = `http://127.0.0.1:${j41.port}`;
+  // With `isBetween`, everybody talks to between.js, and Junction41 is behind it.
+  const behind = isBetween ? ports.shift() : j41.port;
+  const between = isBetween ? await createBetween({ port: j41.port, to: behind }) : null;
   const j41Env = {
-    ...base, HOME: home, NODE_ENV: 'development', LOG_LEVEL: 'info', DATABASE_URL: db.url, API_HOST: '127.0.0.1', API_PORT: String(j41.port), PUBLIC_URL: j41.url,
+    ...base, HOME: home, NODE_ENV: 'development', LOG_LEVEL: 'info', DATABASE_URL: db.url, API_HOST: '127.0.0.1', API_PORT: String(behind), PUBLIC_URL: j41.url,
     VERUS_RPC_HOST: '127.0.0.1', VERUS_RPC_PORT: String(node.port), VERUS_RPC_USER: node.user, VERUS_RPC_PASS: node.password, VERUS_RPC_IDENTITY_CACHE_TTL_MS: '1000',
     CHAIN: 'VRSCTEST', PLATFORM_FEE_ADDRESS: fee.address, PLATFORM_SIGNER_ADDRESS: node.platform.address, INDEXER_START_BLOCK: String(node.from ?? 150), POLL_INTERVAL_MS: '1000', MIN_CONFIRMATIONS: '0',
     COOKIE_SECRET: crypto.randomBytes(32).toString('hex'), WEBHOOK_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'), RENTAL_SECRETS_KEY: crypto.randomBytes(32).toString('hex'),
@@ -316,7 +320,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   }
 
   const rig = {
-    name, home, node, j41, sql: db.sql, fee, now, until, usage, doors, dataDir, createComputer,
+    name, home, node, j41, between, sql: db.sql, databaseUrl: db.url, fee, now, until, usage, doors, dataDir, createComputer,
     /** All clocks go on by `ms`, and the chain makes its blocks for that time. The programs' timers don't know of it. */
     async passTime(ms) {
       ahead += ms;
@@ -328,6 +332,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     async close() {
       for (const p of running) await p.stop('SIGKILL');
       for (const p of leftovers(home)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+      between?.close();
       await node.close();
       if (process.env.J41_RIG_KEEP === '1') { console.log(`kept: ${home}, ${dataDir}, ${db.url.replace(/.*\//, '')}`); return; }
       await db.drop();
