@@ -21,6 +21,8 @@ const SHORT = process.env.J41_RIG_SHORT === '1';
 const NOBODY = 'No server of Junction41 can read this hire';
 /** The one text that Junction41 may read, because the buyer shows it in the dispute. */
 const SHOWN = 'the line that is shown';
+/** Everybody may read this one: it shows that the search looks into the database. */
+const REVIEW = 'the public review';
 const LONG = 'word '.repeat(4096); // 20 KB
 /** What the seller's model answers, by what it is asked for. */
 const ANSWERS = { short: 'Friday is fine.', five: LONG.slice(0, 5000), long: LONG, longer: LONG.repeat(4).slice(0, 70_000), lines: 'a line\n'.repeat(3000), japanese: '金曜日で大丈夫です。'.repeat(700) };
@@ -223,7 +225,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
       assert.match(is.out, /✅ Job \S+ completed \(status=completed\)/);
       return true;
     }, 240_000);
-    await types(buyer, `j41-dispatcher review ben ${second} --rating 5 --message "Good work."`, /✅/, [YES]);
+    await types(buyer, `j41-dispatcher review ben ${second} --rating 5 --message "Good work. ${w(REVIEW)}"`, /✅/, [YES]);
     put(buyer, 'note.txt', `You were quick. ${w('the private note')}\n`);
     await types(buyer, `j41-dispatcher review ben ${second} --private-note-file note.txt`, /✅ Your private note is with the seller\. Nobody else can read it\./);
     await look(`j41-dispatcher sealed show ${second}`, /You were quick\./, 120_000, seller);
@@ -329,9 +331,10 @@ async function looksForWords(is) {
   const { rig, words, seller, buyer } = is;
   await step('nothing of it is readable anywhere', async () => {
     const found = words.find(await places(is));
-    const ofShown = found.filter((f) => f.name === SHOWN);
-    assert.deepEqual(found.filter((f) => !ofShown.includes(f)), []);
-    assert.deepEqual([...new Set(ofShown.map((f) => f.place))].sort(), ['the database', 'what was sent to Junction41'], 'the line that was shown stands in the dispute, and nowhere else');
+    const placesOf = (name) => [...new Set(found.filter((f) => f.name === name).map((f) => f.place))].sort();
+    assert.deepEqual(found.filter((f) => ![SHOWN, REVIEW].includes(f.name)), []);
+    assert.deepEqual(placesOf(SHOWN), ['what was sent to Junction41'], 'Junction41 got it, and keeps it encrypted');
+    assert.ok(placesOf(REVIEW).includes('the database'), 'the database was looked through');
   });
   await step('the search finds what is readable', async () => {
     const control = words.of('a readable hire');
