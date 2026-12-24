@@ -172,6 +172,47 @@ test('the seller\'s answer: the percentage and the price are the ones that they 
   assert.equal((await now()).code, 'HIRE_ANSWER_DIFFERS');
 });
 
+test('the seller has taken the hire and nobody here has looked since: what is written goes, and before that it is said why not', async (t) => {
+  const s = await createBuyerScene(t);
+  const { hire } = await s.orders();
+  const file = path.join(s.root, 'letter.txt');
+  fs.writeFileSync(file, 'the letter');
+  const files = [{ path: file, name: 'letter.txt', type: 'text/plain' }];
+  await assert.rejects(s.me.say(hire, 'Hello?'), { code: 'HIRE_NOT_ACCEPTED' });
+  await assert.rejects(s.me.sendFiles(hire, files), { code: 'HIRE_NOT_ACCEPTED' });
+  await s.program.poll(); // the seller takes it
+  assert.equal(hire.isAccepted, false);
+  assert.equal((await s.me.say(hire, 'A word before the money.')).sent, true);
+
+  const two = (await s.orders({ requestId: 'two' })).hire;
+  await s.program.poll();
+  const now = await s.me.sendFiles(two, files);
+  assert.deepEqual([now.sent, now.why], [false, 'HIRE_NOT_PAID'], 'kept until it is paid');
+});
+
+test('a hire that Junction41 calls settled: the answer behind it is the one that the seller signed, or it is said', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  await s.me.openDispute(hire, 'It is in German.');
+  await s.program.poll();
+  const now = async () => (await s.me.state(hire, await s.me.view(hire))).dispute;
+  // Nobody answered, and Junction41 says that the seller did.
+  const honest = { ...job.dispute };
+  Object.assign(job, { status: 'resolved', dispute: { ...honest, action: 'refund', refund_percent: 1 } });
+  assert.equal((await now()).code, 'HIRE_ANSWER_UNPROVEN');
+  Object.assign(job, { status: 'resolved_rejected', dispute: { ...honest, action: 'rejected' } });
+  assert.equal((await now()).code, 'HIRE_ANSWER_UNPROVEN');
+  // Closed without an answer, by the buyer or by Junction41: nobody is said to have answered.
+  Object.assign(job, { dispute: { ...honest, outcome: 'withdrawn' } });
+  assert.equal(await now(), null);
+  // The seller did answer.
+  Object.assign(job, { status: 'disputed', dispute: honest });
+  await answer(s, job, { action: 'refund', refundPercent: 40 });
+  job.status = 'resolved';
+  assert.deepEqual((({ action, refundPercent, code }) => ({ action, refundPercent, code }))(await now()), { action: 'refund', refundPercent: 40, code: null });
+  job.dispute.refund_percent = 10;
+  assert.equal((await now()).code, 'HIRE_ANSWER_DIFFERS');
+});
+
 test('a rework is agreed to only at the price that the seller wrote, and only that is paid', async (t) => {
   const { s, hire, job } = await delivered(t);
   await s.me.openDispute(hire, 'It is in German.');

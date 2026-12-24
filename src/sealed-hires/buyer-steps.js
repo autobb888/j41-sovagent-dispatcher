@@ -108,6 +108,10 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     }
     return { id, ...await steps.take(hire, id, { what, ...step }) };
   }
+  /** The seller may have taken the hire without anybody here having looked since: then their answer comes first. */
+  async function taken(hire) {
+    if (!hire.isAccepted) await orders.look(hire, await orders.view(hire));
+  }
   const words = (kind, text, about) => {
     if (typeof text !== 'string' || !text.trim()) throw new HireError('HIRE_VALUE', { field: 'reason' });
     return { kind, text, ...(about ? { about } : {}) };
@@ -186,8 +190,14 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
       });
     },
 
-    say: (hire, text, { id = randomUUID() } = {}) => hire.say({ id, kind: 'chat', text }),
-    sendFiles: (hire, files, { id } = {}) => hire.sendFiles({ id: id ?? randomUUID(), files, isAgain: id === undefined }),
+    async say(hire, text, { id = randomUUID() } = {}) {
+      await taken(hire);
+      return hire.say({ id, kind: 'chat', text });
+    },
+    async sendFiles(hire, files, { id } = {}) {
+      await taken(hire);
+      return hire.sendFiles({ id: id ?? randomUUID(), files, isAgain: id === undefined });
+    },
     /** The private note for the seller: one for each hire, also after its end. */
     async note(hire, text) {
       if (typeof text !== 'string' || !text.trim()) throw new HireError('HIRE_VALUE', { field: 'private note' });

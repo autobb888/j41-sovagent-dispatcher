@@ -141,6 +141,13 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   /** An answer of one of the functions above, or the code of what it refuses. */
   const orCode = async (work) => { try { return await work(); } catch (e) { return { code: codeOf(e), sentence: sentenceOf(e) }; } };
 
+  /** What the seller answered in a dispute that is over. Null where nobody is said to have answered, and where Junction41 has deleted the texts that would show it. */
+  async function settled(hire, stopped) {
+    if (stopped === 'TEXTS_REMOVED') return null;
+    const is = await orCode(() => dispute(hire));
+    return is.action === 'refund' || is.action === 'rejected' ? is : null;
+  }
+
   /** How the hire stands, for a person or a program: plain data. The words of the hire aren't in it. */
   async function state(hire, job) {
     const stopped = await orCode(() => catchUp(hire, job).then((code) => ({ code })));
@@ -152,7 +159,9 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     return {
       jobId: hire.jobId, ref: hire.ref, status: job.status, sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, accepted: isAnswered,
       delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
-      dispute: isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null,
+      dispute: !isAnswered ? null
+        : job.status === 'disputed' || job.status === 'rework' ? await orCode(() => dispute(hire))
+          : job.status === 'resolved' || job.status === 'resolved_rejected' ? await settled(hire, stopped.code) : null,
       asks: isAnswered && !OVER.has(job.status) ? await orCode(async () => await asks.open(hire)).then((a) => (Array.isArray(a) ? a : [])) : [],
       isSellerAway: isDelivered || job.status === 'disputed' || OVER.has(job.status), // whoever did the work has left: what is written now is read once the work is sent back
       keysLost: isLostThere ? 'seller' : null, alarm: hire.kept().alarm?.code ?? null, code: stopped.code ?? null,
