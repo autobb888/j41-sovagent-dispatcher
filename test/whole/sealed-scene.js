@@ -48,6 +48,7 @@ async function encrypts(c) {
 const serviceOf = (rig, seller) => until('the service', async () => (await rig.sql("SELECT s.id FROM services s JOIN agents a ON a.id = s.agent_id WHERE a.verus_id = $1 AND s.status = 'active'", [seller.iAddress]))[0]?.id);
 const jobOf = async (rig, jobId) => (await rig.sql('SELECT * FROM jobs WHERE id = $1', [jobId]))[0];
 /** A file with this text in the home of a computer. */
-const put = (c, name, text) => { fs.writeFileSync(path.join(c.home, name), text); return name; };
+/** A text that a person writes on their own computer: `texts` has the names, so that the search for words leaves them out. */
+const put = (c, name, text) => { (c.texts ??= new Set()).add(name); fs.writeFileSync(path.join(c.home, name), text); return name; };
 
 module.exports = { PASS, WORK, standInModel, worker, buyerOf, encrypts, serviceOf, jobOf, put, step, until, COIN };

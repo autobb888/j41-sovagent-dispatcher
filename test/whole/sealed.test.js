@@ -19,10 +19,12 @@ const FAST = process.env.J41_RIG_FAST === '1';
 /** J41_RIG_SHORT=1: one answer, no large file and no more money, for a quick look at how a hire ends. */
 const SHORT = process.env.J41_RIG_SHORT === '1';
 const NOBODY = 'No server of Junction41 can read this hire';
+/** The one text that Junction41 may read, because the buyer shows it in the dispute. */
+const SHOWN = 'the line that is shown';
 const LONG = 'word '.repeat(4096); // 20 KB
 /** What the seller's model answers, by what it is asked for. */
 const ANSWERS = { short: 'Friday is fine.', five: LONG.slice(0, 5000), long: LONG, longer: LONG.repeat(4).slice(0, 70_000), lines: 'a line\n'.repeat(3000), japanese: '金曜日で大丈夫です。'.repeat(700) };
-if (SHORT) for (const k of Object.keys(ANSWERS)) if (k !== 'short') delete ANSWERS[k];
+if (SHORT) for (const k of Object.keys(ANSWERS)) if (!['short', 'five'].includes(k)) delete ANSWERS[k];
 /** What a person at the website or at Junction41 may still find of a sealed hire: nothing of these. */
 const HAS_WORDS = (at) => /\/(sealed-hires|incoming|work2?|again|ask\.txt|h)(\/|$)/.test(at);
 
@@ -109,7 +111,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   await step('they talk: answers of all lengths, whole', async () => {
     await look(chat(), /the seller: chat ──\n\S+ Answer to: Translate this letter into Dutch/);
     for (const [kind, text] of Object.entries(ANSWERS)) {
-      put(buyer, 'question.txt', `Please answer ${kind}. ${w('a message of the buyer')}\n`);
+      put(buyer, 'question.txt', `Please answer ${kind}. ${w(kind === 'short' ? SHOWN : 'a message of the buyer')}\n`);
       await types(buyer, chat(' --message-file question.txt'), new RegExp(`answer ${kind}`));
       const whole = text.replace(/\s+/g, '').slice(-3000);
       await until(`the ${kind} answer, whole`, async () => { await letAllThrough(); return (await buyer.types(chat())).out.replace(/\s+/g, '').includes(whole); }, 240_000);
@@ -182,8 +184,8 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await ends(job);
     await inspect(/status: delivered/);
     // A short work without a file is shown on the terminal; else it is saved.
-    const shown = await types(buyer, `j41-dispatcher artifacts ben ${job} --out work`, SHORT ? /Friday is fine\./ : /Saved .*work/);
-    const all = SHORT ? shown : fs.readdirSync(path.join(buyer.home, 'work'), { recursive: true }).map((f) => fs.readFileSync(path.join(buyer.home, 'work', String(f)), 'utf8')).join('\n');
+    const shown = await types(buyer, `j41-dispatcher artifacts ben ${job} --out work`, SHORT ? /Friday is fine\.|Saved .*work/ : /Saved .*work/);
+    const all = !fs.existsSync(path.join(buyer.home, 'work')) ? shown : fs.readdirSync(path.join(buyer.home, 'work'), { recursive: true }).map((f) => fs.readFileSync(path.join(buyer.home, 'work', String(f)), 'utf8')).join('\n');
     for (const text of Object.values(ANSWERS)) assert.ok(all.includes(text.trim().slice(0, 4000)), 'each answer is in the work');
     put(buyer, 'back.txt', `The date is missing. ${w('why it goes back')}\n`);
     await types(buyer, `j41-dispatcher send-back ben ${job} --reason-file back.txt`, /✅ Sent back to the seller, with your reason\./, [YES]);
@@ -327,7 +329,9 @@ async function looksForWords(is) {
   const { rig, words, seller, buyer } = is;
   await step('nothing of it is readable anywhere', async () => {
     const found = words.find(await places(is));
-    assert.deepEqual(found, []);
+    const ofShown = found.filter((f) => f.name === SHOWN);
+    assert.deepEqual(found.filter((f) => !ofShown.includes(f)), []);
+    assert.deepEqual([...new Set(ofShown.map((f) => f.place))].sort(), ['the database', 'what was sent to Junction41'], 'the line that was shown stands in the dispute, and nowhere else');
   });
   await step('the search finds what is readable', async () => {
     const control = words.of('a readable hire');
