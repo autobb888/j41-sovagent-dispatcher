@@ -96,7 +96,7 @@ test('a caller that can\'t take a message gets it again by itself; the other hir
   assert.deepEqual([texts(one.seller), texts(two.seller)], [[], ['easy']]);
   assert.deepEqual(loop.health(), { isDegraded: false, troubles: [{ agentId: 'seller', jobId: one.job.id, code: 'HIRE_NOT_HANDLED', no: 1, count: 1, at: clock.ms }] });
   failing.is = false;
-  await until(200);
+  for (let i = 0; i < 100 && loop.health().troubles.length; i++) await until(100);
   assert.deepEqual(texts(one.seller), ['hard']);
   assert.equal(got.get(one.seller.ref).messages[0].repeated, true);
   assert.deepEqual(loop.health().troubles, []);

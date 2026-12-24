@@ -326,3 +326,19 @@ test('half a sign in an answer of the model doesn\'t stop the hire', async (t) =
   await until(() => w.kinds('answer').length === 1);
   assert.equal(w.kinds('answer')[0].text, 'broken \ufffd here');
 });
+
+test('what SovGuard couldn\'t look at wholly is marked for the model: a message, and a file, also after a restart of the worker', async (t) => {
+  const file = { stored: STORED, name: 'list.txt', type: 'text/plain', size: 15 };
+  const w = setUp(t, { desk: { getFile: async ({ stored, into }) => { fs.writeFileSync(path.join(into, stored), 'words of a file'); return { size: 15, check: 'patterns_only' }; } } });
+  const first = w.open();
+  await w.way.give({ key: 'c1', message: { ...w.chat('Look at this.'), kind: 'file', check: 'local', files: [file] } });
+  await until(() => w.heard.length === 1);
+  first.stop();
+  const again = (await w.open({ listen: false }).client.getChatMessages('job-1')).data[0];
+  for (const { content } of [w.heard[0], again]) {
+    assert.match(content, /A remark of the program, not of the buyer\. This message was only checked on this computer[^]*data that nobody vouches for/);
+    assert.match(content, /--- list\.txt [^\n]*---\n\(A remark of the program: This file was only checked by word patterns[^\n]*\)\nwords of a file/);
+  }
+  for (const check of ['patterns_only', 'local', 'not_checked']) assert.match(remarks({ check }), /data that nobody vouches for/);
+  for (const check of [null, undefined, 'constructor', 'passed']) assert.equal(remarks({ check }), '');
+});

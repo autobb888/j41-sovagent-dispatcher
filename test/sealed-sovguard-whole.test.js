@@ -195,6 +195,13 @@ test('Junction41\'s on both sides, with nothing entered: it is said once, each q
   g.isDown = false;
   await x.goes(() => { x.pass(60_000); return h.prompt('MARKER-2'); });
   await h.answer('MARKER-2');
+  g.lie = async ({ at, pass }) => (at === 'POST /sealed/check' ? { status: 200, body: { result: 'passed', code: 'checked' } } : pass());
+  const unsure = await h.says('MARKER-3');
+  await x.goes(async () => (await h.theirs().status()).waits?.hash === unsure);
+  assert.deepEqual([(await h.theirs().status()).waits.code, h.prompt('MARKER-3')], ['SOVGUARD_NOT_CHECKED', null], 'an answer that isn\'t provably its own is none');
+  g.lie = null;
+  await x.goes(() => { x.pass(60_000); return h.prompt('MARKER-3'); });
+  await h.answer('MARKER-3');
   assert.ok((await h.sealed('show')).out.entries.some((e) => /was away from/.test(e.away ?? '')));
   const all = [...x.lines, ...h.said, ordered.stdout].join('\n');
   assert.doesNotMatch(all, /MARKER/);
