@@ -99,6 +99,8 @@
 - **Behind a Cloudflare tunnel each caller has a limit of their own.** Buyers who open data, ask what it costs or ask for access shared one, since all
   of them come from this machine there. A tunnel that `tunnel-setup` made is known, and so is a quick one; for any other set
   `J41_BEHIND_CLOUDFLARE=1`.
+- **The health page answers only to this machine's own names**, `127.0.0.1` and `localhost`, as the control server does. A probe that asks under
+  another name gets 403.
 
 ## 2.41.0 — unreleased: the new key names
 

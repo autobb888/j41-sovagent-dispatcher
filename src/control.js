@@ -206,7 +206,12 @@ function attachControlHandlers(server, state, handlers) {
   const { loadDispatcherConfig } = require('./config-loader.js');
   const healthPort = loadDispatcherConfig().runtime.health_port;
   const healthServer = http.createServer((req, res) => {
-    if (req.url === '/health' || req.url === '/') {
+    // A web page can have its own name point at this machine and read what is served here, and its browser says that name. Any
+    // port will do: a probe may come through a forwarded one.
+    if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(req.headers.host ?? 'localhost')) {
+      res.writeHead(403);
+      res.end('Host must be 127.0.0.1 or localhost');
+    } else if (req.url === '/health' || req.url === '/') {
       // WP-D2: the health document is the monitor-room contract. Its field
       // PATHS are versioned API — spec-8 http-api probes extract dotted
       // paths (agents.0.status, containers.0.state, summary.containers_unhealthy)

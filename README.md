@@ -1623,7 +1623,8 @@ the `dispute.*` and `refund.*` types listed above instead, and use `ctl jobs` /
 ### Health document — a compatibility promise
 
 `GET /health` on `:9842` stays **open and unauthenticated** for monitor-room
-probes. Its field **paths** are versioned API: the monitor room extracts dotted
+probes on this machine, which ask it as `127.0.0.1` or `localhost` (any other
+`Host` gets 403). Its field **paths** are versioned API: the monitor room extracts dotted
 paths (`agents.0.status`, `containers.0.state`, `summary.containers_unhealthy`)
 and a renamed field breaks those watches silently — **treat a renamed health
 field like a removed endpoint.** The numeric rollups under `summary` are
