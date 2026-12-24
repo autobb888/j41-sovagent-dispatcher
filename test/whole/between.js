@@ -25,7 +25,7 @@ async function createBetween({ port, to }) {
     const own = await b.take?.(hit);
     if (own?.cut) { res.destroy(); return; }
     if (own) { hit.status = own.status; res.writeHead(own.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(own.body)); return; }
-    const ask = http.request({ host: '127.0.0.1', port: to, method: req.method, path: req.url, headers: { ...without(req.headers), host: `127.0.0.1:${port}`, ...(bytes.length || !['GET', 'HEAD', 'DELETE'].includes(req.method) ? { 'content-length': bytes.length } : {}) } }, async (got) => {
+    const ask = http.request({ host: '127.0.0.1', port: to, method: req.method, path: req.url, headers: { ...without(req.headers, ['accept-encoding']), host: `127.0.0.1:${port}`, ...(bytes.length || !['GET', 'HEAD', 'DELETE'].includes(req.method) ? { 'content-length': bytes.length } : {}) } }, async (got) => {
       hit.status = got.statusCode;
       if (!b.change || !/json/.test(got.headers['content-type'] ?? '')) {
         res.writeHead(got.statusCode, got.headers);

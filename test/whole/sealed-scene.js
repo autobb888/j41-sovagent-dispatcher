@@ -27,7 +27,7 @@ async function standInModel({ host = '127.0.0.1' } = {}) {
   await new Promise((r) => { server.listen(0, host, r); });
   m.port = server.address().port;
   m.url = `http://127.0.0.1:${m.port}/v1`;
-  m.close = () => { server.closeAllConnections(); server.close(); };
+  m.close = () => { m.hold = null; server.closeAllConnections(); server.close(); };
   return m;
 }
 

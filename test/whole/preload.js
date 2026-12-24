@@ -94,6 +94,11 @@ if (process.env.J41_RIG_DISPATCHER) {
     const loaded = opener(request, load.call(this, request, parent, isMain));
     if (request === 'node:worker_threads') return { ...loaded, Worker: CheatingWorker };
     if (process.env.J41_RIG_DOCKER || (request !== 'child_process' && request !== 'node:child_process')) return loaded;
-    return { ...loaded, execFileSync: (file, ...rest) => (file === 'docker' ? '127.0.0.1\n' : loaded.execFileSync(file, ...rest)) };
+    // The worker of a sealed hire gets few variables and no `node` from PATH: it needs the clock of the rig too.
+    const clocked = (o) => ({ ...o, env: { ...o.env, J41_ALLOW_INSECURE: '1', J41_RIG_CLOCK: process.env.J41_RIG_CLOCK, NODE_OPTIONS: `--require ${JSON.stringify(__filename)}` } });
+    return {
+      ...loaded, execFileSync: (file, ...rest) => (file === 'docker' ? '127.0.0.1\n' : loaded.execFileSync(file, ...rest)),
+      spawn: (file, args, o) => loaded.spawn(file, args, file === process.execPath && /job-agent\.js$/.test(args?.[0]) && !o?.env?.J41_RIG_CLOCK ? clocked(o) : o),
+    };
   };
 }

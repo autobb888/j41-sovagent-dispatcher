@@ -21,7 +21,7 @@ const LONG = 'word '.repeat(4096); // 20 KB
 /** What the seller's model answers, by what it is asked for. */
 const ANSWERS = { short: 'Friday is fine.', five: LONG.slice(0, 5000), long: LONG, longer: LONG.repeat(4).slice(0, 70_000), lines: 'a line\n'.repeat(3000), japanese: '金曜日で大丈夫です。'.repeat(700) };
 /** What a person at the website or at Junction41 may still find of a sealed hire: nothing of these. */
-const HAS_WORDS = (at) => /\/(sealed-hires|incoming|work2?|ask\.txt|h)(\/|$)/.test(at);
+const HAS_WORDS = (at) => /\/(sealed-hires|incoming|work2?|again|ask\.txt|h)(\/|$)/.test(at);
 
 /** Types a line of the docs, and it has to go well and show this. */
 const rest = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -163,7 +163,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
 
   const inspect = (is) => look(`j41-dispatcher inspect ben ${job}`, is, 300_000);
   /** The buyer asks for the work. Or its time runs out, which a real SovGuard and a real chain can't be made to believe: their clocks can't be moved. */
-  const ends = (id, isAsked = true) => (isAsked || guard || node ? types(buyer, `j41-dispatcher end-session ben ${id} --reason "That is all."`, /✅ The seller was asked to end the session/, [YES]) : rig.passTime(61 * 60_000));
+  const ends = (id, isAsked = true) => (isAsked || guard || node || image ? types(buyer, `j41-dispatcher end-session ben ${id} --reason "That is all."`, /✅ The seller was asked to end the session/, [YES]) : rig.passTime(61 * 60_000));
   await step('the work comes, and goes back once', async () => {
     await ends(job);
     await inspect(/status: delivered/);
@@ -172,10 +172,9 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     for (const text of Object.values(ANSWERS)) assert.ok(all.includes(text.trim().slice(0, 4000)), 'each answer is in the work');
     put(buyer, 'back.txt', `The date is missing. ${w('why it goes back')}\n`);
     await types(buyer, `j41-dispatcher send-back ben ${job} --reason-file back.txt`, /✅ Sent back to the seller, with your reason\./, [YES]);
-    await inspect(/status: (in_progress|rework)/);
-    await until('an answer to that', () => model.prompts.some((p) => p.asked.includes(w('why it goes back'))), 240_000);
-    await ends(job);
-    await inspect(/status: delivered/);
+    await until('an answer to that', async () => { await letAllThrough(); return model.prompts.some((p) => p.asked.includes(w('why it goes back'))); }, 240_000);
+    await inspect(/status: delivered/); // it brings the work by itself when it has answered
+    await types(buyer, `j41-dispatcher artifacts ben ${job} --out again`, /Saved .*again|Answer to: /);
   });
   await step('a dispute, with a shown line and an answer', async () => {
     put(buyer, 'why.txt', `Half of it is missing. ${w('why there is a dispute')}\n`);

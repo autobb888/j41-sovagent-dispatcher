@@ -29,7 +29,7 @@ test('every program is killed once in the middle of a sealed hire', { skip, time
   const jobs = async () => rig.sql('SELECT id, status FROM jobs ORDER BY created_at');
   const statusOf = async (id) => (await jobs()).find((j) => j.id === id).status;
   const workers = () => fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p)).filter((p) => {
-    try { return fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(`J41_RIG_CLOCK=${path.join(rig.home, 'clock')}`) && /job-agent\.js/.test(fs.readFileSync(`/proc/${p}/cmdline`, 'utf8')); } catch { return false; }
+    try { return fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(rig.home) && /job-agent\.js/.test(fs.readFileSync(`/proc/${p}/cmdline`, 'utf8')); } catch { return false; }
   }).map(Number);
   const heard = (text) => model.prompts.filter((p) => p.asked.includes(text)).length;
   const chat = async (job) => (await buyer.cli('job-chat', 'ben', job, '--json')).json;

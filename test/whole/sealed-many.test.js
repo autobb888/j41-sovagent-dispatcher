@@ -39,7 +39,7 @@ for (const kind of ['sealed', 'readable']) {
     let workers = 0;
     let workerMB = 0;
     const look = setInterval(() => {
-      const all = fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p)).filter((p) => { try { return fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(path.join(rig.home, 'clock')) && /job-agent\.js/.test(fs.readFileSync(`/proc/${p}/cmdline`, 'utf8')); } catch { return false; } });
+      const all = fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p)).filter((p) => { try { return fs.readFileSync(`/proc/${p}/environ`, 'utf8').includes(rig.home) && /job-agent\.js/.test(fs.readFileSync(`/proc/${p}/cmdline`, 'utf8')); } catch { return false; } });
       workers = Math.max(workers, all.length);
       for (const p of all) workerMB = Math.max(workerMB, rig.usage(p)?.peakMB ?? 0);
     }, 3000);
