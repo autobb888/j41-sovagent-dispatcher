@@ -213,7 +213,8 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     await until('the work', async () => (await jobOf(jobId)).status === 'delivered', 400_000);
     const plain = await buyer.types(`j41-dispatcher complete ben ${jobId}`, [YES], { mayAsk: true });
     console.log(`  complete: ${plain.out.trim().split('\n').at(-1).slice(0, 300)}`);
-    const done = await buyer.types(`j41-dispatcher complete ben ${jobId} --without-keys`, [YES], { mayAsk: true });
+    let done;
+    for (let i = 0; i < 30; i += 1) { done = await buyer.types(`j41-dispatcher complete ben ${jobId} --without-keys`, [YES], { mayAsk: true }); if (!done.out.includes('not mined yet')) break; await rest(5000); }
     assert.equal((await jobOf(jobId)).status, 'completed', done.out.slice(-800));
   });
   await step('the seller\'s folder is lost', async () => {
