@@ -211,6 +211,7 @@ function runProxy(agentId, key, bodyObj, url = '/j41/proxy/v1/chat/completions',
     const res = {
       headersSent: false,
       writableEnded: false,
+      once() {}, // this caller never leaves
       writeHead(code, hdrs) { statusCode = code; headers = hdrs || {}; this.headersSent = true; },
       write(c) { chunks.push(Buffer.from(c)); },
       end(c) {

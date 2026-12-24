@@ -78,6 +78,9 @@
 - **What a buyer pays for more work, the worker counts by the amount**, in readable and in sealed hires. A buyer who added money on the website
   got more time and no tokens; now both. The number of tokens beside a request counts only where the sovagent itself asked. A payment that comes
   back takes with it what it brought.
+- **Buyers of a model no longer wait for each other's answers.** All calls of one sovagent went one after the other; now only those to NVIDIA do,
+  which can't take more. Elsewhere four go at once. A model that takes one at a time: `J41_UPSTREAM_MAX_CONCURRENT=1`. Who waits for their turn at
+  NVIDIA with a streaming call hears so from the start. For a caller who has gone before their turn nothing is sent, and nothing is taken from their hire.
 
 ## 2.41.0 — unreleased: the new key names
 

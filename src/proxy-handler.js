@@ -311,6 +311,7 @@ function http1Fetch() {
 // One in-flight NVIDIA POST per seller. Aborting a 95s hang RSTs the NIM but
 // leaves it generating; the next Mac chat queues behind that zombie and 504s
 // too. Gate + drain (no abort) lets the slot free before the next POST.
+// Only there: elsewhere the seller's pool says how many go at once (J41_UPSTREAM_MAX_CONCURRENT).
 const _upstreamGates = new Map();
 function withUpstreamGate(key, fn) {
   const prev = _upstreamGates.get(key) || Promise.resolve();
@@ -765,11 +766,12 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     return;
   }
 
-  return withUpstreamGate(agentId, async () => {
-  const session = http1Fetch();
-  const started = Date.now();
+  // A caller who has gone while they waited: nothing goes out for them. A model would answer nobody, and the buyer would pay for it.
+  const giveBack = () => { refundOnce(); releaseOnce(); slot(); };
+  if (res.destroyed) { giveBack(); return; }
+  let isSent = false;
   // Cloudflare drops a silent origin around 100s. Kimi often sends no headers
-  // until after that. A streaming buyer can take SSE comments while we wait.
+  // until after that. A streaming buyer can take SSE comments while we wait, for their turn too.
   let waitTimer = null;
   const stopWait = () => { if (waitTimer) { clearInterval(waitTimer); waitTimer = null; } };
   if (isStreaming && !res.headersSent) {
@@ -786,6 +788,13 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     }, 10000);
     if (typeof waitTimer.unref === 'function') waitTimer.unref();
   }
+  res.once('close', () => { stopWait(); if (!isSent) giveBack(); });
+  const inTurn = nvidiaIntegrateHost(config) ? (go) => withUpstreamGate(agentId, go) : (go) => go();
+  return inTurn(async () => {
+  if (res.destroyed) return;
+  isSent = true;
+  const session = http1Fetch();
+  const started = Date.now();
   const fetchP = session.fetch(upstreamUrl.href, {
     method: 'POST',
     headers: {
