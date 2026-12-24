@@ -242,10 +242,12 @@ async function inspectBuyerJob({ client, keys, jobId } = {}) {
   if (typeof client.getDispute === 'function') {
     try { dispute = await client.getDispute(job.id); } catch { dispute = null; }
   }
+  const endsAt = job.status === 'in_progress' ? Date.parse(job.session?.endsAt) : NaN;
   return {
     ok: true,
     jobId: job.id,
     status: job.status,
+    endsAt: Number.isFinite(endsAt) ? new Date(endsAt).toISOString() : null, // the session runs until then
     disputeAction: pickDisputeAction(job, dispute),
     refundTxid: pickRefundTxid(job, dispute),
     dispute,

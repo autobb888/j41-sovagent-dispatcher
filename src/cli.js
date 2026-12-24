@@ -6549,12 +6549,14 @@ program
           status: snap.status,
           dispute: snap.disputeAction,
           refund_txid: snap.refundTxid,
+          ...(snap.endsAt ? { ends_at: snap.endsAt } : {}),
           ...(sealed ? { sealed: true, ...(state ? { state } : { why: sealed.why.code }) } : {}),
         });
         return;
       }
       if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
       console.log(`  status: ${snap.status}`);
+      if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
       if (snap.disputeAction) console.log(`  dispute: ${snap.disputeAction}`);
       if (snap.refundTxid) console.log(`  refund_txid: ${snap.refundTxid}`);
       const job = await agent.client.getJob(jobId);

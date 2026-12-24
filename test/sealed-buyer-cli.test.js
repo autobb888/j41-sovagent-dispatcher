@@ -168,6 +168,16 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
   assert.deepEqual([out.ok, x.broadcasts.length, row.status], [true, 2, 'paid'], JSON.stringify(out));
 });
 
+test('inspect says until when the hire runs, as long as it runs', async (t) => {
+  const x = await createCliScene(t);
+  const { id, job } = await x.hired();
+  x.j41.lie.view = (v) => ({ ...structuredClone(v), session: { minutes: 60, startedAt: '2026-12-24T11:01:53.359Z', endsAt: '2026-12-24T12:01:53.359Z' } });
+  assert.match((await x.run(['inspect', 'one', id], { typed: '' })).stdout, /\n {2}status: in_progress\n {2}ends: 2026-12-24 12:01 UTC, and then the work comes by itself\n/);
+  assert.equal((await x.run(['inspect', 'one', id])).out.ends_at, '2026-12-24T12:01:53.359Z');
+  job.status = 'completed';
+  assert.doesNotMatch((await x.run(['inspect', 'one', id], { typed: '' })).stdout, /ends:/);
+});
+
 test('a person says yes once to a request of the seller, and that pays it', async (t) => {
   const x = await createCliScene(t);
   const { id, job } = await x.hired();
