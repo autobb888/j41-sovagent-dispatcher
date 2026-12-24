@@ -108,7 +108,8 @@ test('Junction41 lies to a buyer, at every point where money follows', { skip, t
     let gone = null;
     const without = (list) => { gone ??= newest(list)?.no ?? null; return gone === null ? null : list.filter((e) => e.no !== gone); };
     await lie('a message of the seller is left out', inFrames(without), read, isSaid(/HIRE_ENTRY_MISSING/));
-    // It stays hidden, and the next one comes.
+    // It stays hidden, also while the buyer writes, and the next one comes.
+    rig.between.change = inFrames(without);
     await say('please say two'); await answers(2); await rest(3000);
     await lie('it stays out while a later one comes', inFrames(without), read, isSaid(/HIRE_ENTRY_MISSING/));
     const inAll = async () => (await read()).json.messages.filter((m) => m.by !== 'you' && /please say one/.test(JSON.stringify(m))).length;
