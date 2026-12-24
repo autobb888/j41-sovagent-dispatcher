@@ -216,6 +216,7 @@ test('a step that Junction41 hasn\'t taken yet isn\'t said to be done, and the s
 test('a dispute: opened, answered, and what the seller asks for is shown', async (t) => {
   const { s, hire, job } = await hired(t);
   await s.commands.dispute(hire, 'It is in German.');
+  assert.match(s.said.at(-1), new RegExp(`^ *A job has only one\\. Take it back, until the seller has answered: j41-dispatcher dispute-withdraw one ${hire.jobId}$`));
   assert.ok(!s.said.join('\n').includes('German'));
   await s.program.poll();
   await answerDispute({ seller: s.program.seller, job: await s.program.core.junction41().job(job.id), words: 'You are right.', action: 'refund', refundPercent: 60 });

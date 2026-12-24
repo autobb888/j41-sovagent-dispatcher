@@ -5496,7 +5496,7 @@ const disputeCommand = program
       const aboutKey = saleKey ? 'Junction41 gets the key of this one order. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the data and deletes the key then. If the data is wrong, the seller has a day to send the right data, or owes you the whole amount. '
         : isPurchase(agentDir, jobId) ? 'Without --send-key nobody checks the data, the seller only answers you, and the key can\'t be sent later. ' : '';
       const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. ${aboutKey}`
-        + 'Until the seller answers you can withdraw it on the website, but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
+        + 'Until the seller answers you can take it back (dispute-withdraw), but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });

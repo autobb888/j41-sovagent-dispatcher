@@ -98,7 +98,7 @@ const BUYERS = [
   [['review-session', 'agent-1', SELLER, '--rating', '4'], {}, `Send a rating of 4 for your last session with ${SELLER}? It is public, and can't be changed later.`],
   [['inbox', 'agent-1'], {}, 'Publish pending job_record, review, and attestation items for agent-1? This spends identity-update fees. Leave it running until the write confirms.'],
   [['cancel', 'agent-1', JOB], { status: 'requested' }, `Cancel job ${JOB}? That can't be undone, and coins already paid don't come back by themselves.`],
-  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed, and a rental's connection ends at once. Until the seller answers you can withdraw it on the website, but then you can't dispute this job again. No coins come back by themselves.`],
+  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed, and a rental's connection ends at once. Until the seller answers you can take it back (dispute-withdraw), but then you can't dispute this job again. No coins come back by themselves.`],
   [['rework-accept', 'agent-1', JOB], { status: 'disputed' }, `Accept the seller's offer to redo job ${JOB}? That can't be taken back. It comes on top of what you paid, and costs 1 VRSCTEST + 0.05 platform fee = 1.05 VRSCTEST, to be paid within 24h (\`j41-dispatcher pay-rework agent-1 ${JOB}\`).`],
 ];
 
