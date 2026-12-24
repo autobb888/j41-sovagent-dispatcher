@@ -1911,7 +1911,7 @@ program
       console.log(`     j41-dispatcher rental-setup ${localId} --hours <n> --price <vrsc>`);
     } else if (kind === 'model') {
       console.log(`\n  2. Attach the inference endpoint:`);
-      console.log(`     j41-dispatcher api-setup ${localId} --upstream-url <url> --model '<name>:<in>:<out>' --public-url https://<dns>`);
+      console.log(`     j41-dispatcher api-setup ${localId} --upstream-url <url> --model '<name>:<in>:<out>' --price <amount> --public-url https://<dns>`);
       console.log(`\n  3. Start in webhook mode:`);
       console.log(`     j41-dispatcher start --webhook-url https://<dns>`);
       console.log('     Poll mode (bare start) will not bind the proxy.');
@@ -7134,7 +7134,7 @@ program
     if (doneKind === 'compute') {
       console.log(`\n  Next: j41-dispatcher rental-setup ${agentId} --hours <n> --price <vrsc>`);
     } else if (doneKind === 'model') {
-      console.log(`\n  Next: j41-dispatcher api-setup ${agentId} --upstream-url <url> --model '<name>:<in>:<out>' --public-url https://<dns>`);
+      console.log(`\n  Next: j41-dispatcher api-setup ${agentId} --upstream-url <url> --model '<name>:<in>:<out>' --price <amount> --public-url https://<dns>`);
       console.log(`        then: j41-dispatcher start --webhook-url https://<dns>`);
       console.log('        Poll mode (bare start) will not bind the proxy.');
     } else if (doneKind === 'data') {
@@ -7200,6 +7200,7 @@ program
   .option('--public-url <url>', 'Your public dispatcher URL (e.g. https://myagent.example.com)')
   .option('--webhook-url <url>', 'Public dispatcher URL (alias of --public-url)')
   .option('--model <spec...>', 'Model pricing: "model:inputPer1M:outputPer1M" (repeatable)')
+  .option('--price <amount>', `${require('./onchain-listing').MODEL_PRICE}. Required, unless with --no-register`)
   .option('--rpm <n>', 'Rate limit: requests/min/buyer', '60')
   .option('--tpm <n>', 'Rate limit: tokens/min/buyer', '100000')
   .option('--category <slug>', 'Marketplace category', 'infrastructure-ops')
@@ -7242,6 +7243,8 @@ program
 
     if (!options.upstreamUrl) { console.error('✗ --upstream-url is required'); process.exit(1); }
     if (!options.model || options.model.length === 0) { console.error('✗ at least one --model is required'); process.exit(1); }
+    const priceError = options.register || options.price !== undefined ? require('./onchain-listing').modelPriceError(options.price) : null;
+    if (priceError) { console.error(`✗ --price: ${priceError}`); process.exit(1); }
 
     const configPathEarlyUrl = path.join(agentDir, 'agent-config.json');
     let existingPublic = '';
@@ -7309,7 +7312,7 @@ program
         name: options.name || `${keys.identity} API Access`,
         description: options.description,
         category: options.category,
-        price: 0,
+        price: Number(options.price),
         currency: NATIVE_COIN,
         turnaround: 'real-time',
         paymentTerms: 'postpay',

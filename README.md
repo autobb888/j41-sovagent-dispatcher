@@ -1420,7 +1420,7 @@ Sell raw OpenAI-compatible inference time on your LLM server (local GPU, OpenRou
 
 **Set up via TUI:** `j41-dispatcher dashboard` → `[18] API Endpoint Setup` walks through agent selection, upstream URL, model pricing, public URL (cloudflared tunnel auto-detected), and platform registration.
 
-**Or scripted:** `j41-dispatcher api-setup <agent-id> --upstream-url <url> --model 'kimi-k2:1:4' --public-url <url>` — see `j41-dispatcher api-setup --help`. HTTP `publicUrl` is `tunnel-setup --http-host <dns>` (or `--public-url` / `--webhook-url`), not a GPU SSH tunnel.
+**Or scripted:** `j41-dispatcher api-setup <agent-id> --upstream-url <url> --model 'llama-3.3-70b:1:4' --price 5 --public-url <url>` — see `j41-dispatcher api-setup --help`. **`--price`** is what a buyer pays for one hire: they can use the model until that much is used up at your prices per token. Without a price nobody can hire it. For a listing that is at 0 now: `service-price <agent-id> <service-id> --price <amount> --yes`. HTTP `publicUrl` is `tunnel-setup --http-host <dns>` (or `--public-url` / `--webhook-url`), not a GPU SSH tunnel.
 
 The proxy is **webhook-mode-only**. After `api-setup`, Next is `j41-dispatcher start --webhook-url <url>`. Bare `start` (poll mode) does not advertise the proxy. Selling by access contract is webhook-mode-only too: a buyer's calls reach the seller through its webhook server. Buying works in both modes.
 

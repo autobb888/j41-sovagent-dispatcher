@@ -1531,6 +1531,16 @@ async function addAgentScreen(inquirer) {
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
+/** The price of a hire of a model. It has no default: a model at 0 can't be hired, and only the seller knows what it is worth. */
+async function askModelPrice(inquirer, now) {
+  const { MODEL_PRICE, modelPriceError } = require('./onchain-listing');
+  console.log(`\n  ${MODEL_PRICE}.`);
+  const { modelPrice } = await promptWithEsc(inquirer, [{
+    type: 'input', name: 'modelPrice', message: `Price of one hire (${NATIVE_COIN}):`, ...(Number(now) > 0 ? { default: String(now) } : {}), validate: (v) => modelPriceError(v) ?? true,
+  }]);
+  return Number(modelPrice);
+}
+
 async function configureServicesScreen(inquirer) {
   const agents = getAgents();
   if (agents.length === 0) {
@@ -1567,7 +1577,7 @@ async function configureServicesScreen(inquirer) {
     }]);
     if (goApi) await apiEndpointSetupScreen(inquirer);
     else {
-      console.log(`\n  Next: j41-dispatcher api-setup ${agentId} --upstream-url <url> --model '<name>:<in>:<out>' --public-url https://...\n`);
+      console.log(`\n  Next: j41-dispatcher api-setup ${agentId} --upstream-url <url> --model '<name>:<in>:<out>' --price <amount> --public-url https://...\n`);
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
     }
     return;
@@ -1728,6 +1738,7 @@ async function configureServicesScreen(inquirer) {
         console.log('\n  At least one model required.\n');
         continue;
       }
+      const apiPrice = await askModelPrice(inquirer);
 
       // Rate limits
       const { rpm } = await promptWithEsc(inquirer, [{ type: 'input', name: 'rpm', message: '\n  Rate limit — requests per minute per buyer:', default: '60' }]);
@@ -1740,6 +1751,7 @@ async function configureServicesScreen(inquirer) {
       console.log(`  Name:     ${apiName}`);
       console.log(`  URL:      ${apiUrl}`);
       console.log(`  Models:   ${modelPricing.map(m => m.model).join(', ')}`);
+      console.log(`  A hire:   ${apiPrice} ${NATIVE_COIN}`);
       console.log(`  Category: ${apiCategory}`);
       console.log(`  Limits:   ${rpm} req/min, ${tpm} tok/min`);
       for (const m of modelPricing) {
@@ -1758,7 +1770,7 @@ async function configureServicesScreen(inquirer) {
             name: apiName,
             description: apiDesc,
             category: apiCategory,
-            price: 0, // pay-per-token, not flat price
+            price: apiPrice,
             currency: NATIVE_COIN,
             turnaround: 'real-time',
             paymentTerms: 'postpay',
@@ -1820,7 +1832,9 @@ async function configureServicesScreen(inquirer) {
         await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
         continue;
       }
-      const { newPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newPrice', message: 'Price:', default: String(svc.price) }]);
+      const isModel = svc.serviceType === 'api-endpoint' || svc._isApiEndpoint || svc.endpointUrl;
+      const newPrice = isModel ? await askModelPrice(inquirer, svc.price)
+        : (await promptWithEsc(inquirer, [{ type: 'input', name: 'newPrice', message: 'Price:', default: String(svc.price) }])).newPrice;
       {
         // Owner change 12-12 (fix round 1, I-2): the price ceiling holds on this API path too.
         const over = require('./onchain-listing').priceCeilingError(newPrice);
@@ -1837,7 +1851,7 @@ async function configureServicesScreen(inquirer) {
       const { newTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: svc.turnaround || '1 hour', validate: turnaroundValidatorFor(lengthKind) }]);
 
       // API endpoint services: optionally edit pricing + rate limits
-      const isApiService = svc.serviceType === 'api-endpoint' || svc._isApiEndpoint || svc.endpointUrl;
+      const isApiService = isModel;
       let newPricing = svc.modelPricing || [];
       let newLimits = svc.rateLimits || {};
       let newServiceType = svc.serviceType;
@@ -3809,6 +3823,8 @@ async function apiEndpointSetupScreen(inquirer) {
     });
   }
 
+  const price = await askModelPrice(inquirer);
+
   // Step 6: Public URL
   console.log('\n  ── Step 4: Public URL ──');
   console.log('  Buyers need to reach your dispatcher from the internet.\n');
@@ -3881,6 +3897,7 @@ async function apiEndpointSetupScreen(inquirer) {
   console.log(`  Upstream:   ${upstreamUrl}`);
   console.log(`  Public URL: ${publicUrl || '(not set)'}`);
   console.log(`  Models:     ${selectedModels.join(', ')}`);
+  console.log(`  A hire:     ${price} ${NATIVE_COIN}`);
   console.log(`  Rate limit: ${rpm} req/min, ${tpm} tok/min`);
   for (const p of modelPricing) {
     console.log(`  ${p.model}: ${(p.inputTokenRate * 1000000).toFixed(1)}/1M in, ${(p.outputTokenRate * 1000000).toFixed(1)}/1M out`);
@@ -3910,7 +3927,7 @@ async function apiEndpointSetupScreen(inquirer) {
         name: `${selectedModels[0]} API Access`,
         description: `OpenAI-compatible API access — models: ${selectedModels.join(', ')}`,
         category: 'infrastructure-ops',
-        price: 0,
+        price,
         currency: NATIVE_COIN,
         turnaround: 'real-time',
         paymentTerms: 'postpay',

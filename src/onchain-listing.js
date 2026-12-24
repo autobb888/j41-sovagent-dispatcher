@@ -227,6 +227,20 @@ function priceRuleError(value, serviceType) {
   return null;
 }
 
+/** What a price for a model buys. Each question for one says it. */
+const MODEL_PRICE = 'What a buyer pays for one hire. They can use the model until that much is used up at your prices per token';
+
+/**
+ * Why a model can't be hired at this price, or null. J41 lists one at 0 (priceRuleError) and refuses each hire of it: the price is
+ * all that a buyer may use up.
+ */
+function modelPriceError(raw) {
+  const price = parsePriceText(raw);
+  if (price.ok && price.value >= MIN_SERVICE_PRICE) return null;
+  if (!price.ok && String(raw ?? '').trim()) return price.message;
+  return `${MODEL_PRICE}. It must be at least ${MIN_SERVICE_PRICE}: without a price nobody can hire it.`;
+}
+
 // ── reprice ────────────────────────────────────────────────────────────────
 
 // As J41 reads a pricing entry (backend src/indexer/service-pricing.ts priceOf): `price` when it is there, else
@@ -824,6 +838,8 @@ module.exports = {
   serviceStatusOf,
   parsePriceText,
   priceRuleError,
+  MODEL_PRICE,
+  modelPriceError,
   serviceTypeOf,
   planReprice,
   planPauseWrite,

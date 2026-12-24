@@ -106,6 +106,9 @@
   something was locked with another one.
 - **`inspect` and `job-chat` say until when a delivery can be sent back or disputed**, mostly an hour. After that the hire becomes completed by
   itself. With `--json` it is `review_until` and `reviewUntil`.
+- **A model gets a price when it is listed.** `api-setup` needs `--price`, and menus [5] and [18] ask for it: what a buyer pays for one hire, and can
+  then use up at your prices per token. Until now all three listed a model at 0, which nobody can hire. For such a listing:
+  `service-price <agent-id> <service-id> --price <amount> --yes`.
 
 ## 2.41.0 — unreleased: the new key names
 

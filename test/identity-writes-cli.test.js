@@ -52,8 +52,8 @@ const OTHERS = [
   { args: ['datasets', 'publish', 'a', '--yes'], kind: 'data', key: services, says: /"catalog":"[0-9a-f]{64}"/ },
   { args: ['data-setup', 'a', '--website', 'https://data.example.com'], kind: 'data', key: profileWebsite, says: /https:\/\/data\.example\.com/ },
   { args: ['tunnel-setup', 'a', '--http-host', 'proxy.example.com', '--ssh-host', 'gpu.example.com'], key: networkEndpoints, says: /https:\/\/proxy\.example\.com/ },
-  { args: ['screen', 'configureServicesScreen', JSON.stringify({ agentId: ['a'], action: ['add_api', '__back'], apiName: ['Raw API'], apiUrl: ['https://api.example.com/v1'], model: ['llama'], confirm: [true] })], key: models, says: /llama/ },
-  { args: ['screen', 'apiEndpointSetupScreen', JSON.stringify({ agentId: ['a'], serverType: ['custom'], cont: [true], modelName: ['llama'], tunChoice: ['custom'], customUrl: ['https://proxy.example.com'], confirm: [true] })], key: models, says: /llama/ },
+  { args: ['screen', 'configureServicesScreen', JSON.stringify({ agentId: ['a'], action: ['add_api', '__back'], apiName: ['Raw API'], apiUrl: ['https://api.example.com/v1'], model: ['llama'], modelPrice: ['5'], confirm: [true] })], key: models, says: /llama/ },
+  { args: ['screen', 'apiEndpointSetupScreen', JSON.stringify({ agentId: ['a'], serverType: ['custom'], cont: [true], modelName: ['llama'], modelPrice: ['5'], tunChoice: ['custom'], customUrl: ['https://proxy.example.com'], confirm: [true] })], key: models, says: /llama/ },
 ];
 for (const { args, kind, key, says } of OTHERS) {
   test(`${args.slice(0, 2).join(' ')} signs its write with the sovagent's key`, async (t) => {

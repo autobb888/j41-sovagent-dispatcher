@@ -26,7 +26,7 @@ class J41Agent {
 
   async authenticate() {}
   async login() {}
-  async registerService() { return {}; }
+  async registerService(service) { console.log(`registered: ${JSON.stringify(service)}`); return {}; }
   stop() {}
 }
 require.cache[at].exports = new Proxy(real, { get: (t, name) => (name === 'J41Agent' ? J41Agent : t[name]) });
@@ -36,7 +36,16 @@ const done = (work) => work.then(() => process.exit(0), (e) => { console.error(e
 if (what === 'screen') {
   // A question is answered by its name; without an answer it gets what Enter gives.
   const left = JSON.parse(answers);
-  const prompt = async ([q]) => ({ [q.name]: left[q.name]?.length ? left[q.name].shift() : q.default ?? '' });
+  const prompt = async ([q]) => {
+    for (;;) {
+      const isGiven = left[q.name]?.length;
+      const answer = isGiven ? left[q.name].shift() : q.default ?? '';
+      const no = q.type === 'input' && q.validate ? await q.validate(answer) : true;
+      if (no === true) return { [q.name]: answer };
+      console.log(`refused ${JSON.stringify(answer)} for ${q.name}: ${no}`);
+      if (!isGiven) throw new Error(`no answer for ${q.name}`);
+    }
+  };
   const [screen, ...args] = name.split(':');
   done(require('../../src/dashboard')[screen]({ prompt, Separator: class {} }, ...args.map((a) => a === 'on')));
 } else if (what === 'function') {
