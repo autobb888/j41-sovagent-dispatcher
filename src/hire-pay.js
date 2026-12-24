@@ -32,7 +32,7 @@ function planHirePayment({ pending, now, force, backstopMs } = {}) {
     return {
       ok: false,
       code: 'PAY_PENDING',
-      reason: `Previous spend ${tx} still in flight. Wait for wallet show to drop the spent UTXO, then retry.`,
+      reason: `The payment before this one (transaction ${tx}) has not arrived yet, and what it left in the wallet can't be spent before that. Nothing was paid now. Try again in a few minutes.`,
     };
   }
   return { ok: true, code: null, reason: null };

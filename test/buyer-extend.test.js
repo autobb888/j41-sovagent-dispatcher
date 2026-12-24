@@ -587,6 +587,13 @@ test('PAY_PENDING blocks before requestExtension so no unpaid leftover', async (
   assert.equal(client.calls.length, 0);
 });
 
+test('the payment before has arrived: extend looks once by itself, and goes on without --wait', async () => {
+  const p = payer({ stamp: { txid: 'old', at: Date.now() - 60_000, kind: 'hire-pay' } });
+  const looked = [];
+  const { r } = await extend({ p, resolvePending: async (stamp) => { looked.push(stamp.txid); p.stamps.clear(); return null; } });
+  assert.deepEqual([r.ok, r.paid, looked], [true, true, ['old']], r.message);
+});
+
 test('not the buyer never requests an extension', async () => {
   const client = mockClient(LABOUR);
   const r = await runBuyerExtend({

@@ -3668,7 +3668,7 @@ program
       // Gate spend BEFORE createJob. 2.37.2 ran planHirePayment after mint, so
       // PAY_PENDING left unpaid marketplace rows (tester fb6c7f62-…).
       const needFreeWallet = async (more) => {
-        let pending = loadWalletPending(buyerAgentId);
+        let pending = options.force ? null : await resolveWalletPending(agent.client, buyerAgentId, loadWalletPending(buyerAgentId));
         if (options.wait && !options.force) {
           const deadline = Date.now() + 180000;
           while (Date.now() < deadline) {
@@ -3840,7 +3840,7 @@ program
             console.warn('PAY_WAIT_TIMEOUT: payment broadcast but wallet-pending.json still in flight.');
           }
         } else {
-          say('   Wait until wallet show drops the spent UTXO before another pay (~one block).');
+          say('   The next payment from this wallet goes out once this one has arrived: a minute or two.');
           say('   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.');
         }
       } else {
@@ -4245,6 +4245,7 @@ program
     if (no) fail(no.code, no.message, { jobId: job.id, status: job.status });
     // The stamp of the payment that --pay-again replaces does not hold it up; any other one does.
     const pendingNow = () => { const p = loadWalletPending(buyerAgentId); return replaces && p && p.jobId === job.id ? null : p; };
+    if (!options.force && pendingNow()) await resolveWalletPending(agent.client, buyerAgentId, loadWalletPending(buyerAgentId));
     if (options.wait && !options.force) {
       const deadline = Date.now() + 180000;
       while (Date.now() < deadline) {
@@ -4321,7 +4322,7 @@ program
         console.warn('PAY_WAIT_TIMEOUT: payment broadcast but wallet-pending.json still in flight.');
       }
     } else {
-      say('   Wait until wallet show drops the spent UTXO before another pay.');
+      say('   The next payment from this wallet goes out once this one has arrived: a minute or two.');
     }
     if (options.json) {
       emitBuyerJson({
@@ -5408,7 +5409,7 @@ program
     if (pay && options.wait && result.pending) {
       console.warn('PAY_WAIT_TIMEOUT: payment broadcast but wallet-pending.json still in flight.');
     } else if (pay && result.paid && !options.wait) {
-      say('   Wait until wallet show drops the spent UTXO before another pay (~one block).');
+      say('   The next payment from this wallet goes out once this one has arrived: a minute or two.');
     }
     if (options.json) {
       emitBuyerJson({

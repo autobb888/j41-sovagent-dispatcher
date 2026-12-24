@@ -36,6 +36,20 @@ test('pay: killed while it sends; the next pay sends the very same transaction a
   }
 });
 
+test('pay and extend: the payment before has arrived, so nobody has to look at the wallet first; while it is unknown, nothing is paid', async (t) => {
+  const before = 'cd'.repeat(32);
+  for (const command of [['pay', 'agent-1', JOB], ['extend', 'agent-1', JOB, '--amount', '1']]) {
+    const { s, run, home } = await scene(t, { looks: true });
+    if (command[0] === 'extend') s.job.status = 'in_progress';
+    fs.writeFileSync(path.join(home, '.j41/dispatcher/agents/agent-1/wallet-pending.json'), JSON.stringify({ txid: before, at: Date.now() - 120_000, kind: 'hire-pay', amount: 5 }));
+    const waits = await run(command);
+    assert.deepEqual([waits.out.ok, waits.out.code, s.broadcasts.length], [false, 'PAY_PENDING', 0], JSON.stringify(waits.out));
+    s.network.add(before);
+    const goes = await run(command);
+    assert.deepEqual([goes.out.ok, s.broadcasts.length], [true, 1], JSON.stringify(goes.out));
+  }
+});
+
 /** Every place where a payment can be cut off. How many files it writes is found out by going on until one run gets through. */
 async function cutOffEverywhere(t, command, prepare = () => {}) {
   const calls = ['/v1/tx/utxos', '/v1/tx/broadcast', /^(extend|pay-rework)/.test(command[0]) ? '/payment' : '/payment-combined'];

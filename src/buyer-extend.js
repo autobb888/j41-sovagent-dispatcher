@@ -105,10 +105,11 @@ async function defaultSleep(ms) {
   await new Promise((r) => setTimeout(r, n));
 }
 
-/** The wallet's stamp of an earlier payment: null when it lets a new one go, else the refusal. --wait polls it first. */
+/** The wallet's stamp of an earlier payment: null when it lets a new one go, else the refusal. It is looked up once whether that payment has arrived, with --wait until it has. */
 async function waitOldPending({ stamps, wait, force, resolvePending, clock, pause, waitMs, pollMs }) {
   const plan = () => planHirePayment({ pending: stamps.load(), now: clock(), force });
   const deadline = clock() + waitMs;
+  if (typeof resolvePending === 'function' && !plan().ok) await resolvePending(stamps.load());
   while (wait && typeof resolvePending === 'function' && !plan().ok && clock() < deadline) {
     await pause(pollMs);
     await resolvePending(stamps.load());
