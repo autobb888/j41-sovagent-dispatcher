@@ -21,11 +21,15 @@ const refused = (code, statusCode, more = {}) => Object.assign(new Error(`${code
 /** `answers`: what each upload meets, an error or null. `work`: what goes to the delivery with the text. The clock runs only while somebody waits. */
 function setUp(answers, job = {}, work = {}) {
   const w = { uploads: 0, delivered: [], said: [], waits: [], holds: [], at: 1_700_000_000_000, log: [] };
-  const fullJob = { id: 'job-1', jobHash: 'ab'.repeat(32), ...job };
+  const fullJob = { id: 'job-1', jobHash: 'ab'.repeat(32), buyerVerusId: 'iBuyer', ...job };
+  const { content = 'The work, in words.', isUnsaid } = work;
+  /** What stands in the chat at Junction41. `takes`: what becomes of a message that is sent. */
+  w.chat = isUnsaid ? [] : [{ id: 'm-0', senderVerusId: 'iSeller', content }];
+  w.takes = (text) => { w.chat.push({ id: `m-${w.chat.length}`, senderVerusId: 'iSeller', content: text }); };
   w.agent = {
-    client: { getJob: async () => fullJob, deliverJob: async (id, hash, signature, ts, message) => { w.delivered.push({ hash, message, at: w.at }); } },
+    client: { getChatMessages: async () => ({ data: w.chat }), getJob: async () => fullJob, deliverJob: async (id, hash, signature, ts, message) => { w.delivered.push({ hash, message, at: w.at }); } },
     uploadFileData: async () => { const e = answers[Math.min(w.uploads++, answers.length - 1)]; if (e) throw e; return { id: 'f-1' }; },
-    sendChatMessage: async (id, text) => { w.said.push(text); },
+    sendChatMessage: async (id, text) => { w.said.push(text); w.takes(text); },
   };
   const signer = { signDeliver: async () => ({ signature: 's', timestamp: 1 }) };
   const times = { now: () => w.at, sleep: async (ms) => { w.waits.push(ms / MIN); w.holds.push(workerClockHoldUntil() - w.at >= ms); w.at += ms; } };
@@ -142,6 +146,29 @@ test('there are no files, only the text: nobody is told that files are missing',
   await unsaid.run();
   assert.match(unsaid.delivered[0].message, /^The work, in words\.\n\n\(There is no delivery\.zip: Junction41 has no room for files just now\.\)$/);
 }));
+
+// To send isn't to arrive: the line may be down, and SovGuard may stop an answer.
+test('an answer that the chat hasn\'t got is said once more, and nobody is told that it stands there when it doesn\'t', () => withoutFiles(async () => {
+  const content = 'The first answer.\n\n---\n\nThe second,\n\nin two parts.';
+  const parts = [['m-0', 'Hello!'], ['m-1', 'The first answer.'], ['m-2', '(part 1/2)\nThe second,'], ['m-3', '(part 2/2)\nin two\u200b parts.']].map(([id, text]) => ({ id, senderVerusId: 'iSeller', content: text }));
+  const run = async (chat, change = () => {}) => { const w = setUp([refused('FILE_LIMIT', 400)], {}, { content }); w.chat = chat; change(w); await w.run(); return { said: w.said.slice(0, -1), message: w.delivered[0].message }; };
+  const notice = 'There is no delivery.zip: the room for this sovagent\'s files in this hire is used up.';
+  const stands = `${notice} All of the work stands in the chat.`;
+  const unsure = `${notice} If a part of the written answer is missing in the chat, ask for it, or send the work back.`;
+  assert.deepEqual(await run([...parts]), { said: [], message: stands });
+  assert.deepEqual(await run(parts.slice(0, 2)), { said: ['The second,\n\nin two parts.'], message: stands }, 'only what is missing');
+  assert.deepEqual(await run(parts.slice(0, 2), (w) => { w.takes = () => {}; }), { said: ['The second,\n\nin two parts.'], message: unsure }, 'stopped');
+  assert.deepEqual(await run([...parts], (w) => { w.agent.client.getChatMessages = async () => { throw new Error('away'); }; }), { said: [], message: unsure });
+  assert.deepEqual((await run(parts.slice(0, 2), (w) => { w.agent.sendChatMessage = async () => { throw new Error('Chat not connected'); }; })).message, unsure, 'it is delivered all the same');
+  assert.equal((await run([...parts.slice(0, 2), { ...parts[2], senderVerusId: 'iBuyer' }, { ...parts[3], senderVerusId: 'iBuyer' }])).said.length, 1, 'the buyer wrote it, not the seller');
+}));
+
+test('files are missing, and the answer isn\'t in the chat either: the buyer reads both', async () => {
+  const w = setUp([refused('FILE_LIMIT', 400)]);
+  Object.assign(w, { chat: [], takes: () => {} });
+  await w.run();
+  assert.match(w.delivered[0].message, /^The files of this delivery are missing: .* If a part of the written answer is missing in the chat, ask for it, or send the work back\.$/);
+});
 
 test('the buyer wants the work sealed: its text goes nowhere that Junction41 can read', async () => {
   globalThis.crypto ??= crypto.webcrypto;

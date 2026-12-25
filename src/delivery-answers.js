@@ -72,4 +72,4 @@ class DeliveryAnswers {
   }
 }
 
-module.exports = { DeliveryAnswers, ANSWERS_NAME };
+module.exports = { DeliveryAnswers, ANSWERS_NAME, BETWEEN };

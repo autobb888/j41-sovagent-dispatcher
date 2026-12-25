@@ -7,6 +7,7 @@
  *             for longer than the hire takes a delivery: then it goes without them too
  */
 const { SESSION_GRACE_MS } = require('./session-end-clock');
+const { BETWEEN } = require('./delivery-answers');
 const USED_UP = new Set(['FILE_LIMIT', 'STORAGE_LIMIT']);
 const FULL = 'STORAGE_FULL';
 const MINUTE = 60_000;
@@ -30,17 +31,27 @@ function closesAtMs(job) {
 }
 
 /**
- * The delivery of a work whose package can't go: { message, chat }. Junction41 can read both, so `text` is given only where the buyer
- * let it. What the chat has already isn't said again.
- * @param {{ why: 'usedUp'|'full', hasFiles: boolean, text: string|null, isUnsaid: boolean }} o
+ * The message of a delivery whose package can't go. Junction41 can read it, so `text` is given only where the buyer let it.
+ * @param {{ why: 'usedUp'|'full', hasFiles: boolean, text: string|null, isUnsaid: boolean, putInChat: () => Promise<boolean> }} o -
+ *   `putInChat` says in the chat what it hasn't got of the text, and whether all of it stands there then
  */
-function withoutPackage({ why, hasFiles, text, isUnsaid }) {
+async function withoutPackage({ why, hasFiles, text, isUnsaid, putInChat }) {
   const notice = hasFiles || text === null ? `The files of this delivery are missing: ${WHY[why]}. Ask how to get them, or send the work back.` : `There is no delivery.zip: ${WHY[why]}.`;
-  if (text && isUnsaid) {
-    const both = `${text}\n\n(${notice})`;
-    return both.length <= MAX_MESSAGE ? { message: both, chat: null } : { message: `${notice} The written answer stands in the chat.`, chat: text };
-  }
-  return { message: hasFiles || text === null ? notice : `${notice} All of the work stands in the chat.`, chat: null };
+  if (!text) return notice;
+  const both = `${text}\n\n(${notice})`;
+  if (isUnsaid && both.length <= MAX_MESSAGE) return both;
+  if (!await putInChat()) return `${notice} If a part of the written answer is missing in the chat, ask for it, or send the work back.`;
+  if (hasFiles) return isUnsaid ? `${notice} The written answer stands in the chat.` : notice;
+  return `${notice} All of the work stands in the chat.`;
+}
+
+/** A text as Junction41 stores it (without signs that nobody sees), and without the spaces at which a long one is cut. */
+const bare = (text) => String(text ?? '').replace(/[\u0000-\u001F\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u206F\uFFF0-\uFFFF]|\s/g, '');
+
+/** The answers in `text` that don't stand among the messages of the seller, '' when all of them do. */
+function missingInChat(messages, { text, buyerId }) {
+  const said = messages.filter((m) => (m.senderVerusId || m.sender_verus_id) !== buyerId).map((m) => bare(String(m.content ?? '').replace(/^\(part \d+\/\d+\)\n/, ''))).join('');
+  return text.split(BETWEEN).filter((answer) => !said.includes(bare(answer))).join(BETWEEN);
 }
 
 /** Nothing that a second try a moment later would change. */
@@ -84,4 +95,4 @@ async function uploadWhenThereIsRoom({ upload, jobId, maxMs, closesAt, hold, tel
   } finally { hold(0); }
 }
 
-module.exports = { uploadWhenThereIsRoom, isNoRoom, withoutPackage, closesAtMs };
+module.exports = { uploadWhenThereIsRoom, isNoRoom, withoutPackage, missingInChat, closesAtMs };

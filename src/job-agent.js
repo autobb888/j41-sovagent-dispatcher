@@ -670,6 +670,8 @@ async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000, isFin
   }
 }
 
+/** So long after it was sent a message may take to stand in the chat, before it is read again. */
+const CHAT_ARRIVES_MS = 2000;
 const OVERSIZE_NOTICE = 'Delivery is over 25MB and was not uploaded.';
 
 /** The job takes no delivery: it ended or is paused. The upload says JOB_CLOSED, the delivery itself INVALID_STATUS. */
@@ -795,7 +797,7 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, isUnsa
   }
   let uploaded = null;
   if (pkg.upload) {
-    const { uploadWhenThereIsRoom, isNoRoom, withoutPackage, closesAtMs } = require('./delivery-upload');
+    const { uploadWhenThereIsRoom, isNoRoom, withoutPackage, missingInChat, closesAtMs } = require('./delivery-upload');
     /** With both seals nothing of the hire goes into this chat. */
     const tellBuyer = async (text) => { try { if (!bothSeals) await agent.sendChatMessage(job.id, text); } catch { /* the delivery says it too */ } };
     const { file, isMissing } = await uploadWhenThereIsRoom({
@@ -812,8 +814,18 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, isUnsa
       ...times,
     });
     if (isMissing) {
-      const { message, chat } = withoutPackage({ why: isMissing, hasFiles: files.length > 0, text: sealThis || bothSeals ? null : text, isUnsaid });
-      if (chat) await sendChatChunked(agent, job.id, chat);
+      const sleep = times.sleep ?? ((ms) => new Promise((go) => { setTimeout(go, ms); }));
+      const readMissing = async () => missingInChat(await answerJournal.readChatSince(agent.client, job.id, 0, { maxPages: 100, attempts: 3, sleep }), { text, buyerId: fullJob.buyerVerusId });
+      // An answer that was sent didn't have to arrive: the line may have been down, or SovGuard stopped it. So the chat is read.
+      const putInChat = async () => {
+        try {
+          let missing = isUnsaid ? text : await readMissing();
+          if (missing) await sendChatChunked(agent, job.id, missing);
+          for (let i = 0; missing && i < 3; i++) { await sleep(CHAT_ARRIVES_MS); missing = await readMissing(); }
+          return !missing;
+        } catch (e) { console.warn(`[DELIVERY] The chat of job ${job.id} doesn't say whether all of the answer arrived: ${e.message}`); return false; }
+      };
+      const message = await withoutPackage({ why: isMissing, hasFiles: files.length > 0, text: sealThis || bothSeals ? null : text, isUnsaid, putInChat });
       const hash = await deliverNotice(message);
       await tellBuyer(message);
       return { hash, uploaded: false, tooBig: false, bothSeals };
