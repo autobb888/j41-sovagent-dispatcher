@@ -407,6 +407,18 @@ test('the words fit the moment: right after an unclear broadcast it does not say
 
 const refusal = (code, message, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
 
+test('the seller accepts while the payment is reported: it is reported again, and one that stays refused is said in whole sentences', async () => {
+  const changed = refusal('PAYMENT_NOT_RECORDED', 'The job changed while this payment was being recorded; your transaction was not recorded. Read the job and report it again.', 409);
+  const told = [];
+  const dir = tmp();
+  const a = await payJobOnce(rig(dir, { args: { report: async (txid) => { told.push(txid); if (told.length === 1) throw changed; } } }).args);
+  assert.deepEqual([a.ok, a.txid, told], [true, TXID, [TXID, TXID]]);
+  assert.equal(noteOf(dir).state, 'sent');
+  const b = await payJobOnce(rig(tmp(), { args: { report: async () => { throw changed; } } }).args);
+  assert.deepEqual([b.ok, b.code, b.mayPayAgain], [false, 'PAY_NOT_REPORTED', false]);
+  assert.match(b.message, /did not take the report: .*report it again\. Do not pay again\. Run: /);
+});
+
 test('a wrong --txid changes nothing: the right one still works, and a job that was never paid can still be paid', async () => {
   for (const code of ['SENDER_MISMATCH', 'TXID_ALREADY_USED', 'TX_PREDATES_JOB']) {
     const wrong = async () => { throw refusal(code, 'That transaction is not for this job', 409); };

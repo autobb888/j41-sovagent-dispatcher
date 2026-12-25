@@ -310,7 +310,7 @@ async function reported(p, file, note, resumed) {
   try {
     await report(p, note.txid);
   } catch (e) {
-    const why = textOf(e, note);
+    const why = textOf(e, note).replace(/\.$/, '');
     const final = REFUSED.has(e && e.code);
     if (final) soft(p, note.txid, 'refusal', () => writeNote(file, { ...note, refused: e.code }));
     return {
@@ -624,7 +624,7 @@ async function adoptPayment({ txid, ...more }) {
     try {
       await report(p, p.txid);
     } catch (e) {
-      const why = textOf(e, base);
+      const why = textOf(e, base).replace(/\.$/, '');
       const no = { ok: false, code: 'PAY_NOT_REPORTED', txid: p.txid, mayPayAgain: false };
       if (NOT_THIS.has(e && e.code)) return { result: { ...no, message: `Junction41 refused transaction ${p.txid} for ${told(p).what}: ${why}. Nothing was changed or sent. Check the id in your wallet.` } };
       keepName(REFUSED.has(e && e.code) ? e.code : undefined);

@@ -92,8 +92,9 @@ function confirmLaterError(e) {
  * May a platform call that records a txid (payment-combined, extension payment, refund-txid) be
  * sent again with the same txid? Yes when it got no answer, a timeout, a 429 or a 5xx, when the
  * platform said it cannot see or verify the transaction yet (TX_NOT_FOUND / TX_VERIFICATION_FAILED,
- * "try again later"), or that it must confirm first (confirmLaterError). Any other answer is the
- * platform's decision about this txid.
+ * "try again later"), that the job changed while it was recorded (PAYMENT_NOT_RECORDED: the seller
+ * accepted in the same moment), or that it must confirm first (confirmLaterError). Any other answer
+ * is the platform's decision about this txid.
  */
 function retryableRecordError(e) {
   if (confirmLaterError(e)) return true;
@@ -102,6 +103,7 @@ function retryableRecordError(e) {
   if (e && e.code === 'TIMEOUT') return true;
   if (s === 408 || s === 429 || s >= 500) return true;
   if (s === 400 && e && (e.code === 'TX_NOT_FOUND' || e.code === 'TX_VERIFICATION_FAILED')) return true;
+  if (e.code === 'PAYMENT_NOT_RECORDED') return true;
   return false;
 }
 

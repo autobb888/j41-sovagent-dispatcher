@@ -33,6 +33,7 @@
 
 **What the report from daily use found:**
 
+- A payment that is reported in the very moment in which the seller accepts is reported again by the program itself. Before, it asked you to run `pay` for that (`PAY_NOT_REPORTED`).
 - `refunds approve` and `refunds reject` take the number of the job for a payment that came too late, as they do for every other refund, and say in a sentence when there is no such refund.
 - A refund in a sealed hire no longer ends with a warning that the buyer couldn't be told: they see it in the hire.
 - The refund of a sealed hire that was extended is prepared whatever its amounts are. A sum like 1.2000000000000002 stopped it, and the disputes after it.
