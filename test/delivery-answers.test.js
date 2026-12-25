@@ -79,6 +79,7 @@ test('all answers in order, however the hire ends; not the greeting, not a statu
     fresh();
     const out = await worker(t, { says: ['pears', 'are you there?', 'x', 'plums'], why, replies });
     assert.equal(out.content, ['about apples', 'about pears', 'about plums'].join(BETWEEN), why);
+    assert.equal(out.isUnsaid, false, 'the chat has them');
   }
 });
 

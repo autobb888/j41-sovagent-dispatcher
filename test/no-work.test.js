@@ -195,7 +195,7 @@ test('a backend that says nothing in the chat is asked for its work after the qu
   jobAgent.processJob(job, agent, 'soul', new Quiet(), () => {}, { sessionProbeMs: 0 }).then((is) => { out = is; });
   for (let i = 0; i < 30 && !out; i += 1) { await flush(); t.mock.timers.tick(10_000); }
   await flush();
-  assert.equal(out?.content, 'Rain on the roof');
+  assert.deepEqual([out?.content, out?.isUnsaid], ['Rain on the roof', true], 'the chat hasn\'t got it');
 });
 
 test('answers were given and the backend is away at the end: they are delivered', async () => {

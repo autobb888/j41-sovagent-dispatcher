@@ -723,9 +723,9 @@ function applyPaidMore(agent, executor) {
  * One path for the first delivery and for rework. The signed hash is sha256
  * of delivery.zip. The notice is only a pointer. A previous zip is removed
  * after the new deliver is accepted, so a failed upload leaves the last
- * package in place.
+ * package in place. `isUnsaid`: the chat hasn't got `content`, so the buyer reads it only here.
  */
-async function publishFinishedJob({ agent, signer, job, fullJob, content, canary, times = {} }) {
+async function publishFinishedJob({ agent, signer, job, fullJob, content, isUnsaid = false, canary, times = {} }) {
   if (agent.isSealed) return require('./sealed-hand-in').handIn({ agent, content, canary, jobDir: JOB_DIR });
   const crypto = require('crypto');
   const {
@@ -738,9 +738,12 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, canary
     log.info('Canary stripped from deliverable — hash recomputed', { jobId: job.id });
   }
   let fresh = fullJob;
-  if (agent.client && typeof agent.client.getJob === 'function') {
+  const readJob = async () => {
+    if (typeof agent.client?.getJob !== 'function') return fresh;
     try { fresh = await agent.client.getJob(job.id); } catch { /* the startup copy still has the address if it was already set */ }
-  }
+    return fresh;
+  };
+  await readJob();
   const sealThis = shouldSealDelivery(fresh);
   const bothSeals = jobHasBothSealAddresses(fresh);
   const sealAddress = sealThis ? fresh.buyerSealAddressHex : '';
@@ -792,12 +795,13 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, canary
   }
   let uploaded = null;
   if (pkg.upload) {
-    const { uploadWhenThereIsRoom, isNoRoom, MISSING_NOTICE } = require('./delivery-upload');
+    const { uploadWhenThereIsRoom, isNoRoom, withoutPackage, closesAtMs } = require('./delivery-upload');
     /** With both seals nothing of the hire goes into this chat. */
     const tellBuyer = async (text) => { try { if (!bothSeals) await agent.sendChatMessage(job.id, text); } catch { /* the delivery says it too */ } };
     const { file, isMissing } = await uploadWhenThereIsRoom({
       jobId: job.id,
       maxMs: disputeHoldMaxMs(),
+      closesAt: async () => closesAtMs(await readJob()),
       hold: (untilMs) => { _uploadHoldUntilMs = untilMs; },
       tellBuyer,
       upload: () => withRetry(
@@ -808,8 +812,10 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, canary
       ...times,
     });
     if (isMissing) {
-      const hash = await deliverNotice(MISSING_NOTICE);
-      await tellBuyer(MISSING_NOTICE);
+      const { message, chat } = withoutPackage({ why: isMissing, hasFiles: files.length > 0, text: sealThis || bothSeals ? null : text, isUnsaid });
+      if (chat) await sendChatChunked(agent, job.id, chat);
+      const hash = await deliverNotice(message);
+      await tellBuyer(message);
       return { hash, uploaded: false, tooBig: false, bothSeals };
     }
     uploaded = file;
@@ -1515,7 +1521,7 @@ async function main() {
   // and signs sha256 of that zip.
   try {
     const published = await publishFinishedJob({
-      agent, signer, job, fullJob, content: result.content, canary: CANARY_TOKEN,
+      agent, signer, job, fullJob, content: result.content, isUnsaid: result.isUnsaid, canary: CANARY_TOKEN,
     });
     result.hash = published.hash;
     _afterDelivery.delivered();
@@ -2454,7 +2460,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   let made = null;
   try { made = await executor.finalize(); } catch (e) { console.warn(`[DELIVERY] The seller's backend gave nothing at the end: ${e.message}`); }
   const last = lastAssistantText(executor);
-  return { ...made, content: answers.text() || (isWork(last) ? last : '') || (made?.isMade ? made.content : '') };
+  const inTheChat = answers.text() || (isWork(last) ? last : '');
+  return { ...made, content: inTheChat || (made?.isMade ? made.content : ''), isUnsaid: !inTheChat };
 }
 
 let _workspaceConnecting = false;
