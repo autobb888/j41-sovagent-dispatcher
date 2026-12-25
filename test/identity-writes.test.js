@@ -78,6 +78,15 @@ test('one key on two identities: only the one that the handle is for is written,
   }
 });
 
+test('a sovagent whose i-address isn\'t saved: its name says which identity is its own', async () => {
+  for (const { kind, sent } of g.readGoldens().writes) {
+    const other = await write(kind, keyOf({ wif: g.goldenWif(), identity: 'my-other-one@' }));
+    assert.deepEqual(other.sent, [], kind);
+    assert.match(JSON.stringify([other.answer, String(other.answer.threw)]), /Junction41 gave the output of the identity/, kind);
+    assert.deepEqual((await write(kind, keyOf({ wif: g.goldenWif(), identity: 'Golden.VRSCTEST@' }))).sent, sent, `${kind}: its own identity`);
+  }
+});
+
 test('the SDK\'s own writes and a transaction that was built elsewhere: the other identity of the key is refused too', async () => {
   const mine = testKey();
   const data = realIdentityData({ [STATUS]: [makeSubDD(STATUS, 'active')] }, mine, { name: 'my-other-one' });

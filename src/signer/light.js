@@ -15,6 +15,10 @@ const identityUpdate = require('../identity-update');
 const { generateKeypair } = require('../keygen');
 const { namesToWrite } = require('../key-names');
 const saplingSign = require('../sapling-sign');
+const { toIAddress } = require('../verus-primitives');
+
+/** Which identity a write goes to, when only the name is saved: Verus makes the i-address out of the name. */
+const addressOfName = (identity, network) => (identity ? toIAddress(identity, network === 'verus' ? 'VRSC' : 'VRSCTEST') : undefined);
 
 /**
  * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, newNames?: () => Promise<boolean>}} o
@@ -29,7 +33,7 @@ function lightKey({ id, wif, network, iAddress, identity, newNames = async () =>
     identity,
     /** The guarded builder: it refuses an update that would change what the write doesn't own, or another identity of this key. */
     buildIdentityUpdate: async (p) => identityUpdate.buildIdentityUpdateTx({
-      ...p, iAddress: p.iAddress ?? iAddress, wif, network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form,
+      ...p, iAddress: p.iAddress ?? iAddress ?? addressOfName(identity, network), wif, network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form,
     }),
     /** Signs the transparent inputs of a payment to our own z-address: { ok, hex } or { ok: false, code, message }. */
     signShieldedInputs: async ({ hex, prevouts }) => saplingSign.signTransparentInputs({ hex, prevouts, wif, networkName: network }),
