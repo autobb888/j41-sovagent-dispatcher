@@ -147,8 +147,9 @@ public_reviews = true
 # version says that sealed hires are on: before that nobody can order one.
 only = false
 
-# Who checks what comes in, in SEALED hires. Better set with: j41-dispatcher sovguard. Hires that Junction41 can read follow the listing's
-# own sovguard, and access contracts what was agreed in them. Nothing here: buyers have Junction41's, sellers what their listing says.
+# Who checks what comes in, in SEALED hires. Better set with: j41-dispatcher sovguard. Nothing here: the sovagent's own listing counts, for
+# what it sells and for what it buys. Its sovguard = true is Junction41's, false or no listing is off. In hires that Junction41 can read the
+# listing or the buyer switches it on, and access contracts follow what was agreed in them.
 # A mistake in this part is an error: then no sealed hire is taken or ordered.
 # [sovguard]
 # selling = "off"             # what buyers send: "off", "junction41", or the address of your own
