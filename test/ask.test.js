@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { keepBuyer } = require('../src/refund-payee');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+const { MAINNET_ENV, loginAnswer } = require('./helpers/signed-login');
 
 const SRC = path.join(__dirname, '..', 'src');
 const JOB = '11111111-2222-4333-8444-555555555555';
@@ -48,7 +49,6 @@ async function setUp(t) {
     const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
     const payment = { address: keys.address, platformFeeAddress: keys.address, feeAmount: 0.1, verified: false, txid: null };
     const answers = {
-      'GET /auth/consent/challenge': { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() },
       [`GET /v1/jobs/${JOB}`]: { id: JOB, buyerVerusId: BUYER, sellerVerusId: SELLER, amount: 2, currency: 'VRSCTEST', payment, ...s.job },
       [`GET /v1/jobs/${JOB}/extensions`]: [],
       [`GET /v1/jobs/${JOB}/dispute`]: { action: 'rework', rework_cost: 1 },
@@ -57,9 +57,11 @@ async function setUp(t) {
       'GET /v1/tx/utxos': { address: keys.address, utxos: [keys.address, BUYER].map((address, i) => ({ txid: `${i}7`.repeat(32), vout: 0, satoshis: 900_000_000, height: 10, address })) },
     };
     if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=s1; Path=/' });
-    if (at !== 'GET /auth/consent/challenge') s.asked.push(at);
+    const login = loginAnswer(req, s.network);
+    if (!login) s.asked.push(at);
     if (s.answers?.({ at, send, req })) return undefined;
     if (s.down) return send(500, { error: { code: 'DOWN', message: 'Junction41 is being repaired' } });
+    if (login) return send(200, { data: login });
     if (at.endsWith('/dispute') && at in answers) return send(200, { dispute: answers[at] });
     return at in answers ? send(200, { data: answers[at] }) : send(404, { error: { code: 'NOT_FOUND', message: at } });
   });
@@ -70,7 +72,7 @@ async function setUp(t) {
   const run = (args, { typed = '', closes = false, terminal = false, env = {}, script = [path.join(SRC, 'cli.js')] } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _, ...parent } = process.env; // with NODE_ENV=test, cli.js is a module and runs nothing
     const child = spawn(process.execPath, [...script, ...args], {
-      env: { ...parent, HOME: home, J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_CHAIN_RPC_URL: `http://127.0.0.1:${server.address().port}/chain`, J41_PLATFORM_SIGNER: keys.address, J41_ALLOW_INSECURE: '1', NODE_OPTIONS: terminal ? TERMINAL : '', ...env },
+      env: { ...parent, HOME: home, J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_CHAIN_RPC_URL: `http://127.0.0.1:${server.address().port}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', NODE_OPTIONS: terminal ? TERMINAL : '', ...env },
     });
     const limit = setTimeout(() => child.kill('SIGKILL'), 60_000);
     const out = { stdout: '', stderr: '' };
@@ -168,8 +170,9 @@ test('a command of the owner whose terminal closes: exit code 1, nothing done; w
 });
 
 test('on mainnet the amount is typed again: the same one sends, another one doesn\'t, and no flag is named where nobody answers', async (t) => {
-  const { run, writes } = await setUp(t);
-  const send = (typed) => run(['wallet', 'send', 'agent-1', 'agent-2', '1'], { terminal: true, typed, env: { J41_NETWORK: 'verus' } });
+  const { s, run, writes } = await setUp(t);
+  s.network = 'verus';
+  const send = (typed) => run(['wallet', 'send', 'agent-1', 'agent-2', '1'], { terminal: true, typed, env: MAINNET_ENV });
   const nobody = await send('');
   assert.deepEqual([nobody.code, nobody.last], [1, '❌ Nobody answered, so nothing was sent.'], nobody.stdout);
   assert.doesNotMatch(nobody.stdout, /did not match/);

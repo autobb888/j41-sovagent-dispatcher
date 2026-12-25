@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { answerDispute } = require('../src/sealed-hires/disputes');
 const { createCliScene, BUYER, SELLER } = require('./helpers/sealed-cli-scene');
+const { SIGN_IN_ASKS } = require('./helpers/signed-login');
 
 const put = (x, name, text) => { const file = path.join(x.root, name); fs.writeFileSync(file, text); return file; };
 const seen = (x) => x.j41.seen.join('\n');
@@ -171,7 +172,7 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
 test('too many commands in a minute: a program hears that it may try the same one again', async (t) => {
   const x = await createCliScene(t);
   const { id } = await x.hired();
-  for (const step of ['GET /auth/consent/challenge', 'POST /auth/consent/verify']) { // it is asked for a text to sign, and gets the signature
+  for (const step of SIGN_IN_ASKS) { // it is asked for a text to sign, and whose keys signed that, and gets the signature
     x.front = ({ at }) => (at === step ? { status: 429, code: 'RATE_LIMITED' } : undefined);
     for (const line of [['job-chat', 'one', id, '--message', 'x'], ['inspect', 'one', id], ['pay', 'one', id], ['complete', 'one', id]]) {
       const { out } = await x.run(line);

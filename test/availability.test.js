@@ -191,6 +191,7 @@ test('CLI: availability <agent> <on|off> is the platform switch only, and never 
 const http = require('http');
 const os = require('os');
 const { execFile } = require('child_process');
+const { loginAnswer } = require('./helpers/signed-login');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 
@@ -203,9 +204,8 @@ function stubJ41({ messageFor } = {}) {
       const body = raw ? JSON.parse(raw) : undefined;
       seen.push({ method: req.method, url: req.url, body, cookie: req.headers.cookie || null });
       const send = (code, obj, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(obj)); };
-      if (req.method === 'GET' && req.url === '/auth/consent/challenge') {
-        return send(200, { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
-      }
+      const login = loginAnswer(req);
+      if (login) return send(200, { data: login });
       if (req.method === 'POST' && req.url === '/auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=sess1; Path=/' });
       const m = req.url.match(/^\/v1\/agents\/([^/]+)\/status\/message\?status=(\w+)$/);
       if (req.method === 'GET' && m) {

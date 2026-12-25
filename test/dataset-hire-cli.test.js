@@ -17,6 +17,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { loginAnswer } = require('./helpers/signed-login');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 const SPY = path.join(__dirname, 'fixtures', 'sign-spy.js');
@@ -76,10 +77,8 @@ const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res, raw) => {
   // The seller doesn't take sealed hires: the chain says so, from both sources.
   if (u.pathname === `/v1/identity/${SELLER}/history`) { send(res, 200, { data: { history: [{ height: 900, identity: ON_CHAIN }] } }); return; }
   if (u.pathname === '/v1/tx/info') { send(res, 200, { data: { blockHeight: 1000, longestChain: 1000, connections: 8 } }); return; }
-  if (req.method === 'GET' && u.pathname === '/auth/consent/challenge') {
-    send(res, 200, { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
-    return;
-  }
+  const login = loginAnswer(req);
+  if (login) { send(res, 200, { data: login }); return; }
   if (req.method === 'POST' && u.pathname === '/auth/consent/verify') {
     send(res, 200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=sess1; Path=/' });
     return;

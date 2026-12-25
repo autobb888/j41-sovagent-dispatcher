@@ -5,6 +5,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const path = require('node:path');
+const { loginAnswer } = require('../../helpers/signed-login');
 module.exports = function load(DISP) {
   const R = (p) => require(path.join(DISP, p));
   const S = (p) => R(`node_modules/@junction41/sovagent-sdk/dist/${p}`);
@@ -133,7 +134,7 @@ module.exports = function load(DISP) {
     const routes = [];
     const on = (m, p, fn) => routes.push({ m, re: new RegExp(`^${p.replace(/:(\w+)/g, '([^/]+)')}$`), fn, p });
     const D = (data, status = 200, extra = {}) => ({ status, body: { data, ...extra } });
-    on('GET', '/auth/consent/challenge', () => { if (j.opts.loginDown) throw E(503, 'AUTH_UNAVAILABLE'); return D({ challengeId: crypto.randomUUID(), challengeHash: crypto.randomBytes(32).toString('hex'), expiresAt: new Date(Date.now() + 300000).toISOString() }); });
+    on('GET', '/auth/consent/challenge', ({ req }) => { if (j.opts.loginDown) throw E(503, 'AUTH_UNAVAILABLE'); return D(loginAnswer(req)); });
     on('POST', '/auth/consent/verify', ({ body }) => { const a = agents.find((x) => x.identity === body.verusId || x.iAddress === body.verusId); if (!a || a.loginBroken) throw E(401, 'AUTH_FAILED'); const t = crypto.randomBytes(16).toString('hex'); sessions.set(t, a); return { status: 200, headers: { 'set-cookie': `verus_session=${t}; Path=/; HttpOnly` }, body: { data: { success: true, identity: a.iAddress } } }; });
     on('GET', '/v1/version', () => D({ version: '1.3.0', features: ['contracts-v1'] }));
     on('GET', '/v1/tx/info', () => D({ blockHeight: j.height, chain: 'VRSCTEST' }));
@@ -156,7 +157,7 @@ module.exports = function load(DISP) {
     on('POST', '/v1/me/webhooks', ({ req, body }) => { const a = me(req); const h = { id: crypto.randomUUID(), url: body.url, events: body.events, secret: body.secret, status: 'active', owner: a.iAddress }; j.hooks.push(h); return D({ id: h.id }, 201); });
     on('DELETE', '/v1/me/webhooks/:id', ({ m }) => { j.hooks = j.hooks.filter((h) => h.id !== m[1]); return D({ deleted: true }); });
     on('GET', '/v1/identity/:id/raw', ({ m }) => { const a = byI.get(m[1]); if (!a) throw E(404, 'NOT_FOUND'); return D({ identity: identityOf(a), txid: '11'.repeat(32), blockHeight: 900, prevOutput: {} }); });
-    on('GET', '/v1/identity/:id/keys', ({ m }) => { const a = byI.get(m[1]); if (!a) throw E(404, 'NOT_FOUND'); return D({ iaddress: a.iAddress, primaryAddresses: [a.address] }); });
+    on('GET', '/v1/identity/:id/keys', ({ req, m }) => { const login = loginAnswer(req); if (login) return D(login); const a = byI.get(m[1]); if (!a) throw E(404, 'NOT_FOUND'); return D({ iaddress: a.iAddress, primaryAddresses: [a.address] }); });
     on('GET', '/v1/me/jobs', ({ req, url }) => D(jobsOf(me(req), url.searchParams.get('role'), url.searchParams.get('status')), 200, { meta: { total: 0, hasMore: false } }));
     const jobOf = (m) => { const v = j.jobs.get(m[1]); if (!v) throw E(404, 'NOT_FOUND'); return v; };
     on('GET', '/v1/jobs/:id', ({ m }) => D(jobOf(m)));

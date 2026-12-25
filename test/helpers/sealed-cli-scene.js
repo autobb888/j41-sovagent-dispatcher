@@ -20,6 +20,7 @@ const { testKey } = require('./real-identity');
 const { createBuyerScene, BUYER, SELLER, LISTING, NETWORK } = require('./sealed-buyer-scene');
 const { madeUpModel } = require('./made-up-model');
 const { realWorker } = require('./sealed-work-scene');
+const { loginAnswer } = require('./signed-login');
 
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const ON = path.join(__dirname, '..', 'fixtures', 'sealed-hires-on.js');
@@ -77,8 +78,9 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   }
 
   /** What isn't about a sealed hire. Undefined: ask the stand-in. */
-  function plain(at, url, raw) {
-    if (at === 'GET /auth/consent/challenge') return { data: { challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } };
+  function plain(at, url, raw, req) {
+    const login = loginAnswer(req);
+    if (login) return { data: login };
     if (at === 'POST /auth/consent/verify') return { data: { success: true }, headers: { 'Set-Cookie': `verus_session=${[SELLER, 'shop.agentplatform@'].includes(JSON.parse(raw).verusId) ? SELLER : BUYER}; Path=/` } };
     if (at === 'GET /v1/tx/utxos') return { data: { utxos: [{ txid: (17 + (x.coins % 200)).toString(16).padStart(2, '0').repeat(32), vout: 0, satoshis: 90_000_000_000, height: 10, address: me.address }] } };
     if (at === 'GET /v1/tx/info') return { data: { blockHeight: HEIGHT, longestChain: HEIGHT, connections: 8 } };
@@ -127,7 +129,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
       const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
       if (at === 'POST /chain') return void chain(JSON.parse(raw), send);
       x.hits.push(at);
-      const is = await x.front?.({ at, url, raw }) ?? plain(at, url, raw);
+      const is = await x.front?.({ at, url, raw }) ?? plain(at, url, raw, req);
       if (is === 'cut') return void res.destroy();
       if (is) return void send(is.status ?? 200, is.code ? { error: { code: is.code, message: is.code } } : is.body ?? { data: is.data }, is.headers);
       const answer = await fetch(`${s.j41.url}${req.url}`, {

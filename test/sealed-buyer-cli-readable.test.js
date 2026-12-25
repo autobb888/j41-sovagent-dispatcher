@@ -9,11 +9,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createCliScene, SELLER } = require('./helpers/sealed-cli-scene');
+const { SIGN_IN_ASKS } = require('./helpers/signed-login');
 
 const put = (x, name, text) => { const file = path.join(x.root, name); fs.writeFileSync(file, text); return file; };
 /** What `hire` asked of Junction41 before there were sealed ones, in this order. */
-const SIGNED_IN = ['GET /auth/consent/challenge', 'POST /auth/consent/verify'];
-const ASKED = [...SIGNED_IN, `GET /v1/agents/${SELLER}`, 'GET /v1/services/svc-1', ...SIGNED_IN, `GET /v1/agents/${SELLER}/payment-address`, 'GET /v1/jobs/message/request', 'POST /v1/jobs'];
+const ASKED = [...SIGN_IN_ASKS, `GET /v1/agents/${SELLER}`, 'GET /v1/services/svc-1', ...SIGN_IN_ASKS, `GET /v1/agents/${SELLER}/payment-address`, 'GET /v1/jobs/message/request', 'POST /v1/jobs'];
 
 test('switched off: the seller says that they take sealed hires, and everything goes as before', async (t) => {
   const x = await createCliScene(t, { isOn: false });

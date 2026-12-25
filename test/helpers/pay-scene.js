@@ -14,6 +14,7 @@ const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js
 const { outputScriptFor } = require('../../src/shield-live');
 const { keepSeller } = require('../../src/seller-address');
 const { keepPrice } = require('../../src/rework-price');
+const { loginAnswer } = require('./signed-login');
 
 /** A transaction's id, as the network counts it. */
 const idOf = (rawhex) => {
@@ -58,7 +59,8 @@ async function platform(s) {
       if (s.answers?.({ at, body: raw && JSON.parse(raw), query: new URL(req.url, 'http://x').searchParams, send, req })) return undefined; // what a test answers itself
       // The seller doesn't take sealed hires, and the chain says so.
       if (/^GET \/v1\/identity\/[^/]+\/history$/.test(at)) return ok({ history: [{ height: 900, identity: { identityaddress: at.split('/')[3], primaryaddresses: [s.payTo], minimumsignatures: 1, flags: 0 } }] });
-      if (at === 'GET /auth/consent/challenge') return ok({ challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() });
+      const login = loginAnswer(req);
+      if (login) return ok(login);
       if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=sess1; Path=/' });
       if (at === `GET /v1/jobs/${JOB}`) {
         if (s.jobFails) return send(400, { error: { code: 'BROKEN', message: 'no' } });

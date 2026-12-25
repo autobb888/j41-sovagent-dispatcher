@@ -51,6 +51,7 @@ const { partyOf } = require('../src/job-parties');
 const { createSealedHires } = require('../src/sealed-hires');
 const { createSealedJ41 } = require('./helpers/sealed-j41');
 const { unlock } = require('./helpers/sealed-scene');
+const { loginAnswer } = require('./helpers/signed-login');
 const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
 const { keyOf } = require('./helpers/key-of');
 const { madeUpModel } = require('./helpers/made-up-model');
@@ -328,7 +329,8 @@ async function asCommand(t, w, { policy = null } = {}) {
   const http = require('node:http');
   const login = http.createServer((req, res) => {
     const send = (body, headers = {}) => { res.writeHead(200, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify({ data: body })); };
-    if (req.url === '/auth/consent/challenge') { send({ challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() }); return; }
+    const asked = loginAnswer(req);
+    if (asked) { send(asked); return; }
     if (req.url === '/auth/consent/verify') { req.resume(); send({ success: true }, { 'set-cookie': `verus_session=${SELLER}; Path=/` }); return; }
     if (req.url === '/v1/me/identity' && policy) { send({ contentmultimap: textAdditions('terms.dispute', JSON.stringify(policy), { network: 'verustest', form: 'new' }) }); return; }
     if (req.url === '/v1/chain/info') { send({ blockHeight: 5000 }); return; }
@@ -344,7 +346,7 @@ async function asCommand(t, w, { policy = null } = {}) {
   t.after(() => { login.closeAllConnections(); login.close(); fs.rmSync(keysFile, { force: true }); fs.rmSync(masterFile, { force: true }); });
   return (...args) => new Promise((resolve) => {
     const { NODE_ENV: _, ...env } = process.env; // with NODE_ENV=test, cli.js is a module and runs nothing
-    const child = spawn(process.execPath, [path.join(__dirname, '../src/cli.js'), ...args], { env: { ...env, HOME, J41_API_URL: `http://127.0.0.1:${login.address().port}`, J41_ALLOW_INSECURE: '1', J41_KEYS_PASSPHRASE: 'a passphrase for a test' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path.join(__dirname, '../src/cli.js'), ...args], { env: { ...env, HOME, J41_API_URL: `http://127.0.0.1:${login.address().port}`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', J41_KEYS_PASSPHRASE: 'a passphrase for a test' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { out += c; });
     child.on('close', (code) => resolve({ code, out }));

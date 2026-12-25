@@ -12,6 +12,7 @@ const prim = require('../../src/verus-primitives');
 const utxolib = require('../../src/verus-utxo-lib');
 const { FEATURE, keyAddress } = require('../../src/key-names');
 const { realIdentityData, identityOfTx, utxosFor } = require('./real-identity');
+const { loginAnswer } = require('./signed-login');
 
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 /** The i-address of `newbie`, as realIdentityData() makes that identity. */
@@ -52,7 +53,6 @@ async function junction41({ form = 'before' } = {}) {
       return [200, { status: 'pending', onboardId: 'o-1' }];
     },
     'GET /v1/onboard/status/o-1': () => { j41.asked += 1; return [200, { status: j41.status, identity: 'newbie.agentplatform@', iAddress: I }]; },
-    'GET /auth/consent/challenge': () => [200, { data: { challengeId: 'c-1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() } }],
     'POST /auth/consent/verify': () => [200, { data: {} }, { 'set-cookie': 'verus_session=s-1; Path=/' }],
     'POST /v1/agents/register': () => (j41.isListed ? [409, error('ALREADY_REGISTERED', 'Agent already registered')] : ((j41.isListed = true), [201, { data: { agentId: 'a-1' } }])),
     'POST /v1/me/canary': () => [200, { data: { active: true } }],
@@ -78,6 +78,8 @@ async function junction41({ form = 'before' } = {}) {
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       const send = (status, data, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(data)); };
+      const login = loginAnswer(req);
+      if (login) return send(200, { data: login });
       const route = routes[`${req.method} ${req.url.split('?')[0]}`];
       if (route) return send(...route(raw ? JSON.parse(raw) : {}));
       const m = /^\/v1\/identity\/([^/]+)\/keys$/.exec(req.url);

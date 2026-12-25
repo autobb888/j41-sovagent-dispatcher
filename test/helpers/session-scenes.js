@@ -13,6 +13,7 @@ const utxolib = require('@bitgo/utxo-lib');
 const { VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const g = require('./signing-goldens');
 const { scene, idOf, iAddress, JOB } = require('./pay-scene');
+const { loginAnswer } = require('./signed-login');
 
 const ME = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg'; // the identity in identity-output-21-keys.json
 const BUYER = iAddress(5);
@@ -58,7 +59,6 @@ async function running(what) {
     { id: 'in-2', type: 'attestation', status: 'pending', vdxfData: { [VDXF_KEYS.review.attestation]: '7b226f6b223a317d' } },
   ];
   const answers = {
-    'GET /auth/consent/challenge': () => ({ challengeId: 'c1', challengeHash: 'ab'.repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() }),
     'POST /auth/consent/verify': () => ({ success: true }),
     'GET /v1/tx/utxos': () => ({ utxos: COINS.map(([txid, satoshis]) => ({ txid, vout: 0, satoshis, height: 10, address: g.GOLDEN_ADDRESS })) }),
     'GET /v1/tx/info': () => ({ blockHeight: 1000, longestChain: 1000, connections: 8 }),
@@ -79,7 +79,8 @@ async function running(what) {
     req.on('end', () => {
       const at = `${req.method} ${new URL(req.url, 'http://x').pathname}`;
       wasAsked.push(at);
-      const answer = answers[at];
+      const login = loginAnswer(req);
+      const answer = login ? () => login : answers[at];
       const headers = { 'Content-Type': 'application/json', ...(at.endsWith('/verify') && { 'Set-Cookie': 'verus_session=s1; Path=/' }) };
       res.writeHead(answer ? 200 : 404, headers);
       res.end(JSON.stringify(answer ? { data: answer(raw ? JSON.parse(raw) : {}) } : { error: { code: 'NOT_FOUND', message: at } }));
