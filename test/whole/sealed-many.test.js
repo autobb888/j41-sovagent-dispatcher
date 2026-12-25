@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRig, canRun } = require('./rig');
-const { standInModel, worker, buyerOf, encrypts, serviceOf, step, until } = require('./sealed-scene');
+const { assertNowhere } = require('./places');
+const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until } = require('./sealed-scene');
 
 const skip = !canRun() && 'no built Junction41 (README.md)';
 const AT_ONCE = 5; // commands of the buyers, each its own program
@@ -32,7 +33,7 @@ for (const [kind, MANY] of [['sealed', 30], ['readable', 24]]) { // Junction41 l
     const isSealed = kind === 'sealed';
     const model = await standInModel();
     t.after(() => model.close());
-    const rig = await createRig({ name: `many${kind}` });
+    const rig = await createRig({ name: `many${kind}`, isBetween: isSealed });
     t.after(() => rig.close());
     await rig.j41.start();
     const seller = worker(rig, 'sue', model, { isReady: isSealed, atOnce: MANY + 2 });
@@ -59,7 +60,7 @@ for (const [kind, MANY] of [['sealed', 30], ['readable', 24]]) { // Junction41 l
     const hires = Array.from({ length: MANY }, (_, i) => ({ i, buyer: buyers[i % buyers.length] }));
     await step('all are ordered and paid', () => each(hires, async (h) => {
       const at = Date.now();
-      fs.writeFileSync(path.join(h.buyer.home, `order-${h.i}.txt`), `Order ${h.i}.`);
+      put(h.buyer, `order-${h.i}.txt`, `Order ${h.i}.`);
       let is;
       for (let k = 0; k < 40; k += 1) { // one wallet pays one after the other
         is = await h.buyer.cli('hire', h.buyer.who, seller.iAddress, '--service', service, '--amount', '1', '--currency', 'VRSCTEST', ...(isSealed ? ['--description-file', `order-${h.i}.txt`] : ['--description', `Order ${h.i}.`]), '--request-id', `r${h.i}`, '--yes', '--pay', '--json');
@@ -71,6 +72,12 @@ for (const [kind, MANY] of [['sealed', 30], ['readable', 24]]) { // Junction41 l
       h.job = is.json.jobId;
       h.ordered = Date.now() - at;
     }));
+    await step('an order that was sent again made no second hire, and nobody paid twice', async () => {
+      assert.deepEqual((await rig.sql('SELECT id FROM jobs')).map((j) => j.id).sort(), hires.map((h) => h.job).sort());
+      const paidTo = [...new Set((await rig.sql('SELECT payment_address FROM jobs')).map((j) => j.payment_address))];
+      const fromBuyers = paidTo.flatMap((address) => rig.node.paidTo(address)).filter((p) => buyers.some((b) => b.address === p.from));
+      assert.equal(new Set(fromBuyers.map((p) => p.txid)).size, MANY);
+    });
     await step('each gets its first answer', () => until('all first answers', () => hires.every((h) => model.prompts.some((p) => p.asked.includes(`Order ${h.i}.`))), 900_000));
     await step('each buyer writes three messages and sends a small file', () => each(hires, async (h) => {
       for (const n of [1, 2, 3]) {
@@ -95,6 +102,7 @@ for (const [kind, MANY] of [['sealed', 30], ['readable', 24]]) { // Junction41 l
       }
     });
     const all = Date.now() - from;
+    if (isSealed) await step('nothing of them is readable anywhere', () => assertNowhere({ rig, parties: [seller, ...buyers] }, hires.flatMap(({ i }) => [`Order ${i}.`, ...[1, 2, 3].map((n) => `Question ${i}-${n}.`)])));
     const after = await database();
     const is = busy();
     const times = hires.map((h) => h.ordered).sort((a, b) => a - b);
