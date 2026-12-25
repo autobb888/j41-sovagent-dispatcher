@@ -528,7 +528,10 @@ test('extend --wait: stopped after it paid, before it answered: the same command
   assert.deepEqual([second.out.ok, second.out.resumed, second.out.txid, second.out.extensionId], [true, true, s.txid, 'ext-1'], JSON.stringify(second.out));
   assert.deepEqual([s.broadcasts.length, s.extensions.length], [1, 1]);
   const third = await run(extend);
-  assert.equal(third.out.extensionId, 'ext-2', 'the answer was read: this one is a new one (the spend gate makes it wait)');
+  // The answer was read, so this one is a new one. The spend gate makes it wait, and that is asked before the seller is.
+  assert.deepEqual([third.out.ok, third.out.code, third.out.retryable, third.out.resumed], [false, 'SPEND_DENIED', true, undefined], JSON.stringify(third.out));
+  assert.match(third.out.message, /No extension was asked for\.$/);
+  assert.deepEqual([s.broadcasts.length, s.extensions.length], [1, 1]);
 });
 
 test('extend: the answer could not be written anywhere: the next extend gives it and buys nothing', async (t) => {
