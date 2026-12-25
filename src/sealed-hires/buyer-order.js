@@ -12,9 +12,10 @@ const { hireAmount, listingTermsHash } = require('@junction41/sovagent-sdk/dist/
 const { sameCurrency } = require('../dataset-price');
 const { jobAlreadyPaid } = require('../hire-pay');
 const { listedPriceOf } = require('../onchain-listing');
+const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
-const { checkView, feeOf, isAmount, satsOf } = require('./order-check');
+const { checkView, isAmount, satsOf } = require('./order-check');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;

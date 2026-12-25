@@ -11,6 +11,8 @@ const { untrusted } = require('./untrusted');
 /** Junction41's fee, as it is published. */
 const FEE_RATE = 0.05;
 const sats = (n) => Math.round(Number(n) * 1e8);
+/** The fee of an amount, both in satoshis (BigInt), halves up: what Junction41 asks for a hire, to the last digit. A product of floats is a satoshi off for some prices. */
+const feeOf = (amount) => (amount * BigInt(Math.round(FEE_RATE * 1000)) + 500n) / 1000n;
 
 /** Is it more than the platform takes of this amount? A satoshi either way is rounding. */
 const isFeeTooHigh = (fee, amount) => !(sats(fee) <= Math.ceil(sats(amount) * FEE_RATE) + 1);
@@ -24,4 +26,4 @@ function feeAddressProblem(address, cfg = require('./config-loader').loadDispatc
   return isMainnet ? 'This computer doesn\'t know the address of the platform\'s fee. Set fee_address under [platform] in config.toml.' : null;
 }
 
-module.exports = { FEE_RATE, TESTNET_FEE_ADDRESS, isFeeTooHigh, feeAddressProblem };
+module.exports = { feeOf, TESTNET_FEE_ADDRESS, isFeeTooHigh, feeAddressProblem };

@@ -17,7 +17,7 @@ const {
 } = require('./hire-shield');
 const { outputScriptFor, loadLibrary, readParams, lightwalletdTarget } = require('./shield-live');
 const { COIN_TYPE } = require('./shield-proof');
-const { FEE_RATE } = require('./platform-fee');
+const { feeOf } = require('./platform-fee');
 const { noteOfPayment } = require('./hire-payment');
 
 /** A payment that isn't in a block by then never will be: after that a new one is possible. As the library does it by itself. */
@@ -29,6 +29,12 @@ function satsFromCoins(amount) {
   const sats = Math.round(n * 1e8);
   if (!Number.isSafeInteger(sats) || sats < 0) return null;
   return sats;
+}
+
+/** What a job costs, in satoshis. The fee is Junction41's own number: both stand in the line that it checks the signature of. */
+function costOf(job) {
+  const labourSats = satsFromCoins(job.amount);
+  return { labourSats, feeSats: labourSats === null ? null : Number(feeOf(BigInt(labourSats))) };
 }
 
 function prepareShieldedHire(input) {
@@ -51,8 +57,7 @@ function prepareShieldedHire(input) {
   const feePay = src.qr && src.qr.feePayment;
   const labourSats = satsFromCoins(agentPay && agentPay.amount);
   const platformFeeSats = satsFromCoins(feePay && feePay.amount);
-  const expectedLabour = satsFromCoins(job.amount);
-  const expectedFee = satsFromCoins(Number(job.amount) * FEE_RATE);
+  const { labourSats: expectedLabour, feeSats: expectedFee } = costOf(job);
   if (labourSats == null || platformFeeSats == null || expectedLabour == null || expectedFee == null
     || labourSats !== expectedLabour || platformFeeSats !== expectedFee) {
     return { ok: false, code: 'AMOUNT_MISMATCH' };
@@ -131,8 +136,7 @@ async function buildPreparedHire({ buildSpend, seedHex, plan, note }) {
  * @param {(line: string) => string} o.sign, @param {(body: {txid, signature}) => Promise<*>} o.post - the report to Junction41
  */
 function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, sign, post, more = '', mayPayTwice = false }) {
-  const labourSats = satsFromCoins(job.amount);
-  const feeSats = satsFromCoins(Number(job.amount) * FEE_RATE);
+  const { labourSats, feeSats } = costOf(job);
   const run = `j41-dispatcher pay-shielded ${buyer} ${job.id} --yes${more}`;
   return {
     dir, jobId: job.id, buyer, isShielded: true, mayPayTwice, amount: (labourSats + feeSats) / 1e8,

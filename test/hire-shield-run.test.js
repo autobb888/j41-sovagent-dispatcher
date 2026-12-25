@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { outputScriptFor } = require('../src/shield-live');
 const { shieldedPayLine, MINER_FEE_SATS } = require('../src/hire-shield');
-const { prepareShieldedHire } = require('../src/hire-shield-run');
+const { prepareShieldedHire, shieldedParts } = require('../src/hire-shield-run');
 
 const TAG = '00112233445566778899aabbccddeeff';
 const SELLER = 'RFzAZGqmJRwYQz3Y7FwYJVD5mnNGZXRDY6';
@@ -85,6 +85,25 @@ test('a QR labour amount that is not the job amount is refused', () => {
     },
   }));
   assert.deepEqual(result, { ok: false, code: 'AMOUNT_MISMATCH' });
+});
+
+test('the fee is Junction41\'s number for every price, in the plan and in the line that is signed', async () => {
+  // Halves up, in satoshis. For the first five a product of floats is one satoshi less.
+  const prices = ['0.0000003', '0.0000057', '259.9933005', '345.2353055', '735.9057859', '3', '0.05', '0.1', '19.99999999'];
+  for (let i = 1; i < 3000; i++) prices.push(String((i * 7919) / 1e8 + i));
+  for (const amount of prices) {
+    const labour = Math.round(Number(amount) * 1e8);
+    const fee = Number((BigInt(labour) * 5n + 50n) / 100n);
+    const job = { ...input().job, id: 'job-1', amount };
+    const result = prepareShieldedHire(input({
+      job, qr: { shieldPayTag: TAG, agentPayment: { address: SELLER, amount }, feePayment: { address: FEE, amount: fee / 1e8 } }, notes: [{ txid: '11'.repeat(32), outputIndex: 1, valueSats: labour + fee + MINER_FEE_SATS, height: 4 }],
+    }));
+    assert.equal(result.ok, true, `${amount}: ${result.code}`);
+    const lines = [];
+    const parts = shieldedParts({ dir: '/nowhere', buyer: 'one', job, client: {}, sign: async (line) => { lines.push(line); return 'signed'; }, post: async (x) => x });
+    await parts.report('ab'.repeat(32));
+    assert.equal(lines[0], shieldedPayLine({ jobHash: 'jobhash', txid: 'ab'.repeat(32), sellerIAddress: 'iSeller', labourSats: labour, feeSats: fee }), amount);
+  }
 });
 
 test('no covering note is refused', () => {

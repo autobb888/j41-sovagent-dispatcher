@@ -9,7 +9,7 @@
 const { hireAmount, jobRef, listingTermsHash, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sameCurrency } = require('../dataset-price');
 const { listedPriceOf } = require('../onchain-listing');
-const { FEE_RATE } = require('../platform-fee');
+const { feeOf } = require('../platform-fee');
 const { HireError } = require('./errors');
 const { partsOf } = require('./junction41');
 
@@ -25,8 +25,6 @@ function satsOf(amount) {
   const [whole, part = ''] = hireAmount(amount).split('.');
   return BigInt(whole) * 100_000_000n + BigInt(part.padEnd(8, '0'));
 }
-/** The fee of an amount, in satoshis, halves up: what Junction41 asks. */
-const feeOf = (sats) => (sats * BigInt(Math.round(FEE_RATE * 1000)) + 500n) / 1000n;
 
 const is = (a, b) => a !== undefined && a !== null && String(a) === String(b);
 const isAmount = (shown, line) => { try { return hireAmount(shown) === line; } catch { return false; } };
@@ -98,4 +96,4 @@ function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) 
   return { line, text, order };
 }
 
-module.exports = { checkOrder, checkView, isAmount, orderOf, satsOf, feeOf, ORDER_WINDOW_S, CLOCK_SLACK_S };
+module.exports = { checkOrder, checkView, isAmount, orderOf, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };
