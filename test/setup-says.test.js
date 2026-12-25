@@ -41,7 +41,7 @@ async function seller(t, answers = {}) {
   };
   return { j41: rig.j41, dir, asked, words, run };
 }
-const PROMISES = /trust|judge|arbitration|private mode|data policy|data handling|refund|messages per|file size|images per|default response/i;
+const PROMISES = /max tokens|trust|judge|arbitration|private mode|data policy|data handling|refund|messages per|file size|images per|default response/i;
 
 test('at a terminal with nothing but Enter: no promise is asked for or written, and what stands there already stays', async (t) => {
   const { j41, asked, run } = await seller(t);
@@ -67,7 +67,7 @@ test('at a terminal with nothing but Enter: no promise is asked for or written, 
 });
 
 test('what the seller says under the advanced settings is written, and the rest of the chain\'s stays', async (t) => {
-  const { j41, asked, words, run } = await seller(t, { 'Configure advanced': 'y', Markup: '20', 'Max session duration (hours)': '3', 'Max tokens': '50000', 'How many reworks': '4' });
+  const { j41, asked, words, run } = await seller(t, { 'Configure advanced': 'y', Markup: '20', 'Max session duration (hours)': '3', 'How many tokens is your price for': '50000', 'How many reworks': '4' });
   const first = await run(...SETUP, '-i');
   assert.deepEqual([first.policy, first.dispute, first.session, first.markup], [{ kind: 'agent' }, { maxReworkCycles: 4 }, { duration: 10800, tokenLimit: 50000 }, 20]);
   assert.deepEqual(asked.filter((q) => PROMISES.test(q)), []);
@@ -110,7 +110,8 @@ test('--service-private-mode never did anything: it isn\'t offered, and a comman
   assert.equal(out.match(/--service-private-mode/g).length, 1, out);
   assert.match(out, /--service-private-mode has no effect/);
   const { program } = require('../src/cli.js');
-  for (const name of ['register', 'finalize', 'setup']) assert.doesNotMatch(program.commands.find((c) => c.name() === name).helpInformation(), /private-mode/, name);
+  // Nor does the help call the number of tokens a limit: it only sets what more of them cost.
+  for (const name of ['register', 'finalize', 'setup']) assert.doesNotMatch(program.commands.find((c) => c.name() === name).helpInformation(), /private-mode|max tokens/i, name);
 });
 
 test('a template of your own has no limit that nobody asked for', () => {
