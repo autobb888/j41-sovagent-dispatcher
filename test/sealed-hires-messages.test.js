@@ -12,6 +12,8 @@ const { createScene, reader, signedBy, BUYER, SELLER } = require('./helpers/seal
 const isCode = (code) => (e) => { assert.equal(e.code, code, e.stack); assert.match(e.message, /^[A-Z][^]*\.$/); return true; };
 const chat = (hire, id, text = id) => hire.say({ id: id.replaceAll(' ', '-'), kind: 'chat', text });
 const troubles = async (hire) => (await hire.status()).troubles.map((x) => x.code);
+/** The frame with another first character in that field. Any other than the one that is there: "-" is one of base64url, too. */
+const forged = (frame, field) => frame.replace(new RegExp(`("${field}":")(.)`), (_, start, first) => `${start}${first === '-' ? 'A' : '-'}`);
 const kinds = (j41, what) => j41.hits.filter((h) => h.method === what[0] && h.path.endsWith(what[1])).length;
 
 test('messages go both ways, in order and once, and are done once they were handled', async (t) => {
@@ -374,9 +376,9 @@ test('swapped bytes: asked for once more, then told, and the others go on', asyn
   const foreign = two.job.entries[0].frame;
   let isOnce = true;
   s.j41.lie.page = (entries, { limit, all }) => entries.map((e) => {
-    if (e.no === 1 && isOnce) { isOnce = false; return { ...e, frame: e.frame.replace(/"c":"./, '"c":"-') }; }
+    if (e.no === 1 && isOnce) { isOnce = false; return { ...e, frame: forged(e.frame, 'c') }; }
     if (e.no === 2) return { ...e, frame: foreign };
-    if (e.no === 3) return { ...e, frame: all[2].frame.replace(/"s":"./, '"s":"-') };
+    if (e.no === 3) return { ...e, frame: forged(all[2].frame, 's') };
     return e;
   });
   const got = reader();
