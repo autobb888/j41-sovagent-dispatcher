@@ -11,7 +11,7 @@ const { heldSentence, lookedAt } = require('../src/sealed-hires/look-at');
 const { createAsker } = require('../src/sealed-hires/sovguard-ask');
 const { createUsed } = require('../src/sealed-hires/sovguard-used');
 const { OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
-const { madeUpSovguard, asOurs, GUARD_ID } = require('./helpers/made-up-sovguard');
+const { madeUpSovguard, asOurs, noneOfOurs, GUARD_ID } = require('./helpers/made-up-sovguard');
 
 const NETWORK = 'verustest';
 const NONE = { sovguardToBuyer: null, sovguardToSeller: null };
@@ -197,6 +197,7 @@ test('the pass for an order that nobody has taken yet allows less: it isn\'t use
 });
 
 test('the order says that Junction41\'s reads: that one is asked, whatever is entered, and never nobody', async (t) => {
+  noneOfOurs(t);
   const x = await asks(t, { isOurs: true });
   for (const choice of [OFF, OURS, null, x.own]) {
     x.choice = choice;
@@ -205,6 +206,11 @@ test('the order says that Junction41\'s reads: that one is asked, whatever is en
   x.onDown = 'pass';
   assert.equal((await x.words()).no.why, 'sovguard_unknown', 'that isn\'t one that doesn\'t answer');
   assert.deepEqual(x.g.calls, []);
+  asOurs(t, x.g);
+  for (const [i, choice] of [OFF, OURS, null, x.own].entries()) {
+    x.choice = choice;
+    assert.deepEqual([await x.words(), x.g.asked.length], [goes, i + 1], 'one that knows it asks it');
+  }
 });
 
 test('the order says nothing: one\'s own of now is asked, else the one that the hire began with, else nobody', async (t) => {

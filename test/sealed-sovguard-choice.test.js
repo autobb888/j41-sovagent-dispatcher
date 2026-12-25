@@ -16,7 +16,7 @@ const { CONFIG_FILE, saveDispatcherConfig } = require('../src/config-loader');
 const { readSettings, writeSettings, entered, buyersChoice, sellersChoice, needThere, shortAddress } = require('../src/sealed-hires/sovguard-choice');
 const { HireError } = require('../src/sealed-hires/errors');
 const { createSovguardCommand, setupSays } = require('../src/sealed-hires/sovguard-command');
-const { madeUpSovguard, asOurs } = require('./helpers/made-up-sovguard');
+const { madeUpSovguard, asOurs, noneOfOurs } = require('./helpers/made-up-sovguard');
 
 const KEY = 'A'.repeat(43);
 const put = (toml) => { fs.mkdirSync(path.dirname(CONFIG_FILE()), { recursive: true }); fs.writeFileSync(CONFIG_FILE(), toml); };
@@ -86,6 +86,7 @@ test('an address of one\'s own is https or this computer, isn\'t Junction41\'s, 
 });
 
 test('as long as this version knows none of Junction41\'s, that one can\'t work, and isn\'t "off"', async (t) => {
+  noneOfOurs(t);
   refuses('SOVGUARD_NOT_THERE', () => needThere({ kind: 'j41' }, 'verustest'));
   assert.equal(needThere({ kind: 'off' }, 'verustest').kind, 'off');
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
@@ -154,7 +155,8 @@ test('the chain is asked only for what nobody entered', async () => {
   assert.equal((await says({})).match(/off \(entered here\)/g).length, 2);
 });
 
-test('the command enters a choice, in words and for a program, and shows no address whole', async () => {
+test('the command enters a choice, in words and for a program, and shows no address whole', async (t) => {
+  noneOfOurs(t);
   const { run, says } = commandFor({ one: sovagent({ said: 'own' }), two: sovagent() });
   const first = await says({});
   assert.match(first, /one\n    what buyers send: not chosen\n      SOVGUARD_CHOICE_NEEDED[^\n]*\n    what sellers send: off \(nothing entered here/);
@@ -176,6 +178,14 @@ test('the command enters a choice, in words and for a program, and shows no addr
       { agentId: 'two', selling: { is: 'junction41', why: 'entered', isEntered: true, code: 'SOVGUARD_NOT_THERE' }, buying: { is: 'off', why: 'entered', isEntered: true, code: null }, said: null },
     ],
   });
+  // The same once there is one: nothing is missing any more.
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const there = await says({ choice: 'junction41' });
+  assert.match(there, /checked by Junction41's SovGuard[^]*server of Junction41/);
+  assert.doesNotMatch(there, /⚠️|doesn't run/);
+  const { isOursThere, agents: [, two] } = JSON.parse(await says({ json: true }));
+  assert.deepEqual([isOursThere, two.selling], [true, { is: 'junction41', why: 'entered', isEntered: true, code: null }]);
+
   await assert.rejects(run({ choice: 'off', agent: 'three' }), { code: 'HIRE_VALUE' });
   await assert.rejects(run({ buying: true }), { code: 'HIRE_VALUE' });
   await assert.rejects(run({ choice: 'off', key: KEY }), { code: 'HIRE_VALUE' });
@@ -247,6 +257,7 @@ test('setup asks a buyer once, in plain words, and no is the default', async (t)
 });
 
 test('setup asks nobody where there is no terminal, where a listing or an entry says it, or while Junction41\'s isn\'t there', async (t) => {
+  noneOfOurs(t);
   const early = await setupWith({ answer: '' });
   assert.deepEqual([early.asked, early.lines.length, /^SovGuard is off for what sellers send you[^\n]*Junction41's doesn't run for sealed hires yet[^\n]*<address>/.test(early.lines[0])], [[], 1, true]);
   assert.match((await setupWith({ listing: 'yes' })).lines.join('\n'), /^⚠️  Junction41's SovGuard for sealed hires doesn't run on this network yet/);

@@ -19,7 +19,7 @@ const { createBuyerScene, BUYER } = require('./helpers/sealed-buyer-scene');
 const { identityOf } = require('./helpers/sealed-seller-scene');
 const { createPublished } = require('../src/sealed-hires/published');
 const { createSaid } = require('../src/sealed-hires/sovguard-said');
-const { madeUpSovguard, asOurs } = require('./helpers/made-up-sovguard');
+const { madeUpSovguard, asOurs, noneOfOurs } = require('./helpers/made-up-sovguard');
 
 const GUARDED = { ...LISTING, sovguard: true };
 const own = { kind: 'own', address: 'https://guard.example.org/secret-part', key: 'A'.repeat(43) };
@@ -126,6 +126,17 @@ test('a choice that was entered and is gone is asked for, however often the key 
   assert.deepEqual([capsOf(d, one), saysOf(d)[0][2]], ['sovguard-j41', null]);
 });
 
+test('a choice that is taken back while the key with it is on its way isn\'t asked for', async (t) => {
+  let settings = () => setting();
+  const d = await dispatcher(t, { settings: () => settings() });
+  const [one] = d.sovagents;
+  settings = () => (capsOf(d, one) === 'sovguard-own' ? setting() : setting({ selling: own }));
+  await d.service.announce(one);
+  assert.deepEqual([capsOf(d, one), notesOf(d, one).wasEntered()], ['sovguard-own', false]);
+  await d.service.tick();
+  assert.deepEqual([capsOf(d, one), saysOf(d)[0][2]], ['sovguard-off', null]);
+});
+
 test('where nothing notes whether "off" was entered, the seller is asked until they choose or take it back', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   const d = await dispatcher(t, { settings: () => setting() });
@@ -209,6 +220,7 @@ test('first the mark, then the key, and the listing says it only after the key d
 });
 
 test('a seller takes no order when its SovGuard can\'t work, isn\'t chosen, can\'t be read, or the buyer uses Junction41\'s against its will', async (t) => {
+  noneOfOurs(t);
   let settings = setting({ selling: OFF });
   const d = await dispatcher(t, { settings: () => (settings instanceof Error ? (() => { throw settings; })() : settings) });
   const [one] = d.sovagents;
@@ -227,6 +239,9 @@ test('a seller takes no order when its SovGuard can\'t work, isn\'t chosen, can\
   assert.deepEqual([code, /doesn't run on this network yet/.test(sentence)], ['SOVGUARD_NOT_THERE', true]);
   await d.service.tick();
   assert.deepEqual(saysOf(d)[0][2], 'SOVGUARD_NOT_THERE', 'and it stops saying that it takes sealed hires');
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  await d.service.tick();
+  assert.deepEqual([saysOf(d)[0][0], saysOf(d)[0][2]], ['j41', null], 'with a version that knows one it takes them');
   settings = new HireError('SOVGUARD_SETTINGS_WRONG', { field: 'config.toml' });
   assert.equal((await held())[0], 'SOVGUARD_SETTINGS_WRONG');
   settings = setting({ selling: OFF });
@@ -269,6 +284,7 @@ async function buyerWith(t, o = {}) {
 }
 
 test('a buyer goes by their own content map: yes in a listing that is on is Junction41\'s, a no or nothing is off', async (t) => {
+  noneOfOurs(t);
   const s = await buyerWith(t);
   assert.equal(await s.mine(), 'off', 'nothing there, and Junction41\'s not there either: they order');
   s.listing([LISTING]);
@@ -351,9 +367,12 @@ test('a choice of a buyer that is gone from config.toml is asked for, unless the
 });
 
 test('a buyer orders nothing when their SovGuard can\'t work or can\'t be read, or when the seller has Junction41\'s against their will', async (t) => {
+  noneOfOurs(t);
   const s = await buyerWith(t, { services: [GUARDED] });
   s.entered(setting({ buying: OURS }));
   await s.refuses('SOVGUARD_NOT_THERE'); // this version knows none
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }), { chains: [s.chain], j41: s.j41 });
+  assert.equal(await s.mine(), 'j41', 'and one that knows it orders with it');
   s.entered(setting({ buying: OFF, otherSide: 'not-junction41' }));
   await s.refuses('SOVGUARD_OTHER_SIDE');
   s.entered(new HireError('SOVGUARD_SETTINGS_WRONG'));

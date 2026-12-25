@@ -4,7 +4,8 @@
  * (sealed-j41.js) with a seller's program behind it, a wallet, and a Verus node. Buyer and seller have keys of their own, and every
  * signature is a real one: the commands check them as they will with real money.
  *
- * `x.ours`: a made-up SovGuard (made-up-sovguard.js) that the commands' SDK names as Junction41's.
+ * `x.ours`: a made-up SovGuard (made-up-sovguard.js) that the commands' SDK names as Junction41's, or what noneOfOurs() gives: then it names none.
+ * Without it the commands go by the SDK as it is shipped.
  * `x.lists(services)`: the listings in the buyer's own content map, as the node and Junction41 show them.
  * `x.sellsAtOnce`: the seller has taken an order, or agreed to more, before its buyer hears that it arrived. `x.front(req)` may answer a request before anybody else does, or change the answer: { status, data } / { status, code }.
  */

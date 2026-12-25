@@ -15,7 +15,7 @@ os.homedir = () => TEST_HOME;
 test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
 const { createCliScene } = require('./helpers/sealed-cli-scene');
-const { madeUpSovguard, asOurs } = require('./helpers/made-up-sovguard');
+const { madeUpSovguard, asOurs, noneOfOurs } = require('./helpers/made-up-sovguard');
 const { onboardingRig } = require('./helpers/onboarding-j41');
 const { identityOf, BUYER, LISTING } = require('./helpers/sealed-seller-scene');
 
@@ -27,6 +27,7 @@ test('entered with the command, it counts from the next order on; a mistake in t
   const g = await madeUpSovguard(t);
   const x = await createCliScene(t, { toml: '[sovguard]\non_down = "hold"\n' });
   const file = path.join(x.dir, 'config.toml');
+  x.ours = noneOfOurs(t);
   x.lists([{ ...LISTING, sovguard: true }]);
   const first = await x.hire();
   assert.deepEqual([first.status, first.out.code, orders(x)], [1, 'SOVGUARD_NOT_THERE', 0], 'the listing says yes, and this version knows none of Junction41\'s');
@@ -110,15 +111,15 @@ test('the command shows a seller of whom nothing notes a choice what to do, and 
   assert.deepEqual(selling(await x.run(['sovguard'])), [null, null, 'SOVGUARD_CHOICE_NEEDED'], 'entered, and gone');
 });
 
-/** The real `setup` of a buyer, who makes no listing. `answer`: what is typed at the terminal, or null without one. */
+/** The real `setup` of a buyer, who makes no listing. `answer`: what is typed at the terminal, or null without one; `ours`: whether the SDK names a SovGuard of Junction41's. */
 async function setUp(t, { answer = null, ours = true, args = [] } = {}) {
-  const g = ours && await madeUpSovguard(t, { isOurs: true });
+  const g = ours ? await madeUpSovguard(t, { isOurs: true }) : { known: null };
   const { home, j41, start } = await onboardingRig(t, { isQuick: true, ...(answer !== null && { answer: (q) => (/SovGuard/.test(q) || /\(y\/N\)/.test(q) ? answer : '') }) });
   j41.status = 'registered';
   const file = path.join(home, '.j41', 'dispatcher', 'config.toml');
   const before = process.env.NODE_OPTIONS;
-  const run = async () => {
-    Object.assign(process.env, { NODE_OPTIONS: `--require ${ON} ${ours ? `--require ${OURS}` : ''}`, ...(ours && { SOVGUARD_OURS: JSON.stringify(g.known) }) });
+  const run = async (now = g) => {
+    Object.assign(process.env, { NODE_OPTIONS: `--require ${ON} --require ${OURS}`, SOVGUARD_OURS: JSON.stringify(now.known) });
     try {
       const is = start('setup', 'agent-1', 'newbie', '--profile-name', 'n', '--profile-description', 'd', ...args);
       assert.equal(await is.done, 0, is.out);
@@ -143,6 +144,16 @@ test('setup at a terminal asks a buyer once; a yes is entered for this sovagent,
   assert.match(out, /SovGuard is off for what sellers send you in sealed hires/);
   assert.equal(no.config(), null);
   assert.doesNotMatch(await no.run(), ASKS, 'once');
+});
+
+test('while Junction41\'s isn\'t there setup asks nobody, and says so; once it is there the same setup asks', { timeout: 180_000 }, async (t) => {
+  const early = await setUp(t, { answer: 'y', ours: false });
+  const out = await early.run();
+  assert.doesNotMatch(out, ASKS);
+  assert.match(out, /SovGuard is off for what sellers send you in sealed hires: nobody checks it\. Junction41's doesn't run for sealed hires yet\./);
+  assert.equal(early.config(), null, 'a yes would stop every order');
+  assert.match(await early.run(await madeUpSovguard(t, { isOurs: true })), ASKS);
+  assert.deepEqual(early.config(), { agents: { 'agent-1': { buying: 'junction41' } } });
 });
 
 test('setup without a terminal, or with --yes, asks nobody: it is off, and says how to switch it on; with a listing the listing says it', { timeout: 180_000 }, async (t) => {

@@ -87,6 +87,7 @@ async function madeUpSovguard(t, { isOurs = false } = {}) {
     res.writeHead(is.status, { 'content-type': 'application/json', ...is.headers });
     res.end(JSON.stringify(is.body));
   });
+  server.keepAliveTimeout = 600_000; // else a question of a busy machine meets a connection that is just being closed
   await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   g.address = `http://127.0.0.1:${server.address().port}`;
@@ -98,15 +99,29 @@ async function madeUpSovguard(t, { isOurs = false } = {}) {
   return g;
 }
 
+/**
+ * Which SovGuard of Junction41's the SDK names depends on its version: none, or one. A test that means one of the two says so, with one of these,
+ * and is right with every version. As it is shipped it is again after the test.
+ */
+const { SOVGUARD, SOVGUARD_IDENTITY } = known;
+function names(t, is) {
+  known.SOVGUARD = { ...SOVGUARD, [NETWORK]: is };
+  known.SOVGUARD_IDENTITY = { ...SOVGUARD_IDENTITY, [NETWORK]: is?.identity ?? null };
+  t.after(() => { Object.assign(known, { SOVGUARD, SOVGUARD_IDENTITY }); });
+}
+
+/** From here on the SDK in this process names none of Junction41's. For the commands of a scene: `x.ours = noneOfOurs(t)`. */
+function noneOfOurs(t) {
+  names(t, null);
+  return { known: null };
+}
+
 /** From here on the SDK in this process names that one as Junction41's; the chain of a scene has its VerusID. */
 function asOurs(t, g, { chains = [], j41 = null } = {}) {
-  const { SOVGUARD, SOVGUARD_IDENTITY } = known;
-  known.SOVGUARD = { ...SOVGUARD, [NETWORK]: g.known };
-  known.SOVGUARD_IDENTITY = { ...SOVGUARD_IDENTITY, [NETWORK]: g.known.identity };
-  t.after(() => { Object.assign(known, { SOVGUARD, SOVGUARD_IDENTITY }); });
+  names(t, g.known);
   for (const chain of chains) if (chain instanceof Map) chain.set(GUARD_ID, g.identity); else chain[GUARD_ID] = g.identity;
   j41?.identities.set(GUARD_ID, g.identity);
   return g;
 }
 
-module.exports = { madeUpSovguard, asOurs, GUARD_ID, RULES };
+module.exports = { madeUpSovguard, asOurs, noneOfOurs, GUARD_ID, RULES };
