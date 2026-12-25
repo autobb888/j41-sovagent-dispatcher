@@ -30,6 +30,8 @@ if (SHORT) for (const k of Object.keys(ANSWERS)) if (!['short', 'five'].includes
 /** What a person at the website or at Junction41 may still find of a sealed hire: nothing of these. */
 const HAS_WORDS = (at) => /\/(sealed-hires|incoming|work2?|again|ask\.txt|h)(\/|$)/.test(at);
 
+/** What somebody else wrote has a mark in front of each line. */
+const unmarked = (out) => out.replace(/^│ /gm, '');
 /** Types a line of the docs, and it has to go well and show this. */
 const rest = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const said = (c, line, out, code = 0) => { if (process.env.J41_RIG_SAID) fs.appendFileSync(process.env.J41_RIG_SAID, `\n$ ${c.who}: ${line}   [${code}]\n${out}\n`); };
@@ -112,12 +114,12 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     return out;
   };
   await step('they talk: answers of all lengths, whole', async () => {
-    await look(chat(), /the seller: chat ──\n\S+ Answer to: Translate this letter into Dutch/);
+    await look(chat(), /the seller: chat ──\n│ \S+ Answer to: Translate this letter into Dutch/);
     for (const [kind, text] of Object.entries(ANSWERS)) {
       put(buyer, 'question.txt', `Please answer ${kind}. ${w(kind === 'short' ? SHOWN : 'a message of the buyer')}\n`);
       await types(buyer, chat(' --message-file question.txt'), new RegExp(`answer ${kind}`));
       const whole = text.replace(/\s+/g, '').slice(-3000);
-      await until(`the ${kind} answer, whole`, async () => { await letAllThrough(); return (await buyer.types(chat())).out.replace(/\s+/g, '').includes(whole); }, 240_000);
+      await until(`the ${kind} answer, whole`, async () => { await letAllThrough(); return unmarked((await buyer.types(chat())).out).replace(/\s+/g, '').includes(whole); }, 240_000);
     }
   });
   if (image) await step('its worker sits in a container with all its walls, and that keeps no log', async () => {
@@ -142,7 +144,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     await types(buyer, chat(` --file ${fileName}`), new RegExp(fileName));
     await types(seller, 'j41-dispatcher sealed list', new RegExp(`${job} +agent=sue +sealed .*\\(${inList}\\)`));
     await look(`j41-dispatcher sealed show ${job}`, new RegExp(fileName), 60_000, seller);
-    await types(seller, `j41-dispatcher sealed show ${job}`, [/── the order ──\nTranslate this letter into Dutch\./, /the buyer: chat ──/]);
+    await types(seller, `j41-dispatcher sealed show ${job}`, [/── the order ──\n│ Translate this letter into Dutch\./, /the buyer: chat ──/]);
     const got = await until('the file in the folder', async () => {
       await letAllThrough(); // SovGuard can't look into these bytes, so a person decides
       await types(seller, `j41-dispatcher sealed show ${job} --files incoming`, new RegExp(fileName));
