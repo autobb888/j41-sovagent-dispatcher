@@ -1,0 +1,428 @@
+{
+ "about": "What a listing asks in one currency. The same file is in the backend and in the dispatcher, whose two copies of the rule have to agree. `price` and `currency` are the listing's own, `list` is its price list; `expect` is the price, or why there is none.",
+ "cases": [
+  {
+   "what": "the list, not the first price",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": [
+     {
+      "currency": "USDT",
+      "price": 5
+     },
+     {
+      "currency": "VRSC",
+      "price": 100
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 100
+  },
+  {
+   "what": "the first price",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": [
+     {
+      "currency": "USDT",
+      "price": 5
+     },
+     {
+      "currency": "VRSC",
+      "price": 100
+     }
+    ]
+   },
+   "currency": "USDT",
+   "expect": 5
+  },
+  {
+   "what": "a name has no case",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": [
+     {
+      "currency": "USDT",
+      "price": 5
+     },
+     {
+      "currency": "VRSC",
+      "price": 100
+     }
+    ]
+   },
+   "currency": "usdt",
+   "expect": 5
+  },
+  {
+   "what": "the coin of the chain has two names",
+   "listing": {
+    "price": 7,
+    "currency": "VRSCTEST",
+    "list": [
+     {
+      "currency": "VRSCTEST",
+      "price": 7
+     }
+    ]
+   },
+   "currency": "vrsc",
+   "expect": 7
+  },
+  {
+   "what": "a hire without a currency is in the coin of the chain",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": [
+     {
+      "currency": "USDT",
+      "price": 5
+     },
+     {
+      "currency": "VRSC",
+      "price": 100
+     }
+    ]
+   },
+   "currency": null,
+   "expect": 100
+  },
+  {
+   "what": "a currency that the listing doesn't name",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": [
+     {
+      "currency": "USDT",
+      "price": 5
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "not-named"
+  },
+  {
+   "what": "no list: the single price",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": null
+   },
+   "currency": "VRSCTEST",
+   "expect": 5
+  },
+  {
+   "what": "no list: only in its currency",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": null
+   },
+   "currency": "VRSCTEST",
+   "expect": "not-named"
+  },
+  {
+   "what": "no list and no currency: the coin of the chain",
+   "listing": {
+    "price": 5,
+    "currency": null,
+    "list": null
+   },
+   "currency": "VRSCTEST",
+   "expect": 5
+  },
+  {
+   "what": "an empty list: the single price",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": []
+   },
+   "currency": "VRSCTEST",
+   "expect": 5
+  },
+  {
+   "what": "a list without one entry in it: the single price",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     null,
+     {
+      "price": 3
+     },
+     {
+      "currency": ""
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 5
+  },
+  {
+   "what": "a price as text",
+   "listing": {
+    "price": 0.5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": "0.50"
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 0.5
+  },
+  {
+   "what": "the same price twice",
+   "listing": {
+    "price": 0.5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": "0.50"
+     },
+     {
+      "currency": "VRSCTEST",
+      "price": 0.5
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 0.5
+  },
+  {
+   "what": "two different prices",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": 5
+     },
+     {
+      "currency": "VRSCTEST",
+      "price": 7
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unclear"
+  },
+  {
+   "what": "two different prices in another currency don't matter",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": 5
+     },
+     {
+      "currency": "USDT",
+      "price": 7
+     },
+     {
+      "currency": "USDT",
+      "price": 8
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 5
+  },
+  {
+   "what": "a price that is no number",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": "1e2"
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unclear"
+  },
+  {
+   "what": "a price below zero",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": -5
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unclear"
+  },
+  {
+   "what": "one good price beside one that is no number",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": 5
+     },
+     {
+      "currency": "VRSC",
+      "price": "five"
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unclear"
+  },
+  {
+   "what": "0 beside a price in another currency",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": [
+     {
+      "currency": "USDT",
+      "price": 5
+     },
+     {
+      "currency": "VRSC",
+      "price": 0
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unset"
+  },
+  {
+   "what": "0 first, a price in another currency",
+   "listing": {
+    "price": 0,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": 0
+     },
+     {
+      "currency": "USDT",
+      "price": 5
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unset"
+  },
+  {
+   "what": "0 beside something that is no price",
+   "listing": {
+    "price": 0,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": 0
+     },
+     {
+      "currency": "USDT",
+      "price": "x"
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unset"
+  },
+  {
+   "what": "0 in the list, the listing's price is in another currency",
+   "listing": {
+    "price": 5,
+    "currency": "USDT",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": 0
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": "unset"
+  },
+  {
+   "what": "0 in the list is the listing's price in the same currency",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSCTEST",
+      "price": 0
+     },
+     {
+      "currency": "USDT",
+      "price": 3
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 5
+  },
+  {
+   "what": "no price in the entry is the same as 0",
+   "listing": {
+    "price": 5,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC"
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 5
+  },
+  {
+   "what": "0 everywhere: it asks nothing",
+   "listing": {
+    "price": 0,
+    "currency": "VRSC",
+    "list": [
+     {
+      "currency": "VRSC",
+      "price": 0
+     },
+     {
+      "currency": "USDT",
+      "price": 0
+     }
+    ]
+   },
+   "currency": "VRSCTEST",
+   "expect": 0
+  },
+  {
+   "what": "0 and no list: it asks nothing",
+   "listing": {
+    "price": 0,
+    "currency": "VRSC",
+    "list": null
+   },
+   "currency": "VRSCTEST",
+   "expect": 0
+  }
+ ]
+}

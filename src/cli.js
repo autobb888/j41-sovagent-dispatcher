@@ -3314,7 +3314,7 @@ program
  * accept — the operator's by-hand accept is the override; this makes it an informed one.
  */
 async function acceptJobPriceLines({ job, client, agentInfo } = {}) {
-  const { acceptPriceGate } = require('./listing-price');
+  const { acceptPriceGate, listingPriceIn } = require('./listing-price');
   const { holdReason } = require('./held-hires.js');
   const coin = (job && job.currency) || NATIVE_COIN;
   const serviceId = job && (job.serviceId || job.service_id);
@@ -3335,7 +3335,10 @@ async function acceptJobPriceLines({ job, client, agentInfo } = {}) {
     lines.push(`  Listed price: listing ${serviceId} could not be read from J41${readError ? ` (${readError})` : ''}`);
   } else {
     const kind = row.serviceType || row.service_type || 'agent';
-    lines.push(`  Listed price: ${row.price != null ? untrusted(String(row.price), 40) : 'not set'} ${untrusted(String(row.currency || coin), 20)} (${untrusted(String(kind), 30)}${row.name ? `, "${untrusted(row.name, 80)}"` : ''})`);
+    const asked = listingPriceIn(row, coin);
+    const own = `${row.price != null ? untrusted(String(row.price), 40) : 'not set'} ${untrusted(String(row.currency || coin), 20)}`;
+    const listed = asked.ok && row.price != null ? `${asked.price} ${untrusted(String(coin), 20)}` : asked.why === 'not-named' ? `${own}, and none in ${untrusted(String(coin), 20)}` : own;
+    lines.push(`  Listed price: ${listed} (${untrusted(String(kind), 30)}${row.name ? `, "${untrusted(row.name, 80)}"` : ''})`);
   }
   const mine = !!row && listingBelongsTo(row, agentInfo);
   const gate = row && !mine
@@ -21307,7 +21310,11 @@ async function startRentalJobWired(state, job, agentInfo) {
       const rawPrice = row && row.price;
       const p = rawPrice === null || rawPrice === undefined || rawPrice === '' ? NaN : Number(rawPrice);
       priceRead = Number.isFinite(p) && p >= 0;
-      listedPrice = Number.isFinite(p) && p > 0 ? p : null;
+      // `price` is only the first entry of the listing's list. No clear price in the job's currency (the listing was
+      // changed after the hire, or the hire was accepted by hand): the paid period runs, and extensions go by what J41
+      // says the job was agreed at (rental-worker.js), or none is sold.
+      const asked = priceRead ? require('./listing-price').listingPriceIn(row, job.currency) : null;
+      listedPrice = asked && asked.ok && asked.price > 0 ? asked.price : null;
     }
   } catch (e) {
     console.warn(`[Rental] could not read listing period for ${job && job.id}: ${e && e.message}`);

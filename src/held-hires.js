@@ -16,7 +16,7 @@ const { isSealedSale } = require('./job-payment.js');
 const { refundKeyState, readRefundLedger: readDefaultRefundLedger, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH } = require('./refund-ledger.js');
 
 /** Gate results a fresh read of the listing could change. NO_LISTING and BAD_AMOUNT cannot. */
-const REFRESHABLE = new Set(['LISTING_UNKNOWN', 'LISTING_PRICE', 'COMPUTE_PRICE', 'MODEL_PRICE_UNSET']);
+const REFRESHABLE = new Set(['LISTING_UNKNOWN', 'LISTING_PRICE', 'LISTING_CURRENCY', 'COMPUTE_PRICE', 'MODEL_PRICE_UNSET']);
 /** One platform read per held job per minute: the poll revisits a held job every cycle. */
 const REFRESH_MIN_MS = 60 * 1000;
 /** A paid held job is the seller holding a buyer's money. Say so again this often. */

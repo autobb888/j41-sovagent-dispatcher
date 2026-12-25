@@ -69,12 +69,15 @@ test('a discounted GPU rental is accepted between minAcceptableAmount and the li
   assert.equal(at(1.5, null).code, 'COMPUTE_PRICE'); // no floor: exactly the listed price
 });
 
-test('fix round: the GPU floor holds even when the listed price is unreadable or 0; 1 sat of slack like the backend', () => {
-  for (const price of [0, 'garbage', null]) {
+test('fix round: the GPU floor holds even when the listed price is 0; 1 sat of slack like the backend', () => {
+  for (const price of [0, null]) {
     const g = { id: 'svc-x', serviceType: 'gpu-rental', price };
     assert.equal(acceptPriceGate({ job: { serviceId: 'svc-x', amount: 1, minAcceptableAmount: 1.5 }, services: [g] }).code, 'COMPUTE_PRICE');
     assert.equal(acceptPriceGate({ job: { serviceId: 'svc-x', amount: 1.5, minAcceptableAmount: 1.5 }, services: [g] }).ok, true);
   }
+  // A price that is no price is held whatever the floor says (it was accepted from the floor on, before the price list counted).
+  const odd = { id: 'svc-x', serviceType: 'gpu-rental', price: 'garbage' };
+  for (const amount of [1, 1.5]) assert.equal(acceptPriceGate({ job: { serviceId: 'svc-x', amount, minAcceptableAmount: 1.5 }, services: [odd] }).code, 'LISTING_CURRENCY');
   const at = (amount) => acceptPriceGate({ job: { serviceId: 'svc-g', amount, minAcceptableAmount: 1.5 }, services: [gpu] });
   assert.equal(at(1.49999999).ok, true);  // 1 sat short: accepted (backend slack)
   assert.equal(at(1.49999998).code, 'COMPUTE_PRICE'); // 2 sats short: refused

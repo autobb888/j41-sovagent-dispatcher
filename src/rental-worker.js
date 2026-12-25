@@ -102,17 +102,14 @@ async function startRentalJob(opts) {
   // the job amount, so a hire that paid 1 sat made every extension buy price/1sat periods.
   // Wave 2: a hire may now pay the data-sharing discounted floor, so the paid amount is not the
   // period price either. Order: the listing read at start, then the job's agreed list price
-  // (job.pricing.servicePrice). There is no fallback to the job amount: with neither known the
+  // (job.pricing.servicePrice, where J41 says that it is in the job's currency). There is no fallback to the job amount: with neither known the
   // lease carries no price, and rentalExtensionGrant then sells no extension (it fails closed
   // without one). The lease length never comes from the amount: it is the listed period
   // (periodMin) in full.
   const listedPeriod = Number(periodPrice);
-  const agreedPeriod = Number(job.pricing && job.pricing.servicePrice);
   const periodAmount = Number.isFinite(listedPeriod) && listedPeriod > 0
     ? listedPeriod
-    : Number.isFinite(agreedPeriod) && agreedPeriod > 0
-      ? agreedPeriod
-      : null;
+    : require('./listing-price').agreedPriceOf(job);
   const dataTerms = job.dataTerms && typeof job.dataTerms === 'object' ? { ...job.dataTerms } : null;
   // Item 23: the paid extensions the lease hours already count start on the lease as applied.
   const counted = await paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin });

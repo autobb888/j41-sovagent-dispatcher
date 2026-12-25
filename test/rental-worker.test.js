@@ -300,14 +300,17 @@ test('a discounted rental: full listed period, period price is the list price, t
   assert.deepEqual(state.active.get('job-d').dataTerms, TERMS);
 });
 
-test('a discounted rental with the listing unreadable prices periods from the job agreed list price', async () => {
-  const { state, provider, controller, client } = discountedRig();
-  const { lease } = await startRentalJob({
-    state, job: { id: 'job-e', jobHash: 'h', serviceType: 'gpu-rental', amount: 1.5, pricing: { servicePrice: 2 }, payment: { verified: true } },
-    agentInfo: { id: 'gpu-1' }, controller, provider, client,
-    signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }),
-    jobTimeoutMin: 60, periodPrice: null, now: 1000,
-  });
-  assert.equal(lease.rentalPeriodAmount, 2);
-  assert.equal(lease.dataTerms, null);
+test('a rental without a listed price in its currency: periods at the price that J41 says the job was agreed at, in the job\'s currency', async () => {
+  // J41 before `pricing.currency` shows the listing's first price, in whatever currency that is: no extension is sold at it.
+  for (const [currency, expect] of [['VRSCTEST', 2], [undefined, null], ['USDT', null]]) {
+    const { state, provider, controller, client } = discountedRig();
+    const { lease } = await startRentalJob({
+      state, job: { id: 'job-e', jobHash: 'h', serviceType: 'gpu-rental', amount: 1.5, currency: 'VRSCTEST', pricing: { servicePrice: 2, currency }, payment: { verified: true } },
+      agentInfo: { id: 'gpu-1' }, controller, provider, client,
+      signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }),
+      jobTimeoutMin: 60, periodPrice: null, now: 1000,
+    });
+    assert.equal(lease.rentalPeriodAmount, expect, String(currency));
+    assert.equal(lease.dataTerms, null);
+  }
 });

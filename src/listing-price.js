@@ -1,7 +1,77 @@
 'use strict';
 
 const { formatVrsc } = require('./wallet');
-const { satsOf } = require('./dataset-price');
+const { sameCurrency, satsOf } = require('./dataset-price');
+const { untrusted } = require('./untrusted.js');
+
+/** The coin of the chain: what a listing or a hire without a currency is in. */
+const COIN = 'VRSC';
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** A price that stands in a list: a plain decimal. Nothing there is 0, as nobody filled it in; anything else is no price: null. */
+function readPrice(raw) {
+  if (raw === undefined || raw === null) return 0;
+  if (typeof raw === 'string' ? !/^[0-9]+(\.[0-9]+)?$/.test(raw) : typeof raw !== 'number') return null;
+  const price = Number(raw);
+  return Number.isFinite(price) && price >= 0 ? price : null;
+}
+
+/** Every price that a listing names, [{ currency, price }]. No list: its single price. 0 in the list never hides the single price. */
+function statedPrices(listing) {
+  const own = { currency: listing.currency || COIN, price: readPrice(listing.price) };
+  const list = (Array.isArray(listing.acceptedCurrencies) ? listing.acceptedCurrencies : [])
+    .filter((e) => isObject(e) && typeof e.currency === 'string' && e.currency)
+    .map((e) => ({ currency: e.currency, price: readPrice(e.price) }));
+  if (!list.length) return [own];
+  return list.map((e) => (e.price === 0 && sameCurrency(e.currency, own.currency) ? { ...e, price: own.price } : e));
+}
+
+/**
+ * What a listing (a row of Junction41's) asks in one currency: { ok: true, price }, or why it has no price there. `price` and
+ * `currency` of a row are only the first entry of its list, and an amount in one currency says nothing about a price in another:
+ * whoever holds an amount against a listing asks here. Junction41 has the same rule (listingPriceIn in its hire-currency.ts), and
+ * both are tested with the same test/fixtures/listing-price-vectors.json.
+ *
+ *   not-named  the listing doesn't name this currency
+ *   unclear    it names it with several different prices, or with something that is no price. The same price twice is one price
+ *   unset      0 in this currency, and a price in another: nobody filled it in. 0 is an answer only where all is 0
+ */
+function listingPriceIn(listing, currency) {
+  const stated = statedPrices(listing);
+  const here = stated.filter((e) => sameCurrency(e.currency, currency || COIN));
+  if (!here.length) return { ok: false, why: 'not-named' };
+  const { price } = here[0];
+  if (price === null || here.some((e) => e.price !== price)) return { ok: false, why: 'unclear' };
+  if (price === 0 && (stated.some((e) => e.price !== 0) || readPrice(listing.price) !== 0)) return { ok: false, why: 'unset' };
+  return { ok: true, price };
+}
+
+/** The same for a listing as its identity has it on the chain, where the list is `pricing`, with a `price` or an `amount`. */
+function chainPriceIn(entry, currency) {
+  const priceOf = (e) => (e.price !== undefined ? e.price : e.amount);
+  const list = Array.isArray(entry.pricing) ? entry.pricing.filter(isObject).map((e) => ({ currency: e.currency, price: priceOf(e) })) : [];
+  return listingPriceIn({ ...(list[0] || { currency: entry.currency, price: priceOf(entry) }), acceptedCurrencies: list }, currency);
+}
+
+const WHY_NONE = {
+  'not-named': 'names no price in',
+  unclear: 'has more than one price, or one that can\'t be read, in',
+  unset: 'has a price in another currency and none in',
+};
+/** Why there is no price to go by, in words. */
+const noPriceText = (why, currency) => `the listing ${WHY_NONE[why]} ${untrusted(currency || COIN, 40)}`;
+
+/**
+ * Does Junction41 say that the numbers it shows for this job (`pricing`, and the floor) are in the job's currency? One that is older
+ * than `pricing.currency` shows the listing's first price, whatever currency that is in.
+ */
+const isPricedInJobCurrency = (job) => sameCurrency(job?.pricing?.currency, job?.currency || COIN);
+
+/** The price that a job was agreed at, or null where Junction41 doesn't say one in the job's currency. */
+function agreedPriceOf(job) {
+  const price = isPricedInJobCurrency(job) ? Number(job.pricing.servicePrice) : NaN;
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
 
 /**
  * Same cap the API uses on hire and on each extension.
@@ -96,6 +166,9 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
  * signed data-sharing discount included) when present, else the listed price. A GPU period
  * is accepted between that floor and its listed price (exactly the listed price when there
  * is no floor).
+ * Every price here is the one in the job's currency (listingPriceIn). A listing without a clear
+ * one is held (LISTING_CURRENCY), and a floor counts only where it is known to be in that
+ * currency: Junction41 says so, or the listing's first price, which an older one goes by, is.
  */
 /** The backend accepts a hire up to 1 sat under its floor (float slack); so does the gate. */
 const FLOOR_SLACK_SATS = 1;
@@ -114,7 +187,10 @@ function acceptPriceGate({ job, services } = {}) {
   // model hire is still held to the model rule (a session price must be set and paid).
   const jobType = job.serviceType || job.service_type || (job.kind === 'model' ? 'api-endpoint' : null);
   const serviceType = svc.serviceType || svc.service_type || jobType || 'agent';
-  const floor = job.minAcceptableAmount;
+  if (serviceType === 'dataset' || serviceType === 'data') return { ok: true }; // priced by its question
+  const listed = listingPriceIn(svc, job.currency);
+  if (!listed.ok) return { ok: false, code: 'LISTING_CURRENCY', message: noPriceText(listed.why, job.currency) };
+  const floor = isPricedInJobCurrency(job) || sameCurrency(svc.currency || COIN, job.currency || COIN) ? job.minAcceptableAmount : null;
   const hasFloor = floor !== null && floor !== undefined && Number.isFinite(Number(floor)) && Number(floor) > 0;
   const isGpu = serviceType === 'gpu-rental' || serviceType === 'compute';
   // Wave 2 (owner ruling): a GPU period discounted by the buyer's signed data-sharing terms is
@@ -127,7 +203,7 @@ function acceptPriceGate({ job, services } = {}) {
   if (isGpu && hasFloor) {
     const paid = satsOf(job.amount);
     const lo = satsOf(Number(floor));
-    const hi = satsOf(svc.price);
+    const hi = satsOf(listed.price);
     if (!paid.ok || paid.sats <= 0) {
       return { ok: false, code: 'BAD_AMOUNT', message: (paid && paid.error) || '--amount must be a positive number' };
     }
@@ -154,8 +230,10 @@ function acceptPriceGate({ job, services } = {}) {
   return assertPaysListing({
     serviceType,
     amount: job.amount,
-    listedPrice: useFloor ? Number(floor) : svc.price,
+    listedPrice: useFloor ? Number(floor) : listed.price,
   });
 }
 
-module.exports = { assertPaysListing, acceptPriceGate, serviceAmountCeiling, listingMarkup };
+module.exports = {
+  assertPaysListing, acceptPriceGate, serviceAmountCeiling, listingMarkup, listingPriceIn, chainPriceIn, agreedPriceOf, noPriceText,
+};

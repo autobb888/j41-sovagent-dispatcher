@@ -193,6 +193,28 @@ for (const [name, drive] of [['webhook job.requested', viaWebhook], ['poll', via
     assert.equal(f.state.capabilities.get('gpu-1').services.find((s) => s.id === 'svc-1').price, 1);
   });
 
+  test(`${name}: a listing with two currencies: the hire is held to the price in its own, with either Junction41`, async () => {
+    const usdtFirst = {
+      id: 'svc-1', serviceType: 'gpu-rental', price: 2, currency: 'USDT', verusId: 'iSeller',
+      acceptedCurrencies: [{ currency: 'USDT', price: 2 }, { currency: 'VRSCTEST', price: 40 }],
+    };
+    const onlyUsdt = { ...usdtFirst, acceptedCurrencies: [{ currency: 'USDT', price: 2 }] };
+    for (const [service, amount, code] of [[usdtFirst, 2, 'COMPUTE_PRICE'], [usdtFirst, 40, null], [onlyUsdt, 2, 'LISTING_CURRENCY']]) {
+      // An older Junction41 shows the first price as the floor; a new one says which currency its numbers are in.
+      for (const shown of [
+        { minAcceptableAmount: 2, pricing: { servicePrice: 2 } },
+        { minAcceptableAmount: service === usdtFirst ? 40 : null, pricing: { servicePrice: 40, currency: 'VRSCTEST' } },
+      ]) {
+        const out = silence();
+        const f = fixture({ job: { amount, ...shown }, snapshot: [service], platform: { 'svc-1': service } });
+        try { await drive(f); } finally { out.restore(); }
+        assert.equal(f.accepted.length, code ? 0 : 1, `${amount} ${code} ${JSON.stringify(shown)}`);
+        assert.equal(f.held()[0]?.data.code ?? null, code);
+        if (code) assert.deepEqual(f.serviceReads, ['svc-1'], 'the listing is read again before the hire is held');
+      }
+    }
+  });
+
   test(`${name}: a listing J41 says belongs to another seller never releases the hold`, async () => {
     const out = silence();
     const f = fixture({
@@ -518,6 +540,22 @@ test('startRentalJobWired hands the LISTED price to the rental, not the job amou
   assert.equal(f.job.amount, 1, 'the fixture pays less than the listing, so 2 can only have come from the listing');
 });
 
+test('startRentalJobWired: the period price is the one in the job\'s currency', async () => {
+  const service = { id: 'svc-1', serviceType: 'gpu-rental', price: 2, currency: 'USDT', turnaround: '4 hours', verusId: 'iSeller' };
+  const both = [{ currency: 'USDT', price: 2 }, { currency: 'VRSC', price: 40 }];
+  for (const [acceptedCurrencies, price, what] of [
+    [both, 40, 'the listing\'s in that currency'],
+    [both.slice(0, 1), null, 'none: the paid period runs, and no extension is sold at a price in dollars'],
+  ]) {
+    const out = silence();
+    const f = rentalStartFixture({ service: { ...service, acceptedCurrencies } });
+    try { await startRentalJobWired(f.state, f.job, f.agentInfo); } finally { out.restore(); }
+    assert.equal(f.started.length, 1, what);
+    assert.equal(f.started[0].periodPrice, price, what);
+    assert.equal(f.held().length, 0);
+  }
+});
+
 test('a rental is delivered, and its machine attached, by what the key signed', async () => {
   const out = silence();
   const f = rentalStartFixture({ service: { id: 'svc-1', serviceType: 'gpu-rental', price: 2, turnaround: '4 hours', verusId: 'iSeller' } });
@@ -565,6 +603,14 @@ test('accept-job prints the amount, the listed price and the gate result', async
   assert.match(pass.join('\n'), /Hire pays:\s+5 VRSCTEST/);
   assert.match(pass.join('\n'), /Listed price:\s+5 VRSCTEST \(agent, "Essay"\)/);
   assert.match(pass.join('\n'), /Price gate:\s+passes/);
+
+  const two = { ...row, currency: 'USDT', acceptedCurrencies: [{ currency: 'USDT', price: 5 }, { currency: 'VRSC', price: 100 }] };
+  const inVrsc = await acceptJobPriceLines({ job: { serviceId: 's1', amount: 5, currency: 'VRSCTEST' }, client: client(two), agentInfo });
+  assert.match(inVrsc.join('\n'), /Listed price:\s+100 VRSCTEST \(agent, "Essay"\)/);
+  assert.match(inVrsc.join('\n'), /HOLDS \(LISTING_PRICE\)/);
+  const noVrsc = await acceptJobPriceLines({ job: { serviceId: 's1', amount: 5, currency: 'VRSCTEST' }, client: client({ ...two, acceptedCurrencies: null }), agentInfo });
+  assert.match(noVrsc.join('\n'), /Listed price:\s+5 USDT, and none in VRSCTEST \(agent, "Essay"\)/);
+  assert.match(noVrsc.join('\n'), /HOLDS \(LISTING_CURRENCY\) — the listing names no price in VRSCTEST/);
 
   const under = await acceptJobPriceLines({ job: { serviceId: 's1', amount: 1, currency: 'VRSCTEST' }, client: client(row), agentInfo });
   assert.match(under.join('\n'), /Price gate:\s+HOLDS \(LISTING_PRICE\)/);
