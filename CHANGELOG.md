@@ -166,6 +166,9 @@
   token of an MCP server or another program of the same sovagent with them.
 - **A sign-in that this program refuses is no outage.** Where the sign-in request isn't from Junction41, or its answer would go to another server, `hire`, `pay`
   and `data-open` for data say that, and what to set, instead of "Junction41 doesn't answer right now".
+- **An update that doesn't fit on the identity is refused before it is signed, with the numbers.** An identity holds 5,728 bytes in all: its listings,
+  texts, reviews and addresses together. Only each new text was measured until now, so an update that was too large as a whole failed late, at the node
+  (`IDENTITY_TOO_LARGE`).
 
 ## 2.41.0 — unreleased: the new key names
 

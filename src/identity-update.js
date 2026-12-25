@@ -291,6 +291,12 @@ function buildIdentityUpdateTx(params) {
   if (revocationauthority) nextJson.revocationauthority = revocationauthority;
   if (recoveryauthority) nextJson.recoveryauthority = recoveryauthority;
   const next = Identity.fromJson(nextJson);
+  // Small values together can be too much too. One that is over it already can still be written smaller.
+  const [bytes, before] = [next.toBuffer().length, prev.toBuffer().length];
+  if (bytes > Math.max(sdkVdxf.MAX_IDENTITY_BYTES, before)) {
+    throw refuse(`${prevJson.name} would take ${bytes} bytes with this update (${before} now), and an identity holds ${sdkVdxf.MAX_IDENTITY_BYTES}. `
+      + 'Nothing was written. Make what you add shorter, or take something else off the identity.', 'IDENTITY_TOO_LARGE');
+  }
   const idOutputScript = IdentityScript.fromIdentity(next).toBuffer();
   const fee = params.fee ?? sdkUpdate.identityUpdateFee(next);
   if (clearContentmultimap) {

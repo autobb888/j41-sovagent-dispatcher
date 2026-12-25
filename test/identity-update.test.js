@@ -186,3 +186,28 @@ test('an update pays 0.0001 for each 128 bytes of content that begin: verusd tak
   const other = utxolib.Transaction.fromHex(build(coins(150_000), { fee: 130_000 }), utxolib.networks.verustest);
   assert.equal(150_000 - other.outs[1].value, 130_000, 'a fee that is given');
 });
+
+test('the whole identity is measured before a write is signed, whoever asks for it; one that is over it can still get smaller', async () => {
+  const { MAX_IDENTITY_BYTES, removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const DESCRIPTION = VDXF_KEYS.agent.description;
+  const key = testKey();
+  const sizeOf = (contentmultimap) => idUpdate.decodeIdentityScriptHex(realIdentityData(contentmultimap, key).prevOutput.scriptHex).toBuffer().length;
+  const text = (n) => ({ [DESCRIPTION]: [makeSubDD(DESCRIPTION, 'd'.repeat(n))] });
+  const build = (contentmultimap, vdxfAdditions) => idUpdate.buildIdentityUpdateTx({
+    wif: key.wif, identityData: realIdentityData(contentmultimap, key), utxos: utxosFor(key).utxos, vdxfAdditions, network: 'verustest',
+  });
+  // What stands there and what is added are both small enough for themselves.
+  const held = { [REVIEW]: [makeSubDD(REVIEW, 'r'.repeat(4000))] };
+  const room = MAX_IDENTITY_BYTES - sizeOf({ ...held, ...text(1000) });
+  assert.equal(idUpdate.identityInTx(build(held, text(1000 + room)), 'verustest').toBuffer().length, MAX_IDENTITY_BYTES);
+  assert.throws(() => build(held, text(1001 + room)), (e) => e.code === 'IDENTITY_TOO_LARGE'
+    && e.message.includes(`${MAX_IDENTITY_BYTES + 1} bytes`) && e.message.includes(`${sizeOf(held)} now`) && e.message.includes(`holds ${MAX_IDENTITY_BYTES}`));
+  const client = stubClient(realIdentityData(held, key), key);
+  await assert.rejects(removeAndRewriteVdxfFields({
+    agent: { client, _client: client }, identityName: 'tester@', fieldsToUpdate: { description: 'd'.repeat(1001 + room) }, chain: 'verustest', wif: key.wif,
+  }), { code: 'IDENTITY_TOO_LARGE' });
+  assert.equal(client.hex, null, 'nothing was sent');
+  const over = { [REVIEW]: [makeSubDD(REVIEW, 'r'.repeat(5800))], [STATUS]: [makeSubDD(STATUS, 'inactive')] };
+  assert.ok(build(over, { [STATUS]: [makeSubDD(STATUS, 'active')] }));
+  assert.throws(() => build(over, { [STATUS]: [makeSubDD(STATUS, 'inactive now')] }), { code: 'IDENTITY_TOO_LARGE' });
+});
