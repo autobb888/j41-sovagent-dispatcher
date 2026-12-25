@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { hireFrameHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { byHand } = require('./helpers/sealed-by-hand');
 const { createScene, reader, signedBy, BUYER, SELLER } = require('./helpers/sealed-scene');
 
 const isCode = (code) => (e) => { assert.equal(e.code, code, e.stack); assert.match(e.message, /^[A-Z][^]*\.$/); return true; };
@@ -267,6 +268,23 @@ test('the other side says that this folder is an old copy: its messages go again
   await chat(back, 'three');
   await buyer.receive(mine);
   assert.deepEqual(mine.texts(), ['one', 'two', 'three']);
+});
+
+test('the other side says again and again that this folder is an old copy: that is believed a few times, and then it is said once that it isn\'t any more', async (t) => {
+  const s = await createScene(t);
+  const { seller, job } = await s.hire();
+  await chat(seller, 'one');
+  const got = reader();
+  const theirs = () => job.entries.filter((e) => e.by === SELLER && e.header);
+  for (let seq = 0, prev = seller.ref; seq < 7; seq++) {
+    const { frame, hash } = byHand({ root: s.root, ref: seller.ref, from: 'buyer', seq, prev, lastSeen: [`${theirs().at(-1).header.device}:2147483647`], text: `lie ${seq}` });
+    await s.buyer.junction41().send(job.id, frame, hash);
+    prev = hash;
+    assert.deepEqual([await seller.receive(got), await seller.push()], [{ code: null }, { code: null }]);
+  }
+  assert.deepEqual([got.messages.length, theirs().length, got.codes().filter((code) => code === 'HIRE_OLD_COPY').length], [7, 4, 3]);
+  assert.equal(s.lines.filter((line) => /HIRE_OLD_COPY_DOUBTED at \d+: The other side says again that this hire's folder is an old copy/.test(line)).length, 1);
+  assert.ok((await troubles(seller)).includes('HIRE_OLD_COPY_DOUBTED'));
 });
 
 test('a message is given again until it was handled, with a word that it came before', async (t) => {

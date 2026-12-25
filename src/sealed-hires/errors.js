@@ -113,6 +113,7 @@ const SENTENCES = {
   HIRE_BROKEN: 'This message was written after another one than the one that came before it. The other side goes on from an old copy of the hire\'s folder',
   HIRE_UNSEEN: 'When the other side wrote this, they hadn\'t seen the last messages from here. It may answer an earlier one',
   HIRE_OLD_COPY: 'This hire\'s folder is an old copy of itself. What may not have come from here is sealed and sent once more',
+  HIRE_OLD_COPY_DOUBTED: 'The other side says again that this hire\'s folder is an old copy. That was believed several times, and isn\'t any more: nothing is sent once more because of it. If they miss something from here, send it again',
   HIRE_SEALED_AGAIN: 'A message from here was sealed once more, because Junction41 had another one with its number. The other side handles it once',
   HIRE_OWN_LOST: 'A message from here may not have come, and nobody has it any more. If it was needed, write it again',
   HIRE_OWN_MISSING: 'Junction41 doesn\'t have all messages that were sent from here any more. If the other side asks for something, send it once more',

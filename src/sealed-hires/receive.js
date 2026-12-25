@@ -105,6 +105,8 @@ function createReceiver(h, { say, flush, close }) {
       await h.batch((frames, notes) => { for (const c of codes) h.note(notes, c, { no: entry.no }); });
       if (m.oldCopy) await on.notice?.({ code: 'HIRE_OLD_COPY', no: entry.no });
     }
+    // Each of their messages may say it from now on, so it has a slot: then it is said once.
+    if (m.oldCopyDoubted) await h.batch((frames, notes) => { h.note(notes, 'HIRE_OLD_COPY_DOUBTED', { no: entry.no, slot: 'HIRE_OLD_COPY_DOUBTED' }); });
 
     const { kind } = m;
     const { no, isUnsure = false, check = null } = isAllowed ? { check: 'allowed' } : await lookedAt(h.lookAt, askAbout(h.about(), m));
