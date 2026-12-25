@@ -65,7 +65,9 @@ const amountOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 10
 function paidFor({ seller, job, line }) {
   const hire = hireOf(seller, job.jobHash);
   const all = [line.amount, ...(hire ? seller.paidBeside(hire) : [])].reduce((sum, a) => sum + satsOf(a), 0n);
-  return { all, isSure: satsOf(job.amount) === all };
+  // Junction41 adds each extension to a float: 1.2000000000000002 is 1.2. No satoshi is lost by rounding it to the nearest.
+  const shown = Math.round(Number(job.amount ?? NaN) * 1e8);
+  return { all, isSure: Number.isSafeInteger(shown) && BigInt(shown) === all };
 }
 const lineOf = (job) => { try { return jobRef(job.hire.text) === job.jobHash ? parseHireLine(job.hire.text) : null; } catch { return null; } }; // not the line of this hire
 

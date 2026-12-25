@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildDispute, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { answerDispute, refundOwed } = require('../src/sealed-hires/disputes');
+const { answerDispute, paidForFailed, refundOwed } = require('../src/sealed-hires/disputes');
 const { createSellerScene, BUYER, SELLER, signedBy } = require('./helpers/sealed-seller-scene');
 const { reader } = require('./helpers/sealed-scene');
 
@@ -542,6 +542,23 @@ test('the refund that is owed: by what was agreed to here, not by what Junction4
   for (const [j, d] of [[{}, { refund_percent: 100 }], [{ amount: 10 }, {}], [{ buyerVerusId: SELLER }, {}], [{ currency: 'USDC' }, {}], [{ jobHash: 'a'.repeat(64) }, {}], [{ hire: { ...job.hire, text: job.hire.text.replace('Amt:1', 'Amt:9') } }, {}],
     [{ buyerVerusId: OTHER, hire: { ...job.hire, text: job.hire.text.replace(BUYER, OTHER) } }, {}]]) { // the refund would go to somebody else
     assert.deepEqual([owed(j, d).isSure, owed(j, d).code], [false, 'HIRE_REFUND_DIFFERS'], JSON.stringify([j, d]).slice(0, 80));
+  }
+});
+
+test('a hire that was extended is paid back too: Junction41 adds up as computers do, 1 and 0.1 and 0.1 are 1.2000000000000002', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  s.j41.dispute(h.job.id, BUYER, 'signed');
+  await s.program.poll();
+  const job = await s.program.client.getJob(h.job.id);
+  await answerDispute({ seller: s.program.seller, job, action: 'refund', refundPercent: 100, words: 'All of it.' });
+  const seller = { ...s.program.seller, paidBeside: () => ['0.1', '0.1'] };
+  const shown = (amount) => ({ seller, job: { ...job, amount }, dispute: { ...h.job.dispute } });
+  assert.deepEqual(refundOwed(shown(1 + 0.1 + 0.1)), { isSure: true, code: null, amount: '1.2', percent: 100, to: BUYER });
+  assert.deepEqual(paidForFailed(shown(1 + 0.1 + 0.1)), { amount: '1.2', currency: 'VRSCTEST', who: BUYER, to: BUYER });
+  for (const amount of [1.20000001, 1.1, null, undefined, 'much']) {
+    assert.equal(refundOwed(shown(amount)).code, 'HIRE_REFUND_DIFFERS', String(amount));
+    assert.equal(paidForFailed(shown(amount)).to, null, String(amount));
   }
 });
 
