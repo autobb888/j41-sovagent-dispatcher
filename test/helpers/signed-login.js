@@ -14,8 +14,11 @@ const { canonicalize } = ofSdk('json-canonicalize');
 const CHAINS = { verustest: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', verus: 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV' };
 const PLATFORM = PLATFORM_IADDRESS_BY_NETWORK.verustest;
 const key = generateKeypair('verustest');
-const KEYS = { iaddress: PLATFORM, name: 'agentplatform.VRSCTEST@', primaryAddresses: [key.address], minimumSignatures: 1 };
-KEYS.platformSignature = signMessage(key.wif, canonicalize(KEYS), 'verustest');
+/** Its keys, signed with the time of the answer as the real one does: the SDK takes no old answer where a signer is named. */
+function keysOfJunction41() {
+  const said = { iaddress: PLATFORM, name: 'agentplatform.VRSCTEST@', primaryAddresses: [key.address], minimumSignatures: 1, cachedAt: new Date().toISOString() };
+  return { ...said, platformSignature: signMessage(key.wif, canonicalize(said), 'verustest') };
+}
 
 /** For a program that is told to be on mainnet: there the SDK takes nobody for Junction41 who isn't named in the settings. */
 const MAINNET_ENV = { J41_NETWORK: 'verus', J41_PLATFORM_IADDRESS: PLATFORM, J41_PLATFORM_SIGNER: key.address };
@@ -46,7 +49,7 @@ function signedLogin(server, network = 'verustest') {
 function loginAnswer(req, network) {
   const at = `${req.method} ${req.url.split('?')[0]}`;
   if (at === SIGN_IN_ASKS[0]) return signedLogin(`http://${req.headers.host}`, network);
-  if (at === SIGN_IN_ASKS[1]) return KEYS;
+  if (at === SIGN_IN_ASKS[1]) return keysOfJunction41();
   return undefined;
 }
 
