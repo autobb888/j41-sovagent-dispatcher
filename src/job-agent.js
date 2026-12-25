@@ -335,6 +335,8 @@ let _disputeHoldUntilMs = 0;
 // Hire duration Task 2: the live session's end plus its grace (0 when there is none). Set by the
 // session-end clock, cleared when the session ends.
 let _sessionHoldUntilMs = 0;
+// While a finished package waits for room at Junction41 (delivery-upload.js).
+let _uploadHoldUntilMs = 0;
 // { jobId, check, probe } while processJob's session-end clock runs; the session_ending IPC calls
 // check, a dispute.filed / job.completed IPC calls probe (final review B-I6).
 let _sessionEnd = null;
@@ -474,12 +476,12 @@ function jobTimeoutWarningDue(now, holdUntilMs) {
 
 /**
  * Until when the job clock (the soft warning and the hard timeout) is held: the later of an open
- * dispute's hold and a live hire session's end plus its grace. Hire duration Task 2: a hire can
+ * dispute's hold, a live hire session's end plus its grace, a rework and an upload that waits. Hire duration Task 2: a hire can
  * last up to 7 days plus paid extensions, far past JOB_TIMEOUT_MS; the session clock ends it.
  */
 function workerClockHoldUntil(holds) {
-  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs, reworkUntilMs: _afterDelivery.reworkUntilMs() };
-  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0, Number(h.reworkUntilMs) || 0);
+  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs, reworkUntilMs: _afterDelivery.reworkUntilMs(), uploadHoldUntilMs: _uploadHoldUntilMs };
+  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0, Number(h.reworkUntilMs) || 0, Number(h.uploadHoldUntilMs) || 0);
 }
 
 /**
@@ -646,11 +648,12 @@ function containDownload(localPath, filesDir) {
 }
 
 // Retry helper with exponential backoff for transient API failures
-async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000 } = {}) {
+async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000, isFinal = () => false } = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await fn();
     } catch (e) {
+      if (isFinal(e)) throw e;
       // Non-retryable 429: monthly token/quota limit (has upgrade_url or plan field)
       if (e.statusCode === 429 && (e.upgrade_url || e.plan || (e.message && e.message.includes('upgrade')))) {
         console.error(`\n⛔ ${label}: SovGuard limit reached — ${e.message}`);
@@ -722,7 +725,7 @@ function applyPaidMore(agent, executor) {
  * after the new deliver is accepted, so a failed upload leaves the last
  * package in place.
  */
-async function publishFinishedJob({ agent, signer, job, fullJob, content, canary }) {
+async function publishFinishedJob({ agent, signer, job, fullJob, content, canary, times = {} }) {
   if (agent.isSealed) return require('./sealed-hand-in').handIn({ agent, content, canary, jobDir: JOB_DIR });
   const crypto = require('crypto');
   const {
@@ -771,27 +774,45 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, canary
   } else if (!tooBig) {
     pkg = buildDeliveryPackage(text, files, { canary });
   }
-  if (tooBig || (pkg && pkg.tooBig)) {
-    const hash = crypto.createHash('sha256').update(OVERSIZE_NOTICE).digest('hex');
+  /** The work without its files: what is signed is the notice. */
+  const deliverNotice = async (notice) => {
+    const hash = crypto.createHash('sha256').update(notice).digest('hex');
     const brokered = await signer.signDeliver({ jobId: job.id, jobHash: fullJob.jobHash, deliveryHash: hash });
     await withRetry(
-      () => agent.client.deliverJob(job.id, hash, brokered.signature, brokered.timestamp, OVERSIZE_NOTICE),
+      () => agent.client.deliverJob(job.id, hash, brokered.signature, brokered.timestamp, notice),
       'deliverJob',
       { maxAttempts: 5, baseDelayMs: 2000 },
     );
-    return { hash, uploaded: false, tooBig: true, bothSeals };
-  }
+    return hash;
+  };
+  if (tooBig || (pkg && pkg.tooBig)) return { hash: await deliverNotice(OVERSIZE_NOTICE), uploaded: false, tooBig: true, bothSeals };
   let deliverHash = pkg.hash;
   if (!deliverHash) {
     deliverHash = crypto.createHash('sha256').update(text || 'failed').digest('hex');
   }
   let uploaded = null;
   if (pkg.upload) {
-    uploaded = await withRetry(
-      () => agent.uploadFileData(job.id, pkg.body, pkg.filename, 'application/zip'),
-      'uploadDelivery',
-      { maxAttempts: 5, baseDelayMs: 2000 },
-    );
+    const { uploadWhenThereIsRoom, isNoRoom, MISSING_NOTICE } = require('./delivery-upload');
+    /** With both seals nothing of the hire goes into this chat. */
+    const tellBuyer = async (text) => { try { if (!bothSeals) await agent.sendChatMessage(job.id, text); } catch { /* the delivery says it too */ } };
+    const { file, isMissing } = await uploadWhenThereIsRoom({
+      jobId: job.id,
+      maxMs: disputeHoldMaxMs(),
+      hold: (untilMs) => { _uploadHoldUntilMs = untilMs; },
+      tellBuyer,
+      upload: () => withRetry(
+        () => agent.uploadFileData(job.id, pkg.body, pkg.filename, 'application/zip'),
+        'uploadDelivery',
+        { maxAttempts: 5, baseDelayMs: 2000, isFinal: (e) => isNoRoom(e) || takesNoDelivery(e) },
+      ),
+      ...times,
+    });
+    if (isMissing) {
+      const hash = await deliverNotice(MISSING_NOTICE);
+      await tellBuyer(MISSING_NOTICE);
+      return { hash, uploaded: false, tooBig: false, bothSeals };
+    }
+    uploaded = file;
   }
   const brokered = await signer.signDeliver({ jobId: job.id, jobHash: fullJob.jobHash, deliveryHash: deliverHash });
   await withRetry(
@@ -1500,7 +1521,7 @@ async function main() {
     _afterDelivery.delivered();
     log.info('Job delivered', { jobId: JOB_ID, hash: published.hash });
     // Both 86-hex seals: the zip is the delivery. Do not add a plaintext upload line.
-    if (!published.bothSeals) {
+    if (published.uploaded && !published.bothSeals) {
       try {
         await agent.sendChatMessage(job.id, 'Uploaded file: delivery.zip');
       } catch { /* the platform upload line is the buyer-visible proof */ }
@@ -3321,7 +3342,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery,
+  module.exports = { buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
     processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }
