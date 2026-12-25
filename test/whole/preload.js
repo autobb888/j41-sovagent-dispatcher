@@ -4,6 +4,7 @@
  *
  *  - The clock: `Date` runs J41_RIG_CLOCK's number of ms ahead of the computer's, and jumps when the rig writes another one.
  *    Postgres does the same (rig.js), and the blocks of the stand-in node follow. Timers and performance.now() don't jump.
+ *  - The disk: while the file `free` stands beside the clock, Junction41's disk has as many bytes free as it says.
  *  - No other computer: test/helpers/no-network.js.
  *  - A seller's address is http://<name>.rig.test:8080 (a dispatcher refuses a listing on 127.0.0.1): those names are this
  *    computer's. Junction41 in its test mode may fetch from 127.0.0.1:8080 and :3000 only, so J41_RIG_DOORS={"8080": <port>, …}
@@ -47,6 +48,16 @@ if (clockFile) {
   http.Server.prototype.emit = function withRigDate(event, ...args) {
     if (event === 'request') args[1].setHeader('Date', new Date().toUTCString());
     return emit.call(this, event, ...args);
+  };
+}
+
+if (clockFile) {
+  const { promises } = fs;
+  const { statfs } = promises;
+  promises.statfs = async (...args) => {
+    const is = await statfs(...args);
+    try { is.bavail = Math.floor(Number(fs.readFileSync(path.join(path.dirname(clockFile), 'free'), 'utf8')) / is.bsize); } catch { /* the computer's own */ }
+    return is;
   };
 }
 

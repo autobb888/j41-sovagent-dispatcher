@@ -156,10 +156,10 @@ test('the version before and this one, the MCP server, a day away, and lost fold
 
   if (MCP) {
     await step('the MCP server: a readable hire with the old seller, none with this one, nothing readable into a sealed hire', async () => {
-      const mcp = mcpServer({ HOME: path.join(rig.home, 'tmp'), J41_ALLOW_INSECURE: '1', J41_CHAIN_RPC_URL: rig.node.url, J41_CHAIN_RPC_USER: rig.node.user, J41_CHAIN_RPC_PASSWORD: rig.node.password, NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))}`, J41_RIG_CLOCK: path.join(rig.home, 'clock') }, path.join(rig.home, 'mcp.log'));
+      const mcp = mcpServer({ HOME: path.join(rig.home, 'tmp'), J41_WIF: buyer.wif, J41_API_URL: rig.j41.url, J41_ALLOW_INSECURE: '1', J41_CHAIN_RPC_URL: rig.node.url, J41_CHAIN_RPC_USER: rig.node.user, J41_CHAIN_RPC_PASSWORD: rig.node.password, NODE_OPTIONS: `--require ${JSON.stringify(path.join(__dirname, 'preload.js'))}`, J41_RIG_CLOCK: path.join(rig.home, 'clock') }, path.join(rig.home, 'mcp.log'));
       t.after(() => mcp.stop());
       await mcp.start();
-      console.log(`  init: ${JSON.stringify(await mcp.tool('j41_init_agent', { apiUrl: rig.j41.url, wif: buyer.wif, identityName: buyer.identity, iAddress: buyer.iAddress, network: 'verustest' })).slice(0, 200)}`);
+      console.log(`  init: ${JSON.stringify(await mcp.tool('j41_init_agent', { identityName: buyer.identity, iAddress: buyer.iAddress, network: 'verustest' })).slice(0, 200)}`);
       console.log(`  sign in: ${JSON.stringify(await mcp.tool('j41_authenticate')).slice(0, 200)}`);
       const readable = await mcp.tool('j41_create_job', { sellerVerusId: oldSeller.iAddress, serviceId: ofOld, description: 'An order of the MCP server.', amount: 1, currency: 'VRSCTEST' });
       console.log(`  with the old seller: ${JSON.stringify(readable).slice(0, 300)}`);
@@ -184,10 +184,12 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     await until('the answer', () => heard('Paid, then away for a day.'), 300_000);
     // Hour by hour, so that what Junction41 does at certain times is done in between.
     for (let h = 0; h < 25; h += 1) { await rig.passTime(HOUR); await rest(3000); }
-    await rest(35_000);
+    await until('the hire that nobody paid to end by itself, after the payments of that day are read', async () => (await jobOf(unpaid.jobId)).status === 'cancelled', 600_000);
+    const sentBefore = paidBy(buyer);
     const late = await buyer.cli('pay', 'ben', unpaid.jobId, '--yes', '--json');
     console.log(`  pay after a day: ${late.json.code}: ${String(late.json.message).slice(0, 200)}; the hire is ${(await jobOf(unpaid.jobId)).status}`);
     assert.equal(late.json.ok, false);
+    assert.equal(paidBy(buyer), sentBefore, 'and nothing went out');
     const is = await buyer.types(`j41-dispatcher inspect ben ${paid.jobId}`, [[/Rating 1-5, or press Enter to skip:/, '']], { mayAsk: true });
     console.log(`  inspect: ${is.out.split('\n').filter((l) => /status|dispute|review|left/i.test(l)).join(' / ').slice(0, 400)}`);
     const work = await buyer.types(`j41-dispatcher artifacts ben ${paid.jobId} --out day`);

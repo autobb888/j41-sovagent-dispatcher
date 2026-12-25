@@ -31,6 +31,7 @@ const BACKEND = process.env.J41_RIG_BACKEND || '/dev/shm/j41-rig/j41';
 const PG = process.env.J41_RIG_PG || 'postgres://postgres:x@127.0.0.1:55461';
 const TEMPLATE = 'j41_throwaway_rig';
 const HOUR = 3_600_000;
+const templateOf = (backend) => (backend === BACKEND ? TEMPLATE : `${TEMPLATE}_of_${crypto.createHash('sha256').update(backend).digest('hex').slice(0, 8)}`);
 
 const canRun = () => fs.existsSync(path.join(BACKEND, 'dist', 'index.js'));
 
@@ -61,9 +62,10 @@ async function withClient(database, use) {
   try { return await use(client); } finally { await client.end(); }
 }
 
-/** Every database of the rig is a copy of this one, which is made from nothing by Junction41's own migrations, once for each state of them. */
-async function template() {
-  const folder = path.join(BACKEND, 'dist', 'db', 'migrations');
+/** Every database of the rig is a copy of this one, which is made from nothing by Junction41's own migrations, once for each state of them. Another Junction41 has one of its own. */
+async function template(backend) {
+  const TEMPLATE = templateOf(backend);
+  const folder = path.join(backend, 'dist', 'db', 'migrations');
   const files = fs.readdirSync(folder).filter((f) => f.endsWith('.js')).sort();
   const hash = crypto.createHash('sha256');
   for (const f of files) hash.update(f).update(fs.readFileSync(path.join(folder, f)));
@@ -74,7 +76,7 @@ async function template() {
     if (is?.mark === mark) return;
     await admin.query(`DROP DATABASE IF EXISTS ${TEMPLATE} WITH (FORCE)`);
     await admin.query(`CREATE DATABASE ${TEMPLATE}`);
-    const child = spawn(process.execPath, [path.join(BACKEND, 'dist', 'db', 'migrate.js')], { cwd: BACKEND, env: { PATH: '/usr/bin:/bin', DATABASE_URL: `${PG}/${TEMPLATE}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path.join(backend, 'dist', 'db', 'migrate.js')], { cwd: backend, env: { PATH: '/usr/bin:/bin', DATABASE_URL: `${PG}/${TEMPLATE}` }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     for (const s of [child.stdout, child.stderr]) s.on('data', (c) => { out += c; });
     const code = await new Promise((r) => { child.on('close', r); });
@@ -94,11 +96,11 @@ async function template() {
   });
 }
 
-async function createDatabase(name) {
-  await template();
+async function createDatabase(name, backend) {
+  await template(backend);
   await withClient('postgres', async (admin) => {
     await admin.query('SELECT pg_advisory_lock(4141100)');
-    await admin.query(`CREATE DATABASE ${name} TEMPLATE ${TEMPLATE}`);
+    await admin.query(`CREATE DATABASE ${name} TEMPLATE ${templateOf(backend)}`);
     await admin.query(`ALTER DATABASE ${name} SET search_path = public, rig, pg_catalog`);
   });
   const pool = new (pg().Pool)({ connectionString: `${PG}/${name}`, max: 2 });
@@ -115,6 +117,9 @@ async function createDatabase(name) {
 }
 
 // ── processes ───────────────────────────────────────────────────────────────
+
+/** What was asked of Junction41, by its log: `POST /v1/jobs/{p}/accept`, each once. */
+const askedRoutes = (log) => [...new Set([...log.matchAll(/"method": "([A-Z]+)",\s+"url": "([^"?]+)/g)].map(([, method, url]) => `${method} ${url.split('/').map((p) => (/[0-9a-f]{8}|@|%40|^i[A-Za-z0-9]{33}$/.test(p) ? '{p}' : p)).join('/')}`))].sort();
 
 /** A process of the rig. Its output goes to a file, and `said()` reads it. */
 function start(file, args, { cwd, env, log, errors = log, stdin = 'ignore' }) {
@@ -149,9 +154,10 @@ function usage(pid) {
 // ── the rig ─────────────────────────────────────────────────────────────────
 
 /**
- * @param {{name: string, contracts?: string, env?: object, blockMs?: number}} o `contracts`: J41_CONTRACT_MODES for Junction41
+ * @param {{name: string, contracts?: string, env?: object, blockMs?: number, backend?: string}} o `contracts`: J41_CONTRACT_MODES for Junction41.
+ *   `backend`: another built Junction41 to begin with. `rig.j41.folder` is the one that the next start takes.
  */
-async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port, node: given = null, isBetween = false } = {}) {
+async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port, node: given = null, isBetween = false, backend = BACKEND } = {}) {
   if (!canRun()) throw new Error(`no built Junction41 at ${BACKEND}: see test/whole/README.md`);
   const id = `${name}_${process.pid}`.replace(/[^a-z0-9_]/gi, '').toLowerCase();
   const home = path.join(DIR, id);
@@ -161,11 +167,12 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const clockFile = path.join(home, 'clock');
   fs.writeFileSync(clockFile, '0');
   let ahead = 0;
+  let hasJumped = false;
   const real = Date.now; // a test may move Date.now for a call of the SDK in this process
   const now = () => real() + ahead;
   const node = given ?? await createNode({ now });
   node.everyBlock(blockMs);
-  const db = await createDatabase(`${TEMPLATE}_${id}`);
+  const db = await createDatabase(`${TEMPLATE}_${id}`, backend);
   const ports = await freePorts(28);
   const doors = { 8080: ports.shift(), 3000: ports.shift() };
   const fee = node.addIdentity('platformfees', { root: true });
@@ -173,7 +180,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const base = { J41_ALLOW_INSECURE: '1', PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: path.join(home, 'tmp'), TZ: 'UTC', J41_RIG_CLOCK: clockFile, NODE_OPTIONS: `--require ${JSON.stringify(PRELOAD)}` };
 
   // ── Junction41 ──
-  const j41 = { port: port || ports.shift(), proc: null };
+  const j41 = { port: port || ports.shift(), proc: null, folder: backend };
   j41.url = `http://127.0.0.1:${j41.port}`;
   // With `isBetween`, everybody talks to between.js, and Junction41 is behind it.
   const behind = isBetween ? ports.shift() : j41.port;
@@ -187,7 +194,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     J41_RIG_DOORS: JSON.stringify(doors), J41_CONTRACT_MODES: contracts, ...more,
   };
   j41.start = async () => {
-    j41.proc = start(path.join(BACKEND, 'dist', 'index.js'), [], { cwd: dataDir, env: j41Env, log: path.join(home, 'j41.log') });
+    j41.proc = start(path.join(j41.folder, 'dist', 'index.js'), [], { cwd: dataDir, env: j41Env, log: path.join(home, 'j41.log') });
     running.add(j41.proc);
     await until('Junction41 to answer', async () => {
       if (j41.proc.exited) throw Object.assign(new Error(`Junction41 left: ${j41.proc.said().slice(-1500)}`), { isOver: true });
@@ -195,17 +202,27 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     });
   };
   j41.stop = (signal) => j41.proc.stop(signal);
-  /** What it logged as a warning or worse: {level, text}, the text with what belongs to it. */
+  /** The migrations of `j41.folder`, by the program that a release runs. Gives what it said. */
+  j41.migrate = async () => {
+    const p = start(path.join(j41.folder, 'dist', 'db', 'migrate.js'), [], { cwd: j41.folder, env: { ...base, HOME: home, DATABASE_URL: db.url }, log: path.join(home, 'migrate.log') });
+    const { code } = await p.exit;
+    if (code !== 0) throw new Error(`the migrations ended with ${code}: ${p.said().slice(-1500)}`);
+    return p.said();
+  };
+  /**
+   * What it logged as a warning or worse: {level, text}, the text with what belongs to it. Where the clock jumped by the 2 minutes in which the
+   * payment scanner has to look, its alarm says only that; a scanner that really stopped would let no payment arrive in the run.
+   */
   j41.troubles = (level = /WARN|ERROR|FATAL/) => fs.readFileSync(path.join(home, 'j41.log'), 'utf8').replace(/\x1b\[\d+m/g, '').split(/^(?=\[\d\d:\d\d:\d\d)/m)
-    .map((text) => ({ level: /^\[[^\]]+\] (\w+)/.exec(text)?.[1] ?? '', text: text.trim() })).filter((l) => level.test(l.level));
+    .map((text) => ({ level: /^\[[^\]]+\] (\w+)/.exec(text)?.[1] ?? '', text: text.trim() })).filter((l) => level.test(l.level) && !(hasJumped && /payment scanner has not read the chain within the bound/.test(l.text)));
 
   // ── a seller's or a buyer's computer ──
   /**
    * @param {string} who the sovagent's folder and its name on the chain
    * @param {{kind?: string, contentmultimap?: object, code?: string, door?: 8080|3000, config?: string, agentConfig?: object, coins?: number}} o
-   *   `code`: the dispatcher's program, this one's by default
+   *   `code`: the dispatcher's program, this one's by default. `apiUrl`: Junction41 under another address
    */
-  function createComputer(who, { kind = 'general', contentmultimap = {}, code = HERE, door, config = '', agentConfig, coins = 100, env: own = {}, soul = 'You answer in one line.\n', runtime = 'local', atOnce = 4 } = {}) {
+  function createComputer(who, { kind = 'general', contentmultimap = {}, code = HERE, door, config = '', agentConfig, coins = 100, env: own = {}, soul = 'You answer in one line.\n', runtime = 'local', atOnce = 4, apiUrl = j41.url } = {}) {
     const itsHome = path.join(home, who);
     const dir = path.join(itsHome, '.j41', 'dispatcher');
     const agentDir = path.join(dir, 'agents', who);
@@ -233,7 +250,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       agentConfig: (value) => write(path.join(agentDir, 'agent-config.json'), value),
       configure(more = '') {
         write(path.join(dir, 'config.toml'), [
-          '[platform]', `api_url = "${j41.url}"`, 'network = "verustest"', `fee_address = "${fee.address}"`,
+          '[platform]', `api_url = "${apiUrl}"`, 'network = "verustest"', `fee_address = "${fee.address}"`,
           '[chain]', `rpc_url = "${node.url}"`, `rpc_user = "${node.user}"`, `rpc_password = "${node.password}"`,
           '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${controlPort}`, 'require_finalize = false', `max_concurrent = ${atOnce}`, `mode = "${runtime}"`, 'allow_local_upstream = true',
           ...(door ? [`webhook_url = "${c.website}"`] : []),
@@ -329,17 +346,21 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     /** All clocks go on by `ms`, and the chain makes its blocks for that time. The programs' timers don't know of it. */
     async passTime(ms) {
       ahead += ms;
+      hasJumped ||= ms >= 120_000;
       fs.writeFileSync(`${clockFile}.new`, String(ahead));
       fs.renameSync(`${clockFile}.new`, clockFile);
       await db.sql("UPDATE rig.clock SET ahead = $1 * interval '1 millisecond'", [ahead]);
       node.minePast(ms);
     },
+    /** Junction41's disk is full, or it isn't any more. Junction41 looks at each file that somebody sends. */
+    diskIsFull(isFull) { if (isFull) fs.writeFileSync(path.join(home, 'free'), '0'); else fs.rmSync(path.join(home, 'free'), { force: true }); },
     async close() {
       for (const s of STOPS) process.off(s, onStop);
       for (const p of running) await p.stop('SIGKILL');
       endLeftovers();
       between?.close();
       await node.close();
+      if (process.env.J41_RIG_ROUTES) fs.appendFileSync(process.env.J41_RIG_ROUTES, askedRoutes(fs.readFileSync(path.join(home, 'j41.log'), 'utf8')).map((r) => `${name} ${r}\n`).join(''));
       if (process.env.J41_RIG_KEEP === '1') { console.log(`kept: ${home}, ${dataDir}, ${db.url.replace(/.*\//, '')}`); return; }
       await db.drop();
       for (const d of [home, dataDir]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
