@@ -1,0 +1,77 @@
+'use strict';
+/** The buyer's `hire`, where a listing has a price in each of several currencies: the amount is held to the one in the hire's currency. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { scene, SELLER, JOB } = require('./helpers/pay-scene');
+
+const SCREEN = path.join(__dirname, 'fixtures', 'screen.js');
+
+const hire = (amount, ...more) => ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', String(amount), ...more];
+const usdt = (price) => ({ currency: 'USDT', price });
+const vrsc = (price, currency = 'VRSC') => ({ currency, price });
+/** Junction41 with this listing, whose `price` is its first one. */
+const listed = (s, list, { serviceType = 'agent', kind = 'agent' } = {}) => {
+  s.answers = ({ at, send }) => {
+    if (at === 'GET /v1/services/svc-1') { send(200, { data: { id: 'svc-1', serviceType, markupPct: 0, ...list[0], acceptedCurrencies: list } }); return true; }
+    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) { send(200, { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind, status: 'active' } }); return true; }
+    return false;
+  };
+};
+
+test('USDT 1 or VRSC 2: less than 2 VRSC orders nothing, 2 does, and the price shown is the one that counts', async (t) => {
+  const { s, run } = await scene(t);
+  listed(s, [usdt(1), vrsc(2)]);
+  const less = await run(hire(1));
+  assert.deepEqual([less.status, less.out.code, less.out.ordered, s.ordered.length], [1, 'LISTING_PRICE', false, 0]);
+  const { status, out, stdout } = await run(hire(2), { typed: 'y\n' });
+  assert.deepEqual([status, s.ordered.length, s.ordered[0]?.amount], [0, 1, 2], JSON.stringify(out));
+  assert.match(stdout, /Service: svc-1 .*listed=2 VRSCTEST/);
+});
+
+test('no clear price in the hire\'s currency: nothing is ordered, and it says why', async (t) => {
+  const { s, run } = await scene(t);
+  for (const [list, why] of [
+    [[usdt(1)], /names no price in VRSCTEST.*USDT/],
+    [[usdt(1), vrsc(0)], /none in VRSCTEST/],
+    [[vrsc(1), vrsc(2, 'VRSCTEST')], /more than one price/],
+  ]) {
+    listed(s, list);
+    const { status, out } = await run(hire(2));
+    assert.deepEqual([status, out.code, out.ordered, s.ordered.length], [1, 'CURRENCY_NOT_ACCEPTED', false, 0], JSON.stringify(list));
+    assert.match(out.message, why);
+  }
+});
+
+test('a model session: its price and its ceiling are the ones in the hire\'s currency', async (t) => {
+  const { s, run } = await scene(t);
+  const model = { serviceType: 'api-endpoint', kind: 'model' };
+  listed(s, [usdt(0.1), vrsc(2)], model);
+  const right = await run(hire(2));
+  assert.deepEqual([right.status, right.out.code, right.out.jobId, s.ordered.length], [0, 'HIRED', JOB, 1], 'it is twenty times the first price');
+  const dear = await run(hire(21));
+  assert.equal(dear.out.code, 'AMOUNT_EXCEEDS_SERVICE_PRICE');
+  listed(s, [usdt(0.1), vrsc(0)], model);
+  assert.equal((await run(hire(2))).out.code, 'CURRENCY_NOT_ACCEPTED');
+  assert.equal(s.ordered.length, 1);
+});
+
+test('the dashboard offers the amount in the coin that `hire` pays with, or none', async (t) => {
+  const { s, run } = await scene(t);
+  const offered = async (list, answers) => {
+    const row = { id: 'svc-1', name: 'a page', verusId: SELLER, kind: 'agent', serviceType: 'agent', status: 'active', hireable: true, ...list[0], acceptedCurrencies: list };
+    s.answers = ({ at, send }) => {
+      if (at === 'GET /v1/services' || /^GET \/v1\/(agents\/[^/]+\/services|services\/agent\/[^/]+)$/.test(at)) { send(200, { data: [row], meta: { total: 1 } }); return true; }
+      if (/^GET \/v1\/agents\/[^/]+$/.test(at)) { send(200, { data: { id: SELLER, name: 'shop', kind: 'agent' } }); return true; }
+      return false;
+    };
+    const { stdout, stderr } = await run(['hireScreen', '[]', JSON.stringify(answers)], { typed: '', program: SCREEN });
+    const line = stdout.split('\n').find((l) => l.startsWith('? Amount:'));
+    assert.ok(line, `${stdout}\n${stderr}`);
+    return line;
+  };
+  const browse = ['agent-1', 'browse', 'agent', '0', 'svc-1'];
+  assert.equal(await offered([usdt(1), vrsc(2)], browse), '? Amount: (2)');
+  assert.equal(await offered([usdt(1), vrsc(2)], ['agent-1', 'type', SELLER, 'svc-1']), '? Amount: (2)');
+  assert.equal(await offered([usdt(1)], browse), '? Amount: ()');
+});

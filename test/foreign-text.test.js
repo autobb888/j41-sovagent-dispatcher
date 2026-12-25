@@ -87,7 +87,7 @@ test('seal-chat --read: a message that only this machine can open', async (t) =>
 
 test('what a seller sets: the currency of a listing, and the place that an access or a rental names', async (t) => {
   const { s, run, home, url } = await scene(t);
-  const service = { id: 'svc-1', name: 'a page', agentName: 'shop', verusId: SELLER, serviceType: 'agent', price: 2, currency: `V${EVIL}`, hireable: true, status: 'active' };
+  const service = { id: 'svc-1', name: 'a page', agentName: 'shop', verusId: SELLER, serviceType: 'agent', price: 2, currency: `V${EVIL}`, acceptedCurrencies: [{ currency: `V${EVIL}`, price: 2 }, { currency: 'VRSCTEST', price: 2 }], hireable: true, status: 'active' };
   const seller = { id: SELLER, name: 'shop', qualifiedName: `shop@${EVIL}`, kind: 'agent', status: 'active', website: url };
   s.answers = ({ at, send }) => {
     if (at === 'GET /v1/services') send(200, { data: [{ ...service, sellerQualifiedName: seller.qualifiedName, qualifiedName: seller.qualifiedName }], meta: { total: 1 } });
@@ -100,17 +100,20 @@ test('what a seller sets: the currency of a listing, and the place that an acces
     return true;
   };
   saveAccessGrant(path.join(home, '.j41', 'dispatcher', 'agents'), 'agent-1', SELLER, { apiKey: '\u001b[2K-a-long-key-\u009b2J', endpointUrl: 'https://model.example/v1', expiresAt: `soon${EVIL}`, models: ['m'] });
-  for (const [args, says] of [
+  for (const [args, says, before] of [
     [['listings'], /svc-1/],
     [['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--description', 'x'], /Service: svc-1/],
     [['rental-access', 'agent-1', JOB, '--out', path.join(home, 'key')], /User: renter/],
     [['access', 'agent-1', SELLER], /expires {2}soon/],
+    [['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--description', 'x'], /names no price in VRSCTEST\. Its first price is 2 V/, () => service.acceptedCurrencies.pop()],
   ]) {
+    before?.();
     const { stdout, stderr } = await run(args, { typed: '' });
-    assert.match(stdout, says, `${args[0]}: ${stderr}`);
+    const shown = before ? stderr : stdout;
+    assert.match(shown, says, `${args[0]}: ${stderr}`);
     // eslint-disable-next-line no-control-regex
-    assert.doesNotMatch(stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/, args[0]);
-    assert.ok(!stdout.split('\n').some((line) => line.trimStart().startsWith(FALSE_LINE)), args[0]);
+    assert.doesNotMatch(shown, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/, args[0]);
+    assert.ok(!shown.split('\n').some((line) => line.trimStart().startsWith(FALSE_LINE)), args[0]);
   }
 });
 

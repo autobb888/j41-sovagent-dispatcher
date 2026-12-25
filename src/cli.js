@@ -3552,14 +3552,21 @@ program
         }
         serviceType = 'dataset';
       }
+      // What the listing asks in the currency of this hire. Its `price` is only the first of its prices. (Data has its own way.)
+      const { listingPriceIn, noPriceText } = require('./listing-price');
+      const asked = service && !datasetHire ? listingPriceIn(service, options.currency) : null;
+      const price = asked && asked.ok ? asked.price : (service ? service.price : null);
       const gate = assertHireAllowed({
         sellerKind,
         serviceType,
         serviceId: options.service || null,
-        price: service ? service.price : null,
+        price,
       });
       if (!gate.ok) {
         fail(gate.code, gate.message);
+      }
+      if (asked && !asked.ok) {
+        fail('CURRENCY_NOT_ACCEPTED', `Nothing was ordered: ${noPriceText(asked.why, options.currency)}. Its first price is ${untrusted(service.price, 40)} ${untrusted(service.currency, 60)}.`);
       }
       if (options.requestId !== undefined && !requests.isId(options.requestId)) fail('REQUEST_ID', '--request-id has 1 to 200 characters, without spaces. Nothing was ordered.');
       if (options.requestId !== undefined && datasetHire) fail('REQUEST_ID_NOT_USED', '--request-id isn\'t for data: the same question again finds the order that is there. Nothing was ordered.');
@@ -3617,12 +3624,12 @@ program
         const listed = assertPaysListing({
           serviceType: serviceType || service.serviceType || service.service_type,
           amount: options.amount,
-          listedPrice: service.price,
+          listedPrice: price,
         });
         if (!listed.ok) fail(listed.code, listed.message);
         const sessionType = serviceType || service.serviceType || service.service_type;
         if (sessionType === 'api-endpoint' || sellerKind === 'model') {
-          const cap = serviceAmountCeiling(service.price, listingMarkup(service));
+          const cap = serviceAmountCeiling(price, listingMarkup(service));
           if (cap && amount > cap.ceiling) {
             fail('AMOUNT_EXCEEDS_SERVICE_PRICE',
               `Amount ${amount} is above the session ceiling ${cap.ceiling}. One extension cannot buy more than that. A bigger window is another extension while the job is open.`);
@@ -3654,7 +3661,7 @@ program
       say(`\n  Buyer:  ${keys.identity} (${buyerAgentId})`);
       say(`  Seller: ${typed.ok ? shownIdentity(typed) : `${untrusted(listing.qualifiedName || listing.name || seller, 80)} (${untrusted(listed, 60)})`}  kind=${sellerKind || 'agent'}`);
       if (!typed.ok) say('  Who that is couldn\'t be checked with a Verus node now. That is done before the job is paid.');
-      if (service) say(`  Service: ${untrusted(service.id, 60)}  type=${untrusted(serviceType || 'agent', 40)}  listed=${untrusted(service.price, 40)} ${untrusted(service.currency, 60)}`);
+      if (service) say(`  Service: ${untrusted(service.id, 60)}  type=${untrusted(serviceType || 'agent', 40)}  listed=${untrusted(price, 40)} ${untrusted(asked ? options.currency : service.currency, 60)}`);
       if (datasetPlan) {
         const { printableText } = require('./hire.js');
         const title = datasetPlan.record.title ? `  ${printableText(datasetPlan.record.title, 80)}` : '';
@@ -9727,15 +9734,13 @@ program
         // names no job and keeps the first data agent's.
         getUnitPrice: unitPriceByAgent({
           dataAgents: () => state.agents.filter(isDataAgent),
-          async listedPrice(dataAgent) {
+          async listedPrice(dataAgent, currency) {
             const seller = await getAgentSession(state, dataAgent);
             const resp = await seller.client.getServices({
               verusId: dataAgent.iAddress || dataAgent.identity,
             });
-            const { pickDatasetService } = require('./hire.js');
             const listed = (resp && (resp.data || resp)) || [];
-            const picked = pickDatasetService(Array.isArray(listed) ? listed : []);
-            return picked && picked.price != null ? picked.price : null;
+            return require('./dataset-door').listedUnitPrice(Array.isArray(listed) ? listed : [], currency);
           },
         }),
       }));

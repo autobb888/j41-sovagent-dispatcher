@@ -341,6 +341,40 @@ test('primaryAddressesVia uses a keys answer only when it names the identity ask
   assert.equal(await via(keys())('russethire.agentplatform.vrsc@'), null);
 });
 
+test('a legacy dataset with a price in each of several currencies: a job is priced in its own', async () => {
+  const { listedUnitPrice, unitPriceByAgent } = require('../src/dataset-door');
+  const row = (price, currency, acceptedCurrencies, more) => ({ id: 's', serviceType: 'dataset', price, currency, acceptedCurrencies, ...more });
+  const both = [{ currency: 'USDT', price: 0.0001 }, { currency: 'VRSC', price: 0.0005 }];
+  assert.equal(listedUnitPrice([row(0.0001, 'USDT', both)], 'VRSCTEST'), 0.0005);
+  assert.equal(listedUnitPrice([row(0.0001, 'USDT', both)], null), 0.0005, 'a quote without a job is in the coin of the chain');
+  assert.equal(listedUnitPrice([row(0.0001, 'USDT', null)], 'VRSCTEST'), null);
+  assert.equal(listedUnitPrice([row(0.0001, 'VRSCTEST', null)], 'VRSC'), 0.0001);
+  assert.equal(listedUnitPrice([row(1, 'VRSC', null), row(2, 'VRSC', null)], 'VRSC'), null, 'which of the two isn\'t guessed, as before');
+
+  const asked = [];
+  const getUnitPrice = unitPriceByAgent({
+    dataAgents: () => [{ iAddress: 'iSellerA' }],
+    listedPrice: async (_agent, currency) => { asked.push(currency); return listedUnitPrice([row(0.0001, 'USDT', both)], currency); },
+  });
+  const doorWith = (current) => createOrchardDoor({
+    docPath, secret, getJob: async () => current, getUnitPrice,
+    verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
+    identityAddresses: async () => ['Rbuyer'],
+  });
+  // red + sweet is 2 rows, so 0.001 in VRSC. An older Junction41 recorded the first price with the job, in dollars.
+  for (const [amount, unitPrice, unitCurrency, expect] of [
+    ['0.0002', '0.0001', 'USDT', 'PAYMENT_SHORT'],
+    ['0.001', '0.0001', 'USDT', 2],
+    ['0.001', '0.0005', 'VRSCTEST', 2],
+    ['0.0002', undefined, undefined, 'PAYMENT_SHORT'],
+  ]) {
+    const door = doorWith(job({ sellerVerusId: 'iSellerA', currency: 'VRSCTEST', amount, datasetTerms: { ...job().datasetTerms, unitPrice, unitCurrency } }));
+    const rows = await door.rowsForToken((await openToken(door)).token, new URLSearchParams());
+    assert.equal(rows.error ?? rows.items.length, expect, `${amount} ${unitPrice} ${unitCurrency}`);
+  }
+  assert.deepEqual(asked, ['VRSCTEST', 'VRSCTEST', 'VRSCTEST']);
+});
+
 // Final fix wave (M-3, M-8): Junction41 records the unit price a job was hired at (datasetTerms.unitPrice); the legacy
 // door serves the job at it, not at the listing's price now.
 test('a legacy job carrying its hired unit price is served at it, whatever the listing says now', async () => {

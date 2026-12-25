@@ -2426,6 +2426,7 @@ async function hireScreen(inquirer) {
           serviceType: prePickedService.serviceType,
           price: prePickedService.price,
           currency: prePickedService.currency,
+          acceptedCurrencies: prePickedService.acceptedCurrencies,
           description: prePickedService.name,
         }];
       } else {
@@ -2473,7 +2474,9 @@ async function hireScreen(inquirer) {
   }
 
   const picked = services.find(s => s.id === serviceId);
-  const defaultAmt = picked && picked.price != null ? String(picked.price) : '';
+  // `hire` pays in the coin of the chain, and a listing's first price may be in another currency.
+  const asked = picked && picked.price != null ? require('./listing-price').listingPriceIn(picked) : null;
+  const defaultAmt = asked && asked.ok ? String(asked.price) : '';
   const { amount } = await promptWithEsc(inquirer, [{ type: 'input', name: 'amount', message: 'Amount:', default: defaultAmt }]);
   const { description } = await promptWithEsc(inquirer, [{ type: 'input', name: 'description', message: 'Description:', default: untrusted(picked?.description, 2000) || 'Hire from dispatcher TUI' }]);
   const { pay } = await promptWithEsc(inquirer, [{

@@ -42,6 +42,9 @@
 - `J41_PUBLIC_URL`, `J41_PLATFORM_IADDRESS` and `J41_PLATFORM_SIGNER` count for the job containers as well: a worker signs in by itself.
 - **`hire --pay --yes` asks the spend limits before it orders.** What they refuse now makes no job ("No job was made."). If the last payment of the hour
   goes while the job is being ordered, the answer says that it is created and not paid, and how to pay it.
+- **A listing with a price in each of several currencies: the one in the hire's own counts**, for the seller and for the buyer. Only the
+  first of them was looked at. A hire in a currency in which the listing has no price, or two different ones, isn't taken
+  automatically (`LISTING_CURRENCY`), and `hire` doesn't order it (`CURRENCY_NOT_ACCEPTED`).
 - **`job-chat` says of every message whether it was sent.** `sent` is `true`, `false`, or `"unknown"` with the code `JOB_CHAT_UNKNOWN`
   when Junction41 gave no answer. A chat that can't be read for a moment no longer ends `--wait`. The same message again after an unknown
   one is no second message, and needs no number: it is looked for in the chat first, and a worker of this version answers the same signed line once.

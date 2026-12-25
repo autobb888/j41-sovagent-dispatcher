@@ -284,6 +284,7 @@ function listingRowFromService(s) {
     serviceType,
     price: s.price,
     currency: s.currency || null,
+    acceptedCurrencies: Array.isArray(s.acceptedCurrencies) ? s.acceptedCurrencies : null, // its prices; `price` is the first
     name: s.name || null,
     takesSealedHires: typeof s.takesSealedHires === 'boolean' ? s.takesSealedHires : null, // Junction41's word: `hire` asks the chain
   };

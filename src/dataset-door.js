@@ -20,14 +20,15 @@ const crypto = require('crypto');
 const readline = require('readline');
 const { normalizeDatasetTerms, datasetTermsHash } = require('./dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
-const { quoteDataset, paymentCoversQuote } = require('./dataset-price');
+const { quoteDataset, paymentCoversQuote, sameCurrency } = require('./dataset-price');
+const { listingPriceIn } = require('./listing-price');
 const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { catalogRecords, sayUnreadable, publishedCopy, readEdition } = require('./dataset-editions');
 const { createQuestionCounts } = require('./dataset-question-count');
 const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
-const { keysAnswerNames } = require('./hire');
+const { keysAnswerNames, pickDatasetService } = require('./hire');
 const { classifyJobPayment, watchUnpaid } = require('./payment-signal');
 
 function windowExpiresMs(job) {
@@ -62,11 +63,12 @@ function termsFromJob(job) {
 /**
  * Final fix wave (M-8): the per-row price Junction41 recorded when the job was hired (datasetTerms.unitPrice: the listing's),
  * or null for a job hired before it was recorded. A paid job is served at it, so a price change after the hire never makes it
- * short.
+ * short. A price in another currency than the job's isn't the job's: an older Junction41 recorded the listing's first one.
  */
 function hiredPrice(job) {
   const t = job && job.datasetTerms;
-  return !t || typeof t !== 'object' || t.unitPrice == null || t.unitPrice === '' ? null : String(t.unitPrice);
+  if (!t || typeof t !== 'object' || t.unitPrice == null || t.unitPrice === '') return null;
+  return t.unitCurrency && !sameCurrency(t.unitCurrency, job.currency || 'VRSC') ? null : String(t.unitPrice);
 }
 
 function idKey(value) {
@@ -309,10 +311,17 @@ async function scanned(scan) {
 /** The copy that a record of the catalog names, or NO_COPY. */
 const copyOf = (seller, record) => scanned(() => publishedCopy(seller.agentDir, record) || NO_COPY);
 
+/** What a row costs in this currency (none named: the coin of the chain) by the seller's one dataset listing on Junction41, or null. */
+function listedUnitPrice(services, currency) {
+  const picked = pickDatasetService(services);
+  const asked = picked ? listingPriceIn(picked, currency) : null;
+  return asked && asked.ok ? asked.price : null;
+}
+
 /**
  * getUnitPrice for a door over many data agents (fix round 1, M3): a job is priced at ITS seller's listed per-row
  * price (the data agent whose i-address is the job's seller; none, no price); the anonymous legacy quote names no
- * job, so it keeps the first data agent's price, as before.
+ * job, so it keeps the first data agent's price, as before. `listedPrice(agent, currency)`: in the job's currency.
  */
 function unitPriceByAgent({ dataAgents, listedPrice }) {
   return async function getUnitPrice({ job, seller } = {}) {
@@ -324,7 +333,7 @@ function unitPriceByAgent({ dataAgents, listedPrice }) {
       : list[0];
     if (!agent) return null;
     try {
-      return await listedPrice(agent);
+      return await listedPrice(agent, job ? job.currency : null);
     } catch {
       return null;
     }
@@ -763,6 +772,7 @@ function createOrchardDoor({
 
 module.exports = {
   createOrchardDoor,
+  listedUnitPrice,
   unitPriceByAgent,
   primaryAddressesVia,
   createScanGate,
