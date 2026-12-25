@@ -60,6 +60,25 @@ function decodeIdentityScriptHex(scriptHex) {
   }
 }
 
+/**
+ * The identity in the output that Junction41 gives for the next write, or a refusal if it isn't the one that is meant. One key can
+ * own several, and the name beside the output comes with the same answer: which one is ours, only `iAddress` says, which is known
+ * here. Without it (a sovagent that has just been registered) the parent has to be there too.
+ */
+function identityToWrite(identityData, iAddress) {
+  const spent = decodeIdentityScriptHex(identityData && identityData.prevOutput && identityData.prevOutput.scriptHex);
+  const found = spent.getIdentityAddress();
+  if (iAddress && iAddress !== found) {
+    throw refuse(`Junction41 gave the output of the identity ${found}, and this one is ${iAddress}. Nothing was written.`);
+  }
+  const { name, parent } = spent.toJson();
+  const named = identityData.identity || {};
+  if (named.name !== name || (named.parent !== parent && (named.parent || !iAddress))) {
+    throw refuse(`What Junction41 says of the identity and the output it gave (of ${found}) do not match. Nothing was written.`);
+  }
+  return spent;
+}
+
 function networkOf(network) {
   return network === 'verustest' ? utxolib.networks.verustest : utxolib.networks.verus;
 }
@@ -194,10 +213,10 @@ function assertIdentityCarried(prev, next, { ownedKeys, movedOn, revocationautho
 /**
  * The guard for a signed transaction built elsewhere: decode the identity being spent and the one being written, and
  * refuse unless only `vdxfAdditions`' keys (and the given authorities) differ, under the names that the identity has. With
- * `clearContentmultimap`: unless it is a move of our old keys to their new names and nothing else.
+ * `clearContentmultimap`: unless it is a move of our old keys to their new names and nothing else. `iAddress`: as for the builder.
  */
-function verifyIdentityWrite({ identityData, txHex, vdxfAdditions, network, revocationauthority, recoveryauthority, clearContentmultimap = false }) {
-  const prev = decodeIdentityScriptHex(identityData && identityData.prevOutput && identityData.prevOutput.scriptHex);
+function verifyIdentityWrite({ identityData, iAddress, txHex, vdxfAdditions, network, revocationauthority, recoveryauthority, clearContentmultimap = false }) {
+  const prev = identityToWrite(identityData, iAddress);
   const next = identityInTx(txHex, network);
   if (clearContentmultimap) {
     assertIdentityCarried(prev, next, { movedOn: network });
@@ -225,7 +244,8 @@ function selectUtxos(utxos, target, network) {
 
 /**
  * Same parameters and result as the SDK's buildIdentityUpdateTx (a signed raw tx hex). Builds from the spent identity
- * output's bytes, replaces only the keys in `vdxfAdditions`, and runs the guard on the signed tx.
+ * output's bytes, replaces only the keys in `vdxfAdditions`, and runs the guard on the signed tx. `iAddress` is that of the
+ * identity to write: the output of another one is refused.
  *
  * `vdxfAdditions` can have a key under either name: it is written under the one that the identity uses. `firstNames` ('new' or
  * 'before') counts for an identity that has none of our keys yet. `clearContentmultimap` does one thing here and nothing else:
@@ -234,7 +254,7 @@ function selectUtxos(utxos, target, network) {
  */
 function buildIdentityUpdateTx(params) {
   const {
-    wif, identityData, utxos, network = 'verustest', firstNames = 'before',
+    wif, identityData, iAddress, utxos, network = 'verustest', firstNames = 'before',
     revocationauthority, recoveryauthority, clearContentmultimap = false,
   } = params || {};
   const given = (params && params.vdxfAdditions) || {};
@@ -244,13 +264,9 @@ function buildIdentityUpdateTx(params) {
   if (!Array.isArray(utxos) || utxos.length === 0) {
     throw new Error('At least one UTXO is required to fund the transaction fee');
   }
-  const prev = decodeIdentityScriptHex(identityData.prevOutput.scriptHex);
+  const prev = identityToWrite(identityData, iAddress);
   const prevJson = prev.toJson();
-  // The JSON J41 returned must describe the same identity as the output it names.
-  const named = identityData.identity || {};
-  if ((named.name && named.name !== prevJson.name) || (named.parent && named.parent !== prevJson.parent)) {
-    throw refuse('The identity data and the output it names do not match, so nothing is written.');
-  }
+  const named = identityData.identity;
 
   const held = prevJson.contentmultimap || {};
   const vdxfAdditions = clearContentmultimap ? given : inNamesOf(given, held, { network, first: firstNames });

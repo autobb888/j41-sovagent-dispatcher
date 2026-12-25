@@ -27,9 +27,9 @@ function lightKey({ id, wif, network, iAddress, identity, newNames = async () =>
     id,
     iAddress,
     identity,
-    /** The guarded builder: it refuses an update that would change what the write doesn't own. */
+    /** The guarded builder: it refuses an update that would change what the write doesn't own, or another identity of this key. */
     buildIdentityUpdate: async (p) => identityUpdate.buildIdentityUpdateTx({
-      ...p, wif, network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form,
+      ...p, iAddress: p.iAddress ?? iAddress, wif, network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form,
     }),
     /** Signs the transparent inputs of a payment to our own z-address: { ok, hex } or { ok: false, code, message }. */
     signShieldedInputs: async ({ hex, prevouts }) => saplingSign.signTransparentInputs({ hex, prevouts, wif, networkName: network }),

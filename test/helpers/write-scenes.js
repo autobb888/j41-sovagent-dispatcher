@@ -24,7 +24,7 @@ const { keyOf } = require('./key-of');
 const g = require('./signing-goldens');
 const { identityOfTx, realIdentityData, utxosFor } = require('./real-identity');
 
-const ME = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg';
+const ME = 'iKMJPS92zhgrS5Zia5CigCFcRdDxFjqJCY'; // `golden`, as it stands in junction41()
 const TIP = 1371134;
 const LISTING = { name: 'Code review', description: 'Reads your code.', category: 'development', turnaround: '1 hour', status: 'active', serviceType: 'agent', pricing: [{ currency: 'VRSCTEST', amount: '1.5' }] };
 const MODEL = { name: 'duskseek', description: 'A model.', status: 'active', serviceType: 'api-endpoint', pricing: [{ currency: 'VRSCTEST', amount: '0.1' }] };
@@ -96,15 +96,21 @@ const scenes = {
 };
 const WRITES = Object.keys(scenes);
 
-/** Runs one, with the golden key or another handle, on that content: { sent: what was broadcast, answer: what the function gave, or { threw } }. */
-async function write(kind, key = keyOf({ wif: g.goldenWif() }), content = HELD) {
+/**
+ * Runs one, with the golden key or another handle, on that content: { sent: what was broadcast, answer: what the function gave, or { threw } }.
+ * `answers`: what Junction41 says of the identity, made from the truth.
+ */
+async function write(kind, key = keyOf({ wif: g.goldenWif() }), content = HELD, answers = (data) => data) {
   const sent = [];
   const said = { log: console.log, warn: console.warn };
   const sold = process.env.J41_CONTRACT_MODES;
   console.log = console.warn = () => {};
   process.env.J41_CONTRACT_MODES = 'pass';
+  const client = junction41(sent, content);
+  const { getIdentityRaw } = client;
+  client.getIdentityRaw = async () => ({ data: answers((await getIdentityRaw()).data) });
   try {
-    const answer = await scenes[kind]({ client: junction41(sent, content), key, verusId: ME, expiryForIdentity: (tip) => tip + 200 }).catch((e) => ({ threw: e }));
+    const answer = await scenes[kind]({ client, key, verusId: ME, expiryForIdentity: (tip) => tip + 200 }).catch((e) => ({ threw: e }));
     return { sent, answer };
   } finally {
     Object.assign(console, said);

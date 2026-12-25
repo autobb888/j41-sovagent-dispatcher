@@ -254,6 +254,15 @@ test('what keeps it from sending: no feature, an older dispatcher, a write on it
     assert.match(m.text(), why);
     assert.deepEqual([chain.sent, m.held, m.stamps, fs.existsSync(m.note)], [[], 0, [], false], String(why));
   }
+  // Junction41 gives the output of another identity of the same key: the handle refuses it, and so does the look at what another builder made.
+  const agent = { id: 'maple', identity: 'maple.agentplatform@', iAddress: FOREIGN };
+  for (const key of [keyOf({ ...mine, iAddress: FOREIGN }), keyOf({ ...mine, iAddress: FOREIGN }, { buildIdentityUpdate: (p) => keyOf(mine).buildIdentityUpdate(p) })]) {
+    const chain = chainOf();
+    const m = machine(t, chain);
+    assert.equal(await m.run({ agents: [{ ...agent, key }] }), false);
+    assert.match(m.text(), new RegExp(`this one is ${FOREIGN}\\. Nothing was written`));
+    assert.deepEqual([chain.sent, m.held, m.stamps, fs.existsSync(m.note)], [[], 0, [], false]);
+  }
   const full = chainOf({ [oldReview]: Array.from({ length: 60 }, (_, i) => makeSubDD(oldReview, JSON.stringify({ i, x: 'x'.repeat(20) }))) });
   const m = machine(t, full);
   assert.equal(await m.run(), false);

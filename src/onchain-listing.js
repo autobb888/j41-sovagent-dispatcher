@@ -747,7 +747,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   // The guard (Task 3 review I-1): decode the identity being spent and the one just built, and refuse to broadcast
   // unless everything this write does not own (the private address, primaries, authorities, flags, timelock, every
   // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
-  verifyIdentityWrite({ identityData, txHex: rawhex, vdxfAdditions, network: key.network });
+  verifyIdentityWrite({ identityData, iAddress: key.iAddress, txHex: rawhex, vdxfAdditions, network: key.network });
   const txResult = await client.broadcast(rawhex);
   const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
   return { written: true, txid, planned };

@@ -57,7 +57,7 @@ test('a handle gives the stored bytes', async (t) => {
 });
 
 test('a handle\'s identity update is the guarded one: it carries the private address, and never clears', async (t) => {
-  const key = world(t, { a: { wif: WIF, ...PUBLIC } }).door.key('a');
+  const key = world(t, { a: { wif: WIF, ...PUBLIC, iAddress: 'i4ATRRDFb3Ucrz72vEcxgWcg61wFUQv7MZ' } }).door.key('a'); // `tester`, below
   const privateaddress = randomZAddress();
   const params = { identityData: realIdentityData({}, key, { privateaddress }), utxos: utxosFor(key).utxos, vdxfAdditions: {}, expiryHeight: 200 };
   assert.equal(identityOfTx(await key.buildIdentityUpdate(params)).privateaddress, privateaddress);

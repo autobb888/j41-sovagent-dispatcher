@@ -192,7 +192,7 @@ async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
       const { blockHeight } = await client.getChainInfo();
       const move = { identityData: data, vdxfAdditions: plan.content, clearContentmultimap: true };
       const rawhex = await agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(blockHeight) });
-      verifyIdentityWrite({ ...move, txHex: rawhex, network });
+      verifyIdentityWrite({ ...move, iAddress: agent.key.iAddress, txHex: rawhex, network });
       const note = { txid: Transaction.fromHex(rawhex, networks[network]).getId(), spends, at: now(), rawhex };
       require('./disk-files').replace(noteOf(dir), JSON.stringify(note, null, 2));
       coins.stamp({ txid: note.txid, at: note.at, kind: 'keys-move' });

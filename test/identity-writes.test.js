@@ -8,6 +8,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const idUpdate = require('../src/identity-update');
+const { newAgent } = require('../src/signer/session');
 const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { keyOf } = require('./helpers/key-of');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
@@ -52,7 +53,48 @@ test('a handle that would change what the write does not own is refused by the w
     const { sent, answer } = await write(kind, key);
     assert.deepEqual(sent, [], kind);
     assert.match(JSON.stringify([answer, String(answer.threw)]), /would change what it does not own/, kind);
+    const elsewhere = await write(kind, keyOf({ wif: g.goldenWif(), iAddress: 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad' }, { buildIdentityUpdate: (p) => golden().buildIdentityUpdate(p) }));
+    assert.deepEqual(elsewhere.sent, [], kind);
+    assert.match(JSON.stringify([elsewhere.answer, String(elsewhere.answer.threw)]), /this one is iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad/, kind);
   }
+});
+
+test('one key on two identities: only the one that the handle is for is written, also when Junction41 leaves out the name', async () => {
+  const idOf = (name) => idUpdate.decodeIdentityScriptHex(realIdentityData({}, { address: g.GOLDEN_ADDRESS }, { name }).prevOutput.scriptHex).getIdentityAddress();
+  const says = (change) => (data) => { change(data.identity); return data; };
+  const lies = {
+    'names it rightly': says(() => {}), 'names ours': says((i) => { i.name = 'my-other-one'; }),
+    'no name': says((i) => { delete i.name; }), 'no parent': says((i) => { delete i.parent; }), 'no name and no parent': says((i) => { delete i.name; delete i.parent; }),
+  };
+  for (const { kind, sent } of g.readGoldens().writes) {
+    for (const [lie, answers] of Object.entries(lies)) {
+      const other = await write(kind, keyOf({ wif: g.goldenWif(), iAddress: idOf('my-other-one') }), undefined, answers);
+      assert.deepEqual(other.sent, [], `${kind}, ${lie}: the output is of the other identity`);
+      assert.match(JSON.stringify([other.answer, String(other.answer.threw)]), new RegExp(idOf('golden')), 'and says which one it is');
+      if (lie === 'names it rightly') continue;
+      assert.deepEqual((await write(kind, golden(), undefined, answers)).sent, [], `${kind}, ${lie}: nobody knows whose it is`);
+    }
+    assert.deepEqual((await write(kind, keyOf({ wif: g.goldenWif(), iAddress: idOf('golden') }))).sent, sent, `${kind}: its own identity`);
+  }
+});
+
+test('the SDK\'s own writes and a transaction that was built elsewhere: the other identity of the key is refused too', async () => {
+  const mine = testKey();
+  const data = realIdentityData({ [STATUS]: [makeSubDD(STATUS, 'active')] }, mine, { name: 'my-other-one' });
+  delete data.identity.name;
+  const iAddress = idUpdate.decodeIdentityScriptHex(realIdentityData({}, mine).prevOutput.scriptHex).getIdentityAddress();
+  const sent = [];
+  const agent = newAgent(keyOf({ ...mine, iAddress }), { apiUrl: 'https://j41.invalid' });
+  Object.assign(agent, { login: async () => {}, _client: { getIdentityRaw: async () => ({ data }), getUtxos: async () => utxosFor(mine), getChainInfo: async () => ({ blockHeight: 10 }), refreshAgent: async () => ({}), broadcast: async (hex) => { sent.push(hex); return { txid: 'ab'.repeat(32) }; } } });
+  await agent.setOnChainStatus('inactive').catch((e) => e);
+  assert.deepEqual(sent, []);
+
+  const named = realIdentityData({ [STATUS]: [makeSubDD(STATUS, 'active')] }, mine, { name: 'my-other-one' });
+  const vdxfAdditions = { [STATUS]: [makeSubDD(STATUS, 'inactive')] };
+  const built = { identityData: named, vdxfAdditions, network: 'verustest' };
+  const txHex = await keyOf(mine).buildIdentityUpdate({ identityData: named, utxos: utxosFor(mine).utxos, vdxfAdditions, expiryHeight: 200 });
+  assert.doesNotThrow(() => idUpdate.verifyIdentityWrite({ ...built, txHex }));
+  assert.throws(() => idUpdate.verifyIdentityWrite({ ...built, txHex, iAddress }), { code: 'IDENTITY_WRITE_REFUSED' });
 });
 
 test('the guard still refuses', async () => {

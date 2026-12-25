@@ -519,7 +519,7 @@ async function publishDatasets({
   let written;
   try {
     written = await writeIdentityUpdate({
-      client: io, key: { network: key.network, buildIdentityUpdate: checkedBuilder }, plan, expiryForIdentity,
+      client: io, key: { network: key.network, iAddress: key.iAddress, buildIdentityUpdate: checkedBuilder }, plan, expiryForIdentity,
     });
   } catch (e) {
     if (attempted) {
