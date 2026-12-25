@@ -39,6 +39,8 @@ COPY src/sovguard-context.js ./
 COPY src/job-agent.js ./
 # Finished-job zip. job-agent.js requires this when it delivers.
 COPY src/delivery-package.js ./
+# Its upload, where Junction41 has no room for it.
+COPY src/delivery-upload.js ./
 # Labour seal. seal-package.js loads the vendored encrypt bundle and
 # verus-primitives.js, which takes Verus' library out of the SDK.
 COPY src/seal-package.js ./

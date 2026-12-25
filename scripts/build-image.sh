@@ -38,6 +38,7 @@ cp "$DISPATCHER_DIR/package.docker.json" .build-temp/package.docker.json
 cp "$DISPATCHER_DIR/src/job-agent.js" .build-temp/src/
 # Finished-job zip. Required when the worker delivers, not at process start.
 cp "$DISPATCHER_DIR/src/delivery-package.js" .build-temp/src/
+cp "$DISPATCHER_DIR/src/delivery-upload.js" .build-temp/src/
 # Labour seal. The image recipe must copy these or the worker cannot encrypt.
 mkdir -p .build-temp/src/vendor/veruszsupportlib
 cp "$DISPATCHER_DIR/src/seal-package.js" .build-temp/src/
