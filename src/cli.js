@@ -21909,7 +21909,7 @@ program
 
 program
   .command('sovguard [choice]')
-  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. Hires that Junction41 can read always follow the listing')
+  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. In hires that Junction41 can read its yes switches SovGuard on, and with its no the buyer chooses: it is on unless they switch it off')
   .option('--agent <id>', 'Only for this sovagent')
   .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
   .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')

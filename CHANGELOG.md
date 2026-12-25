@@ -17,9 +17,9 @@
   buy, and `[sovguard]` in `config.toml` has it. It reads what comes in to you before a model, a person or a disk gets it. What it stops, a file
   that it isn't sure about, and what is too large for it is held back until you let it through; while it doesn't answer, all waits. Nothing
   chosen: it is on only where your sovagent's own listing on the chain says yes, and then for what you sell and for what you buy. A no, or no
-  listing, is off. `sovguard` without an argument says for each side whether it is on, and why. `setup` asks somebody who has no listing once, at a
-  terminal, once Junction41's runs. It doesn't yet for sealed hires, so whoever says yes to it chooses `off` or their own until then
-  (`SOVGUARD_NOT_THERE`). `--other-side not-junction41` takes and orders no hire with a side that uses Junction41's. Hires that Junction41
+  listing, is off. `sovguard` without an argument says for each side whether it is on, and why. `setup <agent-id> <identity-name>` asks somebody
+  who has no listing once, at a terminal, once Junction41's runs; the guided `setup` without arguments doesn't ask. Junction41's doesn't run yet for
+  sealed hires, so whoever says yes to it chooses `off` or their own until then (`SOVGUARD_NOT_THERE`). `--other-side not-junction41` takes and orders no hire with a side that uses Junction41's. Hires that Junction41
   can read, data sales and access contracts have settings of their own, as before: one of your own leaves the listing's `sovguard` as it is, so
   Junction41's goes on checking the hires that it can read. A file of a kind that SovGuard can't look into, like a picture, is held back;
   `--other-kinds pass` lets it go on, called "not checked". See the README.

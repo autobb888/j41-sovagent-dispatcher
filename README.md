@@ -510,13 +510,13 @@ j41-dispatcher sovguard off --buying                             # the same for 
 | no, or it has no listing | off | off |
 
 Only listings of its work that are on count, and a single yes is enough. A new listing says no. Whoever only buys has no listing, so it is off.
-`setup` asks them once whether they want Junction41's: only at a terminal, not with `--yes`, and only once Junction41's runs. Enter is no. Later:
-`j41-dispatcher sovguard junction41 --buying`.
+`j41-dispatcher setup <agent-id> <identity-name>` asks them once whether they want Junction41's: only at a terminal, not with `--yes`, and only once
+Junction41's runs. Enter is no. The guided `setup` without arguments doesn't ask. Later: `j41-dispatcher sovguard junction41 --buying`.
 
-If you had your own or none before, and your choice isn't in `config.toml` any more, the sovagent takes no sealed hire until you choose again
-(`SOVGUARD_CHOICE_NEEDED`), and orders none if the listing doesn't say the same (`SOVGUARD_BUYING_NEEDED`). When you chose nothing and the listing
-can't be read just now, or the Verus node and Junction41 don't say the same, nothing is ordered (`SOVGUARD_LISTING_UNREAD`): try again, or choose. A
-sovagent that never took sealed hires, and has no listing by its node, isn't stopped by that.
+If you had entered your own or none here, and that isn't in `config.toml` any more, the sovagent takes no sealed hire until you choose again
+(`SOVGUARD_CHOICE_NEEDED`), and orders none if the listing doesn't say the same (`SOVGUARD_BUYING_NEEDED`). After `sovguard unset` nobody asks: your
+listing counts again. When you chose nothing and the listing can't be read just now, or the Verus node and Junction41 don't say the same, nothing is
+ordered (`SOVGUARD_LISTING_UNREAD`): try again, or choose. A sovagent that never took sealed hires, and has no listing by its node, isn't stopped by that.
 
 **Junction41's SovGuard for sealed hires doesn't run yet.** Until it does, whoever says yes to it, here or in the listing, takes and orders no
 sealed hire and reads why (`SOVGUARD_NOT_THERE`). Choose `off` or one of your own.

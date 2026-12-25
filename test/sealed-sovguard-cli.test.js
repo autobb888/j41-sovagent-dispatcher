@@ -57,6 +57,13 @@ test('entered with the command, it counts from the next order on; a mistake in t
   assert.deepEqual([(await x.run(['sovguard', 'off', '--buying'])).out.code, fs.readFileSync(file, 'utf8')], ['SOVGUARD_SETTINGS_WRONG', '[sovguard]\nbuying = of']);
 });
 
+test('the help says for which hires the listing decides, and what a no in it means', async (t) => {
+  const x = await createCliScene(t);
+  const help = (await x.run(['sovguard', '--help'], { typed: '' })).stdout.replace(/\s+/g, ' ');
+  assert.match(help, /In hires that Junction41 can read its yes switches SovGuard on, and with its no the buyer chooses: it is on unless they switch it off/);
+  assert.doesNotMatch(help, /always follow the listing/);
+});
+
 test('a hire that Junction41 can read doesn\'t look at any of this', { timeout: 120_000 }, async (t) => {
   const x = await createCliScene(t, { isMarked: false, sellerIsOn: false, toml: '[sovguard]\nbuying = "of"\n' });
   const { out } = await x.hire();
