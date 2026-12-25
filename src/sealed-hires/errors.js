@@ -145,6 +145,7 @@ const SENTENCES = {
   FILES_FULL: 'Each side of a hire can send at most 50 files, and there is a limit for all of them together. This one doesn\'t fit any more, and nothing was sent to the other side',
   STORAGE_ALLOWANCE: 'Your files in sealed hires take up all the room that they may have at Junction41. Files go there some days after their hire has ended',
   STORAGE_FULL: 'Junction41 has no room for files just now. They wait here, and are tried again by themselves',
+  HIRE_FILES_LATE: 'Junction41 didn\'t take the files of this work in time, so they stay here, and the work goes to the buyer without them',
   HIRE_FILES_TOO_MANY: 'The names of these files don\'t fit into one message. Pack the files into one, or give them shorter names. Nothing was sent to the other side',
   HIRE_NOT_PAID: 'Files go once the hire is paid. Until then they wait here, and a running dispatcher (j41-dispatcher start) sends them by itself after that',
   JOB_CLOSED: 'This hire is over, so no more files are taken for it',

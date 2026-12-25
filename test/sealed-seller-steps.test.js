@@ -184,6 +184,39 @@ test('Junction41 has no room for this sovagent\'s files: a delivery waits for it
   assert.deepEqual([h.job.status, h.job.deliveries], ['delivered', 1]);
 });
 
+// A hire of ten hours. In a rework after a dispute its end is long past, and Junction41 closes it no more: then the wait itself has an end.
+for (const { what, status, begins, waitsAt, goesAt } of [
+  { what: 'before the hire ends', status: null, begins: 401, waitsAt: 560, goesAt: 566 },
+  { what: 'in a rework after six hours, whatever the old end was', status: 'rework', begins: 700, waitsAt: 1059, goesAt: 1061 },
+]) {
+  test(`Junction41's disk stays full: the text of a delivery goes ${what}`, async (t) => {
+    const s = await createSellerScene(t);
+    const h = await s.hired();
+    const start = s.clock.at;
+    const endsAt = new Date(start + 600 * MIN).toISOString();
+    s.j41.lie.view = (v, { isWhole }) => ({ ...v, status: status ?? v.status, ...(isWhole ? { session: { ...v.session, endsAt } } : {}) });
+    const at = (minute) => s.pass(start + minute * MIN - s.clock.at);
+    at(begins - 1);
+    s.j41.event(h.job.id, 'junction41', 'sovguard_away');
+    await s.program.poll();
+    await s.program.poll();
+    const file = path.join(s.root, 'result.txt');
+    fs.writeFileSync(file, 'the result');
+    const o = { text: 'Here it is.', files: [{ path: file, name: 'result.txt', type: 'text/plain' }] };
+    s.j41.lie.answer = ({ method, path: p, stage }) => stage === 'before' && method === 'POST' && p.endsWith('/sealed-files') && { status: 503, code: 'STORAGE_FULL', retryAfter: 300 };
+    for (const minute of [begins, waitsAt]) {
+      at(minute);
+      const is = await s.worker.desk.deliver(o);
+      assert.deepEqual([is.isDone, is.why, is.laterMs], [false, 'STORAGE_FULL', 300_000], `minute ${minute}`);
+    }
+    at(goesAt);
+    await assert.rejects(s.worker.desk.deliver(o), { code: 'HIRE_FILES_LATE', why: 'STORAGE_FULL' });
+    s.j41.lie.view = null;
+    assert.equal((await s.worker.desk.deliver({ text: 'Here it is, without its files.', files: [], isInstead: true })).isDone, true);
+    assert.deepEqual([h.job.status, h.job.deliveries], ['delivered', 1]);
+  });
+}
+
 test('sent back: only the buyer\'s own message about this delivery makes a new round', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();

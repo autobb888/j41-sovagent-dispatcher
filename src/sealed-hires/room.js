@@ -7,6 +7,10 @@ const { HIRE_FILES_MAX } = require('@junction41/sovagent-sdk/dist/sealed-hire/in
 
 /** A delivery stops waiting for room so long before its hire ends. The longest wait between two tries is shorter (seller.js). */
 const BEFORE_END_MS = 35 * 60_000;
+/** Every other reason may be gone at the next try. Junction41 closes a hire 10 minutes after its end, and a worker's delivery is tried at least every 5 (worker-way.js). */
+const AFTER_END_MS = 3 * 60_000;
+/** So long a delivery waits in all, also where nothing closes the hire: as in a hire that Junction41 can read (job-agent.js). */
+const LONGEST_MS = 6 * 3600_000;
 
 const isBytes = (v) => Number.isFinite(v) && v >= 0;
 const mb = (bytes) => { const n = bytes / 1024 ** 2; return `${n < 9.95 ? n.toFixed(1) : Math.round(n)} MB`; };
@@ -32,15 +36,27 @@ function sentenceFor(code, room) {
   return undefined;
 }
 
-/** For the other side, under a text that goes without its files. Nothing about how much the sender has elsewhere. */
-function missingFor(code, room) {
+/** For the other side, under a text that goes without its files. Nothing about how much the sender has elsewhere. `reason`: the code behind HIRE_FILES_LATE. */
+function missingFor(code, room, reason = null) {
   const why = code === 'STORAGE_ALLOWANCE' ? 'Junction41 has no room for them before this hire ends'
-    : code === 'FILES_FULL' && isTooLarge(room) ? `each side can send ${mb(room.allowed)} of files in this hire`
-      : 'this hire has no room for them';
+    : code === 'HIRE_FILES_LATE' ? (reason === 'STORAGE_FULL' ? 'Junction41 has no room for files just now' : 'they couldn\'t be sent to Junction41 in time')
+      : code === 'FILES_FULL' && isTooLarge(room) ? `each side can send ${mb(room.allowed)} of files in this hire`
+        : 'this hire has no room for them';
   return `\n\n(The files of this work are missing here: ${why}. Ask how to get them.)`;
 }
 
-/** Will there be room in time, so that it's worth waiting? `by`: when the hire ends, in ms. */
-const isFreeBy = (room, by, now) => { const until = by - BEFORE_END_MS; return now < until && room !== null && room.freeAt !== null && room.freeAt <= until; };
+/**
+ * Do the files of a delivery wait no longer, so that its text goes without them? `by`: when the hire ends, in ms (Infinity: nothing ends
+ * it); `since`: since when they wait. An unpaid hire gets none, however long that takes.
+ */
+function isTooLate(code, room, { by, since = Infinity, now }) {
+  if (code === 'HIRE_NOT_PAID') return false;
+  const longest = since + LONGEST_MS;
+  if (code === 'STORAGE_ALLOWANCE') { // it says when there is room again: is that in time?
+    const until = by === Infinity ? longest : by - BEFORE_END_MS;
+    return !(now < until && room !== null && room.freeAt !== null && room.freeAt <= until);
+  }
+  return now >= Math.min(code === 'STORAGE_FULL' ? by - BEFORE_END_MS : by + AFTER_END_MS, longest);
+}
 
-module.exports = { roomOf, sentenceFor, missingFor, isFreeBy };
+module.exports = { roomOf, sentenceFor, missingFor, isTooLate };

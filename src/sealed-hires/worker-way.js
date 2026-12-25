@@ -45,8 +45,8 @@ const NOTES = {
 const LATER = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG', 'HIRE_BUSY', 'HIRE_NOT_ACCEPTED', 'HIRE_FILE_WAITS', 'HIRE_FILE_ABSENT', 'SOVGUARD_NOT_CHECKED', 'HIRE_DISK', ...HELD]);
 const isForGood = (e) => (e?.name === 'SealedHireError' || e?.name === 'HireError' ? !LATER.has(e.code) : !e?.syscall && fateOf(e) !== 'later');
 
-/** Files that this hire has no room for, or whose list doesn't fit into a message. The buyer gets the text, and hears of it. */
-const TOO_MUCH = new Set(['FILES_FULL', 'STORAGE_ALLOWANCE', 'FILE_TOO_LARGE', 'HIRE_FILES_TOO_MANY']);
+/** Files that this hire has no room for, that Junction41 didn't take in time, or whose list doesn't fit into a message. The buyer gets the text, and hears of it. */
+const TOO_MUCH = new Set(['FILES_FULL', 'STORAGE_ALLOWANCE', 'FILE_TOO_LARGE', 'HIRE_FILES_TOO_MANY', 'HIRE_FILES_LATE']);
 /** The words of a delivery whose text is too long for a message. */
 const IN_FILE = (name) => `The work is in the file ${name}: it is too long for a message.`;
 const IN_CHAT = 'The work is in the messages before this one: it is too long for one.';
@@ -195,9 +195,9 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
           is = await sealed.deliver({ text: isLong ? IN_FILE(all.at(-1).name) : text, files: all });
         } catch (e) {
           if (!TOO_MUCH.has(e.code) || (!places.length && !isLong)) throw e;
-          const about = e.room ? '' : `${SENTENCES[e.code] ?? 'the list of the files doesn\'t fit into a message'}. `; // with numbers it was said when the answer came
+          const about = e.room || e.why ? '' : `${SENTENCES[e.code] ?? 'the list of the files doesn\'t fit into a message'}. `; // with numbers, or a code behind it, it was said when the files were given up
           say(`${codeOf(e)}: ${about}The text of the work is delivered without files.`);
-          noteInstead(n, missingFor(codeOf(e), e.room ?? null));
+          noteInstead(n, missingFor(codeOf(e), e.room ?? null, e.why));
         }
       }
       if (!is) {

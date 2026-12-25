@@ -303,6 +303,45 @@ test('Junction41\'s disk is full: the files wait, and that is said once', async 
   assert.deepEqual(said(w, 'STORAGE_FULL').map((line) => /Junction41 has no room for files just now\. They wait here/.test(line)), [true]);
 });
 
+test('the files of a delivery wait no longer than the hire does: then they are given up, and the reason is said', async (t) => {
+  const w = await setUp(t);
+  const MIN = 60_000;
+  const down = ({ stage }) => stage === 'before' && { status: 502, code: 'BAD_GATEWAY' };
+  const isHere = Infinity; // nothing ends the hire
+  const cases = [
+    ['a full disk, long before the end', noRoom('STORAGE_FULL', {}, 503), { by: 36 * MIN }, null],
+    ['a full disk, shortly before it', noRoom('STORAGE_FULL', {}, 503), { by: 34 * MIN }, 'STORAGE_FULL'],
+    ['a full disk for hours, the end is far', noRoom('STORAGE_FULL', {}, 503), { by: 500 * MIN, since: -361 * MIN }, 'STORAGE_FULL'],
+    ['a full disk, and no end', noRoom('STORAGE_FULL', {}, 503), { by: isHere, since: -359 * MIN }, null],
+    ['a full disk for hours, and no end', noRoom('STORAGE_FULL', {}, 503), { by: isHere, since: -361 * MIN }, 'STORAGE_FULL'],
+    ['an error at the end', noRoom('INTERNAL_ERROR', {}, 500), { by: 0 }, null],
+    ['an error until after the end', noRoom('INTERNAL_ERROR', {}, 500), { by: -4 * MIN }, 'INTERNAL_ERROR'],
+    ['a refusal that nobody here knows', noRoom('SOMETHING_NEW', {}, 400), { by: -4 * MIN }, 'SOMETHING_NEW'],
+    ['Junction41 answers nothing at all, so the words couldn\'t go either', down, { by: -4 * MIN }, null],
+    ['the hire isn\'t paid', noRoom('HIRE_NOT_PAID', {}), { by: -4 * MIN, since: -500 * MIN }, null],
+    ['room for this person comes too late, and no end', noRoom('STORAGE_ALLOWANCE', { usedBytes: 9, allowedBytes: 9, neededBytes: 9, nextFreeAt: new Date(Date.now() + 100 * HOUR).toISOString() }), { by: isHere, since: 0 }, 'STORAGE_ALLOWANCE'],
+    ['a list without such a time, of a buyer', noRoom('STORAGE_FULL', {}, 503), { since: -500 * MIN }, null],
+  ];
+  for (const [i, [what, answer, { by, since = 0 }, why]] of cases.entries()) {
+    const id = `f${i}`;
+    const files = [w.file('a')];
+    const from = Date.now();
+    const o = { id, files, ...(by === undefined ? {} : { by: from + by }), since: from + since };
+    w.j41.lie.answer = answer;
+    const before = inUp(w.seller).length;
+    if (why === null) {
+      assert.equal((await w.seller.sendFiles(o)).sent, false, what);
+      w.j41.lie.answer = null;
+      assert.equal((await w.seller.sendFiles(o)).sent, true, `${what}: they go once they can`);
+    } else {
+      const late = why === 'STORAGE_ALLOWANCE' ? [why, undefined] : ['HIRE_FILES_LATE', why];
+      await assert.rejects(w.seller.sendFiles(o), (e) => { assert.deepEqual([e.code, e.why], late, what); return true; });
+      assert.equal(said(w, late[0]).length > 0, true, what);
+    }
+    assert.equal(inUp(w.seller).length, before, `${what}: nothing of them is left here`);
+  }
+});
+
 test('a download that is cut goes on where it stopped; one that stands still or stays cut is given up for now', async (t) => {
   const w = await setUp(t);
   const content = crypto.randomBytes(3_000_000);

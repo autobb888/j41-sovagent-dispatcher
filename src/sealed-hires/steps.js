@@ -43,7 +43,7 @@ const ANSWERS = {
  * @param {(text: string) => Promise<string>} o.sign
  * @param {object} [o.book] - orders-book.js, for an answer to a dispute
  * @param {(tools: object) => object} [o.more] - the buyer's steps: what each does once its words are there
- * @param {(hire: object) => number} [o.endOf] - when the session of a hire ends, in ms: the files of a delivery wait for room no longer than that
+ * @param {(hire: object) => number} [o.endOf] - when the session of a hire ends, in ms (Infinity: nothing ends it): the files of a delivery wait no longer than that
  */
 function createSteps({ client, sign, book, now, more = () => ({}), endOf = () => Infinity }) {
   const seconds = () => Math.floor(now() / 1000);
@@ -164,7 +164,7 @@ function createSteps({ client, sign, book, now, more = () => ({}), endOf = () =>
       }
       let manifest = null;
       if (files?.length) {
-        const sent = await hire.sendFiles({ id: `${id}-files`, files, isOne: true, by: endOf(hire) });
+        const sent = await hire.sendFiles({ id: `${id}-files`, files, isOne: true, by: endOf(hire), since: step.at });
         if (!sent.sent) return later(sent.why, sent.laterMs);
         manifest = sent.hash;
       }
