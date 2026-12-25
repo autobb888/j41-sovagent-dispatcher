@@ -16,7 +16,7 @@ for (const { what, listing: { price, currency, list }, currency: asked, expect }
 const onChain = (pricing, more) => ({ name: 'A', ...(pricing && { pricing }), ...more });
 const CHAIN = [
   ['the list, not the first price', onChain([{ currency: 'USDT', amount: '5' }, { currency: 'VRSCTEST', amount: '100' }]), 100],
-  ['`price` before `amount`, as Junction41 reads it', onChain([{ currency: 'VRSCTEST', price: 7, amount: '5' }]), 7],
+  ['`price` before `amount`, as Junction41 reads it', onChain([{ currency: 'VRSCTEST', price: ' 7 ', amount: '5' }]), 7],
   ['no list: its own price', onChain(null, { price: '3', currency: 'VRSCTEST' }), 3],
   ['only in another currency', onChain([{ currency: 'USDT', amount: '5' }]), 'not-named'],
   ['the same price twice', onChain([{ currency: 'VRSC', amount: '0.50' }, { currency: 'VRSCTEST', amount: '0.5' }]), 0.5],

@@ -48,7 +48,7 @@ function listingPriceIn(listing, currency) {
 
 /** The same for a listing as its identity has it on the chain, where the list is `pricing`, with a `price` or an `amount`. */
 function chainPriceIn(entry, currency) {
-  const priceOf = (e) => (e.price !== undefined ? e.price : e.amount);
+  const priceOf = ({ price, amount }) => { const raw = price !== undefined ? price : amount; return typeof raw === 'string' ? raw.trim() : raw; };
   const list = Array.isArray(entry.pricing) ? entry.pricing.filter(isObject).map((e) => ({ currency: e.currency, price: priceOf(e) })) : [];
   return listingPriceIn({ ...(list[0] || { currency: entry.currency, price: priceOf(entry) }), acceptedCurrencies: list }, currency);
 }

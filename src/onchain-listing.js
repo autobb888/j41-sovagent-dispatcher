@@ -250,11 +250,6 @@ function priceTextOf(e) {
   if (typeof raw === 'number') return Number.isFinite(raw) ? String(raw) : null;
   return typeof raw === 'string' ? raw.trim() : null;
 }
-/** The price of an entry as J41 reads it, {price, currency}: the first pricing entry's, else the entry's own. Null where it can't be read. */
-function listedPriceOf(entry) {
-  const first = Array.isArray(entry.pricing) && isServiceObject(entry.pricing[0]) ? entry.pricing[0] : entry;
-  return { price: priceTextOf(first), currency: primaryCurrencyOf(entry) };
-}
 const samePrice = (a, b) => a !== null && b !== null && Number.isFinite(Number(a)) && Number(a) === Number(b);
 
 // B-m1: an entry that holds both `price` and `amount` gets both set. J41 reads `price` first, so setting `amount`
@@ -848,7 +843,6 @@ module.exports = {
   planCatalogWrite,
   datasetEntryOf,
   repriceEntry,
-  listedPriceOf,
   textAdditions,
   writeIdentityUpdate,
   refreshListing,

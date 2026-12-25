@@ -37,6 +37,22 @@ test('a listing that costs more on the chain than Junction41 says isn\'t ordered
   assert.equal(posts(s), 0);
 });
 
+test('a listing with more than one price is ordered at the one in the order\'s currency', async (t) => {
+  const { price, currency, ...rest } = LISTING;
+  const pricedAt = (...list) => ({ services: [{ ...rest, pricing: list.map(([c, amount]) => ({ currency: c, amount })) }] });
+  const s = await createBuyerScene(t, pricedAt(['USDT', '1'], ['VRSCTEST', '2']));
+  await assert.rejects(s.orders(), { code: 'SELLER_PRICE' }, '1 VRSC isn\'t what it asks in VRSC');
+  assert.equal(posts(s), 0);
+  await s.orders({ amount: '2' });
+  assert.equal(posts(s), 1);
+  const unclear = await createBuyerScene(t, pricedAt(['VRSC', '1'], ['VRSCTEST', '2']));
+  await assert.rejects(unclear.orders({ amount: '2' }), { code: 'SELLER_PRICE' });
+  assert.equal(posts(unclear), 0);
+  const dearFirst = await createBuyerScene(t, pricedAt(['USDT', '50'], ['VRSCTEST', '1']));
+  await dearFirst.orders();
+  assert.equal(posts(dearFirst), 1);
+});
+
 test('the same request again is the same hire, and another wish with its number is none', async (t) => {
   const s = await createBuyerScene(t);
   const one = await s.orders({ requestId: 'r-1' });

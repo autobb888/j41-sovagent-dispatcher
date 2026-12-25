@@ -9,13 +9,11 @@
  */
 const { randomUUID } = require('node:crypto');
 const { hireAmount, listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { sameCurrency } = require('../dataset-price');
 const { jobAlreadyPaid } = require('../hire-pay');
-const { listedPriceOf } = require('../onchain-listing');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
-const { checkView, isAmount, satsOf } = require('./order-check');
+const { askedOf, checkView, isAmount, satsOf } = require('./order-check');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
@@ -68,11 +66,9 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
 
   async function make(id, wish, says, { guard, isEntered }) {
     const { entry } = await says.listing(wish.service);
-    const { price, currency } = listedPriceOf(entry);
-    let asked = null;
-    try { asked = satsOf(price); } catch { /* a listing whose price can't be read isn't ordered from */ }
     const sats = satsOf(wish.amount);
-    if (!asked || sats < asked || !sameCurrency(currency ?? wish.currency, wish.currency)) throw new HireError('SELLER_PRICE');
+    const asked = askedOf(entry, wish.currency);
+    if (!asked || sats < asked) throw new HireError('SELLER_PRICE');
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;

@@ -7,8 +7,7 @@
  * here before in orders-book.js.
  */
 const { hireAmount, jobRef, listingTermsHash, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { sameCurrency } = require('../dataset-price');
-const { listedPriceOf } = require('../onchain-listing');
+const { chainPriceIn } = require('../listing-price');
 const { feeOf } = require('../platform-fee');
 const { HireError } = require('./errors');
 const { partsOf } = require('./junction41');
@@ -24,6 +23,13 @@ const DATA_TERMS = { retention: 'none', allowTraining: false, allowThirdParty: f
 function satsOf(amount) {
   const [whole, part = ''] = hireAmount(amount).split('.');
   return BigInt(whole) * 100_000_000n + BigInt(part.padEnd(8, '0'));
+}
+
+/** What a listing on the chain asks in this currency, in satoshis. Null without a clear price above 0 there: it takes no hire. */
+function askedOf(entry, currency) {
+  const asked = chainPriceIn(entry, currency);
+  if (!asked.ok || asked.price === 0) return null;
+  try { return satsOf(asked.price); } catch { return null; }
 }
 
 const is = (a, b) => a !== undefined && a !== null && String(a) === String(b);
@@ -83,10 +89,8 @@ function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) 
   const { entry, payTo } = listing;
   if (listingTermsHash(entry) !== line.termsHash) throw new HireError('HIRE_ORDER_TERMS');
   const paid = satsOf(line.amount);
-  const { price, currency } = listedPriceOf(entry);
-  let asked = null;
-  try { asked = satsOf(price); } catch { /* a listing without a price that can be read takes no hire */ }
-  if (asked === null || asked <= 0n || paid < asked || !sameCurrency(currency ?? line.currency, line.currency)) throw new HireError('HIRE_ORDER_PRICE');
+  const asked = askedOf(entry, line.currency);
+  if (!asked || paid < asked) throw new HireError('HIRE_ORDER_PRICE');
   if (line.payment !== 'prepay') throw new HireError('HIRE_ORDER_PAYMENT');
   if (!payTo.includes(line.payTo)) throw new HireError('HIRE_ORDER_PAYTO');
   if (line.sovguardToSeller !== sovguard) throw new HireError('HIRE_ORDER_SOVGUARD');
@@ -96,4 +100,4 @@ function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) 
   return { line, text, order };
 }
 
-module.exports = { checkOrder, checkView, isAmount, orderOf, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };
+module.exports = { askedOf, checkOrder, checkView, isAmount, orderOf, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };

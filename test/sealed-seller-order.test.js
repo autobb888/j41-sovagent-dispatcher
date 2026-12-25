@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createSellerScene, LISTING, SELLER, BUYER } = require('./helpers/sealed-seller-scene');
 
 const DAY = 24 * 3600;
@@ -49,6 +50,27 @@ for (const [what, line, code] of LINES) {
     const { job } = await s.buy('Words.', line);
     await s.program.poll();
     untouched(s, job, code);
+  });
+}
+
+/** A listing with a list of prices: the order is held to the one in its own currency. */
+const LISTS = [
+  ['5 USDT or 100 VRSC, and 5 VRSC paid', [['USDT', '5'], ['VRSCTEST', '100']], 5, 'HIRE_ORDER_PRICE'],
+  ['5 USDT or 100 VRSC, and 100 VRSC paid', [['USDT', '5'], ['VRSC', '100']], 100, null],
+  ['100 USDT or 5 VRSC, and 5 VRSC paid', [['USDT', '100'], ['VRSCTEST', '5']], 5, null],
+  ['the same price twice', [['VRSC', '5.0'], ['VRSCTEST', '5']], 5, null],
+  ['two different prices in VRSC', [['VRSC', '5'], ['VRSCTEST', '7']], 7, 'HIRE_ORDER_PRICE'],
+  ['nothing in VRSC', [['USDT', '5'], ['VRSCTEST', '0']], 5, 'HIRE_ORDER_PRICE'],
+];
+for (const [what, list, amount, code] of LISTS) {
+  test(`a listing with more than one price: ${what}`, async (t) => {
+    const { price, currency, ...rest } = LISTING;
+    const listing = { ...rest, pricing: list.map(([c, a]) => ({ currency: c, amount: a })) };
+    const s = await createSellerScene(t, { services: [listing] });
+    const { job } = await s.buy('Words.', { termsHash: listingTermsHash(listing), amount, fee: Number((amount * 0.05).toFixed(8)) });
+    await s.program.poll();
+    if (code) untouched(s, job, code);
+    else assert.equal(job.status, 'accepted', JSON.stringify(only(s)));
   });
 }
 
