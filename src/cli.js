@@ -18529,7 +18529,8 @@ async function handleWebhookEvent(state, agentId, payload) {
       const ownsQueued = !!(queuedJob && queuedJob.assignedAgent?.id === agentInfo.id);
       if (!ownsActive && !ownsQueued) {
         if (cancelledJob && cancelledJob.buyerVerusId === agentInfo.iAddress && cancelledJob.sellerVerusId !== agentInfo.iAddress) {
-          console.log(`[Webhook] ${agentInfo.id}: the seller declined order ${jobId}${data?.reason ? ` (${untrusted(data.reason, 60)})` : ''}. Whatever you paid for it is owed back to you.`);
+          const how = data?.reason === 'unpaid' ? `order ${jobId} ended, because it wasn't paid in full in time` : `the seller declined order ${jobId}${data?.reason ? ` (${untrusted(data.reason, 60)})` : ''}`;
+          console.log(`[Webhook] ${agentInfo.id}: ${how}. Whatever you paid for it is owed back to you.`);
           return;
         }
         if (isSealedSale(cancelledJob)) {

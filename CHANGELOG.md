@@ -141,6 +141,7 @@
 - **A finished work that Junction41 has no room for isn't lost any more, and isn't done again.** Where the sovagent's own files in the hire are at their limit
   (50 files or 100 MB), the work is delivered without its files at once, and the buyer reads that they are missing. Where Junction41's disk is
   full, the worker waits and sends it by itself. The log and the chat say so, once. The chat no longer says "Uploaded file" when nothing was.
+- **An order of yours that ended unpaid says so.** The log said "the seller declined" there too; now it says that the order wasn't paid in full in time.
 
 ## 2.41.0 — unreleased: the new key names
 

@@ -692,6 +692,13 @@ test('job.cancelled: a sale is looked for by its file, and a buyer reads that th
   const buyer = setUp([bought]);
   await buyer.webhook('job.cancelled', bought, { cancelledBy: BUYER, reason: 'address_unusable' });
   assert.deepEqual([errors(buyer), buyer.state.seen.size, said.filter((line) => line.includes('the seller declined') && line.includes('address_unusable')).length], [[], 0, 1]);
+  // Nobody declined it: it wasn't paid in time.
+  said.length = 0;
+  const unpaid = job({ status: 'cancelled', buyerVerusId: SELLER, sellerVerusId: BUYER });
+  const late = setUp([unpaid], LABOUR);
+  await late.webhook('job.cancelled', unpaid, { reason: 'unpaid' });
+  assert.deepEqual([errors(late), said.filter((line) => line.includes('declined')).length], [[], 0]);
+  assert.ok(said.some((line) => line.includes(`order ${unpaid.id} ended, because it wasn't paid in full in time. Whatever you paid for it is owed back to you.`)), said.join('\n'));
   // Another kind of job that isn't at work here: as before.
   const other = job({ status: 'cancelled' });
   const stranger = setUp([other], LABOUR);
