@@ -227,6 +227,82 @@ test('no room for all of them: none is sent, and what was announced makes room a
   await assert.rejects(w.seller.sendFiles({ id: 'g', files: [w.file('a')] }), isCode('JOB_CLOSED'));
 });
 
+const MB = 1024 * 1024;
+const HOUR = 3600_000;
+/** Junction41's answer to a file that it has no room for. */
+const noRoom = (code, more, status = 409) => ({ method, path: p, stage }) => stage === 'before' && method === 'POST' && p.endsWith('/sealed-files') && { status, code, more };
+const said = (w, code) => w.scene.lines.filter((line) => line.includes(` ${code}`));
+
+test('no room for this person\'s files: they wait, and the numbers of the answer are said once', async (t) => {
+  const w = await setUp(t);
+  const soon = new Date(Date.now() + 2 * HOUR).toISOString();
+  w.j41.lie.answer = noRoom('STORAGE_ALLOWANCE', { usedBytes: 499.6 * MB, allowedBytes: 524_419_072, neededBytes: 2.5 * MB, nextFreeAt: soon });
+  const o = { id: 'f', files: [w.file('a'), w.file('b')] };
+  for (let i = 0; i < 3; i++) {
+    const { sent, why, laterMs, isRefused } = await w.seller.sendFiles({ ...o, by: Date.now() + 5 * HOUR });
+    assert.deepEqual([sent, why, laterMs, isRefused], [false, 'STORAGE_ALLOWANCE', null, false]);
+    assert.equal((await w.seller.push()).code, 'STORAGE_ALLOWANCE');
+  }
+  assert.equal(said(w, 'STORAGE_ALLOWANCE').length, 1);
+  assert.match(said(w, 'STORAGE_ALLOWANCE')[0], new RegExp(`Your files in hires like this one take up 500 MB at Junction41 of the 500 MB that they may have, and this one needs 2\\.5 MB\\. The next of them is deleted there by ${soon.slice(0, 16).replace('T', ' ')} UTC`));
+  w.j41.lie.answer = null;
+  assert.equal((await w.seller.sendFiles(o)).sent, true);
+  assert.deepEqual((await w.list()).map((f) => f.name), ['a', 'b']);
+});
+
+test('no room comes free in time: files that have a time by which they have to be there are given up, and all others wait', async (t) => {
+  const w = await setUp(t);
+  const at = (ms) => new Date(Date.now() + ms).toISOString();
+  const numbers = { usedBytes: 500 * MB, allowedBytes: 500 * MB, neededBytes: MB };
+  const cases = [
+    ['it never does', { ...numbers, nextFreeAt: null }, Date.now() + 5 * HOUR, true],
+    ['also where the end isn\'t known', { ...numbers, nextFreeAt: null }, Infinity, true],
+    ['after the end', { ...numbers, nextFreeAt: at(6 * HOUR) }, Date.now() + 5 * HOUR, true],
+    ['so shortly before the end that nobody tries again in time', { ...numbers, nextFreeAt: at(5 * HOUR - 60_000) }, Date.now() + 5 * HOUR, true],
+    ['it should be free already, and the end is near', { ...numbers, nextFreeAt: at(-HOUR) }, Date.now() + 60_000, true],
+    ['an answer without numbers', {}, Date.now() + 5 * HOUR, true],
+    ['an answer with a time that is none', { ...numbers, nextFreeAt: 'soon' }, Date.now() + 5 * HOUR, true],
+    ['before the end', { ...numbers, nextFreeAt: at(4 * HOUR) }, Date.now() + 5 * HOUR, false],
+    ['the end isn\'t known', { ...numbers, nextFreeAt: at(100 * HOUR) }, Infinity, false],
+    ['they have no such time', { ...numbers, nextFreeAt: null }, undefined, false],
+  ];
+  for (const [i, [what, more, by, isGivenUp]] of cases.entries()) {
+    w.j41.lie.answer = noRoom('STORAGE_ALLOWANCE', more);
+    const send = () => w.seller.sendFiles({ id: `f${i}`, files: [w.file('a')], by });
+    if (isGivenUp) await assert.rejects(send(), isCode('STORAGE_ALLOWANCE'), what);
+    else assert.equal((await send()).why, 'STORAGE_ALLOWANCE', what);
+    assert.equal(inUp(w.seller).filter((n) => n.endsWith('.json')).length, i < 8 ? Number(!isGivenUp) : i - 6, what);
+  }
+});
+
+test('the numbers of a refusal come from the answer; without them, as from an older Junction41, none is said', async (t) => {
+  const w = await setUp(t);
+  const refused = async (more) => {
+    w.j41.lie.answer = noRoom('FILES_FULL', more);
+    let error = null;
+    await w.seller.sendFiles({ id: `f${Math.random()}`, files: [w.file('a')] }).catch((e) => { error = e; });
+    assert.equal(error?.code, 'FILES_FULL');
+    assert.ok(said(w, 'FILES_FULL').at(-1).includes(error.message), 'the log has the same sentence');
+    return error;
+  };
+  const small = await refused({ usedBytes: 20 * MB, allowedBytes: 26_220_953, neededBytes: 9 * MB });
+  assert.match(small.message, /Your files in this hire take up 20 MB at Junction41 of the 25 MB that each side may have in it, and this one needs 9\.0 MB/);
+  assert.deepEqual(small.room, { used: 20 * MB, allowed: 26_220_953, needed: 9 * MB, freeAt: null });
+  for (const more of [{}, { usedBytes: '20', allowedBytes: 25, neededBytes: 9 }, { usedBytes: 20, allowedBytes: -1, neededBytes: 9 }]) {
+    const old = await refused(more);
+    assert.deepEqual([old.room, /\d+(\.\d)? MB/.test(old.message)], [null, false], old.message);
+  }
+  assert.match((await refused({ usedBytes: 5, allowedBytes: 26_220_953, neededBytes: 5 })).message, /at most 50 files/, 'it is the number of files then');
+});
+
+test('Junction41\'s disk is full: the files wait, and that is said once', async (t) => {
+  const w = await setUp(t);
+  w.j41.lie.answer = noRoom('STORAGE_FULL', {}, 503);
+  const o = { id: 'f', files: [w.file('a')], by: Date.now() + HOUR };
+  for (let i = 0; i < 2; i++) assert.equal((await w.seller.sendFiles(o)).why, 'STORAGE_FULL');
+  assert.deepEqual(said(w, 'STORAGE_FULL').map((line) => /Junction41 has no room for files just now\. They wait here/.test(line)), [true]);
+});
+
 test('a download that is cut goes on where it stopped; one that stands still or stays cut is given up for now', async (t) => {
   const w = await setUp(t);
   const content = crypto.randomBytes(3_000_000);

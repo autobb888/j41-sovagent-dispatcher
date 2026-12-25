@@ -183,6 +183,44 @@ test('a delivery is copied once: what the worker does with its files after that 
   assert.deepEqual(fs.readdirSync(path.join(w.dir, 'to-send')), []);
 });
 
+test('its files find no room: the text goes without them, and the buyer reads why, with the numbers of the answer', async (t) => {
+  const MB = 1024 * 1024;
+  const cases = [
+    ['FILES_FULL', { used: 0, allowed: 26_220_953, needed: 30 * MB, freeAt: null }, 'The files of this work are missing here: each side can send 25 MB of files in this hire. Ask how to get them.'],
+    ['FILES_FULL', { used: 0, allowed: 26_220_953, needed: 5, freeAt: null }, 'The files of this work are missing here: this hire has no room for them. Ask how to get them.'],
+    ['FILES_FULL', null, 'The files of this work are missing here: this hire has no room for them. Ask how to get them.'],
+    ['HIRE_FILES_TOO_MANY', null, 'The files of this work are missing here: this hire has no room for them. Ask how to get them.'],
+    ['STORAGE_ALLOWANCE', { used: 500 * MB, allowed: 500 * MB, needed: MB, freeAt: null }, 'The files of this work are missing here: Junction41 has no room for them before this hire ends. Ask how to get them.'],
+  ];
+  for (const [code, room, words] of cases) {
+    const seen = [];
+    let isAway = true;
+    const deliver = async ({ text, files, isInstead = false }) => {
+      if (files.length) throw new HireError(code, { room });
+      seen.push([text, isInstead]);
+      return isAway ? { isDone: false, laterMs: 60_000 } : { isDone: true };
+    };
+    const w = setUp(t, { deliver });
+    w.file('1-0', 'the work');
+    w.ask(1, { what: 'deliver', round: 1, text: 'Here.', files: [{ name: 'a.txt', type: 'text/plain' }] });
+    w.go();
+    await until(() => seen.length === 1);
+    await w.end.halt(); // the dispatcher ends before it went, and starts anew
+    isAway = false;
+    w.end = w.make();
+    w.end.start({ v: 1, text: 'Translate this.' });
+    w.go();
+    await until(() => w.done(1));
+    const all = [`Here.\n\n(${words})`, true];
+    assert.deepEqual([seen.at(0), seen.at(-1), w.done(1).code], [all, all, null], `${code} ${JSON.stringify(room)}`);
+    const lines = w.said.filter((line) => line.startsWith(`${code}: `));
+    assert.equal(lines.length, 1);
+    if (room) assert.equal(lines[0], `${code}: The text of the work is delivered without files.`, 'the rest was said where the answer came');
+    else assert.match(lines[0], /: [A-Zt][^]{40,}\. The text of the work is delivered without files\.$/);
+    await w.end.halt();
+  }
+});
+
 test('the files of one delivery have a limit together, and nothing of what is over it stays', async (t) => {
   const w = setUp(t);
   for (const i of [0, 1]) { fs.mkdirSync(w.inWork('send'), { recursive: true }); fs.writeFileSync(w.inWork('send', `1-${i}`), ''); fs.truncateSync(w.inWork('send', `1-${i}`), 60 * 1024 * 1024); }

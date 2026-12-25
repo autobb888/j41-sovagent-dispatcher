@@ -70,7 +70,12 @@ function createSeller({
 }) {
   const { me } = sealed;
   const states = new Map(); // ref -> what this run knows of the hire
-  const steps = createSteps({ client, sign, book, now });
+  /** When its session ends, in ms. Not known: some time. */
+  const endOf = (hire) => {
+    const at = Date.parse(states.get(`${hire.ref} ${hire.jobId}`)?.job?.session?.endsAt);
+    return Number.isNaN(at) ? Infinity : at;
+  };
+  const steps = createSteps({ client, sign, book, now, endOf });
   const asks = createAsks({ client, mayExtend, now });
   let isStopping = false;
 

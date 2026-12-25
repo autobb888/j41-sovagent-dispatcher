@@ -22,11 +22,12 @@ const { replaceSoon } = require('./folder');
 const { fateOf, waitOf, PART_BYTES } = require('./junction41');
 const { heldError, lookedAt } = require('./look-at');
 const { clearTrouble, keepIn } = require('./notes');
+const { isFreeBy, roomOf, sentenceFor } = require('./room');
 const { tellLimit } = require('./sovguard-limit');
 const { isOurs } = require('./send');
 
 const STORED = /^[0-9a-f]{32}$/;
-/** For all files that this side sends in a hire, sealed: 250 MB. Junction41 has the same number. */
+/** More than this is never sealed in one go: Junction41 wouldn't take it, and it would fill this disk. What it takes stands in its answer. */
 const ALL_MAX = 2.5 * 104_883_224;
 /** Files that nobody asked for yet leave this much of the disk free. */
 const FREE_LEFT = 1024 ** 3;
@@ -129,14 +130,17 @@ function createFiles(h, { say, said, flush }) {
   }
 
   /** Gives up a list that Junction41 never takes. What it has of it makes room again. */
-  async function giveUp(record, code) {
+  async function giveUp(record, e) {
+    const code = codeOf(e);
+    const room = roomOf(e);
+    const sentence = sentenceFor(code, room);
     for (const { sealed } of record.files) {
       // One that is complete stays, and one that can't be taken back now goes by itself after a day.
       if (sealed) await h.junction41().dropFile(h.jobId(), sealed.stored).catch(() => {});
     }
     forget(record);
-    await h.batch((frames, notes) => { clearTrouble(notes, 'up'); h.note(notes, code); });
-    throw new HireError(code);
+    await h.batch((frames, notes) => { clearTrouble(notes, 'up'); h.note(notes, code, { sentence }); });
+    throw new HireError(code, { sentence, room });
   }
 
   async function sendParts(sealed) {
@@ -184,15 +188,16 @@ function createFiles(h, { say, said, flush }) {
     }
   }
 
-  /** The next steps of one list, up to its message. */
-  async function push(record, waitMs) {
+  /** The next steps of one list, up to its message. `by`: as for sendFiles. */
+  async function push(record, waitMs, by) {
     if (!await said(record.id)) {
       try { await bring(record); } catch (e) {
         const code = codeOf(e);
         if (isOurs(e)) throw e;
-        if (NEVER.has(code)) return giveUp(record, code);
+        const room = roomOf(e);
+        if (NEVER.has(code) || (code === 'STORAGE_ALLOWANCE' && by !== undefined && !isFreeBy(room, by, h.now()))) return giveUp(record, e);
         const isRefused = fateOf(e) !== 'later';
-        await h.batch((frames, notes) => h.note(notes, code, { slot: 'up' }));
+        await h.batch((frames, notes) => h.note(notes, code, { slot: 'up', sentence: sentenceFor(code, room) }));
         return { id: record.id, hash: null, commit: null, no: null, sent: false, code: 'HIRE_NOT_SENT_YET', why: code, laterMs: code === 'HIRE_NOT_PAID' ? UNPAID_MS : waitOf(e), isRefused };
       }
     }
@@ -200,7 +205,7 @@ function createFiles(h, { say, said, flush }) {
     const list = record.files.map(({ sealed: { stored, key, size, hash, name, type } }) => ({ stored, key, size, hash, name, type }));
     let now;
     try { now = await say({ id: record.id, kind: 'file', files: list, waitMs }); } catch (e) {
-      if (NEVER.has(codeOf(e))) return giveUp(record, codeOf(e));
+      if (NEVER.has(codeOf(e))) return giveUp(record, e);
       throw e;
     }
     forget(record);
@@ -211,9 +216,10 @@ function createFiles(h, { say, said, flush }) {
    * Sends files and then their list. The same `id` again goes on where it stopped, also after a crash; then the files themselves are
    * read again only if one wasn't sealed yet. Names that don't fit into one message go in several, each with its files. `isOne`: for a
    * delivery, which names one list by the `hash` that this gives, once `sent` is true. `isAgain`: nobody gave a number, so the same
-   * files that still wait here are gone on with, under the number they have.
+   * files that still wait here are gone on with, under the number they have. `by`: when they are of no use any more, in ms (Infinity: some time).
+   * If Junction41 has no room for them until then, they are given up, with STORAGE_ALLOWANCE. Without `by` they wait as long as it takes.
    */
-  async function sendFiles({ id, files, waitMs = 5000, isOne = false, isAgain = false }) {
+  async function sendFiles({ id, files, waitMs = 5000, isOne = false, isAgain = false, by }) {
     if (!Array.isArray(files) || files.length === 0) throw new HireError('HIRE_FILE_NONE');
     if (files.length > HIRE_FILES_MAX) throw new HireError('FILES_FULL');
     if (files.some((f) => typeof f?.name !== 'string')) throw new HireError('HIRE_VALUE', { field: 'name' });
@@ -259,7 +265,7 @@ function createFiles(h, { say, said, flush }) {
       let now = null;
       while (due.length) {
         const { id: its, record } = due.shift();
-        try { now = record ? await push(record, waitMs) : await flush({ waitMs }).then(() => said(its)); } catch (e) {
+        try { now = record ? await push(record, waitMs, by) : await flush({ waitMs }).then(() => said(its)); } catch (e) {
           for (const d of due) if (d.isNew) forget(d.record); // whoever hears of an error doesn't expect that the rest goes later
           throw e;
         }

@@ -48,6 +48,6 @@ function lookAgain(notes, no, code, now) {
 }
 
 /** One line for the log, without anything of what was read or sent. */
-const lineFor = ({ jobId, ref }, code, no, file) => `[Sealed hire] ${jobId || ref.slice(0, 16)} ${code}${no ? ` at ${no}` : ''}${SENTENCES[code] ? `: ${SENTENCES[code]}.` : ''}${file ? ` It is a file: j41-dispatcher sealed show|allow ${jobId} --message ${file}` : ''}`;
+const lineFor = ({ jobId, ref }, code, no, file, sentence = SENTENCES[code]) => `[Sealed hire] ${jobId || ref.slice(0, 16)} ${code}${no ? ` at ${no}` : ''}${sentence ? `: ${sentence}.` : ''}${file ? ` It is a file: j41-dispatcher sealed show|allow ${jobId} --message ${file}` : ''}`;
 
 module.exports = { saidOf, noteSent, forgetOldSaid, keepIn, noteTrouble, clearTrouble, lookAgain, lineFor };

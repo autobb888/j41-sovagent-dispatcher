@@ -86,9 +86,9 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       notesNow = notes;
       try { return await work(f, notes); } finally { notesNow = null; }
     }),
-    /** Notes a trouble, and says it in the log: each message's own always, one that stays only once. */
-    note(notes, code, { no, slot, file } = {}) {
-      if (noteTrouble(notes, code, { no, slot, now: now() }) || !slot) log(lineFor({ ref, jobId: folder.jobId }, code, no, file));
+    /** Notes a trouble, and says it in the log: each message's own always, one that stays only once. `sentence`: instead of the one for its code. */
+    note(notes, code, { no, slot, file, sentence } = {}) {
+      if (noteTrouble(notes, code, { no, slot, now: now() }) || !slot) log(lineFor({ ref, jobId: folder.jobId }, code, no, file, sentence));
     },
   };
   const sender = createSender(h);

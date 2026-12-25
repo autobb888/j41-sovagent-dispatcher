@@ -142,7 +142,9 @@ const SENTENCES = {
   HIRE_DISK_FULL: 'There isn\'t room on this disk for the files of this hire, so they stay at Junction41, which deletes them 7 days after the end of the hire. Make room, or save them elsewhere: j41-dispatcher artifacts … --out <folder>',
   HIRE_FILE_WAITS: 'This file hasn\'t come all the way yet. What is here stays, and the next try goes on from there',
   FILE_TOO_LARGE: 'A file of a hire has at most 100 MB. Split it into smaller ones. Nothing was sent to the other side',
-  FILES_FULL: 'Each side of a hire can send at most 50 files, with 250 MB together. This one doesn\'t fit any more, and nothing was sent to the other side',
+  FILES_FULL: 'Each side of a hire can send at most 50 files, and there is a limit for all of them together. This one doesn\'t fit any more, and nothing was sent to the other side',
+  STORAGE_ALLOWANCE: 'Your files in sealed hires take up all the room that they may have at Junction41. Files go there some days after their hire has ended',
+  STORAGE_FULL: 'Junction41 has no room for files just now. They wait here, and are tried again by themselves',
   HIRE_FILES_TOO_MANY: 'The names of these files don\'t fit into one message. Pack the files into one, or give them shorter names. Nothing was sent to the other side',
   HIRE_NOT_PAID: 'Files go once the hire is paid. Until then they wait here, and a running dispatcher (j41-dispatcher start) sends them by itself after that',
   JOB_CLOSED: 'This hire is over, so no more files are taken for it',
@@ -155,16 +157,17 @@ const codeOf = (e, otherwise = 'UNKNOWN') => (CODE.test(String(e?.code)) ? Strin
 class HireError extends Error {
   /**
    * @param {string} code - one of SENTENCES
-   * @param {{field?: string, why?: string, laterMs?: number, sentence?: string}} [more] - `field`: the name of a value; `why`: the code of what is
-   *   behind it; `laterMs`: when to try again; `sentence`: for a code of another part of this program
+   * @param {{field?: string, why?: string, laterMs?: number, sentence?: string, room?: object}} [more] - `field`: the name of a value; `why`: the code of what
+   *   is behind it; `laterMs`: when to try again; `sentence`: for a code of another part of this program; `room`: see room.js
    */
-  constructor(code, { field, why, laterMs, sentence = SENTENCES[code] } = {}) {
+  constructor(code, { field, why, laterMs, sentence = SENTENCES[code], room } = {}) {
     super(`${String(sentence).replace(/\.$/, '')}${field ? ` (${field})` : ''}${why ? ` (${why})` : ''}.`);
     this.name = 'HireError';
     this.code = code;
     if (field) this.field = field;
     if (why) this.why = why;
     if (laterMs !== undefined) this.laterMs = laterMs;
+    if (room !== undefined) this.room = room;
   }
 }
 

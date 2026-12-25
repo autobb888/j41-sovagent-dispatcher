@@ -272,7 +272,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       if (!say) return false;
       if (say === 'cut') req.socket.destroy();
       else if (say.data) end(say.status, { data: say.data });
-      else end(say.status, { error: { code: say.code, message: say.message ?? 'no' } }, say.retryAfter === undefined ? {} : { 'retry-after': String(say.retryAfter) });
+      else end(say.status, { error: { code: say.code, message: say.message ?? 'no', ...say.more } }, say.retryAfter === undefined ? {} : { 'retry-after': String(say.retryAfter) });
       return true;
     };
     try {

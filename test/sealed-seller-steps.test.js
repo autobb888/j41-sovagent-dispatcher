@@ -158,6 +158,32 @@ test('this side has no room left for messages: the delivery is refused with that
   assert.equal((await s.worker.desk.askMore({ id: 'm', amount: '1', why: 'It is long.' })).isDone, true);
 });
 
+test('Junction41 has no room for this sovagent\'s files: a delivery waits for it only as long as the hire goes on', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  const at = (min) => new Date(s.clock.at + min * MIN).toISOString();
+  const endsAt = at(600);
+  s.j41.lie.view = (v, { isWhole }) => (isWhole ? { ...v, session: { ...v.session, endsAt } } : v); // a list doesn't say it
+  s.pass(31 * MIN);
+  s.j41.event(h.job.id, 'junction41', 'sovguard_away');
+  await s.program.poll();
+  await s.program.poll();
+  const file = path.join(s.root, 'result.txt');
+  fs.writeFileSync(file, 'the result');
+  const o = { text: 'Here it is.', files: [{ path: file, name: 'result.txt', type: 'text/plain' }] };
+  const full = (nextFreeAt) => ({ method, path: p, stage }) => stage === 'before' && method === 'POST' && p.endsWith('/sealed-files') && { status: 409, code: 'STORAGE_ALLOWANCE', more: { usedBytes: 9, allowedBytes: 9, neededBytes: 9, nextFreeAt } };
+  s.j41.lie.answer = full(at(300));
+  const waits = await s.worker.desk.deliver(o);
+  assert.deepEqual([waits.isDone, waits.why, waits.laterMs], [false, 'STORAGE_ALLOWANCE', null]);
+  await s.program.poll();
+  await s.program.poll();
+  s.j41.lie.answer = full(at(700));
+  await assert.rejects(s.worker.desk.deliver(o), { code: 'STORAGE_ALLOWANCE' });
+  // What the worker's way does then: the text goes by itself.
+  assert.equal((await s.worker.desk.deliver({ text: 'Here it is, without its files.', files: [], isInstead: true })).isDone, true);
+  assert.deepEqual([h.job.status, h.job.deliveries], ['delivered', 1]);
+});
+
 test('sent back: only the buyer\'s own message about this delivery makes a new round', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();

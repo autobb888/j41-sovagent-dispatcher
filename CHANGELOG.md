@@ -135,6 +135,9 @@
 - **`dispute show` says what a proof doesn't say.** Under a line that its own writer shows stands: "Nobody has checked whether the other side could read
   it." (`isReadUnchecked` with `--json`). A message that couldn't be opened here when it came, and is shown now, is named as that
   (`SHOWN_UNOPENED`), and no longer as one that was never sent to you.
+- **Junction41 now has a limit for the files that one person keeps there in sealed hires,** and a smaller one in a hire that cost very little. If your
+  files don't fit, the log says it once, with the numbers. A delivery waits if room comes free in time. If none does before the hire ends, its text goes
+  without the files, and the buyer reads that they are missing. A full disk at Junction41 is said too, and waited for.
 
 ## 2.41.0 — unreleased: the new key names
 

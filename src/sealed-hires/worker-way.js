@@ -21,6 +21,7 @@ const { HireError, SENTENCES, codeOf } = require('./errors');
 const { isObject } = require('./folder');
 const { fateOf, waitOf } = require('./junction41');
 const { HELD } = require('./look-at');
+const { missingFor } = require('./room');
 const { theirFolder } = require('./their-folder');
 
 const TO_SEND = 'to-send';
@@ -45,11 +46,10 @@ const LATER = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG', 'HIRE_BUSY', 'HIRE_NO
 const isForGood = (e) => (e?.name === 'SealedHireError' || e?.name === 'HireError' ? !LATER.has(e.code) : !e?.syscall && fateOf(e) !== 'later');
 
 /** Files that this hire has no room for, or whose list doesn't fit into a message. The buyer gets the text, and hears of it. */
-const TOO_MUCH = new Set(['FILES_FULL', 'FILE_TOO_LARGE', 'HIRE_FILES_TOO_MANY']);
+const TOO_MUCH = new Set(['FILES_FULL', 'STORAGE_ALLOWANCE', 'FILE_TOO_LARGE', 'HIRE_FILES_TOO_MANY']);
 /** The words of a delivery whose text is too long for a message. */
 const IN_FILE = (name) => `The work is in the file ${name}: it is too long for a message.`;
 const IN_CHAT = 'The work is in the messages before this one: it is too long for one.';
-const NO_FILES = '\n\n(This hire has no room for the files of this work: at most 50, with 250 MB together. Ask how to get them.)';
 
 const ID = /^[\x21-\x7e]{1,120}$/;
 const STORED = /^[0-9a-f]{32}$/;
@@ -161,10 +161,10 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     replace(at, text);
     return { path: at, name, type: 'text/plain' };
   }
-  /** Its files didn't fit, so it goes without them: written down, since what goes in a round is decided once. */
+  /** Its files didn't fit, so it goes without them: written down with the words for the buyer, since what goes in a round is decided once. */
   const insteadOf = (n) => path.join(dir, TO_SEND, `${n}-instead`);
-  const isInstead = (n) => fs.existsSync(insteadOf(n));
-  const noteInstead = (n) => replace(insteadOf(n), '{}');
+  const instead = (n) => { const text = ifThere(() => fs.readFileSync(insteadOf(n), 'utf8')); return text === null ? null : { words: missingFor(null, null), ...JSON.parse(text) }; };
+  const noteInstead = (n, words) => replace(insteadOf(n), JSON.stringify({ words }));
   const dropCopies = (n) => {
     const folder = path.join(dir, TO_SEND);
     for (const name of ifThere(() => fs.readdirSync(folder)) ?? []) if (name === fileOf(n) || name.startsWith(`${n}-`)) fs.rmSync(path.join(folder, name), { force: true });
@@ -189,20 +189,22 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
       const places = files.length ? await copied(n, files) : [];
       const isLong = !isFit('delivery', text, deliveryWith(places));
       let is = null;
-      if (!isInstead(n)) {
+      if (!instead(n)) {
         try {
           const all = isLong ? [...places, asFile(n, text, places)] : places;
           is = await sealed.deliver({ text: isLong ? IN_FILE(all.at(-1).name) : text, files: all });
         } catch (e) {
           if (!TOO_MUCH.has(e.code) || (!places.length && !isLong)) throw e;
-          say(`${codeOf(e)}: ${SENTENCES[e.code] ?? 'the list of the files doesn\'t fit into a message'}. The text of the work is delivered without files.`);
-          noteInstead(n);
+          const about = e.room ? '' : `${SENTENCES[e.code] ?? 'the list of the files doesn\'t fit into a message'}. `; // with numbers it was said when the answer came
+          say(`${codeOf(e)}: ${about}The text of the work is delivered without files.`);
+          noteInstead(n, missingFor(codeOf(e), e.room ?? null));
         }
       }
       if (!is) {
-        const isShort = isFit('delivery', text + NO_FILES, deliveryWith([]));
+        const { words } = instead(n);
+        const isShort = isFit('delivery', text + words, deliveryWith([]));
         if (!isShort) await DO.say({ id: `work-${round}`, text });
-        is = await sealed.deliver({ text: (isShort ? text : IN_CHAT) + (places.length ? NO_FILES : ''), files: [], isInstead: true });
+        is = await sealed.deliver({ text: (isShort ? text : IN_CHAT) + (places.length ? words : ''), files: [], isInstead: true });
       }
       if (is.isDone) dropCopies(n);
       return is;
