@@ -12,6 +12,8 @@ const { createShownLines, ORDER, SAYS } = require('./shown-lines');
 
 const ID = /^[0-9a-zA-Z-]{1,64}$/;
 const PREVIEW = 90;
+/** The same words as on the hire's page of the website. */
+const UNCHECKED = 'Nobody has checked whether the other side could read it.';
 
 const wrong = (code, sentence) => new HireError(code, { sentence });
 const minute = (t) => { const at = new Date(t); return Number.isNaN(at.getTime()) ? 'an unknown time' : `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`; };
@@ -55,7 +57,7 @@ function createDisputeShow({ agentIds, partsOf, askYes, out, now }) {
         if (Object.hasOwn(CHECKS, String(s.check))) out(`\n   About the next one: ${CHECKS[s.check]}.`);
         out(`\n── ${plain(s.line)}. ${WHO[s.by]} wrote: ${plain(s.kind).replace(/_/g, ' ')}${price} ──`);
         out(s.code ? `(${s.code}: ${heldSentence(s.code, s.why)}.${s.hash ? ` Read it: j41-dispatcher sealed show ${id} --message ${s.hash}` : ''})` : marked(s.text));
-        out(`   The proof holds, checked here: ${WHO[s.by]} wrote it. It came to Junction41 on ${minute(s.storedAt)}, says Junction41${Math.abs(Date.parse(s.storedAt) - s.ts * 1000) > 600_000 ? `; its writer's clock said ${minute(s.ts * 1000)}` : ''}. Shown by ${by} on ${minute(s.shownAt)}.`);
+        out(`   The proof holds, checked here: ${WHO[s.by]} wrote it. It came to Junction41 on ${minute(s.storedAt)}, says Junction41${Math.abs(Date.parse(s.storedAt) - s.ts * 1000) > 600_000 ? `; its writer's clock said ${minute(s.ts * 1000)}` : ''}. Shown by ${by} on ${minute(s.shownAt)}.${s.isReadUnchecked ? ` ${UNCHECKED}` : ''}`);
       }
       for (const { sentence } of about) out(`   ⚠️  ${sentence}.`);
     }
@@ -77,9 +79,9 @@ function createDisputeShow({ agentIds, partsOf, askYes, out, now }) {
   }
 
   /** For a program. A text that SovGuard holds back isn't in it. */
-  const shownData = ({ line, hash, by, kind, ts, text, about, holds, code, why, flagged, check, shownBy, shownAt, storedAt }) => ({
+  const shownData = ({ line, hash, by, kind, ts, text, about, holds, code, why, flagged, check, isReadUnchecked, shownBy, shownAt, storedAt }) => ({
     line, hash, holds, by, kind, text, ...(about?.amount ? { amount: about.amount, currency: about.currency } : {}), storedAt, ts, shownBy, shownAt,
-    ...(code ? { code, ...(why ? { why } : {}) } : {}), ...(flagged ? { flagged: true } : {}), ...(check ? { check } : {}),
+    ...(code ? { code, ...(why ? { why } : {}) } : {}), ...(flagged ? { flagged: true } : {}), ...(check ? { check } : {}), ...(isReadUnchecked ? { isReadUnchecked } : {}),
   });
   const lineData = ({ line, hash = null, by = null, kind = null, at, ts = null, text = null, code, why, cant, isShown }) => ({
     line, hash, by, kind, at, ts, text, canShow: !cant, isShown, ...(cant || code ? { code: cant ?? code } : {}), ...(why ? { why } : {}),

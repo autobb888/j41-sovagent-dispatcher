@@ -132,6 +132,9 @@
   move it away. The MCP server does the same from its next version on: update both.
 - **A sealed hire whose room for messages is used up says so.** A delivery that doesn't fit any more is refused with `FRAMES_FULL` and waits no longer
   for something that never comes. The same for `send-back`, which is nothing without its reason; a dispute can still be opened without words.
+- **`dispute show` says what a proof doesn't say.** Under a line that its own writer shows stands: "Nobody has checked whether the other side could read
+  it." (`isReadUnchecked` with `--json`). A message that couldn't be opened here when it came, and is shown now, is named as that
+  (`SHOWN_UNOPENED`), and no longer as one that was never sent to you.
 
 ## 2.41.0 — unreleased: the new key names
 

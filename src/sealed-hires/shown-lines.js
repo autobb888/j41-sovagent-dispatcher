@@ -39,6 +39,7 @@ const PROBLEMS = {
   SHOWN_FORGED: () => 'Junction41 gives this as a line of this hire, and its proof doesn\'t hold. Nobody can say who wrote it, so it isn\'t shown here and counts for nothing. Tell the other side what you see',
   SHOWN_UNREADABLE: () => 'Junction41 says that it can\'t open this line any more',
   SHOWN_NOT_SENT: () => 'The proof holds, but this isn\'t among the messages that Junction41 gives you of this hire. It was written, and nobody can say that it was ever sent to you',
+  SHOWN_UNOPENED: ({ line }) => `The proof holds, but this program couldn't open message ${line} when it came: only now that its writer shows it can you read it`,
   SHOWN_PLACE_DIFFERS: () => 'Junction41 gives this message another number or another time here than in the hire. Don\'t count on either',
   SHOWN_BY_DIFFERS: () => 'Who showed this line isn\'t what this program knows. Either you did it with another one, or Junction41 mixes the two of you up',
   SHOWN_HIDDEN: ({ who, count }) => `Junction41 says that ${who} showed ${count === 1 ? 'one more line' : `${count} more lines`} than it gives you. Ask them which`,
@@ -113,13 +114,17 @@ function createShownLines({ hire, junction41, lookAt, now = Date.now }) {
       }
       if (has.has(keyOf(is.hash))) continue;
       has.add(keyOf(is.hash));
-      const there = lines.find((l) => l.hash === is.hash);
-      const { code = null, why = null, ...more } = await passed(is, is.hash === null ? null : there);
+      const there = lines.find((l) => l.hash === is.hash || (l.unopened && l.unopened === is.hash));
+      const isOpened = Boolean(there) && !there.unopened;
+      const { code = null, why = null, ...more } = await passed(is, is.hash !== null && isOpened ? there : null);
+      // A proof says who wrote a line, and not who read it. Where the other side wrote it, this program knows that for itself.
+      if (is.by === role && item.shownBy === role) more.isReadUnchecked = true;
       shown.push(Object.assign(item, is, { holds: true, text: code ? null : is.text, ...(code ? { code, why } : {}), ...more }));
       if (there) there.isShown = true;
       if (item.shownBy === role ? !begun[keyOf(is.hash)] : begun[keyOf(is.hash)]?.isMine) wrong('SHOWN_BY_DIFFERS', { line: item.line }, item);
       if (!there) wrong('SHOWN_NOT_SENT', { line: item.line }, item);
-      else if (is.hash !== null && (there.no !== g.no || Date.parse(there.at) !== Date.parse(g.storedAt))) wrong('SHOWN_PLACE_DIFFERS', { line: there.no }, item);
+      else if (!isOpened && is.by !== role) wrong('SHOWN_UNOPENED', { line: there.no }, item);
+      if (there && is.hash !== null && (there.no !== g.no || Date.parse(there.at) !== Date.parse(g.storedAt))) wrong('SHOWN_PLACE_DIFFERS', { line: there.no }, item);
     }
     const arrived = [];
     for (const [key, { no, isThere }] of Object.entries(noted)) {

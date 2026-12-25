@@ -7,6 +7,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createDisputeShow } = require('../src/sealed-hires/dispute-show');
+const { byHand } = require('./helpers/sealed-by-hand');
 const { createScene, sideOf, BUYER, SELLER, signedBy, reader } = require('./helpers/sealed-scene');
 
 /** A hire with one message of each side and an open dispute, and `dispute show` for both. `looks`: what each side's SovGuard says. */
@@ -193,6 +194,42 @@ test('a Junction41 that hides a line, moves it, or can\'t open it', async (t) =>
   await s.does('buyer', [s.ask]);
   const never = await s.does('seller');
   assert.deepEqual([never.shown.find((x) => x.line === s.ask).holds, codes(never)], [true, ['SHOWN_NOT_SENT']]);
+});
+
+const UNCHECKED = 'Nobody has checked whether the other side could read it.';
+
+test('under a line that its own writer shows stands that nobody checked whether the other side could read it, and nowhere else', async (t) => {
+  const s = await scene(t);
+  await s.does('buyer', [s.ask, s.answer, 'order']);
+  const mine = await s.reading('buyer');
+  assert.equal(mine.split(UNCHECKED).length - 1, 2, mine);
+  assert.match(mine, /you wrote: chat ──\n│ Is Friday all right\?\n[^\n]*Shown by you on [^\n]* Nobody has checked whether the other side could read it\.\n/);
+  assert.match(mine, /the seller wrote: chat ──\n│ Friday is fine\.\n[^\n]*Shown by you on 20[0-9: -]* UTC\.\n/);
+  assert.deepEqual((await s.does('buyer')).shown.map((x) => [x.line, x.isReadUnchecked ?? false]), [['order', true], [s.ask, true], [s.answer, false]]);
+  // The other side's own program opened both of them.
+  assert.ok(!(await s.reading('seller')).includes(UNCHECKED));
+  assert.ok((await s.does('seller')).shown.every((x) => x.isReadUnchecked === undefined));
+});
+
+test('a message that couldn\'t be opened when it came, and that its writer shows: this side reads that, and never that it wasn\'t sent', async (t) => {
+  const s = await scene(t, { looks: { seller: (q) => (q.words.join().includes('warned') ? 'flagged' : 'passed') } });
+  const { header, hash: prev } = s.job.entries.find((e) => e.no === s.ask);
+  const bad = byHand({ root: s.root, ref: s.job.ref, from: 'buyer', device: header.device, seq: header.seq + 1, prev, text: 'I warned you on Monday.', isUnreadable: true });
+  const no = s.job.last + 1;
+  await s.buyer.junction41().send(s.job.id, bad.frame, bad.hash);
+  await s.mine.seller.receive(reader());
+  const before = await s.does('seller');
+  assert.deepEqual(before.lines.filter((l) => l.line === no).map((l) => [l.text, l.canShow, l.code]), [[null, false, 'LINE_UNREAD']]);
+  await s.buyer.junction41().showLine(s.job.id, bad.line);
+  s.asked.length = 0;
+  const is = await s.does('seller');
+  const shown = is.shown.find((x) => x.line === no);
+  assert.deepEqual([shown.holds, shown.by, shown.text, shown.flagged, codes(is)], [true, 'buyer', 'I warned you on Monday.', true, ['SHOWN_UNOPENED']]);
+  assert.deepEqual(s.asked, [['seller', ['I warned you on Monday.']]], 'nobody had looked at these words before');
+  assert.deepEqual(is.lines.filter((l) => l.line === no).map((l) => l.isShown), [true]);
+  const text = await s.reading('seller');
+  assert.match(text, new RegExp(`⚠️  The proof holds, but this program couldn't open message ${no} when it came`));
+  assert.ok(!text.includes(UNCHECKED) && !text.includes('ever sent to you'));
 });
 
 test('what the other side shows goes through SovGuard, as their messages do; one that is held back can be shown, and that is said', async (t) => {

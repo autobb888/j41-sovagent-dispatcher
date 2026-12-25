@@ -22,6 +22,8 @@ const { createSender } = require('./send');
 
 const bytes = (text) => new Uint8Array(Buffer.from(text, 'base64url'));
 const text64 = (b) => Buffer.from(b).toString('base64url');
+/** The hash of a message that can't be opened: it is there, and that is all that is known of it. Null where it is no message at all. */
+const numberOf = (frame) => { try { return hireFrameHash(frame); } catch { return null; } };
 
 /**
  * @param {object} o
@@ -109,7 +111,7 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       return { ...message, text, about, files: list, ...(isUnsure ? { flagged: true } : {}), ...(check ? { check } : {}), ...(isHeldToo && held ? { heldFor: { code: held.code ?? 'SOVGUARD_STOPPED', why: held.why ?? null } } : {}) };
     } catch (err) {
       if (err?.name !== 'SealedHireError') throw err;
-      return { ...place, code: codeOf(err) };
+      return { ...place, code: codeOf(err), unopened: numberOf(e.frame) };
     }
   }
 
