@@ -14268,6 +14268,11 @@ async function tellBuyerRefunded(state, agent, key, entry, txid) {
   const jobId = stranded ? entry.strandedJobId : key;
   if (!jobId) return;
   try {
+    const job = await agent.client.getJob(jobId).catch(() => null);
+    if (job?.sealed) { // its chat takes only what Junction41 can't read, and this may be another process than the one that has its keys
+      console.log('  [refund] The buyer sees it in the hire, with its transaction.');
+      return;
+    }
     await agent.client.sendChatMessage(jobId, stranded
       ? strandedRefundChatText(entry, txid, NATIVE_COIN)
       : `System failure — ${entry.refundPercent}% refund issued. TX: ${txid}`);
@@ -24022,11 +24027,15 @@ program
     if (jobId && (action === 'approve' || action === 'reject' || action === 'unblock' || action === 'report')) {
       const led = loadPendingRefunds();
       if (!led[jobId]) {
-        const matches = Object.keys(led).filter(k => k.startsWith(jobId));
+        // A stranded payment has an id of its own. The list shows its job beside it, so that names it too.
+        const matches = Object.keys(led).filter(k => k.startsWith(jobId) || String(led[k].strandedJobId || '').startsWith(jobId));
         if (matches.length === 1) {
           jobId = matches[0];
         } else if (matches.length > 1) {
-          console.error(`❌ Ambiguous job-id '${jobId}' — matches ${matches.length} entries; use the full id`);
+          console.error(`❌ Ambiguous job-id '${jobId}' — matches ${matches.length} entries; use the full id:\n${matches.map((k) => `   ${untrusted(k, 120)}`).join('\n')}`);
+          process.exit(1);
+        } else if (action === 'approve' || action === 'reject') {
+          console.error(`❌ No pending refund entry for job ${jobId}. \`j41-dispatcher refunds\` shows them all.`);
           process.exit(1);
         }
       }

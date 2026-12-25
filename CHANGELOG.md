@@ -33,6 +33,8 @@
 
 **What the report from daily use found:**
 
+- `refunds approve` and `refunds reject` take the number of the job for a payment that came too late, as they do for every other refund, and say in a sentence when there is no such refund.
+- A refund in a sealed hire no longer ends with a warning that the buyer couldn't be told: they see it in the hire.
 - The refund of a sealed hire that was extended is prepared whatever its amounts are. A sum like 1.2000000000000002 stopped it, and the disputes after it.
 - `J41_PUBLIC_URL`, `J41_PLATFORM_IADDRESS` and `J41_PLATFORM_SIGNER` count for the job containers as well: a worker signs in by itself.
 - **`hire --pay --yes` asks the spend limits before it orders.** What they refuse now makes no job ("No job was made."). If the last payment of the hour

@@ -141,6 +141,27 @@ test('refundsApprove approves dispute entry with confident re-verified target �
   assert.equal(result.status, 'refunded', 'status must be refunded after successful send');
 });
 
+test('a refund in a sealed hire sends nothing that Junction41 could read, and no warning about it; every other one is told in the chat', async (t) => {
+  const { log } = console;
+  t.after(() => { console.log = log; });
+  for (const sealed of [{ last: null }, undefined]) {
+    resetAllowlist();
+    const said = []; const wrote = [];
+    const state = makeState({ getJob: async (jid) => ({ id: jid, buyerVerusId: BUYER_I, amount: 1.0, currency: 'VRSCTEST', sealed }) });
+    state._testAgentSession.client.sendChatMessage = async (id, words) => { wrote.push(words); };
+    const id = sealed ? 'job-sealed' : 'job-readable';
+    const ledgerPath = makeLedgerPath(id);
+    fs.writeFileSync(ledgerPath, JSON.stringify({ [id]: makeDisputeEntry() }));
+    console.log = (...x) => said.push(x.join(' '));
+    const result = await refundsApprove(state, id, { yes: true }, ledgerPath);
+    console.log = log;
+    assert.equal(result.status, 'refunded');
+    assert.equal(wrote.length, sealed ? 0 : 1, id);
+    assert.doesNotMatch(said.join('\n'), /Could not notify/);
+    assert.equal(/The buyer sees it in the hire/.test(said.join('\n')), Boolean(sealed), said.join('\n'));
+  }
+});
+
 // ── Test 3: re-resolved target not confident → abort, no send, needs_review ──
 
 test('refundsApprove aborts when re-resolved target is not confident — no send, status=needs_review', async () => {
@@ -647,5 +668,46 @@ test('M-2: an entry settled, rejected or removed while approve awaited J41 is no
     const after = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
     if (change === 'removed') assert.equal(after[id], undefined, 'not written back');
     else assert.equal(after[id].status, change, 'the other process\'s state stands');
+  }
+});
+
+/** `refunds …` as it is typed, up to its end: { said, code }. */
+async function typed(...args) {
+  const { program } = require('../src/cli.js');
+  const { log, error } = console; const { exit } = process;
+  const is = { said: '', code: 0 };
+  console.log = console.error = (...a) => { is.said += `${a.join(' ')}\n`; };
+  process.exit = (c) => { is.code = c; throw new Error('exit'); };
+  try { await program.parseAsync(['node', 'x', 'refunds', ...args]); } catch (e) { if (e.message !== 'exit') throw e; } finally { Object.assign(console, { log, error }); process.exit = exit; }
+  return is;
+}
+
+test('the number of the job is enough for a payment that came too late, whose own id begins with "stranded:"; two of one job have to be named', async () => {
+  const [JOB, OTHER] = ['6fbb51e7-1b31-4264-935b-ab468738c916', '7acc51e7-1b31-4264-935b-ab468738c916'];
+  const ledger = path.join(dispDir, 'pending-refunds.json');
+  const of = (jobId) => makeCrashEntry(BUYER_R, { strandedJobId: jobId, legId: `hire:${jobId}` });
+  const write = (o) => fs.writeFileSync(ledger, JSON.stringify(o));
+  const status = (k) => JSON.parse(fs.readFileSync(ledger, 'utf8'))[k].status;
+  const LATE = `stranded:hire:${JOB}`;
+  for (const name of ['6fbb51e7', JOB, LATE, 'stranded:hire:6fbb']) {
+    write({ [LATE]: of(JOB), [`stranded:hire:${OTHER}`]: of(OTHER) });
+    const { said, code } = await typed('reject', name, '--yes');
+    assert.deepEqual([code, status(LATE), status(`stranded:hire:${OTHER}`)], [0, 'rejected', 'pending_approval'], `${name}: ${said}`);
+  }
+  const both = { [JOB]: makeDisputeEntry(), [LATE]: of(JOB) };
+  write(both);
+  const two = await typed('reject', '6fbb51e7', '--yes');
+  assert.deepEqual([two.code, status(JOB), status(LATE)], [1, 'pending_approval', 'pending_approval']);
+  for (const id of Object.keys(both)) assert.ok(two.said.includes(id), `it names both: ${two.said}`);
+  assert.equal((await typed('reject', JOB, '--yes')).code, 0, 'a whole id is that one');
+  assert.deepEqual([status(JOB), status(LATE)], ['rejected', 'pending_approval']);
+  fs.rmSync(ledger);
+});
+
+test('an id that no refund has: a sentence, not the insides of the program', async () => {
+  for (const action of ['approve', 'reject']) {
+    const { said, code } = await typed(action, '6fbb51e7', '--yes');
+    assert.deepEqual([code, said.includes('No pending refund entry for job 6fbb51e7')], [1, true], said);
+    assert.match(said, /j41-dispatcher refunds/);
   }
 });
