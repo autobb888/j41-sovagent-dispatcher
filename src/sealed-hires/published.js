@@ -34,6 +34,7 @@ function says(services) {
  */
 function createPublished({ me, network, node, client, now = Date.now }) {
   let kept = null;
+  let running = null; // the question that is under way
 
   async function ask() {
     const source = node();
@@ -48,15 +49,20 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     return { at: now(), identities: isAlone ? [shown] : [ours.identity, shown] };
   }
 
+  /** One question for all who come while it runs. Its answer is kept, a failure isn't; after `forget` neither counts for whoever comes then. */
+  function question() {
+    const its = ask().then((is) => { if (running === its) kept = is; return is; }).finally(() => { if (running === its) running = null; });
+    running = its;
+    return its;
+  }
+
   /** The identity by each source, the node's first. */
   async function read(maxAgeMs = KEPT_MS) {
-    if (!kept || now() - kept.at > maxAgeMs) {
-      try { kept = await ask(); } catch (e) {
-        if (e instanceof HireError) throw e;
-        throw new HireError('HIRE_LISTING_UNREAD', { why: /^[A-Z][A-Z0-9_]{1,59}$/.test(String(e?.code)) ? e.code : undefined, laterMs: AGAIN_MS });
-      }
+    if (kept && now() - kept.at <= maxAgeMs) return kept.identities;
+    try { return (await (running ?? question())).identities; } catch (e) {
+      if (e instanceof HireError) throw e;
+      throw new HireError('HIRE_LISTING_UNREAD', { why: /^[A-Z][A-Z0-9_]{1,59}$/.test(String(e?.code)) ? e.code : undefined, laterMs: AGAIN_MS });
     }
-    return kept.identities;
   }
 
   /** The same from every source, or it doesn't count. */
@@ -113,7 +119,7 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     identity: async () => (await read())[0],
     /** Does it sell its work at all? */
     sellsWork: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
-    forget() { kept = null; },
+    forget() { kept = null; running = null; },
   };
 }
 
