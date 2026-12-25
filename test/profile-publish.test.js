@@ -18,6 +18,7 @@ const { planPublishWrite } = require('../src/onchain-listing');
 const { runProfilePublish, publishSummaryLines } = require('../src/profile-publish');
 const { readPublishedBaseline, writePublishedBaseline } = require('../src/listing-local-state');
 const { keyOf } = require('./helpers/key-of');
+const { keyAddress } = require('../src/key-names');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
 
 const K = VDXF_KEYS.agent;
@@ -598,4 +599,32 @@ test('a clash only among services carried from chain is not refused; the summary
   assert.match(lines, /share a name: "Old", "old"/);
   assert.match(lines, /\[refused: DUPLICATE_LISTING_NAME\]/);
   assert.match(lines, /j41-dispatcher service-remove agent-1/);
+});
+
+test('a publish keeps the terms on the chain that the file doesn\'t say, and what nobody was asked is only for an identity without them', () => {
+  const [POLICY, SESSION, DISPUTE, MARKUP] = ['terms.policy', 'terms.session', 'terms.dispute', 'agent.markup'].map((n) => keyAddress(n, 'verustest', 'before'));
+  const file = { ...PROFILE, markup: 1, session: { duration: 7200, tokenLimit: 200000 }, platformConfig: { kind: 'agent' } };
+  const unasked = { markup: 1, duration: 7200, tokenLimit: 200000, maxReworkCycles: 2 };
+  const additions = () => buildAgentContentMultimap(file, [fileSvc()], { maxReworkCycles: 2 });
+  const chain = (terms) => {
+    const d = identityData({ services: [chainSvc()] });
+    for (const [key, text] of Object.entries(terms)) d.identity.contentmultimap[key] = [makeSubDD(key, text)];
+    return d;
+  };
+  const saysOf = (p, key) => p.vdxfAdditions[key] && JSON.parse(p.vdxfAdditions[key][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+  const all = (p) => [POLICY, SESSION, DISPUTE, MARKUP].map((key) => saysOf(p, key));
+
+  assert.deepEqual(all(planPublishWrite(chain({}), { additions: additions(), unasked })), [{ kind: 'agent' }, file.session, { maxReworkCycles: 2 }, 1]);
+  const has = chain({ [POLICY]: '{"kind":"agent","trustlevel":"audited"}', [SESSION]: '{"messageLimit":7}', [DISPUTE]: '{"systemCrashRefund":0}', [MARKUP]: '9' });
+  const kept = planPublishWrite(has, { additions: additions(), unasked });
+  assert.deepEqual(all(kept), [undefined, undefined, undefined, undefined], 'nothing of it is written: the bytes stay');
+  assert.match(publishSummaryLines(kept).join('\n'), /Kept as on chain, and not said in profile\.json: trustlevel, messageLimit, systemCrashRefund\./);
+  // The seller changed the file by hand since: that is their word.
+  const edited = buildAgentContentMultimap({ ...file, markup: 4, session: { ...file.session, duration: 60 } }, [fileSvc()], { maxReworkCycles: 2 });
+  assert.deepEqual(all(planPublishWrite(has, { additions: edited, unasked })), [undefined, { messageLimit: 7, duration: 60 }, undefined, 4]);
+  // The seller was asked: it counts, beside what the chain has.
+  assert.deepEqual(all(planPublishWrite(has, { additions: additions() })),
+    [undefined, { messageLimit: 7, ...file.session }, { systemCrashRefund: 0, maxReworkCycles: 2 }, 1]);
+  // Something that can't be read is replaced, as before.
+  assert.deepEqual(saysOf(planPublishWrite(chain({ [DISPUTE]: 'x' }), { additions: additions(), unasked }), DISPUTE), { maxReworkCycles: 2 });
 });

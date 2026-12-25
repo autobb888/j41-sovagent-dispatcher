@@ -18,10 +18,11 @@ const { readPublishedBaseline, writePublishedBaseline } = require('./listing-loc
 /**
  * @param {object} p
  * @param {object} p.additions  buildAgentContentMultimap(profile, services, disputePolicy)
+ * @param {object} [p.unasked]  profile.json's `profile.unasked`: the values that the walkthrough wrote without a question
  * @returns {Promise<{written:boolean, txid:string|null, planned:object}>}
  */
 async function runProfilePublish({
-  client, key, agentDir, additions, expiryForIdentity, confirmRemovals = async () => false,
+  client, key, agentDir, additions, unasked, expiryForIdentity, confirmRemovals = async () => false,
 }) {
   const base = readPublishedBaseline(agentDir);
   let planned = null;
@@ -30,7 +31,7 @@ async function runProfilePublish({
     key,
     expiryForIdentity,
     plan: (identityData) => {
-      planned = planPublishWrite(identityData, { additions, baseline: base ? base.services : null });
+      planned = planPublishWrite(identityData, { additions, unasked, baseline: base ? base.services : null });
       return planned;
     },
     // Fix round 3 I-2: a publish that takes services off the identity broadcasts only once the operator says yes
@@ -99,6 +100,7 @@ function publishSummaryLines(planned, { agentId = '<agent-id>' } = {}) {
   const lines = [];
   if (!planned) return lines;
   if (planned.statusCarried) lines.push(`Agent status kept as on chain: ${planned.statusCarried} (activate / sales-mode change it).`);
+  if ((planned.keptTerms || []).length > 0) lines.push(`Kept as on chain, and not said in profile.json: ${planned.keptTerms.join(', ')}.`);
   for (const k of planned.keptFromChain) {
     lines.push(`"${k.name}": kept the chain's ${k.fields.join(', ')} (not changed in profile.json since the last publish).`);
   }

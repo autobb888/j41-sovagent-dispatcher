@@ -1,0 +1,110 @@
+'use strict';
+/**
+ * A setup writes on the identity what the seller said, and nothing in their name besides: no judge, no trust level, no promise
+ * of a refund. What stands there already stays. The commands run for real, against a stand-in for Junction41.
+ */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { onboardingRig } = require('./helpers/onboarding-j41');
+const { keyAddress } = require('../src/key-names');
+
+const DESCRIPTOR = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
+const SETUP = ['setup', 'agent-1', 'newbie', '--yes'];
+const FLAGS = [...SETUP, '--profile-name', 'n', '--profile-description', 'd', '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd'];
+const at = (name) => keyAddress(name, 'verustest', 'before');
+const NAMES = { policy: 'terms.policy', session: 'terms.session', dispute: 'terms.dispute', markup: 'agent.markup', services: 'agent.services' };
+
+/** What stands on the identity under those five keys; undefined for one that isn't there. */
+const said = (map) => Object.fromEntries(Object.entries(NAMES).map(([word, name]) => [word, map[at(name)] && JSON.parse(map[at(name)].at(-1)[DESCRIPTOR].objectdata.message)]));
+const put = (map, word, value) => { map[at(NAMES[word])] = [{ [DESCRIPTOR]: { version: 1, flags: 96, mimetype: 'text/plain', objectdata: { message: JSON.stringify(value) }, label: at(NAMES[word]) } }]; };
+
+/** A terminal at which Enter is pressed, but for `answers` by the start of the question. */
+async function seller(t, answers = {}) {
+  const asked = [];
+  const words = { ...answers };
+  const answer = (question) => {
+    asked.push(question.trim());
+    const own = Object.entries(words).find(([start]) => question.trim().startsWith(start));
+    return own ? own[1] : /ervice name/.test(question) ? 'Reviews' : /escri|What does/.test(question) ? 'Reviews of code' : '';
+  };
+  const rig = await onboardingRig(t, { isQuick: true, answer });
+  rig.j41.status = 'registered';
+  const dir = path.join(rig.home, '.j41', 'dispatcher', 'agents', 'agent-1');
+  const run = async (...args) => {
+    fs.rmSync(path.join(dir, 'finalize-state.json'), { force: true }); // else `finalize` has nothing left to do
+    const r = rig.start(...args);
+    assert.equal(await r.done, 0, r.out);
+    return { ...said(rig.j41.map), out: r.out };
+  };
+  return { j41: rig.j41, dir, asked, words, run };
+}
+const PROMISES = /trust|judge|arbitration|data policy|data handling|refund|messages per|file size|images per|default response/i;
+
+test('at a terminal with nothing but Enter: no promise is asked for or written, and what stands there already stays', async (t) => {
+  const { j41, asked, run } = await seller(t);
+  const first = await run(...SETUP, '-i');
+  assert.deepEqual(first.policy, { kind: 'agent' });
+  assert.deepEqual(first.dispute, { maxReworkCycles: 2 });
+  assert.deepEqual(first.session, { duration: 7200, tokenLimit: 200000 });
+  assert.equal(first.markup, 1);
+  assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window/i.test(k)), []);
+  assert.deepEqual(asked.filter((q) => PROMISES.test(q)), []);
+
+  // A seller of before has all of it, and some of it is their own word.
+  const before = {
+    policy: { datapolicy: 'ephemeral', trustlevel: 'audited', disputeresolution: 'platform', kind: 'agent', later: 1 },
+    dispute: { defaultAction: 'refund', maxReworkCycles: 5, systemCrashRefund: 50 },
+    session: { duration: 3600, messageLimit: 7 },
+    markup: 9,
+    services: [{ ...first.services[0], resolutionWindow: 72, refundPolicy: { policy: 'fixed', percent: 100 }, privateMode: true }],
+  };
+  for (const [word, value] of Object.entries(before)) put(j41.map, word, value);
+  const { out: _out, ...after } = await run(...SETUP, '-i');
+  assert.deepEqual(after, before);
+});
+
+test('what the seller says under the advanced settings is written, and the rest of the chain\'s stays', async (t) => {
+  const { j41, asked, words, run } = await seller(t, { 'Configure advanced': 'y', Markup: '20', 'Max session duration (hours)': '3', 'Max tokens': '50000', 'How many reworks': '4' });
+  const first = await run(...SETUP, '-i');
+  assert.deepEqual([first.policy, first.dispute, first.session, first.markup], [{ kind: 'agent' }, { maxReworkCycles: 4 }, { duration: 10800, tokenLimit: 50000 }, 20]);
+  assert.deepEqual(asked.filter((q) => PROMISES.test(q)), []);
+  put(j41.map, 'dispute', { maxReworkCycles: 4, systemCrashRefund: 0 });
+  words['How many reworks'] = 'none'; // no number: the one in brackets
+  words.Markup = '30';
+  const again = await run(...SETUP, '-i');
+  assert.deepEqual([again.dispute, again.markup], [{ maxReworkCycles: 2, systemCrashRefund: 0 }, 30]);
+});
+
+test('with flags: only what they say', async (t) => {
+  const { j41, run } = await seller(t);
+  const first = await run(...FLAGS);
+  assert.deepEqual([first.policy, first.dispute, first.session, first.markup], [{ kind: 'agent' }, undefined, undefined, undefined]);
+  assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window/i.test(k)), []);
+  put(j41.map, 'dispute', { maxReworkCycles: 1 });
+  const again = await run(...FLAGS, '--trust-level', 'basic', '--session-message-limit', '9');
+  assert.deepEqual([again.policy, again.dispute, again.session], [{ kind: 'agent', trustlevel: 'basic' }, { maxReworkCycles: 1 }, { messageLimit: 9 }]);
+  const third = await run(...FLAGS);
+  assert.deepEqual([third.policy, third.session], [{ kind: 'agent', trustlevel: 'basic' }, { messageLimit: 9 }]);
+  assert.match(third.out, /as on chain.*trustlevel/i);
+});
+
+test('a service that is written anew with flags keeps what an older version wrote for it', async (t) => {
+  const { j41, dir, run } = await seller(t);
+  const old = { resolutionWindow: 60, refundPolicy: { policy: 'fixed', percent: 100 } };
+  const had = { ...(await run(...FLAGS)).services[0], ...old };
+  put(j41.map, 'services', [had]);
+  const file = path.join(dir, 'published-listing.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(saved.services[0], old);
+  fs.writeFileSync(file, JSON.stringify(saved));
+  assert.deepEqual((await run('finalize', 'agent-1', ...FLAGS.slice(4), '--service-category', 'writing')).services, [{ ...had, category: 'writing' }]);
+});
+
+test('a template of your own has no limit that nobody asked for', () => {
+  const dashboard = fs.readFileSync(path.join(__dirname, '..', 'src', 'dashboard.js'), 'utf8');
+  const template = dashboard.slice(dashboard.indexOf('async function createCustomTemplate('), dashboard.indexOf('function signupStopsAtIdentity('));
+  assert.match(template, /session: \{\s+duration: .*\s+tokenLimit: .*\s+\}/);
+});

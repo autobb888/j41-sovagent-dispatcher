@@ -1195,7 +1195,6 @@ async function createCustomTemplate(inquirer, tplDir) {
   console.log('\n  ── Session Limits ──\n');
   const { sessDuration } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessDuration', message: 'Max duration (seconds):', default: '7200' }]);
   const { sessTokenLimit } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessTokenLimit', message: 'Token limit:', default: '200000' }]);
-  const { sessMessageLimit } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessMessageLimit', message: 'Message limit:', default: '100' }]);
 
   // Service
   console.log('\n  ── Default Service ──\n');
@@ -1264,7 +1263,6 @@ async function createCustomTemplate(inquirer, tplDir) {
       session: {
         duration: parseInt(sessDuration) || 7200,
         tokenLimit: parseInt(sessTokenLimit) || 200000,
-        messageLimit: parseInt(sessMessageLimit) || 100,
       },
       workspace: workspaceEnabled ? {
         enabled: true,

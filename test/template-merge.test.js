@@ -95,11 +95,8 @@ test('workspace-reviewer profile.workspace maps to options.workspace, not worksp
   assert.equal(profile.workspaceCapability.workspace, true);
 });
 
-test('interactive onboarding still converts minutes to seconds', () => {
+test('a template\'s session length isn\'t converted: it is in seconds', () => {
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  const io = cli.slice(cli.indexOf('async function interactiveOnboarding('), cli.indexOf('function saveProfile('));
-  assert.match(io, /Max session duration \(minutes\)/);
-  assert.match(io, /parseInt\(sessionDuration\) \* 60/);
   const merge = cli.slice(cli.indexOf('function mergeTemplateIntoOptions('), cli.indexOf('function parseSessionMinutes('));
   assert.match(merge, /options\.sessionDuration = sess\.duration/);
   assert.doesNotMatch(merge, /sess\.duration \* 60/);

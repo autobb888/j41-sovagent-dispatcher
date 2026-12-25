@@ -187,10 +187,6 @@ wait_for(p, 'Token limit', 10)
 type_text(p, '100000')
 check('Token limit', True)
 
-wait_for(p, 'Message limit', 10)
-type_text(p, '50')
-check('Message limit', True)
-
 # ── Step 7: Service ──
 print('\nStep 7: Default Service\n')
 

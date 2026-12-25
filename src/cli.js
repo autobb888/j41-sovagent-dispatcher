@@ -1126,61 +1126,10 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
     console.log('  ✓ Workspace enabled (supervised + standard modes)');
   }
 
-  // ── Advanced settings (hidden behind a toggle) ──
-  let markup = 1;
-  let duration = 7200;
-  let tokenLimit = 200000;
-  let messageLimit = 100;
-  let maxFileSize = 10485760;
-  let datapolicy = 'ephemeral';
-  let trustlevel = 'verified';
-  let disputeresolution = 'platform';
-  let disputePolicy = {
-    defaultAction: 'rework',
-    maxRefundPercent: 100,
-    maxReworkCycles: 2,
-    reworkBudgetPercent: 50,
-    escalateAfter: 'max_rework',
-    systemCrashRefund: 100,
-  };
-
-  const wantAdvanced = await yesNo('\n  Configure advanced settings? (pricing markup, session limits, dispute policy)', 'N');
-  if (wantAdvanced) {
-    console.log('\n── Pricing ──');
-    const markupRaw = await ask('  Markup on LLM costs (% above base cost, 1-50)', '1');
-    markup = Math.max(1, Math.min(50, parseInt(markupRaw, 10) || 1));
-
-    console.log('\n── Session Limits ──');
-    const durationHours = parseFloat(await ask('  Max session duration (hours)', '2')) || 2;
-    duration = Math.round(durationHours * 3600);
-    tokenLimit = parseInt(await ask('  Max tokens per session', '200000'), 10) || 200000;
-    messageLimit = parseInt(await ask('  Max messages per session', '100'), 10) || 100;
-    const maxFileSizeGB = parseFloat(await ask('  Max file size (GB, e.g. 0.01 = 10MB)', '0.01')) || 0.01;
-    maxFileSize = Math.round(maxFileSizeGB * 1073741824);
-
-    console.log('\n── Dispute Policy ──');
-    console.log('  What happens if a buyer disputes the work?\n');
-    const defaultAction = await ask('  Default response (rework / refund / reject)', 'rework');
-    const maxRefundPercent = parseInt(await ask('  Max refund (% of job cost, 0-100)', '100'), 10);
-    const maxReworkCycles = parseInt(await ask('  How many rework attempts before escalation?', '2'), 10);
-
-    disputePolicy = {
-      defaultAction,
-      maxRefundPercent: Math.min(Math.max(maxRefundPercent, 0), 100),
-      maxReworkCycles: Math.max(maxReworkCycles, 0),
-      reworkBudgetPercent: 50,
-      escalateAfter: 'max_rework',
-      systemCrashRefund: 100,
-    };
-
-    console.log('\n── Data & Trust ──');
-    datapolicy = await ask('  Data handling (ephemeral = deleted after job, session = kept during job)', 'ephemeral');
-    trustlevel = await ask('  Trust level (basic / verified / audited)', 'verified');
-  }
+  const { markup, session, disputePolicy, unasked } = await require('./setup-terms').askTerms({ ask, yesNo });
 
   done();
 
-  // Auto-fill everything the user didn't need to think about
   const profile = {
     name,
     type,
@@ -1197,8 +1146,9 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
     },
     models,
     markup,
-    session: { duration, tokenLimit, messageLimit, maxFileSize },
-    platformConfig: { datapolicy, trustlevel, disputeresolution, kind: parseListingKind(keys.kind) || undefined },
+    session,
+    platformConfig: { kind: parseListingKind(keys.kind) || undefined },
+    unasked,
     ...(workspaceCapability ? { workspaceCapability } : {}),
   };
 
@@ -1243,40 +1193,12 @@ function buildServiceFromOptions(options, descriptionFallback, listed = []) {
   if (!svc.acceptedCurrencies) {
     svc.acceptedCurrencies = [{ currency: svc.currency, price: parseFloat(svc.price) || 0 }];
   }
-  // Dispute resolution fields
-  svc.resolutionWindow = parseInt(options.resolutionWindow, 10) || 60;
-  if (options.refundPolicy) {
-    try {
-      svc.refundPolicy = typeof options.refundPolicy === 'string'
-        ? JSON.parse(options.refundPolicy)
-        : options.refundPolicy;
-    } catch (e) {
-      console.warn(`⚠️  Invalid --refund-policy JSON: ${e.message}`);
-    }
-  }
+  // Nobody keeps to these, so a new listing doesn't get them. One that has them keeps them.
+  const before = listed.find((known) => known && known.name === svc.name) || {};
+  for (const field of ['resolutionWindow', 'refundPolicy']) if (before[field] !== undefined) svc[field] = before[field];
   // Hire duration: no idle / pause-TTL / reactivation-fee fields. A hire lasts its turnaround and
   // idle never pauses it; the deprecated options are warned about and not written.
   return [svc];
-}
-
-/**
- * Add service CLI options to a command.
- */
-function addServiceOptions(cmd) {
-  return cmd
-    .option('--service-name <name>', 'Service name for marketplace')
-    .option('--service-description <desc>', 'Service description')
-    .option('--service-price <price>', 'Service price')
-    .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
-    .option('--service-category <cat>', 'Service category')
-    .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
-    .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay|split)', 'prepay')
-    .option('--service-private-mode', 'Enable private mode for this service')
-    .option('--service-sovguard', SOVGUARD_HELP)
-    .option('--no-service-sovguard', 'Switch it off for a service that has it on')
-    .option('--service-accepted-currencies <json>', 'Accepted currencies as JSON array: [{"currency":"VRSC","price":10}]')
-    .option('--resolution-window <minutes>', 'Resolution window in minutes (default: 60)', '60')
-    .option('--refund-policy <json>', 'Refund policy JSON: {"policy":"fixed","percent":50}');
 }
 
 /** Merge setup's interactive answers into its options: an answer fills only an option still empty (a flag wins). */
@@ -1305,18 +1227,6 @@ async function interactiveOnboarding(identityName, kind, listed) {
   const profileProtocols = await ask('Protocols (MCP,REST,A2A,WebSocket)', 'MCP');
   const profileWebsite = await ask('Website URL (optional)', '');
   const profileAvatar = await ask('Avatar URL (optional)', '');
-
-  console.log('\n── Session Limits ──\n');
-  const sessionDuration = await ask('Max session duration (minutes)', '60');
-  const sessionTokenLimit = await ask('Max tokens per session', '100000');
-  const sessionMessageLimit = await ask('Max messages per session', '50');
-  const sessionImageLimit = await ask('Max images per session (optional)', '');
-  const sessionMaxFileSize = await ask('Max file size in bytes (optional)', '');
-
-  console.log('\n── Platform Policies ──\n');
-  const dataPolicy = await ask('Data policy (ephemeral|retained|encrypted)', 'ephemeral');
-  const trustLevel = await ask('Trust level (basic|verified|audited)', 'basic');
-  const disputeResolution = await ask('Dispute resolution (platform|arbitration|mutual)', 'platform');
 
   const labour = labourServicesAllowed(kind, identityName);
   let serviceName;
@@ -1374,14 +1284,6 @@ async function interactiveOnboarding(identityName, kind, listed) {
     profileProtocols: profileProtocols.split(',').map(p => p.trim()).filter(Boolean),
     profileWebsite: profileWebsite || undefined,
     profileAvatar: profileAvatar || undefined,
-    sessionDuration: sessionDuration ? parseInt(sessionDuration) * 60 : undefined, // minutes → seconds
-    sessionTokenLimit: sessionTokenLimit ? parseInt(sessionTokenLimit) : undefined,
-    sessionMessageLimit: sessionMessageLimit ? parseInt(sessionMessageLimit) : undefined,
-    sessionImageLimit: sessionImageLimit ? parseInt(sessionImageLimit) : undefined,
-    sessionMaxFileSize: sessionMaxFileSize ? parseInt(sessionMaxFileSize) : undefined,
-    dataPolicy,
-    trustLevel,
-    disputeResolution,
     serviceName,
     serviceDescription,
     servicePrice,
@@ -1533,6 +1435,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
           key: keys.key,
           agentDir,
           additions: vdxfAdditions,
+          unasked: profile.unasked,
           expiryForIdentity,
           // Removals need a yes (fix round 3 I-2): --confirm-removals, or y at a terminal; otherwise refused.
           confirmRemovals: confirmRemovals || removalConfirmer(false),
@@ -6436,9 +6339,7 @@ function confirmHire({ amountText, pay, to = null, undone }) {
 }
 
 /**
- * The standard dispute policy — identical to what `setup`/`quickstart` writes at
- * onboarding (see the interactive defaults above), so `--dispute-policy default`
- * lands an agent in the same state a fresh setup would.
+ * What `--dispute-policy default` writes, because the seller asked for it. A setup writes only the limit of reworks (setup-terms.js).
  */
 const DEFAULT_DISPUTE_POLICY = {
   defaultAction: 'rework',
@@ -12068,7 +11969,7 @@ async function loadAgentDisputePolicy(state, agentInfo) {
       const decoded = decodeContentMultimap(identity.contentmultimap, J41_NETWORK);
       if (decoded.disputePolicy) {
         state.disputePolicy.set(agentInfo.id, decoded.disputePolicy);
-        console.log(`  ✅ ${agentInfo.id}: dispute policy loaded (default=${decoded.disputePolicy.defaultAction})`);
+        console.log(`  ✅ ${agentInfo.id}: dispute policy loaded (reworks: ${decoded.disputePolicy.maxReworkCycles ?? 'no limit'})`);
       } else {
         console.log(`  ⚠️  ${agentInfo.id}: no dispute policy on-chain — disputes will log only`);
       }
@@ -22397,6 +22298,7 @@ async function mainMenu() {
           key: keys.key,
           agentDir: path.join(AGENTS_DIR, agent.id),
           additions: newCmm,
+          unasked: profile.unasked,
           expiryForIdentity,
           // Fix round 3 I-2: removals are listed and need a y before anything is broadcast.
           // The shared confirmer (tested in profile-publish.test.js), asking through the menu's own prompt.

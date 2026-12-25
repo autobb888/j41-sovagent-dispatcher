@@ -1423,7 +1423,7 @@ async function main() {
         case 'dispute_policy':
           _disputePolicy = msg.disputePolicy || null;
           _agentMarkup = msg.agentMarkup || 15;
-          if (_disputePolicy) console.log(`[IPC] Dispute policy received (default=${_disputePolicy.defaultAction})`);
+          if (_disputePolicy) console.log(`[IPC] Dispute policy received (reworks: ${_disputePolicy.maxReworkCycles ?? 'no limit'})`);
           break;
         default:
           // Docker mode: process.on('message') never fires, so future messages

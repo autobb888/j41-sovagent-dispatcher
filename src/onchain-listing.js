@@ -416,6 +416,32 @@ function firstPriceRuleError(entry) {
   return err ? { ...err, message: `Service "${entry.name}": ${err.message}` } : null;
 }
 
+/** The settings in a key whose value is an object, or null. */
+function settingsIn(values) {
+  let settings = null;
+  try { settings = JSON.parse(valueText(values.at(-1))); } catch { /* not there, or nothing that can be read */ }
+  return isServiceObject(settings) ? settings : null;
+}
+
+/** Puts the terms in `out` together with those on the identity (planPublishWrite). Returns the settings that only the identity has. */
+function keepTerms(out, identity, names, unasked) {
+  const kept = [];
+  const markup = keyAddress('agent.markup', names.network, names.form);
+  if (out[markup] && valuesOf(identity, 'agent.markup') && valueText(out[markup][0]) === String(unasked.markup)) delete out[markup];
+  for (const name of ['terms.policy', 'terms.session', 'terms.dispute']) {
+    const key = keyAddress(name, names.network, names.form);
+    const file = settingsIn(out[key]);
+    if (!file) continue;
+    const chain = settingsIn(valuesOf(identity, name));
+    if (chain) for (const field of Object.keys(unasked)) if (file[field] === unasked[field]) delete file[field];
+    const next = { ...chain, ...file };
+    kept.push(...Object.keys(chain || {}).filter((field) => !Object.hasOwn(file, field)));
+    if (canonical(next) === canonical(chain || {})) delete out[key]; // nothing new: the bytes on the chain stay
+    else out[key] = [makeSubDD(key, JSON.stringify(next))];
+  }
+  return kept;
+}
+
 /**
  * Plan a publish of profile.json (Task 3 review I-2, fix round 2 R-1/R-2). `additions` is what
  * buildAgentContentMultimap made from the file; `baseline` is the last-publish record (published-listing.json: what
@@ -433,11 +459,13 @@ function firstPriceRuleError(entry) {
  *  - with a record, a service in the record but not in the file was removed (or renamed) by the operator: it is taken
  *    out of the services value. A chain service in neither (added elsewhere, e.g. J41's "Edit on chain") is kept.
  *    With no record nothing is removed. New services are appended.
+ *  - of its terms (policy, session, disputes) the file changes what it says, and the chain keeps the rest. What the seller
+ *    wasn't asked (`unasked`), and hasn't changed in the file since, is only for an identity that says nothing of it yet.
  * Refuses an unreadable services entry, a name the chain or the file lists twice, and a changed price the rule does
  * not allow. Returns the additions, what was kept / not applied / removed, and `record` (what to record once broadcast,
  * or null for nothing).
  */
-function planPublishWrite(identityData, { additions, baseline = null }) {
+function planPublishWrite(identityData, { additions, unasked = {}, baseline = null }) {
   if (!identityData || !identityData.identity) {
     return fail('IDENTITY_UNREADABLE', 'The identity could not be read, so nothing is written.');
   }
@@ -450,9 +478,10 @@ function planPublishWrite(identityData, { additions, baseline = null }) {
     delete out[keyAddress('listing.status', names.network, names.form)]; // the builder carries the chain's value, byte-for-byte
     statusCarried = status.length ? (valueText(status[status.length - 1]) || '(unreadable)') : '(empty)';
   }
+  const keptTerms = keepTerms(out, identityData.identity, names, unasked);
   const hasRecord = Array.isArray(baseline);
   const result = {
-    ok: true, vdxfAdditions: out, statusCarried, hasRecord,
+    ok: true, vdxfAdditions: out, statusCarried, keptTerms, hasRecord,
     keptFromChain: [], notApplied: [], keptServices: [], removed: [], added: [], revived: [], notListed: [], nameClashes: [], profileServices: [], record: null,
   };
 

@@ -72,8 +72,6 @@ async function collectServices({ ask, yesNo, saved = [], listed, labourAllowed, 
       turnaround: svcTurnaround,
       paymentTerms: 'prepay',
       sovguard: svcSovguard,
-      resolutionWindow: 72,
-      refundPolicy: { policy: 'fixed', percent: 100 },
     });
     log(`    ✓ "${svcName}" — ${svcPrice} ${coin}\n`);
     addService = await yesNo('  Add another service?', 'N');
