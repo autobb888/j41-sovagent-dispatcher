@@ -28,6 +28,8 @@ const TRIES = 3;
 const ASKS = new Set(['extension', 'budget']);
 /** And of what the buyer decides only these: the state of the job is looked at before they say a word. */
 const STILL = new Set(['INVALID_TIMESTAMP', 'REASON_FRAME_MISSING']);
+/** These are nothing without their words: the other side can't check them then. All others go without words where there is no room for any. */
+const NEED_WORDS = new Set(['delivery', 'send_back']);
 /** The words that stand at the head of an answer to a dispute. What is signed for Junction41 doesn't name the numbers, so they stand here too. */
 const ANSWERS = {
   refund: ({ refundPercent }) => `Refund: ${refundPercent} %.`,
@@ -172,6 +174,10 @@ function createSteps({ client, sign, book, now, more = () => ({}) }) {
           try { sent = await hire.say({ id, kind: words.kind, text: words.text, about }); } catch (e) {
             // They can't read it any more. The step doesn't need the words.
             if (e.code !== 'HIRE_KEYS_LOST_THERE' && e.code !== 'FRAMES_FULL') throw e;
+            if (NEED_WORDS.has(what)) {
+              await finish(hire, id, { code: e.code, result: {} });
+              throw e;
+            }
             await note(hire, id, { isWordless: true });
             sent = { sent: true };
           }

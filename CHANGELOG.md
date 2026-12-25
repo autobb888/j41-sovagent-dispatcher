@@ -130,6 +130,8 @@
 - The dispatcher and the MCP server change `~/.j41/financial-allowlist.json` one at a time now, so neither loses what the other wrote. While the
   list can't be changed or read, no refund is approved; one that was approved waits. A list that can't be read is no longer written over: mend it, or
   move it away. The MCP server does the same from its next version on: update both.
+- **A sealed hire whose room for messages is used up says so.** A delivery that doesn't fit any more is refused with `FRAMES_FULL` and waits no longer
+  for something that never comes. The same for `send-back`, which is nothing without its reason; a dispute can still be opened without words.
 
 ## 2.41.0 — unreleased: the new key names
 

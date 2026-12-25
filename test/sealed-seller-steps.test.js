@@ -146,6 +146,18 @@ test('Junction41 is away, or says no for now, at each part of a delivery: it goe
   assert.equal(h.job.entries.filter((e) => e.header?.kind === 'delivery').length, 1);
 });
 
+test('this side has no room left for messages: the delivery is refused with that word, and isn\'t tried for ever', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  s.j41.lie.answer = ({ method, path: p, stage }) => stage === 'before' && method === 'POST' && p.endsWith('/frames') && { status: 409, code: 'FRAMES_FULL' };
+  await assert.rejects(s.worker.desk.deliver({ text: 'Here it is.' }), { code: 'FRAMES_FULL' });
+  assert.deepEqual(s.program.seller.steps.open(h.hire), []);
+  await s.program.poll();
+  assert.deepEqual([h.job.status, h.job.deliveries ?? 0, stateOf(s, h.job).code], ['in_progress', 0, null]);
+  // What doesn't need its words goes without them, as before.
+  assert.equal((await s.worker.desk.askMore({ id: 'm', amount: '1', why: 'It is long.' })).isDone, true);
+});
+
 test('sent back: only the buyer\'s own message about this delivery makes a new round', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();

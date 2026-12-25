@@ -98,6 +98,15 @@ test('sent back with a reason: the seller reads it, works again, and the first d
   assert.equal(job.status, 'completed');
 });
 
+test('the buyer has no room left for messages: a send-back without its reason doesn\'t go, and a dispute still does', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  s.j41.lie.answer = ({ method, path: p, stage }) => stage === 'before' && method === 'POST' && p.endsWith('/frames') && { status: 409, code: 'FRAMES_FULL' };
+  await assert.rejects(s.me.sendBack(hire, 'Page two is missing.'), { code: 'FRAMES_FULL' });
+  assert.deepEqual([job.status, s.me.waiting(hire)], ['delivered', []]);
+  assert.equal((await s.me.openDispute(hire, 'Page two is missing.')).isDone, true);
+  assert.equal(job.status, 'disputed');
+});
+
 test('the answer to a send-back is lost, and the seller delivers again: the new work isn\'t sent back unseen', async (t) => {
   const { s, hire, job } = await delivered(t);
   s.j41.lie.answer = ({ path: p, stage }) => stage === 'after' && p.endsWith('/reject-delivery') && 'cut';
