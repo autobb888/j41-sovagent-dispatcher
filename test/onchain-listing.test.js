@@ -277,7 +277,7 @@ function stubClient(identityData, over = {}) {
   return client;
 }
 
-const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
+const { testKey, randomZAddress, realIdentityData, altered, identityOfTx, utxosFor } = require('./helpers/real-identity');
 const { keyOf } = require('./helpers/key-of');
 const idUpdate = require('../src/identity-update');
 const noBuild = keyOf({ wif: 'x' }, { buildIdentityUpdate: async () => { throw new Error('must not build'); } });
@@ -367,7 +367,7 @@ test('the vendored SDK builder keeps a private address, and the guard lets that 
 });
 
 test('a builder that changes anything the write does not own is refused (mutant builders)', async () => {
-  // Each mutant feeds the SDK builder (which builds from the identity JSON) an altered JSON; the guard compares the
+  // Each mutant feeds the SDK builder an altered identity; the guard compares the
   // signed output with the output being spent, so every alteration is caught.
   const mutants = {
     'drops a key it does not own': (j) => { delete j.contentmultimap[REVIEW_KEY]; },
@@ -380,11 +380,7 @@ test('a builder that changes anything the write does not own is refused (mutant 
   for (const [label, mutate] of Object.entries(mutants)) {
     const { key, data } = realWith([dispatcherService()]);
     const client = realClient(data, key);
-    const mutantBuilder = async (args) => {
-      const identity = JSON.parse(JSON.stringify(args.identityData.identity));
-      mutate(identity);
-      return idUpdate.sdkBuildIdentityUpdateTx({ ...args, wif: key.wif, network: 'verustest', identityData: { ...args.identityData, identity } });
-    };
+    const mutantBuilder = async (args) => idUpdate.sdkBuildIdentityUpdateTx({ ...args, wif: key.wif, network: 'verustest', identityData: altered(args.identityData, mutate) });
     await assert.rejects(
       writeIdentityUpdate({
         client, key: keyOf(key, { buildIdentityUpdate: mutantBuilder }),

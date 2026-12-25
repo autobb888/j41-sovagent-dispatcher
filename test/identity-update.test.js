@@ -36,7 +36,7 @@ test('the SDK\'s own status write (start/stop, sales-mode) keeps the private add
   const key = testKey();
   const z = randomZAddress();
   const data = realIdentityData({ [STATUS]: [makeSubDD(STATUS, 'active')], [REVIEW]: [makeSubDD(REVIEW, '{"r":1}')] }, key, { privateaddress: z });
-  const agent = new J41Agent({ apiUrl: 'https://j41.invalid', wif: key.wif, identityName: 'tester@', iAddress: PARENT, network: 'verustest' });
+  const agent = new J41Agent({ apiUrl: 'https://j41.invalid', wif: key.wif, identityName: 'tester@', iAddress: idUpdate.decodeIdentityScriptHex(data.prevOutput.scriptHex).getIdentityAddress(), network: 'verustest' });
   agent.login = async () => {};
   const client = stubClient(data, key);
   agent._client = client;

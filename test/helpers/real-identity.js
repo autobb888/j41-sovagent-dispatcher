@@ -23,6 +23,8 @@ function randomZAddress() {
   return z.toAddressString();
 }
 
+const scriptOf = (identity) => prim.IdentityScript.fromIdentity(prim.Identity.fromJson(identity)).toBuffer().toString('hex');
+
 /** getIdentityRaw's `data` for an identity with this contentmultimap, primary = key.address. */
 function realIdentityData(contentmultimap, key, { name = 'tester', privateaddress, blockHeight = 100 } = {}) {
   const identity = {
@@ -30,8 +32,16 @@ function realIdentityData(contentmultimap, key, { name = 'tester', privateaddres
     contentmultimap, revocationauthority: PARENT, recoveryauthority: PARENT, systemid: PARENT, timelock: 0,
   };
   if (privateaddress) identity.privateaddress = privateaddress;
-  const scriptHex = prim.IdentityScript.fromIdentity(prim.Identity.fromJson(identity)).toBuffer().toString('hex');
-  return { identity, txid: '11'.repeat(32), blockHeight, prevOutput: { txid: '11'.repeat(32), vout: 0, scriptHex, value: 0 } };
+  return { identity, txid: '11'.repeat(32), blockHeight, prevOutput: { txid: '11'.repeat(32), vout: 0, scriptHex: scriptOf(identity), value: 0 } };
+}
+
+/** `data` with something else in its identity, for a builder that does wrong: the SDK's own starts from the output, whatever the JSON beside it says. */
+function altered(data, change) {
+  const spent = new prim.IdentityScript();
+  spent.fromBuffer(Buffer.from(data.prevOutput.scriptHex, 'hex'));
+  const identity = spent.getIdentity().toJson();
+  change(identity);
+  return { ...data, identity, prevOutput: { ...data.prevOutput, scriptHex: scriptOf(identity) } };
 }
 
 /** The identity (toJson form) in output 0 of a signed tx hex. */
@@ -44,4 +54,4 @@ function identityOfTx(hex) {
 
 const utxosFor = (key) => ({ utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 5_000_000, address: key.address }] });
 
-module.exports = { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor, PARENT };
+module.exports = { testKey, randomZAddress, realIdentityData, altered, identityOfTx, utxosFor, PARENT };

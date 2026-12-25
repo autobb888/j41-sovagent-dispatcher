@@ -11,7 +11,7 @@ const idUpdate = require('../src/identity-update');
 const { newAgent } = require('../src/signer/session');
 const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { keyOf } = require('./helpers/key-of');
-const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor } = require('./helpers/real-identity');
+const { testKey, randomZAddress, realIdentityData, altered, identityOfTx, utxosFor } = require('./helpers/real-identity');
 const g = require('./helpers/signing-goldens');
 const { WRITES, write } = require('./helpers/write-scenes');
 
@@ -45,9 +45,8 @@ test('a handle that would change what the write does not own is refused by the w
   for (const kind of WRITES.filter((k) => k !== 'a tally' && !k.endsWith('by the SDK'))) {
     const key = golden({
       buildIdentityUpdate: async (p) => {
-        const identity = structuredClone(p.identityData.identity);
-        identity.recoveryauthority = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad';
-        return idUpdate.sdkBuildIdentityUpdateTx({ ...p, wif: g.goldenWif(), network: 'verustest', identityData: { ...p.identityData, identity } });
+        const identityData = altered(p.identityData, (identity) => { identity.recoveryauthority = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad'; });
+        return idUpdate.sdkBuildIdentityUpdateTx({ ...p, wif: g.goldenWif(), network: 'verustest', identityData });
       },
     });
     const { sent, answer } = await write(kind, key);

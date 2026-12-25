@@ -121,7 +121,7 @@ test('a sealed seller line is not finished work', () => {
   const src = fs.readFileSync('src/job-agent.js', 'utf8');
   const at = src.indexOf("await agent.sendChatMessage(job.id, 'Uploaded file: delivery.zip')");
   assert.ok(at > 0);
-  assert.match(src.slice(at - 220, at), /if \(!published\.bothSeals\)/);
+  assert.match(src.slice(at - 220, at), /if \(published\.uploaded && !published\.bothSeals\)/);
 });
 
 test('an answered hire can close while accepted or in progress', () => {
