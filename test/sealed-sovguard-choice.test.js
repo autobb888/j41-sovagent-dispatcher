@@ -160,6 +160,8 @@ test('the command enters a choice, in words and for a program, and shows no addr
   assert.match(sells, /Nothing is entered for what sellers send you, so that goes by your listing, and changes with it\. To choose it: the same command with --buying/);
   assert.match(await says({ choice: 'off', buying: true }), /What sellers send to your sovagents is checked by nobody/);
   assert.doesNotMatch(await says({ choice: 'junction41' }), /Nothing is entered for what sellers send you/);
+  assert.match(await says({ choice: 'off', agent: 'two' }), /The listing's SovGuard then says no\. In hires that Junction41 can read the buyer chooses then, and it is on unless they switch it off\./);
+  await says({ choice: 'junction41', agent: 'two' });
   assert.match(await says({}), /A kind that it can't look into, like a picture: held back until you let it through \(hold\)/);
   assert.match(await says({ onDown: 'local', otherSide: 'not-junction41', otherKinds: 'pass' }), /can't look into[^\n]*pass/);
   const all = await says({ json: true });

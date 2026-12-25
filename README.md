@@ -570,7 +570,7 @@ Keep the address to yourself: whoever knows it can ask your SovGuard too. This p
 | Setting | What it is about |
 |---|---|
 | `j41-dispatcher sovguard`, `[sovguard]` | sealed hires |
-| `--service-sovguard`, the listing's `sovguard` | hires that Junction41 can read, and sealed ones where you chose nothing. `off` and `junction41` for what you sell are written there too: with `off`, SovGuard doesn't check those hires either. Your own leaves it as it is |
+| `--service-sovguard`, the listing's `sovguard` | hires that Junction41 can read, and sealed ones where you chose nothing. `off` and `junction41` for what you sell are written there too: with a yes SovGuard is on in all of those hires, with a no the buyer of each one chooses. Your own leaves it as it is |
 | the SovGuard of an access contract or of a data sale | is agreed in that contract or listing, and nothing here changes it |
 
 #### A dispute about a sealed hire

@@ -160,7 +160,7 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
       if (!buying) {
         out(`   A running dispatcher says it to buyers within a minute${is.kind === 'own' ? '' : ', and writes it in the listing once, with one identity update'}.`);
         if (is.kind === 'own') out('   The listing stays as it is. It is about hires that Junction41 can read: where it says yes to SovGuard, Junction41\'s goes on checking those.');
-        if (is.kind === 'off') out('   The listing\'s SovGuard then says no. It also counts for hires that Junction41 can read: those aren\'t checked by SovGuard any more either.');
+        if (is.kind === 'off') out('   The listing\'s SovGuard then says no. In hires that Junction41 can read the buyer chooses then, and it is on unless they switch it off.');
         if (ids.some((id) => !entered(settings, id, 'buying'))) out('   Nothing is entered for what sellers send you, so that goes by your listing, and changes with it. To choose it: the same command with --buying');
       }
     }
