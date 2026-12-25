@@ -3705,7 +3705,14 @@ program
         if (blocked) fail(blocked.code, `${blocked.message} No job was made.`, more);
       };
       // One that was ordered with this --request-id before may be paid by now, with the very payment that the wallet waits for. That is looked at first.
-      if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) await needFreeWallet();
+      if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) {
+        await needFreeWallet();
+        if (isUnwatched(options)) { // what the limits refuse, too: a program that hears "again later" would order again each time
+          const who = typed.who || listed;
+          const g = gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount, jobPrice: amount, kind: 'payment', isOnlyAsked: true });
+          if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
+        }
+      }
 
       if (!options.yes) {
         const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: typed.ok ? shownIdentity(typed) : null });
@@ -3821,7 +3828,7 @@ program
             expectedRecipients: expected,
           });
           if (!g.allowed) {
-            fail('SPEND_DENIED', g.reason, { jobId: job.id, retryable: !!g.retryable });
+            fail('SPEND_DENIED', `Job ${job.id} is created, but not paid. ${g.reason.replace(/\.?$/, '.')} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id, retryable: !!g.retryable });
           }
         }
 
