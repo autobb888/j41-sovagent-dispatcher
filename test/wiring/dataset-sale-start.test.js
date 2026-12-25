@@ -432,15 +432,15 @@ test('all pages of the orders are read: the one that waits behind 250 others has
   w.answers.getMyJobs = pagesOf(() => [...w.byId.values()], asked);
   await pollForJobs(w.state);
   assert.deepEqual([w.sales.offered, asked], [[sale.id], [[100, 0], [100, 100], [100, 200]]]);
-  assert.deepEqual(w.calls.filter((call) => /^getMyJobs/.test(call)).length, 2 + 3 + 2, 'the other lists are asked for once, as before');
-  assert.deepEqual(said.filter((line) => /orders or more/.test(line)), []);
+  assert.deepEqual(w.calls.filter((call) => /^getMyJobs/.test(call)).length, 3 + 3 + 2, 'the other lists are asked for once, and that of the accepted ones where the newest list is full');
+  assert.deepEqual(said.filter((line) => /or more/.test(line)), []);
   // There is an end to it, and it is said.
   const many = Array.from({ length: 2100 }, () => job());
   for (const { id } of many) w.state.seen.set(id, Date.now());
   w.answers.getMyJobs = pagesOf(() => many, (asked.length = 0, asked));
   await pollForJobs(w.state);
   assert.equal(asked.length, 20);
-  assert.deepEqual(said.filter((line) => /orders or more/.test(line)), [`[Poll] ${w.agent.id}: 2000 orders or more are open, and only the newest 2000 are read.`]);
+  assert.deepEqual(said.filter((line) => /or more/.test(line)), [`[Poll] ${w.agent.id}: it has 2000 open orders or more, and only the newest 2000 are read.`]);
 });
 
 test('the list of the orders doesn\'t come: the other jobs have their turn, and it is said', async () => {
