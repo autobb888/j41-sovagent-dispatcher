@@ -47,7 +47,9 @@ That's it. No code change. The SDK (**`@junction41/sovagent-sdk@2.3.1`+**) sees
 the env at every `getIdentityKeys` call, requires `platformSignature` on the
 response, recomputes the JCS-canonical payload, and verifies it as a Verus
 message signature against the pinned R-address. Failures throw `J41Error` with
-`code === 'KEYS_UNSIGNED'` or `'KEYS_BAD_SIGNATURE'`.
+`code === 'KEYS_UNSIGNED'` or `'KEYS_BAD_SIGNATURE'`. Since SDK 2.21 an answer also has to be fresh (`'KEYS_TOO_OLD'`: older
+than ten minutes, more than five minutes ahead, or without a time) and about the identity that was asked for
+(`'IDENTITY_MISMATCH'`, which is checked without the pin too).
 
 > **SDK 2.3.0 is NOT compatible with verusd `signmessage`** — its Verus
 > message verifier was tautologically cross-tested against a sibling client
@@ -60,11 +62,17 @@ message signature against the pinned R-address. Failures throw `J41Error` with
 
 1. Tail dispatcher logs while a buyer deposits — you should see deposits credit normally.
 2. Tail logs while an access request is minted — you should see signatures verify.
-3. Search the logs for `KEYS_UNSIGNED` or `KEYS_BAD_SIGNATURE`. **Zero occurrences** is the goal:
+3. Search the logs for `KEYS_UNSIGNED`, `KEYS_BAD_SIGNATURE`, `KEYS_TOO_OLD` or `IDENTITY_MISMATCH`. **Zero occurrences** is the goal:
    - A `KEYS_UNSIGNED` means the backend served an unsigned response (signing pipeline degraded — escalate to the platform team; do **not** unpin).
    - A `KEYS_BAD_SIGNATURE` means the response was signed by the wrong key, or tampered (possible MITM — investigate immediately; do not unpin).
+   - A `KEYS_TOO_OLD` means the answer was signed by the platform, but its time (`cachedAt`) doesn't fit this computer's clock. **Look at
+     that clock first** (`date -u`, `timedatectl`): if it is more than ten minutes ahead or five behind, every answer is refused, and
+     setting it right ends it. If the clock is right, somebody between here and the platform hands out an old answer: a cache or a proxy,
+     or a replay that would bring back keys that were changed since. Find out which; do not unpin.
+   - An `IDENTITY_MISMATCH` means the answer is about another identity than the one that was asked for. It may well be signed: the
+     signature says who made the answer, not what the question was. Treat it like `KEYS_BAD_SIGNATURE`.
 
-The dispatcher returns **502** to upstream on either, so they show up as
+The dispatcher returns **502** to upstream on each of them, so they show up as
 platform faults in your monitoring, not 4xx client errors.
 
 ## Fail-safe behaviour (what we expect)
@@ -73,7 +81,7 @@ platform faults in your monitoring, not 4xx client errors.
   the discovery handler rejects the access request with "Buyer signature
   verification failed". **No fallback to unverified data.**
 - `verifyDepositReport` (deposit credit): catch → returns
-  `{ ok:false, code:'KEYS_UNSIGNED' | 'KEYS_BAD_SIGNATURE' }` → webhook route
+  `{ ok:false, code }` with one of these codes → webhook route
   returns **502**. **No deposit is credited on the unverified path.**
 
 ## Rollback

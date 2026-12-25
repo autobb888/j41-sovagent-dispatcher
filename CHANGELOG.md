@@ -169,6 +169,9 @@
 - **An update that doesn't fit on the identity is refused before it is signed, with the numbers.** An identity holds 5,728 bytes in all: its listings,
   texts, reviews and addresses together. Only each new text was measured until now, so an update that was too large as a whole failed late, at the node
   (`IDENTITY_TOO_LARGE`).
+- Where Junction41's answer about a buyer's keys is about another identity or too old, whoever asked for access gets 502 with the reason
+  (`IDENTITY_MISMATCH`, `KEYS_TOO_OLD`), as with a wrong signature. For the second, look at this computer's clock first
+  (docs/DEPLOY-KEYS-ENDPOINT-PIN.md).
 
 ## 2.41.0 — unreleased: the new key names
 

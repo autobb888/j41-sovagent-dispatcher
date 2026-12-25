@@ -6,7 +6,7 @@
  * SDK verifyAccessEnvelope swallows getIdentityKeys errors into an empty
  * address list ("Could not resolve seller primary R-addresses"). This module
  * calls getIdentityKeys first and surfaces PLATFORM_SIGNER_REQUIRED /
- * KEYS_BAD_SIGNATURE / KEYS_UNSIGNED.
+ * KEYS_BAD_SIGNATURE / KEYS_UNSIGNED / KEYS_TOO_OLD / IDENTITY_MISMATCH.
  */
 const fs = require('fs');
 const path = require('path');
