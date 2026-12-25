@@ -90,8 +90,9 @@
   That also counts for a program that was stopped with the list in its hands right before the computer was started again: the refusal names the
   file to delete (`~/.j41/mcp-payments.lock`). The MCP server of this release follows the same rules.
 - **`--yes` alone keeps to the spend limits, as `--json` does**, in `hire --pay`, `pay`, `extend`, `rework-accept` and `pay-rework`: 1000 VRSC a
-  payment, three payments for a job, ten in an hour (`[refund_limits]` in `config.toml`). Whoever is asked and says yes has no limit, as before. The
-  help of `hire` no longer speaks of a second question on mainnet that never came.
+  payment, three payments for a job, ten in an hour (`[refund_limits]` in `config.toml`). Whoever is asked and says yes has no limit, as before; the
+  refusal of a fourth or an eleventh payment says so, and which setting raises it. The help of `hire` no longer speaks of a second question on
+  mainnet that never came.
 - **What the other side wrote is shown as theirs.** Chat answers, what a model says, titles of bounties, file names, reasons of a dispute and the
   lines of a worker can't move the cursor or pass for a line of the dispatcher: an answer has `seller:` or `model:` in front and a mark (`│`) before
   each further line, and so have the words of a sealed hire. The same holds for `seal-chat --read`, for what a seller sets in a listing, an access or a

@@ -396,10 +396,11 @@ function dispatcherRateLimits() {
 }
 
 /**
- * @returns {{allowed: boolean, reason?: string, retryable?: boolean}}
+ * @returns {{allowed: boolean, reason?: string, retryable?: boolean, setting?: string}}
  *   `retryable` distinguishes "wait and this will pass" (cooldown, hourly cap,
  *   outage suspension) from "this will never pass without operator action"
  *   (per-job cap, value ceiling). Callers must not drop a retryable refund.
+ *   `setting`: what the limit is called in [refund_limits], if it is a number of payments.
  */
 function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), contract = false) {
   // effectiveLimits() clamps the configured limits to the compiled hard ceilings
@@ -420,7 +421,8 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
   // A contract (1C Task 9, M6) has its own cap and its budget as the ceiling, with no multiplier.
   const maxSends = contract ? CONTRACT_MAX_SENDS : LIM.maxSendsPerJob;
   if (jobHistory.length >= maxSends) {
-    return { allowed: false, retryable: false, reason: contract ? `Max sends per contract (${maxSends})` : `Max sends per job (${maxSends})` };
+    return contract ? { allowed: false, retryable: false, reason: `Max sends per contract (${maxSends})` }
+      : { allowed: false, retryable: false, reason: `Max sends per job (${maxSends})`, setting: 'max_sends_per_job' };
   }
 
   // A missing/garbage price must not silently disable the value ceiling. The old
@@ -448,7 +450,7 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
   // The place that this payment holds already (reserveSend) isn't another one's.
   const recentGlobal = H.global.filter(r => r.timestamp > oneHourAgo && r.reserved !== jobId);
   if (recentGlobal.length >= LIM.maxSendsPerHour) {
-    return { allowed: false, retryable: true, reason: `Hourly global limit (${LIM.maxSendsPerHour})` };
+    return { allowed: false, retryable: true, reason: `Hourly global limit (${LIM.maxSendsPerHour})`, setting: 'max_sends_per_hour' };
   }
 
   if (jobHistory.length > 0) {
@@ -755,6 +757,13 @@ function depositAlreadySent(limiterKey) {
   }
 }
 
+const HARD_MAX = { max_sends_per_job: HARD_MAX_SENDS_PER_JOB, max_sends_per_hour: HARD_MAX_SENDS_PER_HOUR };
+/** A payment that stops at a number of payments: the owner can lift that, so the refusal says how. A refund waits for their yes as it is. */
+const withWayOut = (kind, { setting }, decision) => (kind !== 'payment' || !setting ? decision : {
+  ...decision,
+  reason: `${decision.reason}. Without --yes and --json you are asked, and your yes has no such limit. The limit itself: ${setting} under [refund_limits] in config.toml, ${HARD_MAX[setting]} at most.`,
+});
+
 /**
  * The single gate before an outbound broadcast. A yes takes one of the hour's places: whoever got it says what became of the
  * payment, with recordSendOutcome, or giveBackSend if surely nothing left. `isOnlyAsked`: nothing is about to be sent.
@@ -840,7 +849,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
       : jobPrice;
     askLimits = () => checkDispatcherRateLimit(limiterKey, amtNum, contract ? Number(jobPrice) : priceForLimit, now, contract);
     const rl = askLimits();
-    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return finish(false, rl.retryable, rl.reason); }
+    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, rl, finish(false, rl.retryable, rl.reason)); }
     checks.suspension = 'pass';
     checks.perJobCap = 'pass'; checks.valueCeiling = 'pass';
     checks.hourlyCap = 'pass'; checks.cooldown = 'pass';
@@ -876,7 +885,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   const takes = external && !isOnlyAsked;
   if (takes) {
     const rl = reserveSend(limiterKey, amtNum, askLimits, now);
-    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return finish(false, rl.retryable, rl.reason); }
+    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, rl, finish(false, rl.retryable, rl.reason)); }
   }
   const decision = finish(true, false, null);
   if (takes && !decision.allowed) giveBackSend({ kind, jobId });

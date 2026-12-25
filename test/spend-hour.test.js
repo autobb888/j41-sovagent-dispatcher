@@ -33,7 +33,7 @@ test('programs that ask at the same moment: only as many are let through as ther
     execFile(process.execPath, ['-e', program, `job-${n}`], { env: { ...process.env, HOME } }, (e, out) => (e ? reject(e) : resolve(JSON.parse(out.trim().split('\n').at(-1)))));
   })));
   assert.equal(answers.filter(([allowed]) => allowed).length, 2, JSON.stringify(answers));
-  for (const [allowed, ...why] of answers) if (!allowed) assert.deepEqual(why, [true, 'Hourly global limit (10)']);
+  for (const [allowed, retryable, why] of answers) if (!allowed) assert.deepEqual([retryable, why.startsWith('Hourly global limit (10)')], [true, true], why);
 });
 
 test('a place becomes the payment, or is given back; one program\'s crash costs a place for an hour, and none of the hire\'s own three', () => {
@@ -69,6 +69,17 @@ test('what is refused, or only asked for, takes no place', () => {
   assert.equal(ask('job-a', { toAddress: 'RSomebodyE1se' }).allowed, false);
   assert.equal(ask('job-a', { isOnlyAsked: true }).allowed, true);
   assert.deepEqual(SP.loadSendHistory().global, []);
+});
+
+test('a limit that a person can lift says so; a refund, and a seller who isn\'t the one meant, are no such thing', () => {
+  const three = Array.from({ length: 3 }, () => ({ timestamp: Date.now() - HOUR, amount: 0.1 }));
+  SP.saveSendHistory({ ...sent(0), perJob: { 'payment:job-a': three, 'job-a': three } });
+  assert.equal(ask('job-a').reason, 'Max sends per job (3). Without --yes and --json you are asked, and your yes has no such limit. The limit itself: max_sends_per_job under [refund_limits] in config.toml, 10 at most.');
+  assert.equal(ask('job-a').retryable, false);
+  SP.saveSendHistory(sent(10));
+  assert.match(ask('job-b').reason, /^Hourly global limit \(10\)\. Without --yes .* max_sends_per_hour .* 100 at most\.$/);
+  assert.equal(ask('job-b', { toAddress: 'RSomebodyE1se' }).reason, "Payment destination not in the job's expected recipients");
+  assert.equal(SP.checkDispatcherRateLimit('job-a', 1, 1).reason, 'Hourly global limit (10)', 'a refund waits for the owner anyway');
 });
 
 /** `pay` with this many payments in the last hour. */
@@ -111,7 +122,7 @@ test('--yes alone keeps to the limits as --json does: nobody is asked in either'
     prepare(full.s);
     const { status, stderr } = await full.run([...command, '--yes'], { typed: '' });
     assert.deepEqual([status === 0, full.s.broadcasts.length, full.hour()], [false, 0, 10], `${command[0]}: ${stderr}`);
-    assert.match(stderr, /Hourly global limit/, command[0]);
+    assert.match(stderr, /Hourly global limit \(10\)\. Without --yes/, command[0]);
 
     const free = await paying(t, 9);
     prepare(free.s);
