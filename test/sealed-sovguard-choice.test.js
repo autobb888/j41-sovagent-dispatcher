@@ -14,7 +14,8 @@ test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
 const { CONFIG_FILE, saveDispatcherConfig } = require('../src/config-loader');
 const { readSettings, writeSettings, entered, buyersChoice, sellersChoice, needThere, shortAddress } = require('../src/sealed-hires/sovguard-choice');
-const { createSovguardCommand } = require('../src/sealed-hires/sovguard-command');
+const { HireError } = require('../src/sealed-hires/errors');
+const { createSovguardCommand, setupSays } = require('../src/sealed-hires/sovguard-command');
 const { madeUpSovguard, asOurs } = require('./helpers/made-up-sovguard');
 
 const KEY = 'A'.repeat(43);
@@ -24,10 +25,14 @@ const refuses = (code, work, words) => assert.throws(work, (e) => e.code === cod
 assert.ok(CONFIG_FILE().startsWith(TEST_HOME));
 test.beforeEach(() => fs.rmSync(CONFIG_FILE(), { force: true }));
 
-test('nothing entered: a buyer has Junction41\'s, and a seller what the listing says; one who had none or their own is asked', () => {
+test('nothing entered: the listing counts, for a seller and for a buyer; one whose choice is gone is asked', () => {
   const none = readSettings();
   assert.deepEqual([none.selling, none.buying, none.onDown, none.otherSide], [null, null, 'hold', 'any']);
-  assert.equal(buyersChoice(none, 'one').kind, 'j41');
+  const buys = (last, isListed) => { try { return buyersChoice(none, 'one', { last, isListed }).kind; } catch (e) { return e.code; } };
+  assert.deepEqual([buys(null, true), buys(null, false)], ['j41', 'off'], 'yes in the listing, and no or none');
+  // `last` is what was entered with the last order. Where the listing gives the same nobody has to be asked.
+  assert.deepEqual([buys('j41', true), buys('off', false)], ['j41', 'off']);
+  assert.deepEqual([buys('own', true), buys('own', false), buys('off', true), buys('j41', false)], Array(4).fill('SOVGUARD_BUYING_NEEDED'));
   const says = (last, isListed) => { try { return sellersChoice(none, 'one', { last, isListed }).kind; } catch (e) { return e.code; } };
   assert.deepEqual([says(null, false), says(null, true), says('j41', true), says('j41', false), says('off', false)], ['off', 'j41', 'j41', 'off', 'off']);
   assert.deepEqual([says('own', false), says('own', true), says('off', true)], Array(3).fill('SOVGUARD_CHOICE_NEEDED'));
@@ -39,6 +44,7 @@ test('one sovagent\'s own choice goes before the one for all, each side for itse
   assert.deepEqual([entered(s, 'one', 'selling').kind, entered(s, 'two', 'selling').kind, s.onDown, s.otherSide], ['off', 'j41', 'local', 'not-junction41']);
   assert.deepEqual([entered(s, 'one', 'buying'), entered(s, 'two', 'buying')], Array(2).fill(own('https://a.example/')));
   assert.equal(sellersChoice(s, 'two', { last: 'own', isListed: false }).kind, 'j41', 'what is entered answers the question');
+  assert.equal(buyersChoice(s, 'two', { last: 'off', isListed: true }).kind, 'own');
 });
 
 test('what can\'t be read or isn\'t right is an error, and no word of the file is in it', () => {
@@ -101,27 +107,131 @@ test('a change keeps all else that is in the file, and never writes over one tha
   assert.equal(fs.readFileSync(CONFIG_FILE(), 'utf8'), broken);
 });
 
-test('the command says who checks what, in words and for a program, and shows no address whole', async () => {
+/** What the command gets of a sovagent: what its key said last, what it had entered for its last order, and its listing, 'yes', 'no', 'none', or the code of why that can't be read. */
+const sovagent = ({ said = null, bought = null, listing = 'none' } = {}) => {
+  const fails = () => { throw new HireError(listing); };
+  const isCode = /^[A-Z]/.test(listing);
+  const is = { said, bought };
+  return {
+    said: { said: () => is.said, bought: () => is.bought, noteBought: (kind) => { is.bought = kind; } },
+    published: { sovguard: async () => (isCode ? fails() : listing === 'yes' ? 'j41' : null), isUnlistedAtNode: async () => listing === 'none' },
+  };
+};
+const commandFor = (agents) => {
   const out = [];
-  const run = createSovguardCommand({ network: 'verustest', agentIds: () => ['one', 'two'], lastSaid: (id) => ({ one: 'own', two: null })[id], out: (line) => out.push(line) });
-  const says = async (o) => { out.length = 0; await run(o); return out.join('\n'); };
+  const run = createSovguardCommand({ network: 'verustest', agentIds: () => Object.keys(agents), partsOf: (id) => agents[id], out: (line) => out.push(line) });
+  return { run, says: async (o) => { out.length = 0; await run(o); return out.join('\n'); } };
+};
+
+test('without a choice the command says for each side whether it is on, and why', async (t) => {
+  const { says } = commandFor({ one: sovagent({ listing: 'yes' }), two: sovagent({ listing: 'no' }), three: sovagent(), four: sovagent({ listing: 'HIRE_LISTING_UNSURE' }), five: sovagent({ said: 'j41', listing: 'HIRE_LISTING_UNREAD' }) });
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   const first = await says({});
-  assert.match(first, /one\n    what buyers send: not chosen[^]*SOVGUARD_CHOICE_NEEDED[^]*what sellers send: Junction41's SovGuard \(nothing entered\)[^]*SOVGUARD_NOT_THERE/);
-  assert.match(first, /two\n    what buyers send: nobody \(nothing entered: what its listing says counts\)/);
+  assert.match(first, /  one\n    what buyers send: on, Junction41's SovGuard \(your listing on the chain says yes\)\n    what sellers send: on, Junction41's SovGuard \(your listing on the chain says yes\)\n/);
+  assert.match(first, /  two\n    what buyers send: off \(your listing on the chain says no\)\n    what sellers send: off \(your listing on the chain says no\)\n/);
+  assert.match(first, /  three\n    what buyers send: off \(nothing entered here, and no listing on the chain\)\n    what sellers send: off \(nothing entered here, and no listing on the chain\)\n/);
+  assert.match(first, /  four\n    what buyers send: not known now\n      HIRE_LISTING_UNSURE: [^\n]*\n    what sellers send: not known now\n      SOVGUARD_LISTING_UNREAD: /);
+  assert.match(first, /  five\n    what buyers send: on, Junction41's SovGuard \(its key says so; the listing can't be read now\)\n    what sellers send: not known now\n/);
+  put('[sovguard]\nbuying = "off"\n[sovguard.agents.two]\nselling = "junction41"\n');
+  const second = await says({});
+  assert.match(second, /  one\n    what buyers send: on[^\n]*says yes\)\n    what sellers send: off \(entered here\)\n/);
+  assert.match(second, /  two\n    what buyers send: on, Junction41's SovGuard \(entered here\)\n    what sellers send: off \(entered here\)\n/);
+  const { agents } = JSON.parse(await says({ json: true }));
+  assert.deepEqual(agents.map((a) => [a.agentId, a.selling.is, a.selling.why, a.selling.code, a.buying.is, a.buying.why, a.buying.code]), [
+    ['one', 'junction41', 'listing', null, 'off', 'entered', null], ['two', 'junction41', 'entered', null, 'off', 'entered', null], ['three', 'off', 'nothing', null, 'off', 'entered', null],
+    ['four', null, null, 'HIRE_LISTING_UNSURE', 'off', 'entered', null], ['five', 'junction41', 'key', null, 'off', 'entered', null],
+  ]);
+});
+
+test('the chain is asked only for what nobody entered', async () => {
+  const never = async () => { throw new Error('nobody has to ask'); };
+  const { says } = commandFor({ one: { ...sovagent(), published: { sovguard: never, isUnlistedAtNode: never } } });
+  put('[sovguard]\nbuying = "off"\nselling = "off"\n');
+  assert.equal((await says({})).match(/off \(entered here\)/g).length, 2);
+});
+
+test('the command enters a choice, in words and for a program, and shows no address whole', async () => {
+  const { run, says } = commandFor({ one: sovagent({ said: 'own' }), two: sovagent() });
+  const first = await says({});
+  assert.match(first, /one\n    what buyers send: not chosen\n      SOVGUARD_CHOICE_NEEDED[^\n]*\n    what sellers send: off \(nothing entered here/);
   assert.match(await says({ choice: 'https://a.example/secret-part', key: KEY, agent: 'one' }), /What buyers send to one is checked by your own SovGuard at https:\/\/a\.example\/… in new sealed hires\.[^]*within a minute[^]*The listing stays as it is[^]*Junction41 can read/);
+  const sells = await says({ choice: 'junction41' });
+  assert.match(sells, /checked by Junction41's SovGuard[^]*server of Junction41[^]*doesn't run on this network yet/);
+  assert.match(sells, /Nothing is entered for what sellers send you, so that goes by your listing, and changes with it\. To choose it: the same command with --buying/);
   assert.match(await says({ choice: 'off', buying: true }), /What sellers send to your sovagents is checked by nobody/);
-  assert.match(await says({ choice: 'junction41' }), /checked by Junction41's SovGuard[^]*server of Junction41[^]*doesn't run on this network yet/);
+  assert.doesNotMatch(await says({ choice: 'junction41' }), /Nothing is entered for what sellers send you/);
   assert.match(await says({}), /A kind that it can't look into, like a picture: held back until you let it through \(hold\)/);
   assert.match(await says({ onDown: 'local', otherSide: 'not-junction41', otherKinds: 'pass' }), /can't look into[^\n]*pass/);
   const all = await says({ json: true });
   assert.ok(!all.includes('secret-part') && !all.includes(KEY));
   assert.deepEqual(JSON.parse(all), {
     ok: true, code: 'SOVGUARD', isOursThere: false, onDown: 'local', otherKinds: 'pass', otherSide: 'not-junction41', agents: [
-      { agentId: 'one', selling: { is: 'own', isEntered: true, address: 'https://a.example/…', code: null }, buying: { is: 'off', isEntered: true, code: null }, said: 'own' },
-      { agentId: 'two', selling: { is: 'junction41', isEntered: true, code: 'SOVGUARD_NOT_THERE' }, buying: { is: 'off', isEntered: true, code: null }, said: null },
+      { agentId: 'one', selling: { is: 'own', why: 'entered', isEntered: true, address: 'https://a.example/…', code: null }, buying: { is: 'off', why: 'entered', isEntered: true, code: null }, said: 'own' },
+      { agentId: 'two', selling: { is: 'junction41', why: 'entered', isEntered: true, code: 'SOVGUARD_NOT_THERE' }, buying: { is: 'off', why: 'entered', isEntered: true, code: null }, said: null },
     ],
   });
   await assert.rejects(run({ choice: 'off', agent: 'three' }), { code: 'HIRE_VALUE' });
   await assert.rejects(run({ buying: true }), { code: 'HIRE_VALUE' });
   await assert.rejects(run({ choice: 'off', key: KEY }), { code: 'HIRE_VALUE' });
+});
+
+test('taken back, it says what counts now; a buyer isn\'t asked for a choice that they took back themselves', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const { says } = commandFor({ one: sovagent({ listing: 'yes', bought: 'own' }), two: sovagent({ bought: 'j41', said: 'own' }) });
+  assert.match(await says({}), /one[^]*what sellers send: not chosen\n      SOVGUARD_BUYING_NEEDED[^]*two[^]*what sellers send: not chosen\n      SOVGUARD_BUYING_NEEDED/);
+  assert.equal(await says({ choice: 'unset', buying: true, agent: 'one' }), '✅ Taken back. What counts now:\n  one\n    what sellers send: on, Junction41\'s SovGuard (your listing on the chain says yes)');
+  assert.match(await says({ choice: 'unset', buying: true }), /two\n    what sellers send: off \(nothing entered here, and no listing on the chain\)$/);
+  assert.match(await says({ choice: 'unset' }), /one\n    what buyers send: on, Junction41's SovGuard \(your listing[^\n]*\n  two\n    what buyers send: not chosen\n      SOVGUARD_CHOICE_NEEDED/);
+});
+
+/** What setup says, and what it asked. `answer`: what somebody types; undefined: the terminal closes; null: there is none. */
+async function setupWith({ listing = 'none', toml = null, said = sovagent().said, ...o } = {}) {
+  const answer = 'answer' in o ? o.answer : null;
+  if (toml === null) fs.rmSync(CONFIG_FILE(), { force: true }); else put(toml);
+  const asked = [];
+  let wasAsked = false;
+  const is = { wasAsked: () => wasAsked, noteAsked: () => { wasAsked = true; }, ...said };
+  const once = () => setupSays({ agentId: 'one', network: 'verustest', listing, said: is, ask: answer === null ? null : async (q) => { asked.push(q); return answer ?? null; } });
+  return { asked, lines: await once(), once };
+}
+
+test('setup asks a buyer once, in plain words, and no is the default', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const no = await setupWith({ answer: '' });
+  assert.equal(no.asked.length, 1);
+  assert.match(no.asked[0], /Shall Junction41's SovGuard check what sellers send you in sealed hires\?[^]*[Ii]ts server can read those texts and files then[^]*\(y\/N\) $/);
+  assert.match(no.lines.join('\n'), /SovGuard is off for what sellers send you in sealed hires[^\n]*j41-dispatcher sovguard junction41 --buying/);
+  assert.equal(readSettings().buying ?? entered(readSettings(), 'one', 'buying'), null, 'a no enters nothing: the listing of a later day counts');
+  await no.once();
+  assert.equal(no.asked.length, 1, 'once');
+  const yes = await setupWith({ answer: 'y' });
+  assert.deepEqual([entered(readSettings(), 'one', 'buying').kind, entered(readSettings(), 'two', 'buying'), entered(readSettings(), 'one', 'selling')], ['j41', null, null], 'for this sovagent, and for what it buys');
+  assert.match(yes.lines.join('\n'), /^✅ What sellers send to one is checked by Junction41's SovGuard[^]*sovguard off --buying/);
+  await yes.once();
+  assert.equal(yes.asked.length, 1);
+});
+
+test('setup asks nobody where there is no terminal, where a listing or an entry says it, or while Junction41\'s isn\'t there', async (t) => {
+  const early = await setupWith({ answer: '' });
+  assert.deepEqual([early.asked, early.lines.length, /^SovGuard is off for what sellers send you[^\n]*Junction41's doesn't run for sealed hires yet[^\n]*<address>/.test(early.lines[0])], [[], 1, true]);
+  assert.match((await setupWith({ listing: 'yes' })).lines.join('\n'), /^⚠️  Junction41's SovGuard for sealed hires doesn't run on this network yet/);
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  await early.once();
+  assert.equal(early.asked.length, 1, 'it wasn\'t asked before, so it is now');
+  const closed = await setupWith({ answer: undefined });
+  await closed.once();
+  assert.deepEqual([closed.asked.length, entered(readSettings(), 'one', 'buying')], [2, null], 'a terminal that closed is no answer, neither yes nor no');
+  const alone = await setupWith();
+  assert.match(alone.lines.join('\n'), /^SovGuard is off for what sellers send you in sealed hires/);
+  const listed = await setupWith({ listing: 'yes', answer: 'y' });
+  assert.deepEqual([listed.asked, listed.lines.length], [[], 2]);
+  assert.match(listed.lines[0], /^SovGuard is on for what buyers send you in sealed hires, because your listing says yes: Junction41's server checks it, and can read it then\. Not wanted: j41-dispatcher sovguard off /);
+  assert.match(listed.lines[1], /^SovGuard is on for what sellers send you in sealed hires, because your listing says yes: [^\n]*sovguard off --buying/);
+  const no = await setupWith({ listing: 'no', answer: 'y' });
+  assert.deepEqual([no.asked, no.lines.length, /^SovGuard is off for what buyers and sellers send you in sealed hires, as your listing says/.test(no.lines[0])], [[], 1, true]);
+  for (const toml of ['[sovguard]\nselling = "off"\nbuying = "off"\n', '[sovguard.agents.one]\nselling = "off"\nbuying = "junction41"\n']) {
+    const is = await setupWith({ toml, answer: 'y', listing: 'yes' });
+    assert.deepEqual([is.asked, is.lines], [[], []]);
+  }
+  assert.match((await setupWith({ toml: '[sovguard]\nselling = 1\n', answer: 'y' })).lines.join('\n'), /config\.toml/);
 });

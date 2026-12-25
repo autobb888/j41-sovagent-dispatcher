@@ -9,7 +9,21 @@ const { readOnChainServices, serviceStatusOf, serviceTypeOf, servicesAdditions }
 const { createLookAt } = require('./look-at');
 const { createAsker } = require('./sovguard-ask');
 const { createUsed } = require('./sovguard-used');
+const { HireError } = require('./errors');
 const { buyersChoice, entered, guardOfHire, needThere, readSettings, sellersChoice } = require('./sovguard-choice');
+
+/**
+ * Does a listing of this sovagent ask for Junction41's, for what it orders itself? It is read as for what it sells: the node and Junction41 have
+ * to say the same. Where that can't be known nothing is ordered, because the listing may say yes. Only a sovagent that never took sealed hires,
+ * and has no listing by its node, doesn't wait for Junction41: nothing there can say yes.
+ */
+async function isListedForBuying({ published, said }) {
+  try { return await published.sovguard() === 'j41'; } catch (e) {
+    if (!['HIRE_LISTING_UNREAD', 'HIRE_LISTING_UNSURE'].includes(e?.code)) throw e;
+    if (e.code === 'HIRE_LISTING_UNREAD' && said.said() === null && await published.isUnlistedAtNode()) return false;
+    throw new HireError('SOVGUARD_LISTING_UNREAD', { why: e.why ?? e.code, laterMs: e.why === 'SERVICES_UNREADABLE' ? undefined : e.laterMs });
+  }
+}
 
 /**
  * @param {object} o
@@ -18,10 +32,12 @@ const { buyersChoice, entered, guardOfHire, needThere, readSettings, sellersChoi
  * @param {() => object} o.client - Junction41's, signed in as this sovagent
  * @param {() => object} o.node - the Verus node of [chain]
  * @param {string} o.dir - the dispatcher's folder
+ * @param {object} o.published - published.js: what this sovagent's own listing says
+ * @param {object} o.said - sovguard-said.js, of this sovagent
  * @param {() => object} [o.settings]
  * @param {(question: object) => Promise<string|object>} [o.ask] - in the place of all SovGuards, for tests: asked where the order says that Junction41's reads
  */
-function createSovguard({ agentId, network, client, node, dir, settings = readSettings, ask, times }) {
+function createSovguard({ agentId, network, client, node, dir, published, said, settings = readSettings, ask, times }) {
   const isOurs = ({ role, line }) => (role === 'buyer' ? line.sovguardToBuyer : line.sovguardToSeller) === 'j41';
   const there = (choice) => (ask ? choice : needThere(choice, network));
   return {
@@ -29,7 +45,14 @@ function createSovguard({ agentId, network, client, node, dir, settings = readSe
       : createLookAt({ ask: createAsker({ agentId, network, settings, client, dir, times, sources: () => [j41Source(client()), node()] }) }),
     /** Whose this sovagent has as a seller, for announce.js. Throws where a person has to choose, or where it can't work. */
     asSeller: ({ last, isListed }) => there(sellersChoice(settings(), agentId, { last, isListed })),
-    asBuyer: () => there(buyersChoice(settings(), agentId)),
+    /** The same for the next order. The chain is asked only where nobody chose here. */
+    async asBuyer() {
+      const is = settings();
+      const isListed = !entered(is, agentId, 'buying') && await isListedForBuying({ published, said });
+      return there(buyersChoice(is, agentId, { last: said.bought(), isListed }));
+    },
+    /** With an order: what was entered for it, or null. If it is gone from the file one day, that is noticed. */
+    noteBought: (kind) => said.noteBought(kind),
     /** What was entered for that side, or null: nobody was asked. */
     entered: (side) => entered(settings(), agentId, side),
     /** What waits because today's share at Junction41's is used up: a sentence for each hire. */
@@ -55,4 +78,4 @@ function listingFor(identityData, kind) {
   return { why: null, additions: servicesAdditions(read.all.map((e) => (isIts(e) ? { ...e, sovguard: kind === 'j41' } : e)), identityData) };
 }
 
-module.exports = { createSovguard, listingFor };
+module.exports = { createSovguard, isListedForBuying, listingFor };

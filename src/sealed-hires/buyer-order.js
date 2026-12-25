@@ -66,7 +66,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire;
   }
 
-  async function make(id, wish, says, guard) {
+  async function make(id, wish, says, { guard, isEntered }) {
     const { entry } = await says.listing(wish.service);
     const { price, currency } = listedPriceOf(entry);
     let asked = null;
@@ -76,6 +76,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
+      sovguard.noteBought(isEntered ? guard.kind : null);
       const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
         service: wish.service, termsHash: listingTermsHash(entry), amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: wish.seller,
         sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
@@ -151,13 +152,14 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep();
     if (trouble) throw new HireError(trouble.code);
-    const guard = sovguard.asBuyer(); // throws where what is entered can't be read, or where Junction41's isn't there
+    const guard = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where Junction41's isn't there
+    const isEntered = Boolean(sovguard.entered('buying'));
     refuseOurs(says.sovguard);
     return {
       isSealed: true, isAgain: false, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
-      isFirstByDefault: guard.kind === 'j41' && !sovguard.entered('buying') && !sealed.list().some((h) => h.role === 'buyer'),
-      order: async () => send(await make(requestId, wish, says, guard), requestId),
+      isFirstByListing: guard.kind === 'j41' && !isEntered && !sealed.list().some((h) => h.role === 'buyer'),
+      order: async () => send(await make(requestId, wish, says, { guard, isEntered }), requestId),
     };
   }
 

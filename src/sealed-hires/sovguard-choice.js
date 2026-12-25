@@ -11,8 +11,9 @@
  *   other_kinds          a file that it can't look into, like a picture: "hold" (until a person lets it through), "pass" (it goes on, labelled)
  *   other_side           "any", or "not-junction41": no hire with a side that has Junction41's read what one sends
  *
- * Nothing entered is no choice: a buyer has Junction41's then, and a seller what the listing says. A file that can't be read, or a
- * value that isn't one of these, is an error and never "off".
+ * Nothing entered is no choice: then the `sovguard` of the sovagent's own listing on the chain counts, for what it sells and for what it buys.
+ * Yes in a listing that is on is Junction41's, for both sides. A no, or no listing, is nobody. A file that can't be read, or a value that isn't
+ * one of these, is an error and never "off".
  */
 const fs = require('node:fs');
 const TOML = require('@iarna/toml');
@@ -107,8 +108,18 @@ function readSettings({ file = CONFIG_FILE() } = {}) {
 
 /** What is entered for this sovagent on that side: { kind: 'off' | 'j41' | 'own', address, key }, or null for nothing. */
 const entered = (settings, agentId, side) => settings.agents.get(agentId)?.[side] ?? settings[side];
-/** A buyer who entered nothing has the one that Junction41 runs. */
-const buyersChoice = (settings, agentId) => entered(settings, agentId, 'buying') ?? OURS;
+/**
+ * What a buyer has. `last`: what was entered here for their last order, 'off', 'own', 'j41', or null for nothing; `isListed`: a listing of
+ * theirs asks for SovGuard. A choice that is gone from the file isn't replaced in silence: they are asked, unless the listing gives the same.
+ * What only the listing gave was no choice, so it may change with the listing.
+ */
+function buyersChoice(settings, agentId, { last, isListed }) {
+  const is = entered(settings, agentId, 'buying');
+  if (is) return is;
+  const now = isListed ? OURS : OFF;
+  if (last && last !== now.kind) throw new HireError('SOVGUARD_BUYING_NEEDED');
+  return now;
+}
 
 /**
  * What a seller has. `last`: what their newest key binding said, 'off', 'own', 'j41' or null; `isListed`: a listing of theirs asks for

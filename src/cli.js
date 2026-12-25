@@ -4080,11 +4080,30 @@ const ACCEPT_WAIT_MS = 120_000;
 /** Does a buyer here ask for hires that Junction41 can't read? */
 const sealedAreOn = () => require('./sealed-hires/announce').areOn({ isMainnet: IS_MAINNET });
 
-/** What this sovagent's key says of SovGuard last: 'off', 'own', 'j41', or null for one that never took sealed hires. */
-function saidOfSovguard(agentId) {
+/** What this sovagent said and entered of SovGuard last: sovguard-said.js. */
+function sovguardNotesOf(agentId) {
   const dir = path.join(AGENTS_DIR, agentId);
   const store = require('./access-contract-intake').createIntakeStore(dir, { keystore });
-  return require('./sealed-hires/sovguard-said').createSaid({ dir, epochs: () => store.epochs() }).said();
+  return require('./sealed-hires/sovguard-said').createSaid({ dir, epochs: () => store.epochs() });
+}
+/** What this sovagent's key says of SovGuard last: 'off', 'own', 'j41', or null for one that never took sealed hires. */
+const saidOfSovguard = (agentId) => sovguardNotesOf(agentId).said();
+
+/** For `sovguard`: also its listing as the node and Junction41 show it to everybody, so nobody has to sign in or type the passphrase. */
+function sovguardPartsOf() {
+  const { createPublished } = require('./sealed-hires/published');
+  const { shownIdentity } = require('./sealed-hires/seller-says');
+  const { chainSourceFromConfig } = require('./access-contract-keycheck');
+  const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  const client = new J41Client({ app: APP, apiUrl: J41_API_URL });
+  const node = chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET });
+  return (agentId) => {
+    const { iAddress } = loadAgentKeys(agentId) ?? {};
+    return {
+      said: sovguardNotesOf(agentId),
+      published: iAddress ? createPublished({ me: { iAddress }, network: IS_MAINNET ? 'verus' : J41_NETWORK, node: () => node, client: () => ({ getIdentityRaw: () => shownIdentity(client, iAddress) }) }) : null,
+    };
+  };
 }
 
 /** Whose SovGuard reads what in a sealed hire of this sovagent, where its listing is shown. */
@@ -7178,7 +7197,13 @@ program
     }
     console.log(`  Verify: j41-dispatcher inspect ${agentId}`);
     if (sealedAreOn() && doneKind === 'agent' && services.length > 0) console.log(`  ${require('./sealed-hires/show').SHOWN_IN_DISPUTE}`);
-    if (sealedAreOn()) for (const line of require('./sealed-hires/sovguard-command').setupLines({ agentId, network: IS_MAINNET ? 'verus' : J41_NETWORK, isListed: [true, 'true'].includes(services[0]?.sovguard) })) console.log(`  ${line}`);
+    if (sealedAreOn()) {
+      const { setupSays } = require('./sealed-hires/sovguard-command');
+      const { says } = require('./sealed-hires/published');
+      const listing = says(require('./listing-local-state').readPublishedBaseline(agentDir)?.services ?? services); // as it was published just now
+      const ask = process.stdin.isTTY && !options.yes ? (question) => askLine(`\n${question}`) : null;
+      for (const line of await setupSays({ agentId, network: IS_MAINNET ? 'verus' : J41_NETWORK, listing, said: sovguardNotesOf(agentId), ask })) console.log(`  ${line}`);
+    }
   });
 
 // List available LLM providers (works without dispatcher running)
@@ -21884,7 +21909,7 @@ program
 
 program
   .command('sovguard [choice]')
-  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies. Hires that Junction41 can read follow the listing (--service-sovguard)')
+  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. Hires that Junction41 can read always follow the listing')
   .option('--agent <id>', 'Only for this sovagent')
   .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
   .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')
@@ -21896,7 +21921,7 @@ program
     const { createSovguardCommand } = require('./sealed-hires/sovguard-command');
     const { codeOf, sentenceOf } = require('./sealed-hires/errors');
     try {
-      await createSovguardCommand({ network: IS_MAINNET ? 'verus' : J41_NETWORK, agentIds: listRegisteredAgents, lastSaid: saidOfSovguard, out: (line) => console.log(line) })({ ...options, choice });
+      await createSovguardCommand({ network: IS_MAINNET ? 'verus' : J41_NETWORK, agentIds: listRegisteredAgents, partsOf: sovguardPartsOf(), out: (line) => console.log(line) })({ ...options, choice });
     } catch (e) {
       if (options.json) console.log(JSON.stringify({ ok: false, code: codeOf(e), message: sentenceOf(e) }, null, 2));
       else console.error(`❌ ${codeOf(e)}: ${sentenceOf(e)}`);

@@ -78,7 +78,7 @@ async function createBuyerScene(t, { isMarked = true, services = [LISTING], ...o
   });
   s.checked = [];
   /** Whose SovGuard the buyer has: nobody's, unless a test says so. As sovguard.js. */
-  s.sovguard = { asBuyer: () => OFF, entered: () => OFF, refusesOurs: () => false, kindFor: () => 'off' };
+  s.sovguard = { asBuyer: async () => OFF, entered: () => OFF, noteBought() {}, refusesOurs: () => false, kindFor: () => 'off' };
   s.me = s.makeBuyer();
   s.wish = { seller: SELLER, service: 'translate', amount: '1', currency: 'VRSCTEST', text: 'Translate this into Dutch.' };
   /** An order through the buyer's own program. */

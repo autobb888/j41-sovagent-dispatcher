@@ -5,6 +5,7 @@
  * signature is a real one: the commands check them as they will with real money.
  *
  * `x.ours`: a made-up SovGuard (made-up-sovguard.js) that the commands' SDK names as Junction41's.
+ * `x.lists(services)`: the listings in the buyer's own content map, as the node and Junction41 show them.
  * `x.sellsAtOnce`: the seller has taken an order, or agreed to more, before its buyer hears that it arrived. `x.front(req)` may answer a request before anybody else does, or change the answer: { status, data } / { status, code }.
  */
 const assert = require('node:assert/strict');
@@ -18,6 +19,7 @@ const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signin
 const { verifyIdentitySig } = require('../../src/access-contract-keycheck');
 const { testKey } = require('./real-identity');
 const { createBuyerScene, BUYER, SELLER, LISTING, NETWORK } = require('./sealed-buyer-scene');
+const { identityOf } = require('./sealed-seller-scene');
 const { madeUpModel } = require('./made-up-model');
 const { realWorker } = require('./sealed-work-scene');
 const { loginAnswer } = require('./signed-login');
@@ -61,7 +63,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
   fs.copyFileSync(path.join(s.root, 'master-key.json'), path.join(dir, 'master-key.json'));
   fs.writeFileSync(path.join(agentDir, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
-  fs.writeFileSync(path.join(dir, 'config.toml'), toml.includes('[sovguard') ? toml : `${toml}\n[sovguard]\nbuying = "off"\n`); // nothing entered is Junction41's, and this version knows none
+  fs.writeFileSync(path.join(dir, 'config.toml'), toml);
 
   const x = { ...s, s, model, boxes, SELLER, me, home, dir, agentDir, hits: [], broadcasts: [], network: new Set(), readable: [], ordered: [], coins: 0, front: null };
 
@@ -72,7 +74,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (method === 'getblockcount') return ok(HEIGHT);
     if (method === 'getrawtransaction') return x.network.has(params[0]) ? ok({ txid: params[0], confirmations: 1, vin: [], vout: [] }) : send(500, { id, result: null, error: { code: -5, message: 'No information available about transaction' } });
     const who = params[0] === 'shop.agentplatform@' ? SELLER : params[0];
-    const identity = who === BUYER ? { identityaddress: BUYER, primaryaddresses: [me.address], minimumsignatures: 1, flags: 0, contentmultimap: {} } : s.chain[who];
+    const identity = who === BUYER ? { identityaddress: BUYER, primaryaddresses: [me.address], minimumsignatures: 1, flags: 0, contentmultimap: {}, ...s.chain[BUYER] } : s.chain[who];
     if (!identity) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
     return ok({ status: 'active', blockheight: 4000, fullyqualifiedname: who === SELLER ? NAME : 'buyer.agentplatform.VRSCTEST@', identity });
   }
@@ -117,6 +119,11 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     return undefined;
   }
   x.steps = []; // of the readable hires
+  x.lists = (services, { node = true, j41 = true } = {}) => {
+    const { contentmultimap } = identityOf(services);
+    if (node) s.chain[BUYER] = { contentmultimap };
+    if (j41) s.j41.identities.set(BUYER, { ...s.j41.identities.get(BUYER), contentmultimap });
+  };
 
   const server = http.createServer((req, res) => {
     const parts = [];

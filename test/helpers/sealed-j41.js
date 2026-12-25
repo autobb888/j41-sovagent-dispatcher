@@ -281,7 +281,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       const raw = Buffer.concat(chunks);
       if (raw.length < 100_000) seen.push(`${req.method} ${req.url} ${JSON.stringify(req.headers)} ${raw}`);
       if (await lies('before')) return;
-      if (!who) throw new No(401, 'UNAUTHORIZED');
+      if (!who && !/^\/v1\/identity\/[^/]+\/history$/.test(url.pathname)) throw new No(401, 'UNAUTHORIZED'); // that one is public, as in identity.ts of the backend
       const body = req.method === 'PUT' && url.pathname !== '/v1/keys/bindings' ? raw : raw.length ? JSON.parse(raw.toString('utf8')) : null;
       const [status, answer, headers] = await route(req.method, url, who, body, req.headers);
       if (await lies('after')) return;

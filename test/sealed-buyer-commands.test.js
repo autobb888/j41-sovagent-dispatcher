@@ -38,7 +38,7 @@ test('before the order: one line about who can read it', () => {
   assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: null, mine: 'own', theirs: 'off' } }), /No server of Junction41 can read this hire\. Your own SovGuard reads what comes in to you\./);
   assert.match(say({ isSealed: true, isSovguardOther: true }), /listing says something else about SovGuard than the key that they signed\. The key counts/);
   assert.doesNotMatch(say({ isSealed: true }), /sovguard off/);
-  assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41' }, isFirstByDefault: true }), /Junction41's server checks it, and can read it then\. Not wanted: j41-dispatcher sovguard off --buying/);
+  assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41' }, isFirstByListing: true }), /because your listing says yes: Junction41's server checks it, and can read it then\. Not wanted: j41-dispatcher sovguard off --buying/);
 });
 
 test('the answer to a dispute is told as the seller\'s only where they signed it', async (t) => {

@@ -120,4 +120,4 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
   };
 }
 
-module.exports = { createSellerSays, createKnownSellers };
+module.exports = { createSellerSays, createKnownSellers, shownIdentity };

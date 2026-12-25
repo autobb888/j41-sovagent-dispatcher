@@ -18,6 +18,13 @@ const KEPT_MS = 60_000;
 const AGAIN_MS = 5000;
 const MARK = 'hires-v2';
 
+const isWorkThatIsOn = (entry) => (entry.status ?? 'active') === 'active' && serviceTypeOf(entry, null) === 'agent';
+/** What a list of services says of SovGuard: 'yes', 'no', or 'none' where no listing for its work is on. One that says yes is enough. */
+function says(services) {
+  const its = services.filter(isWorkThatIsOn);
+  return its.some(sovguardOn) ? 'yes' : its.length ? 'no' : 'none';
+}
+
 /**
  * @param {object} o
  * @param {{iAddress: string, address?: string}} o.me - `address`: of the key that this dispatcher holds
@@ -62,7 +69,7 @@ function createPublished({ me, network, node, client, now = Date.now }) {
   const servicesOf = (identity) => {
     const services = readOnChainServices({ identity });
     if (!services.ok) throw new HireError('HIRE_LISTING_UNREAD', { why: services.code, laterMs: KEPT_MS });
-    return services.services.filter((entry) => (entry.status ?? 'active') === 'active' && serviceTypeOf(entry, null) === 'agent');
+    return services.services.filter(isWorkThatIsOn);
   };
 
   /** The listing of a sovagent's work with that name, if it is on; else null. */
@@ -93,6 +100,13 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     async sovguard() {
       return agreed(await read(), (i) => servicesOf(i).some(sovguardOn)) ? 'j41' : null;
     },
+    /** By the node alone: is no listing of its work on? False where the node doesn't answer. For what this sovagent buys: nobody who lists nothing waits for Junction41's word on it. */
+    async isUnlistedAtNode() {
+      try {
+        const is = await node().getIdentityNow(me.iAddress);
+        return Boolean(is?.identity) && servicesOf(is.identity).length === 0;
+      } catch { return false; }
+    },
     /** Whether each source shows the mark for sealed hires, the node's answer first. */
     marks: async () => (await read()).map((i) => isMarked(i, network)),
     /** The identity as the node of [chain] has it, or Junction41 where there is no node. */
@@ -109,4 +123,4 @@ function isMarked(identity, network) {
   return values.length > 0 && valueText(values.at(-1)) === MARK;
 }
 
-module.exports = { createPublished, isMarked, MARK };
+module.exports = { createPublished, isMarked, says, MARK };
