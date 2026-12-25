@@ -100,7 +100,7 @@ function publishSummaryLines(planned, { agentId = '<agent-id>' } = {}) {
   const lines = [];
   if (!planned) return lines;
   if (planned.statusCarried) lines.push(`Agent status kept as on chain: ${planned.statusCarried} (activate / sales-mode change it).`);
-  if ((planned.keptTerms || []).length > 0) lines.push(`Kept as on chain, and not said in profile.json: ${planned.keptTerms.join(', ')}.`);
+  if ((planned.keptTerms || []).length > 0) lines.push(`Kept as on chain, because you said nothing else: ${planned.keptTerms.join(', ')}.`);
   for (const k of planned.keptFromChain) {
     lines.push(`"${k.name}": kept the chain's ${k.fields.join(', ')} (not changed in profile.json since the last publish).`);
   }

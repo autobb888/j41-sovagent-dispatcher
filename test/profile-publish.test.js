@@ -618,7 +618,7 @@ test('a publish keeps the terms on the chain that the file doesn\'t say, and wha
   const has = chain({ [POLICY]: '{"kind":"agent","trustlevel":"audited"}', [SESSION]: '{"messageLimit":7}', [DISPUTE]: '{"systemCrashRefund":0}', [MARKUP]: '9' });
   const kept = planPublishWrite(has, { additions: additions(), unasked });
   assert.deepEqual(all(kept), [undefined, undefined, undefined, undefined], 'nothing of it is written: the bytes stay');
-  assert.match(publishSummaryLines(kept).join('\n'), /Kept as on chain, and not said in profile\.json: trustlevel, messageLimit, systemCrashRefund\./);
+  assert.match(publishSummaryLines(kept).join('\n'), /Kept as on chain, because you said nothing else: trustlevel, messageLimit, systemCrashRefund\./);
   // The seller changed the file by hand since: that is their word.
   const edited = buildAgentContentMultimap({ ...file, markup: 4, session: { ...file.session, duration: 60 } }, [fileSvc()], { maxReworkCycles: 2 });
   assert.deepEqual(all(planPublishWrite(has, { additions: edited, unasked })), [undefined, { messageLimit: 7, duration: 60 }, undefined, 4]);
