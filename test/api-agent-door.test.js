@@ -13,7 +13,7 @@ const g = require('./helpers/signing-goldens');
 const { openAccessEnvelope } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
-const SELLER = { id: 'model-1', identity: 'golden.agentplatform@', iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg', address: g.GOLDEN_ADDRESS, chainStatus: 'active', platformStatus: 'active' };
+const SELLER = { id: 'model-1', identity: 'golden.agentplatform@', iAddress: 'iKMJPS92zhgrS5Zia5CigCFcRdDxFjqJCY', address: g.GOLDEN_ADDRESS, chainStatus: 'active', platformStatus: 'active' };
 const LIVE = 'https://proxy.example.com';
 
 async function started(t, responses = {}) {
