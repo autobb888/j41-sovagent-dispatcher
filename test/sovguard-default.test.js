@@ -90,7 +90,7 @@ async function walk(answers, saved = []) {
 }
 
 test('the walkthrough asks one plain question, and Enter is no', async () => {
-  const QUESTION = 'Check what buyers send you with SovGuard?';
+  const QUESTION = 'Check what buyers send you with SovGuard, and in sealed hires also what sellers send you?';
   assert.deepEqual(await walk({ 'Service name': 'A' }), { sovguard: [false], asked: [[QUESTION, 'N']] });
   assert.deepEqual((await walk({ 'Service name': 'A', [QUESTION]: 'y' })).sovguard, [true]);
   // A listing that is kept isn't asked about, and one that is written anew begins with what it said.
@@ -135,6 +135,6 @@ test('every place that asks has the same question, and Enter is no', () => {
   assert.deepEqual(dashboard.match(/name: 'svcSovguard'.*?\}/g), Array(2).fill("name: 'svcSovguard', message: SOVGUARD_QUESTION, default: false }"));
   for (const name of ['register', 'finalize', 'setup']) {
     const help = require('../src/cli.js').program.commands.find((c) => c.name() === name).helpInformation().replace(/\s+/g, ' ');
-    assert.match(help, /--service-sovguard .*?\(default: off\)/, name);
+    assert.match(help, /--service-sovguard Check what buyers send you with SovGuard, and in sealed hires also what sellers send you \(default: off\)/, name);
   }
 });

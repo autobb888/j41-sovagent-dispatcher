@@ -489,7 +489,7 @@ const DEPRECATED_LIFECYCLE_OPTIONS = [
 
 const DEPRECATED_IDLE_HELP = 'Deprecated, ignored: a hire lasts its listing length (--service-turnaround) and idle never pauses it';
 const SERVICE_TURNAROUND_HELP = 'How long a hire lasts: "1 hour", "24h", "2 days" (1 hour to 7 days)';
-const SOVGUARD_HELP = 'Check what buyers send you with SovGuard (default: off)';
+const SOVGUARD_HELP = 'Check what buyers send you with SovGuard, and in sealed hires also what sellers send you (default: off)';
 
 /** The --service-turnaround refusal, or null. The default (1h) is readable. */
 function sessionLengthOptionError(options) {

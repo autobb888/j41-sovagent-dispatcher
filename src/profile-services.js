@@ -7,7 +7,7 @@
 
 const { sessionMinutesFromTurnaround, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
 
-const SOVGUARD_QUESTION = 'Check what buyers send you with SovGuard?';
+const SOVGUARD_QUESTION = 'Check what buyers send you with SovGuard, and in sealed hires also what sellers send you?';
 
 /** What a listing of this name says of SovGuard already, in the first of `services` that says anything. A new one has it off. */
 function hasSovguard(services, name) {
