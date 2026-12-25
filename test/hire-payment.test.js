@@ -566,7 +566,7 @@ test('hire --pay, pay and the operator script all pay through payJobOnce; pay fi
   for (const src of [hire, pay, script]) {
     assert.match(src, /payJobOnce\(/);
     assert.equal(src.match(/sendMultiPayment\(/g).length, 1);
-    assert.match(src, src === script ? /send: \(outputs, onBuilt, more\) => agent\.sendMultiPayment\(outputs, \{ onBuilt, \.\.\.more \}\)/ : /send: \(onBuilt, more\) => agent\.sendMultiPayment\(outputs, \{ onBuilt, \.\.\.more \}\)/);
+    assert.match(src, src === script ? /send: \(outputs, onBuilt, more\) => agent\.sendMultiPayment\(outputs, \{ onBuilt, \.\.\.more \}\)/ : /send: \(onBuilt, more\) => \{\s*assertPaysJobAddress\(outputs, job\);.*\n\s*return agent\.sendMultiPayment\(outputs, \{ onBuilt, \.\.\.more \}\);\s*\}/);
   }
   assert.ok(pay.indexOf('resumeJobPayment(') > pay.indexOf('buyerOwnsJob('));
   assert.ok(pay.indexOf('resumeJobPayment(') < pay.indexOf('planHirePayment('));
