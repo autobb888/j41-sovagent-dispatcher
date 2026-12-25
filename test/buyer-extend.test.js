@@ -450,7 +450,7 @@ test('another payment for the extension died, and this machine sent one too: tha
 test('a headless extension in place of one whose payment died has its own room in the spend limit', async () => {
   const seen = [];
   const recorded = [];
-  const over = { autonomous: true, gateExternalSend: (g) => { seen.push(g.jobPrice); return { allowed: true }; }, recordSendOutcome: (x) => recorded.push(x.amount) };
+  const over = { autonomous: true, gateExternalSend: (g) => { if (!g.isOnlyAsked) seen.push(g.jobPrice); return { allowed: true }; }, recordSendOutcome: (x) => recorded.push(x.amount) };
   const client = mockClient(GPU, { list: [{ id: 'theirs', amount: 3, status: 'closed', kind: 'extension', requester: GPU.buyerVerusId, agentTxid: 'cd'.repeat(32) }] });
   client.getAgentPaymentAddress = async () => ({ address: PAY_ADDR });
   const a = await extend({ client, ...over });
@@ -552,7 +552,7 @@ test('a second extension after a paid one is a new one', async () => {
 
 test('a headless extension has room beside the hire and what is still on its way; a replaced payment has its own', async () => {
   const seen = [];
-  const gateExternalSend = (g) => { seen.push(g.jobPrice); return { allowed: true }; };
+  const gateExternalSend = (g) => { if (!g.isOnlyAsked) seen.push(g.jobPrice); return { allowed: true }; };
   const client = mockClient(GPU, { list: [{ id: 'old', amount: 2, status: 'approved', kind: 'extension', requester: GPU.buyerVerusId, agentTxid: TX, feeTxid: TX }] });
   client.getAgentPaymentAddress = async () => ({ address: PAY_ADDR });
   const recorded = [];
@@ -565,6 +565,29 @@ test('a headless extension has room beside the hire and what is still on its way
   const b = await extend({ client, p: a.p, autonomous: true, gateExternalSend, payAgain: true });
   assert.equal(b.r.ok, true, b.r.message);
   assert.deepEqual(seen, [12, 17]);
+});
+
+test('the spend limits are asked before the seller is: what they refuse makes no request, and what they refuse at the end is paid by the next run', async () => {
+  const asked2 = [];
+  const limits = (...answers) => (g) => { asked2.push([Boolean(g.isOnlyAsked), g.amount, g.jobPrice, g.toAddress]); return answers.shift(); };
+  const no = { allowed: false, retryable: true, reason: 'Per-job send limit (3) reached' };
+  const yes = { allowed: true };
+  const client = mockClient(GPU);
+  client.getAgentPaymentAddress = async () => ({ address: PAY_ADDR });
+  const a = await extend({ client, autonomous: true, gateExternalSend: limits(no) });
+  assert.deepEqual([a.r.ok, a.r.code, a.r.retryable, a.r.extensionId, asked(client), a.sent.length], [false, 'SPEND_DENIED', true, undefined, 0, 0]);
+  assert.equal(a.r.message, 'Per-job send limit (3) reached. No extension was asked for.');
+  // The last payment of the hour goes while the seller is asked.
+  const b = await extend({ client, p: a.p, autonomous: true, gateExternalSend: limits(yes, no) });
+  assert.deepEqual([b.r.code, b.r.extensionId, asked(client), b.sent.length], ['SPEND_DENIED', 'ext-1', 1, 0]);
+  assert.match(b.r.message, /^Per-job send limit \(3\) reached\. Extension ext-1 is approved, but not paid\. The same command later pays it, and asks for no second one\.$/);
+  const c = await extend({ client, p: a.p, autonomous: true, gateExternalSend: limits(yes) });
+  assert.deepEqual([c.r.ok, c.r.extensionId, asked(client), c.sent.length], [true, 'ext-1', 1, 1], c.r.message);
+  assert.deepEqual(asked2, [true, true, false, false].map((is) => [is, 5, GPU.amount + 5, PAY_ADDR]));
+  // Nobody has to ask them where a person says yes, or where nothing is paid.
+  const never = () => { throw new Error('asked'); };
+  assert.equal((await extend({ client: mockClient(GPU), gateExternalSend: never })).r.ok, true);
+  assert.equal((await extend({ client: mockClient(GPU), autonomous: true, pay: false, gateExternalSend: never })).r.ok, true);
 });
 
 test('PAY_PENDING blocks before requestExtension so no unpaid leftover', async () => {

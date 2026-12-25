@@ -5376,7 +5376,7 @@ program
         '--yes cannot skip payment confirmation on mainnet without a TTY. Set J41_HEADLESS_MAINNET_PAY=1.');
     }
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
-    const { runBuyerExtend } = require('./buyer-extend');
+    const { runBuyerExtend, limitsRefuse } = require('./buyer-extend');
     const reason = textOf(options, 'reason');
     // With a sealed hire each look at the job is one at what was signed, and what is asked for goes with its reason in the hire.
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
@@ -5394,6 +5394,13 @@ program
           ? `Agree to the seller's request, and pay ${ask.amount} ${ask.currency} and the platform fee from your wallet? A payment can't be taken back. (y/N) `
           : `Agree to the seller's request for ${ask.amount} ${ask.currency} more? Nothing is paid yet. (y/N) `);
         if (!isSaid) { console.log('Cancelled.'); process.exit(0); }
+      }
+      if (ask && !ask.code && pay && isUnwatched(options)) { // before the yes, too
+        const client = sealed.buyer.paying(hire);
+        const denied = await limitsRefuse({
+          client, job: await client.getJob(jobId), amount: Number(ask.amount), list: await client.getExtensions(jobId), notesDir: extensionNotes(PAYMENT_NOTES_DIR, jobId), gate: gateExternalSend,
+        });
+        if (denied) fail(denied.code, `${denied.message} Nothing was agreed to.`, { jobId, retryable: denied.retryable });
       }
       agreed = await sealed.buyer.agree(hire, options.request);
       amount = Number(agreed.amount);

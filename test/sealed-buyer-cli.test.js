@@ -164,7 +164,8 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
   assert.equal((await x.run(['extend', 'one', id, '--request', ask.rowId, '--amount', '0.4', '--pay'])).out.code, 'EXTEND_AMOUNT');
   const pay = ['extend', 'one', id, '--request', ask.rowId, '--pay'];
   const early = await x.run(pay, { env: { J41_REFUND_COOLDOWN_MS: '60000' } });
-  assert.deepEqual([early.out.code, early.out.retryable, row.status], ['SPEND_DENIED', true, 'approved'], 'today\'s limits hold: not so soon after the last one');
+  assert.deepEqual([early.out.code, early.out.retryable, row.status], ['SPEND_DENIED', true, 'pending'], 'today\'s limits hold: not so soon after the last one, and nothing is agreed to');
+  assert.match(early.out.message, / Nothing was agreed to\.$/);
   const { out } = await x.run(pay);
   assert.deepEqual([out.ok, x.broadcasts.length, row.status], [true, 2, 'paid'], JSON.stringify(out));
 });
@@ -218,8 +219,8 @@ test('a person says yes once to a request of the seller, and that pays it', asyn
   const args = ['extend', 'one', id, '--request', ask.rowId];
   const no = await x.run(args, { typed: 'n\n' });
   assert.deepEqual([no.status, row.status, x.broadcasts.length], [0, 'pending', 1], no.stdout);
-  // Agreed to, and stopped before the money went: the second time only the money is asked about, and the seller doesn't have to agree to anything.
-  assert.equal((await x.run([...args, '--pay'], { env: { J41_REFUND_COOLDOWN_MS: '60000' } })).out.code, 'SPEND_DENIED');
+  // Agreed to and not paid: the second time only the money is asked about, and the seller doesn't have to agree to anything.
+  assert.equal((await x.run([...args, '--no-pay'])).out.paid, false);
   const again = await x.run(args, { typed: 'n\n' });
   assert.match(again.stdout, /The seller asked for 0\.5, and you agreed\. Pay that and the platform fee to \S.* from your wallet\? A payment can't be taken back\. \(y\/N\)/);
   assert.deepEqual([row.status, x.broadcasts.length], ['approved', 1]);
@@ -273,7 +274,7 @@ test('two requests for the same amount: each number asks and pays its own, and n
   const other = await x.run(more('e-3', '--pay'));
   assert.deepEqual([other.out.ok, other.out.code, other.out.extensionId, other.out.retryable, job.extensions.length], [false, 'EXTEND_EARLIER', job.extensions[0].id, true, 2], JSON.stringify(other.out));
   x.block();
-  assert.equal((await x.run(more('e-3', '--pay'))).out.code, 'SPEND_DENIED', 'three payments for a job in an hour, as with every hire');
+  assert.deepEqual([(await x.run(more('e-3', '--pay'))).out.code, job.extensions.length], ['SPEND_DENIED', 2], 'three payments for a job in an hour, as with every hire; nothing is asked for');
   fs.rmSync(path.join(x.dir, 'send-history.json'));
   const own = await x.run(more('e-3', '--pay'));
   assert.deepEqual([own.out.code, own.out.extensionId, new Set(x.broadcasts).size], ['EXTENDED', job.extensions[2].id, 4], JSON.stringify(own.out));

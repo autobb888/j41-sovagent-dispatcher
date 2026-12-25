@@ -247,12 +247,14 @@ async function runBuyerExtend({
   let list = [];
   let ext = null;
   let replaces = false;
-  if (pay) {
+  if (pay || extensionId) {
     try {
       list = (await client.getExtensions(job.id)) || [];
     } catch (e) {
       return refuse('EXTEND_FAILED', `The job's extensions could not be read: ${e.message || e}. Nothing was paid.`);
     }
+  }
+  if (pay) {
     // A payment this machine already started is finished first, whatever state the job is in by now.
     const blocked = await settleTold({ ...partsOf({}, []), hint: { what: `an extension of job ${job.id}`, report: `j41-dispatcher extend ${buyerAgentId} ${job.id}${amt === null ? '' : ` --amount ${amt}`}` } });
     if (blocked) return refuse(blocked.code, blocked.message, null, { txid: null, retryable: blocked.retryable });
@@ -316,6 +318,10 @@ async function runBuyerExtend({
   if (!ext && extensionId) return refuse('EXTEND_FAILED', `Junction41 has no extension ${extensionId} for this job. Nothing was paid.`);
   if (!ext) {
     if (typeof client.requestExtension !== 'function') return refuse('EXTEND_FAILED', 'Client cannot requestExtension.');
+    if (pay && autonomous) {
+      const denied = await limitsRefuse({ client, job, amount: amt, list, notesDir, gate: gateExternalSend });
+      if (denied) return refuse(denied.code, `${denied.message} No extension was asked for.`, null, { retryable: denied.retryable });
+    }
     try {
       ext = unwrapExtension(await client.requestExtension(job.id, amt, reason));
     } catch (e) {
@@ -352,7 +358,7 @@ async function runBuyerExtend({
     const outputs = extensionOutputs(job, amt);
     if (autonomous) {
       const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attemptsOn: (e) => attemptsOf(notesDir, e.id) });
-      if (denied) return refuse(denied.code, denied.message, ext, { retryable: denied.retryable });
+      if (denied) return refuse(denied.code, `${sentence(denied.message)} Extension ${ext.id} is approved, but not paid. The same command later pays it, and asks for no second one.`, ext, { retryable: denied.retryable });
     }
     const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, mayPayTwice, send: (onBuilt, more) => send(outputs, onBuilt, more) });
     if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable, ...(sent.recorded === undefined ? {} : { recorded: sent.recorded }) });
@@ -373,8 +379,19 @@ function refuseThrown(refuse, e, ext) {
   return refuse(m ? m[1] : 'EXTEND_FAILED', m ? m[2] : text, ext);
 }
 
-/** The spend gate, for a run nobody confirms. null = go ahead. */
-async function spendDenied({ client, job, ext, outputs, list, gate, attemptsOn }) {
+const sentence = (text) => String(text).replace(/\.?$/, '.');
+
+/**
+ * What the spend gate says to an extension of this amount that nobody confirms, before anybody is asked for it or told yes: what it refuses
+ * would stand there approved and unpaid. It is asked again before the money goes. null = go ahead.
+ */
+async function limitsRefuse({ client, job, amount, list, notesDir, gate }) {
+  const denied = await spendDenied({ client, job, ext: { id: null, amount }, outputs: extensionOutputs(job, amount), list, gate, attemptsOn: (e) => (e.id ? attemptsOf(notesDir, e.id) : 0), isOnlyAsked: true });
+  return denied && { ...denied, message: sentence(denied.message) };
+}
+
+/** The spend gate, for a run nobody confirms. null = go ahead. `isOnlyAsked`: nothing is paid now. */
+async function spendDenied({ client, job, ext, outputs, list, gate, attemptsOn, isOnlyAsked = false }) {
   const sellerId = job.sellerVerusId || job.seller;
   let payInfo = null;
   if (typeof client.getAgentPaymentAddress === 'function') {
@@ -393,7 +410,7 @@ async function spendDenied({ client, job, ext, outputs, list, gate, attemptsOn }
   const sentBefore = list.filter((e) => e.id !== ext.id && OVER.has(e.status)).reduce((n, e) => n + Number(e.amount) * attemptsOn(e), 0);
   const g = gate({
     jobId: job.id, toAddress: outputs[0] && outputs[0].address, amount, jobPrice: (Number(job.amount) || 0) + underway + sentBefore + amount * (1 + attemptsOn(ext)),
-    kind: 'payment', expectedRecipients: expected,
+    kind: 'payment', expectedRecipients: expected, ...(isOnlyAsked ? { isOnlyAsked } : {}),
   });
   return g.allowed ? null : { code: 'SPEND_DENIED', message: g.reason, retryable: Boolean(g.retryable) };
 }
@@ -403,6 +420,7 @@ module.exports = {
   jobIsGpuRental,
   assertExtendOpen,
   runBuyerExtend,
+  limitsRefuse,
   LABOUR_OPEN,
   GPU_OPEN,
 };
