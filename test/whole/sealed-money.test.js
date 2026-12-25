@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { createRig, canRun } = require('./rig');
+const { assertNowhere } = require('./places');
 const { WORK, standInModel, worker, buyerOf, encrypts, serviceOf, step, until } = require('./sealed-scene');
 
 const skip = !canRun() && 'no built Junction41 (README.md)';
@@ -14,7 +15,7 @@ const said = (c, line, out) => { if (process.env.J41_RIG_SAID) fs.appendFileSync
 test('a sealed hire of 0.7 that was extended by 0.1 is paid back to the satoshi, and the dispute after it too', { skip, timeout: 2_400_000 }, async (t) => {
   const model = await standInModel();
   t.after(() => model.close());
-  const rig = await createRig({ name: 'sealedmoney' });
+  const rig = await createRig({ name: 'sealedmoney', isBetween: true });
   t.after(() => rig.close());
   await step('Junction41 starts', () => rig.j41.start());
   const sue = worker(rig, 'sue', model, { isReady: true, listing: { ...WORK, price: 0.7 } });
@@ -77,6 +78,7 @@ test('a sealed hire of 0.7 that was extended by 0.1 is paid back to the satoshi,
   await step('the buyer sees them', async () => {
     for (const id of [first, second]) await until('its transaction', async () => { const { out } = await ben.types(`j41-dispatcher inspect ben ${id}`); return /refund_txid[^\n]*[0-9a-f]{64}/.test(out) && out; }, 300_000).then((out) => said(ben, 'inspect', out));
   });
+  await step('nothing of it is readable anywhere', () => assertNowhere({ rig, seller: sue, buyer: ben }, ['A letter about snow', 'A letter about rain', 'One page more.', 'That is all.', 'It is about something else.', 'You are right.']));
   assert.ok(!/DisputeSweep\][^\n]*(sweep failed|needs_review)/.test(sue.said()));
   assert.deepEqual(rig.j41.troubles(/ERROR|FATAL/), []);
 });

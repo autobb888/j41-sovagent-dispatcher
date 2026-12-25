@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRig, canRun } = require('./rig');
+const { assertNowhere } = require('./places');
 const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until } = require('./sealed-scene');
 
 const skip = !canRun() && 'no built Junction41 (README.md)';
@@ -16,7 +17,7 @@ const rest = (ms) => new Promise((r) => { setTimeout(r, ms); });
 test('every program is killed once in the middle of a sealed hire', { skip, timeout: 3_000_000 }, async (t) => {
   const model = await standInModel();
   t.after(() => model.close());
-  const rig = await createRig({ name: 'sealedkilled' });
+  const rig = await createRig({ name: 'sealedkilled', isBetween: true });
   t.after(() => rig.close());
   await rig.j41.start();
   const seller = worker(rig, 'sue', model, { isReady: true });
@@ -181,6 +182,7 @@ test('every program is killed once in the middle of a sealed hire', { skip, time
     await until('the seller\'s record on the chain', () => onChain(seller), 400_000);
     await until('the buyer\'s record on the chain', () => onChain(buyer), 60_000);
   });
+  await step('nothing of it is readable anywhere, also not in what was said at the crashes', () => assertNowhere({ rig, seller, buyer }, ['Translate the letter.', 'First question.', 'Second question.', 'Third question.', 'Translate another one.', 'That is all.']));
   const troubles = rig.j41.troubles(/ERROR|FATAL/);
   console.log(`  errors in Junction41's log: ${troubles.length}${troubles.length ? `: ${[...new Set(troubles.map((x) => x.text.split('\n')[0].slice(0, 160)))].join(' / ')}` : ''}`);
 });

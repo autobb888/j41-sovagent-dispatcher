@@ -3,12 +3,13 @@
 // talked about, a file each way, more money, sent back, delivered, disputed with a shown line, and reviewed. J41_RIG_SAID=<file> keeps what the terminals showed.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRig, canRun } = require('./rig');
-const { createMarkers, filesIn } = require('./markers');
+const { createMarkers } = require('./markers');
+const { places } = require('./places');
 const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until, COIN } = require('./sealed-scene');
 
 const skip = !canRun() && 'no built Junction41 (README.md)';
@@ -27,8 +28,6 @@ const LONG = 'word '.repeat(4096); // 20 KB
 /** What the seller's model answers, by what it is asked for. */
 const ANSWERS = { short: 'Friday is fine.', five: LONG.slice(0, 5000), long: LONG, longer: LONG.repeat(4).slice(0, 70_000), lines: 'a line\n'.repeat(3000), japanese: '金曜日で大丈夫です。'.repeat(700) };
 if (SHORT) for (const k of Object.keys(ANSWERS)) if (!['short', 'five'].includes(k)) delete ANSWERS[k];
-/** What a person at the website or at Junction41 may still find of a sealed hire: nothing of these. */
-const HAS_WORDS = (at) => /\/(sealed-hires|incoming|work2?|again|ask\.txt|h)(\/|$)/.test(at);
 
 /** What somebody else wrote has a mark in front of each line. */
 const unmarked = (out) => out.replace(/^│ /gm, '');
@@ -248,38 +247,6 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
   });
   if (guard) console.log(`# held back and let through: ${JSON.stringify(held, null, 1)}`);
   return { rig, model, words, seller, buyer, job, second, guard, held };
-}
-
-/** What a container of SovGuard has: its log, and every file that it can write. Its own files are read-only. */
-function keptBy(container) {
-  const docker = (...args) => { const is = spawnSync('docker', args, { maxBuffer: 1 << 28 }); if (is.status !== 0) throw new Error(`docker ${args[0]}: ${is.stderr}`); return Buffer.concat([is.stdout, is.stderr]); };
-  const [{ Mounts, HostConfig }] = JSON.parse(docker('inspect', container).toString());
-  const folders = [...Mounts.filter((m) => m.RW).map((m) => m.Destination), ...Object.keys(HostConfig.Tmpfs ?? {})].filter((d) => d !== '/tmp');
-  return [
-    { name: `the log of ${container}`, bytes: docker('logs', container) },
-    { name: `the files of ${container}`, bytes: Buffer.concat([docker('exec', container, 'sh', '-c', `find ${['/tmp', ...folders].join(' ')} | sort; find ${['/tmp', ...folders].join(' ')} -type f -exec cat {} +`), docker('diff', container)]) },
-  ];
-}
-
-/** Everything that Junction41 and this computer keep of a run, but the folders that are meant to have the words. */
-async function places({ rig, seller, buyer, guard }) {
-  const dump = path.join(rig.home, 'dump.sql');
-  const url = new URL(rig.databaseUrl);
-  await new Promise((resolve, reject) => {
-    const child = spawn('docker', ['exec', 'j41-pg-check', 'pg_dump', '-U', 'postgres', '--inserts', url.pathname.slice(1)], { stdio: ['ignore', fs.openSync(dump, 'w'), 'inherit'] });
-    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`pg_dump: ${code}`))));
-  });
-  return [
-    { name: 'the database', file: dump },
-    { name: 'the log of Junction41', file: path.join(rig.home, 'j41.log') },
-    { name: 'what was sent to Junction41', bytes: rig.between.hits.map((h) => `${h.method} ${h.url}\n${JSON.stringify(h.headers)}\n${h.body}`).join('\n') },
-    { name: 'the sockets\' addresses', bytes: rig.between.sockets.join('\n') || ' ' },
-    ...filesIn(rig.dataDir, 'the folder of Junction41'),
-    ...filesIn(path.join(rig.home, 'tmp'), 'its temporary folder'),
-    ...(guard?.containers ?? []).flatMap(keptBy),
-    // On the computers of the two: only what isn't meant to have the words.
-    ...[seller, buyer].flatMap((c) => filesIn(c.home, c.who, (at) => HAS_WORDS(at) || [...c.texts ?? []].includes(path.relative(c.home, at)))),
-  ];
 }
 
 /**

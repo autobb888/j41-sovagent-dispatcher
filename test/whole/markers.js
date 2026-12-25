@@ -45,6 +45,8 @@ function createMarkers() {
       }
       return words.get(name);
     },
+    /** A text that a run has anyway. */
+    text(text, name = text) { add(name, [...formsOf(text), ...hashesOf(text), ...hashesOf(`${text}\n`)]); },
     /** The hash of a whole text or a file would tell somebody who guesses it what it was. */
     whole(name, text) { add(name, hashesOf(text)); return text; },
     /** [{ name, form, place }] */

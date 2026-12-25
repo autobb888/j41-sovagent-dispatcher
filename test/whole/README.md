@@ -25,6 +25,12 @@ node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales --built --mor
 | `sealed-guard.test.js` | SovGuard goes away and comes back, refuses a pass, answers with an old answer; the day's share; broken files |
 | `sealed-killed.test.js` | Each program is killed once in the middle of a sealed hire; Junction41 changes its key |
 | `sealed-old-new.test.js` | The version before with this one, the MCP server, a buyer who comes back a day later, a lost folder |
+| `places.js` | Where the words of a sealed hire must not be: the database, the logs, all requests, SovGuard, the homes. Every sealed run looks there at its end |
+| `no-room.test.js` | No room for the finished work: a full disk (`rig.diskIsFull(true)`), 50 files, a seller's or a hire's share of the sealed files |
+| `ordinary-more.test.js` | The limits of `--yes`, a program that dies while it pays, a message that SovGuard holds back, nobody pays or too late, a record that somebody else signed, ten starts, another address |
+| `sealed-money.test.js` | A sealed hire of an uneven price that is extended, disputed and paid back to the satoshi, and the dispute after it |
+| `boxed.test.js` | A hire that Junction41 can read, with its worker in a real job container (`J41_RIG_IMAGE`), which reaches Junction41 by https and by another address |
+| `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, and back to the dispatcher before |
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
@@ -45,6 +51,8 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 | `J41_RIG_JUST=<pattern>` | Only the steps with such a name, while you write one. The first ones are usually needed |
 | `J41_RIG_SAID` | A file that gets every command and what the terminal showed |
 | `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server |
+| `J41_RIG_LIVE` | For `update.test.js`: a built Junction41 of before the release (`J41_RIG_SOURCE=<checkout> J41_RIG_BACKEND=<folder> sh test/whole/build.sh`) |
+| `J41_RIG_ROUTES` | A file that gets each route which the run asked Junction41 for, to hold against `npm run map -- impact` in the backend |
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 
