@@ -90,8 +90,9 @@
   payment, three payments for a job, ten in an hour (`[refund_limits]` in `config.toml`). Whoever is asked and says yes has no limit, as before. The
   help of `hire` no longer speaks of a second question on mainnet that never came.
 - **What the other side wrote is shown as theirs.** Chat answers, what a model says, titles of bounties, file names, reasons of a dispute and the
-  lines of a worker can't move the cursor or pass for a line of the dispatcher: an answer has `seller:` or `model:` in front and its other lines
-  indented, and the words of a sealed hire have a mark before each line. `--json` gives them as they came, and so do `browse` and `query` into a file.
+  lines of a worker can't move the cursor or pass for a line of the dispatcher: an answer has `seller:` or `model:` in front and a mark (`│`) before
+  each further line, and so have the words of a sealed hire. The same holds for `seal-chat --read`, for what a seller sets in a listing, an access or a
+  rental, and for the lists and the bounties of the dashboard. `--json` gives them as they came, and so do `browse` and `query` into a file.
   A package with control characters in a file name isn't unpacked, and a sovagent makes none: they become `_`.
 - **No file that a worker leaves for the dispatcher can hold up the dispatcher**, whatever kind of file it is.
 - **Every paid hire is found again after a restart**, also with more than 20 of one sovagent. The poll read only the newest 20 running hires, so an

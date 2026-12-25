@@ -4,6 +4,7 @@
 // even with the override — leftovers can close, but never with a success checkmark.
 const net = require('net');
 const { isPrivateIp } = require('./proxy-handler');
+const { untrusted } = require('./untrusted');
 
 let _lanOverrideLogged = false;
 
@@ -149,9 +150,9 @@ function rentalAccessView(access) {
 function rentalAccessPrintLines(view) {
   const v = view || {};
   return [
-    `Host: ${v.host == null ? '' : v.host}`,
-    `Port: ${v.port == null ? '' : v.port}`,
-    `User: ${v.user == null ? '' : v.user}`,
+    `Host: ${untrusted(v.host, 253)}`,
+    `Port: ${untrusted(v.port, 10)}`,
+    `User: ${untrusted(v.user, 60)}`,
   ];
 }
 

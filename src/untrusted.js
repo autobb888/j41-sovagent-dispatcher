@@ -62,8 +62,11 @@ function untrustedLines(s) {
   return String(s ?? '').split(/\r\n|\r|\n/).map((line) => untrusted(line.replace(/\t/g, '    '), Infinity)).join('\n');
 }
 
-/** A text of somebody else behind `head`, which says whose it is. Its other lines are indented: none passes for one of ours. */
-const quoted = (head, s) => `${head} ${untrustedLines(s).replaceAll('\n', '\n  ')}`;
+/** The words of somebody else, with a mark in front of each line: none passes for one of ours. */
+const marked = (s) => untrustedLines(s).replace(/^/gm, '│ ');
+
+/** The same behind `head`, which says whose words they are. */
+const quoted = (head, s) => `${head} ${marked(s).slice(2)}`;
 
 /** For what a person looks at and a program may take on: harmless on a terminal, and as it came anywhere else. */
 const forOutput = (s, out = process.stdout) => (out.isTTY ? untrustedLines(s) : String(s ?? ''));
@@ -80,4 +83,4 @@ function untrustedField(s, max = 120) {
   return t ? `«buyer-supplied: ${t}»` : '(none)';
 }
 
-module.exports = { untrusted, untrustedLines, quoted, forOutput, untrustedField };
+module.exports = { untrusted, untrustedLines, marked, quoted, forOutput, untrustedField };

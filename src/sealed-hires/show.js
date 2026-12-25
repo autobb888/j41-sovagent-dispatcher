@@ -3,7 +3,7 @@
  * Sealed hires as a person sees them in the lists of `ctl jobs`, the dashboard and `sealed list`: where each stands, amounts, times,
  * and whose SovGuard reads what. No text of a hire is in here; that is only shown by `sealed show` (commands.js).
  */
-const { untrusted, untrustedLines } = require('../untrusted');
+const { marked, untrusted, untrustedLines } = require('../untrusted');
 const { SENTENCES } = require('./errors');
 
 const STAGES = {
@@ -79,8 +79,5 @@ const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untruste
 
 /** For a job in a list that Junction41 gives: what stands in the place of its description. */
 const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${readBy(job.sealed.sovguard)}` : ''}` : null);
-
-/** The words of a message, with a mark in front of each line: none passes for a head, or for a line about the message. */
-const marked = (text) => untrustedLines(text).replace(/^/gm, '│ ');
 
 module.exports = { announcedLines, BOTH_KINDS, heldLines, hireLines, marked, plain: untrustedLines, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt, whoReads };

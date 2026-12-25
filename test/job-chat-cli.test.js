@@ -57,7 +57,7 @@ test('job-chat without --message shows the chat, and nothing in it can move the 
   const { out, status } = await run(['job-chat', 'agent-1', JOB]);
   assert.deepEqual([status, out.code, out.total, out.lines.map((l) => [l.from, l.text])], [0, 'JOB_CHAT_LINES', 2, [['seller', 'hello\nthere \u001b[2Jagain'], ['buyer', 'thanks']]]);
   const plain = await show(['job-chat', 'agent-1', JOB]);
-  assert.match(plain.stdout, /10:00:00\.000Z seller: hello\n {2}there {2}\[2Jagain\n.*buyer: thanks/);
+  assert.match(plain.stdout, /10:00:00\.000Z seller: hello\n│ there {2}\[2Jagain\n.*buyer: thanks/);
   assert.ok(!plain.stdout.includes('\u001b[2J'));
   assert.equal(chat.posts, 0);
 });

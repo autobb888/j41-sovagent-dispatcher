@@ -451,15 +451,15 @@ const LISTING_TABLE_HEADER = `  ${'KIND'.padEnd(8)} ${'HIRE'.padEnd(6)} ${'NEXT'
 const { REFUSE_CODE_TEXT } = require('./listing-names');
 
 function listingTableLine(r) {
-  const price = r.price == null ? '' : `${r.price} ${r.currency || ''}`.trim();
-  const name = r.qualifiedName ? `  ${r.qualifiedName}` : '';
+  const price = r.price == null ? '' : printable(`${r.price} ${r.currency || ''}`.trim(), 60);
+  const name = r.qualifiedName ? `  ${printable(r.qualifiedName, 80)}` : '';
   const next = !r.hireable && r.next === 'hire' ? 'refused' : (r.next || '');
   const code = !r.hireable && r.refuseCode ? String(r.refuseCode).replace(/[^A-Za-z0-9_-]/g, '?').slice(0, 60) : '';
   // A code that needs words says them too (backend change B: the duplicate-name mark).
   const words = code && Object.prototype.hasOwnProperty.call(REFUSE_CODE_TEXT, code) ? `, ${REFUSE_CODE_TEXT[code]}` : '';
   const why = code ? `  [refused: ${code}${words}]` : '';
   const sealed = r.hireable && r.takesSealedHires ? '  sealed' : '';
-  return `  ${String(r.kind).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${String(next).padEnd(8)} ${String(r.seller || '').padEnd(38)} ${String(r.serviceId || '—').padEnd(38)} ${String(r.serviceType || '—').padEnd(12)} ${price}${name}${why}${sealed}`;
+  return `  ${printable(r.kind, 20).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${printable(next, 20).padEnd(8)} ${printable(r.seller, 60).padEnd(38)} ${printable(r.serviceId || '—', 60).padEnd(38)} ${printable(r.serviceType || '—', 40).padEnd(12)} ${price}${name}${why}${sealed}`;
 }
 
 const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} ${'WHOLE'.padEnd(18)} TITLE`;

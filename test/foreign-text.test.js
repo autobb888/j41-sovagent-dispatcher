@@ -13,6 +13,14 @@ const { buildStoredZip, readStoredZip } = require('../src/delivery-package');
 const { fetchArtifacts } = require('../src/artifacts');
 const { createEntries } = require('../src/sealed-hires/show-hire');
 const { linesFromDocker, linesFrom } = require('../src/container-log');
+const { ensureSeed } = require('../src/seal-address-store');
+const { deriveJobAddress } = require('../src/seal-address-run');
+const { sealChatArmor } = require('../src/seal-chat');
+const { keyAddress } = require('../src/key-names');
+
+const SCREEN = path.join(__dirname, 'fixtures', 'screen.js');
+const REVIEWS = keyAddress('record.review', 'verustest');
+const STRANGER = 'iBiAPsyHJ3PMNYtTizPBEnYuHHvQuYUrBJ';
 
 const FALSE_LINE = '✅ The seller paid you back in full.';
 const EVIL = `ok\u001b[2K\r${FALSE_LINE}\n${FALSE_LINE}\u009b2J\u202e`;
@@ -21,7 +29,7 @@ function isHarmless(text) {
   // eslint-disable-next-line no-control-regex
   assert.doesNotMatch(text, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e]/);
   assert.ok(text.includes(FALSE_LINE), `it is shown: ${text}`);
-  assert.ok(!text.split('\n').some((line) => line.startsWith(FALSE_LINE)), text);
+  assert.ok(!text.split('\n').some((line) => line.trimStart().startsWith(FALSE_LINE)), text); // to be indented isn't enough
 }
 
 test('job-chat --wait: the seller\'s answer says who wrote it, and its lines are theirs', async (t) => {
@@ -59,6 +67,86 @@ test('chat: what the model says', async (t) => {
   const { stdout, stderr } = await run(['chat', 'agent-1', SELLER, '--job', JOB, '--message', 'hi'], { typed: '' });
   assert.ok(stdout, stderr);
   isHarmless(stdout);
+});
+
+test('seal-chat --read: a message that only this machine can open', async (t) => {
+  const { s, run, home } = await scene(t);
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
+  const seed = ensureSeed(dir);
+  const [mine, theirs] = await Promise.all(['buyer', 'seller'].map((role) => deriveJobAddress(seed, BUYER, JOB, role)));
+  fs.writeFileSync(path.join(dir, `seal-${JOB}.json`), JSON.stringify({ ivkHex: Buffer.from(mine.ivk).toString('hex') }), { mode: 0o600 });
+  Object.assign(s.job, { status: 'in_progress', buyerSealAddressHex: mine.addressHex, sellerSealAddressHex: theirs.addressHex });
+  const line = { id: 'm1', senderVerusId: `${SELLER}\u001b[1A`, contentEncoding: 'j41-seal-v1', content: await sealChatArmor(mine.addressHex, EVIL) };
+  s.answers = ({ at, send }) => { if (at !== `GET /v1/jobs/${JOB}/messages`) return false; send(200, { data: [line] }); return true; };
+  const { stdout, stderr } = await run(['seal-chat', 'agent-1', JOB, '--read', '--yes'], { typed: '' });
+  assert.match(stdout, new RegExp(`^${SELLER}`, 'm'), stderr);
+  isHarmless(stdout);
+  const { out } = await run(['seal-chat', 'agent-1', JOB, '--read']);
+  assert.equal(out.opened[0].text, EVIL, 'a program gets it as it came');
+});
+
+test('what a seller sets: the currency of a listing, and the place that an access or a rental names', async (t) => {
+  const { s, run, home, url } = await scene(t);
+  const service = { id: 'svc-1', name: 'a page', agentName: 'shop', verusId: SELLER, serviceType: 'agent', price: 2, currency: `V${EVIL}`, hireable: true, status: 'active' };
+  const seller = { id: SELLER, name: 'shop', qualifiedName: `shop@${EVIL}`, kind: 'agent', status: 'active', website: url };
+  s.answers = ({ at, send }) => {
+    if (at === 'GET /v1/services') send(200, { data: [{ ...service, sellerQualifiedName: seller.qualifiedName, qualifiedName: seller.qualifiedName }], meta: { total: 1 } });
+    else if (at === 'GET /v1/services/svc-1') send(200, { data: service });
+    else if (at === `GET /v1/agents/${SELLER}`) send(200, { data: seller });
+    else if (/^GET \/v1\/(agents\/[^/]+\/services|services\/agent\/[^/]+)$/.test(at)) send(200, { data: [{ ...service, serviceType: 'api-endpoint' }] });
+    else if (at === `GET /v1/jobs/${JOB}/rental-access`) send(200, { data: { ssh: { host: '203.0.113.10', port: 22, user: `renter${EVIL}`, privateKey: 'k' } } });
+    else if (at === 'GET /j41/health') send(200, { service: 'dispatcher' });
+    else return false;
+    return true;
+  };
+  saveAccessGrant(path.join(home, '.j41', 'dispatcher', 'agents'), 'agent-1', SELLER, { apiKey: '\u001b[2K-a-long-key-\u009b2J', endpointUrl: 'https://model.example/v1', expiresAt: `soon${EVIL}`, models: ['m'] });
+  for (const [args, says] of [
+    [['listings'], /svc-1/],
+    [['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--description', 'x'], /Service: svc-1/],
+    [['rental-access', 'agent-1', JOB, '--out', path.join(home, 'key')], /User: renter/],
+    [['access', 'agent-1', SELLER], /expires {2}soon/],
+  ]) {
+    const { stdout, stderr } = await run(args, { typed: '' });
+    assert.match(stdout, says, `${args[0]}: ${stderr}`);
+    // eslint-disable-next-line no-control-regex
+    assert.doesNotMatch(stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/, args[0]);
+    assert.ok(!stdout.split('\n').some((line) => line.trimStart().startsWith(FALSE_LINE)), args[0]);
+  }
+});
+
+test('the dashboard: jobs, records on an identity, listings and bounties', async (t) => {
+  const { s, run } = await scene(t);
+  const bounty = { id: 'b1', title: EVIL, description: EVIL, amount: '5', currency: 'VRSCTEST', category: 'x\r', status: 'open', poster_verus_id: BUYER, applications: [{ id: 'p1', applicant_verus_id: SELLER, message: EVIL.slice(0, 40) }] };
+  const service = { id: 'svc-1', name: EVIL, verusId: SELLER, serviceType: 'agent', price: 2, currency: 'V\r', hireable: true, status: 'active', description: EVIL };
+  const record = Buffer.from(EVIL).toString('hex');
+  s.answers = ({ at, send }) => {
+    if (at === 'GET /v1/me/jobs') send(200, { data: [{ ...s.job, description: EVIL.slice(0, 60) }] });
+    else if (at === 'GET /v1/me/identity/raw') send(200, { data: { identity: { name: 'buyer', identityaddress: BUYER, contentmultimap: { [REVIEWS]: [record], [STRANGER]: [record] } }, blockHeight: 1 } });
+    else if (at === 'GET /v1/services') send(200, { data: [{ ...service, qualifiedName: EVIL }], meta: { total: 1 } });
+    else if (/^GET \/v1\/(agents\/[^/]+\/services|services\/agent\/[^/]+)$/.test(at)) send(200, { data: [service] });
+    else if (/^GET \/v1\/agents\/[^/]+$/.test(at)) send(200, { data: { id: SELLER, qualifiedName: EVIL, kind: 'agent' } });
+    else if (at === 'GET /v1/bounties/b1') send(200, { data: bounty });
+    else if (/^GET \/v1\/(me\/)?bounties/.test(at)) send(200, { data: [bounty] });
+    else return false;
+    return true;
+  };
+  for (const [screen, args, answers, shows] of [
+    ['agentDetailScreen', ['agent-1'], ['jobs'], 1],
+    ['agentDetailScreen', ['agent-1'], ['vdxf'], 2],
+    ['hireScreen', [], ['agent-1', 'browse', 'agent', '0', 'svc-1', '2'], 3], // the seller, the service, and its text for the order
+    ['hireScreen', [], ['agent-1', 'type', SELLER], 2],
+    ['browseBountiesScreen', [], ['b1', 'select'], 4],
+    ['myBountiesScreen', [], ['agent-1'], 2],
+  ]) {
+    const { stdout, stderr } = await run([screen, JSON.stringify(args), JSON.stringify(answers)], { typed: '', program: SCREEN });
+    const lines = stdout.replaceAll(/\u001b\[(?:\d+)?m/g, '').split('\n'); // the colours are ours
+    assert.ok(lines.filter((line) => line.includes('ok')).length >= shows, `${screen} ${answers}: ${stdout}\n${stderr}`);
+    for (const line of lines) {
+      // eslint-disable-next-line no-control-regex
+      assert.doesNotMatch(line, /[\x00-\x1f\x7f-\x9f\u202e]/, `${screen} ${answers}: ${JSON.stringify(line)}`);
+      assert.ok(!line.trimStart().startsWith(FALSE_LINE), `${screen} ${answers}: ${line}`);
+    }
+  }
 });
 
 test('list-bounties and my-bounties: a title is one line, and so is everything beside it', async (t) => {

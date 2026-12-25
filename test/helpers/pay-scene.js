@@ -147,10 +147,10 @@ async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('veru
   if (redoAt !== null) keepPrice(path.join(home, '.j41', 'dispatcher'), JOB, { amount: redoAt }); // as `rework-accept` does before it asks
   const { server, url } = await platform(s);
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(home, { recursive: true, force: true }); });
-  /** One command. With `kill`, the process is killed while its broadcast is on the way; `at`: as KILL_AT of fixtures/buyer-kill.js says. */
-  const run = (args, { kill = false, deaf = false, at = '', env = {}, typed = null } = {}) => new Promise((resolve) => {
+  /** One command, or another `program` than cli.js. With `kill`, the process is killed while its broadcast is on the way; `at`: as KILL_AT of fixtures/buyer-kill.js says. */
+  const run = (args, { kill = false, deaf = false, at = '', env = {}, typed = null, program = CLI } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
-    const child = spawn(process.execPath, [CLI, ...args, ...(typed === null ? ['--json', '--yes'] : [])], {
+    const child = spawn(process.execPath, [program, ...args, ...(typed === null ? ['--json', '--yes'] : [])], {
       env: { ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', KILL_AT: at, NODE_OPTIONS: `--require ${KILL}`, ...env }, stdio: [typed === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
     if (typed !== null) child.stdin.end(typed); // somebody sits there

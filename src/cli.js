@@ -3651,7 +3651,7 @@ program
       say(`\n  Buyer:  ${keys.identity} (${buyerAgentId})`);
       say(`  Seller: ${typed.ok ? shownIdentity(typed) : `${untrusted(listing.qualifiedName || listing.name || seller, 80)} (${untrusted(listed, 60)})`}  kind=${sellerKind || 'agent'}`);
       if (!typed.ok) say('  Who that is couldn\'t be checked with a Verus node now. That is done before the job is paid.');
-      if (service) say(`  Service: ${service.id}  type=${serviceType || 'agent'}  listed=${service.price} ${service.currency || ''}`);
+      if (service) say(`  Service: ${untrusted(service.id, 60)}  type=${untrusted(serviceType || 'agent', 40)}  listed=${untrusted(service.price, 40)} ${untrusted(service.currency, 60)}`);
       if (datasetPlan) {
         const { printableText } = require('./hire.js');
         const title = datasetPlan.record.title ? `  ${printableText(datasetPlan.record.title, 80)}` : '';
@@ -5283,7 +5283,7 @@ program
     const result = { ok: true, code: 'CHAT_SEAL_READ', jobId, role: buyer ? 'buyer' : 'seller', opened, unread };
     if (options.json) console.log(JSON.stringify(result, null, 2));
     else {
-      for (const line of opened) say(`${line.senderVerusId}: ${line.text}`);
+      for (const line of opened) say(quoted(`${untrusted(line.senderVerusId, 80)}:`, line.text));
       if (!opened.length) say(unread ? 'No sealed message on this job opened with this key.' : 'No sealed messages on this job.');
     }
   }));
@@ -5331,7 +5331,7 @@ program
     if (options.json) console.log(JSON.stringify(safe, null, 2));
     else {
       say(`Opened ${result.jobId} into ${result.out}`);
-      for (const name of result.files || []) say(name);
+      for (const name of result.files || []) say(untrusted(name, 255));
     }
   }));
 
@@ -6026,9 +6026,9 @@ program
       if (refreshed.ok && refreshed.refreshed) {
         const grant = refreshed.grant;
         say(`✅ Access grant refreshed for ${seller} (listing rewrite; no re-access)`);
-        say(`   endpoint ${grant.endpointUrl}`);
-        say(`   expires  ${grant.expiresAt || '—'}`);
-        say(`   apiKey   ${redactApiKey(grant.apiKey)}  (full key only in --json)`);
+        say(`   endpoint ${untrusted(grant.endpointUrl, 500)}`);
+        say(`   expires  ${untrusted(grant.expiresAt || '—', 40)}`);
+        say(`   apiKey   ${untrusted(redactApiKey(grant.apiKey), 40)}  (full key only in --json)`);
         say(`   Chat: j41-dispatcher chat ${buyerAgentId} ${seller} --job <job-id> --message "..."`);
         if (options.json) {
           console.log(JSON.stringify({
@@ -6063,9 +6063,9 @@ program
     const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
     if (opened.signerDefaulted && opened.signerMessage) say(`   ${opened.signerMessage}`);
     say(`✅ Access granted for ${seller}`);
-    say(`   endpoint ${grant.endpointUrl}`);
-    say(`   expires  ${grant.expiresAt || '—'}`);
-    say(`   apiKey   ${redactApiKey(grant.apiKey)}  (full key only in --json)`);
+    say(`   endpoint ${untrusted(grant.endpointUrl, 500)}`);
+    say(`   expires  ${untrusted(grant.expiresAt || '—', 40)}`);
+    say(`   apiKey   ${untrusted(redactApiKey(grant.apiKey), 40)}  (full key only in --json)`);
     say(`   Chat: j41-dispatcher chat ${buyerAgentId} ${seller} --job <job-id> --message "..."`);
     if (options.json) {
       console.log(JSON.stringify({
@@ -16049,7 +16049,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       return entry;
     }
 
-    console.log(`[refunds] Re-verify OK — ${target.displayName || target.address} (${target.address})`);
+    console.log(`[refunds] Re-verify OK — ${untrusted(target.displayName || target.address, 80)} (${target.address})`);
     for (const [check, result] of Object.entries(target.checks)) {
       console.log(`  ${result ? '✓' : '✗'} ${check}`);
     }

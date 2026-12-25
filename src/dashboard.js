@@ -31,7 +31,7 @@ const { networkCurrency } = require('./wallet.js');
 const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { hasNewNames, labelOf, namesOf } = require('./key-names');
-const { untrusted, untrustedField } = require('./untrusted.js');
+const { marked, untrusted, untrustedField } = require('./untrusted.js');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 const { SOVGUARD_QUESTION } = require('./profile-services');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
@@ -664,12 +664,9 @@ async function vdxfScreen(inquirer, keys) {
         continue;
       }
 
-      for (let i = 0; i < values.length; i++) {
-        const val = extractVdxfValue(values[i]);
-        const displayVal = val.length > 100 ? val.substring(0, 97) + '...' : val;
-        const label = i === 0 ? nameCol : `  ${''}`.padEnd(32);
-        console.log(`${label} ${displayVal}`);
-      }
+      values.forEach((value, i) => {
+        console.log(`${i === 0 ? nameCol : ' '.repeat(32)} ${untrusted(extractVdxfValue(value), 97)}`);
+      });
     }
 
     // Show any unknown keys not in our mapping
@@ -677,9 +674,7 @@ async function vdxfScreen(inquirer, keys) {
     for (const [iAddr, values] of Object.entries(content)) {
       if (knownAddrs.has(iAddr)) continue;
       for (const entry of values) {
-        const val = extractVdxfValue(entry);
-        const displayVal = val.length > 80 ? val.substring(0, 77) + '...' : val;
-        console.log(`  \x1b[33m${iAddr.substring(0, 20)}...\x1b[0m`.padEnd(44) + ` ${displayVal}`);
+        console.log(`  \x1b[33m${iAddr.substring(0, 20)}...\x1b[0m`.padEnd(44) + ` ${untrusted(extractVdxfValue(entry), 77)}`);
       }
     }
 
@@ -833,7 +828,7 @@ async function jobsScreen(inquirer, keys, agentId) {
       console.log(`  ${'─'.repeat(10)} ${'─'.repeat(12)} ${'─'.repeat(12)} ${'─'.repeat(22)} ${'─'.repeat(30)}`);
       for (const j of jobs) {
         const created = j.timestamps?.created ? new Date(j.timestamps.created).toISOString().substring(0, 16) : '?';
-        console.log(`  ${j.id.substring(0, 8).padEnd(10)} ${(j.status || '?').padEnd(12)} ${(j.amount + ' ' + (j.currency || '')).padEnd(12)} ${created.padEnd(22)} ${sealedNote(j) || (j.description || '').substring(0, 40)}`);
+        console.log(`  ${j.id.substring(0, 8).padEnd(10)} ${untrusted(j.status || '?', 20).padEnd(12)} ${untrusted(`${j.amount} ${j.currency || ''}`, 40).padEnd(12)} ${created.padEnd(22)} ${sealedNote(j) || untrusted(j.description, 40)}`);
       }
       console.log(`\n  Total: ${result.data?.length || jobs.length} jobs`);
       if (jobs.some((j) => j.sealed)) console.log(`  A sealed job is read only here: j41-dispatcher sealed show <job> --agent ${agentId}`);
@@ -2378,8 +2373,8 @@ async function hireScreen(inquirer) {
       console.log('  Access grants a key. Payment is the job.');
       console.log('  Print-argv only — no ECDH in TUI.\n');
       for (const r of result.rows) {
-        const seller = r.qualifiedName || r.seller;
-        console.log(`    ${seller}  ${r.serviceId || ''}`);
+        const seller = untrusted(r.qualifiedName || r.seller, 80);
+        console.log(`    ${seller}  ${untrusted(r.serviceId, 60)}`);
         console.log(`    Access:  j41-dispatcher access ${buyerId} ${seller}`);
         console.log(`    Chat:    j41-dispatcher chat ${buyerId} ${seller} --job <job-id> --message "..."`);
       }
@@ -2398,7 +2393,7 @@ async function hireScreen(inquirer) {
       message: 'Hire:',
       choices: [
         ...hireRows.map((r, i) => ({
-          name: `  ${(r.qualifiedName || r.seller || '').toString().slice(0, 28).padEnd(28)} ${(r.serviceType || '').padEnd(12)} ${r.price} ${r.currency || ''}`,
+          name: `  ${untrusted(r.qualifiedName || r.seller, 28).padEnd(28)} ${untrusted(r.serviceType, 20).padEnd(12)} ${untrusted(`${r.price} ${r.currency || ''}`, 40)}`,
           value: String(i),
         })),
         new inquirer.Separator(),
@@ -2445,7 +2440,7 @@ async function hireScreen(inquirer) {
 
   const kind = listing.kind || listing.listingKind || 'agent';
   const sellerName = listing.qualifiedName || listing.name || sellerId;
-  console.log(`\n  Seller kind: ${kind}  ${sellerName}`);
+  console.log(`\n  Seller kind: ${untrusted(kind, 20)}  ${untrusted(sellerName, 80)}`);
   if (kind === 'data') {
     console.log('  Data isn\'t bought on this screen. What this seller has on sale: j41-dispatcher listings --kind data');
     console.log(`  ${buyData(sellerId)}`);
@@ -2462,7 +2457,7 @@ async function hireScreen(inquirer) {
       message: 'Service:',
       choices: [
         ...services.map(s => ({
-          name: `  ${(s.name || s.id).toString().slice(0, 40).padEnd(40)} ${(s.serviceType || 'agent')}  ${s.price} ${s.currency || ''}`,
+          name: `  ${untrusted(s.name || s.id, 40).padEnd(40)} ${untrusted(s.serviceType || 'agent', 20)}  ${untrusted(`${s.price} ${s.currency || ''}`, 40)}`,
           value: s.id,
         })),
         ...(kind === 'agent' ? [{ name: '  (labour job, no service id)', value: '' }] : []),
@@ -2478,7 +2473,7 @@ async function hireScreen(inquirer) {
   const picked = services.find(s => s.id === serviceId);
   const defaultAmt = picked && picked.price != null ? String(picked.price) : '';
   const { amount } = await promptWithEsc(inquirer, [{ type: 'input', name: 'amount', message: 'Amount:', default: defaultAmt }]);
-  const { description } = await promptWithEsc(inquirer, [{ type: 'input', name: 'description', message: 'Description:', default: (picked && picked.description) || 'Hire from dispatcher TUI' }]);
+  const { description } = await promptWithEsc(inquirer, [{ type: 'input', name: 'description', message: 'Description:', default: untrusted(picked?.description, 2000) || 'Hire from dispatcher TUI' }]);
   const { pay } = await promptWithEsc(inquirer, [{
     type: 'confirm', name: 'pay',
     message: 'Broadcast dual payment now? (spends this identity\'s wallet)',
@@ -3463,9 +3458,9 @@ async function browseBountiesScreen(inquirer) {
 
   const choices = bounties.map(b => {
     const apps = b.applications?.length || 0;
-    const amt = `${b.amount} ${b.currency || 'VRSC'}`;
+    const amt = untrusted(`${b.amount} ${b.currency || 'VRSC'}`, 40);
     return {
-      name: `  ${(b.title || b.description?.substring(0, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${(b.category || '').padEnd(14)} ${apps} applicants`,
+      name: `  ${(untrusted(b.title, 200) || untrusted(b.description, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${untrusted(b.category, 40).padEnd(14)} ${apps} applicants`,
       value: b.id,
     };
   });
@@ -3584,18 +3579,19 @@ async function myBountiesScreen(inquirer) {
     return;
   }
 
+  const ofBounty = (b) => `${untrusted(b.title || b.id, 200).padEnd(30)} ${untrusted(`${b.amount} ${b.currency || 'VRSC'}`, 40)}`;
   const choices = [];
   if (posted.length > 0) {
     choices.push(new inquirer.Separator('  ── Posted by you ──'));
     for (const b of posted) {
       const apps = b.applications?.length || 0;
-      choices.push({ name: `  ${(b.title || b.id).padEnd(30)} ${b.amount} ${b.currency || 'VRSC'}  (${b.status}, ${apps} applicants)`, value: b.id });
+      choices.push({ name: `  ${ofBounty(b)}  (${b.status}, ${apps} applicants)`, value: b.id });
     }
   }
   if (applied.length > 0) {
     choices.push(new inquirer.Separator('  ── Applied to ──'));
     for (const b of applied) {
-      choices.push({ name: `  ${(b.title || b.id).padEnd(30)} ${b.amount} ${b.currency || 'VRSC'}  (${b.status})`, value: b.id });
+      choices.push({ name: `  ${ofBounty(b)}  (${b.status})`, value: b.id });
     }
   }
   choices.push(new inquirer.Separator());
@@ -3624,18 +3620,18 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     return;
   }
 
-  console.log(`  Title:       ${bounty.title || '(none)'}`);
-  console.log(`  Amount:      ${bounty.amount} ${bounty.currency || NATIVE_COIN}`);
+  console.log(`  Title:       ${untrusted(bounty.title, 200) || '(none)'}`);
+  console.log(`  Amount:      ${untrusted(`${bounty.amount} ${bounty.currency || NATIVE_COIN}`, 60)}`);
   console.log(`  Status:      ${bounty.status}`);
-  console.log(`  Category:    ${bounty.category || '(none)'}`);
-  console.log(`  Posted by:   ${bounty.poster_verus_id || bounty.posterVerusId || '?'}`);
+  console.log(`  Category:    ${untrusted(bounty.category, 60) || '(none)'}`);
+  console.log(`  Posted by:   ${untrusted(bounty.poster_verus_id || bounty.posterVerusId || '?', 80)}`);
   console.log(`  Max winners: ${bounty.max_claimants || bounty.maxClaimants || 1}`);
   if (bounty.application_deadline || bounty.applicationDeadline) {
-    console.log(`  Deadline:    ${bounty.application_deadline || bounty.applicationDeadline}`);
+    console.log(`  Deadline:    ${untrusted(bounty.application_deadline || bounty.applicationDeadline, 40)}`);
   }
   console.log(`  ID:          ${bounty.id}`);
   if (bounty.description) {
-    console.log(`\n  Description:\n  ${bounty.description}`);
+    console.log(`\n  Description:\n${marked(bounty.description)}`);
   }
 
   const applications = bounty.applications || [];
@@ -3643,8 +3639,8 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     console.log(`\n  ── Applicants (${applications.length}) ──`);
     for (const app of applications) {
       const selected = app.selected ? ' ✅' : '';
-      console.log(`  • ${app.applicant_verus_id || app.applicantVerusId}${selected}`);
-      if (app.message) console.log(`    "${app.message.substring(0, 60)}"`);
+      console.log(`  • ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)}${selected}`);
+      if (app.message) console.log(`    "${untrusted(app.message, 60)}"`);
     }
   }
   console.log('');
@@ -3671,7 +3667,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     // Carry BOTH ids: the row id goes in the request body, the applicant's VerusID
     // is what the award signature must bind (see src/bounty-award.js).
     const appChoices = applications.map(app => ({
-      name: `  ${app.applicant_verus_id || app.applicantVerusId} — ${(app.message || '').substring(0, 50)}`,
+      name: `  ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)} — ${untrusted(app.message, 50)}`,
       value: { id: app.id, verusId: app.applicant_verus_id || app.applicantVerusId },
     }));
 
@@ -4407,5 +4403,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, hireScreen, browseBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
+  loadKeys, createAgent, agentDetailScreen, hireScreen, browseBountiesScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
 };
