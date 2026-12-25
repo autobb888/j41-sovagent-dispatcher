@@ -71,6 +71,9 @@ function newPlaceOf(address, network) {
   return to === address ? null : { address: to, values: KEY_ROWS.find((row) => row[network] === to).values };
 }
 
+/** Whether a key holds one thing, so that of several values the last one counts. The others hold a list, or aren't ours. */
+const holdsOne = (address, network) => KEY_ROWS.find((row) => row[network] === address)?.values === 'one';
+
 /** Whether this Junction41 reads the new names. No answer is a no. */
 const hasNewNames = (apiUrl) => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(apiUrl, FEATURE);
 
@@ -89,5 +92,5 @@ function labelOf(address, network) {
 const offersJailbox = (cmm, network) => network === 'verustest' && [VDXF_KEYS.workspace.capability, PARENT_KEYS.workspace].some((address) => Boolean(cmm[address]));
 
 module.exports = {
-  FEATURE, addressesOf, hasNewNames, inNamesOf, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
+  FEATURE, addressesOf, hasNewNames, holdsOne, inNamesOf, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
 };

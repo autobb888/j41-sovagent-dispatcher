@@ -149,6 +149,18 @@ test('the dashboard: jobs, records on an identity, listings and bounties', async
   }
 });
 
+test('the dashboard: of a field with several values, the one written last is the one that counts', async (t) => {
+  const { s, run } = await scene(t);
+  const hex = (text) => Buffer.from(text).toString('hex');
+  const contentmultimap = { [keyAddress('listing.description', 'verustest')]: ['an old text', 'today\'s text'].map(hex), [REVIEWS]: ['review 1', 'review 2'].map(hex) };
+  s.answers = ({ at, send }) => { if (at !== 'GET /v1/me/identity/raw') return false; send(200, { data: { identity: { name: 'buyer', identityaddress: BUYER, contentmultimap } } }); return true; };
+  const screen = async (name) => (await run(['agentDetailScreen', '["agent-1"]', JSON.stringify([name])], { typed: '', program: SCREEN })).stdout.replaceAll(/\u001b\[(?:\d+)?m/g, '');
+  const profile = await screen('update_profile');
+  assert.match(profile, /Description +today's text$/m);
+  assert.doesNotMatch(profile, /an old text/);
+  assert.match(await screen('vdxf'), /listing\.description +today's text\n +an old text \(older, doesn't count\)\n[^]*record\.review +review 1\n +review 2\n/);
+});
+
 test('list-bounties and my-bounties: a title is one line, and so is everything beside it', async (t) => {
   const { s, run } = await scene(t);
   const bounty = { id: 'b1', title: EVIL, amount: '5\u001b[2K', currency: 'VRSC\r', category: 'x\ny', status: 'open\u001b[1A' };

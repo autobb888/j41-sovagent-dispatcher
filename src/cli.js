@@ -11956,7 +11956,7 @@ async function loadAgentCapabilities(state, agentInfo) {
         let onChainEndpoint = '';
         if (endpointsRaw) {
           try {
-            const epEntry = endpointsRaw[0];
+            const epEntry = endpointsRaw.at(-1); // what was written last counts
             const dd = epEntry['i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv'];
             const endpoints = JSON.parse(dd?.objectdata?.message || '[]');
             onChainEndpoint = endpoints[0] || '';

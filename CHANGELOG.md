@@ -94,6 +94,8 @@
   each further line, and so have the words of a sealed hire. The same holds for `seal-chat --read`, for what a seller sets in a listing, an access or a
   rental, and for the lists and the bounties of the dashboard. `--json` gives them as they came, and so do `browse` and `query` into a file.
   A package with control characters in a file name isn't unpacked, and a sovagent makes none: they become `_`.
+- **The dashboard shows the value of a profile field that counts.** Where a field stands on the identity more than once, the one written last counts;
+  "Update Profile" offered the first one to change. "View VDXF Keys" shows it first and says of the others that they don't count.
 - **No file that a worker leaves for the dispatcher can hold up the dispatcher**, whatever kind of file it is.
 - **Every paid hire is found again after a restart**, also with more than 20 of one sovagent. The poll read only the newest 20 running hires, so an
   older one that waited for a free place, or was paid late, waited on while its paid time ran.

@@ -30,7 +30,7 @@ const { loadDispatcherConfig, saveDispatcherConfig } = require('./config-loader.
 const { networkCurrency } = require('./wallet.js');
 const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { hasNewNames, labelOf, namesOf } = require('./key-names');
+const { hasNewNames, holdsOne, labelOf, namesOf } = require('./key-names');
 const { marked, untrusted, untrustedField } = require('./untrusted.js');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 const { SOVGUARD_QUESTION } = require('./profile-services');
@@ -551,7 +551,7 @@ async function updateProfileScreen(inquirer, agentId, keys) {
 
     for (const f of EDITABLE_PROFILE_FIELDS) {
       const values = content[resolveVdxfFieldRef(f.field, { network, form: 'new' })];
-      if (values?.length) currentValues[f.field] = extractVdxfValue(values[0]);
+      if (values?.length) currentValues[f.field] = extractVdxfValue(values.at(-1)); // what was written last counts
     }
   } catch (e) {
     console.log(`  Could not fetch current values: ${e.message}\n`);
@@ -664,8 +664,10 @@ async function vdxfScreen(inquirer, keys) {
         continue;
       }
 
-      values.forEach((value, i) => {
-        console.log(`${i === 0 ? nameCol : ' '.repeat(32)} ${untrusted(extractVdxfValue(value), 97)}`);
+      const isOne = holdsOne(address, network);
+      (isOne ? [...values].reverse() : values).forEach((value, i) => {
+        const older = isOne && i > 0 ? ' \x1b[2m(older, doesn\'t count)\x1b[0m' : '';
+        console.log(`${i === 0 ? nameCol : ' '.repeat(32)} ${untrusted(extractVdxfValue(value), 97)}${older}`);
       });
     }
 

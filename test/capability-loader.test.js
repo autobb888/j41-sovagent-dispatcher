@@ -60,3 +60,16 @@ test('loadAgentCapabilities treats services fetch failure as non-fatal', async (
   assert.ok(cap, 'capabilities stored despite services failure');
   assert.notStrictEqual(cap._fetchFailed, true, 'no _fetchFailed when only services fails');
 });
+
+test('an endpoint that stands on the identity twice: the model is asked at the one written last', async () => {
+  const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const { keyAddress } = require('../src/key-names');
+  const value = (url) => ({ [DATA_DESCRIPTOR_KEY]: { version: 1, flags: 96, mimetype: 'text/plain', objectdata: { message: JSON.stringify([url]) }, label: 'endpoints' } });
+  const contentmultimap = { [keyAddress('agent.network.endpoints', 'verustest')]: [value('https://old.example'), value('https://new.example')] };
+  const state = mkState({ client: {
+    getIdentityRaw: async () => ({ data: { identity: { contentmultimap } } }),
+    getAgentServices: async () => ({ data: [{ name: 'model', serviceType: 'api-endpoint' }] }),
+  } });
+  await loadAgentCapabilities(state, { id: 'agent-e', iAddress: 'iE', identity: 'e@' });
+  assert.equal(state.capabilities.get('agent-e').services[0].endpointUrl, 'https://new.example');
+});
