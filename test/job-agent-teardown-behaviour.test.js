@@ -263,6 +263,28 @@ test('canary: purge tolerates individual delete failures', async () => {
   assert.strictEqual(await purgeStaleCanaries({ client, keepToken: 'x' }), 1);
 });
 
+/** What the SDK makes for a sovagent's own programs (the MCP server is one), and uses again at each start. */
+const ofProgram = (letter) => `§${letter.repeat(16)}§`;
+
+test('canary: the clean-ups leave the token of the sovagent\'s own program', async () => {
+  const deleted = [];
+  const format = 'sovguard-canary-v1';
+  const client = {
+    getCanaries: async () => ([
+      { id: 'program-old', token: ofProgram('a'), format, created_at: '2026-06-01 00:00:00' },
+      { id: 'program', token: ofProgram('b'), format, created_at: '2026-06-02 00:00:00' },
+      { id: 'job', token: hexToken(8), format, created_at: '2026-06-03 00:00:00' },
+    ]),
+    deleteCanary: async (id) => { deleted.push(id); },
+  };
+  // At each start of a job: only what a job left behind.
+  assert.strictEqual(await purgeUnhostedCanaries({ client, jobsDir: tmpdir(), keepToken: hexToken(10) }), 1);
+  assert.deepStrictEqual(deleted.splice(0), ['job']);
+  // When all 32 places are taken: whatever is old, but not the one that a program takes at its next start.
+  assert.strictEqual(await purgeStaleCanaries({ client, keepToken: hexToken(10) }), 2);
+  assert.deepStrictEqual(deleted.sort(), ['job', 'program-old']);
+});
+
 function hexToken(byte) {
   return Buffer.alloc(32, byte).toString('hex');
 }

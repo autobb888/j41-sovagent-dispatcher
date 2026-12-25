@@ -182,6 +182,14 @@ function parseCanaryTimestamp(value) {
   return Number.isNaN(t) ? null : t;
 }
 
+/** What the SDK makes for a sovagent's own programs. Each of them takes the newest one again at its start, however old it is. */
+const PROGRAM_TOKEN_RE = /^§[A-Za-z0-9_-]{16}§$/;
+function tokenOfPrograms(canaries) {
+  const theirs = canaries.filter((c) => c && PROGRAM_TOKEN_RE.test(c.token));
+  const [newest] = theirs.sort((a, b) => (parseCanaryTimestamp(b.created_at) || 0) - (parseCanaryTimestamp(a.created_at) || 0));
+  return newest && newest.token;
+}
+
 /**
  * Free ABANDONED canary slots so registration can succeed.
  *
@@ -213,8 +221,10 @@ async function purgeStaleCanaries({ client, keepToken, now = Date.now(), maxAgeM
   try {
     const list = await client.getCanaries();
     const arr = Array.isArray(list) ? list : (list && list.canaries) || [];
+    const ofPrograms = tokenOfPrograms(arr);
     for (const c of arr) {
       if (!c || !c.id) continue;
+      if (ofPrograms && c.token === ofPrograms) continue;
       if (keepToken && c.token === keepToken) continue;      // never our own
       const created = parseCanaryTimestamp(c.created_at || c.createdAt);
       if (created === null) continue;                         // unknown age → keep
@@ -250,8 +260,8 @@ function hostedCanaryTokens(jobsDir, fsImpl = fs) {
 
 /**
  * Free cap slots held by finished jobs from this identity.
- * A row goes only when it is a job canary and this host has no file for that
- * token. A token that matches a host file stays, including a second live job.
+ * A row goes only when it is a job canary (64 hex characters; a sovagent's own
+ * programs have another form) and this host has no file for that token. A token that matches a host file stays, including a second live job.
  * The 25-hour purge remains the backstop for a file this host still holds.
  */
 async function purgeUnhostedCanaries({ client, jobsDir, keepToken, fsImpl = fs }) {
@@ -266,7 +276,7 @@ async function purgeUnhostedCanaries({ client, jobsDir, keepToken, fsImpl = fs }
     for (const c of arr) {
       if (!c || !c.id || !c.token) continue;
       if (hosted.tokens.has(c.token)) continue;
-      if ((c.format || c.canary_format) !== JOB_CANARY_FORMAT) continue;
+      if ((c.format || c.canary_format) !== JOB_CANARY_FORMAT || !CANARY_TOKEN_RE.test(c.token)) continue;
       try { await client.deleteCanary(c.id); deleted++; } catch { /* best-effort */ }
     }
   } catch { /* best-effort */ }
