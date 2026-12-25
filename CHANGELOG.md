@@ -86,6 +86,9 @@
   that was shown, `rework-accept --json` says `priceChanged: true`.
 - **The hourly limit of payments holds for programs that pay at the same moment.** A payment is counted before it leaves, and no more if surely
   nothing left. One that was cut off in the middle stays counted for that hour.
+- **Two computers that use the same home folder take turns at the payment list too.** What can't be seen from here holds the list until it is done.
+  That also counts for a program that was stopped with the list in its hands right before the computer was started again: the refusal names the
+  file to delete (`~/.j41/mcp-payments.lock`). The MCP server of this release follows the same rules.
 - **`--yes` alone keeps to the spend limits, as `--json` does**, in `hire --pay`, `pay`, `extend`, `rework-accept` and `pay-rework`: 1000 VRSC a
   payment, three payments for a job, ten in an hour (`[refund_limits]` in `config.toml`). Whoever is asked and says yes has no limit, as before. The
   help of `hire` no longer speaks of a second question on mainnet that never came.

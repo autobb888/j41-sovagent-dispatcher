@@ -32,7 +32,8 @@ const jobs = () => list().active_jobs.map((e) => e.jobId);
 /** When this program was started, and in which container it runs: a mark names both. */
 const START = fs.readFileSync('/proc/self/stat', 'utf8').replace(/^.*\) /, '').split(' ')[19];
 const CONTAINER = /\d+/.exec(fs.readlinkSync('/proc/self/ns/pid'))[0];
-const markOf = ({ pid = process.pid, start = START, container = CONTAINER } = {}) => `${pid}:${start}:${container}:${randomBytes(8).toString('hex')}`;
+const BOOT = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+const markOf = ({ pid = process.pid, start = START, container = CONTAINER, boot = BOOT } = {}) => [pid, start, container, randomBytes(8).toString('hex'), ...(boot === null ? [] : [boot])].join(':');
 const lockIs = (mark, file = LOCK) => { fs.writeFileSync(file, mark); return mark; };
 const files = () => fs.readdirSync(DIR).filter((f) => f !== 'dispatcher').sort();
 
@@ -112,7 +113,9 @@ test('what a dead program left is passed; what can\'t be known from here holds, 
   fs.rmSync(next);
   policy.addToRefundAllowlist('R2', 'x');
 
-  for (const unknown of [markOf({ ...ended, container: '1' }), '']) {
+  // The number of the container is the same on every computer, so a home folder that two of them use needs the last part.
+  const elsewhere = '00000000-1111-4222-8333-444444444444';
+  for (const unknown of [markOf({ ...ended, container: '1' }), '', markOf({ ...ended, boot: elsewhere }), markOf({ start: '1', boot: elsewhere }), markOf({ ...ended, boot: '' })]) {
     lockIs(unknown);
     assert.throws(() => policy.addToRefundAllowlist('R3', 'x'), (e) => e.message.includes(`delete that file`) && e.message.includes(LOCK));
     fs.rmSync(LOCK);
@@ -120,10 +123,18 @@ test('what a dead program left is passed; what can\'t be known from here holds, 
   assert.deepEqual([jobs(), list().permanent.map((e) => e.address)], [['after-dead', 'its-number-is-another-program'], ['R2']]);
 });
 
+test('a lock of the version before, whose mark doesn\'t name the computer\'s start, is understood', () => {
+  lockIs(markOf({ pid: 2 ** 22 + 1, boot: null }));
+  assert.equal(policy.addActiveJobToAllowlist('after-dead', 'R1'), true);
+  const mark = lockIs(markOf({ boot: null }));
+  assert.throws(() => policy.addToRefundAllowlist('R2', 'x'), (e) => e.message.includes(`process ${process.pid}`));
+  assert.equal(fs.readFileSync(LOCK, 'utf8'), mark);
+});
+
 test('its mark is one that the MCP server understands', async () => {
   const { locked } = require('../src/payment-lock');
   const mark = locked(DIR, () => locked(DIR, () => fs.readFileSync(LOCK, 'utf8')));
-  assert.match(mark, new RegExp(`^${process.pid}:${START}:${CONTAINER}:[0-9a-f]{16}$`));
+  assert.match(mark, new RegExp(`^${process.pid}:${START}:${CONTAINER}:[0-9a-f]{16}:${BOOT}$`));
   assert.equal(fs.existsSync(LOCK), false);
   assert.throws(() => locked(DIR, () => { throw new Error('mine'); }), /mine/);
   assert.equal(fs.existsSync(LOCK), false, 'also after a failure');

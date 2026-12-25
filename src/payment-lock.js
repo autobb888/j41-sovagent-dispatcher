@@ -7,8 +7,11 @@
  * it, and what the next one is called. A change here is a change there. The rules are for a program that died with it:
  * - Only what is certainly over is passed: the mark says who made it, and that program has ended, or its number belongs to one
  *   that was started at another time. How old the file is says nothing: a program may only be slow, or stopped for a while.
- * - What can't be known counts as running: a program of another container, or a file that doesn't say who made it. The refusal
- *   names the file, and the owner deletes it.
+ * - What can't be known counts as running: a program of another container, or of another computer that uses the same home folder, one
+ *   from before this computer was started again, or a file that doesn't say who made it. The refusal names the file, and the owner
+ *   deletes it.
+ * - The mark is <process>:<its start>:<container>:<random>:<start of the computer>. A mark without the last part is of an older
+ *   version, and the rest of it counts.
  * - Nobody deletes the file of a dead program and then makes a new one: a second one, which had seen the same dead file, would
  *   delete the new one. Instead the next lock has a name that follows from the dead file, so all who found it try for the same
  *   one, and `wx` gives it to one of them. That one looks again whether the dead files are still what it saw, and then puts its
@@ -33,15 +36,23 @@ function startOf(pid) {
   return 'ZX'.includes(fields[0]) ? 'ended' : fields[19];
 }
 
-/** A number of a program means something in its own container only. */
+/** A number of a program means something in its own container only, and on this computer until it is started again. */
 const CONTAINER = (() => { try { return /\d+/.exec(fs.readlinkSync('/proc/self/ns/pid'))?.[0] ?? ''; } catch { return ''; } })();
 
-const mark = () => `${process.pid}:${startOf(process.pid)}:${CONTAINER}:${random()}`;
+const BOOT = (read('/proc/sys/kernel/random/boot_id') ?? '').trim();
+
+const mark = () => `${process.pid}:${startOf(process.pid)}:${CONTAINER}:${random()}:${BOOT}`;
+
+/** Can whoever made this mark be seen from here? */
+function isHere(owner) {
+  const [pid, , container, , boot = BOOT] = owner.split(':');
+  return Number(pid) > 0 && container === CONTAINER && boot === BOOT;
+}
 
 /** Is whoever made this mark certainly over? */
 function isOver(owner) {
-  const [pid, start, container] = owner.split(':');
-  if (!(Number(pid) > 0) || container !== CONTAINER) return false;
+  if (!isHere(owner)) return false;
+  const [pid, start] = owner.split(':');
   try { process.kill(Number(pid), 0); } catch (err) { return err.code === 'ESRCH'; }
   const now = startOf(Number(pid));
   return now === 'ended' || (now !== '' && start !== '' && now !== start);
@@ -120,10 +131,10 @@ function locked(folder, work, { waitMs = WAIT_MS } = {}) {
   waitedFor = taken && !taken.isMine ? taken.owner : null;
   if (!taken) refuse(`The lock in ${folder} changes hands all the time`);
   if (!taken.isMine) {
-    const [pid, , container] = taken.owner.split(':');
-    refuse(Number(pid) > 0 && container === CONTAINER
-      ? `Another program (process ${Number(pid)}) is in the middle of a payment and holds ${taken.file}`
-      : `${taken.file} is held by a program that can't be seen from here, as one in another container. If none of yours runs there, delete that file`);
+    const [pid, start] = taken.owner.split(':');
+    refuse(isHere(taken.owner)
+      ? `Another program (process ${Number(pid)}) is in the middle of a payment and holds ${taken.file}${start ? '' : '. If that is no program of Junction41, delete that file'}`
+      : `${taken.file} is held by a program that can't be seen from here, as one in another container or on another computer, or from before this one was started again. If none of yours runs there, delete that file`);
   }
   held.add(folder);
   try { return work(); } finally {
