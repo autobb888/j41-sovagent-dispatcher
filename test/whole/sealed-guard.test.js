@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { createRig, canRun } = require('./rig');
+const { assertNowhere } = require('./places');
 const { createBetween } = require('./between');
 const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until } = require('./sealed-scene');
 
@@ -210,4 +211,6 @@ test('SovGuard goes away and comes back', { skip, timeout: 3_000_000 }, async (t
     assert.match(held['attack.txt'], /SOVGUARD_(FLAGGED|STOPPED)/);
     assert.match(held['not-utf8.txt'] ?? '', /SOVGUARD_CANT_CHECK/);
   });
+  await step('nothing of it is readable anywhere, also not at SovGuard', () => assertNowhere({ rig, seller, buyer, guard }, ['Translate this letter into Dutch, please.', 'Is Friday all right for you?', 'An order that nobody pays.',
+    'A word before the money.', 'And would Saturday be better?', 'What about Monday morning?', 'Or Tuesday in the evening?', 'Translate the second letter, please.', 'Is Wednesday fine too?', 'Is Thursday fine as well?', 'Look at some files, please.', 'These were all the files.']));
 });

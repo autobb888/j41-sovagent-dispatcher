@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const path = require('node:path');
 const { createRig, canRun } = require('./rig');
+const { assertNowhere } = require('./places');
 const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until } = require('./sealed-scene');
 
 const OLD = process.env.J41_RIG_OLD241;
@@ -246,4 +247,7 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     await until('the buyer to see it', async () => { seen = await buyer.types(`j41-dispatcher inspect ben ${jobId}`); return /refund_txid[^\n]*[0-9a-f]{64}/.test(seen.out); }, 400_000);
     console.log(`  the buyer sees: ${seen.out.split('\n').filter((l) => /refund|status|keys/i.test(l)).join(' / ').slice(0, 500)}`);
   });
+  (buyer.texts ??= new Set()).add('day'); // where they fetched their work to
+  await step('nothing of the sealed ones is readable anywhere', () => assertNowhere({ rig, parties: [newSeller, oldSeller, buyer, oldBuyer] }, ['Not to be read.', 'Sealed, then paid with the old one.', 'Never paid in time.',
+    'Paid, then away for a day.', 'The buyer loses this one.', 'The seller loses this one.', 'They lost it.', 'We lost it.', ...(MCP ? ['My secret order.', 'Sealed, beside the MCP server.', 'My second secret.'] : [])]));
 });
