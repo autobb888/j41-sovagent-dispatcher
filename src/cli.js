@@ -516,6 +516,7 @@ function warnDeprecatedLifecycleOptions(options) {
  */
 function checkListingOptions(options, { kind, identity } = {}) {
   warnDeprecatedLifecycleOptions(options);
+  if (options.servicePrivateMode !== undefined) console.warn('⚠️  --service-private-mode has no effect: it never made a hire private, and it isn\'t written any more.');
   if (!labourServicesAllowed(kind, identity)) return;
   const err = sessionLengthOptionError(options);
   if (err) {
@@ -1176,7 +1177,6 @@ function buildServiceFromOptions(options, descriptionFallback, listed = []) {
     category: options.serviceCategory || 'general',
     turnaround: options.serviceTurnaround || '1h',
     paymentTerms: options.servicePaymentTerms || 'prepay',
-    privateMode: options.servicePrivateMode === true || options.servicePrivateMode === 'true',
     sovguard: options.serviceSovguard == null ? hasSovguard(listed, options.serviceName) : [true, 'true'].includes(options.serviceSovguard),
   };
   // Multi-currency: parse accepted currencies if provided
@@ -1195,7 +1195,7 @@ function buildServiceFromOptions(options, descriptionFallback, listed = []) {
   }
   // Nobody keeps to these, so a new listing doesn't get them. One that has them keeps them.
   const before = listed.find((known) => known && known.name === svc.name) || {};
-  for (const field of ['resolutionWindow', 'refundPolicy']) if (before[field] !== undefined) svc[field] = before[field];
+  for (const field of ['privateMode', 'resolutionWindow', 'refundPolicy']) if (before[field] !== undefined) svc[field] = before[field];
   // Hire duration: no idle / pause-TTL / reactivation-fee fields. A hire lasts its turnaround and
   // idle never pauses it; the deprecated options are warned about and not written.
   return [svc];
@@ -1236,7 +1236,6 @@ async function interactiveOnboarding(identityName, kind, listed) {
   let serviceCategory;
   let serviceTurnaround;
   let servicePaymentTerms;
-  let servicePrivateMode = 'N';
   let serviceSovguard = 'N';
   let serviceAcceptedCurrencies;
 
@@ -1249,7 +1248,6 @@ async function interactiveOnboarding(identityName, kind, listed) {
     serviceCategory = await ask('Service category', 'development');
     serviceTurnaround = await askTurnaround(ask, 'How long does a hire last? (e.g. "1 hour", "24h")', '1 hour');
     servicePaymentTerms = await ask('Payment terms (prepay|postpay|split)', 'prepay');
-    servicePrivateMode = await ask('Private mode? (y/N)', 'N');
     const isOn = hasSovguard(listed, serviceName);
     serviceSovguard = await ask(`${SOVGUARD_QUESTION} (${isOn ? 'Y/n' : 'y/N'})`, isOn ? 'Y' : 'N');
 
@@ -1291,7 +1289,6 @@ async function interactiveOnboarding(identityName, kind, listed) {
     serviceCategory,
     serviceTurnaround,
     servicePaymentTerms,
-    servicePrivateMode: servicePrivateMode.toLowerCase() === 'y' || servicePrivateMode.toLowerCase() === 'yes',
     serviceSovguard: /^y(es)?$/i.test(serviceSovguard.trim()),
     serviceAcceptedCurrencies,
   };
@@ -1933,7 +1930,7 @@ program
   .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
-  .option('--service-private-mode', 'Enable private mode for this service')
+  .addOption(new Option('--service-private-mode').hideHelp())
   .option('--service-sovguard', SOVGUARD_HELP)
   .option('--no-service-sovguard', 'Switch it off for a service that has it on')
   .option('--profile-tags <tags>', 'Comma-separated tags', (v) => v.split(','))
@@ -2147,7 +2144,7 @@ program
   .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
-  .option('--service-private-mode', 'Enable private mode for this service')
+  .addOption(new Option('--service-private-mode').hideHelp())
   .option('--service-sovguard', SOVGUARD_HELP)
   .option('--no-service-sovguard', 'Switch it off for a service that has it on')
   .option('--session-duration <min>', 'Max session duration in minutes', parseSessionMinutes)
@@ -6846,7 +6843,7 @@ program
   .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
   .option('--service-payment-terms <terms>', 'Payment terms (prepay|postpay)', 'prepay')
-  .option('--service-private-mode', 'Enable private mode for this service')
+  .addOption(new Option('--service-private-mode').hideHelp())
   .option('--service-sovguard', SOVGUARD_HELP)
   .option('--no-service-sovguard', 'Switch it off for a service that has it on')
   .option('--session-duration <min>', 'Max session duration in minutes', parseSessionMinutes)

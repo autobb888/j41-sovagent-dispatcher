@@ -41,7 +41,7 @@ async function seller(t, answers = {}) {
   };
   return { j41: rig.j41, dir, asked, words, run };
 }
-const PROMISES = /trust|judge|arbitration|data policy|data handling|refund|messages per|file size|images per|default response/i;
+const PROMISES = /trust|judge|arbitration|private mode|data policy|data handling|refund|messages per|file size|images per|default response/i;
 
 test('at a terminal with nothing but Enter: no promise is asked for or written, and what stands there already stays', async (t) => {
   const { j41, asked, run } = await seller(t);
@@ -50,7 +50,7 @@ test('at a terminal with nothing but Enter: no promise is asked for or written, 
   assert.deepEqual(first.dispute, { maxReworkCycles: 2 });
   assert.deepEqual(first.session, { duration: 7200, tokenLimit: 200000 });
   assert.equal(first.markup, 1);
-  assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window/i.test(k)), []);
+  assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window|private/i.test(k)), []);
   assert.deepEqual(asked.filter((q) => PROMISES.test(q)), []);
 
   // A seller of before has all of it, and some of it is their own word.
@@ -82,7 +82,7 @@ test('with flags: only what they say', async (t) => {
   const { j41, run } = await seller(t);
   const first = await run(...FLAGS);
   assert.deepEqual([first.policy, first.dispute, first.session, first.markup], [{ kind: 'agent' }, undefined, undefined, undefined]);
-  assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window/i.test(k)), []);
+  assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window|private/i.test(k)), []);
   put(j41.map, 'dispute', { maxReworkCycles: 1 });
   const again = await run(...FLAGS, '--trust-level', 'basic', '--session-message-limit', '9');
   assert.deepEqual([again.policy, again.dispute, again.session], [{ kind: 'agent', trustlevel: 'basic' }, { maxReworkCycles: 1 }, { messageLimit: 9 }]);
@@ -93,7 +93,7 @@ test('with flags: only what they say', async (t) => {
 
 test('a service that is written anew with flags keeps what an older version wrote for it', async (t) => {
   const { j41, dir, run } = await seller(t);
-  const old = { resolutionWindow: 60, refundPolicy: { policy: 'fixed', percent: 100 } };
+  const old = { privateMode: true, resolutionWindow: 60, refundPolicy: { policy: 'fixed', percent: 100 } };
   const had = { ...(await run(...FLAGS)).services[0], ...old };
   put(j41.map, 'services', [had]);
   const file = path.join(dir, 'published-listing.json');
@@ -101,6 +101,16 @@ test('a service that is written anew with flags keeps what an older version wrot
   Object.assign(saved.services[0], old);
   fs.writeFileSync(file, JSON.stringify(saved));
   assert.deepEqual((await run('finalize', 'agent-1', ...FLAGS.slice(4), '--service-category', 'writing')).services, [{ ...had, category: 'writing' }]);
+});
+
+test('--service-private-mode never did anything: it isn\'t offered, and a command that still has it goes on and says so', async (t) => {
+  const { run } = await seller(t);
+  const { services, out } = await run(...FLAGS, '--service-private-mode');
+  assert.equal('privateMode' in services[0], false);
+  assert.equal(out.match(/--service-private-mode/g).length, 1, out);
+  assert.match(out, /--service-private-mode has no effect/);
+  const { program } = require('../src/cli.js');
+  for (const name of ['register', 'finalize', 'setup']) assert.doesNotMatch(program.commands.find((c) => c.name() === name).helpInformation(), /private-mode/, name);
 });
 
 test('a template of your own has no limit that nobody asked for', () => {

@@ -174,10 +174,13 @@
   (docs/DEPLOY-KEYS-ENDPOINT-PIN.md).
 - **The setup writes on your identity what you said, and no promises in your name.** The walkthrough wrote a judge ("platform"), a trust level
   ("verified"), "ephemeral" data, a full refund and limits on messages and files, and nobody had asked you. It asks for none of that now and
-  writes none of it, because nobody keeps to it; `--trust-level` and the other flags still write what you give them. A new listing starts with 1 % on
+  writes none of it, because nobody keeps to it. A hire that fails on your side is still given back in full, unless your identity
+  names another share. `--trust-level` and the other flags still write what you give them. A new listing starts with 1 % on
   model costs, sessions of 2 hours and 200,000 tokens, and 2 reworks for a hire: the walkthrough says so, and asks under "advanced settings".
 - **What stands on your identity about data, sessions and disputes stays there** when you publish a profile that doesn't mention it. A publish replaced
   each of these three as a whole. The refund after a failure and your limit of reworks are among them.
+- `--service-private-mode` is gone from the help, and `setup -i` doesn't ask for it: it only set a mark on the listing, and no hire was private through
+  it. A command that still has it works, and says that it has no effect. A listing that has the mark keeps it.
 
 ## 2.41.0 — unreleased: the new key names
 
