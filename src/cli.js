@@ -19864,6 +19864,8 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
     ...(process.env.J41_DISPUTE_HOLD_MAX_MS
       ? { J41_DISPUTE_HOLD_MAX_MS: String(process.env.J41_DISPUTE_HOLD_MAX_MS) }
       : {}),
+    // The worker signs in by itself, and the SDK checks there too who asks for that and for which server.
+    ...Object.fromEntries(['J41_PUBLIC_URL', 'J41_PLATFORM_IADDRESS', 'J41_PLATFORM_SIGNER'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
     J41_EXECUTOR: (agentCfg && agentCfg.executor) || cfg.executor.type,
     J41_LLM_PROVIDER: provider,
     J41_LLM_BASE_URL: baseUrl,

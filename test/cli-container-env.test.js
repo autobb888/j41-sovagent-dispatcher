@@ -98,3 +98,20 @@ test('buildContainerEnv forwards the operator rate and the 30-minute default lim
   assert.ok(Number(env.J41_VRSC_USD_RATE_AT) >= before);
   assert.strictEqual(env.J41_VRSC_RATE_MAX_AGE_MS, '1800000');
 }));
+
+test('a worker signs in by itself, so it is told how Junction41 is known here: its other address, its identity, the pinned signer', withTmpHome(async (t) => {
+  const { saveDispatcherConfig, _resetMigrationState } = require('../src/config-loader.js');
+  _resetMigrationState();
+  saveDispatcherConfig({ platform: { api_url: 'https://api.test', network: 'verustest' } });
+  const how = { J41_PUBLIC_URL: 'https://api.known-as.test', J41_PLATFORM_IADDRESS: 'iPLATFORMofThisInstallation000000', J41_PLATFORM_SIGNER: 'RSignerOfThisInstallation' };
+  const were = Object.fromEntries(Object.keys(how).map((k) => [k, process.env[k]]));
+  t.after(() => { for (const [k, v] of Object.entries(were)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+  delete require.cache[require.resolve('../src/cli.js')];
+  const { buildContainerEnv } = require('../src/cli.js');
+  const env = () => buildContainerEnv({ id: 'job-1', lifecycle: {} }, { id: 'agent-1', identity: 'test@' }, null, '', '/tmp/jobdir', '/tmp/keys.json');
+  Object.assign(process.env, how);
+  const told = env();
+  assert.deepStrictEqual(Object.fromEntries(Object.keys(how).map((k) => [k, told[k]])), how);
+  for (const k of Object.keys(how)) delete process.env[k];
+  assert.deepStrictEqual(Object.keys(env()).filter((k) => k in how), [], 'and nothing where nothing is set');
+}));

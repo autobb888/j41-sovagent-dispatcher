@@ -33,6 +33,7 @@
 
 **What the report from daily use found:**
 
+- `J41_PUBLIC_URL`, `J41_PLATFORM_IADDRESS` and `J41_PLATFORM_SIGNER` count for the job containers as well: a worker signs in by itself.
 - **`hire --pay --yes` asks the spend limits before it orders.** What they refuse now makes no job ("No job was made."). If the last payment of the hour
   goes while the job is being ordered, the answer says that it is created and not paid, and how to pay it.
 - **`job-chat` says of every message whether it was sent.** `sent` is `true`, `false`, or `"unknown"` with the code `JOB_CHAT_UNKNOWN`
