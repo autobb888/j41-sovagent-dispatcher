@@ -25,45 +25,75 @@ const DISPATCHER_DIR = path.join(J41_DIR, 'dispatcher');
 // ── Financial Allowlist (Plan C) ──
 const ALLOWLIST_PATH = path.join(os.homedir(), '.j41', 'financial-allowlist.json');
 
+/** The list as it is in the file, with what the MCP server keeps there. Throws when it can't be read. */
+function readAllowlist() {
+  const list = JSON.parse(fs.readFileSync(ALLOWLIST_PATH, 'utf8'));
+  if (!list || typeof list !== 'object' || Array.isArray(list)) throw new Error('it holds no list');
+  const rows = (name) => (Array.isArray(list[name]) ? list[name] : []);
+  return { ...list, permanent: rows('permanent'), operator: rows('operator'), active_jobs: rows('active_jobs') };
+}
+
+/** The list to look at. Where it can't be read nobody is on it, and `unreadable` says why. */
 function loadFinancialAllowlist() {
   try {
     if (!fs.existsSync(ALLOWLIST_PATH)) {
       // Create deny-all default
-      const dir = path.dirname(ALLOWLIST_PATH);
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(path.dirname(ALLOWLIST_PATH), { recursive: true });
       const empty = { permanent: [], operator: [], active_jobs: [] };
-      fs.writeFileSync(ALLOWLIST_PATH, JSON.stringify(empty, null, 2));
-      return empty;
+      try {
+        fs.writeFileSync(ALLOWLIST_PATH, JSON.stringify(empty, null, 2), { flag: 'wx' });
+        return empty;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e; // else another program has just made it
+      }
     }
-    return JSON.parse(fs.readFileSync(ALLOWLIST_PATH, 'utf8'));
+    return readAllowlist();
   } catch (err) {
     console.error(`[allowlist] Failed to load ${ALLOWLIST_PATH}: ${err.message} — deny-all mode`);
-    return { permanent: [], operator: [], active_jobs: [] };
+    return { permanent: [], operator: [], active_jobs: [], unreadable: err.message };
   }
+}
+
+/**
+ * Reads the list, changes it and writes it in one go, while no other program does (src/payment-lock.js): the MCP server writes here
+ * too. The new list takes the place of the old one at once, so that nobody reads half of it. Throws when the lock can't be had, and
+ * when the list can't be read: then it isn't written over. `change` says false where nothing is to be written.
+ */
+function changeAllowlist(change) {
+  require('./payment-lock').locked(path.dirname(ALLOWLIST_PATH), () => {
+    const list = loadFinancialAllowlist();
+    if (list.unreadable) {
+      throw new Error(`${ALLOWLIST_PATH} can't be read (${list.unreadable}), so nothing was changed in it. Mend it, or move it away: without the file no address is allowed until you allow it.`);
+    }
+    if (change(list) === false) return;
+    const tmp = `${ALLOWLIST_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: fs.statSync(ALLOWLIST_PATH).mode & 0o777 });
+    fs.renameSync(tmp, ALLOWLIST_PATH);
+  });
 }
 
 /**
  * Stage 1C Task 9 (R11): approving a contract allows its payment address for that contract only, under the allowlist's
  * own `contracts` list (never `active_jobs`, which the refund check reads). Removed when the contract settles.
  */
-function _writeAllowlist(list) {
-  fs.mkdirSync(path.dirname(ALLOWLIST_PATH), { recursive: true });
-  const tmp = `${ALLOWLIST_PATH}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(list, null, 2));
-  fs.renameSync(tmp, ALLOWLIST_PATH);
-}
-
 function allowContractRecipient(nonce, address, seller = null) {
-  const list = loadFinancialAllowlist();
-  const contracts = Array.isArray(list.contracts) ? list.contracts.filter((e) => e && e.nonce !== nonce) : [];
-  contracts.push({ nonce, address, seller, addedAt: new Date().toISOString() });
-  _writeAllowlist({ ...list, contracts });
+  changeAllowlist((list) => {
+    const others = Array.isArray(list.contracts) ? list.contracts.filter((e) => e && e.nonce !== nonce) : [];
+    list.contracts = [...others, { nonce, address, seller, addedAt: new Date().toISOString() }];
+  });
 }
 
+/** Never throws: what else ends with the contract goes on. An entry that stays allows nothing but a payment for this contract. */
 function removeContractRecipient(nonce) {
-  const list = loadFinancialAllowlist();
-  if (!Array.isArray(list.contracts) || !list.contracts.some((e) => e && e.nonce === nonce)) return;
-  _writeAllowlist({ ...list, contracts: list.contracts.filter((e) => e && e.nonce !== nonce) });
+  try {
+    changeAllowlist((list) => {
+      if (!Array.isArray(list.contracts) || !list.contracts.some((e) => e && e.nonce === nonce)) return false;
+      list.contracts = list.contracts.filter((e) => e && e.nonce !== nonce);
+      return true;
+    });
+  } catch (err) {
+    console.error(`[allowlist] The address of contract ${String(nonce).slice(0, 12)}… stays on the list: ${err.message}`);
+  }
 }
 
 function contractRecipientAllowed(allowlist, nonce, address) {
@@ -79,43 +109,48 @@ function isAddressInAllowlist(allowlist, address) {
   return all.includes(address);
 }
 
+/** An entry of a buyer's MCP server says what the hire may cost. Such a buyer can be on this computer, for a hire of a sovagent here. */
+const isOurs = (e) => e.amount === undefined;
+
+/** The buyer's address, for a refund. False: it couldn't be noted, and a refund waits for the owner's yes in any case. */
 function addActiveJobToAllowlist(jobId, buyerAddress) {
   try {
-    const list = loadFinancialAllowlist();
-    if (list.active_jobs.some(e => e.jobId === jobId)) return;
-    list.active_jobs.push({
-      address: buyerAddress,
-      jobId,
-      added: new Date().toISOString(),
+    changeAllowlist((list) => {
+      if (list.active_jobs.some((e) => e.jobId === jobId && isOurs(e))) return false;
+      list.active_jobs.push({ address: buyerAddress, jobId, added: new Date().toISOString() });
+      console.log(`[allowlist] Added buyer address ${untrusted(buyerAddress, 60)} for job ${jobId}`);
+      return true;
     });
-    fs.writeFileSync(ALLOWLIST_PATH, JSON.stringify(list, null, 2));
-    console.log(`[allowlist] Added buyer address ${untrusted(buyerAddress, 60)} for job ${jobId}`);
+    return true;
   } catch (err) {
     console.error(`[allowlist] Failed to add job address: ${err.message}`);
+    return false;
   }
 }
 
-function removeActiveJobFromAllowlist(jobId) {
+/** The hire is over here. `ofAll`: for everybody, so what the MCP server noted for it goes too. What stays goes with the next sweep. */
+function removeActiveJobFromAllowlist(jobId, { ofAll = false } = {}) {
   try {
-    const list = loadFinancialAllowlist();
-    list.active_jobs = list.active_jobs.filter(e => e.jobId !== jobId);
-    fs.writeFileSync(ALLOWLIST_PATH, JSON.stringify(list, null, 2));
-    console.log(`[allowlist] Removed buyer address for job ${jobId}`);
+    changeAllowlist((list) => {
+      const left = list.active_jobs.filter((e) => e.jobId !== jobId || !(ofAll || isOurs(e)));
+      if (left.length === list.active_jobs.length) return false;
+      list.active_jobs = left;
+      console.log(`[allowlist] Removed buyer address for job ${jobId}`);
+      return true;
+    });
   } catch (err) {
     console.error(`[allowlist] Failed to remove job address: ${err.message}`);
   }
 }
 
+/** The owner's yes to a refund. Throws when it can't be noted: then nothing is sent. */
 function addToRefundAllowlist(address, jobId) {
   try {
-    fs.mkdirSync(path.dirname(ALLOWLIST_PATH), { recursive: true });
-    const list = loadFinancialAllowlist();
-    if (!list.permanent.some(e => e.address === address)) {
+    changeAllowlist((list) => {
+      if (list.permanent.some((e) => e.address === address)) return false;
       list.permanent.push({ address, jobId, added: new Date().toISOString(), via: 'refund-approve' });
-    }
-    const tmp = `${ALLOWLIST_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, ALLOWLIST_PATH);
+      return true;
+    });
     console.log(`[refund] owner-approved allowlist add ${address} for job ${jobId}`);
   } catch (err) {
     console.error(`[allowlist] Failed to add refund address: ${err.message}`);
@@ -777,10 +812,12 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   // 1. Counterparty authorization (external only) — FIRST, matching the historical
   //    allowlist-before-ratelimit order in attemptPendingRefund.
   if (external) {
+    const list = kind === 'refund' || contract ? loadFinancialAllowlist() : null;
+    if (list?.unreadable) return finish(false, true, `${ALLOWLIST_PATH} can't be read (${list.unreadable})`); // it says nothing of this address
     const ok = kind === 'refund'
-      ? isAddressInAllowlist(loadFinancialAllowlist(), toAddress)
+      ? isAddressInAllowlist(list, toAddress)
       : contract
-        ? contractRecipientAllowed(loadFinancialAllowlist(), jobId, toAddress)
+        ? contractRecipientAllowed(list, jobId, toAddress)
         : (Array.isArray(expectedRecipients) && expectedRecipients.includes(toAddress));
     checks.counterparty = ok ? 'pass' : 'fail';
     if (!ok) {

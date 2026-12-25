@@ -619,7 +619,7 @@ function startDispatcherSweep() {
   const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
   const sweep = require('./payment-list-sweep').createPaymentListSweep({
     load: loadFinancialAllowlist,
-    remove: removeActiveJobFromAllowlist,
+    remove: (jobId) => removeActiveJobFromAllowlist(jobId, { ofAll: true }),
     isSuspended: isFinanciallySuspended,
     suspend: setFinancialSuspended, // persisted, so a `refunds approve` in another process sees it too
     client: new J41Client({ app: APP, apiUrl: J41_API_URL }),

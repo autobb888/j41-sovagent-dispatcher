@@ -1778,6 +1778,7 @@ All outbound financial operations are gated by `~/.j41/financial-allowlist.json`
 
 - **Deny-all by default** — empty allowlist blocks everything
 - **Dynamic lifecycle** — buyer refund address added on job accept, removed on complete
+- **One program at a time changes it** — the MCP server writes in the same file. The lock is `~/.j41/mcp-payments.lock`; one that a program left behind when it died is passed by itself. If a refusal names that file and says that its program can't be seen from here (it ran in another container), delete it. A list that can't be read is never written over, and an approved refund waits until it can be
 - **Rate limiting** — max 3 sends/job, max value = job price + 10%, max 10 sends/hour, 30s cooldown. Enforced in `attemptPendingRefund`, the single point where VRSC leaves the host. Tune under `[refund_limits]` in `config.toml` (or `J41_REFUND_MAX_SENDS_PER_HOUR` etc.) — raise the hourly cap before draining a large approved backlog.
 - **The counters are fleet-wide, not per-process** — they live in `~/.j41/dispatcher/send-history.json`, so a one-shot `refunds approve` run alongside the daemon shares one budget with it rather than getting a second one, the per-job cap survives a restart, and an outage suspension raised by the daemon's sweep stops sends from every process.
 - **Fail-closed sweep** — every 10 min checks active jobs against platform API; suspends all sends if API unreachable for 30 min

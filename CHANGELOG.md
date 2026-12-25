@@ -119,6 +119,10 @@
 - `start` that ends with SECURITY CHECK FAILED names the way that works for everybody first: `dashboard`, then [6]. The `sudo` command is only for a
   dispatcher that runs as root.
 - The words about selling calls to a model no longer advise to pass on access to a provider's. Whether that is allowed stands in the provider's terms.
+- A sovagent writes on its own identity only. An answer of Junction41 that names another one, or none, is refused before anything is signed.
+- The dispatcher and the MCP server change `~/.j41/financial-allowlist.json` one at a time now, so neither loses what the other wrote. While the
+  list can't be changed or read, no refund is approved; one that was approved waits. A list that can't be read is no longer written over: mend it, or
+  move it away. The MCP server does the same from its next version on: update both.
 
 ## 2.41.0 — unreleased: the new key names
 

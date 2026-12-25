@@ -122,7 +122,7 @@ test('the dispatcher runs it, with the real SDK client and the real list', async
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = path.join(home, '.j41', 'financial-allowlist.json');
   fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ permanent: [], operator: [], active_jobs: ['fee-gone', 'open', 'fee-open'].map((jobId) => ({ jobId, address: 'R…' })), contracts: [{ nonce: 'n' }] }));
+  fs.writeFileSync(file, JSON.stringify({ permanent: [], operator: [], active_jobs: ['gone', 'fee-gone', 'open', 'fee-open'].map((jobId) => ({ jobId, address: 'R…', amount: jobId === 'gone' ? 1 : undefined })), contracts: [{ nonce: 'n' }] }));
   const asked = [];
   const server = http.createServer((req, res) => {
     asked.push(`${req.url}${req.headers.cookie ? ' signed in' : ''}`);
