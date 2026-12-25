@@ -44,7 +44,7 @@ function createSovguard({ agentId, network, client, node, dir, published, said, 
     lookAt: ask ? createLookAt({ ask, isOn: isOurs })
       : createLookAt({ ask: createAsker({ agentId, network, settings, client, dir, times, sources: () => [j41Source(client()), node()] }) }),
     /** Whose this sovagent has as a seller, for announce.js. Throws where a person has to choose, or where it can't work. */
-    asSeller: ({ last, isListed }) => there(sellersChoice(settings(), agentId, { last, isListed })),
+    asSeller: ({ last, isListed }) => there(sellersChoice(settings(), agentId, { last, wasEntered: said.wasEntered(), isListed })),
     /** The same for the next order. The chain is asked only where nobody chose here. */
     async asBuyer() {
       const is = settings();

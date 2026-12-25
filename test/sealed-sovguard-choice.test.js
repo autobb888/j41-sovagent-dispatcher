@@ -33,9 +33,13 @@ test('nothing entered: the listing counts, for a seller and for a buyer; one who
   // `last` is what was entered with the last order. Where the listing gives the same nobody has to be asked.
   assert.deepEqual([buys('j41', true), buys('off', false)], ['j41', 'off']);
   assert.deepEqual([buys('own', true), buys('own', false), buys('off', true), buys('j41', false)], Array(4).fill('SOVGUARD_BUYING_NEEDED'));
-  const says = (last, isListed) => { try { return sellersChoice(none, 'one', { last, isListed }).kind; } catch (e) { return e.code; } };
-  assert.deepEqual([says(null, false), says(null, true), says('j41', true), says('j41', false), says('off', false)], ['off', 'j41', 'j41', 'off', 'off']);
-  assert.deepEqual([says('own', false), says('own', true), says('off', true)], Array(3).fill('SOVGUARD_CHOICE_NEEDED'));
+  const says = (last, isListed, wasEntered) => { try { return sellersChoice(none, 'one', { last, isListed, wasEntered }).kind; } catch (e) { return e.code; } };
+  for (const was of [true, null, undefined]) { // null: a version that didn't note it said this
+    assert.deepEqual([says(null, false, was), says(null, true, was), says('j41', true, was), says('j41', false, was), says('off', false, was)], ['off', 'j41', 'j41', 'off', 'off']);
+    assert.deepEqual([says('own', false, was), says('own', true, was), says('off', true, was)], Array(3).fill('SOVGUARD_CHOICE_NEEDED'));
+  }
+  // Nobody entered it, or they took it back: then it was no choice, and the listing may change it.
+  for (const last of [null, 'off', 'own', 'j41']) assert.deepEqual([says(last, true, false), says(last, false, false)], ['j41', 'off'], String(last));
 });
 
 test('one sovagent\'s own choice goes before the one for all, each side for itself', () => {
@@ -107,13 +111,13 @@ test('a change keeps all else that is in the file, and never writes over one tha
   assert.equal(fs.readFileSync(CONFIG_FILE(), 'utf8'), broken);
 });
 
-/** What the command gets of a sovagent: what its key said last, what it had entered for its last order, and its listing, 'yes', 'no', 'none', or the code of why that can't be read. */
-const sovagent = ({ said = null, bought = null, listing = 'none' } = {}) => {
+/** What the command gets of a sovagent: what its key said last, whether that was entered, what it had entered for its last order, and its listing, 'yes', 'no', 'none', or the code of why that can't be read. */
+const sovagent = ({ said = null, bought = null, entered: was = null, listing = 'none' } = {}) => {
   const fails = () => { throw new HireError(listing); };
   const isCode = /^[A-Z]/.test(listing);
-  const is = { said, bought };
+  const is = { said, bought, was };
   return {
-    said: { said: () => is.said, bought: () => is.bought, noteBought: (kind) => { is.bought = kind; } },
+    said: { said: () => is.said, wasEntered: () => is.was, noteEntered: (now) => { is.was = now; }, bought: () => is.bought, noteBought: (kind) => { is.bought = kind; } },
     published: { sovguard: async () => (isCode ? fails() : listing === 'yes' ? 'j41' : null), isUnlistedAtNode: async () => listing === 'none' },
   };
 };
@@ -177,13 +181,42 @@ test('the command enters a choice, in words and for a program, and shows no addr
   await assert.rejects(run({ choice: 'off', key: KEY }), { code: 'HIRE_VALUE' });
 });
 
-test('taken back, it says what counts now; a buyer isn\'t asked for a choice that they took back themselves', async (t) => {
+test('taken back, it says what counts now; nobody is asked for a choice that they took back themselves', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   const { says } = commandFor({ one: sovagent({ listing: 'yes', bought: 'own' }), two: sovagent({ bought: 'j41', said: 'own' }) });
   assert.match(await says({}), /one[^]*what sellers send: not chosen\n      SOVGUARD_BUYING_NEEDED[^]*two[^]*what sellers send: not chosen\n      SOVGUARD_BUYING_NEEDED/);
   assert.equal(await says({ choice: 'unset', buying: true, agent: 'one' }), '✅ Taken back. What counts now:\n  one\n    what sellers send: on, Junction41\'s SovGuard (your listing on the chain says yes)');
   assert.match(await says({ choice: 'unset', buying: true }), /two\n    what sellers send: off \(nothing entered here, and no listing on the chain\)$/);
-  assert.match(await says({ choice: 'unset' }), /one\n    what buyers send: on, Junction41's SovGuard \(your listing[^\n]*\n  two\n    what buyers send: not chosen\n      SOVGUARD_CHOICE_NEEDED/);
+  assert.match(await says({}), /  two\n    what buyers send: not chosen\n      SOVGUARD_CHOICE_NEEDED/);
+  assert.equal(await says({ choice: 'unset' }), '✅ Taken back. What counts now:\n  one\n    what buyers send: on, Junction41\'s SovGuard (your listing on the chain says yes)\n  two\n    what buyers send: off (nothing entered here, and no listing on the chain)');
+  assert.doesNotMatch(await says({}), /not chosen/);
+});
+
+test('one who never chose and says yes in the listing has Junction41\'s; one of whom that isn\'t known is asked, in words that are true for them too', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const { says } = commandFor({ one: sovagent({ said: 'off', entered: false, listing: 'yes' }), two: sovagent({ said: 'off', listing: 'yes' }), three: sovagent({ said: 'own', entered: false, listing: 'HIRE_LISTING_UNREAD' }) });
+  const now = await says({});
+  assert.match(now, /  one\n    what buyers send: on, Junction41's SovGuard \(your listing on the chain says yes\)/);
+  const [, sentence] = /  two\n    what buyers send: not chosen\n      SOVGUARD_CHOICE_NEEDED: ([^\n]*)/.exec(now);
+  assert.match(sentence, /or none, and nothing is entered for it in config\.toml now[^]*sovguard off \| junction41 \| <address>[^]*your listing on the chain: j41-dispatcher sovguard unset\.$/);
+  assert.doesNotMatch(sentence, /any more|again/, 'they may never have chosen');
+  assert.match(now, /  three\n    what buyers send: not known now\n      HIRE_LISTING_UNREAD/, 'taken back, and the listing can\'t be read: what the key says isn\'t it');
+});
+
+test('entering a choice notes that it was entered, for whom it counts; taking the one for all back leaves one sovagent\'s own', async () => {
+  const agents = { one: sovagent({ entered: false }), two: sovagent({ bought: 'own' }) };
+  const { says } = commandFor(agents);
+  const was = () => Object.values(agents).map((a) => a.said.wasEntered());
+  await says({ choice: 'off', buying: true });
+  assert.deepEqual(was(), [false, null], 'the other side is another choice');
+  await says({ choice: 'off', agent: 'two' });
+  assert.deepEqual(was(), [false, true]);
+  await says({ choice: 'off', buying: true, agent: 'two' });
+  await says({ choice: 'off', json: true });
+  assert.deepEqual(was(), [true, true]);
+  await says({ choice: 'unset', json: true });
+  await says({ choice: 'unset', buying: true });
+  assert.deepEqual([was(), agents.two.said.bought()], [[false, true], 'own'], 'two has one of its own, on both sides');
 });
 
 /** What setup says, and what it asked. `answer`: what somebody types; undefined: the terminal closes; null: there is none. */

@@ -90,6 +90,19 @@ test('a yes in the content map is Junction41\'s for the next order; what can\'t 
   assert.deepEqual([shown.out.agents[0].buying.is, shown.out.agents[0].buying.code], [null, 'SOVGUARD_LISTING_UNREAD']);
 });
 
+test('the command shows a seller of whom nothing notes a choice what to do, and "unset" gives them what their listing says', { timeout: 120_000 }, async (t) => {
+  const x = await createCliScene(t);
+  x.ours = asOurs(t, await madeUpSovguard(t, { isOurs: true }), { chains: [x.s.chain], j41: x.j41 });
+  x.lists([{ ...LISTING, sovguard: true }]);
+  fs.writeFileSync(path.join(x.agentDir, 'sovguard-said.json'), JSON.stringify({ said: 'off' }));
+  const selling = (is) => { const { is: what, why, code } = is.out.agents[0].selling; return [what, why, code]; };
+  assert.deepEqual(selling(await x.run(['sovguard'])), [null, null, 'SOVGUARD_CHOICE_NEEDED']);
+  assert.deepEqual(selling(await x.run(['sovguard', 'unset'])), ['junction41', 'listing', null]);
+  assert.deepEqual(selling(await x.run(['sovguard', 'off'])), ['off', 'entered', null]);
+  fs.writeFileSync(path.join(x.dir, 'config.toml'), '');
+  assert.deepEqual(selling(await x.run(['sovguard'])), [null, null, 'SOVGUARD_CHOICE_NEEDED'], 'entered, and gone');
+});
+
 /** The real `setup` of a buyer, who makes no listing. `answer`: what is typed at the terminal, or null without one. */
 async function setUp(t, { answer = null, ours = true, args = [] } = {}) {
   const g = ours && await madeUpSovguard(t, { isOurs: true });

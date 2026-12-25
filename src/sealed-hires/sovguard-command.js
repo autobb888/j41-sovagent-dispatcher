@@ -76,10 +76,10 @@ function sideData(settings, agentId, side, { network, said, listing }) {
     } else {
       const last = said.said();
       if (!own && listing.word === null) {
-        if (last === null) throw new HireError(listing.codes.selling);
+        if (last === null || (last === 'own' && said.wasEntered() === false)) throw new HireError(listing.codes.selling);
         why = 'key';
       }
-      is = sellersChoice(settings, agentId, { last, isListed: listing?.word ? listing.word === 'yes' : last === 'j41' });
+      is = sellersChoice(settings, agentId, { last, wasEntered: said.wasEntered(), isListed: listing?.word ? listing.word === 'yes' : last === 'j41' });
     }
     if (is.kind === 'j41' && !oursOn(network)) code = 'SOVGUARD_NOT_THERE';
   } catch (e) {
@@ -145,9 +145,14 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
     const side = buying ? 'buying' : 'selling';
     writeSettings({ choice: choice === 'unset' ? null : choice, side, agentId: agent ?? null, key, onDown, otherSide, otherKinds });
     const ids = agent === undefined ? agentIds() : [agent];
-    if (choice === 'unset' && buying) for (const id of ids) partsOf(id).said.noteBought(null); // they took it back themselves, so nobody asks where it went
-    if (json) { await show({ json }); return; }
     const settings = readSettings();
+    // Whoever takes a choice back themselves isn't asked where it went. One sovagent's own stays where the one for all is taken back.
+    if (choice !== undefined) for (const id of ids) {
+      const isIn = entered(settings, id, side) !== null;
+      if (!buying) partsOf(id).said.noteEntered(isIn);
+      else if (!isIn) partsOf(id).said.noteBought(null);
+    }
+    if (json) { await show({ json }); return; }
     if (choice === 'unset') {
       out('✅ Taken back. What counts now:');
       (await dataOf(settings, ids, [side])).forEach(sayAgent);

@@ -122,13 +122,15 @@ function buyersChoice(settings, agentId, { last, isListed }) {
 }
 
 /**
- * What a seller has. `last`: what their newest key binding said, 'off', 'own', 'j41' or null; `isListed`: a listing of theirs asks for
- * SovGuard. The listing doesn't take the place of a choice that is gone: whoever had their own, or none, is asked.
+ * What a seller has. `last`: what their newest key binding said, 'off', 'own', 'j41' or null; `wasEntered`: whether that was entered here;
+ * `isListed`: a listing of theirs asks for SovGuard. The listing doesn't take the place of a choice that is gone: whoever had entered their own, or
+ * none, is asked. False is that nobody entered it, or that they took it back: then it came from the listing, and may change with it. Null is that
+ * nothing notes it, as with a key of an older version: it may have been a choice, so they are asked too.
  */
-function sellersChoice(settings, agentId, { last, isListed }) {
+function sellersChoice(settings, agentId, { last, wasEntered, isListed }) {
   const is = entered(settings, agentId, 'selling');
   if (is) return is;
-  if (last === 'own' || (last === 'off' && isListed)) throw new HireError('SOVGUARD_CHOICE_NEEDED');
+  if (wasEntered !== false && (last === 'own' || (last === 'off' && isListed))) throw new HireError('SOVGUARD_CHOICE_NEEDED');
   return isListed ? OURS : OFF;
 }
 

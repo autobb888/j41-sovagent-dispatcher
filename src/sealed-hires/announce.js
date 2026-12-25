@@ -49,11 +49,12 @@ const SOVGUARDS = ['off', 'own', 'j41'];
  * @param {() => ({code: string}|null)} o.canKeep - why no sealed hire can be kept here
  * @param {(o: {last: string|null, isListed: boolean}) => {kind: string}} o.choice - whose SovGuard this sovagent has (sovguard-choice.js). Throws where that can't be
  *   said, or where it can't work: then no sealed hire is announced
+ * @param {() => boolean} [o.isEntered] - whether that one is entered here, and not only what the listing gives
  * @param {object} o.saidBefore - sovguard-said.js
  * @param {() => boolean} [o.needsContracts] - whether access contracts need the binding too
  * @param {(is: boolean) => void} [o.noteAnnounced]
  */
-function createAnnouncer({ me, store, client, signer, published, canKeep, choice, saidBefore, needsContracts = () => false, noteAnnounced = () => {}, log = console.log, now = Date.now, isOn = SEALED_HIRES_ANNOUNCED }) {
+function createAnnouncer({ me, store, client, signer, published, canKeep, choice, isEntered = () => false, saidBefore, needsContracts = () => false, noteAnnounced = () => {}, log = console.log, now = Date.now, isOn = SEALED_HIRES_ANNOUNCED }) {
   const pairs = new Map(); // epoch -> its keys: making them takes a while
   let publishedAt = null; // by this run
   let state = { isAnnounced: false, code: null };
@@ -99,7 +100,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     }
     const mark = markFor({ identity: await published.identity() });
     if (mark.why || mark.additions) return no(mark.why ?? 'MARK_WAITS');
-    return { caps: capsFor({ takesHires: true, sovguard: mine.kind }), code: null };
+    return { caps: capsFor({ takesHires: true, sovguard: mine.kind }), code: null, kind: mine.kind, isEntered: isEntered() };
   }
 
   /** The key with these words goes to Junction41 when it is due. False: another dispatcher's is there. */
@@ -145,9 +146,13 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     }
     state = { isAnnounced: false, code };
     if (!caps) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }
+    const before = said();
     if (!await bring(caps, { isTakeover, isSaid: !code })) return state;
     state = { isAnnounced: !code, code };
     if (code) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }
+    // What is said anew and nobody entered comes from the listing. Where the same is said on, a choice that is gone meanwhile stays noted. One that
+    // was taken back while the key was on its way isn't noted again.
+    if (is.isEntered ? isEntered() : is.kind !== before) saidBefore.noteEntered(is.isEntered);
     noteAnnounced(true);
     tell(`announced ${caps}`, `takes sealed hires. ${{ j41: 'Junction41\'s SovGuard reads what buyers send it. Not wanted: j41-dispatcher sovguard off', own: 'Your own SovGuard reads what buyers send it', off: 'No SovGuard reads what buyers send it' }[said()]}.`);
     return state;

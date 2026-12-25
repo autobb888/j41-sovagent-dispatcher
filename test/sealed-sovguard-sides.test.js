@@ -6,7 +6,9 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
+const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { HireError } = require('../src/sealed-hires/errors');
 const { readSettings, OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
 const { createSovguard } = require('../src/sealed-hires/sovguard');
@@ -72,8 +74,69 @@ test('a choice that is entered while the dispatcher runs is in the key after a m
   d.service = d.make();
   await d.service.announce();
   assert.equal(saysOf(d)[0][2], 'SOVGUARD_CHOICE_NEEDED', 'the choice is gone from the file: it isn\'t guessed');
-  assert.ok(d.lines.some((l) => l.includes('one') && /takes no sealed hire until you choose again/.test(l)));
+  assert.ok(d.lines.some((l) => l.includes('one') && /takes no sealed hire until you choose/.test(l)));
   assert.ok(!d.lines.join('\n').includes('secret-part'));
+});
+
+/** This sovagent's listing, by the node and by Junction41, as if somebody changed it there; its key is brought up to date as the hourly look does. */
+const listsNow = async (d, who, services) => {
+  Object.assign(d.chain.get(who.iAddress).contentmultimap, textAdditions('agent.services', JSON.stringify(services), { network: 'verustest', form: 'new' }));
+  await d.service.announce(who);
+  return [capsOf(d, who), saysOf(d)[0][2]];
+};
+const restart = async (d) => { await d.service.stop(); d.service = d.make(); await d.service.announce(); };
+/** What the sovagent's folder has noted, as `j41-dispatcher sovguard` writes it beside a running dispatcher. */
+const notesOf = (d, who) => createSaid({ dir: path.join(d.root, who.id), epochs: () => [] });
+
+test('a seller who never chose goes by the listing: from no to yes it is Junction41\'s, and back, also after a restart', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const d = await dispatcher(t, { settings: () => setting() });
+  const [one] = d.sovagents;
+  assert.deepEqual([capsOf(d, one), saysOf(d)[0]], ['sovguard-off', ['off', false, null]]);
+  assert.deepEqual(await listsNow(d, one, [GUARDED]), ['sovguard-j41', null]);
+  assert.deepEqual(await listsNow(d, one, [LISTING]), ['sovguard-off', null]);
+  await restart(d);
+  assert.deepEqual(await listsNow(d, one, [GUARDED]), ['sovguard-j41', null]);
+  const { job } = await d.order(one, 'An order.', { sovguardToSeller: 'j41', termsHash: listingTermsHash(GUARDED) });
+  await d.poll();
+  await until(() => d.service.list().find((h) => h.jobId === job.id));
+  assert.notEqual(d.service.list().find((h) => h.jobId === job.id).code, 'SOVGUARD_CHOICE_NEEDED');
+});
+
+test('a choice that was entered and is gone is asked for, however often the key is renewed; taken back, the listing counts', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  let settings = setting({ selling: OFF });
+  const d = await dispatcher(t, { settings: () => settings });
+  const [one] = d.sovagents;
+  settings = setting();
+  await restart(d); // the listing says the same, so nobody is asked, and it isn't forgotten either
+  assert.deepEqual(saysOf(d)[0], ['off', false, null]);
+  assert.equal((await listsNow(d, one, [GUARDED]))[1], 'SOVGUARD_CHOICE_NEEDED');
+  notesOf(d, one).noteEntered(false);
+  await d.service.tick();
+  assert.deepEqual([capsOf(d, one), saysOf(d)[0]], ['sovguard-j41', ['j41', false, null]], 'within a minute');
+
+  settings = setting({ selling: own });
+  await d.service.tick();
+  settings = setting();
+  await d.service.tick();
+  assert.equal(saysOf(d)[0][2], 'SOVGUARD_CHOICE_NEEDED');
+  notesOf(d, one).noteEntered(false);
+  await d.service.tick();
+  assert.deepEqual([capsOf(d, one), saysOf(d)[0][2]], ['sovguard-j41', null]);
+});
+
+test('where nothing notes whether "off" was entered, the seller is asked until they choose or take it back', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const d = await dispatcher(t, { settings: () => setting() });
+  const [one] = d.sovagents;
+  fs.rmSync(path.join(d.root, 'one', 'sovguard-entered.json')); // an older version said it
+  await restart(d);
+  assert.deepEqual([saysOf(d)[0], notesOf(d, one).wasEntered()], [['off', false, null], null], 'it goes on as it was, and isn\'t taken for "never chosen"');
+  assert.equal((await listsNow(d, one, [GUARDED]))[1], 'SOVGUARD_CHOICE_NEEDED');
+  assert.deepEqual(await listsNow(d, one, [LISTING]), ['sovguard-off', null]);
+  notesOf(d, one).noteEntered(false);
+  assert.deepEqual(await listsNow(d, one, [GUARDED]), ['sovguard-j41', null]);
 });
 
 test('a listing that was just written from here is no disagreement, and it is read again each minute until it says so', async (t) => {

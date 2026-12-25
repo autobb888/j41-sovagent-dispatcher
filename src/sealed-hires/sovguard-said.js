@@ -6,6 +6,9 @@
  *
  * And what it had entered for its last order (`bought`), and whether setup asked about that (`asked`): <agent>/sovguard-bought.json. That is a
  * file of its own, because commands write it beside a running dispatcher.
+ *
+ * And whether what its key says was entered here (`selling`), or came from its listing: <agent>/sovguard-entered.json. The running dispatcher and
+ * `j41-dispatcher sovguard` both write that, so nothing else is in it.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,6 +17,7 @@ const { isObject } = require('./folder');
 
 const FILE = 'sovguard-said.json';
 const BOUGHT = 'sovguard-bought.json';
+const ENTERED = 'sovguard-entered.json';
 const KINDS = ['off', 'own', 'j41'];
 const kindIn = (caps = '') => /(?:^|,)sovguard-(off|own|j41)(?:,|$)/.exec(caps)?.[1] ?? null;
 
@@ -42,11 +46,15 @@ function createSaid({ dir, epochs }) {
   // One that can't be read any more: whoever chose is asked again, and nothing is taken for granted.
   const selling = notesIn(dir, FILE, { said: 'own', written: null });
   const buying = notesIn(dir, BOUGHT, { bought: 'own' });
+  const why = notesIn(dir, ENTERED, {});
   return {
     /** 'off', 'own' or 'j41', or null where it never said anything. */
     said: () => epochs().map((e) => kindIn(e.caps)).filter(Boolean).at(-1) ?? selling.kind('said'),
     written: () => selling.kind('written'),
     note: selling.note,
+    /** Was that entered here? Null where nothing notes it: an older version said it, or the file is damaged. */
+    wasEntered: () => { const is = why.read().selling; return typeof is === 'boolean' ? is : null; },
+    noteEntered: (is) => why.note({ selling: is }),
     /** What was entered here for its last order: 'off', 'own' or 'j41', or null for nothing. */
     bought: () => buying.kind('bought'),
     noteBought: (kind) => buying.note({ bought: kind }),

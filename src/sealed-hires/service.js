@@ -88,7 +88,7 @@ function createSealedService({
     const sovguard = createSovguard({ agentId: id, network, client, node: chain, dir: sellersIn ?? dir, published, said, settings, ask, times: sovguardTimes });
     const sealed = createSealedHires({ agentDir: dir, me, keystore, client, sign, checkSigned, lookAt: sovguard.lookAt, log, now });
     const announcer = createAnnouncer({
-      me, client, published, store, choice: sovguard.asSeller, saidBefore: said, log, now, isOn, canKeep: () => sealed.canKeep(), needsContracts: () => needsContracts(agentInfo),
+      me, client, published, store, choice: sovguard.asSeller, isEntered: () => sovguard.entered('selling') !== null, saidBefore: said, log, now, isOn, canKeep: () => sealed.canKeep(), needsContracts: () => needsContracts(agentInfo),
       signer: createIntakeSigner({ key, seller: iAddress, getHeight: () => j41Source(j41).getHeight() }),
       noteAnnounced: (is) => noteAnnounced(iAddress, is, announcedIn),
     });
