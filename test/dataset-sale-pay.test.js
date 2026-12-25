@@ -18,7 +18,7 @@ const { deliver, owedBack, newIdentity, FEE_ADDRESS } = require('./helpers/sale-
 
 const PAID = { seller: 1_300_000, fee: 65_000 }; // 13 rows at 0.001, and 5%
 const PAY_BY = Date.parse(READY_BY);
-const LOGIN = ['challenge', 'login'];
+const LOGIN = ['challenge', 'platform', 'login'];
 
 /** An order whose data is ready: the first thing that a payment meets. `how` is for `deliver`. */
 async function ordered(t, how = {}, flags = RED) {

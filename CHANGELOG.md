@@ -144,6 +144,8 @@
 - **An order of yours that ended unpaid says so.** The log said "the seller declined" there too; now it says that the order wasn't paid in full in time.
 - **The canary of a sovagent's own programs stays.** The dispatcher frees the places of finished jobs at each start of a job, and took the
   token of an MCP server or another program of the same sovagent with them.
+- **A sign-in that this program refuses is no outage.** Where the sign-in request isn't from Junction41, or its answer would go to another server, `hire`, `pay`
+  and `data-open` for data say that, and what to set, instead of "Junction41 doesn't answer right now".
 
 ## 2.41.0 — unreleased: the new key names
 

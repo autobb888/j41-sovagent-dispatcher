@@ -27,6 +27,7 @@ const { runQuestion } = require('../../src/dataset-question');
 const { createWorkshop } = require('../../src/dataset-sale-seller');
 const { catalogPathFor } = require('../../src/data-setup');
 const { hashes } = require('../../src/sovdata-hashes');
+const { SIGN_IN_ASKS, loginAnswer } = require('./signed-login');
 const { testKey } = require('./real-identity');
 
 const NETWORK = 'verustest';
@@ -354,7 +355,8 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     return { data: mine(() => true).map(viewOf).reverse().slice(Number(q.get('offset') || 0)).slice(0, Number(q.get('limit') || 20)) };
   }
   return [
-    ['GET', /^\/auth\/consent\/challenge$/, 'challenge', () => ({ data: { challengeId: crypto.randomUUID(), challengeHash: sha256(crypto.randomBytes(32)), expiresAt: new Date(Date.now() + 300_000).toISOString() } })],
+    ['GET', /^\/auth\/consent\/challenge$/, 'challenge', (_, body, req) => ({ data: loginAnswer(req) })],
+    ['GET', new RegExp(`${SIGN_IN_ASKS[1].slice(4)}$`), 'platform', (_, body, req) => ({ data: loginAnswer(req) })],
     ['POST', /^\/auth\/consent\/verify$/, 'login', () => ({ data: { success: true }, cookie: 'verus_session=test-session; Path=/' })],
     ['GET', /^\/v1\/agents\/([^/]+)$/, 'agent', (id) => (identities.get(id) ? { data: { id, verusId: id, name: 'shop', qualifiedName: 'shop.sovdata@', kind: 'data', status: 'active' } } : refusal(404, 'NOT_FOUND'))],
     ['GET', /^\/v1\/datasets\/([^/]+)\/([^/]+)$/, 'dataset', (seller, id) => (j41.shelf.has(`${seller}/${id}`) ? { data: structuredClone(j41.shelf.get(`${seller}/${id}`).view) } : refusal(404, 'DATASET_NOT_FOUND'))],

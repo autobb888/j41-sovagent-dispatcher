@@ -24,6 +24,7 @@ const { hashes } = require('../src/sovdata-hashes');
 const { holdFile } = require('../src/file-lock');
 const { keyOf } = require('./helpers/key-of');
 const { createWorld, publish, shelve, rowsTo, newBuyer, newIdentity, NETWORK, FIELDS } = require('./helpers/sale-world');
+const { signedLogin } = require('./helpers/signed-login');
 
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const KILL = path.join(__dirname, 'fixtures', 'buyer-kill.js');
@@ -1281,6 +1282,14 @@ test('an outage before the price is told the same way, and for \'default\' as ev
     const { stdout } = await run(world, ['--color', 'red', '--amount', '1', '--json', '--yes'], { dataset: ['--dataset', 'default'] });
     assert.deepEqual(JSON.parse(stdout), { ok: false, ...(what === 'agent' ? { code: 'HIRE_NOT_MADE', message: 'HTTP 502. No job was made.' } : { code: 'HTTP_ERROR', message: 'HTTP 502' }), ordered: false, contractVersion: JSON.parse(stdout).contractVersion }, what);
   }
+});
+
+test('a sign-in request of another server isn\'t signed, and the buyer reads why: that is no outage', async (t) => {
+  const world = await setUp(t);
+  world.j41.before = async (what) => (what === 'challenge' ? { data: signedLogin('https://elsewhere.test') } : undefined);
+  const said = JSON.parse((await run(world, JSON_ARGS)).stdout);
+  assert.deepEqual([said.ok, said.code, said.retryable, hitsOf(world, 'login')], [false, 'LOGIN_REQUEST_REFUSED', undefined, 0]);
+  assert.match(said.message, /^Nothing was signed\. The answer to this sign-in request would go to https:\/\/elsewhere\.test, .*J41_PUBLIC_URL/);
 });
 
 test('an outage before the price, with an order that is there already: it is named', async (t) => {
