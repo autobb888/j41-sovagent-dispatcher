@@ -36,7 +36,7 @@ const ask = guard && createAsker({ network: 'verustest', agentId: o.name, settin
 let answers = 0;
 const lookAt = async (q) => {
   const said = await ask(q);
-  if (++answers === killAfterAnswer) process.kill(process.pid, 'SIGKILL');
+  if (said.result !== 'not_checked' && ++answers === killAfterAnswer) process.kill(process.pid, 'SIGKILL'); // one that came too late is none
   return said;
 };
 const sealed = sideOf({ ...o, ...(guard && { lookAt }), iAddress: me, now: Date.now, lines: { push: (line) => say({ log: line }) } });
@@ -50,6 +50,10 @@ const inbox = {
   event: async () => {},
   notice: async (n) => say({ notice: n.code }),
 };
+
+/** SovGuard gave no answer in time. A busy machine can do that, and a dispatcher asks again after a while (loop.js); every other reason ends the program here. */
+const NO_ANSWER = /^SOVGUARD_NOT_CHECKED \((?:no_answer|too_late)\)$/;
+const TRIES = 5;
 
 const WORKS = {
   /** A seller's program: it takes what is there, answers, sends a file and delivers. After a restart it begins again. */
@@ -81,14 +85,22 @@ const WORKS = {
     const hire = sealed.open(o.ref);
     for (let i = 0; i < o.count; i++) await hire.keep({ [`${o.as}-${i}`]: i });
   },
-  /** All that is there, with its files in `into`. */
+  /** All that is there, with its files in `into`. What has to wait is said with its reason. */
   async getsAll() {
     const hire = sealed.open(o.ref);
-    const { code } = await hire.receive({ ...inbox, message: async (m) => {
-      for (const file of m.files ?? []) await hire.getFile({ file, into: o.into });
-      await inbox.message(m);
-    } });
-    if (code) throw new Error(code);
+    for (let left = TRIES - 1; ; left--) {
+      let ofFile = null;
+      const { code } = await hire.receive({ ...inbox, message: async (m) => {
+        try { for (const file of m.files ?? []) await hire.getFile({ file, into: o.into }); } catch (e) { ofFile = e; throw e; }
+        await inbox.message(m);
+      } });
+      if (!code) return;
+      const is = ofFile ?? (await hire.notes()).waits;
+      const waits = `${is?.code ?? code} (${is?.why ?? is?.message ?? code})`;
+      say({ waits });
+      if (!left || !NO_ANSWER.test(waits)) throw new Error(waits);
+      await until(1000);
+    }
   },
   /** A running dispatcher, for a while. */
   async loop() {
