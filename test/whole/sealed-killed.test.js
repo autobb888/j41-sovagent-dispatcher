@@ -172,7 +172,9 @@ test('every program is killed once in the middle of a sealed hire', { skip, time
     const has = (await rig.node.identity('agentplatform')).contentmultimap;
     rig.node.addIdentity('agentplatform', { root: true, isOurs: true, contentmultimap: has });
     await seller.start();
-    const { code, out } = await buyer.types('j41-dispatcher inbox ben --yes');
+    // For a minute, and 15 seconds in caches, Junction41 still says that its old key is the one, and no program signs in with that.
+    const { code, out } = await until('the buyer to sign in, with the new key', async () => { const is = await buyer.types('j41-dispatcher inbox ben --yes'); return !/isn't signed by Junction41's identity/.test(is.out) && is; }, 120_000);
+    assert.equal(code, 0, out.slice(-800));
     console.log(`  inbox ben: ${code} ${out.split('\n').slice(-4).join(' / ').slice(0, 400)}`);
     const { job_hash: hash } = (await rig.sql('SELECT job_hash FROM jobs WHERE id = $1', [other]))[0];
     const onChain = async (c) => { const all = JSON.stringify(rig.node.methods.getidentityhistory(c.iAddress)); return all.includes(hash) || all.includes(Buffer.from(hash).toString('hex')); };
