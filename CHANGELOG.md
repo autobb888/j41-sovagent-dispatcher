@@ -76,6 +76,12 @@
 - A question about data with long rows lets other work have its turn every 10 ms, also when the disk answers at once.
 - **A receipt of an older hire isn't written to an identity a second time.** Before, each new receipt hid the older ones, and one that came again
   was written and paid for again. Where nobody could look, it is written as before, and the log says so.
+- **A sealed delivery waits no longer for its files than the hire lasts.** If Junction41's disk stays full, or the files don't get through for another
+  reason, the text goes in time without them and says so (`HIRE_FILES_LATE`). Before, it waited until the hire was closed.
+- **`extend --yes` asks the spend limits before it asks the seller**, and before it agrees to a request of theirs. What they refuse now leaves no
+  extension behind that is approved and not paid. `extend --request <id> --no-pay` agrees and says so; it reported a failure after it had agreed.
+- A delivery without `delivery.zip` says that all of the work stands in the chat only if it does. What the chat hasn't got is said there once more.
+- `pay-shielded` reckons the fee to the satoshi as Junction41 does. For a few prices it was one off, and the payment was refused.
 - `pay`, `extend` and `hire --pay` look by themselves whether the payment before has arrived. Before, they refused for up to half an hour, until
   somebody ran `wallet show`.
 - Packages with known holes are raised: undici 6, protobufjs, socket.io-parser, ws, grpc-js. Rebuild the job image.
