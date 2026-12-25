@@ -14,7 +14,7 @@ const { VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js'
 const g = require('./signing-goldens');
 const { scene, idOf, iAddress, JOB } = require('./pay-scene');
 
-const ME = iAddress(3);
+const ME = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg'; // the identity in identity-output-21-keys.json
 const BUYER = iAddress(5);
 const OTHERS = 'RPnXXafTDpA1pNLSSjnqBh5ajURQXQ1hm3';
 const FEES = utxolib.address.toBase58Check(Buffer.alloc(20, 8), utxolib.networks.verustest.pubKeyHash);
