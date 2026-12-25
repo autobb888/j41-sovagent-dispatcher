@@ -279,10 +279,12 @@ test('a whole hire as the docs say it, a SovGuard of one\'s own on both sides', 
   await looksForWords(await wholeHire(t, { name: 'sealedown', guard: { own: sovguard.own, containers: sovguard.containers }, selling: choose('', 'buyers'), buying: choose(' --buying', 'sellers'), reads: `${NOBODY}. Your own SovGuard reads what comes in to you`, inList: 'no server of Junction41 reads it, and your own SovGuard reads what the buyer sends' }));
 });
 
-test('a whole hire as the docs say it, SovGuard off on both sides', { skip, timeout: 2_400_000 }, async (t) => {
+/** The buyer enters nothing. They have no listing, so it is off, and the command says why. */
+const looksOnly = (c) => types(c, 'j41-dispatcher sovguard', /\n {2}ben\n {4}what buyers send: off \(nothing entered here, and no listing on the chain\)\n {4}what sellers send: off \(nothing entered here, and no listing on the chain\)\n/);
+test('a whole hire as the docs say it, SovGuard off on both sides, at the buyer because nothing says yes to it', { skip, timeout: 2_400_000 }, async (t) => {
   const is = await wholeHire(t, {
     name: 'sealedoff', reads: NOBODY, inList: 'no server of Junction41 reads it',
-    ...OFF,
+    selling: OFF.selling, buying: looksOnly,
   });
   await looksForWords(is);
 });
