@@ -14,7 +14,9 @@ const { FEATURE, keyAddress } = require('../../src/key-names');
 const { realIdentityData, identityOfTx, utxosFor } = require('./real-identity');
 
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
-const I = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
+/** The i-address of `newbie`, as realIdentityData() makes that identity. */
+const I = 'iATtWmAcKBsX38sQNCFdyd6AbAPUx8Wctj';
+const DATA_DESCRIPTOR = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
 const error = (code, message) => ({ error: { code, message } });
 
 /**
@@ -23,7 +25,7 @@ const error = (code, message) => ({ error: { code, message } });
  */
 function asRegistered(form, kind = 'agent') {
   const key = keyAddress('terms.policy', 'verustest', form);
-  return { [key]: [{ i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv: { version: 1, flags: 96, mimetype: 'text/plain', objectdata: { message: JSON.stringify({ kind }) }, label: key } }] };
+  return { [key]: [{ [DATA_DESCRIPTOR]: { version: 1, flags: 96, mimetype: 'text/plain', objectdata: { message: JSON.stringify({ kind }) }, label: key } }] };
 }
 
 /** The node shows each wrapped value decoded, the library as hex: 20 bytes of the key, a version, the length, the value. */
@@ -32,7 +34,7 @@ function asTheNodeShows(map) {
     const at = parseInt(hex.slice(42, 44), 16);
     const value = new prim.DataDescriptor();
     value.fromBuffer(Buffer.from(hex, 'hex'), at < 0xfd ? 22 : 24);
-    return { [I]: value.toJson() };
+    return { [DATA_DESCRIPTOR]: value.toJson() };
   };
   return Object.fromEntries(Object.entries(map).map(([key, values]) => [key, values.map(decoded)]));
 }
