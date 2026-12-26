@@ -6,6 +6,7 @@
 const { Transaction, networks } = require('@bitgo/utxo-lib');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { addUp, sinceNow } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { decodeIdentityScriptHex, identityInTx, openValue } = require('../../src/identity-update');
 const { realIdentityData, utxosFor } = require('./real-identity');
 
@@ -89,4 +90,14 @@ function offerChain(content, key, { height = 100, rows = [], kind = 'agent', coi
   return chain;
 }
 
-module.exports = { contentOf, offerChain, shown };
+/** The same for a seller who has moved and sells these offers. `more`: other keys, and options of offerChain. */
+function movedChain(offers, key, { percent = 1, status = 'active', more = {}, ...options } = {}) {
+  const text = (name, value) => ({ [at(name)]: [makeSubDD(at(name), value)] });
+  const hex = (value) => Buffer.from(value, 'utf8').toString('hex');
+  return offerChain({
+    ...text('listing.status', status), ...text('listing.description', 'made up'), ...text('agent.markup', String(percent)),
+    [at('listing.since')]: [hex('100')], [at('listing.kind')]: [hex(options.kind ?? 'agent')], ...(offers.length && { [at('listing.offer')]: offers.map((o) => hex(JSON.stringify(o))) }), ...more,
+  }, key, options);
+}
+
+module.exports = { contentOf, movedChain, offerChain, shown };

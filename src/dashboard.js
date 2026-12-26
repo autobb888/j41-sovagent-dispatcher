@@ -1675,7 +1675,7 @@ async function configureServicesScreen(inquirer) {
       try {
         const agent = await createAgent(keys);
         try {
-          await agent.registerService({
+          const { result } = await require('./offer-commands').registerListing(agent, keys.key, {
             name: svcName,
             description: svcDesc,
             price: parseFloat(svcPrice),
@@ -1685,7 +1685,7 @@ async function configureServicesScreen(inquirer) {
             paymentTerms: 'prepay',
             sovguard: svcSovguard,
           });
-          console.log('\n  ✅ Service registered.\n');
+          console.log(result ? '\n  ✅ Service registered.\n' : '\n  ✅ Written as an offer on its VerusID. Junction41 lists it once that is in a block.\n');
         } finally { agent.stop(); }
       } catch (e) {
         console.log(`\n  ❌ Failed: ${e.message}\n`);
@@ -1768,7 +1768,7 @@ async function configureServicesScreen(inquirer) {
         const agent = await createAgent(keys);
         try {
           // Register as a service with api-endpoint type
-          await agent.registerService({
+          const { result, txid } = await require('./offer-commands').registerListing(agent, keys.key, {
             name: apiName,
             description: apiDesc,
             category: apiCategory,
@@ -1786,6 +1786,13 @@ async function configureServicesScreen(inquirer) {
             },
           });
 
+          if (!result && txid) {
+            // Its identity has just been written, and the next write needs that one in a block.
+            console.log(`  ✓ Written as an offer on its VerusID (${txid}). Junction41 lists it once that is in a block.`);
+            console.log(`    Then write where it can be reached: j41-dispatcher update-profile ${agentId} --network-endpoints "<your public address>"`);
+            await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
+            continue;
+          }
           // Also update VDXF on-chain: endpoints + models
           console.log('  ✓ Service registered on platform');
           console.log('  → Updating on-chain VDXF keys (endpoint + models)...');
@@ -1898,8 +1905,8 @@ async function configureServicesScreen(inquirer) {
             updatePayload.modelPricing = newPricing;
             updatePayload.rateLimits = newLimits;
           }
-          await agent.client.updateService(svc.id, updatePayload);
-          console.log('\n  ✅ Service updated.\n');
+          const { result } = await require('./offer-commands').changeListing(agent.client, keys.key, svc, updatePayload);
+          console.log(result ? '\n  ✅ Service updated.\n' : '\n  ✅ Its offer is changed on its VerusID. Junction41 shows it once that is in a block.\n');
         } finally { agent.stop(); }
       } catch (e) {
         console.log(`\n  ❌ Failed: ${e.message}\n`);
@@ -3994,10 +4001,11 @@ async function apiEndpointSetupScreen(inquirer) {
   console.log('  ✓ Agent config saved (upstream URL + auth)');
 
   // 2. Register service on platform
+  let isWritten = false; // its identity: the next write on it needs that one in a block
   try {
     const agent = await createAgent(agentKeys);
     try {
-      await agent.registerService({
+      const { result, txid } = await require('./offer-commands').registerListing(agent, agentKeys.key, {
         name: `${selectedModels[0]} API Access`,
         description: `OpenAI-compatible API access — models: ${selectedModels.join(', ')}`,
         category: 'infrastructure-ops',
@@ -4011,14 +4019,17 @@ async function apiEndpointSetupScreen(inquirer) {
         modelPricing,
         rateLimits: { requestsPerMinute: parseInt(rpm), tokensPerMinute: parseInt(tpm) },
       });
-      console.log('  ✓ Service registered on platform');
+      isWritten = !result && Boolean(txid);
+      console.log(isWritten ? `  ✓ Written as an offer on its VerusID (${txid}). Junction41 lists it once that is in a block.` : '  ✓ Service registered on platform');
     } finally { agent.stop(); }
   } catch (e) {
     console.log(`  ⚠ Service registration: ${e.message} (may already exist)`);
   }
 
   // 3. Update VDXF on-chain (type + endpoints + models)
-  if (publicUrl) {
+  if (publicUrl && isWritten) {
+    console.log(`  Once that is in a block, write where it can be reached: j41-dispatcher update-profile ${agentId} --network-endpoints "${publicUrl}"`);
+  } else if (publicUrl) {
     console.log('  → Updating on-chain VDXF (single transaction)...');
     try {
       const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');

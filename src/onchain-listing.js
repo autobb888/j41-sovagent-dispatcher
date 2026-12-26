@@ -818,8 +818,9 @@ async function refreshListing(client, verusId) {
 
 // ── J41's 409 ──────────────────────────────────────────────────────────────
 
+/** The listing stands on the chain and is changed there: a service of before, or an offer. */
 function isChainSourcedError(e) {
-  return !!e && e.statusCode === 409 && e.code === 'CHAIN_SOURCED';
+  return !!e && e.statusCode === 409 && ['CHAIN_SOURCED', 'OFFER_ON_CHAIN'].includes(e.code);
 }
 
 /**

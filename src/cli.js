@@ -5797,18 +5797,28 @@ program
     }
 
     const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+    const { hasMoved, percentAdditions } = require('./offers');
 
     const agent = sessionOf(keys);
 
     await agent.authenticate();
     console.log('  ✓ Authenticated\n');
 
+    // What a seller who has moved promises stands in their offers, and so does the percent for more time.
+    const keyHolder = {
+      network: keys.key.network,
+      buildIdentityUpdate(update) {
+        if (fieldsToUpdate.disputePolicy && hasMoved(update.identityData)) throw new Error('What it promises stands in its offers. Set it there: j41-dispatcher offer set <sovagent> <offer> --refund-percent <n>. Nothing was written.');
+        const offers = fieldsToUpdate.markup ? percentAdditions(fieldsToUpdate.markup, update.identityData) : {};
+        return keys.key.buildIdentityUpdate({ ...update, vdxfAdditions: { ...update.vdxfAdditions, ...offers } });
+      },
+    };
     try {
       const result = await removeAndRewriteVdxfFields({
         agent,
         identityName: keys.identity,
         fieldsToUpdate,
-        keyHolder: keys.key,
+        keyHolder,
         onProgress: (msg) => console.log(`  ${msg}`),
       });
 
@@ -6602,7 +6612,7 @@ program
       } catch (e) {
         if (e && /API_SLOT_CONFLICT/.test(e.message)) throw e;
       }
-      const svc = await agent.registerService({
+      const { result: svc, txid } = await require('./offer-commands').registerListing(agent, keys.key, {
         name: options.name || `${keys.identity} API Access`,
         description: options.description,
         category: options.category,
@@ -6616,7 +6626,8 @@ program
         modelPricing,
         rateLimits,
       });
-      console.log(`✓ Service registered on platform (id: ${svc?.id || svc?.data?.id || '?'})`);
+      if (svc) console.log(`✓ Service registered on platform (id: ${svc.id || svc.data?.id || '?'})`);
+      else console.log(txid ? `✓ Written as an offer on its VerusID (${txid}). Junction41 lists it once that is in a block.` : '✓ Its VerusID has this offer already, nothing written.');
       console.log(`Next: j41-dispatcher start --webhook-url ${publicUrl}`);
       console.log('Poll mode (bare start) will not bind the proxy.');
     } catch (e) {
@@ -6826,6 +6837,43 @@ program
     }
     if (failed) process.exit(1);
   });
+
+// What a seller who has moved sells, and what they promise in it.
+const { PROMISES: OFFER_PROMISES } = require('./offer-commands');
+const offerCmd = program
+  .command('offer <action> <sovagent> [offer]')
+  .description('What a sovagent sells and promises, one offer for each listing — actions: list | show | set | retire. `set` changes what the seller promises, '
+    + 'or takes a whole offer from a file. It shows what a buyer will read, asks, and writes one update on the VerusID. An offer that is retired ends for good.')
+  .option('--file <offer.json>', 'set: the whole offer, new or in place of the one that is there')
+  .option('--yes', 'don\'t ask');
+for (const { flag, words, about } of Object.values(OFFER_PROMISES)) offerCmd.option(`${flag} <value>`, `set: ${about}: ${words}`);
+offerCmd.action(async (action, sovagent, id, options) => {
+  if (!['list', 'show', 'set', 'retire'].includes(action) || (['show', 'retire'].includes(action) && !id)) {
+    console.error('❌ Usage: offer list <sovagent> | offer show <sovagent> <offer> | offer set <sovagent> <offer> [options] | offer retire <sovagent> <offer>');
+    process.exit(1);
+  }
+  await ensureKeystoreUnlockedIfEncrypted();
+  const keys = loadAgentKeys(sovagent);
+  if (!keys?.identity || !keys.key) {
+    console.error(`❌ No sovagent '${sovagent}' is registered here.`);
+    process.exit(1);
+  }
+  const agent = sessionOf(keys);
+  try {
+    await agent.authenticate();
+    await require('./offer-commands').runOffer({
+      action, id, options, sovagent, client: agent.client, key: keys.key, expiryForIdentity, cost: WRITE_COST, say: (line) => console.log(line),
+      readFile: (name) => fs.readFileSync(name, 'utf8'),
+      confirm: (question) => askYes(`\n${question} (y/N) `, { undone: 'nothing was written' }),
+      ended: (name) => forgetService(path.join(AGENTS_DIR, sovagent), name),
+    });
+  } catch (e) {
+    console.error(`❌ ${e.message}`);
+    process.exitCode = 1;
+  } finally {
+    try { agent.stop?.(); } catch {}
+  }
+});
 
 // Data setup — VDXF rind (website / networkEndpoints). Not a labour registrar.
 program
@@ -7215,20 +7263,23 @@ program
         name: options.name || null,
         paymentTerms,
       });
+      const { changeListing, registerListing } = require('./offer-commands');
+      const onChain = (txid) => (txid ? `on its VerusID (${txid}). Junction41 lists it once that is in a block` : 'on its VerusID already, nothing written');
       if (plan.action === 'register') {
-        const svc = await agent.registerService({
+        const { result: svc, txid } = await registerListing(agent, keys.key, {
           ...plan.body,
           name: options.name || `${keys.identity} GPU Rental`,
           currency: NATIVE_COIN,
         });
-        console.log(`✓ Service registered on platform (id: ${svc?.id || svc?.data?.id || '?'}, price: ${price} ${NATIVE_COIN}, period: ${periodShown}, terms: ${paymentTerms})`);
+        console.log(`✓ Service registered ${svc ? `on platform (id: ${svc.id || svc.data?.id || '?'}, ` : `${onChain(txid)} (`}price: ${price} ${NATIVE_COIN}, period: ${periodShown}, terms: ${paymentTerms})`);
       } else {
         if (!client || typeof client.updateService !== 'function') {
           throw new Error('RENTAL_PERIOD: cannot update the existing GPU listing');
         }
         for (const row of plan.updates) {
-          await client.updateService(row.id, row.body);
-          console.log(`✓ GPU listing ${row.id} now holds the machine for ${periodShown} at ${price} ${NATIVE_COIN}`);
+          const stood = listed.find((one) => one.id === row.id) ?? row;
+          const { result, txid } = await changeListing(client, keys.key, stood, row.body);
+          console.log(`✓ GPU listing ${row.id} now holds the machine for ${periodShown} at ${price} ${NATIVE_COIN}${result ? '' : `, ${onChain(txid)}`}`);
         }
       }
       console.log('Next: restart the dispatcher (j41-dispatcher ctl shutdown, then j41-dispatcher start) so the next hire uses this period.');

@@ -635,11 +635,11 @@ test('I-2: priceCeilingError refuses a price above 1,000,000 (text or number, or
 test('I-2 wiring: the dashboard\'s "Add" and "Edit" service paths refuse a price above the ceiling before any write', () => {
   const src = require('fs').readFileSync(require('path').join(__dirname, '../src/dashboard.js'), 'utf8');
   const add = src.indexOf("message: 'Price:', default: '0.5'");
-  const addWrite = src.indexOf('await agent.registerService({', add);
+  const addWrite = src.indexOf('registerListing(agent, keys.key, {', add);
   const addCheck = src.indexOf('priceCeilingError(svcPrice)', add);
   assert.ok(add > -1 && addCheck > add && addCheck < addWrite, 'add: the check sits between the price prompt and registerService');
   const edit = src.indexOf("name: 'newPrice', message: 'Price:'");
-  const editWrite = src.indexOf('await agent.client.updateService(svc.id, updatePayload);', edit);
+  const editWrite = src.indexOf('changeListing(agent.client, keys.key, svc, updatePayload)', edit);
   const editCheck = src.indexOf('priceCeilingError(newPrice)', edit);
   assert.ok(edit > -1 && editCheck > edit && editCheck < editWrite, 'edit: the check sits between the price prompt and updateService');
 });

@@ -26,7 +26,11 @@ class J41Agent {
 
   async authenticate() {}
   async login() {}
-  async registerService(service) { console.log(`registered: ${JSON.stringify(service)}`); return {}; }
+  async registerService(service) {
+    if ((await this.client.getIdentityRaw()).data.content) throw Object.assign(new Error('What you sell stands on your VerusID'), { statusCode: 409, code: 'OFFER_ON_CHAIN' });
+    console.log(`registered: ${JSON.stringify(service)}`);
+    return {};
+  }
   stop() {}
 }
 require.cache[at].exports = new Proxy(real, { get: (t, name) => (name === 'J41Agent' ? J41Agent : t[name]) });

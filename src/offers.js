@@ -266,6 +266,22 @@ function offerAdditions(services, identityData) {
   return out.length ? { [offerKey(identityData)]: out } : {};
 }
 
+/** The same for one listing, new or changed: `entry` has what is different, and the rest of the offer with that name (`was`) stays. */
+function entryAdditions(entry, identityData, was = entry.name) {
+  const services = entriesOf(identityData);
+  const at = services.findIndex((s) => s.name === was);
+  return offerAdditions(at < 0 ? [...services, entry] : services.with(at, { ...services[at], ...entry }), identityData);
+}
+
+/** The offers of work with another percent for more time, under their key: it holds by each offer, and `agent.markup` only says it once more. Empty for a seller who hasn't moved. */
+function percentAdditions(percent, identityData) {
+  if (!hasMoved(identityData)) return {};
+  const extensionPercent = Math.min(50, Math.max(0, Math.floor(Number(percent)) || 0));
+  const out = offersOf(identityData).filter((o) => o.offer?.agent && o.offer.status !== 'retired' && o.offer.agent.extensionPercent !== extensionPercent)
+    .map(({ offer }) => hexOf({ ...offer, agent: { ...offer.agent, extensionPercent } }));
+  return out.length ? { [offerKey(identityData)]: out } : {};
+}
+
 /** What a seller takes on top for more time, as their profile says it, or null. */
 function percentOf(identity) {
   const { valueText } = require('./onchain-listing');
@@ -274,4 +290,4 @@ function percentOf(identity) {
   return percent > 0 ? percent : null;
 }
 
-module.exports = { REPLACED, amountText, entriesOf, entryOf, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerOfEntry, offersOf, percentOf, whyOpen, wrongAt };
+module.exports = { REPLACED, amountText, entriesOf, entryAdditions, entryOf, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, wrongAt };
