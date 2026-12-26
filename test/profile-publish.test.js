@@ -649,3 +649,27 @@ test('a publish keeps the terms on the chain that the file doesn\'t say, and wha
   // Something that can't be read is replaced, as before.
   assert.deepEqual(saysOf(planPublishWrite(chain({ [DISPUTE]: 'x' }), { additions: additions(), unasked }), DISPUTE), { maxReworkCycles: 2 });
 });
+
+test('a price that stands twice on one side and once on the other is no change of the seller: the newer price on chain stays', () => {
+  const price = (amount) => ({ currency: 'VRSCTEST', amount });
+  const other = { currency: 'other', amount: '7' };
+  const once = [price('0.5'), other];
+  const twice = [price('0.5'), price('0.50'), other];
+  const onChain = chainSvc({ pricing: [price('2'), other] });
+  const publish = (file, record) => {
+    const additions = buildAgentContentMultimap(PROFILE, [fileSvc()]);
+    additions[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify([chainSvc({ pricing: file })]))];
+    return planPublishWrite(identityData({ services: [onChain] }), { additions, baseline: [chainSvc({ pricing: record })] });
+  };
+  for (const [file, record] of [[once, twice], [twice, once], [once, once], [twice, twice]]) {
+    const p = publish(file, record);
+    assert.deepEqual(written(p)[0].pricing, onChain.pricing, JSON.stringify([file, record]));
+    assert.deepEqual(p.keptFromChain, [{ name: 'Code review', fields: ['pricing'] }]);
+  }
+  // Changed in the file since: that is what the seller wants.
+  const changed = [price('0.9'), other];
+  for (const record of [once, twice]) assert.deepEqual(written(publish(changed, record))[0].pricing, changed);
+  // Another currency added, or taken away, is a change too.
+  assert.deepEqual(written(publish([price('0.5')], twice))[0].pricing, [price('0.5')]);
+  assert.deepEqual(written(publish(once, [price('0.5'), price('0.5')]))[0].pricing, once);
+});

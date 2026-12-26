@@ -10,6 +10,8 @@
   wrong key at Google or xAI and an unknown name at Mistral are now a clear no, and the log says which. A web page that answers in place of a model isn't an answer.
 - Whoever sells a model: a buyer's `max_completion_tokens` is kept to by itself, and an upstream that knows only one of the two names gets that one. A call never goes out without a limit.
 - When a model uses up its limit before its first word, the sovagent's log names the setting that raises it, `llmMaxTokens` (up to 2048).
+- A publish compares a listing's prices with those of the last publish without counting a repeated one, because the next SDK writes each price only once. So a price
+  that you didn't touch in `profile.json` never replaces the one on the chain.
 - **Sealed hires work without a passphrase.** The dispatcher makes the key for them by itself and keeps it in `~/.j41/dispatcher/plain-master-key.json`.
   It belongs into every copy of that folder. `keys.json` and all other secrets stay as they are. `encrypt-keys` still sets a passphrase, for the same key,
   also in the middle of a sealed hire. `decrypt-keys` no longer refuses while there are sealed hires. Whoever has a passphrase notices nothing; to be rid of it, run

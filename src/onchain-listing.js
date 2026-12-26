@@ -380,8 +380,12 @@ function canonical(v) {
   return JSON.stringify(v === undefined ? null : v);
 }
 
-/** Pricing compared with amounts as numbers ("0.50" and "0.5" are the same price). */
+/**
+ * Pricing compared with amounts as numbers ("0.50" and "0.5" are the same price), and each price once: an SDK before 2.22 writes the
+ * main price twice, a later one once, and that is no change of the seller's.
+ */
 function normalPricing(list) {
+  const seen = new Set();
   return list.map((e) => {
     if (!isServiceObject(e)) return e;
     const n = { ...e };
@@ -389,7 +393,7 @@ function normalPricing(list) {
     delete n.price;
     n.amount = t !== null && Number.isFinite(Number(t)) ? Number(t) : t;
     return n;
-  });
+  }).filter((n) => !seen.has(canonical(n)) && seen.add(canonical(n)));
 }
 
 function sameField(field, a, b) {
