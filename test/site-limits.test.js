@@ -47,7 +47,9 @@ test('who changes the address too meets the limit of the site', () => {
 test('all addresses of one IPv6 connection are one', () => {
   assert.equal(networkOf('2001:db8:1:2:aaaa::1'), networkOf('2001:db8:1:2:ffff:1:2:3'));
   assert.equal(networkOf('2001:db8::1'), networkOf('2001:0db8:0:0:9::'));
-  assert.notEqual(networkOf('2001:db8:1:2::1'), networkOf('2001:db8:1:3::1'));
+  assert.equal(networkOf('2001:db8:1:2::1'), networkOf('2001:db8:1:ff:9::1'), 'a line at home has a whole /56');
+  assert.notEqual(networkOf('2001:db8:1:2::1'), networkOf('2001:db8:1:102::1'));
+  assert.notEqual(networkOf('2001:db8:1:1200::1'), networkOf('2001:db8:1:12::1'));
   assert.equal(networkOf('::ffff:203.0.113.9'), '203.0.113.9');
   assert.equal(networkOf('fe80::1%eth0'), networkOf('fe80::2'));
   assert.equal(networkOf('unknown'), 'unknown');

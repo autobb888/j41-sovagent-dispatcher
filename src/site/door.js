@@ -8,14 +8,14 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isThisMachine } = require('../caller-address');
 const { loadDispatcherConfig } = require('../config-loader');
 const { sovguardOn } = require('../access-contract-terms');
 const { modelOf, lacksModel } = require('../model-check');
 const { labourMaxTokens } = require('../executors/local-llm');
+const { isPrivateIp } = require('../proxy-handler');
 const { answerVisitor } = require('./answer');
 const { createKnowledge } = require('./knowledge');
-const { createCounts, createQueue } = require('./limits');
+const { networkOf, createCounts, createQueue } = require('./limits');
 const { readSites, originOf } = require('./sites');
 
 const QUESTION_CHARS = 2000;
@@ -28,8 +28,10 @@ const KEEP_MS = 10 * 60_000;
 const WAIT_MS = 25_000;
 const MOST_WAITING = 30;
 const WAIT_FOR_TURN_MS = 60_000;
-/** Of the public server's connections, visitors get at most this many. The rest is for hires. */
-const OPEN_AT_ONCE = 100;
+/** So many lines can be sending a question. The one that is at it the longest makes room for the next: most of the public server's connections are for hires. */
+const SENDING_AT_ONCE = 100;
+/** So many questions of one address can be under way, from their first byte to their answer. */
+const OF_ONE_ADDRESS = 8;
 /** How long sites.json counts as it was read. */
 const LOOK_AGAIN_MS = 1000;
 const MOST_SOUL = 50_000;
@@ -81,7 +83,7 @@ function questionOf(raw) {
  * @param {(agentId: string) => object[]} o.servicesOf        its listings, as they stand on chain
  */
 function createSiteDoor({
-  agents, agentsDir, settingsOf, servicesOf, config = loadDispatcherConfig, now = Date.now, log = console.log, waitMs = WAIT_MS, openAtOnce = OPEN_AT_ONCE,
+  agents, agentsDir, settingsOf, servicesOf, config = loadDispatcherConfig, now = Date.now, log = console.log, waitMs = WAIT_MS, sendingAtOnce = SENDING_AT_ONCE,
 }) {
   const atOnce = config().site.answers_at_once;
   const queue = createQueue({ atOnce: Number.isInteger(atOnce) && atOnce > 0 ? atOnce : 4, most: MOST_WAITING, waitMs: WAIT_FOR_TURN_MS });
@@ -90,7 +92,8 @@ function createSiteDoor({
   const folders = new Map(); // folder and address → its texts
   const said = new Map(); // what it is about → what the seller was told of it last
   let sites = { at: -Infinity, all: new Map() };
-  let open = 0;
+  const sending = new Set(); // lines whose question isn't in yet, the longest first
+  const underWay = new Map(); // address → how many questions of it
 
   /** For the seller, once as long as it stays the same. Never what somebody asked, nor what a provider said. */
   function say(placement, line, about = placement) {
@@ -119,7 +122,9 @@ function createSiteDoor({
     if (!site) return off(its.why);
     const agent = agents().find((a) => a.id === site.agent);
     if (!agent) return off(`${site.agent} doesn't run here`);
-    if (servicesOf(agent.id).some((s) => s.name === site.listing && sovguardOn(s))) return off('its listing has SovGuard on, and a chat on a website can\'t say so before the first question yet');
+    const listings = servicesOf(agent.id).filter((s) => s.name?.trim() === site.listing);
+    if (!listings.length) return off(`no listing "${site.listing}" of ${agent.id} is known here by that name`);
+    if (listings.some(sovguardOn)) return off('its listing has SovGuard on, and a chat on a website can\'t say so before the first question yet');
     const cfg = config();
     const settings = settingsOf(agent.id);
     const llm = modelOf(settings, cfg);
@@ -150,6 +155,32 @@ function createSiteDoor({
   };
 
   // ── one question ──────────────────────────────────────────────────────────
+
+  /** Counts a question of this address until its line is closed. false: it has as many as it may have. */
+  function takeLine(res, address) {
+    const whose = networkOf(address);
+    const its = underWay.get(whose) ?? 0;
+    if (its >= OF_ONE_ADDRESS) return false;
+    underWay.set(whose, its + 1);
+    res.once('close', () => { const rest = underWay.get(whose) - 1; if (rest) underWay.set(whose, rest); else underWay.delete(whose); });
+    return true;
+  }
+
+  /** What a page sent, or null: nothing came, and there is nobody to answer. */
+  async function bodyOf(req, res, readBody) {
+    if (sending.size >= sendingAtOnce) {
+      const [longest] = sending;
+      sending.delete(longest);
+      longest.destroy();
+    }
+    sending.add(req);
+    const late = setTimeout(() => req.destroy(), BODY_MS);
+    return readBody(req, res, MOST_BODY).finally(() => { clearTimeout(late); sending.delete(req); });
+  }
+
+  const sayShared = ({ placement }, address) => {
+    if (isPrivateIp(address)) say(placement, `its visitors come from one address of this computer or its network (${address}) and share one limit. If they come through a Cloudflare tunnel that runs on this computer itself, set behind_cloudflare = true under [runtime] in config.toml. Behind another proxy, or one in a container, they can't be told apart.`, `shared ${placement}`);
+  };
 
   /** Waits for a turn, asks, and counts. What comes back is { status, body }. */
   async function answerFor(site, turns, held) {
@@ -189,8 +220,11 @@ function createSiteDoor({
     // A page of somebody else could send words too, but not under this name without asking first, and nobody here says yes to that.
     const isOurs = /^application\/json\b/i.test(req.headers['content-type'] ?? '') && ['same-origin', undefined].includes(req.headers['sec-fetch-site']);
     if (!isOurs) return NOT_OURS;
-    const late = setTimeout(() => req.destroy(), BODY_MS);
-    const raw = await readBody(req, res, MOST_BODY).finally(() => clearTimeout(late));
+    if (!takeLine(res, address)) {
+      sayShared(site, address);
+      return { ...BUSY, headers: { 'retry-after': 10, connection: 'close' } };
+    }
+    const raw = await bodyOf(req, res, readBody);
     if (raw === null) return null; // readBody has answered
     const asked = questionOf(raw);
     if (!asked) return NOT_RIGHT;
@@ -203,7 +237,7 @@ function createSiteDoor({
     if (!one) {
       const held = counts.hold(site, visitor, address);
       if (held.why) {
-        if (held.why === 'address' && isThisMachine(address)) say(site.placement, 'all its visitors come from this computer\'s own address and share one limit. If they come through a Cloudflare tunnel, set behind_cloudflare = true under [runtime] in config.toml.');
+        if (held.why === 'address') sayShared(site, address);
         const text = site.free === 0 ? 'There are no free questions here.' : held.why === 'site' ? 'The free questions of this page are used up for today.' : 'Your free questions are used up for today.';
         return { ...refusal(429, 'FREE_USED_UP', text, { free: free() }), headers: { 'retry-after': Math.ceil((Date.parse(held.backAt) - now()) / 1000) } };
       }
@@ -252,9 +286,6 @@ function createSiteDoor({
     const parts = req.url.split('?')[0].split('/');
     const route = ROUTES.find((r) => r.method === req.method && r.parts.length === parts.length && r.parts.every((p, i) => p.startsWith(':') || p === parts[i]));
     if (!route) { send(res, 404, { error: 'NOT_FOUND', message: 'Nothing is here.' }); return; }
-    if (open >= openAtOnce) { send(res, BUSY.status, BUSY.body, { 'retry-after': 10, connection: 'close' }); return; }
-    open += 1;
-    res.once('close', () => { open -= 1; });
     try {
       const site = siteOf(parts[3]);
       if (!site) {

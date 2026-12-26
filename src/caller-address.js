@@ -38,4 +38,4 @@ function createCallerAddress({ publicUrl, hasTunnel = () => hasCloudflareTunnel(
   };
 }
 
-module.exports = { createCallerAddress, hasCloudflareTunnel, isThisMachine };
+module.exports = { createCallerAddress, hasCloudflareTunnel };

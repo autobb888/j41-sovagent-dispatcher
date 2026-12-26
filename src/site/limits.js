@@ -11,14 +11,15 @@ const PER_ADDRESS = 4;
 /** A question without an answer is given back, yet it may have cost the seller. So the model is asked at most so many times as often. */
 const TRIES = 3;
 
-/** Whose limit an address counts against: IPv4 its own, IPv6 its /64, for one connection has all 2^64 of them. */
+/** Whose limit an address counts against: IPv4 its own, IPv6 its /56, for a line at home has all of those. */
 function networkOf(address) {
   const v4 = address.replace(/^::ffff:(?=\d+\.)/i, '');
   if (!net.isIPv6(v4)) return v4;
   const one = new URL(`http://[${v4.split('%', 1)[0]}]`).hostname.slice(1, -1); // one spelling of it
   const [head, tail] = one.split('::').map((side) => side.split(':').filter(Boolean));
   const groups = tail ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
-  return `${groups.slice(0, 4).join(':')}::/64`;
+  const [a, b, c, d] = groups.map((g) => parseInt(g, 16));
+  return `${[a, b, c, d & 0xff00].map((g) => g.toString(16)).join(':')}::/56`;
 }
 
 /** The counts of today. A site is { placement, free, freeAll }. */

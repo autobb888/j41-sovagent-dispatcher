@@ -685,6 +685,9 @@ test('webhook mode has the chat on a website where the seller turned it on, for 
   const place = { state: 'on', listing: 'Apples', origin: 'https://shop.example' };
   fs.writeFileSync(path.join(dir, 'sites.json'), JSON.stringify({ v: 1, sites: { 'shop-0002': { ...place, agent: 'agent-1' }, 'shop-0003': { ...place, agent: 'agent-9' } } }));
   r.clock.advance(1_000);
+  r.state.capabilities.set('agent-1', { services: [] });
+  assert.equal((await ask('shop-0002')).status, 404, 'its listings aren\'t read yet');
+  r.state.capabilities.set('agent-1', { services: [{ name: 'Apples' }] });
   assert.equal((await ask('shop-0002')).body.sovagent, r.state.agents[0].identity);
   assert.equal((await ask('shop-0003')).status, 404);
 });

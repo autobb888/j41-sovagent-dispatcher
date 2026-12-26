@@ -118,6 +118,12 @@ test('a listing with SovGuard on has no chat, nor a sovagent without a model of 
     assert.equal(said.length, 1);
     assert.match(said[0], why);
   }
+  for (const services of [[], [{ name: 'Another' }]]) {
+    const { ask, said, model } = await dispatcher(t, { services });
+    for (let i = 0; i < 2; i++) assert.equal((await ask('Hello')).status, 404, 'nobody knows whether SovGuard is on');
+    assert.deepEqual([model.prompts.length, said.length], [0, 1]);
+    assert.match(said[0], /no listing "Questions about apples" of agent-1 is known here/);
+  }
   const other = await dispatcher(t, { services: [{ name: ON.listing }, { name: 'Another', sovguard: true }] });
   assert.equal((await other.ask('Hello')).status, 200);
 });
@@ -213,11 +219,18 @@ test('the free questions run out for a visitor, for an address and for the site;
   assert.equal((await ask('good morning')).status, 200);
 });
 
-test('where all visitors share this computer\'s address, the seller reads how that is changed', async (t) => {
+test('where all visitors share one address of this computer or its network, the seller reads why, once', async (t) => {
+  for (const ip of ['nobody', '172.17.0.1', '::ffff:192.168.1.4']) {
+    const { ask, said, site } = await dispatcher(t, { sites: { [SHOP]: { ...ON, free: 1 } } });
+    const handle = site.handle;
+    if (ip !== 'nobody') site.handle = (req, res, o) => handle(req, res, { ...o, address: ip });
+    for (let i = 0; i < 6; i++) await ask('q', { visitor: `v${i}`, ip: 'nobody' });
+    assert.equal(said.length, 1, ip);
+    assert.match(said[0], /share one limit.*behind_cloudflare = true/);
+  }
   const { ask, said } = await dispatcher(t, { sites: { [SHOP]: { ...ON, free: 1 } } });
-  for (let i = 0; i < 6; i++) await ask('q', { visitor: `v${i}`, ip: 'nobody' });
-  assert.equal(said.length, 1);
-  assert.match(said[0], /behind_cloudflare = true/);
+  for (let i = 0; i < 6; i++) await ask('q', { visitor: `v${i}` });
+  assert.deepEqual(said, [], 'an address out there is one visitor\'s own');
 });
 
 test('a model that fails takes no question away, and the log says only what it was', async (t) => {
@@ -299,15 +312,40 @@ test('40 questions at once: four are answered at a time, thirty wait, the rest i
   assert.equal((await Promise.all(asked)).filter((r) => r.status === 200).length, 34);
 });
 
-test('visitors can\'t take all the connections that hires come over', async (t) => {
-  const { port, call, events } = await dispatcher(t, { openAtOnce: 20 });
-  const slow = Array.from({ length: 40 }, () => new Promise((done) => {
-    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `/j41/site/${SHOP}/ask`, agent: false, headers: { 'content-type': 'application/json', 'content-length': 100 } }, (res) => { res.resume(); done(res.statusCode); req.destroy(); });
-    req.on('error', () => done('cut'));
+/** So many lines that send the beginning of a question and then nothing. What became of each: its status, 'cut', or 'open'. */
+function slowLines(t, port, addresses) {
+  const became = addresses.map(() => 'open');
+  addresses.forEach((ip, i) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `/j41/site/${SHOP}/ask`, agent: false, headers: { 'cf-connecting-ip': ip, 'content-type': 'application/json', 'content-length': 100 } }, (res) => { res.resume(); became[i] = res.statusCode; req.destroy(); });
+    req.on('error', () => { if (became[i] === 'open') became[i] = 'cut'; });
     req.write('{');
-  }));
-  const refused = await Promise.race([Promise.all(slow.map((s, i) => Promise.race([s, new Promise((go) => { setTimeout(go, 1500, 'open'); })]))), new Promise((_, no) => { setTimeout(no, 8000, new Error('stuck')); })]);
-  assert.equal(refused.filter((s) => s === 503).length, 20);
+    t.after(() => req.destroy());
+  });
+  return (what) => became.filter((b) => b === what).length;
+}
+
+test('one address has at most eight questions under way, and shuts nobody else out', async (t) => {
+  const { port, ask, call, events } = await dispatcher(t);
+  const count = slowLines(t, port, Array(100).fill('203.0.113.77'));
+  await eventually(() => count(503) === 92, 'the no to all but eight');
+  assert.equal(count('open'), 8);
+  assert.equal((await ask('Hello', { ip: '203.0.113.77' })).json.error, 'SITE_BUSY');
+  assert.equal((await ask('Hello', { ip: '198.51.100.7' })).status, 200);
+  assert.equal((await call('POST', '/webhook/agent-1', event('job-beside-one-address'))).status, 200);
+  assert.equal(events.length, 1);
+});
+
+test('who has asked and been answered makes room for the next question of that address', async (t) => {
+  const { ask } = await dispatcher(t, { sites: { [SHOP]: { ...ON, free: 100 } } });
+  for (let i = 0; i < 12; i++) assert.equal((await ask(`q${i}`)).status, 200);
+});
+
+test('lines on which no question comes make room for one that does, and leave the connections of hires alone', async (t) => {
+  const { port, ask, call, events } = await dispatcher(t, { sendingAtOnce: 20 });
+  const count = slowLines(t, port, Array.from({ length: 60 }, (_, i) => `198.51.100.${i}`));
+  await eventually(() => count('cut') === 40, 'the end of the lines that were slow the longest');
+  assert.equal(count('open'), 20);
+  assert.equal((await ask('Hello')).status, 200);
   assert.equal((await call('POST', '/webhook/agent-1', event('job-beside-the-slow'))).status, 200);
   assert.equal(events.length, 1);
 });
