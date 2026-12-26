@@ -125,7 +125,8 @@ test('it asks the price, says what is bought, orders once the buyer agrees, and 
 
 test('a description of one\'s own is in the text that is signed, and in the order', async (t) => {
   const world = await setUp(t);
-  await buy(world, RED, { description: 'For the orchard' });
+  const { result } = await buy(world, RED, { description: 'For the orchard' });
+  assert.equal(result.ok, true, JSON.stringify(result));
   const [job] = jobsOf(world);
   assert.deepEqual([job.description, readHire(job.sale.hire.text).description], ['For the orchard', 'For the orchard']);
 });
