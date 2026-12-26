@@ -18,10 +18,10 @@ before(() => {
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 
 /** Runs `npm test` as somebody whose own things are in `home`, on this file, or on one with this content. */
-function npmTest(code, named = path.join(base, 'one.test.js')) {
+function npmTest(code, named = path.join(base, 'one.test.js'), options = []) {
   if (code) fs.writeFileSync(named, `const { it } = require('node:test'); const fs = require('node:fs'); const os = require('node:os'); const { spawnSync } = require('node:child_process');\n${code}`);
   const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(NODE_|J41_)/.test(name)));
-  const r = spawnSync(process.execPath, ['scripts/run-tests.js', named], { cwd: root, encoding: 'utf8',
+  const r = spawnSync(process.execPath, ['scripts/run-tests.js', ...options, named], { cwd: root, encoding: 'utf8',
     env: { ...clean, HOME: home, USERPROFILE: home, npm_config_userconfig: path.join(home, '.npmrc'), XDG_CONFIG_HOME: path.join(home, '.config'), J41_WIF: 'my-own-key', J41_API_URL: 'https://my.example.test' } });
   const line = /SAID (.*)/.exec(r.stdout);
   return { status: r.status, out: r.stdout + r.stderr, said: line && JSON.parse(line[1]) };
@@ -62,6 +62,22 @@ test('a folder means the tests in it, a failed test is a failure, and a file tha
   const { status, out } = npmTest(null, 'test/no-such.test.js');
   assert.equal(status, 2);
   assert.match(out, /There is no test\/no-such\.test\.js/);
+});
+
+test('at most half of the cores have a file at the same time, or as many as you say: many tests start dispatchers of their own', () => {
+  const most = (...options) => {
+    const folder = fs.mkdtempSync(path.join(base, 'many-'));
+    for (let i = 0; i < os.availableParallelism() + 1; i++) {
+      fs.writeFileSync(path.join(folder, `${i}.test.js`), "const at = Date.now(); require('node:test')('waits', async () => { await new Promise((r) => setTimeout(r, 700)); require('node:fs').writeFileSync(__filename + '.took', JSON.stringify([at, Date.now()])); });");
+    }
+    assert.equal(npmTest(null, folder, options).status, 0);
+    const took = fs.readdirSync(folder).filter((f) => f.endsWith('.took')).map((f) => JSON.parse(fs.readFileSync(path.join(folder, f), 'utf8')));
+    assert.equal(took.length, os.availableParallelism() + 1);
+    return Math.max(...took.map(([at]) => took.filter(([from, to]) => from <= at && at < to).length));
+  };
+  const half = Math.max(1, Math.floor(os.availableParallelism() / 2));
+  assert.ok(most() <= half);
+  assert.equal(most('--test-concurrency=1'), 1);
 });
 
 test('npm run lint reads every program, and not only the first one', () => {

@@ -26,7 +26,9 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-test-home-'));
 const FOR_TESTS = /^J41_(SEALED_IMAGE|WIRING_KEEP)$/;
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => FOR_TESTS.test(name) || !/^(J41_|XDG_|npm_)/i.test(name)));
 Object.assign(env, { HOME: home, USERPROFILE: home });
-const tests = spawn(process.execPath, ['--require', './test/helpers/no-network.js', '--test', ...options, ...files], { env, stdio: 'inherit' });
+// Node would start as many files at once as there are cores, less one. Many tests start several dispatchers of their own, and some have a time to keep.
+const atOnce = `--test-concurrency=${Math.max(1, Math.floor(os.availableParallelism() / 2))}`; // one of yours comes after it, and counts
+const tests = spawn(process.execPath, ['--require', './test/helpers/no-network.js', '--test', atOnce, ...options, ...files], { env, stdio: 'inherit' });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => tests.kill(signal));
 tests.on('close', (code) => {
   fs.rmSync(home, { recursive: true, force: true });

@@ -14,7 +14,7 @@ jobs:
   code:
     name: every file can be read, and the wiring
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,7 +26,8 @@ jobs:
       - name: Packages, as the lock file names them
         run: npx --yes yarn@1.22.22 install --frozen-lockfile
       - run: npm run lint
-      - run: npm run test:wiring
+      # One file after the other: some of these measure how long a call takes.
+      - run: npm run test:wiring -- --test-concurrency=1
 
   tests:
     # The suite is long, so eight computers have a part of it each.

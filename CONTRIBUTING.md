@@ -42,7 +42,8 @@ npm run test:wiring                       # several dispatchers that talk to eac
 
 The tests run in an empty home folder that is deleted afterwards. They don't see your own `~/.j41`, your keys or your settings, and they reach no other
 computer: a test that tries to gets an error with the words `isn't this computer`. **Always test like this, never with a bare `node --test`:** that runs
-every file with "test" in its name, in your own home folder. What is in `test/whole` needs Junction41's own server, so you can't run it.
+every file with "test" in its name, in your own home folder. A few tests measure time, and can fail on a busy computer: run such a file again by itself.
+What is in `test/whole` needs Junction41's own server, so you can't run it.
 
 ## Try a changed SDK
 
