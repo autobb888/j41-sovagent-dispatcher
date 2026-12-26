@@ -528,6 +528,7 @@ function createOrchardDoor({
   const quoteCounts = countCache;
   const quoteMisses = createMissLimit({ now });
   const openLimit = createMissLimit({ perWindow: OPEN_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
+  const packageLimit = createMissLimit({ perWindow: require('./skills/serve').PER_MINUTE, now });
   const openBuyerLimit = createMissLimit({ perWindow: OPEN_PER_BUYER_PER_MINUTE, windowMs: QUOTE_WINDOW_MS, now });
 
   /** Every scan of a dataset file (a quote, a price or a paid page) holds one slot of the gate; full is busy. */
@@ -739,6 +740,21 @@ function createOrchardDoor({
       const rec = recordOf(seller, datasetId);
       return rec ? publicDatasetCard({ seller: iAddress, record: rec }) : null;
     },
+    /**
+     * A file of a skill that everybody may have (skills/serve.js), or null: the list of its files, and its package while it is free.
+     * @returns {{path: string, bytes: number}|null}
+     */
+    skillFile(iAddress, id, edition, name) {
+      const seller = sellerOf(iAddress);
+      const rec = seller && recordOf(seller, id);
+      if (!rec || rec.kind !== 'package' || rec.status !== 'active' || rec.edition.number !== edition) return null;
+      if (name === 'package.zip' && rec.free !== true) return null;
+      let copy;
+      try { copy = publishedCopy(seller.agentDir, rec); } catch { return null; } // said there
+      if (!copy) return null;
+      return name === 'package.zip' ? { path: copy.file, bytes: copy.bytes } : { path: copy.list, bytes: fs.statSync(copy.list).size };
+    },
+    admitPackage: (client) => packageLimit.take(client),
     /** Whose webhook secret signs what Junction41 asks this seller, or null when no data agent here has that i-address. */
     agentIdAt(iAddress) {
       const seller = sellerOf(iAddress);
@@ -762,7 +778,7 @@ function createOrchardDoor({
       if (!copy) return { error: 'DATASET_EDITION_CHANGED', message: `Edition ${edition} of this dataset is not on sale any more.` };
       const checked = checkQuestion(question, copy.fields);
       if (!checked.ok) return refused(checked.message);
-      if (copy.kind === 'file' && checked.question.buy === 'rows') return refused('This dataset is sold as one file and has no rows.');
+      if (copy.kind !== 'rows' && checked.question.buy === 'rows') return refused('This dataset is sold as one file and has no rows.');
       const size = checked.question.buy === 'whole' ? { rows: copy.rows, bytes: copy.bytes } : await scanned(() => sizeOfQuestion(copy, checked.question, { start: start !== false }));
       if (size.error || size.counting) return size;
       return { dataset: datasetId, edition, editionSha256: copy.sha256, rows: size.rows, bytes: size.bytes };

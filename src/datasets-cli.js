@@ -29,13 +29,14 @@ const crypto = require('crypto');
 const P = require('./verus-primitives');
 const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
-const { buildCatalog } = require('./dataset-catalog');
+const { buildCatalog, hasPackage } = require('./dataset-catalog');
 const {
   buildEdition, readEdition, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, stillOnSale, editionsRecordPath, checkNewSaltKey, makeSaltKey,
   saltKeyPath, ifThere, toNext, pruneEditions, removeLeftovers, asideName, removeTemporary, sameSource, sourceOf, fieldsHash, catalogTrouble,
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
 const { MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
+const { LIMITS } = require('@junction41/sovagent-sdk/sovskills');
 const {
   readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
 } = require('./onchain-listing');
@@ -45,6 +46,7 @@ const { writeFailureLines } = require('./listing-pause');
 const { NOT_SOLD, soldModes, unsoldModes, soldText } = require('./contract-modes');
 const { printableText } = require('./hire');
 const { reviewSales } = require('./dataset-sale-files');
+const { networkCurrency } = require('./wallet');
 
 const sha256Hex = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -119,6 +121,7 @@ const recordOf = (d, copy) => ({
   datasetId: d.id, title: d.title, description: d.description, kind: d.kind, rows: copy.rows, bytes: copy.bytes, fields: d.fields,
   pricing: d.price, wholePrice: d.wholePrice, contractTerms: d.contractTerms, fileName: d.fileName, mediaType: d.mediaType, status: d.status,
   edition: { number: d.edition, date: copy.date, sha256: copy.sha256, rowsRoot: copy.rowsRoot },
+  ...(d.kind === 'package' && { free: d.free, format: d.format, licence: d.licence, needs: d.needs, filesSha256: copy.filesSha256 }),
 });
 
 /** The catalog's keys, as agent-config.json calls them. */
@@ -139,13 +142,13 @@ function catalogFor(datasets, records) {
 
 const summaryOf = (d, copy) => ({
   id: d.id, file: d.file, kind: d.kind, edition: d.edition, date: copy.date, rows: copy.rows, bytes: copy.bytes, status: d.status,
-  price: d.price, wholePrice: d.wholePrice,
+  price: d.price, wholePrice: d.wholePrice, ...(d.free && { free: true }),
 });
 
 /** A dataset's record as far as it is known before there is a copy: whatever its content, the rest must be right. */
 const recordBefore = (d, size) => recordOf(d, {
   date: '2026-01-01', sha256: '0'.repeat(64),
-  ...(d.kind === 'file' ? { rows: 0, bytes: size } : { rows: 1, bytes: 1, rowsRoot: '0'.repeat(64) }),
+  ...(d.kind === 'rows' ? { rows: 1, bytes: 1, rowsRoot: '0'.repeat(64) } : { rows: 0, bytes: size, filesSha256: '0'.repeat(64) }),
 });
 
 /**
@@ -159,8 +162,9 @@ function limitOf(d) {
       `The dataset "${d.id}" (${d.file}) is too large: a dataset with contract_terms is at most ${MAX_DATASET_BYTES} bytes `
       + `(${MAX_DATASET_BYTES / (1024 * 1024)} MB), what one contract query reads. Remove its contract_terms, or split it. Nothing was published.`) };
   }
-  if (d.wholePrice === undefined) return null;
-  return { maxBytes: MAX_SALE_BYTES, refusal: () => catalogFor([d], [{ ...recordBefore(d, 1), bytes: MAX_SALE_BYTES + 1 }]) };
+  if (d.wholePrice === undefined && d.kind !== 'package') return null;
+  const maxBytes = d.kind === 'package' ? LIMITS.packedBytes : MAX_SALE_BYTES;
+  return { maxBytes, refusal: () => catalogFor([d], [{ ...recordBefore(d, 1), bytes: maxBytes + 1 }]) };
 }
 
 /** What is said of catalog.json or editions.json when it is broken, before a publish makes it again. */
@@ -332,10 +336,10 @@ const DEFAULT_ENTRY_NAME = 'Datasets';
  * use (once, in catalog order, at the first such dataset's price) as accepted currencies. A dataset's price here is its
  * price per row, or the price of the whole when it has no other (`per` says which). `override` ({amount, currency?},
  * from --entry-price/--entry-currency) replaces the primary price; its currency defaults to the first dataset's. null
- * when there is nothing to take a price from (an empty catalog and no override).
- * @returns {{from:string, per?:'row'|'whole', amount:string, currency:string, pricing:Array<{currency, amount}>} | null}
+ * when there is nothing to take a price from (an empty catalog and no override). Where all are free, the entry says 0 in `coin`.
+ * @returns {{from:string, per?:'row'|'whole'|'free', amount:string, currency:string, pricing:Array<{currency, amount}>} | null}
  */
-function entryPricingFor(datasets, override = null) {
+function entryPricingFor(datasets, override = null, coin = null) {
   const list = (Array.isArray(datasets) ? datasets : [])
     .map((d) => ({ id: d.id, per: d.price ? 'row' : 'whole', price: d.price || d.wholePrice })).filter((d) => d.price);
   const byCurrency = [];
@@ -351,6 +355,8 @@ function entryPricingFor(datasets, override = null) {
     primary = { currency: String(currency), amount: String(override.amount) };
     from = 'flags';
   } else {
+    const free = list.length === 0 && coin && (datasets || []).find((d) => d.free);
+    if (free) return { from: free.id, per: 'free', amount: '0', currency: coin, pricing: [{ currency: coin, amount: '0' }] };
     if (list.length === 0) return null;
     primary = { currency: list[0].price.currency, amount: String(list[0].price.amount) };
     from = list[0].id;
@@ -431,7 +437,8 @@ async function ifWrongLine(client, timeoutMs = CHECK_TIMEOUT_MS) {
  * `listingType` is 'dataset' only for an agent known to be a data agent: J41 reads an entry that states no type as the
  * listing's type, and the old SDK serializer wrote no type, so on any other agent an untyped entry is a labour (or
  * other) service and is never taken for the dataset entry. `newRowKey`: a lost row-salt.key is replaced by a new one.
- * `warn` is told, before anything is sent, when Junction41 could not be asked about the catalog.
+ * `warn` is told, before anything is sent, when Junction41 could not be asked about the catalog. `sellerKind`: skill or data, and each
+ * sells only its own.
  */
 async function runDatasetsPublish(options) {
   const { agentDir, agentConfig = null, lockTimeoutMs = DEFAULT_TIMEOUT_MS } = options;
@@ -440,17 +447,32 @@ async function runDatasetsPublish(options) {
   return withPublishLock(agentDir, lockTimeoutMs, () => publishDatasets({ ...options, datasets: declared.datasets }));
 }
 
+/** What a seller of this kind can't have in their catalog, or null: skills are sold by an account of their own. */
+function wrongForKind(datasets, sellerKind) {
+  const wrong = sellerKind && datasets.find((d) => (d.kind === 'package') !== (sellerKind === 'skill'));
+  if (!wrong) return null;
+  return fail('DATASET_WRONG_KIND', wrong.kind === 'package'
+    ? `"${wrong.id}" is a skill, and skills are sold by a sovagent of their own: j41-dispatcher setup <id> <name> --kind skill. Nothing was published.`
+    : `"${wrong.id}" is no skill, and a sovagent of kind skill sells only skills. Sell data with one of kind data. Nothing was published.`);
+}
+
+/** Whether Junction41 reads a catalog with skills. No answer is a no: one that doesn't would take everything in it off sale. */
+const skillsAreThere = (client) => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(client.getBaseUrl?.() ?? client.baseUrl, 'skills-v1');
+
 async function publishDatasets({
-  client, key, verusId, agentDir, datasets,
+  client, key, verusId, agentDir, datasets, sellerKind = null, hasSkills = () => skillsAreThere(client),
   entryName = null, entryPrice = null, listingType = null, newRowKey = false,
   expiryForIdentity, now = () => new Date(), say = () => {}, warn = () => {}, checkTimeoutMs,
 }) {
+  const wrongKind = wrongForKind(datasets, sellerKind);
+  if (wrongKind) return wrongKind;
+  if (hasPackage(datasets) && !await hasSkills()) return fail('SKILLS_NOT_THERE', 'This Junction41 has no skills yet, or didn\'t answer. Nothing was published. Try again later.');
   const local = await copiesAndCatalog({ agentDir, datasets, now, say, newRowKey });
   if (!local.ok) return local;
   const { refused, unasked } = await askJunction41({ client, bytes: local.bytes, withoutFile: local.withoutFile, timeoutMs: checkTimeoutMs });
   if (refused) return refused;
   if (unasked) warn(unasked);
-  const entryPricing = entryPricingFor(local.datasets, entryPrice);
+  const entryPricing = entryPricingFor(local.datasets, entryPrice, networkCurrency(key.network));
   const catalogPath = catalogPathFor(agentDir);
   const { known } = local;
   const isBroken = (file) => known.broken.some((b) => b.file === file);
@@ -494,7 +516,7 @@ async function publishDatasets({
     if (!name) {
       const found = datasetEntryOf(identityData, { listingType });
       if (!found.ok) return found;
-      name = found.name || DEFAULT_ENTRY_NAME;
+      name = found.name || (hasPackage(datasets) ? 'Skills' : DEFAULT_ENTRY_NAME);
     }
     // Used only when no entry has that name (planCatalogWrite never reprices an existing entry).
     const newEntry = entryPricing ? { pricing: entryPricing.pricing } : null;
@@ -681,8 +703,8 @@ function datasetLine(d) {
   return [
     d.id,
     `edition ${d.edition}${d.date ? ` (${d.date})` : ''}`,
-    d.bytes == null ? '' : `${d.kind === 'file' ? 'a file' : `${d.rows} rows`}, ${d.bytes} bytes`,
-    price,
+    d.bytes == null ? '' : `${{ file: 'a file', package: 'a skill' }[d.kind] ?? `${d.rows} rows`}, ${d.bytes} bytes`,
+    d.free ? 'free' : price,
     d.status,
   ].filter(Boolean).join('  ');
 }

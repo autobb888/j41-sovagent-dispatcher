@@ -467,6 +467,9 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
 const { untrusted, untrustedLines, quoted, forOutput, untrustedField } = require('./untrusted.js');
 const {
   parseListingKind,
+  sellsCatalog,
+  KINDS_IN_WORDS,
+  LISTING_KINDS,
   advertisedIdentity,
   listingsCollide,
   listingIdPrefix,
@@ -596,7 +599,7 @@ async function warnIfPlatformDisagrees(client, iAddress, expected) {
 function requireListingKind(raw, fallback = 'agent') {
   const kind = parseListingKind(raw) || (raw == null || raw === '' ? parseListingKind(fallback) : null);
   if (!kind) {
-    console.error('❌ --kind must be agent, compute, data, or model');
+    console.error(`❌ --kind must be ${KINDS_IN_WORDS}`);
     process.exit(1);
   }
   return kind;
@@ -1696,11 +1699,12 @@ program
     console.log('  agent    An AI you hire to do a task');
     console.log('  compute  A GPU / SSH box buyers can rent');
     console.log('  data     A dataset agents can query (you host the bytes)');
-    console.log('  model    Talk to a specific model that is for sale\n');
+    console.log('  model    Talk to a specific model that is for sale');
+    console.log('  skill    A folder with instructions and small scripts that one adds to an AI\n');
     const kindRaw = await ask('Kind', 'agent');
     const kind = parseListingKind(kindRaw);
     if (!kind) {
-      console.error('❌ Kind must be agent, compute, data, or model');
+      console.error(`❌ Kind must be ${KINDS_IN_WORDS}`);
       done();
       process.exit(1);
     }
@@ -1845,6 +1849,9 @@ program
       console.log(`     j41-dispatcher datasets publish ${localId}`);
       console.log('     For a listing that only points to where the data is:');
       console.log(`     j41-dispatcher data-setup ${localId} --website https://...`);
+    } else if (kind === 'skill') {
+      console.log(`\n  2. j41-dispatcher data-setup ${localId} --website https://<dns>   where buyers reach this computer`);
+      console.log(`\n  3. j41-dispatcher skill publish ${localId} <folder>`);
     } else {
       console.log(`\n  2. Start the dispatcher:`);
       console.log(`     j41-dispatcher start`);
@@ -1922,8 +1929,8 @@ program
 // Register command — register an agent identity on-chain
 program
   .command('register <agent-id> <identity-name>')
-  .description('Register a listing identity on J41 (agent | compute | data | model)')
-  .option('--kind <kind>', 'Listing kind: agent | compute | data | model', 'agent')
+  .description(`Register a listing identity on J41 (${LISTING_KINDS.join(' | ')})`)
+  .option('--kind <kind>', `Listing kind: ${LISTING_KINDS.join(' | ')}`, 'agent')
   .option('--finalize', 'Run onboarding finalization after identity registration')
   .option('--interactive', 'Interactive finalize mode (prompts for profile/service)')
   .option('--profile-name <name>', 'Profile display name for headless finalize')
@@ -3394,7 +3401,7 @@ program
 program
   .command('listings')
   .description('List marketplace listings (seller + service ids for hire).')
-  .option('--kind <kind>', 'agent | compute | data | model')
+  .option('--kind <kind>', LISTING_KINDS.join(' | '))
   .option('--service-type <type>', 'agent | gpu-rental | api-endpoint | dataset')
   .option('-q, --query <text>', 'Search')
   .option('--limit <n>', 'Max rows', '100')
@@ -3402,8 +3409,8 @@ program
   .action(async (options) => {
     const { fetchMarketplaceListings } = require('./hire.js');
     if (options.kind && !parseListingKind(options.kind)) {
-      if (options.json) emitBuyerJson({ ok: false, code: 'LISTINGS_KIND', message: '--kind must be agent, compute, data, or model' });
-      else console.error('❌ --kind must be agent, compute, data, or model');
+      if (options.json) emitBuyerJson({ ok: false, code: 'LISTINGS_KIND', message: `--kind must be ${KINDS_IN_WORDS}` });
+      else console.error(`❌ --kind must be ${KINDS_IN_WORDS}`);
       process.exit(1);
     }
     try {
@@ -3416,6 +3423,12 @@ program
       });
       if (options.json) {
         emitBuyerJson({ ...result, ok: true, code: 'LISTINGS' });
+        return;
+      }
+      if (options.kind === 'skill') {
+        const { SKILL_TABLE_HEADER, skillTableLine } = require('./skills/words');
+        console.log(['\n  Skills. Junction41 hasn\'t looked inside and can\'t say that one is safe.\n', SKILL_TABLE_HEADER, ...result.rows.map(skillTableLine), ...(result.rows.length ? [] : ['  (none)']),
+          ...(result.nextCursor ? ['  More skills: narrow the search with -q <text>.'] : []), '\n  Get one: j41-dispatcher skill get <seller> <id>\n'].join('\n'));
         return;
       }
       if (result.browseOnly) {
@@ -6142,7 +6155,7 @@ program
   .command('setup <agent-id> <identity-name>')
   .description('One-command setup: init keys + register on-chain + finalize with profile & service. '
     + '(`j41-dispatcher setup` with no arguments runs the guided setup instead.)')
-  .option('--kind <kind>', 'Listing kind: agent | compute | data | model', 'agent')
+  .option('--kind <kind>', `Listing kind: ${LISTING_KINDS.join(' | ')}`, 'agent')
   .option('--template <name>', 'Use a template (code-review, general-assistant, data-analyst, character-roleplay, workspace-reviewer)')
   .option('--yes', 'Skip the funding pause and register immediately (the address must already hold funds)')
   .option('--profile-name <name>', 'Profile display name')
@@ -6426,6 +6439,9 @@ program
       console.log('        Poll mode (bare start) will not bind the proxy.');
     } else if (doneKind === 'data') {
       console.log(`\n  Next: j41-dispatcher data-setup ${agentId} --website https://...`);
+    } else if (doneKind === 'skill') {
+      console.log(`\n  Next: j41-dispatcher data-setup ${agentId} --website https://<dns>   where buyers reach this computer`);
+      console.log(`        then: j41-dispatcher skill publish ${agentId} <folder>`);
     } else {
       console.log(`\n  Next: j41-dispatcher start`);
     }
@@ -7008,8 +7024,8 @@ datasetsCmd
       process.exit(1);
     }
     // Only a data agent's catalog is served by the door, and only on a data agent is an untyped entry a dataset entry.
-    if (!(keys.kind === 'data' || String(keys.identity || '').toLowerCase().startsWith('pippinapples'))) {
-      console.error(`❌ DATASETS_NOT_DATA_AGENT: ${agentId} is not a data agent (kind ${keys.kind || 'not set'}); its datasets would not be served. Nothing was written.`);
+    if (!(sellsCatalog(keys.kind) || String(keys.identity || '').toLowerCase().startsWith('pippinapples'))) {
+      console.error(`❌ DATASETS_NOT_DATA_AGENT: ${agentId} sells neither data nor skills (kind ${keys.kind || 'not set'}); its datasets would not be served. Nothing was written.`);
       process.exit(1);
     }
     const agent = sessionOf(keys);
@@ -7018,7 +7034,7 @@ datasetsCmd
       await agent.authenticate();
       console.log(await ifWrongLine(agent.client));
       const r = await runDatasetsPublish({
-        client: agent.client, key: keys.key, verusId: keys.iAddress, agentDir,
+        client: agent.client, key: keys.key, verusId: keys.iAddress, agentDir, sellerKind: keys.kind === 'skill' ? 'skill' : 'data',
         entryName: options.entry || null, entryPrice, listingType: 'dataset', expiryForIdentity,
         // Without a new key the preview above has said it all, and made the copies.
         newRowKey, say: newRowKey ? console.log : undefined, warn: (line) => console.warn(`⚠️  ${line}`),
@@ -7079,7 +7095,7 @@ datasetsCmd
         const why = `login failed: ${e.message}`;
         client = { getIdentityRaw: async () => { throw new Error(why); }, getMyDatasetCatalog: async () => { throw new Error(why); } };
       }
-      const isData = keys.kind === 'data' || String(keys.identity || '').toLowerCase().startsWith('pippinapples');
+      const isData = sellsCatalog(keys.kind) || String(keys.identity || '').toLowerCase().startsWith('pippinapples');
       const r = await runDatasetsList({ client, agentDir, listingType: isData ? 'dataset' : null });
       for (const line of datasetsListLines(r, { agentId })) console.log(line);
     } finally {
@@ -8940,7 +8956,7 @@ program
         datasetSecret = crypto.randomBytes(32);
         fs.writeFileSync(tokenKeyPath, datasetSecret, { mode: 0o600 });
       }
-      const isDataAgent = (a) => a.kind === 'data' || String(a.identity || '').toLowerCase().startsWith('pippinapples');
+      const isDataAgent = (a) => sellsCatalog(a.kind) || String(a.identity || '').toLowerCase().startsWith('pippinapples');
       setOrchardDoor(createOrchardDoor({
         // 2B Task 3: the dispatcher's one scan gate, shared with every data contract's queries.
         scanGate: datasetReadersOf(state).scanGate,
@@ -16481,7 +16497,7 @@ async function pollForJobs(state) {
             if (fullJob?.jobHash && fullJob?.buyerVerusId) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
-              if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
+              if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
                 if (heldAsReadable(state, agentInfo, fullJob)) continue;
                 if (!(await modelAllowsAccept(state, agentInfo, job.id))) continue;
               }
@@ -16608,7 +16624,7 @@ async function pollForJobs(state) {
         if (!_quietRetry) console.log(`📥 New job: ${job.id} (${job.amount} ${job.currency})`);
 
         const _startSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
-        if (isDatasetJob(job) || agentInfo.kind === 'data') {
+        if (isDatasetJob(job) || sellsCatalog(agentInfo.kind)) {
           const delivered = await deliverDatasetNotice(state, agent, agentInfo, job);
           if (delivered === 'delivered' || delivered === 'already') {
             state.seen.set(job.id, Date.now());
@@ -17640,7 +17656,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
-          if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && agentInfo.kind !== 'data' && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
+          if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
             if (heldAsReadable(state, agentInfo, fullJob)) return;
             if (!(await modelAllowsAccept(state, agentInfo, jobId))) return;
           }
@@ -19371,7 +19387,7 @@ function withExecutorEnv(env, agentInfo) {
 
 /** Why a job container couldn't serve this sovagent's hires, or null. */
 function whyNoContainer(agentInfo) {
-  if (RUNTIME !== 'docker' || agentInfo.kind === 'data') return null;
+  if (RUNTIME !== 'docker' || sellsCatalog(agentInfo.kind)) return null;
   const env = buildContainerEnv({ id: 'check' }, agentInfo, loadAgentConfig(agentInfo.id), '', '', '');
   return whyNotInContainer(withExecutorEnv(env, agentInfo));
 }
@@ -21628,7 +21644,7 @@ async function mainMenu() {
       return;
     }
 
-    const kindRaw = await ask('  Kind (agent | compute | data | model) [agent]: ');
+    const kindRaw = await ask(`  Kind (${LISTING_KINDS.join(' | ')}) [agent]: `);
     const kind = parseListingKind(kindRaw || 'agent');
     if (!kind) { console.error('  Kind must be agent, compute, or data\n'); return; }
     const name = await ask(`  Identity name (without parent — becomes ${advertisedIdentity('<name>', kind)}): `);
@@ -23120,6 +23136,10 @@ program
       process.exit(1);
     }
   });
+
+require('./skills/command').registerSkillCommands(program, {
+  dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, network: J41_NETWORK, writeCost: WRITE_COST, unlock: ensureKeystoreUnlockedIfEncrypted, loadAgentKeys, sessionOf, expiryForIdentity,
+});
 
 // What the programs bought through the local door (src/door/), from the running dispatcher.
 program

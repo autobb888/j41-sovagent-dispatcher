@@ -5,7 +5,7 @@
  */
 
 const path = require('path');
-const { parseListingKind, kindFromIdentityName } = require('./listing-kind');
+const { parseListingKind, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
 const { httpUrlString } = require('./buyer-browse');
 const { MEDIA_TYPES } = require('@junction41/sovagent-sdk/sovdata');
 const { descriptionHasEphemeralUrl, blockedDataHost, refuseDataListingDescriptions } = require('./listing-description');
@@ -15,10 +15,11 @@ const { descriptionHasEphemeralUrl, blockedDataHost, refuseDataListingDescriptio
 // A data agent declares its datasets in its own agent-config.json (the file data-setup writes), as `datasets`:
 //   [{ id, file, title, description, edition, fields: [{name, type, values?}], price? and/or whole_price?:
 //      {currency, amount}, contract_terms?, status? ('active' | 'retired', default active),
-//      kind? ('rows' | 'file', default rows), file_name?, media_type? }]
+//      kind? ('rows' | 'file' | 'package', default rows), file_name?, media_type?, and of a package: format, licence, needs, free? }]
 // `file` is relative to the agent's directory or absolute. For rows it is a JSON document ({"items": [...]} or a list)
 // or one JSON object per line; `price` is per row. A dataset of kind `file` is sold as it is: it has a whole_price, a
-// file_name and a media_type, and no price and no fields.
+// file_name and a media_type, and no price and no fields. A `package` is a skill: a zip, with a whole_price or `free: true`. `skill publish`
+// makes the zip and writes the entry.
 // `edition` is a number the seller raises whenever the file or the fields change. `datasets publish` makes a copy of
 // each edition (dataset-editions.js) and the catalog from the copies; the door serves the copies, never `file`.
 
@@ -88,7 +89,7 @@ function readDatasetsConfig(agentConfig, agentDir) {
     if (d.description !== undefined && typeof d.description !== 'string') return datasetsRefusal(`"${d.id}".description must be text.`);
     if (d.fields !== undefined && !Array.isArray(d.fields)) return datasetsRefusal(`"${d.id}".fields must be a list.`);
     const kind = d.kind === undefined ? 'rows' : d.kind;
-    if (kind !== 'rows' && kind !== 'file') return datasetsRefusal(`"${d.id}".kind must be rows or file.`);
+    if (!['rows', 'file', 'package'].includes(kind)) return datasetsRefusal(`"${d.id}".kind must be rows, file or package.`);
     if (d.edition === undefined) {
       return datasetsRefusal(`"${d.id}" has no edition number. Add "edition": 1 to it, and raise the number each time its file changes.`, 'DATASET_EDITION_REQUIRED');
     }
@@ -99,7 +100,7 @@ function readDatasetsConfig(agentConfig, agentDir) {
     const price = readPrice(d, 'price');
     const wholePrice = readPrice(d, 'whole_price');
     if (price.refusal || wholePrice.refusal) return price.refusal || wholePrice.refusal;
-    if (!price.price && !wholePrice.price) {
+    if (!price.price && !wholePrice.price && !(kind === 'package' && d.free === true)) {
       return datasetsRefusal(`"${d.id}" needs a price: "price" for a row, "whole_price" for all of it, or both, each {"currency": "...", "amount": "0.0001"}.`);
     }
     if (d.status !== undefined && !DATASET_STATUSES.has(d.status)) return datasetsRefusal(`"${d.id}".status must be active or retired.`);
@@ -118,6 +119,12 @@ function readDatasetsConfig(agentConfig, agentDir) {
     if (d.file_name !== undefined) record.fileName = d.file_name;
     if (d.media_type !== undefined) record.mediaType = d.media_type;
     if (d.contract_terms !== undefined) record.contractTerms = d.contract_terms;
+    if (kind === 'package') {
+      const { free, format, licence, needs, file_name: fileName = `${d.id}.zip` } = d;
+      const said = require('@junction41/sovagent-sdk/sovskills').checkNeeds(needs); // what a skill needs is said in full, or it can't be sold
+      if (!said.ok) return datasetsRefusal(`"${d.id}".needs: ${said.message}`, 'SKILL_NEEDS');
+      Object.assign(record, { format, licence, needs: said.needs, fileName, mediaType: 'application/zip', ...(free !== undefined && { free }) });
+    }
     out.push(record);
   }
   return { ok: true, declared: true, datasets: out };
@@ -137,9 +144,9 @@ function fail(code, message) {
 
 function assertDataSetupAllowed({ kind, identity, agentConfig } = {}) {
   const k = parseListingKind(kind) || kindFromIdentityName(identity) || kind;
-  if (k !== 'data') {
+  if (!sellsCatalog(k)) {
     throw fail('DATA_SETUP_WRONG_KIND',
-      'DATA_SETUP_WRONG_KIND: data-setup is for kind=data listings only');
+      'DATA_SETUP_WRONG_KIND: data-setup is for kind=data and kind=skill listings only');
   }
   const cfg = agentConfig && typeof agentConfig === 'object' ? agentConfig : {};
   if (cfg.apiEndpointUrl || cfg.serviceType === 'gpu-rental') {
@@ -267,7 +274,8 @@ function assertDataSetupDescription({ kind, identity, description } = {}) {
   if (err) throw err;
 }
 
-function dataSetupNextLines(identity, { localOnly, agentId } = {}) {
+function dataSetupNextLines(identity, { localOnly, agentId, kind } = {}) {
+  if (kind === 'skill' && !localOnly) return ['Next: j41-dispatcher skill publish <agent-id> <folder>'];
   if (localOnly) {
     const id = agentId || '<agent-id>';
     return [
@@ -293,7 +301,7 @@ function planDataSetup({ keys, agentConfig, website, networkEndpoints, descripti
     parsed,
     agentConfig: applyDataAgentConfig(agentConfig, parsed),
     fieldsToUpdate: buildDataVdxfFields({ ...parsed, description }),
-    nextLines: dataSetupNextLines(identity),
+    nextLines: dataSetupNextLines(identity, { kind }),
   };
 }
 

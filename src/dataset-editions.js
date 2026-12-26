@@ -5,7 +5,7 @@
  * the catalog names.
  *
  *   <agentDir>/datasets/editions/<datasetId>/<number>/
- *     rows.jsonl   one row a line, or file.bin, the file as it is
+ *     rows.jsonl   one row a line, or file.bin, the file as it is; of a skill's package also files.json, the list of what is in it
  *     tree.bin     the tree over the rows (sovdata mmr: every layer, the rows' own first); not for 0 rows or over 2,000,000
  *     meta.json    what was copied, from where, and the hashes
  *   <agentDir>/datasets/row-salt.key   32 random bytes, made once. Each row's salt comes from it. If it is lost, nobody
@@ -24,6 +24,7 @@ const { hashes, treeHashes } = require('./sovdata-hashes');
 const { validateCatalog } = require('./dataset-catalog');
 const { catalogPathFor, DATASET_ID_RE, RESERVED_DATASET_IDS } = require('./data-setup');
 const { isMissing, ifThere } = require('./disk-files');
+const { factsHash, openPackage } = require('./skills/package');
 
 const HASH_BYTES = 32;
 /** A JSON document is read whole, so it has a limit. A file of lines has none. */
@@ -395,6 +396,14 @@ async function copyFile({ source, dir, maxBytes }) {
   return { rows: 0, bytes, sha256: sha.digest('hex') };
 }
 
+/** Looks into the copy of a skill's package as its buyers do, and writes the list of its files beside it. Its fingerprint. */
+function listOfPackage(dir, { id, format }) {
+  const open = openPackage(fs.readFileSync(path.join(dir, 'file.bin')), { format });
+  if (!open.ok) refuse('DATASET_SKILL_REFUSED', `The skill "${id}": ${open.message}`);
+  fs.writeFileSync(path.join(dir, 'files.json'), open.list.text, { mode: 0o600 });
+  return open.list.sha256;
+}
+
 async function hashFile(file) {
   const sha = crypto.createHash('sha256');
   const fd = fs.openSync(file, 'r');
@@ -514,7 +523,7 @@ function whatIsPublished(agentDir, { withoutBroken = false } = {}) {
 
 const editionOf = (record) => ({
   number: record.edition.number, date: record.edition.date, kind: record.kind, sha256: record.edition.sha256,
-  rowsRoot: record.edition.rowsRoot, fieldsSha256: fieldsHash(record.fields),
+  rowsRoot: record.edition.rowsRoot, fieldsSha256: fieldsHash(record.fields), ...(record.kind === 'package' && { factsSha256: factsHash(record) }),
 });
 
 /**
@@ -628,7 +637,7 @@ const sizeOf = (file) => {
  * The copy of an edition, or null when it is missing or clearly damaged. Throws when that can't be said. Only names and
  * sizes are looked at: this runs for each question to the door.
  * @returns {null|{v, datasetId, number, date, kind, sha256, rowsRoot?, treeSha256?, rows, bytes, fields, source, at, dir,
- *   rowsFile?, file?, tree?}} `rowsFile` and `tree` for rows, `file` for a file
+ *   rowsFile?, file?, tree?, list?}} `rowsFile` and `tree` for rows, `file` for a file, and `file` and `list` for a skill's package
  */
 function readEdition(agentDir, datasetId, number) {
   if (!isDatasetId(datasetId) || !isNumber(number)) return null;
@@ -638,6 +647,10 @@ function readEdition(agentDir, datasetId, number) {
   if (meta.kind === 'file') {
     const file = path.join(dir, 'file.bin');
     return sizeOf(file) === meta.bytes ? { ...meta, dir, file } : null;
+  }
+  if (meta.kind === 'package') {
+    const [file, list] = ['file.bin', 'files.json'].map((name) => path.join(dir, name));
+    return sizeOf(file) === meta.bytes && sizeOf(list) > 0 ? { ...meta, dir, file, list } : null;
   }
   const rowsFile = path.join(dir, 'rows.jsonl');
   if (meta.kind !== 'rows' || sizeOf(rowsFile) !== meta.bytes) return null;
@@ -717,6 +730,7 @@ async function scanRows(rowsFile, match, visit, { log = console.error } = {}) {
 /** Every byte of a copy against its hashes, and the key against its first row. */
 async function isWhole(copy, key) {
   if (await hashFile(copy.rowsFile || copy.file) !== copy.sha256) return false;
+  if (copy.list && await hashFile(copy.list) !== copy.filesSha256) return false;
   if (!copy.tree) return true;
   if (await hashFile(copy.tree) !== copy.treeSha256) return false;
   for await (const line of linesOf(copy.rowsFile)) {
@@ -763,7 +777,7 @@ function copyWithoutFile(agentDir, { id, edition, status }, last, file) {
  * @param {number} [o.maxBytes] - a copy with more stops there, with .code DATASET_COPY_LIMIT; one that is there already is returned
  * @returns {Promise<object>} what readEdition gives
  * @throws {Error} with .code: DATASET_FILE_MISSING, _FILE_UNREADABLE, _FILE_CHANGED, _LINE_UNREADABLE, _EDITION_LOWER,
- *   _EDITION_CHANGED_FILE, and those of saltKeyFor
+ *   _EDITION_CHANGED_FILE, _SKILL_REFUSED, and those of saltKeyFor
  */
 async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now = () => new Date(), published = publishedEditions(agentDir), maxBytes }) {
   const { id, kind, edition: number, fields } = dataset;
@@ -778,6 +792,9 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
     refuse('DATASET_EDITION_CHANGED_FILE', `The ${same.kind !== kind ? 'kind' : 'fields'} of "${id}" changed since edition ${number} was published. ${useNext}`);
   }
   const at = now().toISOString();
+  if (same && same.factsSha256 !== (kind === 'package' ? factsHash(dataset) : undefined)) {
+    refuse('DATASET_EDITION_CHANGED_FILE', `What "${id}" says of its needs, its licence or its format changed since edition ${number} was published. ${useNext}`);
+  }
   const finished = { fields, date: same ? same.date : at.slice(0, 10) };
 
   let fd;
@@ -800,7 +817,7 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
       if (!source) throw e;
     }
     const use = () => {
-      const { dir, rowsFile, file, tree, ...meta } = there;
+      const { dir, rowsFile, file, tree, list, ...meta } = there;
       const next = { ...meta, ...finished, source: source || meta.source, at: same ? meta.at : at };
       if (JSON.stringify({ ...next, at: meta.at }) !== JSON.stringify(meta)) writeMeta(dir, next);
       return readEdition(agentDir, id, number);
@@ -814,7 +831,7 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
     temp = path.join(editionsDir(agentDir), `.tmp-${id}-${number}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
     fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
     const h = await treeHashes();
-    const copied = kind === 'file'
+    const copied = kind !== 'rows'
       ? await copyFile({ source: { fd }, dir: temp, maxBytes })
       : await copyRows({ source: { id, file: sourceFile, fd, size: st.size }, dir: temp, number, key, h, maxBytes });
     if (!sameSource(sourceOf(sourceFile, fs.fstatSync(fd)), source)) {
@@ -825,6 +842,7 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
     }
     if (usable && copied.sha256 === there.sha256) return use();
 
+    if (kind === 'package') copied.filesSha256 = listOfPackage(temp, dataset);
     const treeFile = path.join(temp, 'tree.bin');
     if (kind === 'rows' && copied.rows >= 1 && copied.rows <= MAX_ROOT_ROWS) {
       addLayers(treeFile, copied.rows, h);

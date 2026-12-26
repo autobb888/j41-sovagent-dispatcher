@@ -7,7 +7,7 @@
  */
 
 const net = require('net');
-const { parseListingKind, kindFromIdentityName } = require('./listing-kind');
+const { parseListingKind, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
 
 function descriptionHasEphemeralUrl(text) {
   const s = String(text || '');
@@ -59,7 +59,7 @@ function refuseDataListingUrls({ kind, identity, urls } = {}) {
 }
 
 function isDataListing(kind, identity) {
-  if (parseListingKind(kind) === 'data') return true;
+  if (sellsCatalog(parseListingKind(kind))) return true;
   return kindFromIdentityName(identity) === 'data';
 }
 
