@@ -97,9 +97,9 @@ test('every canary release outcome is logged, success or failure', () => {
 
 test('canary registration failure is reported as a security-posture warning', () => {
   // "non-fatal" is true for execution and misleading for security: it means this
-  // job runs unwatched by SovGuard.
+  // job runs unwatched by Junction41.
   assert.ok(
-    /SovGuard-side leak detection is DISABLED/.test(CODE),
+    /its leak detection is DISABLED for this job/.test(CODE),
     'registration failure must say leak detection is disabled for the job',
   );
 });
