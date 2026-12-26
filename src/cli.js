@@ -17268,7 +17268,8 @@ function agentContractWallet(state, agentInfo) {
 
 /** What needs the owner, sales and refunds, for `attention`, `sales`, `refunds list --json` and the menu (src/lists). */
 function listRoutesOf(state) {
-  const { createLists, listRoutes } = require('./lists');
+  const { createLists } = require('./lists');
+  const { listRoutes } = require('./lists/routes');
   const running = require('./lists/running').createRunning({ state, sessionOf: (agentInfo) => getAgentSession(state, agentInfo) });
   return listRoutes(createLists({ dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, running }));
 }

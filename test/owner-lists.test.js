@@ -7,8 +7,9 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createLists, listRoutes } = require('../src/lists');
+const { createLists } = require('../src/lists');
 const { ask, runListCommand } = require('../src/lists/command');
+const { listRoutes } = require('../src/lists/routes');
 const { createRunning } = require('../src/lists/running');
 const { createListScreens, countAttention } = require('../src/tui/list-screens');
 

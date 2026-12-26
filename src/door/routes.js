@@ -134,7 +134,7 @@ function doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identit
     return (p) => state === null || (state === 'open' ? !isOver(p.state) : p.state === state);
   };
 
-  const step = (name, run) => ({ method: 'POST', path: `/v1/harness/purchases/:id/${name}`, handler: guard(async (ctx) => show(await run(mine(ctx), ctx.body ?? {}))) });
+  const step = (run) => guard(async (ctx) => show(await run(mine(ctx), ctx.body ?? {})));
 
   const routes = [
     {
@@ -181,19 +181,23 @@ function doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identit
         return { data: await program.say(p, ctx.body.messageKey, wordsOf(ctx.body)) };
       }),
     },
-    step('answer', (p, body) => {
-      if (typeof body.askId !== 'string' || typeof body.yes !== 'boolean') throw callError('bad_request', 'askId is one of asks, and yes is true or false');
-      return program.answer(p, body.askId, body.yes);
-    }),
-    step('accept', (p) => program.accept(p)),
-    step('send-back', (p, body) => program.sendBack(p, wordsOf(body))),
-    step('dispute', (p, body) => program.dispute(p, wordsOf(body), body)),
-    step('withdraw', (p) => program.withdraw(p)),
-    step('cancel', (p) => program.cancel(p)),
-    step('review', (p, body) => {
-      if (!Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) throw callError('bad_request', 'rating is a whole number from 1 to 5');
-      return program.review(p, { rating: body.rating, ...(body.text === undefined ? {} : { text: wordsOf(body) }) });
-    }),
+    {
+      method: 'POST', path: '/v1/harness/purchases/:id/answer', handler: step((p, body) => {
+        if (typeof body.askId !== 'string' || typeof body.yes !== 'boolean') throw callError('bad_request', 'askId is one of asks, and yes is true or false');
+        return program.answer(p, body.askId, body.yes);
+      }),
+    },
+    { method: 'POST', path: '/v1/harness/purchases/:id/accept', handler: step((p) => program.accept(p)) },
+    { method: 'POST', path: '/v1/harness/purchases/:id/send-back', handler: step((p, body) => program.sendBack(p, wordsOf(body))) },
+    { method: 'POST', path: '/v1/harness/purchases/:id/dispute', handler: step((p, body) => program.dispute(p, wordsOf(body), body)) },
+    { method: 'POST', path: '/v1/harness/purchases/:id/withdraw', handler: step((p) => program.withdraw(p)) },
+    { method: 'POST', path: '/v1/harness/purchases/:id/cancel', handler: step((p) => program.cancel(p)) },
+    {
+      method: 'POST', path: '/v1/harness/purchases/:id/review', handler: step((p, body) => {
+        if (!Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) throw callError('bad_request', 'rating is a whole number from 1 to 5');
+        return program.review(p, { rating: body.rating, ...(body.text === undefined ? {} : { text: wordsOf(body) }) });
+      }),
+    },
     ...(door.rows ? [{
       method: 'GET', path: '/v1/harness/purchases/:id/rows', handler: guard(async (ctx) => { sendRows(ctx.res, await door.rows(mine(ctx), { offset: numberOf(ctx.url, 'offset', { or: 0 }), limit: numberOf(ctx.url, 'limit', { least: 1, or: undefined }) })); return undefined; }),
     }] : []),

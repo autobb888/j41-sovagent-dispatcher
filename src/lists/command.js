@@ -7,11 +7,17 @@ const { createLists } = require('./index');
 const u = (v, most = 80) => untrusted(v == null ? '-' : String(v), most);
 const minute = (at) => (at ? `${String(at).slice(0, 16).replace('T', ' ')} UTC` : null);
 
+const FROM_RUNNING = {
+  attention: (controlCall, o) => controlCall('GET', '/v1/owner/attention', null, o),
+  sales: (controlCall, o, query) => controlCall('GET', `/v1/owner/sales?${query}`, null, o),
+  refunds: (controlCall, o, query) => controlCall('GET', `/v1/owner/refunds?${query}`, null, o),
+};
+
 /** One list. It comes from the files where nothing answers, or where an older version is still running. */
 async function ask(name, wishes = {}, { dir, port, call = controlCall }) {
   const query = new URLSearchParams(Object.entries(wishes).filter(([, v]) => v !== undefined && v !== false && v !== null).map(([k, v]) => [k, String(v)])).toString();
   try {
-    return await call('GET', `/v1/owner/${name}${query ? `?${query}` : ''}`, null, { port });
+    return await FROM_RUNNING[name](call, { port }, query);
   } catch (e) {
     if (e.status === 400) throw new Error(e.message.replace(/^400: /, ''));
     const whyNot = e.status === 404 ? 'the dispatcher that runs is an older version: start it again' : !e.status ? 'the dispatcher isn\'t running' : `the dispatcher said ${u(e.message, 200)}`;
