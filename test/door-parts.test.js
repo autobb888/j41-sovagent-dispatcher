@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createBook, idOf } = require('../src/door/book');
+const { door } = require('../src/junction41-rules');
 const codes = require('../src/door/codes');
 const { createFiles, KEEP_MS } = require('../src/door/files');
 const { createDoor } = require('../src/door');
@@ -131,13 +132,13 @@ test('two purchases at the same moment, and money for one of them today: the own
   const buylists = createBuyLists({ dir });
   buylists.put('h1', [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '1', dailyCap: '1.5' }]);
   const offer = { price: '1', fee: '0', total: '1.00000000', currency: 'VRSCTEST', sealed: true, terms: null, edition: null };
-  const door = createDoor({
+  const it = createDoor({
     dir, buylists, ruleSpend: createRuleSpend({ dir }), registry: null, buyerAgentOf: () => 'one', harnessRevoked: () => false, audit: () => {}, emit: () => {}, tools: {}, payMore: null, paymentOnFile: null,
     makeData: () => ({ offer: async () => offer, steps: { buy: async () => ({}) } }),
   });
-  t.after(() => door.stop());
+  t.after(() => it.stop());
   const wish = (key) => ({ idempotencyKey: key, kind: 'data', seller: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', listingId: 'l', datasetId: 'd', whole: true, maxTotal: '1' });
-  const both = await Promise.all([door.place('h1', wish('a')), door.place('h1', wish('b'))]);
+  const both = await Promise.all([it.place('h1', wish('a')), it.place('h1', wish('b'))]);
   assert.deepEqual(both.map((p) => [p.state, p.reason, p.taken.length]), [['placed', null, 1], ['pending_approval', 'daily_cap', 0]]);
 });
 
@@ -170,11 +171,10 @@ test('a step that fails is tried again, later each time; two purchases of one so
   assert.equal(book.get(d.id).todo, 'buy', 'nothing is paid while it stops');
 });
 
-test('docs/local-door.md has each word of the door, and no other', () => {
+test('docs/local-door.md has each word of the door with its sentence in the rules, and no other', () => {
   const page = fs.readFileSync(path.join(__dirname, '..', 'docs', 'local-door.md'), 'utf8');
-  const wordsOf = (title) => [...page.split(`\n## ${title}\n`)[1].split('\n## ')[0].matchAll(/^\| `([a-z0-9_]+)` \|/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(wordsOf('States'), [...codes.OPEN, ...codes.ENDS].sort());
-  assert.deepEqual(wordsOf('Reasons'), [...codes.REASONS].sort());
-  assert.deepEqual(wordsOf('Codes of a call'), Object.keys(codes.CALL_CODES).sort());
-  for (const [code, http] of Object.entries(codes.CALL_CODES)) assert.ok(page.includes(`| \`${code}\` | ${http} |`), code);
+  const linesOf = (title) => page.split(`\n## ${title}\n`)[1].split('\n## ')[0].split('\n').filter((l) => l.startsWith('| `'));
+  assert.deepEqual(linesOf('States'), Object.entries(door.states).map(([name, { what }]) => `| \`${name}\` | ${what} |`));
+  assert.deepEqual(linesOf('Reasons'), Object.entries(door.reasons).map(([name, what]) => `| \`${name}\` | ${what} |`));
+  assert.deepEqual(linesOf('Codes of a call'), Object.entries(door.callCodes).map(([name, { status, what }]) => `| \`${name}\` | ${status} | ${what} |`));
 });

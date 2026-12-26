@@ -11,16 +11,16 @@ const spent = (x) => [x.j41.jobs.size, x.broadcasts.length];
 test('without a rule the owner is asked, with the seller\'s words, the warning and what the program wrote; yes with a rule buys the next one at once', async (t) => {
   const x = await createDoorScene(t, { rules: [] });
   const warning = [{ kind: 'refund_open', times: 1, last: '2026-12-01', text: 'This seller owes a refund since 1 December.' }];
-  x.listing = { warning, sessionParams: { resolutionWindow: 90 } };
+  x.listing = { warning, sessionParams: { resolutionWindow: 6000, refundPolicy: { policy: 'fixed', percent: 50 } } };
   await x.open();
   const price = await x.does('POST /v1/harness/purchases/price', x.wish('a'));
-  assert.deepEqual([price.needsYes, price.reason, price.warning, price.terms.complainMinutes, price.terms.judge], [true, 'no_rule', warning, 90, 'nobody']);
+  assert.deepEqual([price.needsYes, price.reason, price.warning, price.terms.complainMinutes, price.terms.judge], [true, 'no_rule', warning, 60, null]);
 
   const asked = await x.does('POST /v1/harness/purchases', x.wish('a', { purpose: 'for <b>Marta</b>' }));
   assert.deepEqual([asked.state, asked.reason, asked.next, asked.warning], ['pending_approval', 'no_rule', ['cancel'], warning]);
   assert.deepEqual(spent(x), [0, 0]);
   const [e] = (await x.owner('GET /v1/owner/approvals')).data;
-  assert.deepEqual([e.id, e.type, e.price.total, e.maxTotal, e.sealed, e.readableBy, e.warning, e.purpose, e.text], [asked.id, 'purchase', '1.05000000', '2.00000000', true, null, warning, 'for &lt;b&gt;Marta&lt;/b&gt;', x.wish('a').text]);
+  assert.deepEqual([e.id, e.type, e.price.total, e.maxTotal, e.sealed, e.readers, e.warning, e.purpose, e.text], [asked.id, 'purchase', '1.05000000', '2.00000000', true, ['No server of Junction41 can read this hire'], warning, 'for &lt;b&gt;Marta&lt;/b&gt;', x.wish('a').text]);
 
   assert.equal((await x.call(`POST /v1/owner/approvals/${asked.id}/approve`)).status, 403, 'a program can\'t say yes to itself');
   assert.equal((await x.owner(`POST /v1/owner/approvals/${asked.id}/approve`, { addRule: true })).status, 200);
@@ -48,7 +48,7 @@ test('what can\'t be bought is refused before anything is ordered, and says why'
   x.listing = { hireable: false, hireBlockedReason: 'OFFLINE' };
   assert.deepEqual(await is('off'), ['refused', 'seller_unavailable']);
   x.listing = { acceptedCurrencies: [], price: 1, currency: 'EURtest' };
-  assert.deepEqual(await is('euro'), ['refused', 'kind_not_available']);
+  assert.deepEqual(await is('euro'), ['refused', 'currency_not_taken']);
   x.listing = { serviceType: 'gpu-rental' };
   assert.deepEqual(await is('gpu'), ['refused', 'kind_not_available']);
   x.listing = {};

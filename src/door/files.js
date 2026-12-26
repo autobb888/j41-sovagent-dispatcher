@@ -5,9 +5,10 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { keptFor } = require('../junction41-rules');
 const { callError, isOver } = require('./codes');
 
-const KEEP_MS = 90 * 24 * 3600_000;
+const KEEP_MS = keptFor();
 
 /** @param {{book: object, now?: () => number}} o */
 function createFiles({ book, now = Date.now }) {

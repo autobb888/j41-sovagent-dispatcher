@@ -6,15 +6,15 @@
 const fs = require('node:fs');
 const { harnessOf } = require('../harness-api');
 const { ONCE, sats } = require('../harness-buylist');
+const { doorNumber, lengthOf } = require('../junction41-rules');
 const { listingPriceIn } = require('../listing-price');
 const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
-const { readersOfPurchase } = require('./terms');
+const { readersOfPurchase, sovguardOf } = require('./terms');
 
-const WAIT_MAX_S = 25;
-const PAGE = 50;
-const MESSAGE_KEY = /^[A-Za-z0-9._:-]{1,100}$/;
-const WORDS_MAX = 20_000;
+const WAIT_MAX_S = doorNumber('wait');
+const PAGE = doorNumber('page');
+const MESSAGE_KEY = new RegExp(`^[A-Za-z0-9._:-]{1,${doorNumber('message-key')}}$`);
 
 /** What the program can do now, as the last part of the call. */
 function nextOf(p) {
@@ -47,7 +47,7 @@ function view(p, files) {
     id: p.id, kind: p.kind, seller: p.seller, sellerName: o.sellerName ?? null, listingId: p.listingId, listingName: o.listingName ?? null,
     ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
     state: p.state, reason: p.reason ?? null, cause: p.cause ?? null, version: p.version, jobId: p.jobId, next: isData ? nextOfData(p) : nextOf(p),
-    price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: p.sovguard ?? o.sovguard ?? null, readers: readersOfPurchase(p),
+    price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
     terms: o.terms ?? null, warning: o.warning ?? null,
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
     files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
@@ -72,10 +72,11 @@ const numberOf = (url, name, { least = 0, most = Infinity, or }) => {
   if (!/^\d{1,15}$/.test(raw) || n < least) throw callError('bad_request', `${name} is a whole number from ${least}`);
   return Math.min(n, most);
 };
-function wordsOf(body, name = 'text') {
-  const v = body?.[name];
-  if (typeof v !== 'string' || !v.trim() || v.length > WORDS_MAX) throw callError('bad_request', `${name} is needed, with at most ${WORDS_MAX} characters`);
-  return v;
+/** `text` of a body. `what`: which of the texts it is, for how long it can be. */
+function wordsOf({ text } = {}, what) {
+  const most = lengthOf(what);
+  if (typeof text !== 'string' || !text.trim() || text.length > most) throw callError('bad_request', `text is needed, with at most ${most} characters`);
+  return text;
 }
 
 /** One file of a purchase, as it lies on the disk. The name goes along as text, and never as a path. */
@@ -95,16 +96,16 @@ function sendRows(res, { lines, ...at }) {
 
 /** What a catalog entry adds for a purchase through the door. No seller is asked anything for it. */
 function purchaseOf(entry, listing, { kinds, coin }) {
-  const no = (reason) => ({ available: false, reason, price: null, fee: null, total: null, currency: null, sealed: null, sovguard: null });
+  const no = (reason) => ({ available: false, reason, price: null, fee: null, total: null, currency: null, takesSealedHires: null });
   if (!kinds.includes(entry.kind)) return no('kind_not_available');
   if (entry.kind === 'data') {
     const price = entry.price === null || entry.currency !== coin ? null : { price: amountText(Number(entry.price)), fee: null, total: null, currency: coin };
-    return { ...no(null), available: price !== null, reason: price === null ? 'kind_not_available' : null, ...price, per: 'row', sealed: true, sovguard: false };
+    return { ...no(null), available: price !== null, reason: price === null ? 'currency_not_taken' : null, ...price, per: 'row' };
   }
   if (listing.hireable === false) return no('seller_unavailable');
   const asked = listingPriceIn(listing, coin);
-  if (!asked.ok || !(Number(asked.price) > 0)) return no('kind_not_available');
-  return { available: true, reason: null, ...moneyOf(Number(asked.price), coin), sealed: listing.takesSealedHires === true, sovguard: listing.sovguard === true };
+  if (!asked.ok || !(Number(asked.price) > 0)) return no('currency_not_taken');
+  return { available: true, reason: null, ...moneyOf(Number(asked.price), coin), takesSealedHires: listing.takesSealedHires === true };
 }
 
 /** @param {{door: object, registry: object, buylists: object, ruleSpend: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, now?: () => number}} o */
@@ -179,7 +180,7 @@ function doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identit
         const p = mine(ctx);
         if (!MESSAGE_KEY.test(String(ctx.body?.messageKey ?? ''))) throw callError('bad_request', 'messageKey is 1 to 100 letters, digits, dots, colons, dashes or underscores');
         if (p.kind === 'data') throw callError('wrong_state', 'Data has no chat');
-        return { data: await program.say(p, ctx.body.messageKey, wordsOf(ctx.body)) };
+        return { data: await program.say(p, ctx.body.messageKey, wordsOf(ctx.body, p.offer?.sealed ? 'sealedMessage' : 'message')) };
       }),
     },
     {
@@ -189,14 +190,14 @@ function doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identit
       }),
     },
     { method: 'POST', path: '/v1/harness/purchases/:id/accept', handler: step((p) => program.accept(p)) },
-    { method: 'POST', path: '/v1/harness/purchases/:id/send-back', handler: step((p, body) => program.sendBack(p, wordsOf(body))) },
-    { method: 'POST', path: '/v1/harness/purchases/:id/dispute', handler: step((p, body) => program.dispute(p, wordsOf(body), body)) },
+    { method: 'POST', path: '/v1/harness/purchases/:id/send-back', handler: step((p, body) => program.sendBack(p, wordsOf(body, 'sendBack'))) },
+    { method: 'POST', path: '/v1/harness/purchases/:id/dispute', handler: step((p, body) => program.dispute(p, wordsOf(body, 'dispute'), body)) },
     { method: 'POST', path: '/v1/harness/purchases/:id/withdraw', handler: step((p) => program.withdraw(p)) },
     { method: 'POST', path: '/v1/harness/purchases/:id/cancel', handler: step((p) => program.cancel(p)) },
     {
       method: 'POST', path: '/v1/harness/purchases/:id/review', handler: step((p, body) => {
         if (!Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) throw callError('bad_request', 'rating is a whole number from 1 to 5');
-        return program.review(p, { rating: body.rating, ...(body.text === undefined ? {} : { text: wordsOf(body) }) });
+        return program.review(p, { rating: body.rating, ...(body.text === undefined ? {} : { text: wordsOf(body, 'review') }) });
       }),
     },
     ...(door.rows ? [{

@@ -102,12 +102,14 @@ test('what can\'t be bought says why, and nothing is ordered; a busy seller keep
   const x = await createDataScene(t);
   await x.open();
   for (const [more, reason] of [
-    [{ datasetId: 'pears' }, 'kind_not_available'], [{ maxTotal: '0.01364999' }, 'over_max_total'], [{ question: { where: [{ field: 'weight', op: 'eq', value: 1 }] } }, 'invalid_request'],
+    [{ datasetId: 'pears' }, 'not_for_sale'], [{ maxTotal: '0.01364999' }, 'over_max_total'],
     [{ question: { where: [{ field: 'color', op: 'eq', value: 'green' }, { field: 'n', op: 'gte', value: 900 }] } }, 'invalid_request'],
   ]) {
     const p = await x.does(POST, x.wish(`no-${reason}-${JSON.stringify(more).length}`, more));
     assert.deepEqual([p.state, p.reason], ['refused', reason], JSON.stringify([more, p]));
   }
+  const wrong = await x.buy('weight', { question: { where: [{ field: 'weight', op: 'eq', value: 1 }] } });
+  assert.deepEqual([wrong.status, wrong.code, /^question: /.test(wrong.body.error), (await x.does('GET /v1/harness/purchases')).length], [400, 'bad_request', true, 3], 'the program\'s own mistake is said, and isn\'t kept');
   x.j41.before = async (what) => (what === 'price' ? { status: 503, code: 'SELLER_COUNTING', retryAfter: 2 } : undefined);
   const busy = await x.buy('later');
   assert.deepEqual([busy.status, busy.code, x.jobs().length], [503, 'seller_busy', 0]);

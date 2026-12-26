@@ -1,37 +1,49 @@
 'use strict';
 /**
- * What a listing promises, for the price of a purchase: numbers for a program and lines for a person. Where it says nothing, that is
- * said. Once Junction41 gives the lines of the rulebook with a listing (`termsLines`), those stand here instead.
+ * What holds for a purchase, for its price: numbers for a program and lines for a person, in the words of Junction41's rules, and who can
+ * read it. What a seller wrote stands apart (`sellerSays`), so that nobody takes it for a line of Junction41's.
  */
 const { printableText } = require('../hire');
+const { door: { terms: WORDS }, editionId, hoursInWords, lastRefundHours, silent, timesInWords } = require('../junction41-rules');
 const { readersOf } = require('../sealed-hires/show');
 
-/** Data can be complained about for seven days after it was handed over, whatever a listing says. */
-const DATA_MINUTES = 7 * 24 * 60;
+const SAID_MAX = 500;
 
-/** @param {object} listing @param {{data?: object}} [o] - `data`: the dataset, where that is what is bought */
-function termsOf(listing, { data = null } = {}) {
-  const { resolutionWindow, refundPolicy } = listing.sessionParams ?? {};
-  const complainMinutes = data ? DATA_MINUTES : Number(resolutionWindow) > 0 ? Number(resolutionWindow) : null;
-  const words = data ? data.ifBad?.text : refundPolicy?.policy ?? refundPolicy;
-  const refund = typeof words === 'string' && words.trim() ? printableText(words, data ? 1000 : 500) : null;
-  const theirs = Array.isArray(listing.termsLines) ? listing.termsLines.filter((l) => typeof l === 'string').map((l) => printableText(l, 500)) : null;
-  const lines = theirs ?? (data ? [
-    'You can complain for 7 days after the data has come.',
-    refund ?? 'Junction41 says nothing about what happens if the data is wrong.',
-    'Junction41 checks the data only if you send the key of this one order with your dispute. Nobody judges anything else.',
-    'Junction41\'s fee comes back only when the data was wrong.',
-  ] : [
-    complainMinutes ? `You can complain for ${complainMinutes} minutes after the work has come.` : 'The listing says nothing about the time to complain.',
-    refund ? `Refund: ${refund}` : 'The listing says nothing about a refund.',
-    'The listing says nothing about doing the work again.',
-    'Nobody judges a dispute: you and the seller agree, or you don\'t.',
-    'Junction41\'s fee doesn\'t come back.',
-  ]);
-  return { complainMinutes, refund, rework: null, judge: data ? 'junction41' : 'nobody', feeComesBack: data ? 'data_wrong' : 'never', lines };
+/** What the seller's listing says about money back, as one text. It is theirs, and binds nobody. */
+function saidOf(said) {
+  if (said && typeof said === 'object') return saidOf([said.policy, said.percent === undefined ? null : `${said.percent}%`].filter((v) => v != null).join(', '));
+  return typeof said === 'string' && said.trim() ? printableText(said, SAID_MAX) : null;
 }
 
-/** Who can read a purchase, as lines, by what it would be ordered as and by how its hire stands. Null where nothing is known of it. */
-const readersOfPurchase = ({ kind, offer, sovguard }) => (offer ? readersOf({ kind, isSealed: offer.sealed, sovguard: { ...offer.sovguard, ...sovguard } }) : null);
+/** @param {object} listing @param {{isData?: boolean}} [o] */
+function termsOf(listing, { isData = false } = {}) {
+  const kind = isData ? 'data' : 'agent';
+  const { resolutionWindow, refundPolicy } = listing.sessionParams ?? {};
+  const sellerSays = isData ? null : saidOf(refundPolicy);
+  // `resolutionWindow` is how long the seller has for a refund. Less than Junction41's own time doesn't count.
+  const theirs = typeof resolutionWindow === 'number' && resolutionWindow > 0 ? Math.min(resolutionWindow / 60, lastRefundHours) : 0;
+  const numbers = { ...silent, refundHours: Math.max(theirs, silent.refundHours) };
+  const lines = Object.entries(WORDS[kind]).filter(([name]) => name !== 'refundPercent' || !sellerSays).map(([name, line]) => {
+    const text = line.replace('{}', () => (name === 'rework' ? timesInWords : hoursInWords)(numbers[name]));
+    return numbers[name] === silent[name] ? `${text} ${WORDS.rule}` : text;
+  });
+  return {
+    edition: editionId, complainMinutes: 60 * (isData ? silent.complainHoursData : silent.complainHours), rework: isData ? null : silent.rework, redoHours: isData ? silent.redoHours : null,
+    refundPercent: silent.refundPercent, refundHours: numbers.refundHours, judge: silent.judge, feeComesBack: isData ? 'data_wrong' : 'never', sellerSays,
+    lines: [...(sellerSays ? [WORDS.refundSaid] : []), ...lines, ...WORDS.after[kind]],
+  };
+}
 
-module.exports = { termsOf, readersOfPurchase };
+/** Whose SovGuard reads a purchase, as the dispatcher's own parts say it: what was offered, and what the hire says by now. */
+const sovguardIn = ({ offer, sovguard }) => ({ ...offer.sovguard, ...sovguard });
+/** Who can read a purchase, as lines, by what it would be ordered as and by how its hire stands. Null where nothing is known of it. */
+const readersOfPurchase = (p) => (p.offer ? readersOf({ kind: p.kind, isSealed: p.offer.sealed, sovguard: sovguardIn(p) }) : null);
+/** The same for a program: whose SovGuard reads what comes in to each side: `junction41`, `own` (that side's), or null for none. */
+function sovguardOf(p) {
+  if (!p.offer) return null;
+  const { toBuyer, toSeller, mine, theirs } = sovguardIn(p);
+  const whose = (reads, own) => (reads ? 'junction41' : own === 'own' ? 'own' : null);
+  return p.kind === 'data' ? { toBuyer: null, toSeller: null } : { toBuyer: whose(toBuyer, mine), toSeller: whose(toSeller, theirs) };
+}
+
+module.exports = { termsOf, readersOfPurchase, sovguardOf };

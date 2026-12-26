@@ -23,6 +23,7 @@ const { buyData, priceNow } = require('../dataset-sale-buyer');
 const { keyToSend, noteDispute } = require('../dataset-sale-dispute');
 const { formatsOf } = require('../dataset-save-as');
 const { listingRefusal } = require('../harness-approvals');
+const { doorNumber } = require('../junction41-rules');
 const { callError, isOver, reasonOf } = require('./codes');
 const { moneyOf } = require('./money');
 const { termsOf } = require('./terms');
@@ -31,8 +32,8 @@ const { SOON_MS } = require('./work');
 const AGAIN_MS = 20_000;
 const HOUR_AGAIN_MS = 5 * 60_000;
 const OWNER_AGAIN_MS = 10 * 60_000;
-const ROWS = 100;
-const ROWS_BYTES = 2_000_000;
+const ROWS = doorNumber('rows');
+const ROWS_BYTES = doorNumber('rows-size') * 1_000_000;
 
 /** The seller can't say a price now, or the dataset is being published anew: the same again later. */
 const PRICE_LATER = ['SELLER_COUNTING', 'SELLER_BUSY', 'SELLER_UNREACHABLE', 'SELLER_ANSWER_INVALID', 'DATASET_EDITION_CHANGED', 'DATASET_PRICE_CHANGED'];
@@ -60,26 +61,27 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
   async function offer(q, buyerAgent) {
     const { agent: { client } } = await tools.openBuyer(buyerAgent, () => throws('no_buyer_agent', 'no_buyer_agent'));
     const listing = await client.getService(q.listingId).catch((e) => { if (e.statusCode === 404) return null; throw e; });
+    if (!listing) return { refuse: 'not_for_sale' };
     const no = listingRefusal(q, listing);
     if (no) return { refuse: no };
     if (KIND_OF_SERVICE[listing.serviceType] !== 'data') return { refuse: 'kind_not_available' };
     if (listing.hireable === false) return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
     const { ok, code, record } = await readDataset(client, q.seller, q.datasetId);
     if (!ok) return { refuse: reasonOf({ code }), cause: code };
-    if (record.serviceId !== q.listingId) return { refuse: 'kind_not_available', cause: 'DATASET_OF_ANOTHER_LISTING' };
+    if (record.serviceId !== q.listingId) return { refuse: 'not_for_sale', cause: 'DATASET_OF_ANOTHER_LISTING' };
     const asked = askedOf(q, record);
-    if (!asked.ok) return { refuse: 'invalid_request', cause: asked.message };
+    if (!asked.ok) return { refuse: 'invalid_request', cause: 'QUESTION_DOESNT_FIT', wrong: `question: ${asked.message}` };
     let price;
     try { price = await priceNow({ client, record, question: asked.question, currency: tools.coin, now }); } catch (e) {
       if (PRICE_LATER.includes(e.code)) throw callError('seller_busy', 'The seller can\'t say the price just now. Nothing was kept. Ask again with the same key.', { retryAfter: e.retryAfter || 30, cause: e.code });
       const reason = reasonOf(e);
-      if (reason !== 'error') return { refuse: reason === 'price_changed' ? 'kind_not_available' : reason, cause: e.code };
+      if (reason !== 'error') return { refuse: reason === 'price_changed' ? 'not_for_sale' : reason, cause: e.code };
       if (e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode)) return { refuse: 'invalid_request', cause: e.code };
       throw e;
     }
     return {
-      listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: listing.sovguard === true,
-      terms: termsOf(listing, { data: record }), warning: listing.warning ?? null, rows: price.rows, bytes: price.bytes, edition: record.edition.number,
+      listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: null,
+      terms: termsOf(listing, { isData: true }), warning: listing.warning ?? null, rows: price.rows, bytes: price.bytes, edition: record.edition.number,
     };
   }
 
@@ -195,7 +197,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
       return {};
     }
     const cause = is.code;
-    if (cause === 'DATA_WRONG') { move(p.id, { ...at, files: [], delivery: { key: `delivery-${round}`, round }, comesAgain: false, state: 'delivered', reason: 'data_wrong', cause: (state?.wrong ?? []).join(', ') || cause, todo: 'follow' }); return {}; }
+    if (cause === 'DATA_WRONG') { move(p.id, { ...at, files: [], delivery: { key: `delivery-${round}`, round }, comesAgain: false, state: 'delivered', reason: 'data_wrong', cause: state?.wrong?.[0] ?? cause, todo: 'follow' }); return {}; }
     if (cause === 'NOTHING_NEW') return waits(p, { comesAgain: false, todo: 'follow' }, AGAIN_MS);
     if (cause === 'DATA_NOT_PAID') return { again: AGAIN_MS }; // Junction41 doesn't have the confirmation yet
     if (is.retryable) throw Object.assign(new Error(is.message), { code: cause }); // tried again, later each time

@@ -11,26 +11,27 @@ const { createHash } = require('node:crypto');
 const { matchRule, ONCE } = require('../harness-buylist');
 const { canonical } = require('../harness-api');
 const { createBook } = require('./book');
-const { DOOR, callError, isOver } = require('./codes');
+const { doorNumber, doorTime, lengthOf } = require('../junction41-rules');
+const { DOOR, callError, isOver, reasonOf } = require('./codes');
 const { createFiles } = require('./files');
 const { createFollower } = require('./follower');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createPurchaseRunner } = require('./run');
-const { readersOfPurchase } = require('./terms');
+const { readersOfPurchase, sovguardOf } = require('./terms');
 const { away, createWork, isAway } = require('./work');
 
-const KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+const KEY = new RegExp(`^[A-Za-z0-9._:-]{1,${doorNumber('key')}}$`);
 const SELLER = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
 const KINDS = ['agent', 'data'];
-const TEXT_MAX = 100_000;
-const PURPOSE_MAX = 1000;
-const OPEN_MAX = 50;
-const PENDING_MAX = 20;
-const PENDING_MS = 24 * 3600_000;
+const TEXT_MAX = lengthOf('text');
+const PURPOSE_MAX = doorNumber('purpose');
+const OPEN_MAX = doorNumber('open');
+const PENDING_MAX = doorNumber('waiting');
+const PENDING_MS = doorTime('yes');
 const TIDY_MS = 60_000;
 /** An offer that was read just now isn't read again before the order. */
 const FRESH_MS = 60_000;
-const REVIEW_NOTICE = { least: 15 * 60_000, most: 2 * 3600_000 };
+const REVIEW_NOTICE = { least: doorTime('closing-least'), most: doorTime('closing-most') };
 /** What of a sale a yes was given to, with who can read it: another one needs another yes. */
 const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'terms', 'edition'];
 
@@ -149,9 +150,9 @@ function createDoor({
       if (e.code === 'no_buyer_agent') return { ...no('no_buyer_agent'), buyerAgent };
       if (e.status) throw e;
       if (isAway(e) || !e.code) throw away(e);
-      return { ...no('error', String(e.code)), buyerAgent };
+      return { ...no(reasonOf(e), String(e.code)), buyerAgent };
     }
-    if (offer.refuse) return { ...no(offer.refuse, offer.cause ?? null), buyerAgent };
+    if (offer.refuse) return { ...no(offer.refuse, offer.cause ?? null), wrong: offer.wrong, buyerAgent };
     return { offer, buyerAgent, cause: null };
   }
   /** The owner's rules about it: `rule` where one allows it. */
@@ -167,7 +168,11 @@ function createDoor({
     return { ...is, state: 'placed', reason: null, rule: m.rule };
   }
   /** What would become of this request now. From the last `await` in here to what the caller writes nothing else runs. */
-  const judge = async (harnessId, q) => match(harnessId, q, await look(harnessId, q));
+  async function judge(harnessId, q) {
+    const is = await look(harnessId, q);
+    if (is.wrong) bad(is.wrong); // the call isn't right, and so nothing of it is kept
+    return match(harnessId, q, is);
+  }
   const plain = (amount) => amount.replace(/\.?0+$/, '') || '0';
 
   /** What a decision writes into the purchase. A rule's sum for the day is counted here, before it is written. */
@@ -224,7 +229,7 @@ function createDoor({
   async function price(harnessId, body) {
     const { idempotencyKey: _, ...rest } = body && typeof body === 'object' ? body : {};
     const { offer, state, reason, cause } = await judge(harnessId, readRequest(rest, { isPrice: true }));
-    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, sovguard: null, terms: null, warning: null, ...offer, readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
+    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, warning: null, ...offer, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
   }
 
   // ── the steps ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -260,8 +265,8 @@ function createDoor({
   const follower = createFollower({ book, runner, tools, hasNews, now, log });
 
   function expire(p) {
-    audit({ action: 'expire', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'expire', reason: 'expired' });
-    return move(p.id, { state: 'expired', reason: 'expired' });
+    audit({ action: 'expire', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'expire', reason: 'owner_silent' });
+    return move(p.id, { state: 'expired', reason: 'owner_silent' });
   }
   /** Each minute: yeses that never came, a check of a delivery that is almost over, and what is over for long. */
   function tidy() {
@@ -329,7 +334,7 @@ function createDoor({
       runner.wake(p.id);
       return is;
     }),
-    cancel: (id) => runner.inTurn(String(id), async () => cancel(must(id))),
+    cancel: (id) => runner.inTurn(String(id), async () => cancel(must(id), 'owner_cancelled')),
     list: (wanted) => book.list(wanted),
     get: must,
     expireOld: () => { for (const p of book.open()) if (p.state === 'pending_approval' && now() >= Date.parse(p.expiresAt)) expire(p); },
@@ -337,11 +342,12 @@ function createDoor({
 
   // ── the program ─────────────────────────────────────────────────────────────────────────────────────────────────
   const wrong = (p, what) => callError('wrong_state', `A purchase that is ${p.state} can't be ${what}`);
-  async function cancel(p) {
+  /** `by`: the reason that it ends with. */
+  async function cancel(p, by) {
     if (isOver(p.state)) throw wrong(p, 'cancelled');
-    if (p.state === 'pending_approval') return move(p.id, { state: 'ended', reason: 'cancelled' });
+    if (p.state === 'pending_approval') return move(p.id, { state: 'ended', reason: by });
     if (p.paid.length || p.todo !== 'buy') throw wrong(p, 'cancelled any more');
-    move(p.id, { cancelled: 'cancelled', todo: 'cancel' });
+    move(p.id, { cancelled: by, todo: 'cancel' });
     await runner.goOn(p.id);
     return book.get(p.id);
   }
@@ -360,6 +366,7 @@ function createDoor({
     let is;
     try { is = await work_(await work.hands(p)); } catch (e) {
       if (e.status) throw e;
+      if (e.code === 'HIRE_MESSAGE_TOO_LONG') bad('This text is too long for one message: with what goes around it, Junction41 takes no more. Make it shorter, or send it in parts.');
       if (isAway(e)) throw callError('junction41_away', 'Junction41, or the Verus node, can\'t be asked just now. Try the same again.', { retryAfter: Math.ceil((e.laterMs ?? 30_000) / 1000), ...(e.code ? { cause: String(e.code) } : {}) });
       throw callError('wrong_state', 'Junction41 or this dispatcher doesn\'t take that step now', { cause: String(e.code ?? 'ERROR') });
     }
@@ -387,7 +394,7 @@ function createDoor({
       if (p.todo === 'follow') await runner.goOn(p.id);
       return book.get(p.id);
     }),
-    cancel: (p) => runner.inTurn(p.id, async () => cancel(book.get(p.id))),
+    cancel: (p) => runner.inTurn(p.id, async () => cancel(book.get(p.id), 'cancelled')),
     answer: (p, askId, yes) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       const ask = p.asks.find((a) => a.id === askId);

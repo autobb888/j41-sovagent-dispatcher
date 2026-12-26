@@ -19,13 +19,11 @@ const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
 const { fateOf } = require('../sealed-hires/junction41');
-const { callError, reasonOf } = require('./codes');
-const { handsOn } = require('./hands');
+const { HIRE_OVER, callError, reasonOf } = require('./codes');
+const { bothRead, handsOn } = require('./hands');
 const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
 const { termsOf } = require('./terms');
 
-/** Junction41 takes no more in a hire that it can read. */
-const READABLE_TEXT_MAX = 2000;
 const WALLET_AGAIN_MS = 20_000;
 /** News that came while the order was on its way out is seen with one more look. */
 const SOON_MS = 5000;
@@ -33,7 +31,8 @@ const HOUR_AGAIN_MS = 5 * 60_000;
 const OWNER_AGAIN_MS = 10 * 60_000;
 
 /** Nobody could be asked: the same again later. Every other failure is an answer. */
-const isAway = (e) => e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || (e.name !== 'HireError' && fateOf(e) === 'later');
+/** A revoked identity is an answer too, though Junction41 says it where it says that nobody is signed in. */
+const isAway = (e) => e.code !== 'IDENTITY_REVOKED' && (e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || (e.name !== 'HireError' && fateOf(e) === 'later'));
 const away = (e) => callError('junction41_away', 'Junction41, or the Verus node, can\'t be asked just now. Nothing was kept. Ask again with the same key.', { retryAfter: Math.ceil((e.laterMs ?? 30_000) / 1000), ...(e.code ? { cause: String(e.code) } : {}) });
 
 /**
@@ -58,12 +57,13 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
   async function offer(q, buyerAgent) {
     const { agent } = await tools.openBuyer(buyerAgent, (code) => { throw Object.assign(new Error(code), { code: 'no_buyer_agent' }); });
     const listing = await agent.client.getService(q.listingId).catch((e) => { if (e.statusCode === 404) return null; throw e; });
+    if (!listing) return { refuse: 'not_for_sale' };
     const no = listingRefusal(q, listing);
     if (no) return { refuse: no };
     if ((KIND_OF_SERVICE[listing.serviceType || 'agent'] ?? null) !== 'agent') return { refuse: 'kind_not_available' };
     if (listing.hireable === false) return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
     const asked = listingPriceIn(listing, tools.coin);
-    if (!asked.ok || !(Number(asked.price) > 0)) return { refuse: 'kind_not_available', cause: 'CURRENCY_NOT_ACCEPTED' };
+    if (!asked.ok || !(Number(asked.price) > 0)) return { refuse: 'currency_not_taken' };
     const price = text(Number(asked.price));
     let plan = { isSealed: false };
     if (tools.sealedAreOn()) {
@@ -76,10 +76,9 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       }
     }
     if (!plan.isSealed && q.readableBy !== 'junction41') return { refuse: 'not_sealed' };
-    if (!plan.isSealed && q.text.length > READABLE_TEXT_MAX) return { refuse: 'invalid_request', cause: 'TEXT_TOO_LONG' };
     return {
       listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
-      sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null } : listing.sovguard === true,
+      sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null } : bothRead(listing.sovguard === true),
       terms: termsOf(listing), warning: listing.warning ?? null, rows: null, bytes: null, edition: null,
     };
   }

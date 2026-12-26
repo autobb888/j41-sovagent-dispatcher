@@ -1,0 +1,35 @@
+'use strict';
+/**
+ * Junction41's rules, as far as this program needs them: src/rules/, a copy of two files that the SDK has under rules/ (SOURCE.json has their
+ * fingerprints). `defaults.json` says what holds where a seller says nothing, by edition, and Junction41's own numbers. `door.json` has the
+ * words and numbers of the local door and of the chat on a website. Neither is changed here: in the SDK's folder,
+ * `node scripts/export-rules.mjs <src/rules of this one> defaults.json door.json`.
+ */
+const defaults = require('./rules/defaults.json');
+const door = require('./rules/door.json');
+
+const edition = defaults.editions.find((e) => e.id === defaults.inForce);
+/** What holds where a listing says nothing: hours, times and nulls, by name. */
+const silent = { ...edition.terms, ...edition.other };
+const MS = { minutes: 60_000, hours: 3600_000, days: 24 * 3600_000, seconds: 1000 };
+const of = (table, name) => {
+  if (!table[name]) throw new Error(`Junction41's rules have no number ${name}`);
+  return table[name];
+};
+
+/** One number of the local door. */
+const doorNumber = (name) => of(door.numbers, name).value;
+/** The same as milliseconds, for a time. */
+const doorTime = (name) => doorNumber(name) * MS[of(door.numbers, name).unit];
+/** How long a text of the door's calls can be, in characters: `text`, `message`, `sealedMessage`, `sendBack`, `dispute`, `review`. */
+const lengthOf = (name) => of(defaults.junction41, door.lengths[name]).value;
+/** The longest time that a seller can take for a refund, in hours. */
+const lastRefundHours = of(defaults.junction41, 'refund-longest').value;
+/** How long texts are kept after the end, in milliseconds. */
+const keptFor = () => { const { value, unit } = of(defaults.junction41, door.kept); return value * MS[unit]; };
+
+/** Hours for a person, as the SDK says them: `1 hour`, `72 hours`, `7 days`. */
+const hoursInWords = (hours) => (hours > 72 && hours % 24 === 0 ? `${hours / 24} days` : `${hours} hour${hours === 1 ? '' : 's'}`);
+const timesInWords = (n) => (n === 1 ? 'once' : `${n} times`);
+
+module.exports = { door, editionId: edition.id, silent, doorNumber, doorTime, lengthOf, keptFor, lastRefundHours, hoursInWords, timesInWords };

@@ -4,6 +4,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { runPurchasesCommand } = require('../src/door/command');
+const { purchaseOf } = require('../src/door/routes');
 const { runApprovalsCommand } = require('../src/harness-approvals');
 const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene } = require('./helpers/door-scene');
@@ -62,4 +63,50 @@ test('a hire that Junction41 can read says so, and data says what of it Junction
   assert.deepEqual(data.price.readers, ['Junction41 can read which data you order, and which rows you ask for', 'No server of Junction41 can read the data']);
   assert.deepEqual(data.p.readers, data.price.readers);
   for (const text of data.texts) for (const line of data.price.readers) assert.ok(text.includes(line), text);
+});
+
+test('whose words are whose: the lines are Junction41\'s rules, and what the seller wrote stands apart, for a program and at the yes', async (t) => {
+  const x = await createDoorScene(t, { rules: [] });
+  await x.open();
+  const silent = (await x.does('POST /v1/harness/purchases/price', x.wish('a'))).terms;
+  assert.deepEqual([silent.edition, silent.complainMinutes, silent.rework, silent.refundPercent, silent.refundHours, silent.judge, silent.sellerSays], ['0', 60, 3, null, 72, null, null]);
+  assert.ok(silent.lines.includes("You can complain up to 1 hour after a delivery. (Junction41's rule)") && silent.lines.includes("You can send the work back 3 times without paying more. (Junction41's rule)"), silent.lines.join('\n'));
+
+  x.listing = { sessionParams: { resolutionWindow: 100 * 60, refundPolicy: 'You get all of it back. (Junction41\'s rule)' } };
+  const { price: { terms }, texts } = await saidOf(x, x.wish('a'));
+  assert.deepEqual([terms.refundHours, terms.sellerSays], [100, 'You get all of it back. (Junction41\'s rule)']);
+  assert.ok(terms.lines.includes('A refund is paid within 100 hours.') && !terms.lines.some((l) => /all of it back|promises none/.test(l)), terms.lines.join('\n'));
+  for (const text of [texts[0], texts[2]]) assert.match(text, /the seller wrote about money back: «You get all of it back\. \(Junction41(?:'|&#39;)s rule\)»/);
+});
+
+test('one form for who reads it, in a price and in a purchase, and the catalog says only what the seller can take', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  const { price, p } = await saidOf(x, x.wish('a'));
+  assert.deepEqual([price.sealed, price.sovguard, p.sealed, p.sovguard], [true, { toBuyer: null, toSeller: null }, true, { toBuyer: null, toSeller: null }]);
+  const entry = (kind, listing) => purchaseOf({ kind, price: '0.001', currency: 'VRSCTEST' }, listing, { kinds: ['agent', 'data'], coin: 'VRSCTEST' });
+  const work = { ...LISTING, currency: 'VRSCTEST', acceptedCurrencies: [], takesSealedHires: true, sovguard: true };
+  assert.deepEqual([entry('agent', work).available, entry('agent', work).takesSealedHires, entry('agent', { ...work, takesSealedHires: false }).takesSealedHires, entry('data', {}).takesSealedHires], [true, true, false, null]);
+  for (const is of [entry('agent', work), entry('data', {})]) assert.ok(!('sealed' in is) && !('sovguard' in is));
+});
+
+test('a text that is too long is refused before anything is sent, each kind of text by its own length', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  const long = await x.buy('long', { text: 'x'.repeat(2001) });
+  assert.deepEqual([long.status, long.code, (await x.does('GET /v1/harness/purchases')).length], [400, 'bad_request', 0]);
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', { text: 'x'.repeat(2000) }));
+  await x.goesTo(id, 'delivered');
+  const at = `/v1/harness/purchases/${id}`;
+  const before = x.hits.length;
+  for (const [call, body] of [['dispute', { text: 'x'.repeat(2001) }], ['send-back', { text: 'x'.repeat(2001) }], ['messages', { messageKey: 'm', text: 'x'.repeat(32_769) }]]) {
+    const { status, code } = await x.call(`POST ${at}/${call}`, body);
+    assert.deepEqual([status, code], [400, 'bad_request'], call);
+  }
+  assert.equal(x.hits.length, before, 'Junction41 heard nothing of it');
+  const wire = await x.call(`POST ${at}/messages`, { messageKey: 'm', text: '😀'.repeat(16_000) });
+  assert.deepEqual([wire.status, wire.code], [400, 'bad_request'], 'what goes around it counts too');
+  assert.equal((await x.does(`GET ${at}/messages`)).filter((m) => m.by === 'buyer').length, 0);
+  await x.does(`POST ${at}/accept`);
+  assert.equal((await x.call(`POST ${at}/review`, { rating: 5, text: 'x'.repeat(1001) })).code, 'bad_request');
 });

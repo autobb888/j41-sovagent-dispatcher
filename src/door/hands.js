@@ -27,6 +27,8 @@ const { heldError } = require('../sealed-hires/look-at');
 const { saveFiles, saveText } = require('../sealed-hires/save-files');
 const { dataOf, entriesOf } = require('../sealed-hires/show-hire');
 
+/** A readable hire with Junction41's SovGuard on is read on both sides. */
+const bothRead = (isOn) => ({ toBuyer: isOn ? 'j41' : null, toSeller: isOn ? 'j41' : null, mine: null, theirs: null });
 const isoOf = (seconds) => (Number.isInteger(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : null);
 /** A step that is written down and goes out by itself counts as done: the dispatcher sends it as soon as it can. */
 const kept = async (work) => { try { return await work(); } catch (e) { if (e.code !== 'HIRE_STEP_LATER') throw e; return null; } };
@@ -119,7 +121,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       }
       const isOpen = ['accepted', 'in_progress', 'paused', 'rework', 'delivered'].includes(status);
       return {
-        status, reviewUntil: reviewUntil(job), sovguard: Boolean(job.sovguardEnabled), isTaken: status !== 'requested', isPaid: Boolean(payment?.txid),
+        status, reviewUntil: reviewUntil(job), sovguard: bothRead(Boolean(job.sovguardEnabled)), isTaken: status !== 'requested', isPaid: Boolean(payment?.txid),
         delivery: delivery?.hash ? { key: delivery.hash, code: null, signedAt: delivery.signedAt ?? null } : null, dispute,
         asks: isOpen ? (await rows()).filter((r) => r.isTheirs && r.status === 'pending').map(({ id, what, amount, tokens }) => ({ id, what, amount: sum(amount), currency: job.currency, tokens, code: null })) : [],
         trouble: null,
@@ -193,4 +195,4 @@ async function handsOn({ tools, of: { buyerAgent, jobId, isSealed } }) {
   return { keys, agent, job, ...(sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
 }
 
-module.exports = { handsOn };
+module.exports = { bothRead, handsOn };

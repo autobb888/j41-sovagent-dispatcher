@@ -87,7 +87,7 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 | State | What it means |
 |---|---|
 | `pending_approval` | It waits for its owner's yes, at most 24 hours. |
-| `placed` | Ordered. The seller hasn't taken it yet. |
+| `placed` | It is being ordered, or it is ordered and the seller hasn't taken it yet. |
 | `paying` | The payment is on its way. |
 | `working` | The seller works on it, or the data is being fetched. |
 | `needs_answer` | The seller asks for something: see `asks`. |
@@ -96,8 +96,8 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 | `needs_owner` | Only the owner can go on: see `reason`. |
 | `completed` | Done. |
 | `refused` | It wasn't bought, and nothing was paid. |
-| `expired` | Nobody said yes in time. |
-| `ended` | Over before it was completed: see `reason`. |
+| `expired` | The owner didn't say yes in time, and nothing was paid. |
+| `ended` | Over before it was completed: see `reason`. `spent` says what was paid. |
 
 ## Reasons
 
@@ -105,7 +105,9 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 
 | Reason | What it means |
 |---|---|
-| `kind_not_available` | This can't be bought through these calls. |
+| `kind_not_available` | This kind of listing can't be bought through these calls. |
+| `not_for_sale` | There is no such listing or dataset now, or the dataset isn't this listing's. |
+| `currency_not_taken` | It has no price in the coin that is taken here. |
 | `seller_mismatch` | The listing isn't this seller's. |
 | `seller_unavailable` | The seller takes no work now. |
 | `seller_revoked` | The seller's identity is revoked. |
@@ -115,27 +117,30 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 | `owner_denied` | The owner said no. |
 | `not_sealed` | Junction41 could read it, and the program didn't allow that. |
 | `over_max_total` | It costs more than `maxTotal`. |
-| `invalid_request` | The seller's listing doesn't take this order. |
+| `invalid_request` | The seller's program doesn't take this order as it is. |
 | `no_rule` | No rule allows it, so the owner is asked. |
 | `total` | A rule fits, but not for this much. |
 | `daily_cap` | A rule fits, but its sum for today is used up. |
-| `price_changed` | It costs something else than when the owner was asked. |
+| `price_changed` | Its price, its terms or who can read it are others than when the owner said yes. |
+| `owner_silent` | The owner didn't answer within 24 hours. |
 | `seller_declined` | The seller said no. |
-| `seller_silent` | The seller didn't answer. |
-| `expired_unpaid` | It wasn't paid in time. |
+| `seller_silent` | The seller didn't answer in time. |
+| `not_ordered` | It couldn't be ordered within 24 hours. `cause` was the last thing in the way. |
+| `expired_unpaid` | It wasn't paid in time. If `spent` isn't 0, the payment came too late, and the seller owes it back. |
 | `limit_of_the_hour` | The owner's limit of payments in an hour is reached. It goes on by itself. |
 | `not_enough_money` | The wallet has too little. |
 | `gate_refused` | The owner's spend limits refuse it. |
 | `wrong_address` | The address to pay isn't the seller's. |
-| `payment_unknown` | Nobody can say whether a payment left. It is looked at again, and never paid twice. |
+| `payment_unknown` | Nobody can say yet whether a payment left, or Junction41 hasn't taken it. It is looked at again, and never paid twice. |
 | `identity_revoked` | The identity that pays is revoked. |
 | `files_dont_fit` | The disk is full, or the files are too large. It is tried again. |
 | `files_missing` | Files of the delivery aren't there, or aren't what the seller signed. |
 | `held_back` | A check that the owner turned on holds the delivery back. |
-| `data_wrong` | The data isn't what was ordered. `cause` names the check. |
-| `expired` | It was over before anything came. |
-| `cancelled` | Taken back before it was paid. |
-| `refund_waits` | The seller promised the money back, or some of it, and hasn't sent it yet. |
+| `data_wrong` | The data isn't what was ordered. `cause` names the check that failed. |
+| `cancelled` | The program took it back before it was paid. |
+| `owner_cancelled` | The owner took it back before it was paid. |
+| `cancelled_elsewhere` | The order was cancelled outside of these calls. |
+| `refund_waits` | The seller owes the money back, or some of it, and hasn't sent it yet. |
 | `refunded` | The money came back, or some of it. |
 | `dispute_rejected` | The seller refused the dispute. |
 | `dispute_withdrawn` | The program took its dispute back. |
@@ -146,15 +151,25 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 
 | Code | HTTP | What it means |
 |---|---|---|
-| `bad_request` | 400 | The body isn't right. The text says what. |
-| `not_found` | 404 | You have no such purchase, file or question. |
+| `bad_request` | 400 | The call isn't right. The text says what. Nothing was kept or sent. |
+| `bad_json` | 400 | The body isn't JSON. |
+| `bad_body` | 400 | The body isn't a JSON object. |
+| `unauthorized` | 401 | The token is missing, or it doesn't count any more. |
+| `forbidden` | 403 | This call is for the owner, or the address isn't 127.0.0.1. |
+| `not_found` | 404 | There is no such call, or you have no such purchase, file or question. |
+| `method_not_allowed` | 405 | This address takes another method: see `Allow`. |
 | `wrong_state` | 409 | Not in this state: see `next`. |
 | `idempotency_conflict` | 409 | This key belongs to a purchase or a message with another body. |
+| `body_too_large` | 413 | The body is too large. |
+| `unsupported_media_type` | 415 | Send `Content-Type: application/json`. |
 | `too_many_pending` | 429 | 20 of your purchases wait for a yes. |
 | `too_many_purchases` | 429 | 50 of your purchases are open. |
-| `junction41_away` | 503 | Junction41 doesn't answer. Nothing was kept: send the same again after `retryAfter` seconds. |
-| `seller_busy` | 503 | The seller has to say the price and doesn't now. Nothing was kept either. |
+| `too_many_new` | 429 | You asked for 60 new purchases within an hour. Ask again after `retryAfter` seconds. |
+| `internal` | 500 | Something went wrong here. The owner finds it in the dispatcher's log. |
 | `purchase_unreadable` | 500 | The record of this purchase is damaged. Its owner has to look, and nothing is bought. |
+| `junction41_away` | 503 | Junction41, or the Verus node, doesn't answer. Nothing was kept: send the same again after `retryAfter` seconds. |
+| `seller_busy` | 503 | The seller has to say the price and doesn't now. Nothing was kept: send the same again after `retryAfter` seconds. |
+| `stopping` | 503 | The dispatcher is stopping. Send the same again once it runs. |
 
 ## Events
 

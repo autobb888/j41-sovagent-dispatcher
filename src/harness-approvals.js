@@ -43,12 +43,13 @@ const { DATASET_ID_RE } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
 const { soldModes, modeSold, soldText, notSoldCode, saysNotSold, modeNotSold } = require('./contract-modes');
 const { readersOfPurchase } = require('./door/terms');
+const { doorNumber, doorTime } = require('./junction41-rules');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
-const EXPIRE_MS = 24 * 60 * 60 * 1000;
-const PENDING_MAX = 20;
-const PURPOSE_MAX = 1000;
+const EXPIRE_MS = doorTime('yes'); // the same for a contract as for a single purchase
+const PENDING_MAX = doorNumber('waiting');
+const PURPOSE_MAX = doorNumber('purpose');
 const KEEP_DONE_MS = 30 * 24 * 60 * 60 * 1000;
 const SWEEP_EVERY_MS = 60 * 1000;
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
@@ -839,12 +840,12 @@ function createApprovals({
   function doorEntry(p) {
     const today = spendToday(p.harnessId);
     const mine = sats(p.offer.total);
-    const { price, fee, total, currency, sealed, sovguard, terms, warning, listingName, sellerName, rows, seller_ = null } = p.offer;
+    const { price, fee, total, currency, sealed, terms, warning, listingName, sellerName, rows, seller_ = null } = p.offer;
     return {
       id: p.id, type: 'purchase', state: p.state, harness: { id: p.harnessId, name: harnessName(p.harnessId) },
       asked: { kind: p.kind, ...(p.datasetId ? { datasetId: p.datasetId } : {}), seller: p.seller, listingId: p.listingId, listingName: escapeText(listingName ?? ''), mode: ONCE, term: null, budget: p.maxTotal },
       purpose: escapeText(p.purpose), text: escapeText(p.text ?? (p.whole ? '' : JSON.stringify(p.question))), sellerName: escapeText(sellerName ?? ''),
-      price: { firstPayment: total, unitPrice: null, currency, price, fee, total }, maxTotal: p.maxTotal, rows, sealed, sovguard, readers: readersOfPurchase(p), terms: terms?.lines ?? [], seller: seller_,
+      price: { firstPayment: total, unitPrice: null, currency, price, fee, total }, maxTotal: p.maxTotal, rows, sealed, readers: readersOfPurchase(p), terms: terms?.lines ?? [], sellerSays: escapeText(terms?.sellerSays ?? ''), seller: seller_,
       spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
       warning, queueReason: p.reason, termsChanged: null, ...(p.before ? { before: { total: p.before.total } } : {}), createdAt: p.createdAt, expiresAt: p.expiresAt,
     };
@@ -922,11 +923,12 @@ function purchaseLines(e, u) {
   const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', price_changed: `its price or its terms changed${e.before ? `, it was ${u(e.before.total)}` : ''}` };
   const warned = Array.isArray(e.warning) ? e.warning.map((w) => w?.text).filter(Boolean) : [];
   return [
-    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: ${u(e.asked.listingName)}`,
+    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
     `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
     ...warned.map((text) => `    ABOUT THIS SELLER: ${u(text, 500)}`),
     `    who can read it: ${e.readers.join('. ')}.`,
     ...e.terms.map((line) => `    ${u(line, 500)}`),
+    ...(e.sellerSays ? [`    the seller wrote about money back: «${u(e.sellerSays, 500)}»`] : []),
     `    the program wrote: ${e.text ? `«${u(e.text, 2000)}»` : '(nothing)'}${e.purpose ? `  why: «${u(e.purpose, 1000)}»` : ''}`,
     `    today ${u(e.spend.today)} → ${u(e.spend.after)}  expires ${u(e.expiresAt)}`,
   ];
