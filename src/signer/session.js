@@ -4,7 +4,7 @@
  * key. `keyHolder` and not `signer`: with a `signer` the SDK behaves as in a job container, where the host decides what is
  * signed and accepts reviews.
  */
-const { APP } = require('../app-id');
+const { APP, READS } = require('../app-id');
 
 /**
  * @param {object|null} key a key handle from the door. Without one the session can only read what is public.
@@ -15,7 +15,7 @@ const { APP } = require('../app-id');
  */
 function newAgent(key, options) {
   const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js'); // at each call: tests put their own in its place
-  return new J41Agent({ app: APP, identityName: key?.identity, iAddress: key?.iAddress, ...options, network: key ? key.network : options.network, keyHolder: key || undefined });
+  return new J41Agent({ app: APP, reads: READS, identityName: key?.identity, iAddress: key?.iAddress, ...options, network: key ? key.network : options.network, keyHolder: key || undefined });
 }
 
 module.exports = { newAgent };

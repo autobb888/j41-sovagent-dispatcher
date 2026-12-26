@@ -27,7 +27,7 @@ const {
   verifyWitness,
 } = require('@junction41/sovagent-sdk/dist/index.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
-const { APP } = require('./app-id');
+const { APP, READS } = require('./app-id');
 const { namesOf } = require('./key-names');
 
 /**
@@ -107,6 +107,7 @@ function makeClientFactory(cfg) {
     if (cached) return cached;
     const agent = new J41Agent({
       app: APP,
+      reads: READS,
       apiUrl: cfg.apiUrl,
       keyHolder: cfg.key,
       identityName: cfg.identityName,

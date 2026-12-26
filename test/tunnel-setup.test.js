@@ -156,7 +156,7 @@ test('the website goes on-chain in a session with the sovagent\'s key handle, ne
     agentId: 'gpu-1', httpHost: 'proxy.example.com', sshHost: 'gpu.example.com', homedir: tmpHome(), saveDispatcherConfig: () => {}, keys, apiUrl: 'http://127.0.0.1:1', network: 'verus',
   });
   assert.deepEqual(profile, { writeTxid: 'tx-1' });
-  assert.deepEqual(made.map(({ keyHolder, ...o }) => [keyHolder === keys.key, o]), [[true, { app: require('../src/app-id').APP, apiUrl: 'http://127.0.0.1:1', identityName: keys.identity, iAddress: keys.iAddress, network: 'verus' }]]);
+  assert.deepEqual(made.map(({ keyHolder, ...o }) => [keyHolder === keys.key, o]), [[true, { app: require('../src/app-id').APP, reads: ['hire-1', 'steps-1'], apiUrl: 'http://127.0.0.1:1', identityName: keys.identity, iAddress: keys.iAddress, network: 'verus' }]]);
   assert.deepEqual([written.length, written[0].agent.o, written[0].fieldsToUpdate.profileWebsite], [1, made[0], 'https://proxy.example.com']);
 });
 

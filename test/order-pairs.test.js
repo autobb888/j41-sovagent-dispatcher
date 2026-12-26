@@ -1,0 +1,142 @@
+'use strict';
+/**
+ * Whole hires that Junction41 can read, with the real commands of both sides against its routes (order-j41.js): between two programs that read
+ * the whole order, and with a seller whose program is older. And a listing that changes while somebody orders it.
+ */
+process.env.NODE_ENV = 'test';
+process.env.J41_ALLOW_INSECURE = '1';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { isHireV1, readDisputeAnswerV1, readHireV1, readReworkYesV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { READABLE, readableIn } = require('./helpers/order-scene');
+const { BUYER, SELLER, LISTING, createCliScene } = require('./helpers/sealed-cli-scene');
+
+/** @param {object} [o] - `isOldSeller`: their program says nothing of what it reads */
+async function scene(t, { isOldSeller = false } = {}) {
+  const x = await createCliScene(t, READABLE);
+  const { j, agent } = await readableIn(x, { isOldSeller });
+  saysYes({ j }, agent);
+  x.shop();
+  const said = async (...args) => { const is = await x.run(args, { typed: '' }); assert.equal(is.status, 0, `${args.join(' ')}\n${is.stdout}${is.stderr}`); return is; };
+  const does = async (code, ...args) => { const { out } = await x.run(args); assert.equal(out.code, code, `${args.join(' ')}\n${JSON.stringify(out)}`); x.block(); return out; };
+  const took = (step) => j.took.filter(([at]) => at === step).map(([, body]) => body);
+  return { x, j, said, does, took };
+}
+
+/** From the order to its end: a dispute, a rework that is refused, one that is taken and paid, and the work done again. */
+async function wholeHire({ x, j, said, does }) {
+  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, '--service', 'svc-1', '--amount', '1', '--description', 'Translate this.');
+  await said('accept-job', 'shop', jobId);
+  await does('PAID', 'pay', 'one', jobId);
+  j.pay(jobId);
+  await does('EXTENDED', 'extend', 'one', jobId, '--amount', '0.5', '--reason', 'And the last page.');
+  j.jobs.get(jobId).status = 'delivered';
+  await does('DISPUTED', 'dispute', 'one', jobId, '--reason', 'It is in German.');
+  await said('respond-dispute', jobId, '--agent', 'shop', '--action', 'rework', '--rework-cost', '0.5', '--message', 'I do it again.', '--yes');
+  await does('REWORK_DECLINED', 'rework-decline', 'one', jobId);
+  await said('respond-dispute', jobId, '--agent', 'shop', '--action', 'rework', '--rework-cost', '0.25', '--message', 'For less.', '--yes');
+  await does('REWORK_ACCEPTED', 'rework-accept', 'one', jobId);
+  await does('REWORK_PAID', 'pay-rework', 'one', jobId);
+  assert.equal(j.jobs.get(jobId).amount, 1.75);
+  assert.deepEqual([j.jobs.get(jobId).status, j.jobs.get(jobId).declined, x.hits.filter((h) => h.endsWith('/rework-decline')).length], ['rework', 1, 1]);
+  j.jobs.get(jobId).status = 'delivered';
+  await does('COMPLETE_RECORD_PENDING', 'complete', 'one', jobId);
+  return j.jobs.get(jobId);
+}
+/** Their dispatcher says yes to more time while it runs (handleExtensionRequest): here with the same call, and the most that its owner allows. */
+function saysYes({ j }, agent) {
+  j.front = async ({ at }) => {
+    const [, id] = /^GET \/v1\/jobs\/([^/]+)\/extensions$/.exec(at) ?? [];
+    const open = j.jobs.get(id)?.extensions.find((r) => r.status === 'pending' && !r.isSeen);
+    if (!open) return;
+    open.isSeen = true;
+    await agent.approveMore(id, { what: 'time', id: open.id, maxAmount: 1 });
+  };
+}
+
+test('both read the whole order: it names the listing, and each step that costs something has a text of its own', async (t) => {
+  const s = await scene(t);
+  const job = await wholeHire(s);
+  const [order] = s.took('POST /v1/jobs');
+  const { ts, hireNonce, wordsHash, ...line } = readHireV1(order.line);
+  assert.deepEqual(line, {
+    from: BUYER, to: SELLER, service: LISTING.name, form: 'entry', termsHash: listingTermsHash(s.j.entry), amount: '1', fee: '0.05', currency: 'VRSCTEST', payTo: SELLER, sovguardToBuyer: null, sovguardToSeller: null, saleTermsHash: null, bountyHash: null,
+  });
+  assert.deepEqual(Object.keys(s.took('accept')[0]).sort(), ['signature', 'text']);
+  assert.match(s.took('extensions')[0].text, new RegExp(`^J41-MORE\\|v:1\\|${job.jobHash}\\|`));
+  const answers = s.took('dispute/respond').map((b) => b.text);
+  assert.deepEqual(answers.map((text) => readDisputeAnswerV1(text).amount), ['0.5', '0.25']);
+  const yes = readReworkYesV1(s.took('dispute/rework-accept')[0].text);
+  assert.deepEqual([yes.ref, yes.line, yes.amount], [job.jobHash, stepHash(answers[1]), '0.25'], 'the yes is to the second offer');
+});
+
+test('a seller with an older program: the order and every step go as before', async (t) => {
+  const s = await scene(t, { isOldSeller: true });
+  const job = await wholeHire(s);
+  assert.deepEqual([s.j.reads, isHireV1(job.hire.text), job.signedSteps], [[], false, undefined]);
+  for (const [at, body] of s.j.took) assert.equal('text' in body || 'line' in body, false, at);
+});
+
+/** The listing changes between the two looks of the buyer's program: when they have read it, and when they order. */
+function changes(x, j, change) {
+  let n = 0;
+  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) Object.assign(j.entry, change); };
+}
+const HIRE = ['--service', 'svc-1', '--amount', '1', '--description', 'Translate this.'];
+
+test('the listing changes while a program orders it: nothing is ordered, and it hears what is different', async (t) => {
+  const { x, j } = await scene(t);
+  changes(x, j, { description: 'Without the pictures.' });
+  const { out } = await x.run(['hire', 'one', SELLER, ...HIRE, '--request-id', 'r-1']);
+  assert.deepEqual([out.ok, out.code, out.ordered, out.changes, j.jobs.size], [false, 'OFFER_CHANGED', false, [{ what: 'description', before: LISTING.description, now: 'Without the pictures.' }], 0]);
+  const again = await x.run(['hire', 'one', SELLER, ...HIRE, '--request-id', 'r-1']);
+  assert.equal(again.out.code, 'HIRED');
+  assert.equal(readHireV1(j.took[0][1].line).termsHash, listingTermsHash(j.entry));
+});
+
+test('the same with a person: they read what is different and are asked again', async (t) => {
+  const { x, j } = await scene(t);
+  changes(x, j, { description: 'Without the pictures.' });
+  const no = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'no'] });
+  assert.match(no.stdout, /The listing has changed just now, and nothing was ordered\. What is different:\n\s+description: .* → Without the pictures\./);
+  assert.equal(j.jobs.size, 0, no.stdout);
+  changes(x, j, { description: 'With the pictures.' });
+  const yes = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'yes'] });
+  assert.equal(j.jobs.size, 1, `${yes.stdout}${yes.stderr}`);
+  assert.equal(readHireV1(j.took[0][1].line).termsHash, listingTermsHash(j.entry));
+  changes(x, j, { price: '2' });
+  const dearer = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'yes'] });
+  assert.match(dearer.stdout + dearer.stderr, /price: 1 → 2[\s\S]*Pass --amount of at least that/);
+  assert.equal(j.jobs.size, 1);
+});
+
+test('the answer to an order is lost: the hire is found by its number, and there is one', async (t) => {
+  const { x, j } = await scene(t);
+  const front = x.front;
+  x.front = async (call) => { const is = await front(call); if (call.at !== 'POST /v1/jobs') return is; return { status: 502, body: { error: { code: 'BAD_GATEWAY', message: 'away' } } }; };
+  const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
+  assert.deepEqual([out.code, out.jobId, j.jobs.size], ['HIRED', [...j.jobs.keys()][0], 1], JSON.stringify(out));
+});
+
+test('what Junction41 says of a listing is another seller\'s, or its text isn\'t the one of its hash: nothing is signed or ordered', async (t) => {
+  const { x, j } = await scene(t);
+  for (const lie of [{ seller: BUYER }, { value: JSON.stringify({ ...j.entry, price: '0.1' }) }]) {
+    j.front = async ({ at }) => (at === 'GET /v1/services/svc-1/order' ? { status: 200, body: { data: { ...j.facts(), ...lie } } } : undefined);
+    const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
+    assert.deepEqual([out.code, out.ordered, j.jobs.size], ['ORDER_FACTS_WRONG', false, 0], JSON.stringify(out));
+  }
+});
+
+test('rework-accept signs for no more than it showed', async (t) => {
+  const { x, j, said, does } = await scene(t);
+  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, ...HIRE);
+  await said('accept-job', 'shop', jobId);
+  Object.assign(j.jobs.get(jobId), { status: 'delivered' });
+  await does('DISPUTED', 'dispute', 'one', jobId, '--reason', 'It is in German.');
+  await said('respond-dispute', jobId, '--agent', 'shop', '--action', 'rework', '--rework-cost', '0.5', '--message', 'I do it again.', '--yes');
+  let looks = 0;
+  j.front = async ({ at }) => { if (at === `GET /v1/jobs/${jobId}/dispute`) j.jobs.get(jobId).dispute.rework_cost = ++looks === 1 ? 0.1 : 0.5; };
+  const { out } = await x.run(['rework-accept', 'one', jobId]);
+  assert.deepEqual([out.code, j.jobs.get(jobId).status, j.took.some(([at]) => at === 'dispute/rework-accept')], ['REWORK_COSTS_MORE', 'disputed', false], JSON.stringify([out, looks]));
+});
