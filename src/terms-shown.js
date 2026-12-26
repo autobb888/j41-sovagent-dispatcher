@@ -32,9 +32,15 @@ function readBefore({ service, facts, warning = facts?.warning ?? service?.warni
       '  What holds for this hire:',
       `    ${numbers.givesNothingBack ? '⚠️  ' : ''}${first}`, ...rest.map((line) => `    ${line}`),
       ...(numbers.sellerSays ? [`    The seller about money back, in their own words: ${numbers.sellerSays}`] : []),
+      ...(sellsPacks(facts) ? ['  It sells packs too, on its seller\'s own website. Programs can\'t buy those yet: this is a hire.'] : []),
     ],
     terms: { form: facts?.form ?? null, id: facts?.form === 'offer' ? facts.service : null, sha256: facts?.termsHash ?? null, ...numbers, lines, warning: warnings },
   };
+}
+
+/** Does this listing, as it stands on the chain, sell packs as well? */
+function sellsPacks(facts) {
+  try { return JSON.parse(facts.value).packs.length > 0; } catch { return false; }
 }
 
 /** Null, or why a buyer who named the terms that they want (`--terms`) doesn't get them: { code, message }. */

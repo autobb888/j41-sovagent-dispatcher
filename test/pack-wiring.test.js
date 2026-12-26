@@ -106,3 +106,16 @@ test('the chat knows the packs of a listing from its VerusID, reads them again w
     assert.deepEqual(state.capabilities.get('agent-1').services.map((s) => s.sovguard), [true]);
   }
 });
+
+test('the owner sees how many packs run, as numbers', async (t) => {
+  const { handleCommand } = require('../src/control');
+  const { w, state, orders, hear, agentInfo } = await dispatcher(t);
+  const counts = async () => (await handleCommand({ action: 'status' }, { ...state, startedAt: Date.now(), queue: [] }, {}, Date.now())).packs;
+  assert.deepEqual(await counts(), { open: 0, paused: 0 });
+  const { code, secret } = w.j41.order();
+  await hear('order.signature_needed', code);
+  for (const role of ['seller', 'platform']) w.pay(code, role);
+  await orders.unlock(agentInfo, code, secret);
+  assert.deepEqual(await counts(), { open: 1, paused: 0 });
+  assert.deepEqual((await handleCommand({ action: 'status' }, { ...state, packOrders: undefined, startedAt: Date.now(), queue: [] }, {}, Date.now())).packs, { open: 0, paused: 0 });
+});

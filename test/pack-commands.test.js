@@ -158,3 +158,16 @@ test('stop: a listing that gives nothing back says so; one that hasn\'t begun an
   const orders = { store: w.orders.store, atStop: (agent, its) => (agent.id === 'agent-0' ? w.orders.atStop(agent, its) : Promise.reject(Object.assign(new Error('x'), { code: 'ORDER_NOT_FOUND' }))) };
   assert.match((await stop(w, 'J41-99999999', { orders })).wrong, /can't be looked at just now/);
 });
+
+test('others see packs: `hire` says that a program can\'t buy one, and `listings` says where they are sold', () => {
+  const { readBefore } = require('../src/terms-shown');
+  const lines = (value) => readBefore({ service: { serviceType: 'agent' }, facts: { form: 'offer', service: 'apples', termsHash: null, value } }).lines.filter((line) => /packs/.test(line));
+  assert.deepEqual(lines(JSON.stringify(GIVES_BACK)), ['  It sells packs too, on its seller\'s own website. Programs can\'t buy those yet: this is a hire.']);
+  const { packs, ...without } = GIVES_BACK;
+  assert.deepEqual([lines(JSON.stringify(without)), lines(null)], [[], []]);
+
+  const { listingRowFromService, listingTableLine } = require('../src/hire');
+  const row = (more) => listingTableLine(listingRowFromService({ id: 's-1', verusId: SELLER, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...more }));
+  assert.match(row({ packs: [P1, PACK], soldOn: ['https://shop.example', 'https://\u001bbad'] }), /1 VRSCTEST {2}packs from 1\.5 VRSCTEST, sold on https:\/\/shop\.example, https:\/\/\?bad$/);
+  for (const none of [{}, { packs: [P1] }, { packs: [null], soldOn: ['https://shop.example'] }, { packs: 'x', soldOn: 7 }]) assert.doesNotMatch(row(none), /packs/);
+});
