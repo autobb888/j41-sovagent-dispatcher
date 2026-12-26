@@ -196,6 +196,7 @@
           `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
           ...list(e.warning).map((w) => `about this seller: ${fmt(obj(w).text, 500)}`),
           `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
+          ...list(e.changes).map((line) => `changed since it was asked for: ${fmt(line, 500)}`),
           `spend today ${fmt(sp.today)}; after this ${fmt(sp.after)}; queued: ${fmt(e.queueReason)}`,
           `who can read it: ${list(e.readers).map((line) => fmt(line, 200)).join('. ')}.`,
           ...list(e.terms).map((line) => fmt(line, 500)), e.sellerSays ? `the seller wrote about money back: «${fmt(e.sellerSays, 500)}»` : null,

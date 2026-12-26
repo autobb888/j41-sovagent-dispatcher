@@ -95,7 +95,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     }
     if (at.startsWith('GET /v1/tx/status/')) return x.network.has(at.split('/').pop()) ? { data: { txid: at.split('/').pop(), confirmations: 1 } } : { status: 404, code: 'TX_NOT_FOUND' };
     const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
-    if (kind) return { data: what === 'keys' ? { iaddress: who, primaryAddresses: [addressOf(who)] } : { address: SELLER, iAddress: SELLER } };
+    if (kind) return { data: what === 'keys' ? { iaddress: who, primaryAddresses: [addressOf(who)], minimumSignatures: 1, cachedAt: new Date().toISOString() } : { address: SELLER, iAddress: SELLER } };
     if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' } };
     if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', verusId: SELLER, name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...x.listing } };
     if (at === 'GET /v1/jobs/message/request') {
@@ -137,7 +137,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
       const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
       if (at === 'POST /chain') return void chain(JSON.parse(raw), send);
       x.hits.push(at);
-      const is = await x.front?.({ at, url, raw }) ?? plain(at, url, raw, req);
+      const is = await x.front?.({ at, url, raw, req }) ?? plain(at, url, raw, req);
       if (is === 'cut') return void res.destroy();
       if (is) return void send(is.status ?? 200, is.code ? { error: { code: is.code, message: is.code } } : is.body ?? { data: is.data }, is.headers);
       const answer = await fetch(`${s.j41.url}${req.url}`, {
@@ -160,7 +160,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   const url = `http://127.0.0.1:${server.address().port}`;
   x.url = url;
 
-  /** One command. `kill`: as KILL_AT of fixtures/buyer-kill.js says; `files`: which files it counts. `typed`: a person sits there and types this. */
+  /** One command. `kill`: as KILL_AT of fixtures/buyer-kill.js says; `files`: which files it counts. `typed`: a person sits there and types this; a list has an answer for each question, typed once it is asked. */
   x.run = (args, { env = {}, typed = null, input = null, kill = '', files = '' } = {}) => new Promise((resolve) => {
     const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
     const child = spawn(process.execPath, [CLI, ...args, ...(typed !== null ? [] : ASKS_NOTHING.includes(args[0]) ? ['--json'] : ['--json', '--yes'])], {
@@ -170,9 +170,13 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    child.stdin.end(typed ?? input ?? '');
+    const answers = Array.isArray(typed) ? [...typed] : null;
+    if (!answers) child.stdin.end(typed ?? input ?? '');
     const said = { stdout: '', stderr: '' };
-    for (const way of ['stdout', 'stderr']) child[way].on('data', (c) => { said[way] += c; });
+    for (const way of ['stdout', 'stderr']) child[way].on('data', (c) => {
+      said[way] += c;
+      if (answers?.length && `${c}`.includes('(y/N)')) child.stdin.write(`${answers.shift()}\n`);
+    });
     const timer = setTimeout(() => child.kill('SIGKILL'), 80_000);
     child.on('close', (status, signal) => {
       clearTimeout(timer);

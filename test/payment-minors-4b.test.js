@@ -26,7 +26,6 @@ function client(h) {
     async getJob() { if (h.fail) throw new Error('ECONNRESET'); return wire.formatJob(h.be); },
     async getExtensions() { if (h.fail) throw new Error('ECONNRESET'); return wire.extensionList(h.be); },
     async postRentalSecret(jobId, body) { h.posted.push({ jobId, body }); return { ok: true }; },
-    async requestExtension(...a) { h.extensionRequests.push(a); return { data: { id: null, status: 'paid' } }; },
   }, {
     get(target, prop) {
       if (prop in target) return target[prop];
@@ -106,7 +105,7 @@ function harness({ kind = 'labour', be, edge = null } = {}) {
       },
     },
   };
-  state._testAgentSession = { client: client(h) };
+  state._testAgentSession = { client: client(h), async requestMore(...a) { h.extensionRequests.push(a); return { id: null, status: 'paid' }; } };
   Object.assign(h, { state, jobId, agentInfo, lease, leases, proc });
   return h;
 }

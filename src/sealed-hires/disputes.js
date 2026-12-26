@@ -3,9 +3,10 @@
  * A dispute about a sealed hire, on the seller's side: the answer, and the refund that follows from it. Both work without the
  * keys of the hire: then the answer goes without words.
  *
- * What is signed for Junction41 names the answer and not its numbers, and Junction41 could show another percentage to each side. So
- * the numbers stand at the head of the sealed words, and what was answered is written down here before it goes (orders-book.js). A
- * refund is only sure when Junction41 says the same as that and as the line that the buyer signed.
+ * In a hire with signed steps the answer names its numbers, and what a refund comes to is worked out here: from the line that the buyer signed and
+ * what was agreed to later. In every other hire what is signed for Junction41 names the answer and not its numbers, and Junction41 could show
+ * another percentage to each side. So the numbers stand at the head of the sealed words in both, and what was answered is written down here before
+ * it goes (orders-book.js). A refund is only sure when Junction41 says the same as that and as the line that the buyer signed.
  */
 const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sameCurrency } = require('../dataset-price');
@@ -45,14 +46,15 @@ async function answerDispute({ seller, job, action, refundPercent = null, rework
   const { steps } = seller;
   const ref = job.jobHash;
   const hire = hireOf(seller, ref);
+  const signed = signedWith({ seller, job, action });
   if (!hire) {
-    await steps.answerWithoutWords({ ref, jobId: job.id, action, refundPercent, reworkCost });
+    await steps.answerWithoutWords({ ref, jobId: job.id, action, refundPercent, reworkCost, ...signed });
     return { isDone: true, isWordless: true, code: null };
   }
   const { currency } = hire.facts();
   const head = steps.ANSWERS[action]({ refundPercent, reworkCost, currency });
   const dispute = await steps.disputeOf(job.id);
-  const step = { what: 'answer', no: dispute.no, action, refundPercent, reworkCost };
+  const step = { what: 'answer', no: dispute.no, action, refundPercent, reworkCost, ...(signed.isSigned ? { isSigned: true, paid: signed.paid } : {}) };
   if (steps.answerAt(dispute, step) === 'other') throw new HireError('HIRE_DISPUTE_ANSWERED');
   const is = await steps.take(hire, stepFor(hire, dispute.no, dispute.action === 'pending'), { ...step, words: { kind: 'dispute_response', text: words ? `${head}\n\n${words}` : head } })
     .catch((e) => { throw e.code === 'HIRE_ID_USED' ? new HireError('HIRE_ANSWER_WAITS') : e; });
@@ -68,6 +70,15 @@ function paidFor({ seller, job, line }) {
   // Junction41 adds each extension to a float: 1.2000000000000002 is 1.2. No satoshi is lost by rounding it to the nearest.
   const shown = Math.round(Number(job.amount ?? NaN) * 1e8);
   return { all, isSure: Number.isSafeInteger(shown) && BigInt(shown) === all };
+}
+/** What the signed answer needs beside its numbers. Nothing is promised back from an amount that isn't sure. */
+function signedWith({ seller, job, action }) {
+  if (job.signedSteps !== true) return {};
+  const line = lineOf(job);
+  if (!line) throw new HireError('HIRE_ORDER_VIEW', { field: 'the line' });
+  const { all, isSure } = paidFor({ seller, job, line });
+  if (action === 'refund' && !isSure) throw new HireError('HIRE_REFUND_DIFFERS');
+  return { isSigned: true, paid: amountOf(all), currency: line.currency };
 }
 const lineOf = (job) => { try { return jobRef(job.hire.text) === job.jobHash ? parseHireLine(job.hire.text) : null; } catch { return null; } }; // not the line of this hire
 

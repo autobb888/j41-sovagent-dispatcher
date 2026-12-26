@@ -4,11 +4,14 @@
  * has all of it, and the line comes with the job: `job.hire`, {text, signature, form}. Before this sovagent signs for a hire,
  * and again before anything is started for it, both of these must hold:
  *
- *  - the line is for this sovagent, and what Junction41 shows of the job is what the line says. So the task that a worker
- *    gets is the text that was signed;
+ *  - the line is for this sovagent, and what Junction41 shows of the job is what the line says (signed-order.js, for both forms).
+ *    So the task that a worker gets is the text that was signed;
  *  - the signature over the line is the buyer's, by the keys that the identity has on the chain. The Verus node of [chain] and
  *    Junction41 must agree on those, as for the sale of data. Where no node is set, which only mainnet allows, Junction41's
  *    answer counts, and the log says so once.
+ *
+ * An order in the new form also names the listing, its terms, the address to pay and what SovGuard reads. Before the sovagent says yes, those are
+ * held against its own identity and its own settings (hire-listing.js). Afterwards they don't change any more, so a start doesn't ask again.
  *
  * What a job costs grows with each extension that its buyer pays, and the line stays. So the line is held against the amount that
  * the job was hired for: when the hire is taken that is what it costs. At a start it is the one in the note, else the one that
@@ -28,14 +31,14 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { createKeyChecker, j41Source, verifyIdentitySig } = require('./access-contract-keycheck');
-const { sameCurrency } = require('./dataset-price');
 const { datasetTermsHash } = require('./dataset-terms');
 const { create } = require('./disk-create');
 const { ifThere, makeFolder } = require('./disk-files');
 const { oneSpelling } = require('./job-id');
 const { partyOf, lineHashOf } = require('./job-parties');
+const { createListingCheck } = require('./hire-listing');
+const { isOwnName, jobHashOf, misfits, readOrder } = require('./signed-order');
 const { untrusted } = require('./untrusted');
 
 /** A buyer who changed the keys of an identity just now is seen with the old ones for some blocks, of a minute each. */
@@ -51,15 +54,6 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 /** So many signatures are remembered. */
 const MOST = 2000;
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
-
-/** The hash of a job, as Junction41 calculates it (generateJobHash). `datasetTermsHash` only for data. */
-function jobHashOf(buyer, seller, { description, amount, timestamp, datasetTermsHash: terms }) {
-  return sha256([buyer, seller, description, Number(amount), timestamp, ...(terms ? [terms] : [])].join(':')).slice(0, 32);
-}
-
-/** "Shop.agentplatform@" and "shop.agentplatform.vrsctest@" are one name. */
-const plainName = (name) => String(name).toLowerCase().replace(/@$/, '').replace(/\.(?:vrsctest|vrsc)$/, '');
-const isOwnName = (to, { iAddress, identity }) => to === iAddress || (Boolean(identity) && plainName(to) === plainName(identity));
 
 const no = (code, message) => ({ ok: false, code, message });
 const missing = () => no('HIRE_TEXT_MISSING', 'Junction41 doesn\'t give the text that the buyer signed for it, so nobody can say what was ordered. The buyer can order it again');
@@ -105,19 +99,12 @@ function termsHashOf(terms) {
 /** What was paid for more and then taken off again leaves a sum of floats a little beside the first amount. */
 const LESS_THAN_A_COIN_HAS = 5e-9;
 
-/** Null if what Junction41 shows of the job is what the line says, and the line is for this sovagent. Otherwise which of it differs. `hired`: the amount it was hired for. */
-function differs(agentInfo, job, hired) {
-  const signed = parseJobRequestMessage(job.hire.text);
-  if (!signed) return no('HIRE_NOT_AS_SIGNED', 'what the buyer signed for it isn\'t the text of a hire');
-  const fits = {
-    seller: isOwnName(signed.sellerVerusId, agentInfo),
-    description: signed.description === job.description,
-    amount: signed.amount === Number(hired).toFixed(4) && Number(job.amount) >= hired - LESS_THAN_A_COIN_HAS,
-    currency: sameCurrency(signed.currency, job.currency),
-    'terms of the data': signed.datasetTermsHash === termsHashOf(job.datasetTerms),
-    'job hash': job.jobHash === jobHashOf(job.buyerVerusId, agentInfo.iAddress, { ...signed, amount: hired }),
-  };
-  const wrong = Object.keys(fits).filter((name) => !fits[name]);
+/** Null if what Junction41 shows of the job is what the order says, and it is for this sovagent. Otherwise which of it differs. `hired`: the amount it was hired for. */
+function differs(order, agentInfo, job, { hired, network }) {
+  if (!order) return no('HIRE_NOT_AS_SIGNED', 'what the buyer signed for it isn\'t the text of a hire');
+  if (order.isNewer) return no('HIRE_ORDER_NEWER', 'the buyer signed it in a newer form than this program reads. Update the dispatcher');
+  const wrong = misfits(order, job, { me: agentInfo, network, hired, termsHash: termsHashOf(job.datasetTerms) });
+  if (!(Number(job.amount) >= hired - LESS_THAN_A_COIN_HAS) && !wrong.includes('amount')) wrong.push('amount');
   return wrong.length ? no('HIRE_NOT_AS_SIGNED', `what Junction41 shows of it isn't what the buyer signed (${wrong.join(', ')})`) : null;
 }
 
@@ -127,9 +114,12 @@ function differs(agentInfo, job, hired) {
  * @param {string} o.network - 'verustest' or 'verus'
  * @param {() => object} o.chain - the chain source of the config (chainSourceFromConfig)
  * @param {(agentInfo: object) => object} o.client - Junction41's client, signed in as this sovagent
- * @returns {{atAccept, atStart, ofBuyer, signedBy}} the first three: (agentInfo, job) => {ok: true} or {ok: false, code, message}
+ * @param {() => object} [o.settings] - what is entered under [sovguard]
+ * @returns {{atAccept, atStart, ofBuyer, signedBy, listed}} the first three: (agentInfo, job) => {ok: true} or {ok: false, code, message}.
+ *   `listed` is createListingCheck's
  */
-function createHireChecks({ dir, network, chain, client, log = (line) => console.log(line), now = () => Date.now() }) {
+function createHireChecks({ dir, network, chain, client, settings, log = (line) => console.log(line), now = () => Date.now() }) {
+  const listed = createListingCheck({ network, chain, client, settings, now });
   const checkers = new Map(); // by sovagent
   const tried = new Map(); // by what was signed: {awaySince?, refusedAt?, end?}. `end` is what every later look gives
   const told = new Set();
@@ -177,23 +167,25 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
     return no('HIRE_SIGNATURE_NOT_YET', `the buyer's signature doesn't fit the keys that the buyer has on the chain. They may have changed just now, so it is looked at for ${SIGNATURE_BLOCKS} more blocks`);
   }
 
-  /** The line fits the job, counts for no other, and is the buyer's. Then it counts for this one from now on. */
-  async function settle(agentInfo, job, hired, isSigned) {
-    const wrong = differs(agentInfo, job, hired) || usedLine(dir, job);
+  /** The line fits the job, counts for no other, and is the buyer's. Then it counts for this one from now on. `fits` asks about the listing, before the sovagent says yes. */
+  async function settle(agentInfo, job, hired, isSigned, fits = async () => null) {
+    const order = readOrder(job.hire.text);
+    const wrong = differs(order, agentInfo, job, { hired, network }) || usedLine(dir, job);
     if (wrong) return wrong;
     const signed = await isSigned();
-    return (signed.ok && usedLine(dir, job, { keep: true })) || signed;
+    if (!signed.ok) return signed;
+    return (order.isNew && await fits(order)) || usedLine(dir, job, { keep: true }) || signed;
   }
 
-  /** May this sovagent sign for the hire? */
-  async function atAccept(agentInfo, job) {
+  /** May this sovagent sign for the hire? `isAnyPrice`: a person takes it by hand, and has seen the price. */
+  async function atAccept(agentInfo, job, { isAnyPrice = false } = {}) {
     if (!job.hire) {
       if (!job.bountyId) return missing();
       // Whoever posted a bounty signed its title and its price, and later who gets it. That isn't the line of a hire.
       tell(job.id, `Job ${job.id} comes from a bounty. What its buyer signed isn't given with it, so that isn't checked.`);
       return { ok: true };
     }
-    return settle(agentInfo, job, job.amount, () => signature(agentInfo, job, { patience: PATIENCE_MS }));
+    return settle(agentInfo, job, job.amount, () => signature(agentInfo, job, { patience: PATIENCE_MS }), (order) => listed(agentInfo, order, { isAnyPrice }));
   }
 
   /** May anything be started for it? It is paid for by then, and may have been taken somewhere else, or by an earlier version. */
@@ -218,6 +210,7 @@ function createHireChecks({ dir, network, chain, client, log = (line) => console
   return {
     atAccept,
     atStart,
+    listed,
     /** Only the signature under a hire's line, with the same patience: for a sealed hire, whose line has checks of its own (sealed-hires/order-check.js). */
     ofBuyer: (agentInfo, job) => signature(agentInfo, job, { patience: PATIENCE_MS }),
     /**

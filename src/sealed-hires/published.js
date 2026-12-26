@@ -31,8 +31,9 @@ function says(services) {
  * @param {'verus'|'verustest'} o.network
  * @param {() => object} o.node - the chain source of the config
  * @param {() => object} o.client - Junction41's, signed in as this sovagent
+ * @param {(entry: object) => boolean} [o.isOn] - which listings count. Sealed hires are for work only; what else is sold is for hires that Junction41 can read
  */
-function createPublished({ me, network, node, client, now = Date.now }) {
+function createPublished({ me, network, node, client, now = Date.now, isOn = isWorkThatIsOn }) {
   let kept = null;
   let running = null; // the question that is under way
 
@@ -72,13 +73,16 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     return all[0];
   }
 
-  const servicesOf = (identity) => {
+  const allOf = (identity) => {
     const services = readOnChainServices({ identity });
     if (!services.ok) throw new HireError('HIRE_LISTING_UNREAD', { why: services.code, laterMs: KEPT_MS });
-    return services.services.filter(isWorkThatIsOn);
+    return services.services;
   };
+  const servicesOf = (identity) => allOf(identity).filter(isOn);
+  /** Its own addresses: the identity's, and that of its keys where one of them is enough to spend. */
+  const payToOf = (identities) => [me.iAddress, ...agreed(identities, ({ primaryaddresses = [], minimumsignatures, flags = 0 }) => (minimumsignatures === 1 && !(Number(flags) & 0x8000) ? [...primaryaddresses].sort() : []))];
 
-  /** The listing of a sovagent's work with that name, if it is on; else null. */
+  /** The listing with that name, if it is on; else null. */
   function entryOf(identity, name) {
     let entry = null;
     try { entry = listingOnChain(identity.contentmultimap, network, name); } catch (e) {
@@ -92,8 +96,8 @@ function createPublished({ me, network, node, client, now = Date.now }) {
     async listing(name, { termsHash } = {}) {
       const look = (identities) => {
         const entry = agreed(identities, (i) => entryOf(i, name));
-        const keys = agreed(identities, ({ primaryaddresses = [], minimumsignatures, flags = 0 }) => (minimumsignatures === 1 && !(Number(flags) & 0x8000) ? [...primaryaddresses].sort() : []));
-        return entry && { entry, payTo: [me.iAddress, ...keys] };
+        const payTo = payToOf(identities);
+        return entry && { entry, payTo };
       };
       const isFit = (found) => !termsHash || (found && listingTermsHash(found.entry) === termsHash);
       let found = null;
@@ -102,6 +106,9 @@ function createPublished({ me, network, node, client, now = Date.now }) {
       }
       return found && isFit(found) ? found : look(await read(AGAIN_MS));
     },
+    /** Does the chain have a listing with that name at all, on or off? By the newest that can be had: nothing is kept long for a no. */
+    isNamed: async (name) => agreed(await read(AGAIN_MS), (i) => allOf(i).some((entry) => entry.name === name)),
+    payTo: async () => payToOf(await read()),
     /** Does a server of Junction41 read what comes to this sovagent? It is one answer for all its listings: one that asks for it is enough. */
     async sovguard() {
       return agreed(await read(), (i) => servicesOf(i).some(sovguardOn)) ? 'j41' : null;

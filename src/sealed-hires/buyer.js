@@ -34,7 +34,7 @@ function createBuyer(o) {
   const { me } = sealed;
   const orders = createOrders(o);
   const steps = createSteps({ client, sign, now, more: buyerDo(client) });
-  const asks = createAsks({ client, now, mayExtend: () => 'no' });
+  const asks = createAsks({ client, sign, checkSigned, now, mayExtend: () => 'no' });
   const reading = createReading({ orders, asks, steps, checkSigned, sovguard: o.sovguard, log });
   const { dispute: open, ...does } = createBuyerSteps({ me, orders, reading, steps, client, sign, now });
   const told = new Map(); // hire -> what was said of it last

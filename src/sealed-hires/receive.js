@@ -19,13 +19,13 @@ const { tellLimit } = require('./sovguard-limit');
 const { waitOf } = require('./junction41');
 const { clearTrouble, keepIn, lookAgain, noteSent } = require('./notes');
 
-/** How each step begins that a side signs, and that this hire has to be named in it. */
+/** How each step begins that a side signs, and that this hire has to be named in it. The answer and the yes to it have a second form, which names the money. */
 const SIGNED = {
-  dispute_opened: (ref) => `J41-DISPUTE|v:2|${ref}|`,
-  dispute_answered: (ref) => `J41-DISPUTE-RESPOND|Job:${ref}|`,
-  rework_accepted: (ref) => `J41-REWORK-ACCEPT|Job:${ref}|`,
-  dispute_withdrawn: (ref) => `J41-DISPUTE-WITHDRAW|Job:${ref}|`,
-  keys_lost: (ref) => `J41-KEYS-LOST|v:2|${ref}|`,
+  dispute_opened: (ref) => [`J41-DISPUTE|v:2|${ref}|`],
+  dispute_answered: (ref) => [`J41-DISPUTE-RESPOND|Job:${ref}|`, `J41-DISPUTE-ANSWER|v:1|${ref}|`],
+  rework_accepted: (ref) => [`J41-REWORK-ACCEPT|Job:${ref}|`, `J41-REWORK-YES|v:1|${ref}|`],
+  dispute_withdrawn: (ref) => [`J41-DISPUTE-WITHDRAW|Job:${ref}|`],
+  keys_lost: (ref) => [`J41-KEYS-LOST|v:2|${ref}|`],
 };
 /** The same bytes stay what they are: asking for them again at once changes nothing. */
 const FOR_GOOD = new Set(['HIRE_FRAME_AGAIN', 'HIRE_FRAME_TOO_LATE']);
@@ -144,7 +144,7 @@ function createReceiver(h, { say, flush, close }) {
   async function isProven({ event, text, signature }, by) {
     const begins = SIGNED[event];
     if (text === null) return !begins;
-    if (signature === null || !(begins ? text.startsWith(begins(h.ref)) : text.includes(h.ref))) return false;
+    if (signature === null || !(begins ? begins(h.ref).some((b) => text.startsWith(b)) : text.includes(h.ref))) return false;
     try { return await h.checkSigned({ by, text, signature }); } catch { return null; }
   }
 

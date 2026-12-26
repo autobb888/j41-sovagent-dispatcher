@@ -1,6 +1,7 @@
 'use strict';
 
 const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
+const { newOrder } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { buildJobRequestMessage, jobRequestDifference, parseJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const {
   normalizeDatasetTerms,
@@ -225,7 +226,8 @@ const hasSovguard = async (client, serviceId) => (await client.getService(servic
 
 /**
  * The hire of a `default` dataset. The filter is datasetTerms on POST /v1/jobs, never on GET /v1/jobs/message/request, and
- * its hash is in the signed line: SHA-256 of the JCS terms, the legacy filter with the server version v:1.
+ * its hash is in the signed line: SHA-256 of the JCS terms, the legacy filter with the server version v:1. With `facts` (order-facts.js) it is a
+ * whole order.
  */
 async function createDatasetHire({
   agent,
@@ -236,9 +238,15 @@ async function createDatasetHire({
   currency,
   serviceId,
   terms,
+  buyer = null,
+  facts = null,
   now = Date.now,
 }) {
   const { posted: datasetTerms, hash } = hireTerms(terms || {});
+  if (facts) {
+    const { line } = newOrder({ from: buyer, facts, words: description, amount, currency: currency || agent.defaultCurrency, sovguardToBuyer: null, now: Math.floor(now() / 1000), saleTermsHash: hash });
+    return agent.client.createHireV1({ line, words: description, signature: await key.signMessage(line), datasetTerms });
+  }
   const order = { sellerVerusId, description, amount, currency: currency || agent.defaultCurrency, sovguardEnabled: await hasSovguard(agent.client, serviceId) };
   const { timestamp, message } = await hireLine({ client: agent.client, ...order }, hash, now);
   const signature = await key.signMessage(message);

@@ -10,6 +10,7 @@
 const { createHash } = require('node:crypto');
 const { matchRule, ONCE } = require('../harness-buylist');
 const { canonical } = require('../harness-api');
+const { changesOf, isOther } = require('../order-facts');
 const { createBook } = require('./book');
 const { doorNumber, doorTime, lengthOf } = require('../junction41-rules');
 const { DOOR, callError, isOver, reasonOf } = require('./codes');
@@ -41,8 +42,8 @@ const TIDY_MS = 60_000;
 /** An offer that was read just now isn't read again before the order. */
 const FRESH_MS = 60_000;
 const REVIEW_NOTICE = { least: doorTime('closing-least'), most: doorTime('closing-most') };
-/** What of a sale a yes was given to, with who can read it: another one needs another yes. */
-const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'terms', 'edition'];
+/** What a sale costs, what is bought, and who can read it: another one needs another yes. */
+const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'edition'];
 
 const isText = (v, most) => typeof v === 'string' && v.trim() !== '' && v.length <= most;
 const bad = (message) => { throw callError('bad_request', message); };
@@ -216,7 +217,7 @@ function createDoor({
     return {
       state, reason, cause: is.cause, taken, ruleId: taken.length ? is.rule.id : null, isOwners: false, offer: is.offer ?? p.offer ?? null, buyerAgent: is.buyerAgent ?? p.buyerAgent ?? null,
       todo: state === 'placed' ? 'buy' : null, expiresAt: state === 'pending_approval' ? iso(at + PENDING_MS) : null, endedAt: state === 'refused' ? iso(at) : null, judgedAt: at,
-      orderBy: state === 'placed' ? p.orderBy ?? iso(at + ORDER_MS) : null,
+      orderBy: state === 'placed' ? p.orderBy ?? iso(at + ORDER_MS) : null, changes: null,
     };
   }
 
@@ -262,7 +263,7 @@ function createDoor({
   async function price(harnessId, body) {
     const { idempotencyKey: _, ...rest } = body && typeof body === 'object' ? body : {};
     const { offer, state, reason, cause } = await judge(harnessId, readRequest(rest, { isPrice: true }));
-    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, warning: null, ...offer, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
+    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, warning: null, ...offer, listing: undefined, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
   }
 
   // ── the steps ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -272,13 +273,18 @@ function createDoor({
     if (!p.isOwners && now() - p.judgedAt < FRESH_MS && isAllowed(p)) return p;
     const is = await look(p.harnessId, p);
     p = book.get(p.id);
-    if (isAllowed(p) && p.taken.length && is.offer && SAME.every((k) => JSON.stringify(is.offer[k]) === JSON.stringify(p.offer[k]))) return p;
-    // Their price or their terms are others by now, it isn't sold any more, or the rules are others.
+    const differs = (k) => JSON.stringify(is.offer[k]) !== JSON.stringify(p.offer[k]);
+    const isOtherSale = is.offer && SAME.some(differs);
+    const isOtherOffer = is.offer && (differs('terms') || isOther(p.offer.listing, is.offer.listing));
+    if (isAllowed(p) && p.taken.length && is.offer && !isOtherSale && !isOtherOffer) return p;
+    // Their price or their terms are others by now, it isn't sold any more, or the rules are others. A listing that says something else now is the
+    // owner's to agree to, whatever a rule allows.
     p = forgetTaken(p);
     const anew = match(p.harnessId, p, is);
-    if (p.isOwners && anew.state !== 'refused') {
-      audit({ action: 'queue', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'queue', reason: 'price_changed' });
-      move(p.id, { state: 'pending_approval', reason: 'price_changed', offer: is.offer, before: p.offer, taken: [], isOwners: false, ruleId: null, todo: null, expiresAt: iso(now() + PENDING_MS) });
+    if ((p.isOwners || isOtherOffer) && anew.state !== 'refused') {
+      const reason = isOtherOffer && !(p.isOwners && isOtherSale) ? 'offer_changed' : 'price_changed';
+      audit({ action: 'queue', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'queue', reason });
+      move(p.id, { state: 'pending_approval', reason, cause: null, changes: p.offer.listing && is.offer.listing ? changesOf(p.offer.listing.value, is.offer.listing.value) : [], offer: is.offer, before: p.offer, taken: [], isOwners: false, ruleId: null, todo: null, expiresAt: iso(now() + PENDING_MS) });
       return null;
     }
     const next = move(p.id, { ...decided(p, anew), before: p.offer });
@@ -490,8 +496,9 @@ function createDoor({
         runner.wake(p.id);
         return is;
       }
-      if (ask.what !== 'rework') await withHire(p, (hire) => hire.decline(askId));
-      book.change(p.id, { declined: [...(p.declined ?? []), askId], held: p.held?.askId === askId ? null : p.held ?? null });
+      await withHire(p, (hire) => (ask.what === 'rework' ? hire.declineRework() : hire.decline(askId)));
+      // The seller may offer another rework after a no to this one, and that is a new question.
+      book.change(p.id, { ...(ask.what === 'rework' ? {} : { declined: [...(p.declined ?? []), askId] }), held: p.held?.askId === askId ? null : p.held ?? null });
       if (p.todo === 'follow') await runner.goOn(p.id);
       return book.get(p.id);
     }),

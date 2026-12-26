@@ -145,6 +145,13 @@
   "wanted-answers": { "value": 3, "unit": "answers", "rule": "14.8" },
   "wanted-answers-day": { "value": 20, "unit": "answers", "rule": "14.8" },
   "wanted-answers-all": { "value": 50, "unit": "answers", "rule": "14.8" },
-  "wanted-reports": { "value": 10, "unit": "reports", "rule": "14.9" }
+  "wanted-reports": { "value": 10, "unit": "reports", "rule": "14.9" },
+  "skill-packed": { "value": 20, "unit": "MB", "rule": "15.1" },
+  "skill-open": { "value": 50, "unit": "MB", "rule": "15.1" },
+  "skill-files": { "value": 500, "unit": "files", "rule": "15.1" },
+  "skill-path": { "value": 200, "unit": "bytes", "rule": "15.1" },
+  "skill-needs": { "value": 20, "unit": "entries", "rule": "15.5" },
+  "skill-need": { "value": 100, "unit": "characters", "rule": "15.5" },
+  "skill-shown": { "value": 50, "unit": "findings", "rule": "15.6" }
  }
 }

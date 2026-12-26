@@ -37,7 +37,8 @@ function setUp(t) {
     },
   };
 }
-const hash = () => crypto.randomBytes(16).toString('hex');
+/** The number of a hire: of the form of before, or of a whole order. */
+const hash = (bytes = 16) => crypto.randomBytes(bytes).toString('hex');
 const ids = (past) => past.map(({ jobId }) => jobId).sort();
 
 test('a sale is kept until nobody can ask for its data once more: an hour to pay, a day for a late payment, 7 days to complain, the check, and a day to deliver', () => {
@@ -123,7 +124,7 @@ const LEFT = ['lock', 'lock.tmp.123.4', 'lock.steal', 'lock.steal.123', 'lock.ne
 
 test('a sale that is past goes with its link, its lock and what a killed program left; nothing of the others goes', (t) => {
   const { agentDir, sale, link, put, names, folder } = setUp(t);
-  const hashes = [hash(), hash(), hash()];
+  const hashes = [hash(), hash(32), hash()];
   const [past, young, open] = [sale('posted', 11, { order: { jobHash: hashes[0] } }), sale('posted', 7, { order: { jobHash: hashes[1] } }), sale('offered', 0)];
   folder(open, 0);
   [past, young, open].forEach((jobId, i) => {
@@ -137,7 +138,7 @@ test('a sale that is past goes with its link, its lock and what a killed program
 
 test('a link goes with its file, also when the file doesn\'t say whose it is; one to another sale stays', (t) => {
   const { agentDir, sale, link, names } = setUp(t);
-  const [first, second] = [hash(), hash()];
+  const [first, second] = [hash(32), hash()];
   const past = sale('posted', 11);
   const young = sale('posted', 1);
   link(first, `${past}.json`, 1);
@@ -150,7 +151,7 @@ test('a link goes with its file, also when the file doesn\'t say whose it is; on
 test('what has no sale goes when it is old: a link or a lock may be there before the first note is', (t) => {
   const { agentDir, link, put, names } = setUp(t);
   const jobId = crypto.randomUUID();
-  const links = [hash(), hash()];
+  const links = [hash(), hash(32)];
   link(links[0], `${jobId}.json`, 9.5);
   link(links[1], `${crypto.randomUUID()}.json`, 11);
   put(`${jobId}.lock`, 9.5);

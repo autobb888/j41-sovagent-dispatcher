@@ -25,7 +25,7 @@ const LIMITS = {
 };
 /** What a seller wrote, by the call that has it: to be read, and never to be followed. `*` is all of it. The rest is this dispatcher's or Junction41's. */
 const SELLERS_WORDS = {
-  purchase: ['sellerName', 'listingName', 'terms.sellerSays', 'warning[].sellerSays', 'files[].name'], // the price has them too
+  purchase: ['sellerName', 'listingName', 'terms.sellerSays', 'warning[].sellerSays', 'files[].name', 'changes[].what', 'changes[].before', 'changes[].now'], // the price has them too
   messages: ['text', 'files[].name'], // of an entry whose `by` is `seller`
   files: ['*'], rows: ['*'], catalog: ['*'],
 };
@@ -62,7 +62,7 @@ function view(p, files) {
     ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
     state: p.state, reason: p.reason ?? null, cause: p.cause ?? null, version: p.version, jobId: p.jobId, next: isData ? nextOfData(p) : nextOf(p),
     price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
-    terms: o.terms ?? null, warning: o.warning ?? null,
+    terms: o.terms ?? null, warning: o.warning ?? null, ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
     files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
   };

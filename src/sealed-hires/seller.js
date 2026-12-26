@@ -12,6 +12,7 @@
  * is only believed with their signature: that the work was sent back, that a rework was agreed to, that more is offered.
  */
 const { parseAccept, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { readReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { jobPaymentReady } = require('../job-payment');
 const { watchUnpaid } = require('../payment-signal');
 const { createAsks } = require('./asks');
@@ -35,6 +36,11 @@ const GIVEN_UP = (why) => `I tried this work three times and couldn't bring it: 
   + 'If you hear nothing, open a dispute.';
 /** To the buyer, who asked for one. */
 const NO_JAILBOX = 'This hire is sealed, so it has no JailBox: what goes through a JailBox passes Junction41 readable. Send me the files in this chat instead.';
+/** The price in a buyer's signed yes to a rework. The yes of before names none: null. One that can't be read is no price, and fits none. */
+function yesIn(text) {
+  if (text.startsWith('J41-REWORK-ACCEPT|')) return null;
+  try { return readReworkYesV1(text).amount; } catch { return 'none'; }
+}
 /** Nothing more is to be done here for a hire in these. */
 const IS_DONE = new Set(['over', 'elsewhere', 'not_taken']);
 /** The worker's part is over in these too, until the buyer sends the work back. */
@@ -77,7 +83,7 @@ function createSeller({
     return Number.isNaN(at) || status === 'rework' ? Infinity : at;
   };
   const steps = createSteps({ client, sign, book, now, endOf });
-  const asks = createAsks({ client, mayExtend, now });
+  const asks = createAsks({ client, sign, checkSigned, mayExtend, now });
   let isStopping = false;
 
   const stateOf = (job) => {
@@ -204,7 +210,7 @@ function createSeller({
       const said = book.answer(s.ref);
       if (said?.action !== 'rework' || !kept.reworkAccepted) throw new HireError('HIRE_REJECTION_UNPROVEN', { laterMs: 60_000 });
       const [asked, shown] = [Number(said.reworkCost) || 0, Number(job.reworkCost) || 0];
-      if (asked !== shown) throw new HireError('HIRE_AMOUNT_DIFFERS');
+      if (asked !== shown || Number(kept.reworkAccepted.amount ?? asked) !== asked) throw new HireError('HIRE_AMOUNT_DIFFERS');
       if (job.reworkInvoice && job.reworkInvoice.status !== 'paid') return null;
       if (watchUnpaid(job)) return null; // what was paid for the hire itself never came, or is late
       return next(`rework ${kept.reworkAccepted.no}`);
@@ -447,9 +453,9 @@ function createSeller({
           if (kind === 'dispute_reason' && s) say(s, `the buyer wrote why they opened a dispute. Read it: j41-dispatcher sealed show ${s.jobId}`);
           if (s) kick(s);
         },
-        async event({ event, isMine, no }) {
+        async event({ event, isMine, no, text }) {
           const s = stateHere();
-          if (event === 'rework_accepted' && !isMine) await hire.change((kept) => { kept.reworkAccepted = { no }; });
+          if (event === 'rework_accepted' && !isMine) await hire.change((kept) => { kept.reworkAccepted = { no, amount: yesIn(text) }; });
           if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}   Junction41 can't read this hire; to show single lines of it: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
           if (s && !isMine && event === 'line_shown') say(s, `the buyer showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`);
           if (s) kick(s);

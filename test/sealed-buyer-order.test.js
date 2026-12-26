@@ -110,6 +110,37 @@ test('an order that Junction41 refuses leaves nothing, and its number is free ag
   await s.orders({ requestId: 'r', text: 'Another one.' });
 });
 
+test('a listing that changed after it was read isn\'t ordered from: that has a word of its own, and the number is free again', async (t) => {
+  const s = await createBuyerScene(t);
+  const plan = await s.me.plan({ ...s.wish, requestId: 'r' });
+  assert.equal(plan.listing.termsHash, listingTermsHash(LISTING));
+  s.pass(61_000);
+  s.show({ list: [{ ...LISTING, description: 'Without the pictures.' }] });
+  let named;
+  s.j41.lie.answer = ({ path: p, stage }) => { // Junction41 looks at the chain too
+    if (p !== '/v1/jobs' || stage !== 'before') return null;
+    named = s.buyer.list().map((h) => s.buyer.open(h.ref).facts().termsHash);
+    return { status: 409, code: 'OFFER_CHANGED' };
+  };
+  await assert.rejects(plan.order(), { code: 'OFFER_CHANGED' });
+  assert.deepEqual(named, [plan.listing.termsHash], 'it is for the listing that was shown, never for one that was read since');
+  assert.deepEqual(s.buyer.list(), []);
+  s.j41.lie.answer = null;
+  const { hire } = await s.orders({ requestId: 'r' });
+  assert.equal(hire.facts().termsHash, listingTermsHash({ ...LISTING, description: 'Without the pictures.' }));
+});
+
+test('an order that is too old by now isn\'t made anew on terms that nobody has read', async (t) => {
+  const s = await createBuyerScene(t);
+  s.j41.lie.answer = ({ path: p, stage }) => (p === '/v1/jobs' && stage === 'before' ? 'cut' : null);
+  await assert.rejects(s.orders({ requestId: 'r' }), { code: 'HIRE_ORDER_WAITS' });
+  s.pass(3600_000);
+  s.show({ list: [{ ...LISTING, description: 'Without the pictures.' }] });
+  s.j41.lie.answer = ({ path: p, stage }) => (p === '/v1/jobs' && stage === 'before' ? { status: 400, code: 'INVALID_TIMESTAMP' } : null);
+  await assert.rejects(s.orders({ requestId: 'r' }), { code: 'OFFER_CHANGED' });
+  assert.deepEqual([s.buyer.list(), s.j41.jobs.size], [[], 0]);
+});
+
 test('a hire that is there is never taken away by a refusal', async (t) => {
   const s = await createBuyerScene(t);
   const { hire } = await s.orders({ requestId: 'r' });

@@ -29,7 +29,8 @@ test('only what the executor uses counts', () => {
 test('a worker in a container asks for more budget on the rail that ends in tokens', async () => {
   const asked = [];
   const agent = {
-    client: { async getJob() { return { status: 'in_progress' }; }, async requestExtension(...a) { asked.push(a); return { id: 'e' }; } },
+    client: { async getJob() { return { status: 'in_progress' }; } },
+    async requestMore(...a) { asked.push(a); return { id: 'e' }; },
     async requestBudget() { throw new Error('the other rail gives no tokens'); },
   };
   process.env.J41_LLM_MODEL = 'gpt-4o-mini';
@@ -38,7 +39,8 @@ test('a worker in a container asks for more budget on the rail that ends in toke
   await requestBudgetExtension({ id: 'job-1', status: 'in_progress', currency: 'VRSCTEST' }, agent, executor,
     { totalTokens: 900, promptTokens: 400, completionTokens: 500, llmCalls: 3 }, 1000);
   assert.equal(asked.length, 1);
-  const [jobId, amount, reason, tokens] = asked[0];
+  const [jobId, { what, amount, reason, estimatedTokens: tokens }] = asked[0];
+  assert.equal(what, 'time');
   assert.equal(jobId, 'job-1');
   assert.ok(amount > 0);
   assert.match(reason, /Token budget at 90%/);

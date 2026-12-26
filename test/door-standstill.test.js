@@ -148,10 +148,11 @@ test('the seller asks for another amount than the program said yes to: that isn\
   let amount = 5;
   const client = {
     getJob: async () => ({ id: 'job-1', status: 'in_progress', sellerVerusId: 'iS', currency: 'VRSCTEST' }), getExtensions: async () => [{ id: 'e1', requester: 'iS', amount, status: 'pending' }],
-    request: async () => ({ data: [] }), approveExtension: async (jobId, id) => { done.push(`yes to ${id}`); },
+    request: async () => ({ data: [] }),
   };
+  const agent = { client, approveMore: async (jobId, { id, maxAmount }) => { done.push(`yes to ${id}, at most ${maxAmount}`); } };
   const work = createWork({
-    tools: { openBuyer: async () => ({ keys: {}, agent: { client } }), sealedBuy: async () => null }, takeMore: { back: () => done.push('counted back') },
+    tools: { openBuyer: async () => ({ keys: {}, agent }), sealedBuy: async () => null }, takeMore: { back: () => done.push('counted back') },
     move: (id, patch) => { done.push(patch.todo ?? 'more'); return { ...p, ...patch }; }, payMore: async (o) => { if (!o.isOnlyAsked) done.push(`paid ${o.amount}`); return { ok: true, txid: 'ab' }; },
   });
   await work.steps.more({ ...p, more: { ...p.more, before: ['e1'] } });
@@ -159,7 +160,7 @@ test('the seller asks for another amount than the program said yes to: that isn\
   done.length = 0;
   amount = 1;
   await work.steps.more({ ...p, more: { ...p.more, before: ['e1'] } });
-  assert.deepEqual(done.filter((d) => /yes|paid/.test(d)), ['yes to e1', 'paid 1.00000000']);
+  assert.deepEqual(done.filter((d) => /yes|paid/.test(d)), ['yes to e1, at most 1', 'paid 1.00000000']);
 });
 
 test('`purchases list` says that there are more, and which file can\'t be read', async (t) => {

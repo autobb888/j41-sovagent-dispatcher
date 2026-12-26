@@ -154,11 +154,20 @@ async function disputeBuyerJob({
   };
 }
 
+/** What says that the offer is another one than the buyer agreed to. Nothing was signed, or it wasn't taken. */
+const REWORK_CHANGED = ['REWORK_COSTS_MORE', 'STEP_NOT_SIGNED', 'DISPUTE_CHANGED'];
+
+/**
+ * `maxCost`: what the buyer agreed to. In a hire with signed steps the yes names the seller's signed offer and its price, and `agent` signs it, unless
+ * it costs more.
+ */
 async function acceptBuyerRework({
   client,
+  agent,
   keys,
   key = null,
   jobId,
+  maxCost,
   buildReworkAcceptMessage: buildFn,
   now,
 } = {}) {
@@ -174,6 +183,14 @@ async function acceptBuyerRework({
   const { job } = loaded;
   if (!job.jobHash) {
     return fail('REWORK_NO_HASH', 'Job is missing jobHash — cannot sign rework acceptance.', { jobId: job.id });
+  }
+  if (job.signedSteps) {
+    try {
+      const result = await agent.acceptRework(job.id, { maxCost });
+      return { ok: true, jobId: job.id, status: result?.status || 'rework', result };
+    } catch (e) {
+      return fail(REWORK_CHANGED.includes(e.code) ? e.code : 'REWORK_FAILED', e.message || String(e), { jobId: job.id });
+    }
   }
   if (typeof client.acceptRework !== 'function') {
     return fail('REWORK_FAILED', 'Client cannot acceptRework.');
@@ -209,6 +226,18 @@ async function acceptBuyerRework({
     result,
     timestamp,
   };
+}
+
+/** The buyer's no to a rework that the seller offered. Nothing is signed: the dispute goes back to the seller, who answers it again. */
+async function declineBuyerRework({ client, keys, jobId }) {
+  const loaded = await loadOwnedJob({ client, keys, jobId, missingCode: 'REWORK_NOT_FOUND', missingMessage: `Job ${jobId} not found.` });
+  if (!loaded.ok) return loaded;
+  try {
+    await client.declineRework(jobId);
+  } catch (e) {
+    return fail('REWORK_DECLINE_FAILED', e.message || String(e), { jobId });
+  }
+  return { ok: true, jobId, status: 'disputed' };
 }
 
 function pickDisputeAction(job, dispute) {
@@ -261,6 +290,8 @@ async function inspectBuyerJob({ client, keys, jobId } = {}) {
 module.exports = {
   cancelBuyerJob,
   disputeBuyerJob,
+  REWORK_CHANGED,
   acceptBuyerRework,
+  declineBuyerRework,
   inspectBuyerJob,
 };

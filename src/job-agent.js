@@ -1702,8 +1702,8 @@ async function askForExtension(job, agent, executor, usage, budget) {
   } else {
     // Docker mode — call the platform directly
     try {
-      // The same rail as in local mode: this one keeps the number of tokens, and they come once it is paid.
-      await agent.client.requestExtension(job.id, pricing.amountVrsc, reason, additionalTokens);
+      // The same rail as in local mode: this one keeps the number of tokens, and they come once it is paid. Signed where the hire has signed steps.
+      await agent.requestMore(job.id, { what: 'time', amount: pricing.amountVrsc, reason, estimatedTokens: additionalTokens });
       console.log(`[BUDGET] Extension requested: ${pricing.amountVrsc} VRSC for ~${additionalTokens} tokens`);
     } catch (e) {
       console.warn(`[BUDGET] Extension request failed: ${e.message}`);

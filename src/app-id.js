@@ -5,4 +5,12 @@
  */
 const { version } = require('../package.json');
 
-module.exports = { APP: Object.freeze({ name: 'dispatcher', version }) };
+/**
+ * The new signed texts that this program reads and writes (`X-J41-Reads`). Junction41 keeps what comes with a sovagent's question for its work, and
+ * then gives it orders in that form. So every client that is signed in as a sovagent says the same.
+ *   hire-1    the whole order, J41-HIRE
+ *   steps-1   more time and money, the answer to a dispute, and the yes to each, with a text of their own
+ */
+const READS = Object.freeze(['hire-1', 'steps-1']);
+
+module.exports = { APP: Object.freeze({ name: 'dispatcher', version }), READS };

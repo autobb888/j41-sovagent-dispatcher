@@ -8,7 +8,7 @@
  */
 const { randomUUID } = require('node:crypto');
 const { buildDispute, hireAmount, jobRef, parseDeliver, parseDispute, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { buildCompleteMessage, buildDisputeWithdrawMessage, buildReworkAcceptMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { buildCompleteMessage, buildDisputeWithdrawMessage, buildReworkAcceptMessage, buildReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { heldError } = require('./look-at');
 const { fateOf, partsOf } = require('./junction41');
@@ -67,7 +67,15 @@ const buyerDo = (client) => ({ signed, stepOf, viewOf }) => {
       await client().disputeSealedHire(hire.jobId, line);
     }),
     withdraw: signedStep('withdraw', (hire, body) => post(hire, 'dispute/withdraw', body)),
-    rework_accept: signedStep('rework_accept', (hire, body) => post(hire, 'dispute/rework-accept', body)),
+    /** To a signed offer a signed yes, which names it and its price. To one of before, or one that was given by phone, the yes of before. */
+    async rework_accept(hire, id) {
+      const { cost, line = null } = hire.kept().rework;
+      if (!line) return signedStep('rework_accept', (_, body) => post(hire, 'dispute/rework-accept', body))(hire, id);
+      return once('rework_accept', async () => {
+        const { text, signature } = await signed(hire, id, (ts) => buildReworkYesV1({ ref: hire.ref, line, amount: cost, currency: hire.facts().currency, ts }));
+        await client().acceptReworkV1(hire.jobId, { text, signature });
+      })(hire, id);
+    },
     cancel: once('cancel', (hire) => post(hire, 'cancel', {})),
   };
 };
@@ -118,16 +126,16 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
   };
 
   /**
-   * The rework that the seller offers, with the price that they wrote: { cost }. `isAsShown`: also where they sent no words, so that the price is
+   * The rework that the seller offers, with the price that they wrote: { cost, line }. `isAsShown`: also where they sent no words, so that the price is
    * only what Junction41 says.
    */
   async function reworkOffer(hire, { isAsShown = false } = {}) {
     const stopped = await reading.catchUp(hire, await orders.view(hire));
-    const { action, reworkCost, code } = await reading.dispute(hire);
+    const { action, reworkCost, code, line = null } = await reading.dispute(hire);
     if (action !== 'rework') throw new HireError('HIRE_ANSWER_NONE');
     if (code === 'HIRE_ANSWER_UNPROVEN' && stopped) throw new HireError(stopped); // the answer may be behind what can't be read now
     if (code && !(isAsShown && code === 'HIRE_ANSWER_WORDLESS')) throw new HireError(code);
-    return { cost: hireAmount(reworkCost) };
+    return { cost: hireAmount(reworkCost), line };
   }
 
   /** The job behind a hire whose keys aren't here: it is this buyer's, and its line is the one that they signed. */
@@ -180,6 +188,8 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
       });
       return { ...is, cost: hire.kept().rework?.cost ?? null };
     },
+    /** No to it. Nothing is signed, and no words go with it: the seller answers the dispute again. */
+    declineRework: (hire) => client().declineRework(hire.jobId),
     cancel: (hire) => take(hire, 'cancel', {}),
     /** Asks the seller for more work for more money. `id`: the caller's own number for it. Nothing is paid here. */
     askMore: (hire, { what = 'extension', amount, tokens = null, text, id }) => {

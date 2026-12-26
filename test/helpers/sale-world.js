@@ -19,6 +19,8 @@ const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/v
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+const { buildHireV1, hireFee, hireRef, readHireV1, wordsHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createKeyChecker, j41Source, rpcChainSource } = require('../../src/access-contract-keycheck');
 const { buildCatalog, validateCatalog } = require('../../src/dataset-catalog');
 const { createScanGate } = require('../../src/dataset-door');
@@ -26,6 +28,8 @@ const { buildEdition, editionsToRemember, editionsRecordPath, recordsOnSale, rea
 const { runQuestion } = require('../../src/dataset-question');
 const { createWorkshop } = require('../../src/dataset-sale-seller');
 const { catalogPathFor } = require('../../src/data-setup');
+const { createListingCheck } = require('../../src/hire-listing');
+const { textAdditions } = require('../../src/onchain-listing');
 const { hashes } = require('../../src/sovdata-hashes');
 const { SIGN_IN_ASKS, loginAnswer } = require('./signed-login');
 const { testKey } = require('./real-identity');
@@ -123,6 +127,7 @@ function createSaleRoutes(identities) {
   const routes = [
     ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: identities.height } })],
     ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id, _, req) => ({ data: { history: identities.historyOf(id, Number(new URL(req.url, 'http://loopback').searchParams.get('heightEnd') || Infinity)) } })],
+    ['GET', /^\/v1\/me\/identity\/raw$/, 'raw', () => ({ data: { identity: identities.get(j41.seller) } })],
     ['GET', /^\/v1\/jobs\/([^/]+)$/, 'job', (id) => (j41.jobs.has(id) ? { data: viewOf(j41.jobs.get(id)) } : refusal(404, 'NOT_FOUND'))],
     ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'part', putPart],
     ['GET', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'get', givePart],
@@ -279,12 +284,13 @@ const OPEN = ['hired', 'sealed'];
 
 /**
  * What a buyer asks Junction41. `j41.shelf` has the datasets for sale by "<seller>/<id>": {view, size(question)}; `j41.buyer`
- * is who is signed in. `ordered(job)` is called with each new order: there a test lets the seller answer.
+ * is who is signed in. `ordered(job)` is called with each new order: there a test lets the seller answer. `reads`: what the seller's
+ * program reads, and `listing` their listing, which a whole order (`J41-HIRE`) names.
  */
 function orderRoutes(j41, identities, { refusal, viewOf }) {
   const numbers = new Map(); // "<buyer> <seller>" → the last one that was given out
   const counted = new Map(); // questions that have a price
-  Object.assign(j41, { shelf: new Map(), buyer: null, ordered: () => {} });
+  Object.assign(j41, { shelf: new Map(), buyer: null, ordered: () => {}, reads: [], listing: DATA_LISTING });
   const lastNumber = (seller) => numbers.get(`${j41.buyer.iAddress} ${seller}`) || 0;
   const mine = (test) => [...j41.jobs.values()].filter(({ view }) => view.buyerVerusId === j41.buyer.iAddress && test(view));
 
@@ -314,7 +320,9 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
   }
   /** The checks of saleOf and hireTurn, in their order. */
   function order(_, body) {
-    const d = JSON.parse(body.toString());
+    const said = JSON.parse(body.toString());
+    const line = said.line && readHireV1(said.line);
+    const d = line ? { ...said, sellerVerusId: line.to, serviceId: 'svc-data', description: said.words, amount: Number(line.amount), currency: line.currency, timestamp: line.ts } : said;
     if (Math.abs(j41.now() / 1000 - d.timestamp) > 600) return refusal(400, 'INVALID_TIMESTAMP');
     const on = j41.shelf.get(`${d.sellerVerusId}/${d.datasetTerms.dataset}`);
     if (!on || d.serviceId !== on.view.serviceId) return refusal(409, 'DATASET_NOT_AVAILABLE');
@@ -339,14 +347,26 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     if (mine((v) => OPEN.includes(v.sale.stage)).length >= 3) return refusal(409, 'TOO_MANY_UNPAID_SALES');
     const facts = { to: d.sellerVerusId, description: d.description, amount: d.amount, currency: d.currency, termsHash: made.hash, ts: d.timestamp };
     if (on.hasSovguard && d.sovguardEnabled === false) return refusal(400, 'SOVGUARD_REQUIRED');
-    const text = hireText({ ...facts, sovGuard: d.sovguardEnabled === false ? 'no' : 'yes' });
+    if (line) {
+      const is = listingFacts(d.sellerVerusId);
+      if (!j41.reads.includes('hire-1')) return refusal(409, 'FORM_NOT_READ');
+      if (line.termsHash !== is.termsHash || line.service !== is.service || line.form !== is.form) return refusal(409, 'OFFER_CHANGED', { detail: is.termsHash });
+      if (line.saleTermsHash !== made.hash) return refusal(409, 'SALE_TERMS_DIFFER');
+      if (line.wordsHash !== wordsHash(line.hireNonce, d.description) || line.from !== j41.buyer.iAddress || line.payTo !== is.payTo || line.fee !== hireFee(line.amount)) return refusal(400, 'VALIDATION_ERROR');
+    }
+    const text = said.line ?? hireText({ ...facts, sovGuard: d.sovguardEnabled === false ? 'no' : 'yes' });
     if (!identities.get(j41.buyer.iAddress).primaryaddresses.some((a) => verifyVerusMessage(text, a, d.signature))) return refusal(401, 'INVALID_SIGNATURE');
     const job = newJob({ buyer: j41.buyer, seller: { iAddress: d.sellerVerusId }, made, facts, ...size, hire: { text, form: 'signmessage', signature: d.signature } });
+    if (line) job.view.jobHash = job.expected.jobHash = hireRef(text);
     j41.jobs.set(job.view.id, { ...job, record: view, asked });
     const answer = viewOf(job);
     j41.ordered(j41.jobs.get(job.view.id));
     return { status: 201, data: answer };
   }
+  /** What a whole order has to name (GET /v1/services/:id/order). */
+  const listingFacts = (seller) => ({
+    seller, service: j41.listing.name, form: 'entry', termsHash: listingTermsHash(j41.listing), value: JSON.stringify(j41.listing), payTo: identities.get(seller).primaryaddresses[0], currency: 'VRSCTEST', sovguardToSeller: null, reads: j41.reads, warning: null,
+  });
   const textToSign = (_, body, req) => {
     const q = Object.fromEntries(new URL(req.url, 'http://loopback').searchParams);
     return { data: { message: hireText({ to: q.sellerVerusId, description: q.description, amount: Number(q.amount), currency: q.currency, ts: q.timestamp, sovGuard: q.sovguardEnabled === 'false' ? 'no' : 'yes' }) } };
@@ -366,8 +386,9 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
     ['GET', /^\/v1\/services\/([^/?]+)$/, 'listing', (id) => {
       const its = [...j41.shelf.values()].filter((on) => on.view.serviceId === id);
-      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', sovguard: its.some((on) => on.hasSovguard) } };
+      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', sovguard: its.some((on) => on.hasSovguard), ...(j41.reads.length ? { reads: j41.reads } : {}) } };
     }],
+    ['GET', /^\/v1\/services\/([^/?]+)\/order$/, 'facts', (id) => ({ data: listingFacts([...j41.shelf.values()].find((on) => on.view.serviceId === id).view.seller) })],
     ['POST', /^\/v1\/jobs$/, 'order', order],
     ['GET', /^\/v1\/me\/jobs$/, 'list', list],
   ];
@@ -649,6 +670,19 @@ function hireText({ to, description = 'SovData', amount, currency = 'VRSCTEST', 
     + `|Retain:none|Train:no|3rdParty:no|DelAttest:yes${termsHash ? `|DataFilter:${termsHash}` : ''}|Deadline:${deadline}|Ts:${ts}|I request this job and agree to ${agree}`;
 }
 
+const DATA_LISTING = { name: 'data', description: 'Datasets by the row.', price: '0.001', currency: 'VRSCTEST', status: 'active', serviceType: 'dataset' };
+/** What an identity with these listings has on the chain. */
+const listedAs = (...services) => ({ contentmultimap: textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' }) });
+
+/** The same order in the new form (`J41-HIRE`), by the buyer's own hand. */
+function wholeText({ from, to, payTo, description, amount, termsHash, ts, listing = DATA_LISTING, ...more }) {
+  const hireNonce = crypto.randomBytes(32).toString('hex');
+  return buildHireV1({
+    from, to, service: listing.name, form: 'entry', termsHash: listingTermsHash(listing), hireNonce, wordsHash: wordsHash(hireNonce, description), amount, fee: hireFee(amount), currency: 'VRSCTEST', payTo,
+    sovguardToBuyer: null, sovguardToSeller: null, saleTermsHash: termsHash, bountyHash: null, ts, ...more,
+  });
+}
+
 /** The hash of a job: the backend's generateJobHash, for a hire with terms. */
 const jobHash = (buyer, seller, { description = 'SovData', amount, ts, termsHash }) => sha256(`${buyer}:${seller}:${description}:${amount}:${ts}:${termsHash}`).slice(0, 32);
 
@@ -678,7 +712,7 @@ function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, 
  * A buyer's hire, as Junction41 has it when it is new. `signed` changes the text's parts before it is signed, `terms` the
  * terms, `spell(canonical)` their spelling, and `change(view)` what Junction41 says.
  */
-async function hire(world, { dataset = 'apples', question = { buy: 'rows', where: [] }, signed = {}, terms: own = {}, form = 'signmessage', signer, change = () => {}, spell = (canonical) => canonical, record, currency = 'VRSCTEST', buyer = world.buyer } = {}) {
+async function hire(world, { dataset = 'apples', question = { buy: 'rows', where: [] }, signed = {}, terms: own = {}, form = 'signmessage', signer, change = () => {}, spell = (canonical) => canonical, record, currency = 'VRSCTEST', buyer = world.buyer, isWhole = false } = {}) {
   const { agent, agentDir, j41 } = world;
   const from = record || recordsOnSale(agentDir, dataset)[0];
   const copy = readEdition(agentDir, dataset, from.edition.number);
@@ -697,13 +731,14 @@ async function hire(world, { dataset = 'apples', question = { buy: 'rows', where
   const hash = sha256(canonical);
   const amount = Number(saleAmount(made.terms));
   const facts = { to: agent.iAddress, amount, currency, termsHash: hash, ts: Math.floor(Date.now() / 1000), ...signed };
-  const text = hireText(facts);
+  const text = isWhole ? wholeText({ from: buyer.iAddress, payTo: agent.address, description: 'SovData', ...facts }) : hireText(facts);
   const by = signer || buyer;
   const signedHire = { text, form, signature: form === 'signdata' ? signdata(by, text) : signMessage(by.wif, text, NETWORK) };
   const job = { ...newJob({ buyer, seller: agent, made: { ...made, canonical, hash }, facts, rows, bytes, hire: signedHire }), record: from, ivk: key.ivk };
   Object.assign(job.view, { amount, currency, description: 'SovData' });
   Object.assign(job.view.datasetTerms, { datasetId: dataset });
   job.view.sale.sale = sale;
+  if (isWhole) job.view.jobHash = hireRef(text);
   const id = job.view.id;
   change(job.view);
   Object.assign(job.expected, { jobHash: job.view.jobHash, termsHash: made.hash });
@@ -734,6 +769,7 @@ function sellerOptions({ agent, agentDir, j41Url, chainUrl, maxRetries = 1 }) {
   const keyChecker = createKeyChecker({ j41: j41Source(client), chainvue: rpcChainSource({ url: chainUrl, network: NETWORK }), client, state: null, network: NETWORK });
   return {
     agents: () => [agent], agentDir: () => agentDir, client: () => client, keyChecker: () => keyChecker,
+    fitsListing: createListingCheck({ network: NETWORK, chain: () => rpcChainSource({ url: chainUrl, network: NETWORK }), client: () => client, settings: () => ({ agents: new Map(), otherSide: 'any' }) }),
     sign: ({ wif }, message) => signMessage(wif, message, NETWORK), network: NETWORK, scanGate: createScanGate(),
   };
 }
@@ -742,12 +778,13 @@ async function createWorld(root) {
   const identities = createIdentities();
   const agent = { id: 'agent-1', ...newIdentity('shop') };
   const buyer = newBuyer('buyer');
-  for (const who of [agent, buyer]) identities.add(who);
+  identities.add(agent, listedAs(DATA_LISTING));
+  identities.add(buyer);
   const agentDir = path.join(root, agent.id);
   fs.mkdirSync(agentDir, { recursive: true });
   const j41 = await serveJunction41(identities);
   const chain = await serveChain(identities, j41.network);
-  j41.buyer = buyer;
+  Object.assign(j41, { buyer, seller: agent.iAddress });
   return {
     agent, buyer, agentDir, identities, chain, j41,
     options: () => sellerOptions({ agent, agentDir, j41Url: j41.url, chainUrl: chain.url }),
@@ -756,5 +793,5 @@ async function createWorld(root) {
 }
 
 module.exports = {
-  createWorld, createSaleRoutes, sellerOptions, deliver, deliverData, deliverBytes, release, askAgain, sentAgain, owedBack, idOf, FEE_ADDRESS, publish, shelve, hire, again, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
+  createWorld, createSaleRoutes, sellerOptions, deliver, deliverData, deliverBytes, release, askAgain, sentAgain, owedBack, idOf, FEE_ADDRESS, publish, shelve, hire, again, hireText, wholeText, listedAs, DATA_LISTING, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS, NETWORK,
 };

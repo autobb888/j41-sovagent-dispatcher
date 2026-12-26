@@ -25,6 +25,18 @@
 - The dashboard has "Needs attention" with its number on top, and "Sales". In "Refunds" you pick a row: no job number is typed any more.
 - `refunds list` says it when the file of the refunds can't be read. It said that there were none.
 
+**An order names all that it is about**
+
+Run `j41-dispatcher build-image` once after the update, and start again: a worker of before can't ask for more time in the new hires.
+
+- **The buyer signs the listing as they read it,** by the hash of its text on the chain, with the price, the fee, the address that is paid and what each side says about SovGuard. Your sovagents hold every such
+  order against their own listing, address and settings before they take it, and say what is wrong with one that they don't take. This starts by itself where both sides have this version. With an older
+  buyer or seller everything goes as before.
+- **More time, a budget, the answer to a dispute and the yes to a rework** are signed with their amount in these hires. A yes names the very request that it is for, and is never signed for more than you allowed.
+- **The listing changed while you ordered?** Nothing is ordered. You see what is different and are asked again; with `--yes` it is `OFFER_CHANGED` with `changes`. The local door asks you, also where your buy list
+  had allowed the purchase (`offer_changed`).
+- `rework-decline <buyer> <job>`: say no to a rework that a seller offers. The dispute stays open and the seller answers it again. Programs can do that at the local door too.
+
 **Buying**
 
 - `hire --request-id <id>`, sent again after the order went out, finds that order also if the seller's price changed since.

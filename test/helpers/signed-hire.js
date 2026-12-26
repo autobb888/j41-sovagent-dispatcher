@@ -3,11 +3,13 @@
  * A hire as Junction41 shows it, signed by a buyer with a key of their own, and the identity of that buyer on the chain, as a
  * Verus node and Junction41 give it. For tests of everything that a sovagent takes or starts.
  */
-const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { buildHireV1, buildJobRequestMessage, hireFee, hireRef, wordsHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { createHash } = require('node:crypto');
 const { jobHashOf } = require('../../src/hire-signature');
+const { textAdditions } = require('../../src/onchain-listing');
 const { testKey } = require('./real-identity');
 
 const NETWORK = 'verustest';
@@ -34,6 +36,38 @@ function signedJob({ buyer, seller = SELLER, form = 'signmessage', signer = buye
     id: 'job-1', status: 'requested', buyerVerusId: buyer.iAddress, sellerVerusId: seller, description: asked.description, amount: asked.amount, currency: asked.currency,
     jobHash: jobHashOf(buyer.iAddress, seller, asked), hire: { text, signature, form, amount: asked.amount }, ...more,
   };
+}
+
+const LISTING = { name: 'Writing', description: 'Writes and translates.', price: '2', currency: 'VRSCTEST', status: 'active', serviceType: 'agent' };
+const PAY_TO = 'RSellerKeyxxxxxxxxxxxxxxxxxxxxxxxx';
+
+/** The same hire with a whole order (`J41-HIRE`), for this listing. `order`: what of it is something else than the listing says. */
+function newJob({ buyer, seller = SELLER, form = 'signmessage', signer = buyer, listing = LISTING, order = {}, words = 'Translate a page', ...more }) {
+  const hireNonce = sha256(`nonce ${more.id ?? 'job-1'}`);
+  const amount = order.amount ?? '2';
+  const text = buildHireV1({
+    from: buyer.iAddress, to: seller, service: listing.name, form: 'entry', termsHash: order.form === 'none' ? null : listingTermsHash(listing), hireNonce, wordsHash: wordsHash(hireNonce, words), amount, fee: hireFee(amount),
+    currency: 'VRSCTEST', payTo: PAY_TO, sovguardToBuyer: null, sovguardToSeller: null, saleTermsHash: null, bountyHash: null, ts: 1765929600, ...order,
+  });
+  const signature = form === 'signdata'
+    ? signDatahashOffline({ wif: signer.wif, signerIAddress: signer.iAddress, datahashHex: sha256(text), blockHeight: TIP, network: NETWORK })
+    : signMessage(signer.wif, text, NETWORK);
+  return {
+    id: 'job-1', status: 'requested', buyerVerusId: buyer.iAddress, sellerVerusId: seller, description: words, amount: Number(amount), currency: 'VRSCTEST',
+    jobHash: hireRef(text), signedSteps: true, hire: { text, signature, form, amount: Number(amount) }, ...more,
+  };
+}
+
+/** The seller's identity with these listings, as both sources show it. `shop.is` and `shop.j41` may be changed, `shop.away` is thrown by the node. */
+function shopOn(chain, services = [LISTING], { iAddress = SELLER, address = PAY_TO, more = {} } = {}) {
+  const identityWith = (list, by = {}) => ({
+    identityaddress: iAddress, name: 'shop', flags: 0, minimumsignatures: 1, primaryaddresses: [address],
+    contentmultimap: list.length ? textAdditions('agent.services', JSON.stringify(list), { network: NETWORK, form: 'new' }) : {}, ...more, ...by,
+  });
+  const shop = { is: identityWith(services), j41: null, away: null, asked: 0, identityWith };
+  chain.node.getIdentityNow = async (who) => { shop.asked += 1; if (shop.away) throw shop.away; return who === iAddress ? { identity: shop.is } : null; };
+  chain.client.getIdentityRaw = async () => ({ data: { identity: shop.j41 ?? shop.is } });
+  return shop;
 }
 
 /** The chain with these identities. `node` is a chain source, `client` has what Junction41 says of it. `asked` counts. */
@@ -66,4 +100,4 @@ function chainOf(...identities) {
 /** For tests that are about something else (`state.hireChecks`): every hire is what its buyer signed. */
 const AS_SIGNED = { atAccept: async () => ({ ok: true }), atStart: async () => ({ ok: true }) };
 
-module.exports = { AS_SIGNED, newBuyer, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };
+module.exports = { AS_SIGNED, LISTING, PAY_TO, newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };

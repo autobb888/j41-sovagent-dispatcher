@@ -238,11 +238,11 @@ test('a delivery that can\'t be sent says why, now and to the next worker', asyn
 test('more money: asked once, agreed, paid; a second worker finds the same ask, and a refusal frees the way for another', async (t) => {
   const w = setUp(t);
   const first = w.open();
-  const ask = await first.client.requestExtension('job-1', 0.5, 'more tokens', 9000);
+  const ask = await first.requestMore('job-1', { what: 'time', amount: 0.5, reason: 'more tokens', estimatedTokens: 9000 });
   assert.deepEqual([ask.id, ask.status, ask.amount], ['more-a1', 'pending', '0.5']);
   first.stop();
   const second = w.open();
-  assert.equal((await second.client.requestExtension('job-1', 0.7, 'again', 100)).id, 'more-a1');
+  assert.equal((await second.requestMore('job-1', { what: 'time', amount: 0.7, reason: 'again', estimatedTokens: 100 })).id, 'more-a1');
   assert.deepEqual(w.kinds('askMore'), [{ id: 'a1', amount: '0.5', tokens: 9000, why: 'more tokens' }]);
   await w.way.give({ key: 'agreed-a1', step: { what: 'agreed', id: 'more-a1', amount: '0.5' } });
   assert.equal((await second.client.getExtensions('job-1'))[0].status, 'approved');
@@ -253,7 +253,7 @@ test('more money: asked once, agreed, paid; a second worker finds the same ask, 
   second.stop();
   assert.deepEqual(w.open().paidNow.map((p) => p.key), ['paid-a1']); // a worker that starts again counts it too
   const third = w.doors.at(-1);
-  await third.client.requestExtension('job-1', 1, 'more', null);
+  await third.requestMore('job-1', { what: 'time', amount: 1, reason: 'more' });
   await w.way.give({ key: 'no-a2', step: { what: 'no_more', id: 'more-a2' } });
   assert.equal((await third.client.getExtensions('job-1'))[1].status, 'rejected');
   await w.way.give({ key: 'more-b1', step: { what: 'more', by: 'buyer', amount: '0.001', tokens: 1e9 } });

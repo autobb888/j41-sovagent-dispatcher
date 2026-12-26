@@ -44,6 +44,7 @@ const { datasetCurrency } = require('./dataset-catalog');
 const { soldModes, modeSold, soldText, notSoldCode, saysNotSold, modeNotSold } = require('./contract-modes');
 const { readersOfPurchase } = require('./door/terms');
 const { doorNumber, doorTime } = require('./junction41-rules');
+const { changeLines } = require('./order-facts');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
@@ -847,7 +848,7 @@ function createApprovals({
       purpose: escapeText(p.purpose), text: escapeText(p.text ?? (p.whole ? '' : JSON.stringify(p.question))), sellerName: escapeText(sellerName ?? ''),
       price: { firstPayment: total, unitPrice: null, currency, price, fee, total }, maxTotal: p.maxTotal, rows, sealed, readers: readersOfPurchase(p), rule: purchases().ruleFor(p), terms: terms?.lines ?? [], sellerSays: escapeText(terms?.sellerSays ?? ''), seller: seller_,
       spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
-      warning, queueReason: p.reason, termsChanged: null, ...(p.before ? { before: { total: p.before.total } } : {}), createdAt: p.createdAt, expiresAt: p.expiresAt,
+      warning, queueReason: p.reason, termsChanged: null, ...(p.before ? { before: { total: p.before.total } } : {}), ...(p.changes?.length ? { changes: changeLines(p.changes) } : {}), createdAt: p.createdAt, expiresAt: p.expiresAt,
     };
   }
 
@@ -923,12 +924,13 @@ const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.d
 /** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. */
 function purchaseLines(e, u) {
   const { currency } = e.price;
-  const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', price_changed: `its price or its terms changed${e.before ? `, it was ${u(e.before.total)}` : ''}` };
+  const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', price_changed: `its price, or who can read it, changed${e.before ? `, it was ${u(e.before.total)}` : ''}`, offer_changed: 'the listing says something else than when it was asked for' };
   const warned = Array.isArray(e.warning) ? e.warning.map((w) => w?.text).filter(Boolean) : [];
   return [
     `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
     `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
     ...warned.map((text) => `    ABOUT THIS SELLER: ${u(text, 500)}`),
+    ...(e.changes ?? []).map((line) => `    CHANGED: ${u(line, 500)}`),
     `    who can read it: ${e.readers.join('. ')}.`,
     ...e.terms.map((line) => `    ${u(line, 500)}`),
     ...(e.sellerSays ? [`    the seller wrote about money back: «${u(e.sellerSays, 500)}»`] : []),

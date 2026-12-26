@@ -16,21 +16,34 @@
  *   - have another protocol message signed (only known types are built),
  *   - request a rogue identity update / payment (those are not broker types).
  *
+ * A hire that began with a whole order (signed-order.js) is taken with a text that names that order, and its worker may ask for more time or
+ * budget with a signed step. The worker hands that text in, because only it knows what it asks for. It is read here, held against this
+ * dispatcher's own record of the hire, and what is signed is made here from both. Nothing else that is signed inside a hire comes from a
+ * worker: a yes, and an answer to a dispute, are the owner's.
+ *
  * Every other text goes through signGenericMessage below. That one refuses what has
  * the shape of a protocol message, and what is too long.
  */
 
 const {
-  buildAcceptMessage,
   buildDeliverMessage,
   buildDisputeRespondMessage,
+  buildMoreV1,
+  hireFee,
+  readDisputeAnswerV1,
+  readMoreV1,
+  readMoreYesV1,
+  readReworkYesV1,
   assertNotProtocolMessage,
 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { assertSignature } = require('@junction41/sovagent-sdk/dist/identity/signature-form.js');
 const { isValidJobId } = require('./job-id');
+const { acceptText, isNewHire } = require('./signed-order');
 
 const MAX_TS_SKEW_S = 300;
 const HEX64 = /^[0-9a-f]{64}$/i;
+/** In a hire with a whole order a delivery names the whole hash in the one way to write it, or says with a dash that there is no file. */
+const NEW_DELIVERY = /^(?:[0-9a-f]{64}|-)$/;
 /** Hard ceiling on the size of a generic-message signing request. The
  *  legitimate paths (auth challenge ~64 chars, JCS attestation ~500 chars,
  *  status messages ~200 chars, bounty/job/review payloads <2KB) all sit
@@ -41,6 +54,18 @@ const MAX_GENERIC_MESSAGE_BYTES = 4096;
 /** Error with a machine-readable code for the broker's policy rejections. */
 class BrokerPolicyError extends Error {
   constructor(code, message) { super(message); this.code = code; this.name = 'BrokerPolicyError'; }
+}
+
+/** More time or budget for the worker's own job, made here from what it asks for and from the record of the hire. */
+function buildMore(job, text, now) {
+  if (job.signedSteps !== true) throw new BrokerPolicyError('NO_SIGNED_STEPS', 'This hire has no signed steps');
+  let asked;
+  try { asked = readMoreV1(text); } catch { throw new BrokerPolicyError('STEP_REFUSED', 'A worker asks for more time or budget, and for nothing else'); }
+  if (Math.abs(asked.ts - now) > MAX_TS_SKEW_S) throw new BrokerPolicyError('STEP_REFUSED', 'The time of this step isn\'t now');
+  const { what, amount, minutes, wordsHash, ts } = asked;
+  const message = buildMoreV1({ ref: job.jobHash, what, amount, fee: hireFee(amount), currency: job.currency, minutes, wordsHash, ts });
+  if (message !== text) throw new BrokerPolicyError('STEP_REFUSED', 'This step is for another hire, or its fee or currency isn\'t the hire\'s');
+  return { message, timestamp: ts };
 }
 
 /**
@@ -70,21 +95,14 @@ function buildBrokeredMessage(job, request, now = Math.floor(Date.now() / 1000))
   switch (request.type) {
     case 'accept': {
       // Amount/buyer/hash ALL come from the authoritative job — never the request.
-      const message = buildAcceptMessage({
-        jobHash: job.jobHash,
-        buyerVerusId: job.buyerVerusId,
-        amount: job.amount,
-        currency: job.currency,
-        timestamp,
-      });
-      return { message, timestamp };
+      try { return { message: acceptText(job, timestamp), timestamp }; } catch (e) { throw new BrokerPolicyError(e.code || 'ERROR', e.message); }
     }
     case 'deliver': {
       // deliveryHash is a SHA-256 commitment to the delivered content — not a
       // fund-bearing field, but it must be a well-formed hash; the job binding
       // (jobHash) is authoritative.
       const deliveryHash = request.deliveryHash;
-      if (typeof deliveryHash !== 'string' || !HEX64.test(deliveryHash)) {
+      if (typeof deliveryHash !== 'string' || !(isNewHire(job) ? NEW_DELIVERY : HEX64).test(deliveryHash)) {
         throw new BrokerPolicyError('BAD_DELIVERY_HASH', 'deliveryHash must be a 64-char hex SHA-256');
       }
       const message = buildDeliverMessage({ jobHash: job.jobHash, deliveryHash, timestamp });
@@ -98,6 +116,8 @@ function buildBrokeredMessage(job, request, now = Math.floor(Date.now() / 1000))
       const message = buildDisputeRespondMessage({ jobHash: job.jobHash, action, timestamp, isSealed: !!job.sealed });
       return { message, timestamp };
     }
+    case 'step':
+      return buildMore(job, request.text, now);
     default:
       // Default-deny: identity updates, payments, and arbitrary strings are NOT
       // brokered here. (Identity-update txs are built+signed by the dispatcher
@@ -240,11 +260,15 @@ const SEALED_BOXES = {
   container: { id: (jobId) => `j41-sealed-${jobId}`, dataVolumes: ['/app/job', '/app/hire'], deletionMethod: 'container-destroy+volume-rm' },
   process: { id: (jobId) => `local-${jobId}`, dataVolumes: ['worker', 'for-worker'], deletionMethod: 'process-end+folder-rm' },
 };
+/** Is it one of these signed steps (signing/steps-v1), written in the one way that there is? */
+function isStep(text, readers) {
+  return readers.some((read) => { try { read(text); return true; } catch { return false; } });
+}
 const isIsoTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 
 /**
  * The seller's lines of a hire that Junction41 can't read (sealed-hires/): taken, delivered, the answer to a dispute, a dispute
- * taken back, and that its keys are lost. Each names the hire by its whole number. And `attest`: that what its worker had is deleted.
+ * taken back, that its keys are lost, and more time or budget, asked for or agreed to. Each names the hire by its whole number. And `attest`: that what its worker had is deleted.
  * Nothing else is signed through this.
  */
 function createSealedHireSigner({ key, seller = null }) {
@@ -256,7 +280,7 @@ function createSealedHireSigner({ key, seller = null }) {
   ].map((l) => new RegExp(`^${l}$`));
   return {
     async signMessage(text) {
-      if (typeof text !== 'string' || !lines.some((l) => l.test(text))) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'Only a line of a sealed hire is signed here');
+      if (typeof text !== 'string' || !(lines.some((l) => l.test(text)) || isStep(text, [readMoreV1, readMoreYesV1, readDisputeAnswerV1]))) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'Only a line of a sealed hire is signed here');
       return key.signMessage(text);
     },
     /** The text is made here, out of facts that are checked: nobody hands one in. */
@@ -288,7 +312,7 @@ function createSealedBuyerSigner({ key, buyer }) {
   };
   return {
     async signMessage(text) {
-      if (typeof text !== 'string' || !(lines.some((l) => l.test(text)) || isOrder(text))) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'Only a buyer\'s line of a sealed hire is signed here');
+      if (typeof text !== 'string' || !(lines.some((l) => l.test(text)) || isStep(text, [readMoreV1, readMoreYesV1, readReworkYesV1]) || isOrder(text))) throw new BrokerPolicyError('SEALED_SIGN_REFUSED', 'Only a buyer\'s line of a sealed hire is signed here');
       return key.signMessage(text);
     },
   };

@@ -15,9 +15,11 @@ const { KIND_OF_SERVICE } = require('../access-contract-buyer');
 const { LATER_CODES } = require('../buy/ending');
 const { runHire } = require('../buy/hire-run');
 const { runPay } = require('../buy/pay-run');
+const { REWORK_CHANGED } = require('../buyer-dispute');
 const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
+const { factsFor, listingIn } = require('../order-facts');
 const { fateOf } = require('../sealed-hires/junction41');
 const { callError, reasonOf } = require('./codes');
 const { bothRead, handsOn } = require('./hands');
@@ -80,7 +82,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     return {
       listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
       sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null } : bothRead(listing.sovguard === true),
-      terms: termsOf(listing), warning: listing.warning ?? null, rows: null, bytes: null, edition: null,
+      terms: termsOf(listing), warning: listing.warning ?? null, rows: null, bytes: null, edition: null, ...listingIn(plan.isSealed ? plan.listing : await factsFor(agent.client, listing, q.seller)),
     };
   }
 
@@ -107,6 +109,8 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       return { again: out.retryable || has ? WALLET_AGAIN_MS : OWNER_AGAIN_MS };
     }
     if (!has) {
+      // Nothing is ordered, and it isn't any more what somebody said yes to. The buyer's own node may be some seconds ahead of Junction41's, or behind it.
+      if (reason === 'offer_changed') { move(p.id, { begun: false, judgedAt: 0, cause: code, rounds: (p.rounds ?? 0) + 1 }); return { again: Math.min(WALLET_AGAIN_MS * 2 ** (p.rounds ?? 0), OWNER_AGAIN_MS) }; }
       if (reason === 'not_enough_money') { move(p.id, { state: 'needs_owner', reason, cause: code }); return { again: OWNER_AGAIN_MS }; }
       move(p.id, { state: 'refused', reason, cause: code, todo: null });
       return {};
@@ -124,7 +128,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
   const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
   const order = (p, pay) => runHire({
     tools, buyerAgentId: p.buyerAgent, seller: p.seller, onlySealed: p.readableBy !== 'junction41', acceptWaitMs: 0, ...quiet,
-    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text },
+    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text, listing: p.offer.listing },
   });
 
   async function buy(p) {
@@ -250,7 +254,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       if (asked !== null && asked !== amount) return leftOut(p); // they changed it since
       if (hire.known && !before) { move(p.id, { more: { ...p.more, before: await hire.known() } }); return { again: 0 }; }
       let agreed;
-      try { agreed = await hire.agree(askId, { before }); } catch (e) { if (isAway(e) || !e.code) throw e; return leftOut(p); }
+      try { agreed = await hire.agree(askId, { before, amount }); } catch (e) { if (isAway(e) || !e.code) throw e; return leftOut(p); }
       if (satsOf(agreed.amount) !== satsOf(amount)) return leftOut(p);
       ({ extensionId } = agreed);
       p = move(p.id, { more: { ...p.more, extensionId } });
@@ -268,7 +272,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
         if (cost !== p.more.amount) return leftOut(p); // they changed it since
         const may = await payMore({ what: 'rework', isOnlyAsked: true, hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount: cost });
         if (!may.ok) return paidMore(p, may, 'rework');
-        await hire.acceptRework();
+        try { await hire.acceptRework(cost); } catch (e) { if (REWORK_CHANGED.includes(e.code)) return leftOut(p); throw e; }
       }
       p = move(p.id, { more: { ...p.more, isAgreed: true } });
     }

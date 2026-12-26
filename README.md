@@ -291,6 +291,7 @@ from an ordinary failure.
 | `end-session <buyer-id> <job-id>` | **Buyer:** ask the seller to end now and to deliver what there is |
 | `dispute show <job-id> [lines…]` | **Buyer and seller** of a [sealed hire](#a-dispute-about-a-sealed-hire): show single lines of it in its dispute, or see what was shown |
 | `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. A job has only one |
+| `rework-decline <buyer-id> <job-id>` | **Buyer:** say no to the rework that the seller offers in a dispute. Nothing is signed or paid, the dispute stays open, and the seller answers it again |
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
@@ -622,7 +623,7 @@ also when Junction41 says that they have no key: then nothing is ordered, and yo
   the seller sent. A text file goes to the seller's model as your words, up to 40 KB for each message; other files it finds by their
   names. After a delivery nobody answers in the chat: what you write is read once you send the work back. **Look at the work soon:** for that and for a dispute you have an hour, or a day where
   the hire's own time ended it. `job-chat` and `inspect` say until when. **`artifacts`** gets the delivery. It counts only if the seller signed for it, and `complete` looks at that again.
-- **`send-back`, `end-session`, `extend`, `dispute`, `dispute-withdraw` and `rework-accept`** work as in every hire. Their words go to the
+- **`send-back`, `end-session`, `extend`, `dispute`, `dispute-withdraw`, `rework-accept` and `rework-decline`** work as in every hire. Their words go to the
   seller only. What Junction41 shows as the seller's answer, or as an amount, is held against what the seller wrote.
 - **`review --private-note "…"`** sends the seller a note of up to 500 characters that nobody else can read, one for each hire, also
   after its end and without a review. A review itself stays public.

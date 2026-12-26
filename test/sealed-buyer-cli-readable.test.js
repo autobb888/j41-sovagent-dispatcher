@@ -12,15 +12,15 @@ const { createCliScene, SELLER } = require('./helpers/sealed-cli-scene');
 const { SIGN_IN_ASKS } = require('./helpers/signed-login');
 
 const put = (x, name, text) => { const file = path.join(x.root, name); fs.writeFileSync(file, text); return file; };
-/** What `hire` asks of Junction41 for a hire that isn't sealed, in this order. The second look at the listing: whether it has SovGuard. */
-const ASKED = [...SIGN_IN_ASKS, `GET /v1/agents/${SELLER}`, 'GET /v1/services/svc-1', ...SIGN_IN_ASKS, 'GET /v1/services/svc-1', `GET /v1/agents/${SELLER}/payment-address`, 'GET /v1/jobs/message/request', 'POST /v1/jobs'];
+/** What `hire` asks of Junction41 for a hire that isn't sealed, in this order. The second look at the listing: whether the seller reads the whole order. The third: whether it has SovGuard. */
+const ASKED = [...SIGN_IN_ASKS, `GET /v1/agents/${SELLER}`, 'GET /v1/services/svc-1', ...SIGN_IN_ASKS, 'GET /v1/services/svc-1', ...SIGN_IN_ASKS, 'GET /v1/services/svc-1', `GET /v1/agents/${SELLER}/payment-address`, 'GET /v1/jobs/message/request', 'POST /v1/jobs'];
 
 test('switched off: the seller says that they take sealed hires, and everything goes as before', async (t) => {
   const x = await createCliScene(t, { isOn: false });
   const { out } = await x.hire();
   assert.deepEqual([out.code, x.j41.jobs.size, x.ordered.length, x.ordered[0].description], ['HIRED', 0, 1, 'Translate this into Dutch.']);
   assert.deepEqual(Object.keys(out), ['ok', 'code', 'jobId', 'status', 'buyer', 'seller', 'serviceId', 'amount', 'currency', 'paid', 'txid', 'outputs', 'contractVersion']);
-  assert.deepEqual(x.hits, ASKED);
+  assert.deepEqual(x.hits.filter((at) => at !== 'GET /v1/version'), ASKED); // the SDK asks how long orders of this form go on, beside the hire
   assert.deepEqual(fs.readdirSync(x.agentDir).filter((f) => /sealed|requests/.test(f)), []);
   const said = await x.run(x.hireArgs(['--description', 'x', '--yes']), { typed: '' });
   assert.doesNotMatch(said.stdout, /read/i);
