@@ -157,7 +157,7 @@ test('about has the limits and the fields that a seller wrote, and 60 new purcha
   assert.deepEqual(kept.filter((text) => /Translate this|for Marta/.test(text)).slice(0, 1), [], 'nothing of a refused one but that it was refused');
 });
 
-test('docs/local-door.md shows a purchase as it is: the same fields, and the seller\'s where `about` says', async (t) => {
+test('docs/local-door.md shows a purchase and `about` as they are, with the same fields and limits', async (t) => {
   const x = await createDoorScene(t);
   x.listing = { warning: [{ kind: 'refund_open', times: 1, last: '2026-12-01', text: 'This seller owes a refund since 1 December.', sellerSays: 'It is on its way.' }], sessionParams: { refundPolicy: { policy: 'fixed', percent: 50 } } };
   await x.open();
@@ -167,7 +167,10 @@ test('docs/local-door.md shows a purchase as it is: the same fields, and the sel
   const { data: example } = JSON.parse(/compares the fields -->\n```json\n([\s\S]*?)```/.exec(page)[1]);
   const fieldsOf = (v) => (Array.isArray(v) ? (v[0] && typeof v[0] === 'object' ? [fieldsOf(v[0])] : 'list') : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, fieldsOf(v[k])])) : 'value');
   assert.deepEqual(fieldsOf(example), fieldsOf(p));
-  const { sellersWords } = await x.does('GET /v1/harness/about');
+  const about = await x.does('GET /v1/harness/about');
+  const { data: shown } = JSON.parse(/compares this one -->\n```json\n([\s\S]*?)```/.exec(page)[1]);
+  assert.deepEqual([fieldsOf(shown), shown.limits, shown.sellersWords], [fieldsOf(about), about.limits, about.sellersWords]);
+  const { sellersWords } = about;
   for (const at of sellersWords.purchase) {
     const said = at.split('.').reduce((v, name) => (name.endsWith('[]') ? v[name.slice(0, -2)][0] : v[name]), example);
     assert.equal(typeof said, 'string', at);
