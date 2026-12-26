@@ -122,7 +122,8 @@ test('one\'s own on both sides: what each answer does to a text, for the worker 
   const { delivery } = (await h.run('job-chat')).out.state;
   await x.run(['sealed', 'allow', h.id, '--message', delivery.hash], { typed: '' });
   assert.equal((await h.run('artifacts', '--out', into)).out.code, 'ARTIFACTS_WRITTEN');
-  assert.equal((await h.run('complete')).out.status, 'completed');
+  const { out: ended } = await h.run('complete');
+  assert.equal(ended.status, 'completed', JSON.stringify(ended));
 
   for (const g of [gs, gb]) for (const body of g.bodies) for (const word of ['MARKER', h.id, h.job.ref]) assert.ok(!body.includes(word));
   assert.deepEqual([new Set(gs.asked.map((q) => q.mode)), new Set(gb.asked.map((q) => q.mode))], [new Set(['user_chat']), new Set(['agent_output'])]);
