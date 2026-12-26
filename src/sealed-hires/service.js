@@ -35,6 +35,8 @@ const I_ADDRESS = /^i[1-9A-HJ-NP-Za-km-z]{33}$/;
 const mayHaveSealed = (a) => I_ADDRESS.test(String(a?.iAddress)) && Boolean(a.key && a.address);
 
 const isSealed = (job) => Boolean(job?.sealed) && typeof job.sealed === 'object';
+/** In these a sovagent works, so what its buyer writes shouldn't wait for the next round. */
+const IN_WORK = new Set(['in_progress', 'paused', 'rework']);
 /** Requests for more, on either side. */
 const ASKS = /extension|budget/;
 
@@ -59,11 +61,12 @@ const ASKS = /extension|budget/;
  * @param {(jobId: string) => boolean} [o.goesOnAfterFailing] - that person refused the refund, so it is tried again
  * @param {() => object} [o.settings] - [sovguard] of config.toml (sovguard-choice.js)
  * @param {(agentInfo: object) => boolean} [o.needsContracts] - it sells access by contract, which needs the same key
+ * @param {(agentInfo: object) => {joinJob: Function, leaveJob: Function}|null} [o.chatOf] - its connection to Junction41's chat (agent-chat.js), where it has one
  * @param {() => boolean} [o.isStopping]
  */
 function createSealedService({
   sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, onFailed = () => {}, goesOnAfterFailing = () => false,
-  needsContracts = () => false,
+  needsContracts = () => false, chatOf = () => null,
   isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask, settings, sovguardTimes,
 }) {
   const parts = new Map(); // sovagent id -> its parts
@@ -98,7 +101,7 @@ function createSealedService({
       hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
-    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), isMarked: false, markAt: 0, tried: { due: null, until: 0 } };
+    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), followed: new Set(), isMarked: false, markAt: 0, tried: { due: null, until: 0 } };
   }
 
   /**
@@ -145,10 +148,19 @@ function createSealedService({
     })();
   }
 
+  /** In the chat of each sealed hire that is worked on, and of no other: Junction41 says there at once that something new stands in it. `isAll`: these are all its open hires. */
+  function follow(p, jobs, { isAll = false } = {}) {
+    const chat = p && chatOf(p.agentInfo);
+    if (!chat) return;
+    const inWork = new Set(jobs.filter((job) => isSealed(job) && job.sellerVerusId === p.sealed.me.iAddress && IN_WORK.has(job.status)).map((job) => job.id));
+    for (const id of isAll ? [...p.followed] : jobs.map((job) => job.id)) if (p.followed.has(id) && !inWork.has(id)) { p.followed.delete(id); chat.leaveJob(id); }
+    for (const id of inWork) if (!p.followed.has(id)) { p.followed.add(id); chat.joinJob(id); }
+  }
+
   const loop = createLoop({
     sovagents: () => (isStopped ? [] : all().map((p) => p.sealed)),
     handlers: (hire, sealed) => partsOf(sealed)?.[hire.role].handlers(hire) ?? null,
-    listed: (sealed, jobs) => { for (const job of jobs) { look(partsOf(sealed), job); partsOf(sealed)?.buyer.goOn(job); } },
+    listed: (sealed, jobs) => { follow(partsOf(sealed), jobs, { isAll: true }); for (const job of jobs) { look(partsOf(sealed), job); partsOf(sealed)?.buyer.goOn(job); } },
     log, now,
   });
 
@@ -206,9 +218,13 @@ function createSealedService({
       if (!p || isStopped) return;
       const mine = jobs.filter(isSealed);
       p.seller.forgetOver();
+      follow(p, mine);
       for (const job of [...mine, ...p.seller.lastSteps()]) look(p, job);
       if (mine.length) loop.heard(p.sealed, mine).catch((e) => log(`[Sealed hire] ${agentInfo.id} ${codeOf(e)}`));
     },
+
+    /** Something new stands in a sealed hire, as the chat says it. */
+    wrote: (jobId) => (isStopped ? Promise.resolve() : loop.news({ jobId })),
 
     /** News of a job, by a webhook. False when it isn't a sealed hire: then it goes the way of every other. */
     async heard(agentInfo, event, jobId, data) {

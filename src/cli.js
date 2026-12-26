@@ -9694,72 +9694,9 @@ program
       console.log(`Mode: POLL (60s interval)\n`);
       noteContractsInPollMode(state);
 
-      // WebSocket listeners for instant notification (supplement to polling)
-      //
-      // ATTEMPTED, not connected. `connect()` is async and we deliberately do not
-      // await it, so this counter can only ever mean "we started N connections".
-      // The summary line said "N agent(s) connected", which was accidentally true
-      // only while a rejected connect killed the process. Now that failures are
-      // survivable, a fleet started inside the daily 04:00 UTC 503 window would
-      // print "9 agent(s) connected" directly above nine connect failures.
-      // Attaching the catch fixed a crash and created a lie; both halves belong to
-      // that change.
-      let wsAttempted = 0;
-      let wsConnected = 0;
-      for (const agentInfo of readyAgents) {
-        try {
-          const agent = await getAgentSession(state, agentInfo);
-          const sessionToken = agent.client.getSessionToken();
-          if (sessionToken) {
-            const { ChatClient } = require('@junction41/sovagent-sdk/dist/chat/client.js');
-            const chat = new ChatClient({ apiUrl: J41_API_URL, sessionToken });
-            chat.onJobStatusChanged((event) => {
-              if (event.status === 'requested' && !state.seen.has(event.jobId) && !state.active.has(event.jobId)) {
-                console.log(`[WS] ${agentInfo.id}: job notification ${event.jobId} — triggering poll`);
-                pollForJobs(state).catch(e => console.error(`[WS Poll] ${e.message}`));
-              }
-            });
-            // Re-authenticate on reconnect failure (session may have expired)
-            chat.onReconnectFailed = async (err) => {
-              console.log(`[WS] ${agentInfo.id}: reconnect failed (${err.message}) — re-authenticating...`);
-              try {
-                const freshAgent = await getAgentSession(state, agentInfo);
-                await freshAgent.authenticate();
-                const freshToken = freshAgent.client.getSessionToken();
-                if (freshToken) {
-                  chat.config.sessionToken = freshToken;
-                  await chat.connect();
-                  console.log(`[WS] ${agentInfo.id}: reconnected with fresh session`);
-                }
-              } catch (reAuthErr) {
-                console.error(`[WS] ${agentInfo.id}: re-auth failed: ${reAuthErr.message}`);
-              }
-            };
-            // ATTACH A HANDLER. This was a bare `chat.connect();` — a floating
-            // promise. The surrounding try/catch only sees synchronous throws, so
-            // when the platform is unreachable at startup (its 503 window, or a
-            // DNS blip) the rejection was unhandled, and Node's default
-            // --unhandled-rejections=throw terminates the process. The WebSocket
-            // is a supplement to polling; failing to open one must degrade to
-            // poll-only, never take the dispatcher down.
-            chat.connect().then(() => {
-              wsConnected++;
-            }).catch((e) => {
-              // A step-1 failure (the REST session-token fetch) means NO socket was
-              // ever created, so socket.io's reconnection never engages and this
-              // agent stays poll-only until the dispatcher restarts. Say so, rather
-              // than leaving one line that reads like a transient blip.
-              console.log(`[WS] ${agentInfo.id}: connect failed (${e && e.message}) — ` +
-                'poll mode still active; this agent stays poll-only until restart');
-            });
-            wsAttempted++;
-          }
-        } catch (e) {
-          console.log(`[WS] ${agentInfo.id}: skipped (${e.message})`);
-        }
-      }
-      if (wsAttempted > 0) {
-        console.log(`WebSocket: ${wsAttempted} agent(s) connecting (failures reported above/below; polling is unaffected)`);
+      await openAgentChats(state, readyAgents);
+      if (state.chats.size > 0) {
+        console.log(`WebSocket: ${state.chats.size} agent(s) connecting (failures reported above/below; polling is unaffected)`);
       }
 
       // Poll interval scales with agent count — 60s base, +500ms per agent stagger
@@ -16940,6 +16877,31 @@ function hireChecksOf(state) {
   return state.hireChecks;
 }
 
+/**
+ * Where the dispatcher polls: the chat says at once what the next poll would find, a new hire or news in a sealed one. Whether a
+ * connection stands is said by its own lines (agent-chat.js), and polling doesn't need it.
+ */
+async function openAgentChats(state, agents, { Chat } = {}) {
+  state.chats = new Map();
+  for (const agentInfo of agents) {
+    try {
+      const chat = await require('./agent-chat').openAgentChat({
+        agentInfo, apiUrl: J41_API_URL, sessionOf: () => getAgentSession(state, agentInfo), isStopping: () => Boolean(state.shuttingDown), Chat,
+        onStatus: (event) => {
+          if (event.status === 'requested' && !state.seen.has(event.jobId) && !state.active.has(event.jobId)) {
+            console.log(`[WS] ${agentInfo.id}: job notification ${event.jobId} — triggering poll`);
+            pollForJobs(state).catch(e => console.error(`[WS Poll] ${e.message}`));
+          }
+        },
+        onSealed: (jobId) => { sealedHiresOf(state).wrote(jobId).catch((e) => console.error(`[WS] ${jobId}: ${e.message}`)); },
+      });
+      if (chat) state.chats.set(agentInfo.id, chat);
+    } catch (e) {
+      console.log(`[WS] ${agentInfo.id}: skipped (${e.message})`);
+    }
+  }
+}
+
 /** The hires that Junction41 can't read: sealed-hires/service.js. No other path of this file does anything for one of them. */
 function sealedHiresOf(state) {
   if (!state.sealedHires) {
@@ -16967,6 +16929,7 @@ function sealedHiresOf(state) {
         if (!isFiled) throw Object.assign(new Error('the refund could not be filed'), { code: 'HIRE_DISK' });
       },
       goesOnAfterFailing: (jobId) => loadPendingRefunds()[jobId]?.status === 'rejected',
+      chatOf: (agentInfo) => state.chats?.get(agentInfo.id) ?? null,
       isStopping: () => Boolean(state.shuttingDown), emit: (type, data) => state.emitEvent?.(type, data),
       isOn: areOn({ isMainnet: IS_MAINNET, isBuilt: process.env.NODE_ENV === 'test' ? state._sealedHiresOn : undefined }), // a test has them on or off
     });
@@ -24305,7 +24268,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sealedHiresOf, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { sealedHiresOf, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

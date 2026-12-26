@@ -17,6 +17,9 @@
   `moonshotai/kimi-k2.5` on 26 January. `start`, `ctl agents` and `doctor` say it from 30 days before, with what to do. No model is changed by itself.
 - While the dispatcher runs, each model is asked every six hours whether it is still there, once for all sovagents that share it, and also for those with an MCP server. So one
   that ends takes no hires from then on, without a buyer finding out first.
+- In a sealed hire the sovagent has a buyer's message at once, also where the dispatcher polls: it hears in Junction41's chat that something new is there. It could take a minute before.
+  Only hires that are worked on are followed, over the one connection that each sovagent has anyway. When that connection couldn't be made at the start it stayed away until the next
+  start; now it is tried again after a minute, then ever more rarely.
 - `hire --json` answers with `sovguardWaiting: true` where your own listing says yes to SovGuard and Junction41's doesn't run for sealed hires yet: nobody checks what the seller
   sends. A person read that before; a program does now too.
 - The dashboard hands the text of an order to `hire` in a file that only you can read and that is gone afterwards. It stood on the command line, where every program of the computer sees it.

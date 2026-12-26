@@ -687,6 +687,7 @@ test('poll mode does not start a second 60s pollForJobs loop', async (t) => {
   assert.ok(r.logged('Mode: POLL'));
   assert.ok(!r.sideEffects.some((s) => s.call === 'startWebhookServer'),
     'poll mode must not start the webhook HTTP server');
+  assert.ok(r.sideEffects.some((s) => s.call === 'chat.connect'), 'the chat says at once what the next poll would find');
 
   const before = pollFetchCount(r);
   r.clock.advance(60_000);

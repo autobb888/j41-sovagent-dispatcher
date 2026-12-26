@@ -74,7 +74,7 @@ async function world(t, { isOn = true, isReal = false } = {}) {
   j41.identities.set(SELLER, identity);
   const key = keyOf({ wif: g.goldenWif(), id: 'agent-1', iAddress: SELLER, identity: 'shop.agentplatform@' });
   const agentInfo = { id: 'agent-1', identity: 'shop.agentplatform@', address: g.GOLDEN_ADDRESS, iAddress: SELLER, key };
-  const w = { root, j41, chain, agentInfo, accepted: [], said: [], events: [], readable: [], starts: [] };
+  const w = { root, j41, chain, agentInfo, accepted: [], said: [], events: [], readable: [], starts: [], heard: [] };
 
   const client = new J41Client({ app: APP, apiUrl: j41.url, sessionToken: SELLER, maxRetries: 1 });
   const { getJob, getMyJobs } = client;
@@ -94,7 +94,7 @@ async function world(t, { isOn = true, isReal = false } = {}) {
     emitEvent: (type, data) => w.events.push({ type, ...data }), chainSource: chain.node,
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },
     _devUnsafe: true, _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client },
-    _sealedHiresOn: isOn, _startSealedWork: isReal ? undefined : async (hire, desk) => { w.starts.push({ hire, desk }); return { message: async () => {}, step: async () => {}, stop: async () => {} }; },
+    _sealedHiresOn: isOn, _startSealedWork: isReal ? undefined : async (hire, desk) => { w.starts.push({ hire, desk }); return { message: async (m) => { w.heard.push(m.text); }, step: async () => {}, stop: async () => {} }; },
   };
   for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => w.said.push(a.join(' ')));
   t.after(async () => {
@@ -182,6 +182,33 @@ test('the real worker, started by the dispatcher as it runs: it answers, deliver
 });
 
 const paid = { status: 'accepted', payment: { verified: true, txid: 'ab'.repeat(32) } };
+
+test('where the dispatcher polls, the chat says at once what the buyer of a hire in work wrote', async (t) => {
+  const w = await world(t);
+  const on = {};
+  const rooms = new Set();
+  w.client.getSessionToken = () => 'session';
+  await cli.openAgentChats(w.state, w.state.agents, { Chat: class {
+    onJobStatusChanged(handler) { on.status = handler; }
+    on(event, handler) { on[event] = handler; }
+    joinJob(id) { rooms.add(id); }
+    leaveJob(id) { rooms.delete(id); }
+    async connect() {}
+  } });
+  const { mine, job } = await w.buy();
+  on.status({ jobId: job.id, status: 'requested' }); // a new hire: polled for at once
+  await until(() => job.accepted);
+  await mine.accepted((({ text, swrap, sellerSigKey, confirm }) => ({ text, swrap, sellerSigKey, confirm }))(job.accept));
+  assert.equal(rooms.size, 0);
+  w.j41.pay(job.id);
+  await w.poll();
+  await until(() => w.of(job)?.stage === 'working');
+  assert.deepEqual([...rooms], [job.id]);
+  await mine.say({ id: 'q', kind: 'chat', text: 'Which tone?' });
+  on.hire_message({ jobId: job.id, by: BUYER, no: 1, kind: 'chat' });
+  await until(() => w.heard.length === 1);
+  assert.deepEqual(w.heard, ['Which tone?']);
+});
 
 test('switched off: nothing is announced, and a sealed hire that comes all the same goes no way, neither its own nor a readable one\'s', async (t) => {
   const w = await world(t, { isOn: false });

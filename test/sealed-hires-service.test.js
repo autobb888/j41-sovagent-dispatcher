@@ -57,6 +57,44 @@ test('a new start of the dispatcher goes on with what was there, each once', asy
   assert.deepEqual([d.starts.map((h) => h.isAgain), job.accept, d.j41.seen.filter((s) => s.includes('/accept')).length], [[false, true], accept, 1]);
 });
 
+test('a hire in work is followed in the chat, so a message is there without the minute\'s round; one that waits or is over isn\'t', async (t) => {
+  const rooms = new Map();
+  const calls = [];
+  const chatOf = ({ id }) => (rooms.has(id) ? { joinJob: (jobId) => { calls.push(['join', jobId]); rooms.get(id).add(jobId); }, leaveJob: (jobId) => { calls.push(['leave', jobId]); rooms.get(id).delete(jobId); } } : null);
+  const d = await dispatcher(t, { chatOf });
+  const heard = [];
+  d.onMessage = (m) => { heard.push(m.text); };
+  const [one, two] = d.sovagents;
+  const { mine, job } = await d.order(one, 'For one.');
+  const other = await d.buy(two, 'For two.');
+  await d.poll();
+  await until(() => job.accepted && other.accepted);
+  await mine.accepted((({ text, swrap, sellerSigKey, confirm }) => ({ text, swrap, sellerSigKey, confirm }))(job.accept));
+  d.j41.pay(job.id);
+  await d.poll(); // the chat isn't there yet
+  await until(() => d.starts.length === 1);
+  assert.deepEqual(calls, []);
+  rooms.set('one', new Set()).set('two', new Set());
+  await d.poll();
+  await d.poll();
+  assert.deepEqual(calls, [['join', job.id]], 'once, and not for a hire that nobody has paid');
+  await mine.say({ id: 'q', kind: 'chat', text: 'Which tone?' });
+  assert.deepEqual(heard, []);
+  await d.service.wrote(job.id);
+  await until(() => heard.length === 1);
+  assert.deepEqual(heard, ['Which tone?']);
+  await d.service.tick();
+  assert.deepEqual(calls.length, 1, 'the round with the whole list has it too');
+  job.status = 'delivered';
+  await d.poll();
+  assert.deepEqual(calls, [['join', job.id], ['leave', job.id]]);
+  job.status = 'rework';
+  await d.poll();
+  job.status = 'cancelled'; // in no list of open hires any more
+  await d.service.tick();
+  assert.deepEqual([calls.slice(2), rooms.get('one').size, heard.length], [[['join', job.id], ['leave', job.id]], 0, 1]);
+});
+
 test('Junction41 is away at the end of a hire: the attestation goes later, also when no list has the hire any more', async (t) => {
   const d = await dispatcher(t);
   const [one] = d.sovagents;

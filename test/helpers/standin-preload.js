@@ -106,7 +106,7 @@ Module._load = function (rawRequest, parent, isMain) {
   }
   if (request === '@junction41/sovagent-sdk/dist/agent.js') return { ...realLoad.call(this, rawRequest, parent, isMain), J41Agent };
   if (request === '@junction41/sovagent-sdk/dist/chat/client.js') {
-    return { ChatClient: class { onJobStatusChanged() {} async connect() {} async disconnect() {} } };
+    return { ChatClient: class { onJobStatusChanged() {} on() {} joinJob() {} leaveJob() {} async connect() {} async disconnect() {} } };
   }
   if (request === '@junction41/secure-setup') {
     return { setup: async () => ({ success: true, score: 10, mode: 'stand-in', log: [] }), quickCheck: async () => ({ passed: true, score: 10, mode: 'stand-in', checks: [] }) };

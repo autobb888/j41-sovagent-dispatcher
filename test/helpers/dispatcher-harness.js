@@ -370,6 +370,9 @@ async function runStart(scenario = {}) {
           ChatClient: class StubChatClient {
             constructor(cfg) { this.config = cfg || {}; sideEffects.push({ call: 'chat.new', args: [] }); }
             onJobStatusChanged() {}
+            on() {}
+            joinJob() {}
+            leaveJob() {}
             async connect() { sideEffects.push({ call: 'chat.connect', args: [] }); }
             async disconnect() {}
           },
