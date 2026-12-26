@@ -292,7 +292,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     const readListing = async () => {
       if (isSealed) return sealedPlan.listing ?? null;
       if (isReadableAgain || !options.service) return null;
-      return factsFor(agent.client, service?.reads ? service : await agent.client.getService(options.service), sellerVerusId);
+      return factsFor(agent.client, datasetHire ? await agent.client.getService(options.service) : service, sellerVerusId);
     };
     let named = await readListing();
     if (named && options.listing && named.termsHash !== options.listing.termsHash) throw offerChanged(changesOf(options.listing.value, named.value));
