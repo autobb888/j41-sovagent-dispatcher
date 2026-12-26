@@ -21,6 +21,7 @@ const { handleExtensionRequest, signAndAccept } = require('../src/cli.js');
 const { acceptBuyerRework, declineBuyerRework, disputeBuyerJob } = require('../src/buyer-dispute');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const texts = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { handsOn } = require('../src/door/hands');
 const { serveOrders } = require('./helpers/order-j41');
 process.env.J41_PLATFORM_SIGNER = ''; // cli.js read one from its settings
 
@@ -126,6 +127,28 @@ test('a rework: the yes is signed for the answer that offered it and its price, 
   const { yes, answer_text: offer } = h.row().dispute;
   const said = texts.readReworkYesV1(yes.text);
   assert.deepEqual([said.ref, said.line, said.amount, h.row().status], [refHere(h), texts.stepHash(offer), '0.5', 'rework']);
+});
+
+test('at the local door: a yes is signed for no more than the purchase was settled for, whatever the request says by then', async (t) => {
+  const h = await hired(t);
+  const hands = async () => handsOn({ tools: { openBuyer: async () => ({ keys: { ...h.keys, key: h.key }, agent: h.buyer }), sealedBuy: async () => null }, of: { buyerAgent: 'one', jobId: h.id, isSealed: false } });
+  const more = await h.seller.requestMore(h.id, { what: 'time', amount: 0.5, reason: 'There are more pages.' });
+  const budget = await h.seller.requestMore(h.id, { what: 'budget', amount: 0.5, reason: 'A dictionary.' });
+  h.j.took.length = 0;
+  const [ext, row] = [h.row().extensions[0], h.row().budgets[0]];
+  for (const { id } of [more, budget]) await assert.rejects(async () => (await hands()).agree(id, { amount: '0.25' }), { code: 'REQUEST_IS_MORE' });
+  assert.deepEqual([h.steps(), ext.status, row.status], [[], 'pending', 'pending'], 'nothing was signed or sent');
+  await (await hands()).agree(more.id, { amount: '0.5' });
+  assert.deepEqual([ext.status, texts.readMoreYesV1(ext.signedYes.text).amount], ['approved', '0.5']);
+
+  h.row().status = 'delivered';
+  await h.disputes();
+  await h.seller.respondToDispute(h.id, { action: 'rework', reworkCost: 0.5, message: 'I do it again.' });
+  h.j.took.length = 0;
+  await assert.rejects(async () => (await hands()).acceptRework('0.25'), { code: 'REWORK_COSTS_MORE' });
+  assert.deepEqual([h.steps(), h.row().status], [[], 'disputed']);
+  await (await hands()).acceptRework('0.5');
+  assert.equal(texts.readReworkYesV1(h.row().dispute.yes.text).amount, '0.5');
 });
 
 test('a rework in a hire of a program of before: the yes of before', async (t) => {
