@@ -58,7 +58,8 @@ test('the whole dataset, accepted and reviewed; a dispute can be taken back, and
 test('nobody\'s order becomes another one\'s: a person and two programs\' purchases ask the same', async (t) => {
   const x = await createDataScene(t);
   await x.open();
-  const mine = await buy(x.world, undefined, { start: Date.now(), now: Date.now });
+  // The seller really seals the data, which takes as long as the computer needs: so the person's program really waits.
+  const mine = await buy(x.world, undefined, { start: Date.now(), now: Date.now, sleep: () => new Promise((go) => { setTimeout(go, 50); }) });
   assert.equal(mine.result.code, 'DATA_READY', mine.result.message);
   x.j41.now = Date.now;
   const { id } = await x.does(POST, x.wish('a'));
