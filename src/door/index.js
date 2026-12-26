@@ -94,6 +94,7 @@ function createDoor({
       const cost = feeOn(amount);
       if (satsOf(p.spent) + satsOf(cost) > satsOf(p.maxTotal)) return { reason: 'over_max_total' };
       const at = now();
+      if (!isOwner && rulesFor(p).decision === 'deny') return { reason: 'deny_rule' };
       const rule = p.ruleId && !isOwner ? buylists.get(p.harnessId).find((r) => r.id === p.ruleId) : null;
       if (p.ruleId && !isOwner && !rule) return { reason: 'no_rule' };
       if (rule) { if (!ruleSpend.take(p.harnessId, rule, cost, at)) return { reason: 'daily_cap' }; } else ruleSpend.add(p.harnessId, '_owner', cost, at);
@@ -161,8 +162,7 @@ function createDoor({
     const { offer } = is;
     if (q.maxTotal !== null && satsOf(offer.total) > satsOf(q.maxTotal)) return { ...is, state: 'refused', reason: 'over_max_total' };
     if (harnessRevoked(harnessId)) return no('harness_revoked');
-    const budget = q.maxTotal ?? offer.total;
-    const m = matchRule(buylists.get(harnessId), { kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.datasetId ? { datasetId: q.datasetId } : {}), mode: ONCE, budget: plain(budget), firstPayment: plain(offer.total) }, ruleSpend.today(harnessId, now()));
+    const m = matchRule(buylists.get(harnessId), askOf(q, offer.total), ruleSpend.today(harnessId, now()));
     if (m.decision === 'deny') return { ...is, state: 'refused', reason: 'deny_rule' };
     if (m.decision === 'queue') return { ...is, state: 'pending_approval', reason: m.reason };
     return { ...is, state: 'placed', reason: null, rule: m.rule };
@@ -174,6 +174,12 @@ function createDoor({
     return match(harnessId, q, is);
   }
   const plain = (amount) => amount.replace(/\.?0+$/, '') || '0';
+  /** A purchase as the rules are asked about it. */
+  const askOf = (q, total) => ({ kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.datasetId ? { datasetId: q.datasetId } : {}), mode: ONCE, budget: plain(q.maxTotal ?? total), firstPayment: plain(total) });
+  /** What the rules say now of a purchase that somebody said yes to. It has its part of the day already, so no sum of a day is looked at. */
+  const rulesFor = (p) => matchRule(buylists.get(p.harnessId), askOf(p, p.offer.total));
+  /** Does that yes still hold? The owner's own does, until a rule forbids it. */
+  const isAllowed = (p, { decision, rule } = rulesFor(p)) => decision !== 'deny' && (p.isOwners || (decision === 'allow' && rule.id === p.ruleId));
 
   /** What a decision writes into the purchase. A rule's sum for the day is counted here, before it is written. */
   function decided(p, is) {
@@ -236,14 +242,12 @@ function createDoor({
   /** Before the first order: is it still what somebody said yes to? Gives null if it isn't bought now. */
   async function stillGood(p) {
     if (harnessRevoked(p.harnessId)) { move(p.id, { state: 'refused', reason: 'harness_revoked' }); return null; }
-    if (!p.isOwners && now() - p.judgedAt < FRESH_MS) return p;
+    if (!p.isOwners && now() - p.judgedAt < FRESH_MS && isAllowed(p)) return p;
     const is = await look(p.harnessId, p);
     p = book.get(p.id);
-    if (p.taken.length && is.offer && SAME.every((k) => JSON.stringify(is.offer[k]) === JSON.stringify(p.offer[k]))) return p;
-    // Their price or their terms are others by now, or it isn't sold any more. What it took from the day goes back once: the purchase forgets it first.
-    const { taken } = p;
-    p = book.change(p.id, { taken: [], judgedAt: 0 });
-    giveBack(p, taken);
+    if (isAllowed(p) && p.taken.length && is.offer && SAME.every((k) => JSON.stringify(is.offer[k]) === JSON.stringify(p.offer[k]))) return p;
+    // Their price or their terms are others by now, it isn't sold any more, or the rules are others.
+    p = forgetTaken(p);
     const anew = match(p.harnessId, p, is);
     if (p.isOwners && anew.state !== 'refused') {
       audit({ action: 'queue', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'queue', reason: 'price_changed' });
@@ -253,10 +257,26 @@ function createDoor({
     const next = move(p.id, { ...decided(p, anew), before: p.offer });
     return next.todo === 'buy' ? next : null;
   }
+  /** What it took from the day goes back once: the purchase forgets it first. */
+  function forgetTaken({ id, taken }) {
+    const p = book.change(id, { taken: [], judgedAt: 0 });
+    giveBack(p, taken);
+    return p;
+  }
+  /** An order that isn't to be paid any more is taken back at the seller, and ends with this reason. */
+  const takeBack = (p, why) => move(p.id, { cancelled: why, todo: 'cancel', ...(p.state === 'pending_approval' ? { state: 'placed', reason: null, cause: null, expiresAt: null } : {}) });
+  /** It is ordered, and not paid. A rule that forbids it now stops it, and where the rule that allowed it is gone, the owner is asked. */
+  function stillAllowed(p) {
+    if (harnessRevoked(p.harnessId)) return takeBack(p, 'harness_revoked');
+    const m = rulesFor(p);
+    if (m.decision === 'deny') return takeBack(p, 'deny_rule');
+    if (isAllowed(p, m)) return p;
+    p = forgetTaken(p);
+    return move(p.id, decided(p, match(p.harnessId, p, { offer: p.offer, buyerAgent: p.buyerAgent, cause: null })));
+  }
   const buyOf = (steps) => async (p) => {
     if (!p.begun) p = await stillGood(p);
-    else if (!p.jobId && p.kind === 'agent' && harnessRevoked(p.harnessId)) p = move(p.id, { cancelled: 'harness_revoked', todo: 'cancel' });
-    else if (p.paid.length === 0 && p.state === 'placed' && harnessRevoked(p.harnessId)) p = move(p.id, { cancelled: 'harness_revoked', todo: 'cancel' });
+    else if (!(p.jobId && await paymentOnFile(p))) p = stillAllowed(book.get(p.id)); // a payment that left goes on
     return p?.todo === 'buy' ? steps.buy(p) : {};
   };
   const of = (name) => (p) => (name === 'buy' ? buyOf(kinds[p.kind].steps)(p) : kinds[p.kind].steps[name](p));
@@ -266,7 +286,14 @@ function createDoor({
 
   function expire(p) {
     audit({ action: 'expire', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'expire', reason: 'owner_silent' });
-    return move(p.id, { state: 'expired', reason: 'owner_silent' });
+    return notBought(p, { state: 'expired', reason: 'owner_silent' });
+  }
+  /** No yes came, and it ends. What was ordered already is taken back first. */
+  function notBought(p, end) {
+    if (!p.begun) return move(p.id, end);
+    const next = takeBack(p, end.reason);
+    runner.wake(p.id);
+    return next;
   }
   /** Each minute: yeses that never came, a check of a delivery that is almost over, and what is over for long. */
   function tidy() {
@@ -286,7 +313,7 @@ function createDoor({
     if (!p) throw callError('not_found', 'No such purchase');
     return p;
   }
-  const notPending = (p) => Object.assign(callError('wrong_state', `${p.id} is ${p.state}, and waits for no yes`), { code: 'not_pending' });
+  const notPending = (p) => callError('wrong_state', `${p.id} is ${p.state}, and waits for no yes`, { cause: 'not_pending' });
   function pending(id) {
     let p = must(id);
     if (p.state === 'pending_approval' && now() >= Date.parse(p.expiresAt)) p = expire(p);
@@ -294,14 +321,15 @@ function createDoor({
     return p;
   }
   function addRule(p, rule) {
-    try { return buylists.put(p.harnessId, [rule, ...buylists.get(p.harnessId)])[0]; } catch (e) { throw Object.assign(callError('bad_request', e.message), { code: 'bad_rule' }); }
+    try { return buylists.put(p.harnessId, [rule, ...buylists.get(p.harnessId)])[0]; } catch (e) { return bad(e.message); }
   }
 
   const owner = {
     /** Yes, to this price and these terms. `withRule`: the same seller may sell so again without asking. */
     approve: (id, { withRule = false, by = 'owner' } = {}) => runner.inTurn(String(id), async () => {
       const p = pending(id);
-      if (harnessRevoked(p.harnessId)) throw Object.assign(callError('wrong_state', 'The program that asked is revoked: say no to it'), { code: 'harness_revoked' });
+      if (harnessRevoked(p.harnessId)) throw callError('wrong_state', 'The program that asked is revoked: say no to it', { cause: 'harness_revoked' });
+      if (rulesFor(p).decision === 'deny') throw callError('wrong_state', 'A rule of yours forbids it now. Take that rule out of the buy list first, or say no to it.', { cause: 'deny_rule' });
       const rule = withRule ? addRule(p, { effect: 'allow', kind: p.kind, seller: p.seller, modes: [ONCE], maxTotal: plain(p.maxTotal), dailyCap: plain(p.maxTotal) }) : null;
       const t = { ruleId: rule?.id ?? '_owner', amount: plain(p.offer.total), at: now() };
       ruleSpend.add(p.harnessId, t.ruleId, t.amount, t.at);
@@ -316,7 +344,7 @@ function createDoor({
       const rule = withRule ? addRule(p, { effect: 'deny', kind: p.kind, seller: p.seller, listing: p.listingId }) : null;
       audit({ action: 'deny', by, requestId: p.id, harnessId: p.harnessId, decision: 'deny', reason: 'owner_denied' });
       if (rule) audit({ action: 'rule_added', by, requestId: p.id, harnessId: p.harnessId, decision: 'deny', ruleId: rule.id });
-      return move(p.id, { state: 'refused', reason: 'owner_denied' });
+      return notBought(p, { state: 'refused', reason: 'owner_denied' });
     }),
     /** More than was said at first, for this one purchase. What waited for it is paid now. */
     raise: (id, maxTotal) => runner.inTurn(String(id), async () => {
@@ -345,9 +373,10 @@ function createDoor({
   /** `by`: the reason that it ends with. */
   async function cancel(p, by) {
     if (isOver(p.state)) throw wrong(p, 'cancelled');
-    if (p.state === 'pending_approval') return move(p.id, { state: 'ended', reason: by });
-    if (p.paid.length || p.todo !== 'buy') throw wrong(p, 'cancelled any more');
-    move(p.id, { cancelled: by, todo: 'cancel' });
+    const isAsked = p.state === 'pending_approval';
+    if (isAsked && !p.begun) return move(p.id, { state: 'ended', reason: by });
+    if (!isAsked && (p.paid.length || p.todo !== 'buy')) throw wrong(p, 'cancelled any more');
+    takeBack(p, by);
     await runner.goOn(p.id);
     return book.get(p.id);
   }

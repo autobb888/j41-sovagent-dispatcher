@@ -80,3 +80,50 @@ test('a purchase that is refused at the last look before its order gives back it
   const d = await x.does('POST /v1/harness/purchases', x.wish('d'));
   assert.deepEqual([c.state, d.state, d.reason], ['placed', 'pending_approval', 'daily_cap']);
 });
+
+/** Ordered by a rule, and the seller hasn't taken it yet. `x.takes()`: now they do. */
+async function orderedAndNotTaken(t) {
+  const x = await createDoorScene(t, { takesOrders: false });
+  await x.open();
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  await x.until(async () => (await x.get(id)).jobId, () => 'it was never ordered');
+  assert.deepEqual([(await x.get(id)).state, today(x), x.broadcasts.length], ['placed', 1.05, 0]);
+  x.takes = async () => {
+    x.s.o.takesOrders = true;
+    await x.s.restart();
+    x.program = x.s.program;
+  };
+  return { x, id };
+}
+
+test('a deny rule that came after the order stops it before it is paid', async (t) => {
+  const { x, id } = await orderedAndNotTaken(t);
+  x.rules([{ effect: 'deny', kind: 'any', seller: x.SELLER }]);
+  await x.takes();
+  const p = await x.goesTo(id, 'ended', 'refused', 'working', 'delivered');
+  assert.deepEqual([p.state, p.reason, p.spent, x.broadcasts.length, today(x), x.job(p.jobId).txid ?? null], ['ended', 'deny_rule', '0.00000000', 0, 0, null]);
+});
+
+test('the rule that allowed an order is gone before it is paid: the owner is asked, and it goes on with a yes or is taken back with a no', async (t) => {
+  const { x, id } = await orderedAndNotTaken(t);
+  x.rules([]);
+  await x.takes();
+  const p = await x.goesTo(id, 'pending_approval', 'ended', 'working', 'delivered');
+  assert.deepEqual([p.state, p.reason, x.broadcasts.length, today(x)], ['pending_approval', 'no_rule', 0, 0]);
+  await x.owner(`POST /v1/owner/approvals/${id}/approve`);
+  await x.goesTo(id, 'delivered');
+  assert.deepEqual([x.broadcasts.length, x.j41.jobs.size, today(x)], [1, 1, 1.05]);
+
+  x.rules([once]);
+  x.s.o.takesOrders = false;
+  await x.s.restart();
+  x.program = x.s.program;
+  const second = await x.does('POST /v1/harness/purchases', x.wish('b'));
+  await x.until(async () => (await x.get(second.id)).jobId, () => 'the second was never ordered');
+  x.rules([]);
+  await x.takes();
+  await x.goesTo(second.id, 'pending_approval');
+  await x.owner(`POST /v1/owner/approvals/${second.id}/deny`);
+  const no = await x.goesTo(second.id, 'ended', 'refused');
+  assert.deepEqual([no.state, no.reason, x.broadcasts.length, today(x), x.job(no.jobId).txid ?? null], ['ended', 'owner_denied', 1, 1.05, null]);
+});

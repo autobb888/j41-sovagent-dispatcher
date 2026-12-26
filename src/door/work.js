@@ -158,8 +158,9 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       if (at !== 'open') return at === 'over' ? {} : { again: WALLET_AGAIN_MS };
     }
     const hire = await hands(p);
-    if ((await hire.look()).isPaid) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
-    await hire.cancel();
+    const { isPaid, status } = await hire.look();
+    if (isPaid) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
+    if (status === 'requested') await hire.cancel(); // once the seller has taken it, it ends by itself when nobody pays
     return end(paid);
   }
 
