@@ -15,6 +15,7 @@
 - `pay-shielded --yes` keeps to the same limits as `pay --yes`: 3 payments for one job, 10 in an hour, and the ceiling of each. A refusal comes before anything is
   proved, and says how you can pay all the same.
 - A computer's clock that was ahead for a while holds up payments for an hour at most.
+- `start` says it when `config.toml` has a `[runtime] mode` that differs from the runtime: that line isn't read, and `config --runtime` sets it.
 
 ## 2.42.0 (26 December 2026): sealed hires, both sides
 

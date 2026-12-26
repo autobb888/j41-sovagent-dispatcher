@@ -29,7 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const { getRuntime, persistActiveJobs, setKeptCrashOrphans, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, persistReactivationQueueNow, loadReactivationQueue, persistableRuntime } = require('./config');
+const { getRuntime, persistActiveJobs, setKeptCrashOrphans, loadActiveJobs, saveConfig, loadConfig, persistReactivationQueue, persistReactivationQueueNow, loadReactivationQueue, persistableRuntime, unreadRuntimeMode } = require('./config');
 const {
   runDoctor,
   formatDoctorTable,
@@ -8255,6 +8255,8 @@ program
     // `curl | bash` path takes that default silently — so this is the out-of-the-box
     // state for anyone without Docker. Taking money for work we have already decided
     // not to do is the worst possible ordering.
+    const unreadMode = unreadRuntimeMode(loadDispatcherConfig().runtime.mode, RUNTIME);
+    if (unreadMode) console.warn(`⚠️  ${unreadMode}`);
     if (RUNTIME === 'local' && !_devUnsafe) {
       console.error('\n❌ Refusing to start: runtime is "local", which gives containers ZERO isolation.');
       console.error('   Nothing was accepted and no buyer can pay into this fleet.');

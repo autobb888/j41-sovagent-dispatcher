@@ -63,6 +63,12 @@ function getRuntime() {
   return resolveRuntime(loadConfig().runtime);
 }
 
+/** The runtime is set by `config --runtime` alone. Whoever writes [runtime] mode into config.toml instead hears that nobody reads it; else null. */
+function unreadRuntimeMode(mode, runtime = getRuntime()) {
+  if (mode === undefined || String(mode).toLowerCase() === runtime) return null;
+  return `The line [runtime] mode = ${JSON.stringify(mode)} in config.toml isn't read: the runtime is "${runtime}". To change it: j41-dispatcher config --runtime ${persistableRuntime(mode) || '<docker|local>'}`;
+}
+
 // Final review I2: the rows crash recovery KEEPS for the next boot (no refund row could be
 // written yet: the ledger was unwritable, the job could not be read, no amount). They exist
 // nowhere but active-jobs.json, and every job start or stop rewrites that file from
@@ -398,6 +404,7 @@ module.exports = {
   loadConfig,
   saveConfig,
   getRuntime,
+  unreadRuntimeMode,
   resolveRuntime,
   persistableRuntime,
   persistActiveJobs,
