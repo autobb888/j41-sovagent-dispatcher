@@ -144,6 +144,24 @@ test('two purchases at the same moment, and money for one of them today: the own
   assert.deepEqual(both.map((p) => [p.state, p.reason, p.taken.length]), [['placed', null, 1], ['pending_approval', 'daily_cap', 0]]);
 });
 
+test('a refund that is late is waited for 30 days, and then the purchase is over and says so', (t) => {
+  let time = Date.parse('2026-12-01T12:00:00Z');
+  const told = [];
+  const it = createDoor({
+    dir: folder(t), buylists: null, ruleSpend: null, registry: null, buyerAgentOf: () => 'one', harnessRevoked: () => false, audit: () => {}, emit: (type, { state, reason }) => told.push([type, state, reason]), tools: {}, payMore: null, paymentOnFile: null,
+    now: () => time,
+  });
+  t.after(() => it.stop());
+  const p = it.book.create(purchase('a', { state: 'disputed', reason: 'refund_waits', lateSince: new Date(time).toISOString(), paid: [{ what: 'price', amount: '1.05000000', txid: 'ab' }], begun: true, taken: [{ ruleId: 'r', amount: '1.05', at: time }] }));
+  time += 29.9 * 24 * 3600_000;
+  it.tidy();
+  assert.equal(it.book.get(p.id).state, 'disputed');
+  time += 0.2 * 24 * 3600_000;
+  it.tidy();
+  const { state, reason, endedAt, taken } = it.book.get(p.id);
+  assert.deepEqual([state, reason, endedAt, taken.length, told], ['ended', 'refund_waits', new Date(time).toISOString(), 1, [['purchase.ended', 'ended', 'refund_waits']]], 'it was paid, so the day keeps its sum');
+});
+
 test('a step that fails is tried again, later each time; two purchases of one sovagent pay one after the other; a stop begins nothing', async (t) => {
   const book = createBook({ dir: folder(t) });
   const timers = [];

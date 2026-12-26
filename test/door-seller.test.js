@@ -103,9 +103,16 @@ test('a refund that the seller promised isn\'t there yet, and ends the purchase 
   x.tells('job.dispute.responded', jobId);
   await x.until(async () => (await x.get(id)).reason === 'refund_waits', () => 'nobody said it');
   assert.equal((await x.get(id)).state, 'disputed');
+  const listed = async () => (await x.owner('GET /v1/owner/attention')).data.items.filter((i) => i.id === id);
+  assert.deepEqual([(await x.get(id)).next, await listed()], [['messages'], []], 'the seller has its time');
+  x.job(jobId).status = 'defaulted'; // the time for it is over
+  x.tells('job.defaulted', jobId);
+  await x.until(async () => (await listed()).length === 1, () => 'its owner never heard of it');
+  assert.deepEqual([(await listed())[0].amount, (await x.get(id)).state], ['1.05000000', 'disputed']);
   x.job(jobId).status = 'resolved'; // Junction41 saw the refund on the chain
+  x.tells('job.resolved', jobId);
   const p = await x.goesTo(id, 'ended');
-  assert.deepEqual([p.reason, p.next], ['refunded', []]);
+  assert.deepEqual([p.reason, p.next, await listed()], ['refunded', [], []]);
 });
 
 test('a dispute that is taken back ends it, and what came can still be fetched', async (t) => {
