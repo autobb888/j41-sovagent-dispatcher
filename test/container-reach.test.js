@@ -65,7 +65,8 @@ test('on the bridge a container looks names up in a way that the stock profile l
 test('start: a model at localhost isn\'t live and isn\'t on offer, and it says why; the other sovagent is', async (t) => {
   const { runStart } = require('./helpers/dispatcher-harness');
   const agents = ['agent-1', 'agent-2'].map((id) => ({ id, identity: `${id}@`, iAddress: `i${id}`, chainStatus: 'active', platformStatus: 'active' }));
-  agents[0].files = { 'agent-config.json': { llmProvider: 'ollama', llmBaseUrl: 'http://localhost:11434/v1', llmModel: 'x' } };
+  for (const a of agents) a.files = { 'profile.json': { profile: { name: 'x' }, services: [{ name: 'Translate' }] } }; // whoever sells nothing needs no model
+  agents[0].files['agent-config.json'] = { llmProvider: 'ollama', llmBaseUrl: 'http://localhost:11434/v1', llmModel: 'x' };
   const r = await runStart({ agents });
   t.after(() => r.teardown());
   const said = r.output.join('\n');
