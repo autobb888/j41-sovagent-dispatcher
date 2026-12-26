@@ -34,11 +34,12 @@ async function until(what, fn, ms = 30000) {
   }
 }
 
-function freePort() {
-  return new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
-  });
+/** So many free ports, all held until the last one is found: one after the other may be the same number twice. */
+async function freePorts(count) {
+  const held = await Promise.all(Array.from({ length: count }, () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => resolve(s)); })));
+  const ports = held.map((s) => s.address().port);
+  await Promise.all(held.map((s) => new Promise((resolve) => { s.close(resolve); })));
+  return ports;
 }
 
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {} } = {}) {
@@ -153,10 +154,10 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   const running = new Set();
   /** Start a real dispatcher in this HOME. `out` grows with everything it and its workers print. */
   async function start({ ready = true, places = maxConcurrent } = {}) {
-    const healthPort = await freePort();
+    const [healthPort, controlPort, egressPort] = await freePorts(3);
     fs.writeFileSync(path.join(dir, 'config.toml'), [
       '[platform]', `api_url = "${url}"`, 'network = "verustest"',
-      '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${await freePort()}`,
+      '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${controlPort}`,
       'require_finalize = false', `max_concurrent = ${places}`, `mode = "${docker ? 'docker' : 'local'}"`,
       '[poll]', 'interval_ms = 1000', '',
     ].join('\n'), { mode: 0o600 });
@@ -167,7 +168,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       env: {
         PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: home,
         ...(docker ? { J41_STANDIN_DOCKER: '1', J41_JOB_IMAGE: docker.image } : { J41_SIGNING_BROKER: '0' }),
-        J41_STANDIN_URL: url, J41_STANDIN_AGENTS: JSON.stringify(recs), J41_EGRESS_PROXY_PORT: String(await freePort()),
+        J41_STANDIN_URL: url, J41_STANDIN_AGENTS: JSON.stringify(recs), J41_EGRESS_PROXY_PORT: String(egressPort),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
