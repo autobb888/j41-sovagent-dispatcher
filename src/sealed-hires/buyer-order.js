@@ -8,9 +8,8 @@
  * sent. So a crash at any point leaves one order, and never a paid one that can't be read.
  */
 const { randomUUID } = require('node:crypto');
-const { hireAmount, listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { jobAlreadyPaid } = require('../hire-pay');
-const { factsOf } = require('../order-facts');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
@@ -65,16 +64,16 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire;
   }
 
-  async function make(id, wish, says, { entry, guard, isEntered }) {
+  async function make(id, wish, says, { listing, guard, isEntered }) {
     const sats = satsOf(wish.amount);
-    const asked = askedOf(entry, wish.currency);
+    const asked = askedOf(listing.entry, wish.currency);
     if (!asked || sats < asked) throw new HireError('SELLER_PRICE');
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
       sovguard.noteBought(isEntered ? guard.kind : null);
       const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
-        service: wish.service, termsHash: listingTermsHash(entry), amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: wish.seller,
+        service: wish.service, ...(listing.form === 'offer' ? { form: 'offer' } : {}), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: wish.seller,
         sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
       } });
       await hire.keep({ signature: await sign(hire.line), keysSince: says.keysSince, request: { id, wish } });
@@ -122,7 +121,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
   /**
    * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
    * `listing`, its text on the chain with the hash that is signed, and `order()`, which orders on those terms and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
-   * name on the chain, `deadline` in seconds or null.
+   * name on the chain, or the `id` of an offer; `deadline` in seconds or null.
    */
   async function plan({ requestId = randomUUID(), ...o }) {
     if (!requests.isId(requestId)) throw new HireError('HIRE_VALUE', { field: 'request-id' });
@@ -153,13 +152,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const { guard, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
     const isEntered = Boolean(sovguard.entered('buying'));
     refuseOurs(says.sovguard);
-    const { entry } = await says.listing(wish.service);
+    const listing = await says.listing(wish.service);
     return {
-      isSealed: true, isAgain: false, listing: factsOf(entry), requestId, isSovguardOther: says.isSovguardOther,
+      isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
       isYesWaiting,
       isFirstByListing: guard.kind === 'j41' && !isEntered && !sealed.list().some((h) => h.role === 'buyer'),
-      order: async () => send(await make(requestId, wish, says, { entry, guard, isEntered }), requestId),
+      order: async () => send(await make(requestId, wish, says, { listing, guard, isEntered }), requestId),
     };
   }
 

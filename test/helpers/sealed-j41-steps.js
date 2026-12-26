@@ -7,6 +7,7 @@
 const crypto = require('node:crypto');
 const { checkAcceptParts, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const texts = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { contentNow } = require('./offer-chain');
 
 const BODIES = {
   accept: ['v', 'text', 'signature', 'swrap', 'sellerSigKey', 'confirm'], deliver: ['v', 'text', 'signature'], 'dispute/respond': ['action', 'refundPercent', 'reworkCost', 'timestamp', 'signature', 'text'],
@@ -171,7 +172,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
     attestations,
     /** [status, answer], or null where this isn't a step. `job`: the one in the path, if any. */
     async route({ method, path, query, rest, job, who, body, view }) {
-      if (path === '/v1/me/identity/raw') return [200, { data: { identity: identities.get(who), blockHeight: 5000 } }];
+      if (path === '/v1/me/identity/raw') return [200, { data: { identity: identities.get(who), blockHeight: 5000, content: contentNow(identities.get(who)) } }];
       if (path === '/v1/me/attestations' && method === 'POST') { // the same (sovagent, job, container) again is the same row
         if (attestations.isAway) throw new No(503, 'UNAVAILABLE');
         if (!attestations.some((a) => a.jobId === body.jobId && a.containerId === body.containerId)) attestations.push({ by: who, ...body });

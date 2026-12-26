@@ -5,11 +5,14 @@
  */
 const { buildHireV1, buildJobRequestMessage, hireFee, hireRef, wordsHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { offerHash, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { createHash } = require('node:crypto');
 const { jobHashOf } = require('../../src/hire-signature');
 const { textAdditions } = require('../../src/onchain-listing');
+const { contentNow } = require('./offer-chain');
+const { isOffers, offered } = require('./offers');
 const { testKey } = require('./real-identity');
 
 const NETWORK = 'verustest';
@@ -41,6 +44,9 @@ function signedJob({ buyer, seller = SELLER, form = 'signmessage', signer = buye
 const LISTING = { name: 'Writing', description: 'Writes and translates.', price: '2', currency: 'VRSCTEST', status: 'active', serviceType: 'agent' };
 const PAY_TO = 'RSellerKeyxxxxxxxxxxxxxxxxxxxxxxxx';
 
+/** What an order of an offer names of it. */
+const offerFacts = (offer) => { const value = writeOffer(offer); return { service: offer.id, form: 'offer', termsHash: offerHash(value), value }; };
+
 /** The same hire with a whole order (`J41-HIRE`), for this listing. `order`: what of it is something else than the listing says. */
 function newJob({ buyer, seller = SELLER, form = 'signmessage', signer = buyer, listing = LISTING, order = {}, words = 'Translate a page', ...more }) {
   const hireNonce = sha256(`nonce ${more.id ?? 'job-1'}`);
@@ -62,11 +68,12 @@ function newJob({ buyer, seller = SELLER, form = 'signmessage', signer = buyer, 
 function shopOn(chain, services = [LISTING], { iAddress = SELLER, address = PAY_TO, more = {} } = {}) {
   const identityWith = (list, by = {}) => ({
     identityaddress: iAddress, name: 'shop', flags: 0, minimumsignatures: 1, primaryaddresses: [address],
-    contentmultimap: list.length ? textAdditions('agent.services', JSON.stringify(list), { network: NETWORK, form: 'new' }) : {}, ...more, ...by,
+    contentmultimap: isOffers(list) ? offered(list) : list.length ? textAdditions('agent.services', JSON.stringify(list), { network: NETWORK, form: 'new' }) : {}, ...more, ...by,
   });
   const shop = { is: identityWith(services), j41: null, away: null, asked: 0, identityWith };
   chain.node.getIdentityNow = async (who) => { shop.asked += 1; if (shop.away) throw shop.away; return who === iAddress ? { identity: shop.is } : null; };
-  chain.client.getIdentityRaw = async () => ({ data: { identity: shop.j41 ?? shop.is } });
+  chain.node.getContentNow = async () => { if (shop.away) throw shop.away; return contentNow(shop.is) ?? null; };
+  chain.client.getIdentityRaw = async () => ({ data: { identity: shop.j41 ?? shop.is, content: contentNow(shop.j41 ?? shop.is) } });
   return shop;
 }
 
@@ -100,4 +107,4 @@ function chainOf(...identities) {
 /** For tests that are about something else (`state.hireChecks`): every hire is what its buyer signed. */
 const AS_SIGNED = { atAccept: async () => ({ ok: true }), atStart: async () => ({ ok: true }) };
 
-module.exports = { AS_SIGNED, LISTING, PAY_TO, newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };
+module.exports = { AS_SIGNED, offerFacts, LISTING, PAY_TO, newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };

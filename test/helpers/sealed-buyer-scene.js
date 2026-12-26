@@ -18,6 +18,7 @@ const { createKnownSellers, createSellerSays } = require('../../src/sealed-hires
 const { createIntakeSigner } = require('../../src/sign-broker');
 const { textAdditions } = require('../../src/onchain-listing');
 const { keyOf } = require('./key-of');
+const { contentNow } = require('./offer-chain');
 const { testKey } = require('./real-identity');
 const { createSellerScene, identityOf, LISTING, NETWORK, SELLER, BUYER } = require('./sealed-seller-scene');
 
@@ -58,6 +59,7 @@ async function createBuyerScene(t, { isMarked = true, services = [LISTING], ...o
     async getHeight() { if (s.node.isDown) throw new Error('down'); return HEIGHT; },
     async getIdentityAt(who, h) { if (s.node.isDown) throw new Error('down'); return stateOf(s.chain[who], h); },
     async getIdentityNow(who) { if (s.node.isDown) throw new Error('down'); return s.chain[who] ? { iAddress: who, identity: s.chain[who] } : null; },
+    async getContentNow(who) { if (s.node.isDown) throw new Error('down'); return contentNow(s.chain[who]) ?? null; },
   };
   s.client = new J41Client({ app: APP, apiUrl: s.j41.url, sessionToken: BUYER, maxRetries: 1 });
   s.known = createKnownSellers({ dir: s.root });

@@ -33,6 +33,9 @@ function contentOf(updates) {
   };
 }
 
+/** The same of an identity with one update, in block 100. */
+const contentNow = (identity) => identity && contentOf([{ height: 100, identity }]);
+
 /** An identity as the node shows it: a labelled value as an object. */
 const shown = (identity) => ({ ...identity, contentmultimap: Object.fromEntries(Object.entries(identity.contentmultimap).map(([key, values]) => [key, values.map((hex) => { const { value, dd } = openValue(hex); return dd ? value.toJson() : hex; })])) });
 
@@ -100,4 +103,4 @@ function movedChain(offers, key, { percent = 1, status = 'active', more = {}, ..
   }, key, options);
 }
 
-module.exports = { contentOf, movedChain, offerChain, shown };
+module.exports = { contentNow, contentOf, movedChain, offerChain, shown };

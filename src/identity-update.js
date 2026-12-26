@@ -28,8 +28,7 @@ const utxolib = require('./verus-utxo-lib');
 const { Identity, IdentityScript, VdxfUniValue, fromBase58Check } = require('./verus-primitives');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { formOf } = require('@junction41/sovagent-sdk/dist/keys/index.js');
-const { addressesOf, inNamesOf, isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
-const { REPLACED, hasMoved } = require('./offers');
+const { REPLACED, addressesOf, hasMoved, inNamesOf, isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
 
 const MULTIMAPREMOVE_KEY = 'i5Zkx5Z7tEfh42xtKfwbJ5LgEWE9rEgpFY'; // vrsc::identity.multimapremove
 // Fail loud before a value the chain would truncate (the SDK's check; the job image's older SDK may not export it).

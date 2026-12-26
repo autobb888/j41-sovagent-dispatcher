@@ -18,7 +18,7 @@ const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/
 const { jobHashOf } = require('../../src/hire-signature');
 const { testKey } = require('./real-identity');
 const { checkSignedBy } = require('./signed-by');
-const { BUYER, LISTING, SELLER } = require('./signed-hire');
+const { BUYER, LISTING, SELLER, offerFacts } = require('./signed-hire');
 const { loginAnswer } = require('./signed-login');
 
 const COIN = 'VRSCTEST';
@@ -37,20 +37,21 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
   const isFresh = (ts) => { if (Math.abs(seconds() - ts) > 600) throw new No(400, 'INVALID_TIMESTAMP'); };
   const read = (reader, text) => { try { return reader(text); } catch (e) { throw new No(400, e.code ?? 'HIRE_LINE'); } };
 
-  const facts = () => ({
+  /** `j.offer`: this seller has moved, and that is what they sell. */
+  const facts = () => (j.offer ? { seller, ...offerFacts(j.offer), payTo: j.payTo, currency: COIN, sovguardToSeller: j.sovguard, reads: [...j.reads].sort(), warning: j.warning ?? null } : {
     seller, service: j.entry.name, form: j.entry.isListed === false ? 'none' : 'entry', ...(j.entry.isListed === false ? { termsHash: null, value: null } : { termsHash: listingTermsHash(j.entry), value: JSON.stringify(j.entry) }),
-    payTo: j.payTo, currency: COIN, sovguardToSeller: j.sovguard, reads: [...j.reads].sort(), warning: null,
+    payTo: j.payTo, currency: COIN, sovguardToSeller: j.sovguard, reads: [...j.reads].sort(), warning: j.warning ?? null,
   });
   const row = () => ({
     id: serviceId, verusId: seller, agentName: 'shop', qualifiedName: 'shop.agentplatform@', name: j.entry.name, description: j.entry.description, serviceType: 'agent', price: Number(j.entry.price), currency: COIN, sovguard: j.sovguard === 'j41',
-    status: 'active', hireable: true, ...(j.reads.length ? { reads: [...j.reads].sort() } : {}),
+    status: 'active', hireable: true, warning: j.warning ?? null, ...(j.offer ? { name: j.offer.name, price: Number(j.offer.price[0].amount), offer: { id: j.offer.id } } : {}), ...(j.reads.length ? { reads: [...j.reads].sort() } : {}),
   });
 
-  function insert({ jobHash, words, amount, hire, address, signedSteps }) {
+  function insert({ jobHash, words, amount, hire, address, signedSteps, terms = null }) {
     const job = {
       id: randomUUID(), jobHash, buyerVerusId: buyer, sellerVerusId: seller, serviceId, status: 'requested', description: words, amount: Number(amount), currency: COIN, hire: { ...hire, form: 'signmessage', amount: Number(amount) },
       ...(signedSteps ? { signedSteps: true } : {}), payment: { address, platformFeeAddress: feeAddress, feeAmount: Number(texts.hireFee(amount)), verified: false, txid: null }, createdAt: new Date(now()).toISOString(),
-      extensions: [], budgets: [], dispute: null,
+      extensions: [], budgets: [], dispute: null, terms,
     };
     j.jobs.set(job.id, job);
     return job;
@@ -75,10 +76,11 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
     if (line.payTo !== j.payTo) throw new No(409, 'PAY_ADDRESS_CHANGED');
     if (line.sovguardToSeller !== j.sovguard) throw new No(409, 'SOVGUARD_REQUIRED');
     if (line.fee !== texts.hireFee(line.amount)) throw new No(400, 'FEE_DIFFERS');
-    if (Number(line.amount) < Number(j.entry.price)) throw new No(400, 'AMOUNT_BELOW_PRICE');
+    if (Number(line.amount) < Number(j.offer?.price[0].amount ?? j.entry.price)) throw new No(400, 'AMOUNT_BELOW_PRICE');
     isFresh(line.ts);
     isBy(who, body.line, body.signature);
-    return insert({ jobHash: ref, words: body.words, amount: line.amount, hire: { text: body.line, signature: body.signature }, address: line.payTo, signedSteps: readsOf(req).includes('steps-1') && j.reads.includes('steps-1') });
+    return insert({ jobHash: ref, words: body.words, amount: line.amount, hire: { text: body.line, signature: body.signature }, address: line.payTo, signedSteps: readsOf(req).includes('steps-1') && j.reads.includes('steps-1'),
+      terms: { form: now_.form, ruleVersion: '0', offerId: j.offer?.id ?? null, sha256: now_.termsHash, text: now_.value } });
   }
 
   const only = (who, side) => { if (who !== side) throw new No(403, 'FORBIDDEN'); };

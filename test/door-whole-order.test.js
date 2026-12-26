@@ -10,6 +10,7 @@ const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene } = require('./helpers/door-scene');
 const { READABLE, readableIn } = require('./helpers/order-scene');
 const { LISTING } = require('./helpers/sealed-cli-scene');
+const { offerFacts } = require('./helpers/signed-hire');
 
 const POST = 'POST /v1/harness/purchases';
 async function scene(t, o = {}) {
@@ -106,4 +107,24 @@ test('data: the order names the listing, and another listing asks the owner firs
   await x.owner(`POST /v1/owner/approvals/${id}/approve`);
   await x.goesTo(id, 'delivered');
   assert.deepEqual([x.jobs().length, x.sent()], [2, 2]);
+});
+
+test('a seller who has moved to offers: the program reads the seller\'s own terms with the price, readable and sealed, and the order names the offer', async (t) => {
+  const offer = { v: 1, id: 'translate', name: 'Translation', status: 'active', price: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: 'none', agent: { length: '60m' }, terms: { refundPercent: 0, complainHours: 48 } };
+  const { x, j, wish } = await scene(t);
+  j.offer = offer;
+  const { terms } = await x.does(`${POST}/price`, wish('a'));
+  assert.deepEqual([terms.givesNothingBack, terms.refundPercent, terms.complainMinutes, terms.sellerSays, terms.lines[0], terms.lines.at(-1)], [true, 0, 2880, null, 'No money back, even if nothing is delivered.', 'Junction41\'s fee doesn\'t come back.']);
+  const { id } = await x.does(POST, wish('b'));
+  let p = null;
+  await x.until(async () => { p = await x.get(id); return p.jobId !== null; }, () => JSON.stringify(p));
+  const { service, form, termsHash } = readHireV1(j.took[0][1].line);
+  assert.deepEqual({ service, form, termsHash }, (({ value, ...is }) => is)(offerFacts(offer)));
+
+  const sealed = await createDoorScene(t);
+  sealed.listing = { name: 'Translation', offer: { id: 'translate' } };
+  sealed.s.show({ list: [offer] });
+  await sealed.open();
+  const price = await sealed.does(`${POST}/price`, sealed.wish('a'));
+  assert.deepEqual([price.sealed, price.terms.givesNothingBack], [true, true], JSON.stringify(price));
 });

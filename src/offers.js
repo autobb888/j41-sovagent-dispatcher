@@ -8,15 +8,12 @@
  * goes back into the offer as it stood: with everything in it that this version doesn't know.
  */
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
-const { NEW_WORDS, OFFER_KINDS, newWord, offerMinutes, readOffer, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { NEW_WORDS, OFFER_KINDS, addUp, newWord, offerHash, offerMinutes, readOffer, sinceNow, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { canonicalize } = require('json-canonicalize');
-const { networkOf, valuesOf } = require('./key-names');
+const { REPLACED, hasMoved, networkOf, valuesOf } = require('./key-names');
 const { formatRentalPeriod, periodMinFromTurnaround } = require('./rental-period');
 const { currencies } = require('./rules/defaults.json');
 const { sessionMinutesFromTurnaround } = require('./session-length');
-
-/** Keys that offers have replaced. What stood in the second and third was written by older setups without a question, and is nobody's promise. */
-const REPLACED = ['agent.services', 'terms.dispute', 'terms.policy'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isSame = (a, b) => (a === undefined || b === undefined ? a === b : canonicalize(a) === canonicalize(b));
@@ -24,9 +21,6 @@ const isSame = (a, b) => (a === undefined || b === undefined ? a === b : canonic
 const refuse = (message, code = 'OFFER_REFUSED', more = {}) => Object.assign(new Error(message), { code, ...more });
 const kindOf = (offer) => OFFER_KINDS.find((kind) => Object.hasOwn(offer, kind));
 const oldWord = (field, now) => Object.keys(NEW_WORDS[field]).find((old) => NEW_WORDS[field][old] === now);
-
-/** Has this seller moved? Once `listing.since` was written they have, also where the last update left it out. */
-const hasMoved = (identityData) => Boolean(identityData?.content) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
 
 /** Why nothing of this seller counts, or null. Junction41 says `update_open` too where their block is there and they have no offer yet: that is no fault. */
 const whyOpen = ({ since, block, refused }) => (refused === 'update_open' && since > 0 && since <= block ? null : refused ?? null);
@@ -43,6 +37,26 @@ function offersOf({ content }) {
     const read = readOffer(value);
     return read.ok ? { id: item, hex: value, offer: read.offer, block } : { id: item, hex: value, offer: null, field: read.field, block };
   });
+}
+
+/** `content` as Junction41 gives it, out of the values themselves, oldest first: for what this program reads from a chain by itself. */
+function contentOf({ since, block }, values) {
+  const isOpen = since === null || since > block;
+  const { offers } = isOpen ? { offers: [] } : addUp(values);
+  return { since: since ?? 0, block, refused: offers.length ? null : 'update_open', values: offers.map((o) => ({ key: 'listing.offer', item: o.id, value: o.hex })) };
+}
+
+/** The same out of an identity's updates, [{ height, identity }] with the oldest first; undefined for one who hasn't moved. */
+function contentIn(updates, network) {
+  const under = (from, name) => updates.filter((u) => u.height >= from).flatMap((u) => valuesOf(u.identity, name, network) ?? []);
+  const since = sinceNow(under(0, 'listing.since'));
+  return since === undefined ? undefined : contentOf({ since, block: updates.at(-1).height }, under(since ?? Infinity, 'listing.offer'));
+}
+
+/** The offer with that id, open or not, as { entry, hex, termsHash, offer }, or null. `termsHash` is what a buyer signs: that of its bytes on the chain. */
+function offerNamed(identityData, id) {
+  const { offer, hex } = offersOf(identityData).find((o) => o.id === id) ?? {};
+  return offer ? { offer, hex, termsHash: offerHash(hex), entry: entryOf(offer) } : null;
 }
 
 // ── reading one as an entry ────────────────────────────────────────────────
@@ -290,4 +304,4 @@ function percentOf(identity) {
   return percent > 0 ? percent : null;
 }
 
-module.exports = { REPLACED, amountText, entriesOf, entryAdditions, entryOf, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, wrongAt };
+module.exports = { REPLACED, amountText, contentIn, contentOf, entriesOf, entryAdditions, entryOf, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerNamed, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, wrongAt };

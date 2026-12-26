@@ -15,7 +15,7 @@
  *   path or query.
  *
  * Every failure is a thrown Error with a `code` (CHAIN_RPC_*): the key checker refuses on any of them (fail closed).
- * Only getinfo, getblockcount, getidentity and getrawtransaction are used; a shared public node answers wallet methods
+ * Only getinfo, getblockcount, getidentity, getidentitycontent and getrawtransaction are used; a shared public node answers wallet methods
  * "Method not found".
  */
 

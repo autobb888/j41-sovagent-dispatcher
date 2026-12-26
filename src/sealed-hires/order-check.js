@@ -6,7 +6,7 @@
  * refusal of its own. Whether the buyer signed the line is checked right after this (hire-signature.js), and whether the order was
  * here before in orders-book.js.
  */
-const { hireAmount, jobRef, listingTermsHash, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { chainPriceIn } = require('../listing-price');
 const { feeOf } = require('../platform-fee');
 const { HireError } = require('./errors');
@@ -73,7 +73,7 @@ function orderOf(job) {
  * @param {object} job - its whole view, as Junction41 gives it
  * @param {object} o
  * @param {string} o.me - this sovagent's i-address
- * @param {{entry: object, payTo: string[]}|null} o.listing - the listing of that name as it stands on the chain now, or null
+ * @param {{form: string, termsHash: string, entry: object, payTo: string[]}|null} o.listing - the listing of that name as it stands on the chain now (published.js), or null
  * @param {'j41'|null} o.sovguard - what this sovagent's signed binding says about SovGuard now
  * @param {boolean} [o.isOursRefused] - this sovagent doesn't want Junction41's SovGuard to read what it sends
  * @param {number} o.now - in seconds
@@ -85,10 +85,9 @@ function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) 
   if (line.ts > now + CLOCK_SLACK_S) throw new HireError('HIRE_ORDER_AHEAD', { laterMs: 60_000 });
   if (line.ts < now - ORDER_WINDOW_S) throw new HireError('HIRE_ORDER_OLD');
   if (line.deadline !== null && line.deadline <= now) throw new HireError('HIRE_ORDER_DEADLINE');
-  if (line.form === 'offer') throw new HireError('HIRE_ORDER_FORM');
-  if (!listing) throw new HireError('HIRE_ORDER_LISTING');
+  if (!listing || (line.form ?? 'entry') !== listing.form) throw new HireError('HIRE_ORDER_LISTING');
   const { entry, payTo } = listing;
-  if (listingTermsHash(entry) !== line.termsHash) throw new HireError('HIRE_ORDER_TERMS');
+  if (listing.termsHash !== line.termsHash) throw new HireError('HIRE_ORDER_TERMS');
   const paid = satsOf(line.amount);
   const asked = askedOf(entry, line.currency);
   if (!asked || paid < asked) throw new HireError('HIRE_ORDER_PRICE');

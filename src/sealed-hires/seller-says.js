@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ifThere, makeFolder, ownTmp, replace } = require('../disk-files');
 const { holdFile } = require('../file-lock');
+const { contentIn } = require('../offers');
 const { HireError, codeOf } = require('./errors');
 const { isObject } = require('./folder');
 const { createPublished, MARK } = require('./published');
@@ -55,11 +56,11 @@ function createKnownSellers({ dir }) {
   };
 }
 
-/** The identity as Junction41 has it now: the newest entry of its history. */
+/** The identity as Junction41 has it now, the newest entry of its history, and the offers that count by all of it. */
 async function shownIdentity(client, seller) {
   const history = (await client.getIdentityHistory({ identity: seller, heightStart: 0 }))?.data?.history;
-  const newest = (Array.isArray(history) ? history : []).filter((e) => Number.isInteger(e?.height) && e.identity).sort((a, b) => a.height - b.height).at(-1);
-  return { data: { identity: newest?.identity ?? null } };
+  const updates = (Array.isArray(history) ? history : []).filter((e) => Number.isInteger(e?.height) && e.identity).sort((a, b) => a.height - b.height);
+  return { data: { identity: updates.at(-1)?.identity ?? null, content: contentIn(updates) } };
 }
 
 /** published.js speaks to a sovagent about its own listing. */
@@ -110,7 +111,7 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
       guard,
       /** Their listing on the chain says something else about SovGuard than their key. The key counts. No listing can say that they have their own. */
       isSovguardOther: guard !== 'own' && await published.sovguard().catch(() => sovguard) !== sovguard,
-      /** { entry, payTo } of the listing with that name, as both sources have it. */
+      /** The listing with that name or offer with that id, as both sources have it (published.js). */
       async listing(name) {
         const found = await forBuyer(() => published.listing(name));
         if (!found) throw new HireError('SELLER_LISTING');

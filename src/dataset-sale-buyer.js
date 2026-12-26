@@ -39,6 +39,7 @@ const { changeLines, changesOf, factsFor, isOther, offerChanged } = require('./o
 const { saleKey, mustOpen } = require('./sale-key');
 const { readOrder: readAnyOrder } = require('./signed-order');
 const { hashes } = require('./sovdata-hashes');
+const { readBefore, whyOtherTerms } = require('./terms-shown');
 
 /** How long it asks a seller who is counting or busy, and how long it waits where Junction41 doesn't say. */
 const PRICE_WAIT_MS = 10 * 60_000;
@@ -355,9 +356,12 @@ function wholeOrder(o, facts, { price: { amount, fee, currency }, description },
   return { timestamp, message: line };
 }
 
-/** The listing that the order will name, or null where it goes in the form of before. */
+/** The listing that the order will name, `facts`, or null where it goes in the form of before; and what its buyer reads of it (terms-shown.js). */
 async function listingOf(o, { serviceId, seller }) {
-  return o.client.reads?.includes(READS_HIRE) ? factsFor(o.client, await o.client.getService(serviceId), seller) : null;
+  if (!o.client.reads?.includes(READS_HIRE)) return { facts: null, before: null };
+  const service = await o.client.getService(serviceId);
+  const facts = await factsFor(o.client, service, seller);
+  return { facts, before: readBefore({ service, facts, warning: service?.warning, isData: true }) };
 }
 
 /** Orders what was offered, unless it is ordered already. */
@@ -445,7 +449,10 @@ async function order(o) {
       if (offer && !o.confirm && exact(totalOf(next.price)) > exact(totalOf(offer.price))) {
         throw refuse('DATASET_PRICE_CHANGED', `The price has changed just now: it is ${totalOf(next.price)} ${next.price.currency} in all, and was ${totalOf(offer.price)}. Nothing was ordered. To order at the new price, run this again.`, { amount: next.price.amount });
       }
-      next.facts = await listingOf(o, o.record);
+      Object.assign(next, await listingOf(o, o.record));
+      o.before = next.before;
+      const other = whyOtherTerms(o.terms, next.facts);
+      if (other) throw refuse(other.code, other.message, next.before && { terms: next.before.terms });
       const read = offer ? offer.facts : o.listing;
       if (isOther(read, next.facts)) {
         const changes = changesOf(read.value, next.facts.value);
@@ -455,6 +462,7 @@ async function order(o) {
       }
       offer = next;
       for (const line of wordsFor(offer)) o.say(`  ${line}`);
+      for (const line of offer.before?.lines ?? []) o.say(line);
       if (o.confirm && !(await o.confirm(`${totalOf(offer.price)} ${offer.price.currency}`))) return null;
       return await locked(o, () => placeOrder(o, offer));
     } catch (e) {
@@ -568,6 +576,7 @@ function factsOf(state) {
  * @param {string} o.currency
  * @param {string} [o.description]
  * @param {{termsHash: string, value: string}} [o.listing] - the listing that somebody said yes to before: on other terms nothing is ordered
+ * @param {string} [o.terms] - the fingerprint of the listing's terms that the buyer named: on other ones nothing is ordered
  * @param {(line: string) => void} o.say
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there
  * @param {string} [o.purchase] - the number of a purchase of the local door
@@ -610,7 +619,7 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
       if (['hired', 'sealed'].includes(there?.step)) save(o, { ...there, ...(over ? { over } : { step: 'sealed', payBy: job.sale.payBy }) });
       else o.state = there || o.state;
     });
-    return end({ ...ended, ...factsOf(o.state) });
+    return end({ ...ended, ...factsOf(o.state), ...(o.before && { terms: o.before.terms }) });
   } catch (e) {
     const { code, message, more } = inWords(e, o.buyerId, o.state);
     return end({ ok: false, code, message, ...([401, 429].includes(e.statusCode) && { retryable: true }), ...factsOf(o.state), ...more });

@@ -53,8 +53,16 @@ Where the seller's program reads it, an order names the listing by the hash of i
 | Code | When |
 |---|---|
 | `OFFER_CHANGED` | the listing has changed since this run read it. Nothing was ordered. `changes` has each field: `[{ what, before, now }]`, with `null` where nothing stood. The same command again orders it as it is then. Without `--yes` a person sees the changes and is asked again |
-| `LISTING_FORM_NEWER` | the listing is written in a way that this version doesn't read, so its terms can't be shown. Nothing was ordered: update the dispatcher |
+| `BAD_TERMS`, `TERMS_NOT_NAMED` | `--terms` isn't a fingerprint, or an order for this seller can't name its terms. Nothing was ordered |
 | `ORDER_FACTS_WRONG` | what Junction41 says about the listing doesn't fit together. Nothing was signed or ordered: tell support if it stays |
+
+`hire` says what holds before it asks: first what other buyers of this seller had to go through, if there is something, then the terms, with "No money back, even if nothing is delivered." at the top where the seller wrote that. With `--json` it is `terms`:
+
+- `form` is `offer`, `entry` or `none`; `id` is that of the offer; `sha256` is the fingerprint that the order names.
+- `lines` for people, and `refundPercent`, `refundHours`, `complainMinutes`, `rework`, `redoHours`, `givesNothingBack` for a program. `null`: nothing is promised, or it isn't for this kind.
+- `warning` is a list of `{ text, sellerSays }`, empty where there is nothing to say.
+
+With `--terms <sha256>` it orders only on those terms. If the listing has other ones by then, the answer is `OFFER_CHANGED` with the terms of now.
 
 More time, a budget, the answer to a dispute and the yes to a rework are signed with their price in such a hire. `rework-accept` and `extend --request` sign for no more than what was shown: if the seller asks for more by then, nothing is signed.
 

@@ -38,4 +38,11 @@ function movedData(offers, { key = testKey(), isLastUpdateBare = false, percent 
   return data;
 }
 
-module.exports = { REVIEW, TRANSLATE, COMPUTE, DATA, MODEL, SINCE, hexOf, movedData };
+/** What a seller who has moved in block 100, with one update, has on their identity. */
+const offered = (offers, { kind = 'agent' } = {}) => ({ [at('listing.since')]: [hexOf('100')], [at('listing.kind')]: [hexOf(kind)], [at('listing.offer')]: offers.map(writeOffer) });
+/** Is this list of listings one of offers? */
+const isOffers = (list) => list.some((l) => l.v === 1);
+/** The answer of a Verus node to `getidentitycontent` for one key of an identity with one update, in block 4000. */
+const contentAnswer = (identity, key) => ({ status: 'active', blockheight: 4000, identity: { ...identity, contentmultimap: Object.fromEntries(Object.entries(identity.contentmultimap).filter(([k]) => k === key)) } });
+
+module.exports = { contentAnswer, isOffers, offered, REVIEW, TRANSLATE, COMPUTE, DATA, MODEL, SINCE, hexOf, movedData };
