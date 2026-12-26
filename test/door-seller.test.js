@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { answerDispute } = require('../src/sealed-hires/disputes');
-const { createDoorScene } = require('./helpers/door-scene');
+const { createDoorScene, once } = require('./helpers/door-scene');
 
 const answers = async (x, id, o) => answerDispute({ seller: x.program.seller, job: await x.program.core.junction41().job(id), words: 'I looked at it again.', ...o });
 
@@ -62,6 +62,11 @@ test('the seller asks for more: within the limit a yes pays it once, above it th
   assert.deepEqual([p.state, p.reason, x.broadcasts.length], ['needs_owner', 'over_max_total', 2]);
   assert.equal((await x.owner(`POST /v1/owner/purchases/${id}/raise`, { maxTotal: '1' })).status, 400);
   assert.equal((await x.call(`POST /v1/owner/purchases/${id}/raise`, { maxTotal: '3' })).status, 403);
+  assert.equal((await x.owner('GET /v1/owner/attention')).data.items.find((i) => i.id === id).do, `j41-dispatcher purchases raise ${id} --max-total 2.10000000`);
+  x.rules([{ effect: 'deny', kind: 'any', seller: x.SELLER }]);
+  const no = await x.owner(`POST /v1/owner/purchases/${id}/raise`, { maxTotal: '3' });
+  assert.deepEqual([no.status, no.body.cause, (await x.get(id)).maxTotal, x.broadcasts.length], [409, 'deny_rule', '2.00000000', 2], 'a rule that forbids it goes first');
+  x.rules([once]);
   x.block();
   assert.equal((await x.owner(`POST /v1/owner/purchases/${id}/raise`, { maxTotal: '3' })).data.state, 'paying');
   p = await x.goesTo(id, 'working');

@@ -359,6 +359,10 @@ function createDoor({
     if (!p) throw callError('not_found', 'No such purchase');
     return p;
   }
+  /** No yes of the owner goes past a rule of theirs that forbids it: one of the two has to go first. */
+  function ifForbidden(p) {
+    if (rulesFor(p).decision === 'deny') throw callError('wrong_state', 'A rule of yours forbids it now. Take that rule out of the buy list first, or say no to it.', { cause: 'deny_rule' });
+  }
   const notPending = (p) => callError('wrong_state', `${p.id} is ${p.state}, and waits for no yes`, { cause: 'not_pending' });
   function pending(id) {
     let p = must(id);
@@ -379,7 +383,7 @@ function createDoor({
     approve: (id, { withRule = false, by = 'owner' } = {}) => runner.inTurn(String(id), async () => {
       const p = pending(id);
       if (harnessRevoked(p.harnessId)) throw callError('wrong_state', 'The program that asked is revoked: say no to it', { cause: 'harness_revoked' });
-      if (rulesFor(p).decision === 'deny') throw callError('wrong_state', 'A rule of yours forbids it now. Take that rule out of the buy list first, or say no to it.', { cause: 'deny_rule' });
+      ifForbidden(p);
       const rule = withRule ? addRule(p, ruleFor(p)) : null;
       const t = { ruleId: rule?.id ?? '_owner', amount: plain(p.offer.total), at: now() };
       spend.add(p.harnessId, t.ruleId, t.amount, t.at);
@@ -403,6 +407,7 @@ function createDoor({
       let most;
       try { most = amountText(typeof maxTotal === 'string' ? maxTotal : NaN); } catch { bad('maxTotal is a text like "2.5"'); }
       if (satsOf(most) < satsOf(p.maxTotal)) bad(`It is ${p.maxTotal} already. Less isn't possible any more.`);
+      if (p.held) ifForbidden(p);
       audit({ action: 'raise', by: 'owner', requestId: p.id, harnessId: p.harnessId, decision: 'allow' });
       const next = move(p.id, { maxTotal: most });
       if (!p.held) { runner.wake(p.id); return next; }

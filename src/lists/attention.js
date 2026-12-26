@@ -48,7 +48,7 @@ function aboutPurchase(p, now) {
   const ask = p.held ? p.asks.find((a) => a.id === p.held.askId) : null;
   const isLong = (since, name) => Boolean(since) && now() - Date.parse(since) >= doorTime(name);
   if (p.state === 'pending_approval') return { until: p.expiresAt ?? null, text: `A program of yours wants to buy ${what}.`, do: `j41-dispatcher approvals approve ${p.id}` };
-  if (p.state === 'needs_owner' && ask) {
+  if (p.state === 'needs_owner' && ask && p.reason !== 'deny_rule') {
     const needed = satsOf(p.spent) + satsOf(feeOn(ask.amount));
     const most = fixed(needed > satsOf(p.maxTotal) ? needed : satsOf(p.maxTotal));
     return { amount: feeOn(ask.amount), isMoney: true, text: `The seller of ${what} asks for more, and the program said yes. It needs your yes too: ${why(p)}.`, do: `j41-dispatcher purchases raise ${p.id} --max-total ${most}` };
