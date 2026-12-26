@@ -1,0 +1,1774 @@
+{
+ "hire: no job is paid, for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "<number>",
+    "paid": false,
+    "txid": null,
+    "outputs": [],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: no job is paid, for a person who says yes": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    no — create only (seller waits for payment)",
+    "",
+    "Create this job for 2 with i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 without paying yet? (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Pay later: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b [--yes]",
+    "   or from the website. Seller cannot start work until payment verifies.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 1,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: a person says no": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    yes — dual output after create",
+    "",
+    "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) Cancelled.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: nobody is there to be asked": [
+  {
+   "status": 1,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    yes — dual output after create",
+    "",
+    "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) "
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes."
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: --json without --yes": [
+  {
+   "status": 1,
+   "stdout": [
+    "{",
+    "  \"ok\": false,",
+    "  \"code\": \"JSON_REQUIRES_YES\",",
+    "  \"message\": \"--json is non-interactive and requires --yes\",",
+    "  \"ordered\": false,",
+    "  \"contractVersion\": 1",
+    "}",
+    ""
+   ],
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: paid, for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "<number>",
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "hire: paid, for a person who says yes": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    yes — dual output after create",
+    "",
+    "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "✅ Payment broadcast <tx1>… (2 outputs)",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "hire: paid, with --yes and no --json": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    yes — dual output after create",
+    "",
+    "✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "✅ Payment broadcast <tx1>… (2 outputs)",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "hire: paid, and waited for": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "<number>",
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "pending": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "hire: an amount that is none": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "BAD_AMOUNT",
+    "message": "--amount must be a positive number",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: no amount": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "BAD_AMOUNT",
+    "message": "--amount must be a positive number",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: another amount than the listing asks": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "LISTING_PRICE",
+    "message": "This listing is 2.00000000. Pass --amount of at least that. A larger task can pay more; the seller accepts or refuses.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: a buyer that isn't here": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "BUYER_NOT_FOUND",
+    "message": "Agent agent-9 not found.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: a buyer that isn't registered": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "BUYER_NOT_REGISTERED",
+    "message": "Agent agent-1 is not registered — hire is a buyer identity, not a local folder.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: no listing named": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "LISTING_REQUIRED",
+    "message": "Every job names a listing. Pass --service <serviceId> naming one of the seller's services.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: a text and a file with one": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "TEXT_OPTION",
+    "message": "give --description or --description-file, not both.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: a file with a text that isn't there": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "TEXT_OPTION",
+    "message": "the text for --description-file can't be read (ENOENT).",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: Junction41 names another seller": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "SELLER_DIFFERS",
+    "message": "Junction41 names another identity for i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 than the Verus node, where it is i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993. No job was made, and nothing was paid. Type the seller's full name, like shop.agentplatform@, or the i-address.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the seller is revoked": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_SELLER_REVOKED",
+    "message": "The identity shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993) is revoked, so somebody else may have its keys. Nothing was paid. Ask support. No job was made.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the node is away, to be paid": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_NOT_CHECKED",
+    "message": "Who i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 is couldn't be checked: the chain source at <url>/… answered HTTP 503. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml. No job was made.",
+    "ordered": false,
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the node is away, not to be paid": [
+  {
+   "status": 1,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "❌ What this seller says about sealed hires can't be read from the Verus node and Junction41 just now, so nothing was ordered. Try again in a minute (CHAIN_RPC_HTTP)."
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: a currency that the listing doesn't take": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "CURRENCY_NOT_ACCEPTED",
+    "message": "Nothing was ordered: the listing names no price in Bridge.vETH. Its first price is 2 VRSCTEST.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: a number that is none": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "REQUEST_ID",
+    "message": "--request-id has 1 to 200 characters, without spaces. Nothing was ordered.",
+    "ordered": false,
+    "requestId": "a b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: --out without data": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "OUT_NOT_USED",
+    "message": "--out is for data that is bought and paid for with one command: pass --pay too. This run ordered nothing.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: --sovguard for data": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "SOVGUARD_NOT_HERE",
+    "message": "Data has SovGuard on only where its listing says so, so --sovguard isn't for it. Nothing was ordered.",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: only sealed ones": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "SEALED_ONLY",
+    "message": "You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the wallet waits for another payment": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_PENDING",
+    "message": "The payment before this one (transaction eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee) has not arrived yet, and what it left in the wallet can't be spent before that. Nothing was paid now. Try again in a few minutes.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the same, by force": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "<number>",
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "hire: above the limits, for a program": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "SPEND_DENIED",
+    "message": "Amount 2000 (200000000000 sat) exceeds the hard per-tx cap of 100000000000 sats. No job was made.",
+    "ordered": false,
+    "retryable": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: sending is switched off": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "SPEND_DENIED",
+    "message": "Financial operations suspended (API outage). Clears automatically when the platform responds; if the daemon is not running, remove <home>/.j41/dispatcher/financial-suspended. No job was made.",
+    "ordered": false,
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: Junction41 names somebody else's address": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "<number>",
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "hire: a fee that is too high": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "HIRE_NOT_FINISHED",
+    "message": "Job 1111111a-2222-4333-8444-55555555555b is made, and then it broke off: Refusing to pay implausible/malformed platform fee (amount=50, job=2). Don't hire again. This pays it, or finds the payment if there is one: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
+    "ordered": true,
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "requestId": "<number>",
+    "next": "j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the order is refused": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "HIRE_NOT_MADE",
+    "message": "This seller takes no hires now. No job was made.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: Junction41 is broken before the order": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "HIRE_NOT_MADE",
+    "message": "HTTP 502. No job was made.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the wallet is empty": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_FAILED",
+    "message": "Job 1111111a-2222-4333-8444-55555555555b is created, but not paid: No UTXOs available — wallet is empty or all outputs are unconfirmed. Pay it with: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
+    "ordered": true,
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "requestId": "<number>",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "hire: the payment is refused by the network": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_FAILED",
+    "message": "Job 1111111a-2222-4333-8444-55555555555b is created, but not paid: missing inputs .... Pay it with: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
+    "ordered": true,
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "requestId": "<number>",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 0
+  }
+ ],
+ "hire: nobody knows whether the payment went out": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_UNKNOWN",
+    "message": "A payment for job 1111111a-2222-4333-8444-55555555555b may have gone out (transaction <tx1>): gone. Do not pay in another way. Run this again in a few minutes: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b. It sends this same transaction again if it has to, which cannot pay twice. If it never goes through, a new payment is possible from block 1070 on, in about 70 minutes.",
+    "ordered": true,
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "requestId": "<number>",
+    "txid": "<tx1>",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 0
+  }
+ ],
+ "hire: with a number, then again, then another order with it": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "r-1",
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 1
+  },
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "requestId": "r-1",
+    "isAgain": true,
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 2
+  },
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "REQUEST_ID_USED",
+    "message": "This --request-id was used for another order. Nothing was ordered.",
+    "ordered": false,
+    "requestId": "r-1",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 1,
+   "paid": 1,
+   "reported": 2
+  }
+ ],
+ "pay: for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "pay: for a person who says yes": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "pay: a person says no": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) Cancelled.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: --yes without --json, and waited for": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "✅ Payment broadcast <tx1>…",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "pay: --json without --yes": [
+  {
+   "status": 1,
+   "stdout": [
+    "{",
+    "  \"ok\": false,",
+    "  \"code\": \"JSON_REQUIRES_YES\",",
+    "  \"message\": \"--json requires --yes.\",",
+    "  \"contractVersion\": 1",
+    "}",
+    ""
+   ],
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: a transaction id that is none": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "BAD_TXID",
+    "message": "--txid must be a transaction id (64 hex characters).",
+    "contractVersion": 1
+   },
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: a job of somebody else": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_NOT_BUYER",
+    "message": "This identity is not the buyer on that job.",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: a buyer that isn't here": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "BUYER_NOT_FOUND",
+    "message": "Buyer agent-9 not found.",
+    "contractVersion": 1
+   },
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: it is paid already": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_ALREADY_PAID",
+    "message": "Job is already paid.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: Junction41 has another payment": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_ALREADY_SENT",
+    "message": "Junction41 already has a payment for job 1111111a-2222-4333-8444-55555555555b (transaction aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa). Nothing was sent now. Its platform fee is not recorded: pay that on the website.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: the job was cancelled": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_NOT_PAYABLE",
+    "message": "Job status cancelled is not payable.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "cancelled",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: only the fee is paid": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_FEE_ALREADY_PAID",
+    "message": "The platform fee of this job is already paid, and this command would pay it again. Pay the seller on the website.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: ordered on the website, no seller named": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_SELLER_UNKNOWN",
+    "message": "This computer has no note of whom you ordered this job from: it was ordered on the website, or with an older version. Nothing was paid. Run it without --yes and --json to see who the seller is and decide, or add --seller with the name or i-address of the seller you ordered from.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: ordered on the website, seller and price named": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "pay: ordered on the website, by a person": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "pay: Junction41 names somebody else's address": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "pay: Junction41 names another seller": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_SELLER_DIFFERS",
+    "message": "Junction41 names another seller for this job than shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993), whom you ordered it from. Nothing was paid. Don't pay for it in another way either, and tell support.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: the wallet waits for another payment": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_PENDING",
+    "message": "The payment before this one (transaction eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee) has not arrived yet, and what it left in the wallet can't be spent before that. Nothing was paid now. Try again in a few minutes.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: sending is switched off": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "SPEND_DENIED",
+    "message": "Financial operations suspended (API outage). Clears automatically when the platform responds; if the daemon is not running, remove <home>/.j41/dispatcher/financial-suspended",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: Junction41 doesn't answer": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_FAILED",
+    "message": "no",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "pay: nobody knows whether it went out, and then it did": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_UNKNOWN",
+    "message": "A payment for job 1111111a-2222-4333-8444-55555555555b may have gone out (transaction <tx1>): gone. Do not pay in another way. Run this again in a few minutes: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b. It sends this same transaction again if it has to, which cannot pay twice. If it never goes through, a new payment is possible from block 1070 on, in about 70 minutes.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 0
+  },
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "resumed": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  }
+ ],
+ "pay: twice": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 1
+  },
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "resumed": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 2
+  },
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "resumed": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 1,
+   "reported": 3
+  }
+ ],
+ "pay: a transaction that was found": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "abababababababababababababababababababababababababababababababab",
+    "resumed": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 1
+  }
+ ],
+ "pay: a transaction that nobody knows": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_UNKNOWN",
+    "message": "A payment for job 1111111a-2222-4333-8444-55555555555b may have gone out (transaction abababababababababababababababababababababababababababababababab): the network does not know it. Nothing was sent now. Check your wallet's transactions first. If that payment never went out, send a new one with: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b --pay-again",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "abababababababababababababababababababababababababababababababab",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: written, for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "ARTIFACTS_WRITTEN",
+    "artifactsVersion": 1,
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "delivered",
+    "out": "<home>/out",
+    "sealed": false,
+    "deliveryHash": "<tx1>",
+    "files": [
+     {
+      "name": "work.txt",
+      "bytes": 8,
+      "sha256": "<tx1>"
+     }
+    ],
+    "noticeFile": "notice.txt",
+    "summary": "sha256 matched delivery.hash.",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: written, for a person": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "Wrote 1 file(s) to <home>/out. sha256 matched delivery.hash.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: --json without --yes": [
+  {
+   "status": 1,
+   "stdout": [
+    "{",
+    "  \"ok\": false,",
+    "  \"code\": \"JSON_REQUIRES_YES\",",
+    "  \"message\": \"--json requires --yes.\",",
+    "  \"contractVersion\": 1",
+    "}",
+    ""
+   ],
+   "stderr": [],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: not delivered yet": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_LIST_FAILED",
+    "message": "GET /v1/jobs/1111111a-2222-4333-8444-55555555555b/files",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: it is reworked": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_LIST_FAILED",
+    "message": "GET /v1/jobs/1111111a-2222-4333-8444-55555555555b/files",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "rework",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: a job of somebody else": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_NOT_BUYER",
+    "message": "This identity is not the buyer on that job.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: Junction41 doesn't answer": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_NOT_READY",
+    "message": "no",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: other bytes than were signed": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_BAD_HASH",
+    "message": "Checksum mismatch for work.txt",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "delivered",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: nothing in it": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_EMPTY",
+    "message": "This job has no package and no delivery notice.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "delivered",
+    "artifactsVersion": 1,
+    "sealed": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: the list doesn't come": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_LIST_FAILED",
+    "message": "HTTP 500",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "delivered",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: a rented computer": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_NONE_LEASE",
+    "message": "This rental has no file package. Copy what you need over the lease before complete.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "delivered",
+    "artifactsVersion": 1,
+    "sealed": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ],
+ "artifacts: an order of data": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "ARTIFACTS_IS_DATA",
+    "message": "This order is for data. Open it with: j41-dispatcher data-open agent-1 1111111a-2222-4333-8444-55555555555b",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "delivered",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": 0,
+   "paid": 0,
+   "reported": 0
+  }
+ ]
+}
