@@ -14,8 +14,8 @@ const ENDS = namesOf(door.states, (s) => s.isOver);
 const CALL_CODES = Object.fromEntries(Object.entries(door.callCodes).map(([code, { status }]) => [code, status]));
 /** Why a purchase is in its state. `cause` beside it is the code of the command that said so, for a person. */
 const REASONS = Object.keys(door.reasons);
-/** The statuses of a hire at Junction41 after which nothing more is worked on. */
-const HIRE_OVER = namesOf(door.jobStatuses, (s) => s.isOver);
+/** What a program hears of: each state, and the others that the rules name. */
+const EVENTS = [...[...OPEN, ...ENDS].map((state) => `purchase.${state}`), ...Object.keys(door.events).filter((type) => !type.includes('<'))];
 
 /** What a run of src/buy refuses, as a reason. Every other code of theirs is `error`, with the code in `cause`. */
 const REASON_OF = {
@@ -44,4 +44,4 @@ const isOver = (state) => ENDS.includes(state);
 /** An answer of the door that isn't a purchase. `more` goes into its body: retryAfter in seconds, or `cause`. */
 const callError = (code, message, more = {}) => Object.assign(new Error(message), { status: CALL_CODES[code], code, more });
 
-module.exports = { DOOR: door.door, OPEN, ENDS, CALL_CODES, REASONS, HIRE_OVER, reasonOf, isOver, callError };
+module.exports = { DOOR: door.door, OPEN, ENDS, CALL_CODES, REASONS, EVENTS, reasonOf, isOver, callError };
