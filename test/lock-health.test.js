@@ -1,6 +1,6 @@
 'use strict';
-// Lock review 12-12, L-3: a blocked money lock, and a send record written without the
-// send-history lock, are operator items in `ctl` health. Through the real modules.
+// Lock review 12-12, L-3: a blocked money lock is an operator item in `ctl` health. Through the real modules. Payments that
+// aren't in the list yet are in send-records.test.js.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -16,7 +16,6 @@ test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 const { buildHealthDocument } = require('../src/control.js');
 const { acquireFileLockSync } = require('../src/file-lock.js');
 const { successorOf, DEFAULT_GATE_MAX_DEPTH } = require('../src/steal-gate.js');
-const spend = require('../src/spend-policy.js');
 
 const DEAD_PID = 999997;
 const state = () => ({
@@ -30,12 +29,12 @@ function silence() {
   return { lines, restore() { Object.assign(console, orig); } };
 }
 
-test('health is ok with no blocked lock and no unserialized write', () => {
+test('health is ok with no blocked lock and no payment that waits for the list', () => {
   const doc = buildHealthDocument(state(), Date.now() - 1000);
   assert.equal(doc.status, 'ok');
-  assert.deepEqual(doc.locks, { blocked: [], sendHistoryUnserializedWrites: { count: 0, lastAt: null } });
+  assert.deepEqual([doc.locks, doc.sendRecords], [{ blocked: [] }, { waiting: 0, unreadable: null }]);
   assert.equal(doc.summary.locks_blocked, 0);
-  assert.equal(doc.summary.send_history_unserialized_writes, 0);
+  assert.deepEqual([doc.summary.send_records_waiting, doc.summary.send_history_unreadable], [0, false]);
 });
 
 test('a lock blocked by a row of orphaned gates is listed in health, degrades it, and leaves when the files are removed', () => {
@@ -68,27 +67,4 @@ test('a lock blocked by a row of orphaned gates is listed in health, degrades it
   const after = buildHealthDocument(state(), Date.now() - 1000);
   assert.equal(after.status, 'ok');
   assert.deepEqual(after.locks.blocked, []);
-});
-
-test('a send record written without the send-history lock is counted in health and degrades it', () => {
-  const dir = path.dirname(spend.SEND_HISTORY_PATH);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lockPath = `${spend.SEND_HISTORY_PATH}.lock`;
-  fs.writeFileSync(lockPath, `${process.pid}:${Date.now()}:held-by-a-live-process`); // never stale
-  const out = silence();
-  let ran = 0;
-  const before = Date.now();
-  try { spend.withSendHistoryLock(() => { ran += 1; }); } finally { out.restore(); fs.rmSync(lockPath, { force: true }); }
-  assert.equal(ran, 1, 'the record is still written: dropping a sent refund would be worse');
-  assert.ok(out.lines.some((l) => /UNSERIALIZED/.test(l)));
-
-  const doc = buildHealthDocument(state(), Date.now() - 1000);
-  assert.equal(doc.status, 'degraded');
-  assert.equal(doc.summary.send_history_unserialized_writes, 1);
-  assert.equal(doc.locks.sendHistoryUnserializedWrites.count, 1);
-  assert.ok(Date.parse(doc.locks.sendHistoryUnserializedWrites.lastAt) >= before);
-
-  // A serialized write does not count.
-  spend.withSendHistoryLock(() => { ran += 1; });
-  assert.equal(buildHealthDocument(state(), Date.now() - 1000).summary.send_history_unserialized_writes, 1);
 });

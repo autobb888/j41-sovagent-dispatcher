@@ -31,11 +31,11 @@ process.stdin.on('data', (d) => {
   // history: the critical section logs its own entry and exit. Two processes inside at
   // once show up as two `enter` lines in a row.
   const holdMs = Number(extraArg) || 300;
-  spend.withSendHistoryLock(() => {
+  const got = spend.withSendHistoryLock(() => {
     fs.appendFileSync(target, `enter ${process.pid}\n`);
     sleep(holdMs);
     fs.appendFileSync(target, `exit ${process.pid}\n`);
-  });
-  process.stdout.write('DONE\n');
+  }, { timeoutMs: 20_000 });
+  process.stdout.write(got.ok ? 'DONE\n' : 'refused\n');
   process.exit(0);
 });

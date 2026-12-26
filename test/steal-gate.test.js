@@ -129,11 +129,9 @@ test('M9: the send-history lock never deletes a gate whose owner is alive, howev
   fs.writeFileSync(`${lockPath}.steal`, liveGate);
   const old = (Date.now() - 60_000) / 1000;
   fs.utimesSync(`${lockPath}.steal`, old, old);
-  const err = console.error;
-  console.error = () => {};
   let ran = false;
-  try { withSendHistoryLock(() => { ran = true; }); } finally { console.error = err; }
-  assert.ok(ran);
+  assert.equal(withSendHistoryLock(() => { ran = true; }, { timeoutMs: 1000 }).ok, false);
+  assert.equal(ran, false);
   assert.equal(fs.readFileSync(`${lockPath}.steal`, 'utf8'), liveGate, 'the live peer\'s gate is still there');
   assert.equal(fs.readFileSync(lockPath, 'utf8'), deadLock, 'the stale lock was not taken over past a live gate');
   fs.rmSync(`${lockPath}.steal`);

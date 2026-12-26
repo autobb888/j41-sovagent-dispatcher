@@ -1300,7 +1300,7 @@ per tx) that a hand-edited `refund_limits` config **cannot widen** — anything
 above is clamped and, on mainnet, refuses startup. A payment is counted in the
 hour before it leaves, so that programs which pay at the same moment keep to the
 limit too; it isn't counted if surely nothing left. Every gate decision and
-broadcast outcome is appended to `~/.j41/spend-ledger.jsonl`. Approval mode is
+broadcast outcome is appended to `~/.j41/dispatcher/spend-ledger.jsonl`. Approval mode is
 `spend_policy.approval = "always"` (the default): external sends are owner-approved,
 with no auto-approve path.
 
@@ -1806,7 +1806,8 @@ All outbound financial operations are gated by `~/.j41/financial-allowlist.json`
 - **Dynamic lifecycle** — buyer refund address added on job accept, removed on complete
 - **One program at a time changes it** — the MCP server writes in the same file. The lock is `~/.j41/mcp-payments.lock`; one that a program left behind when it died is passed by itself. If a refusal names that file and says that its program can't be seen from here (it ran in another container), delete it. A list that can't be read is never written over, and an approved refund waits until it can be
 - **Rate limiting** — max 3 sends/job, max value = job price + 10%, max 10 sends/hour, 30s cooldown. Enforced in `attemptPendingRefund`, the single point where VRSC leaves the host. Tune under `[refund_limits]` in `config.toml` (or `J41_REFUND_MAX_SENDS_PER_HOUR` etc.) — raise the hourly cap before draining a large approved backlog.
-- **The counters are fleet-wide, not per-process** — they live in `~/.j41/dispatcher/send-history.json`, so a one-shot `refunds approve` run alongside the daemon shares one budget with it rather than getting a second one, the per-job cap survives a restart, and an outage suspension raised by the daemon's sweep stops sends from every process.
+- **The counters are fleet-wide, not per-process** — they live in `~/.j41/dispatcher/send-history.json`, and a payment that isn't in there yet has a file of its own in `send-records/` beside it and counts too, so a one-shot `refunds approve` run alongside the daemon shares one budget with it rather than getting a second one, the per-job cap survives a restart, and an outage suspension raised by the daemon's sweep stops sends from every process.
+- **What can't be counted doesn't leave** — a payment takes its place in the hour's list first. If the list is in use for long, can't be read or can't be written, a refund waits, and a payment with `--yes` or `--json` is refused with the reason and can be tried again. A list that can't be read is never written over: put `send-history.json` back from a copy. If you have none, look at your payments and move it away; then the counting begins anew. `/health` says it as `send_history_unreadable`, and `send_records_waiting` counts payments that have been waiting longer than 10 minutes to get into the list.
 - **Fail-closed sweep** — every 10 min checks active jobs against platform API; suspends all sends if API unreachable for 30 min
 
 A refund blocked by the hourly cap, the cooldown or the outage suspension is **deferred, not dropped** — it stays in the ledger and the next drain retries it. One blocked by the per-job cap or the value ceiling is left queued and reported, because retrying cannot fix it; clear it with `refunds reject <jobId>` after checking the chain.

@@ -8,6 +8,11 @@
   `decrypt-keys` once.
 - When the key of the sealed hires is missing, or is another one, the dispatcher says which file to put back (`KEYSTORE_KEY_GONE`, in place of `KEYSTORE_NEEDED`). It
   makes no new one, and doesn't tell the other side that a hire is lost. `doctor` looks at it too.
+- **Payments are counted also while many programs pay at once or the disk is slow.** Each payment has a file of its own in `~/.j41/dispatcher/send-records/` until it is
+  in the list `send-history.json`, and counts from the first moment. The list says of each whether it was a refund or a payment.
+- A payment that can't be counted doesn't leave without a question: it can be tried again, and a refund waits. A list that can't be read is never written over, and
+  the refusal names the file. In `/health` the summary has `send_records_waiting` and `send_history_unreadable`, in place of `send_history_unserialized_writes`.
+- A computer's clock that was ahead for a while holds up payments for an hour at most.
 
 ## 2.42.0 (26 December 2026): sealed hires, both sides
 

@@ -219,19 +219,17 @@ test('the per-job lifetime cap survives a restart', () => {
   assert.match(r.reason, /Max sends per job/);
 });
 
-test('a corrupt history file fails OPEN for the COUNTERS', () => {
-  // Counters bound damage; they do not authorise anything. Refusing to send on an
-  // unreadable counter would strand every owed refund behind a one-byte corruption.
+test('a corrupt history file: a refund waits, and isn\'t lost', () => {
+  // Read as empty, the "3 for each job" would begin anew, for good (send-records.test.js).
   _resetDispatcherRateLimit();
   fs.writeFileSync(SEND_HISTORY_PATH, '{not json');
-  assert.equal(checkDispatcherRateLimit('job-corrupt', 0.01, 100).allowed, true);
+  const r = checkDispatcherRateLimit('job-corrupt', 0.01, 100);
+  assert.deepEqual([r.allowed, r.retryable, r.reason.includes(SEND_HISTORY_PATH)], [false, true, true]);
 });
 
 test('a corrupt history file does NOT lift an active outage suspension', () => {
-  // The suspension used to live inside the same JSON, so the fail-open default
-  // returned `suspendedAt: null` and one byte of corruption silently disarmed the
-  // kill-switch. A safety flag must not inherit a bookkeeping file's failure mode —
-  // it is now its own file, where existence IS the state.
+  // A safety flag must not inherit a bookkeeping file's failure mode: it is its own
+  // file, where existence IS the state.
   _resetDispatcherRateLimit(true);
   fs.writeFileSync(SEND_HISTORY_PATH, '{not json');
   const r = checkDispatcherRateLimit('job-corrupt-suspended', 0.01, 100);

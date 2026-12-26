@@ -67,7 +67,7 @@ function findMainnetSecurityViolations(env, opts, runtime) {
     v.push('refund_limits.max_value_multiplier was clamped to the compiled ceiling — the config/env asked to widen the per-refund value ceiling beyond what the code permits');
   }
   if (o.spendLedgerWritable === false) {
-    v.push('the spend-ledger (~/.j41/spend-ledger.jsonl) is not writable — external sends fail closed (nothing broadcasts) until it is');
+    v.push('the spend-ledger (~/.j41/dispatcher/spend-ledger.jsonl) is not writable — external sends fail closed (nothing broadcasts) until it is');
   }
 
   return v;

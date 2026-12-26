@@ -32,16 +32,14 @@ test('M6: a young foreign holder is still waited for (it may be inside its secti
   assert.equal(acquireFileLockSync(p, { timeoutMs: 300, staleMs: 100 }), null);
 });
 
-test('M6: the send-history lock does not spin 5 s on a stuck foreign holder', () => {
+test('M6: the send-history lock does not wait 5 s for a stuck foreign holder, and does nothing without it', () => {
   const sp = require('../src/spend-policy');
   fs.mkdirSync(path.dirname(sp.SEND_HISTORY_PATH), { recursive: true });
   fs.writeFileSync(`${sp.SEND_HISTORY_PATH}.lock`, foreignToken(5 * 60_000));
-  const lines = [];
-  const orig = console.error; console.error = (m) => lines.push(String(m));
   const t0 = Date.now();
   let ran = false;
-  try { sp.withSendHistoryLock(() => { ran = true; }); } finally { console.error = orig; }
-  assert.equal(ran, true, 'the record still runs (it records a send that already went out)');
-  assert.ok(Date.now() - t0 < 1000, 'no 5 s spin');
-  assert.ok(lines.some((l) => l.includes('another pid namespace') && l.includes('.lock')), lines.join('\n'));
+  const got = sp.withSendHistoryLock(() => { ran = true; });
+  assert.deepEqual([ran, got.ok], [false, false]);
+  assert.ok(Date.now() - t0 < 1000, 'no 5 s wait');
+  assert.match(got.reason, /another pid namespace.*delete .*send-history\.json\.lock and try again/);
 });

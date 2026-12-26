@@ -58,8 +58,11 @@ function _publishExclusive(dest, content) {
  * (steal-gate.ownerAlive); age only for a token naming no pid. `isLeftover(raw)`, if given, may say so of one whose
  * number is in use (holdFile only).
  */
-function _isStale(raw, staleMs, now, isLeftover = () => false) {
-  if (typeof raw !== 'string' || !raw) return true; // unreadable → stale (this module never writes an empty lock)
+function _isStale(lockPath, raw, staleMs, now, isLeftover = () => false) {
+  if (typeof raw !== 'string') return true; // unreadable → stale
+  if (!raw) { // somebody writes it just now, where the system knows no links (steal-gate.publishExclusive), or died doing so
+    try { return now - fs.statSync(lockPath).mtimeMs > staleMs; } catch { return false; }
+  }
   if (isLeftover(raw)) return true;
   const owner = sg.parseOwner(raw);
   const alive = sg.ownerAlive(owner);
@@ -75,7 +78,7 @@ function _isStale(raw, staleMs, now, isLeftover = () => false) {
  * while the path was empty. No gate is moved or deleted by anyone but its creator now.
  */
 function _stealStale(lockPath, token, staleMs, isLeftover) {
-  return sg.takeOverStaleLock(lockPath, token, (cur) => _isStale(cur, staleMs, Date.now(), isLeftover),
+  return sg.takeOverStaleLock(lockPath, token, (cur) => _isStale(lockPath, cur, staleMs, Date.now(), isLeftover),
     { staleMs: GATE_STALE_MS, label: `file lock ${lockPath}`, isLeftover });
 }
 
@@ -86,7 +89,8 @@ function _stealStale(lockPath, token, staleMs, isLeftover) {
  * gated steal — differing only in that it spins rather than awaiting between
  * retries. That matters for callers whose critical section is itself
  * synchronous: making them async to borrow a lock would push `await` up through
- * a hot request path for no benefit.
+ * a hot request path for no benefit. `restMs`: it sleeps about that long between two tries instead, for a lock
+ * that is held while a disk writes.
  *
  * This exists because the alternative was a FOURTH hand-copy of the discipline,
  * and the third copy (in credit-meter.js) shipped without the steal gate —
@@ -115,7 +119,7 @@ function acquireFileLockSync(lockPath, opts = {}) {
 
     let raw = null;
     try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { raw = null; }
-    if (_isStale(raw, staleMs, Date.now()) && _stealStale(lockPath, token, staleMs)) {
+    if (_isStale(lockPath, raw, staleMs, Date.now()) && _stealStale(lockPath, token, staleMs)) {
       return token;
     }
     if (foreignStuckMs !== null) {
@@ -130,6 +134,10 @@ function acquireFileLockSync(lockPath, opts = {}) {
     if (Date.now() >= deadline) return null;
     // Spin, do not sleep: the caller's critical section is synchronous and
     // measured in microseconds, so yielding the loop would cost more than it saves.
+    if (opts.restMs) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, opts.restMs * (1 + Math.random()));
+      continue;
+    }
     const until = Date.now() + 2;
     while (Date.now() < until) { /* brief */ }
   }
@@ -160,7 +168,7 @@ async function acquireFileLock(lockPath, opts = {}) {
 
     let raw = null;
     try { raw = String(fs.readFileSync(lockPath, 'utf8')); } catch { raw = null; }
-    if (_isStale(raw, staleMs, Date.now(), opts.isLeftover) && _stealStale(lockPath, token, staleMs, opts.isLeftover)) {
+    if (_isStale(lockPath, raw, staleMs, Date.now(), opts.isLeftover) && _stealStale(lockPath, token, staleMs, opts.isLeftover)) {
       return token;
     }
 

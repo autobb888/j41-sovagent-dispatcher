@@ -5,7 +5,9 @@
  * `withSendHistoryLock` serializes the read-modify-write of send-history.json,
  * which backs the LIFETIME "max 3 sends per job" cap and the hourly global cap.
  * A lost update is not a cosmetic counter glitch: it under-counts sends, and the
- * cap then permits an extra refund broadcast to a buyer.
+ * cap then permits an extra refund broadcast to a buyer. A send that isn't in the
+ * list yet has a file of its own and counts (send-records.test.js); here both are counted
+ * by the reader that the limits use, and after one more look all of them are in the list.
  *
  * This needs REAL concurrent processes. Sequential in-process calls cannot
  * reproduce it — each one sees the previous call's committed file and appends
@@ -23,7 +25,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 
 const RACER = path.join(__dirname, 'fixtures', 'send-history-racer.js');
 const JOB = 'job-history-race';
@@ -41,13 +43,6 @@ function raceRound({ racers, seedLock }) {
   const startAt = Date.now() + 1200; // children spin to this instant
   const kids = Array.from({ length: racers }, () =>
     spawn(process.execPath, [RACER, JOB, String(startAt)],
-      // stderr was 'ignore', which threw away the only evidence that
-      // distinguishes the two ways this test can fail. withSendHistoryLock has a
-      // DELIBERATE fallback: past a 5s acquire deadline it runs the write
-      // UNSERIALIZED rather than dropping a send record, and announces that on
-      // stderr. So "7 records from 8 writers" means either the lock is broken or
-      // the documented fallback fired under load — and without stderr the two are
-      // indistinguishable. Observed 2/18 under full-suite CPU contention.
       { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] }));
 
   return new Promise((resolve) => {
@@ -55,15 +50,13 @@ function raceRound({ racers, seedLock }) {
     const outs = new Array(kids.length).fill('');
     const errs = new Array(kids.length).fill('');
     const finish = () => {
-      let recorded = 0;
-      try {
-        const H = JSON.parse(fs.readFileSync(historyPath, 'utf8'));
-        recorded = (H.perJob && Array.isArray(H.perJob[JOB])) ? H.perJob[JOB].length : 0;
-      } catch { recorded = 0; }
+      const read = `const R = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'send-records.js'))}); const n = () => (R.loadSendHistory().perJob['${JOB}'] || []).length;
+        const before = n(); R.foldSendRecords({ timeoutMs: 5000 }); console.log(JSON.stringify([before, n()]));`;
+      const [recorded, folded] = JSON.parse(execFileSync(process.execPath, ['-e', read], { env: { ...process.env, HOME: home }, encoding: 'utf8' }));
+      const inList = JSON.parse(fs.readFileSync(historyPath, 'utf8')).perJob[JOB].length;
       const reported = outs.filter((o) => o.includes('RECORDED')).length;
-      const unserialized = errs.filter((e) => e.includes('UNSERIALIZED')).length;
       fs.rmSync(home, { recursive: true, force: true });
-      resolve({ recorded, reported, unserialized, errs });
+      resolve({ recorded, folded, inList, reported, errs });
     };
     kids.forEach((c, i) => {
       c.stdout.on('data', (d) => { outs[i] += String(d); });
@@ -74,39 +67,33 @@ function raceRound({ racers, seedLock }) {
 }
 
 test('concurrent recorders do not lose a send record (clean lock)', async () => {
-  const { recorded, reported, unserialized, errs } = await raceRound({ racers: 8 });
+  const { recorded, folded, inList, reported, errs } = await raceRound({ racers: 8 });
   assert.equal(reported, 8, 'every child should have completed its record call');
-  assert.equal(recorded, 8,
-    `expected 8 records on disk, found ${recorded} — a lost read-modify-write ` +
-    `under-counts the per-job cap and grants an extra refund send. ` +
-    `${unserialized} writer(s) fell back to UNSERIALIZED; stderr: ${JSON.stringify(errs)}`);
+  assert.deepEqual([recorded, folded, inList], [8, 8, 8],
+    `a lost read-modify-write under-counts the per-job cap and grants an extra refund send. stderr: ${JSON.stringify(errs)}`);
 });
 
 test('concurrent recorders do not lose a send record when a DEAD holder must be stolen', async () => {
   // The steal path: a crashed process left its lock behind. Every contender
   // judges it dead at the same instant and races to reclaim it — which is where
   // unlink-then-create let two of them into the critical section at once.
-  const { recorded, reported, unserialized, errs } = await raceRound({
+  const { recorded, folded, inList, reported, errs } = await raceRound({
     racers: 8,
     seedLock: `${DEAD_PID}:${Date.now() - 60_000}:1`,
   });
   assert.equal(reported, 8);
-  assert.equal(recorded, 8,
-    `expected 8 records on disk, found ${recorded} — the steal path lost a write. ` +
-    `${unserialized} writer(s) fell back to UNSERIALIZED; stderr: ${JSON.stringify(errs)}`);
+  assert.deepEqual([recorded, folded, inList], [8, 8, 8], `the steal path lost a write. stderr: ${JSON.stringify(errs)}`);
 });
 
 test('a stale lock with unparseable content is still reclaimed by age', async () => {
   // Legacy or torn content: no usable pid, so the liveness check cannot apply and
   // the age fallback is all there is.
   //
-  // This is the case that caught a real defect. The window was 10s against a 5s
-  // acquire deadline, so the reclaim could never fire — every contender spun out
-  // and wrote UNSERIALIZED, and 4 recorders left 3 records. The window is now
-  // shorter than the deadline so the path is actually reachable.
-  const { recorded, reported, unserialized, errs } = await raceRound({ racers: 4, seedLock: 'garbage-no-pid' });
+  // The window has to be shorter than the time that somebody waits, or the lock is never
+  // taken over and nothing gets into the list again.
+  const { recorded, folded, inList, reported, errs } = await raceRound({ racers: 4, seedLock: 'garbage-no-pid' });
   assert.equal(reported, 4);
-  assert.equal(recorded, 4, `expected 4 records, found ${recorded}; ${unserialized} UNSERIALIZED; stderr: ${JSON.stringify(errs)}`);
+  assert.deepEqual([recorded, folded, inList], [4, 4, 4], `stderr: ${JSON.stringify(errs)}`);
 });
 
 test('a lock held by a LIVE process is never stolen', async () => {

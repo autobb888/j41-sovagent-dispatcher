@@ -173,194 +173,20 @@ function addToRefundAllowlist(address, jobId) {
 // in any of those can do before a human notices — the case those four don't cover,
 // because each of them trusts the caller's arithmetic.
 //
-// PERSISTED, not in-memory. The first version kept this in process memory, which
-// quietly made all four guarantees per-process rather than fleet-wide — and the
-// operator's documented workflow is to drive the daemon out-of-band with a second
-// CLI process, so two independent 10/hour budgets was the normal case, not the
-// exotic one. Worse, the API-outage suspension is only ever SET by the daemon's
-// sweep, so a CLI `refunds approve` sent freely straight through an outage that
-// had already suspended the daemon. A restart also reset the "lifetime" per-job cap.
-//
-// The file is the shared state; the in-memory object is only a scratch buffer.
-const SEND_HISTORY_PATH = path.join(DISPATCHER_DIR, 'send-history.json');
+// PERSISTED, not in-memory (send-records.js): an operator drives the daemon out-of-band with a second CLI process,
+// so counters in memory would give each process a budget of its own, and a restart would begin the "lifetime"
+// per-job cap anew. The API-outage suspension is only ever SET by the daemon's sweep, and every process reads it.
+const {
+  SEND_HISTORY_PATH, SEND_RECORDS_DIR, loadSendHistory, sendHistoryReadable, saveSendHistory, withSendHistoryLock, changeSendHistory, foldSendRecords, recordSend,
+} = require('./send-records.js');
 
-/**
- * Fix round 1, M1: can the send history be read? { ok: true } when it is absent or parses;
- * { ok: false, error } otherwise. loadSendHistory starts from empty on a corrupt file (right for the
- * daemon, which must not strand owed refunds); a caller whose only rerun guard is the per-job cap
- * (scripts/pay-jobs.js) refuses instead.
- */
-function sendHistoryReadable() {
-  let raw;
-  try {
-    raw = fs.readFileSync(SEND_HISTORY_PATH, 'utf8');
-  } catch (e) {
-    if (e && e.code === 'ENOENT') return { ok: true };
-    return { ok: false, error: e.message };
-  }
-  try {
-    const v = JSON.parse(raw);
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'not an object' };
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
-}
-
-function loadSendHistory() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(SEND_HISTORY_PATH, 'utf8'));
-    return {
-      global: Array.isArray(raw.global) ? raw.global : [],
-      perJob: (raw.perJob && typeof raw.perJob === 'object') ? raw.perJob : {},
-    };
-  } catch {
-    // Absent OR corrupt. Starting from empty is the right failure mode for the
-    // COUNTERS: they bound damage, they do not authorise anything, and refusing to
-    // send on an unreadable counter file would strand every owed refund.
-    return { global: [], perJob: {} };
-  }
-}
-
-// The outage suspension lives in its OWN file, deliberately. Folded into the counter
-// file, a one-byte corruption did not merely reset the counters (defensible) — it
-// also silently lifted an active kill-switch, because the fail-open default returned
-// `suspendedAt: null`. A safety flag must not inherit the failure mode of a
-// bookkeeping file. Existence IS the state, so it survives any parse failure, and an
+// The outage suspension lives in its OWN file, deliberately: a safety flag must not
+// inherit the failure mode of a bookkeeping file. Existence IS the state, so it survives any parse failure, and an
 // operator with a dead daemon can clear it with `rm`.
 const FINANCIAL_SUSPENDED_PATH = path.join(DISPATCHER_DIR, 'financial-suspended');
 
 function isFinanciallySuspended() {
   try { return fs.existsSync(FINANCIAL_SUSPENDED_PATH); } catch { return false; }
-}
-
-function saveSendHistory(h) {
-  try {
-    fs.mkdirSync(path.dirname(SEND_HISTORY_PATH), { recursive: true });
-    // On the disk itself: a payment leaves right after its place in the hour was taken.
-    require('./disk-files').replace(SEND_HISTORY_PATH, JSON.stringify(h), { tmp: `${SEND_HISTORY_PATH}.${process.pid}.tmp` });
-  } catch (e) {
-    console.warn(`[refund] could not persist send history: ${e.message}`);
-  }
-}
-
-// Cross-process mutex for the counter file. The rate check runs inside a per-JOB
-// send lock, so two DIFFERENT jobs in two processes — the daemon drain and an
-// out-of-band `refunds approve`, which is the documented operator workflow — do
-// unsynchronized read-modify-write on the same file. Interleaved, one process's
-// record is lost and the fleet-wide cap silently under-counts; the same race lets a
-// `recordDispatcherSend` whose read predated a `setFinancialSuspended(true)` clobber
-// the outage kill-switch back to null.
-//
-// O_EXCL create is the lock. Stale locks are stolen after 10s — this guards a
-// counter, so a crashed holder must never wedge refunds permanently.
-const SEND_HISTORY_LOCK = () => `${SEND_HISTORY_PATH}.lock`;
-
-/**
- * Age window for the LAST-RESORT reclaim, used only when the lock's content
- * carries no usable pid.
- *
- * It was 10s against a 5s acquire deadline, which made the path unreachable: the
- * deadline always expired first, so a lock with legacy or torn content could never
- * be reclaimed and every caller fell through to an UNSERIALIZED write. Proved by
- * `test/send-history-lock-race.test.js` — 4 concurrent recorders left 3 records.
- *
- * 2s is safe here because this branch is only reached when no pid can be parsed,
- * and a healthy holder always writes `pid:ts:seq` in a single small `writeSync`.
- * Unparseable content is therefore debris, not a live peer; the window exists only
- * to avoid racing a writer caught mid-write.
- */
-const SEND_HISTORY_LOCK_STALE_MS = 2000;
-
-/** Send records this process wrote WITHOUT the lock (it could not be taken in time). For health. */
-const _unserializedWrites = { count: 0, lastAt: null };
-function sendHistoryUnserializedWrites() {
-  return { count: _unserializedWrites.count, lastAt: _unserializedWrites.lastAt ? new Date(_unserializedWrites.lastAt).toISOString() : null };
-}
-
-/**
- * Serialize the read-modify-write of the send-history file across processes.
- *
- * This guards the LIFETIME "max 3 sends per job" cap and the hourly global cap, so
- * a lost update here is not a cosmetic counter glitch — it under-counts sends and
- * grants an extra refund broadcast.
- *
- * Rewritten to the same discipline as `acquireSendLock`, because it had the same
- * three flaws that lock's own comments condemn:
- *
- *  1. It judged the holder by AGE. Age flips over time and misjudges a peer that is
- *     merely slow; "the holder is dead" is stable, because a dead pid stays dead.
- *  2. It stole with unlink-then-create — two contenders could both stat the same
- *     stale lock, and the second's `unlink` then deleted the FIRST's freshly created
- *     live lock, putting both inside the "exclusive" section.
- *  3. On release it unlinked `lockPath` unconditionally. If our own lock had since
- *     been stolen (we outlived the stale window), that deleted the new holder's lock.
- *
- * The takeover now goes through steal-gate.takeOverStaleLock (one implementation for every
- * lock in this codebase), and the release only removes a lock that is still ours.
- */
-function withSendHistoryLock(fn) {
-  // Fix round 1, M9: the shared steal-gate rules. Liveness by pid + boot nonce + pid namespace;
-  // a stale holder is taken over inside the steal gate (steal-gate.takeOverStaleLock), and no
-  // gate file is ever moved or deleted by anyone but its creator. This lock used to delete an
-  // orphaned-looking gate by AGE: a peer slow inside it lost its gate, and a third process got in.
-  const sg = require('./steal-gate');
-  const lockPath = SEND_HISTORY_LOCK();
-  const deadline = Date.now() + 5000;
-  const token = sg.ownerToken();
-  let held = false;
-  const lockStale = (raw) => {
-    const alive = sg.ownerAlive(sg.parseOwner(raw));
-    if (alive !== null) return !alive;
-    // No usable pid (legacy or torn content). Age is all we have left.
-    try { return (Date.now() - fs.statSync(lockPath).mtimeMs) > SEND_HISTORY_LOCK_STALE_MS; } catch { return false; }
-  };
-  while (Date.now() < deadline) {
-    try {
-      fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-      if (sg.publishExclusive(lockPath, token)) { held = true; break; }
-    } catch { /* unwritable: spin, then record unserialized (below) */ }
-    let holderRaw = null;
-    try { holderRaw = String(fs.readFileSync(lockPath, 'utf8')); } catch { continue; } // vanished: retry at once
-    if (lockStale(holderRaw) && sg.takeOverStaleLock(lockPath, token, lockStale, { staleMs: SEND_HISTORY_LOCK_STALE_MS, label: 'send-history lock; send records are written unserialized meanwhile' })) {
-      held = true;
-      break;
-    }
-    // Final review M6: a holder of another pid namespace, older than a minute, died holding this
-    // sub-millisecond lock. Do not spin 5 s on the event loop for it on every call: say how to
-    // clear it, and record unserialized at once (below).
-    const stuck = sg.stuckForeignOwner(holderRaw);
-    if (stuck) {
-      console.error(`[refund] ${sg.stuckForeignMessage(lockPath, stuck)}`);
-      sg.reportBlockedLock({ label: 'send-history lock; send records are written unserialized meanwhile', why: 'foreign', files: [lockPath], raw: holderRaw, pid: stuck.pid });
-      break;
-    }
-    // Spin briefly. This is a sub-millisecond critical section in practice.
-    const until = Date.now() + 25;
-    while (Date.now() < until) { /* busy-wait */ }
-  }
-  if (!held) {
-    // We still run `fn`, and that is deliberate: it RECORDS a send that has already
-    // been broadcast, so dropping it would under-count the cap in exactly the
-    // direction that permits an extra refund. But an unserialized read-modify-write
-    // on a money cap must never be silent — a concurrent writer can still lose this
-    // record, and the operator needs to know a cap reading may be low.
-    _unserializedWrites.count += 1;
-    _unserializedWrites.lastAt = Date.now();
-    console.error('[refund] send-history lock not acquired within 5s — recording UNSERIALIZED. ' +
-      'A concurrent write could drop this record and under-count the per-job send cap.');
-  }
-  try {
-    return fn();
-  } finally {
-    if (held) {
-      // Only remove a lock that is still OURS. Not atomic, but the failure mode
-      // inverts from "delete a live peer's lock" to "leave a lock that ages out".
-      let cur = null;
-      try { cur = String(fs.readFileSync(lockPath, 'utf8')); } catch { cur = null; }
-      if (cur === token) { try { fs.unlinkSync(lockPath); } catch { /* already gone */ } }
-    }
-  }
 }
 
 /** Set/clear the fleet-wide financial suspension. Written by the daemon's sweep,
@@ -416,6 +242,14 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
     };
   }
   const H = loadSendHistory();
+  if (H.unreadable) {
+    return {
+      allowed: false,
+      retryable: true,
+      reason: `${H.unreadable}, so it can't be told how many payments went out, and none leaves without a question. Put that file back from a copy. ` +
+        'If you have none, look at your payments, move it to another place and try again: then the counting begins anew',
+    };
+  }
   const jobHistory = historyFor(H, jobId);
 
   // A contract (1C Task 9, M6) has its own cap and its budget as the ceiling, with no multiplier.
@@ -453,11 +287,9 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
     return { allowed: false, retryable: true, reason: `Hourly global limit (${LIM.maxSendsPerHour})`, setting: 'max_sends_per_hour' };
   }
 
-  if (jobHistory.length > 0) {
-    const last = jobHistory[jobHistory.length - 1];
-    if (now - last.timestamp < LIM.cooldownMs) {
-      return { allowed: false, retryable: true, reason: 'Cooldown active' };
-    }
+  // The latest: one that was folded late stands behind it.
+  if (jobHistory.some((r) => now - r.timestamp < LIM.cooldownMs)) {
+    return { allowed: false, retryable: true, reason: 'Cooldown active' };
   }
 
   return { allowed: true };
@@ -477,74 +309,48 @@ function historyFor(H, jobId) {
   return Array.isArray(H.perJob[jobId]) ? H.perJob[jobId] : [];
 }
 
-function recordDispatcherSend(jobId, amount, now = Date.now()) {
-  return withSendHistoryLock(() => _recordDispatcherSendLocked(jobId, amount, now));
+/** What the list says of a payment: a refund is money that goes back to a buyer, and all else is bought. */
+const recordKind = (kind) => (kind === 'refund' ? 'refund' : 'payment');
+
+/** A payment went out. `jobId`: its limiter key. */
+function recordDispatcherSend(jobId, amount, now = Date.now(), kind = undefined) {
+  recordSend({ key: jobId, kind: kind && recordKind(kind), timestamp: now, amount: _sendAmount(amount) });
 }
 
 /**
  * Takes a place among the hour's payments for one that is about to leave, in the same step that looks whether there is one:
  * programs that pay at the same moment would all get the last one otherwise. A key has one place at a time, so a payment that is
  * tried again takes no second one, and `isOlder` then says that the first try may have left. It isn't in the job's own list, which
- * is for life: a program that dies with its place costs one for an hour, and none of the job's three.
+ * is for life: a program that dies with its place costs one for an hour, and none of the job's three. Where the place can't be taken
+ * or written down nothing may leave.
  */
-function reserveSend(limiterKey, amount, check, now) {
-  return withSendHistoryLock(() => {
-    const answer = check();
-    if (answer.allowed) {
-      const H = loadSendHistory();
-      const recent = H.global.filter(r => r.timestamp > now - 3_600_000);
-      H.global = recent.filter(r => r.reserved !== limiterKey);
-      H.global.push({ timestamp: now, amount, reserved: limiterKey, isOlder: recent.length > H.global.length || undefined });
-      saveSendHistory(H);
-    }
-    return answer;
-  });
+function reserveSend(limiterKey, amount, check, now, kind) {
+  let answer = null;
+  const written = changeSendHistory((H) => {
+    answer = check();
+    if (!answer.allowed) return false;
+    const recent = H.global.filter(r => r.timestamp > now - 3_600_000);
+    H.global = recent.filter(r => r.reserved !== limiterKey);
+    H.global.push({ timestamp: now, amount, kind: recordKind(kind), reserved: limiterKey, isOlder: recent.length > H.global.length || undefined });
+    return true;
+  }, { now });
+  if (written.ok) return answer;
+  return { allowed: false, retryable: true, reason: `This payment can't be counted now, so it didn't leave: ${written.reason}. Try again` };
 }
 
-/** The payment that the gate let through surely didn't leave: its place is free again. Where that isn't sure, also of an earlier try, it stays. */
+/** The payment that the gate let through surely didn't leave: its place is free again. Where that isn't sure, also of an earlier try, it stays; and so it does, for its hour, where the list can't be changed. */
 function giveBackSend({ kind, jobId }) {
   const key = limiterKeyOf(kind, jobId);
   const isIts = (r) => r.reserved === key && !r.isOlder;
   if (!loadSendHistory().global.some(isIts)) return;
-  withSendHistoryLock(() => {
-    const H = loadSendHistory();
-    H.global = H.global.filter(r => !isIts(r));
-    saveSendHistory(H);
-  });
-}
-
-function _recordDispatcherSendLocked(jobId, amount, now) {
-  const H = loadSendHistory();
-  const record = { timestamp: now, amount: _sendAmount(amount) };
-  if (!H.perJob[jobId]) H.perJob[jobId] = [];
-  H.perJob[jobId].push(record);
-  H.global = H.global.filter(r => r.reserved !== jobId); // its place becomes the payment
-  H.global.push(record);
-
-  // Prune the GLOBAL list only — it backs the hourly window, so anything older is
-  // dead weight. `perJob` is deliberately NOT pruned: "max 3 sends per job" is a
-  // lifetime cap, and expiring it after an hour would quietly grant a fourth send
-  // to a job that has already been paid three times. It grows by one small record
-  // per refund per process lifetime, which is tens of entries in practice.
-  const oneHourAgo = now - 3_600_000;
-  H.global = H.global.filter(r => r.timestamp > oneHourAgo);
-  // Bound perJob so a very long-lived install cannot grow it without limit. Keep
-  // the most recent 5000 jobs — far beyond any real refund volume, so the lifetime
-  // per-job cap holds in practice while the file stays small.
-  const jobIds = Object.keys(H.perJob);
-  if (jobIds.length > 5000) {
-    const keep = jobIds.slice(-5000);
-    const trimmed = {};
-    for (const id of keep) trimmed[id] = H.perJob[id];
-    H.perJob = trimmed;
-  }
-  saveSendHistory(H);
+  changeSendHistory((H) => { H.global = H.global.filter(r => !isIts(r)); });
 }
 
 /** Test hook: the limiter is process-global in-memory state, so a suite that
  *  exercises it has to be able to start from a known point and to simulate the
  *  API-outage suspension the sweep sets. Not used in production paths. */
 function _resetDispatcherRateLimit(suspended = false) {
+  fs.rmSync(SEND_RECORDS_DIR, { recursive: true, force: true });
   saveSendHistory({ global: [], perJob: {} });
   setFinancialSuspended(suspended);
 }
@@ -844,6 +650,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   // 2. Suspension + rate family.
   let askLimits = null;
   if (external) {
+    foldSendRecords({ now }); // it counts without that too; this puts a clock right that was ahead
     const priceForLimit = kind === 'deposit'
       ? depositScopedJobPrice(amtNum, jobPrice, depositAlreadySent(limiterKey))
       : jobPrice;
@@ -884,7 +691,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   // 4. A place in the hour's list, last: what is refused above takes none.
   const takes = external && !isOnlyAsked;
   if (takes) {
-    const rl = reserveSend(limiterKey, amtNum, askLimits, now);
+    const rl = reserveSend(limiterKey, amtNum, askLimits, now, kind);
     if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, rl, finish(false, rl.retryable, rl.reason)); }
   }
   const decision = finish(true, false, null);
@@ -903,7 +710,7 @@ function recordSendOutcome({ kind, jobId, toAddress, amount, amountSats, txid, d
   if (EXTERNAL_KINDS.has(kind)) {
     // Same kind-scoped key the gate read from, so the record lands in the budget the
     // gate checked (refund → jobId; payment → payment:${jobId}).
-    recordDispatcherSend(limiterKeyOf(kind, jobId), amount != null ? amount : (amountSats != null ? Number(amountSats) / 1e8 : amount), now);
+    recordDispatcherSend(limiterKeyOf(kind, jobId), amount != null ? amount : (amountSats != null ? Number(amountSats) / 1e8 : amount), now, kind);
   } else {
     const sats = amountSats != null ? amountSats : _amountSats(amount);
     if (sats !== null && sats > HARD_MAX_SINGLE_SEND_SATS) {
@@ -925,7 +732,7 @@ module.exports = {
   allowContractRecipient, removeContractRecipient, contractRecipientAllowed, CONTRACT_MAX_SENDS,
   addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
-  SEND_HISTORY_PATH, loadSendHistory, sendHistoryReadable, saveSendHistory, withSendHistoryLock, sendHistoryUnserializedWrites,
+  SEND_HISTORY_PATH, loadSendHistory, sendHistoryReadable, saveSendHistory, withSendHistoryLock, foldSendRecords,
   dispatcherRateLimits, effectiveLimits, checkDispatcherRateLimit, recordDispatcherSend,
   _resetDispatcherRateLimit,
   // kill switch

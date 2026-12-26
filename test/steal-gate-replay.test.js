@@ -263,7 +263,6 @@ test('send-history replay: a contender that judged the old gate, then finds a LI
     ],
   });
   assert.deepEqual(r.result, { A: 'DONE', B: 'DONE', D: 'DONE' });
-  assert.ok(!r.stderr.join('').includes('UNSERIALIZED'), `nobody fell back to an unserialized write: ${r.stderr.join('')}`);
   assertSerialised(r.seen.log, 3, 'stand-down');
   assert.deepEqual(r.seen.files, ORPHAN_ONLY, 'no lock and no gate of a racer is left, only the orphan as it was');
 });
@@ -322,8 +321,7 @@ test('L-2 replay: a LIVE gate owner stalled past the old age limit is not robbed
 test('L-2: a gate that names no pid is gone past once old, and a young one is waited for', async () => {
   const old = historyBox({ gate: 'no-pid-here', gateAgeMs: 60000 });
   const a = await run({ home: old.home, inspect: old.inspect, racers: [historyRacer(old, 'A', 0, 100)] });
-  assert.deepEqual(a.result, { A: 'DONE' });
-  assert.ok(!a.stderr.join('').includes('UNSERIALIZED'), 'an old gate with no pid is debris');
+  assert.deepEqual(a.result, { A: 'DONE' }, 'an old gate with no pid is debris');
   assert.deepEqual(a.seen.files, ORPHAN_ONLY);
 
   // A gate with no pid that stays YOUNG (a peer between its create and its write): never gone past.
@@ -334,7 +332,7 @@ test('L-2: a gate that names no pid is gone past once old, and a young one is wa
     b = await run({ home: young.home, inspect: () => ({ gate: fs.existsSync(young.gatePath), ...young.inspect() }), racers: [historyRacer(young, 'A', 0, 100)] });
   } finally { clearInterval(keepYoung); }
   assert.equal(b.seen.gate, true, 'the young gate is still there');
-  assert.match(b.stderr.join(''), /UNSERIALIZED/, 'the caller could not take the lock, and said so');
+  assert.deepEqual(b.result, { A: 'refused' }, 'the caller could not take the lock, and did nothing without it');
 });
 
 test('L-3: a gate held from another pid namespace for over a minute is REPORTED, never taken over', { skip: sg.PID_NS ? false : 'no /proc/self/ns/pid here' }, async () => {

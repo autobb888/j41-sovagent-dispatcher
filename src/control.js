@@ -20,7 +20,7 @@ const { listHeldHires, dismissHeldHire } = require('./held-hires.js');
 const { listUnreadableSessions } = require('./session-allowance');
 const { readRefundLedger } = require('./refund-ledger.js');
 const { listBlockedLocks } = require('./steal-gate.js');
-const { sendHistoryUnserializedWrites } = require('./spend-policy.js');
+const { sendRecordsHealth } = require('./send-records.js');
 const { listSetAside, waitsOnDispute } = require('./set-aside.js');
 
 const SOCKET_PATH = path.join(os.homedir(), '.j41', 'dispatcher', 'control.sock');
@@ -670,10 +670,11 @@ function buildHealthDocument(state, startedAt) {
   // settles write nothing until an operator repairs the file.
   const sessionsUnreadable = listUnreadableSessions();
 
-  // Money locks this process found blocked by a reclaim that never finished, and send
-  // records it had to write without the send-history lock (a refund cap may read low).
+  // Money locks this process found blocked by a reclaim that never finished.
   const locksBlocked = listBlockedLocks(now);
-  const unserialized = sendHistoryUnserializedWrites();
+  // Payments that aren't in the list of payments yet although they went out long ago (they count all the same), and a list
+  // that can't be read: until somebody looks, no payment leaves without a question.
+  const sends = sendRecordsHealth(now);
 
   // What is wrong with sealed hires: codes, places and jobs' numbers, no text. Only a fault of this computer degrades, or a paid hire that waits long.
   const sealedHires = state.sealedHires?.health() ?? { isDegraded: false, troubles: [] };
@@ -701,10 +702,10 @@ function buildHealthDocument(state, startedAt) {
       || heldPaid > 0
       // A model job's spend ledger is unreadable: its buyer is refused until it is repaired.
       || sessionsUnreadable.length > 0
-      // A money lock is stuck until an operator removes its leftover files, or a send
-      // record was written unserialized since this process started.
+      // A money lock is stuck until an operator removes its leftover files.
       || locksBlocked.length > 0
-      || unserialized.count > 0
+      || sends.waiting > 0
+      || sends.unreadable !== null
       || sealedHires.isDegraded
       // An agent carrying a live error cannot work, whatever its status axes say.
       // Both axes read `unknown` when the pre-start status check fails — which is
@@ -746,7 +747,8 @@ function buildHealthDocument(state, startedAt) {
     salesWaiting: salesWaiting(state),
     sessionsUnreadable,
     sealedHires: sealedHires.troubles,
-    locks: { blocked: locksBlocked, sendHistoryUnserializedWrites: unserialized },
+    locks: { blocked: locksBlocked },
+    sendRecords: sends,
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
     queue: state.queue.length,
@@ -777,7 +779,8 @@ function buildHealthDocument(state, startedAt) {
       sales_waiting: salesWaiting(state).length,
       sessions_unreadable: sessionsUnreadable.length,
       locks_blocked: locksBlocked.length,
-      send_history_unserialized_writes: unserialized.count,
+      send_records_waiting: sends.waiting,
+      send_history_unreadable: sends.unreadable !== null,
       sealed_hire_troubles: sealedHires.troubles.length,
       sealed_hires_open: sealedHires.open ?? 0,
       sealed_hires_held: sealedHires.held ?? 0,

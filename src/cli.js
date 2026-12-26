@@ -8491,7 +8491,10 @@ program
     }
     // Fix round 3, N-R2-2: a heartbeat on this boot's record. A token of this namespace written no
     // later than the last beat is known to be this daemon's era once a later boot replaces it.
-    setInterval(() => { try { require('./steal-gate').touchDaemonBoot(); } catch { /* the next beat retries */ } },
+    setInterval(() => {
+      try { require('./steal-gate').touchDaemonBoot(); } catch { /* the next beat retries */ }
+      require('./send-records').foldSendRecords(); // payments that no lock could be had for; the next payment would do it too
+    },
       require('./steal-gate').DAEMON_HEARTBEAT_MS).unref();
     // Only remove the pid file if it is still OURS. An unconditional unlink meant a
     // departing dispatcher deleted its successor's pid file, after which `ctl` and
