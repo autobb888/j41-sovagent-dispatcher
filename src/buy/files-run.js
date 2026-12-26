@@ -1,6 +1,7 @@
 'use strict';
 /** Fetches what a seller delivered, checks it, and writes it into a folder: the command `artifacts`, and the local door. */
 const { buyerOwnsJob } = require('../hire-pay');
+const { deliverySignedAt } = require('../delivery-signature');
 const { isSealedSale } = require('../job-payment');
 const { end, ending } = require('./ending');
 
@@ -34,6 +35,10 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
   const view = { ...job };
   if (kind.gpu) view.serviceType = 'gpu-rental';
   else if (kind.dataset) view.serviceType = job.serviceType || job.service_type || 'dataset';
+  let signedAt = null;
+  try { signedAt = kind.gpu ? null : await deliverySignedAt(job, (o) => tools.signedBy(keys, agent, o)); } catch (e) {
+    fail(e.code || 'ARTIFACTS_LIST_FAILED', e.message || String(e), { jobId: job.id, status: job.status, ...(e.laterMs ? { retryable: true } : {}) });
+  }
   let result;
   if (kind.dataset) {
     const plan = planArtifacts(view, []);
@@ -83,7 +88,7 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
   if (!result.ok) fail(result.code, result.message, { jobId: job.id, status: result.status, artifactsVersion: result.artifactsVersion, sealed: false });
   say(`Wrote ${result.files.length} file(s) to ${result.out}. ${result.summary || ''}`);
   const { token, ...safe } = result;
-  return safe;
+  return { ...safe, deliverySignedAt: signedAt };
 }
 
 module.exports = { runFiles };

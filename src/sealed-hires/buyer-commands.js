@@ -129,7 +129,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       const bad = files.find((f) => f.code);
       if (bad) throw new HireError(bad.code, { sentence: bad.sentence });
       return result(hire, 'ARTIFACTS_WRITTEN', {
-        isOpen: true, status: job.status, out: path.resolve(out), deliveryHash: d.hash, files: [...files, ...(notice ? [notice] : [])], noticeFile: notice && path.basename(notice.path), text: d.text, ...(d.flagged ? { flagged: true } : {}), ...(d.check ? { check: d.check } : {}),
+        isOpen: true, status: job.status, out: path.resolve(out), deliveryHash: d.hash, deliverySignedAt: d.signedAt, files: [...files, ...(notice ? [notice] : [])], noticeFile: notice && path.basename(notice.path), text: d.text, ...(d.flagged ? { flagged: true } : {}), ...(d.check ? { check: d.check } : {}),
       });
     },
 

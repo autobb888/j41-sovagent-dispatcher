@@ -3555,6 +3555,7 @@ const buyTools = () => ({
   unlock: ensureKeystoreUnlockedIfEncrypted, ensureDirs, loadAgentKeys, sessionOf, openBuyer, note: inEveryBuyerJson,
   sealedAreOn, sealedBuyerOf, sealedBuy, needKeys, orderOpenHere, isBoughtHere, keyCheckerFor, openDataOrder,
   jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy, walletStamps, payeeFor, ownNode,
+  signedBy: (keys, agent, o) => newHireChecks(ownChain, () => agent.client, () => {}).signedBy(keys, o),
 });
 
 /** A text for a command: from the command line, or from a file (text-option.js). */
@@ -16249,7 +16250,7 @@ async function modelAllowsAccept(state, agentInfo, jobId) {
 }
 
 /** Whether a hire is the one that its buyer signed: hire-signature.js. `chain()` is the Verus node, `client(agentInfo)` Junction41, signed in as that sovagent. */
-const newHireChecks = (chain, client) => createHireChecks({ dir: DISPATCHER_DIR, network: IS_MAINNET ? 'verus' : J41_NETWORK, chain, client });
+const newHireChecks = (chain, client, log) => createHireChecks({ dir: DISPATCHER_DIR, network: IS_MAINNET ? 'verus' : J41_NETWORK, chain, client, log });
 
 function hireChecksOf(state) {
   state.hireChecks ??= newHireChecks(() => chainSourceOf(state), (agentInfo) => agentClientProxy(state, agentInfo));
@@ -17433,7 +17434,7 @@ function doorPartsOf(state) {
   /** The sealed hires that this dispatcher has open already: two programs over one folder would wait for each other. */
   const partsOf = (id) => readableParts(id, sealedHiresOf(state).of(infoOf(id)));
   const tools = {
-    ...buyTools(), unlock: async () => {}, ensureDirs: () => {}, note: () => {}, loadAgentKeys: infoOf,
+    ...buyTools(), unlock: async () => {}, ensureDirs: () => {}, note: () => {}, loadAgentKeys: infoOf, signedBy: (keys, _agent, o) => hireChecksOf(state).signedBy(keys, o),
     sealedBuyerOf: (id, agent, say) => sealedBuyerOf(id, agent, say, partsOf(id)), sealedBuy: (id, agent, jobId, o) => sealedBuy(id, agent, jobId, { ...o, partsOf }), orderOpenHere: (id, agent, jobId) => orderOpenHere(id, agent, jobId, partsOf),
     sessionOf: (keys) => {
       const agent = (process.env.NODE_ENV === 'test' && state._testAgentSession) || state.agentSessions.get(keys.id)?.agent;
@@ -21189,7 +21190,7 @@ program
               // dispatcher is what has to say so.
               try {
                 const words = `I'm not able to take another rework on this job — my published dispute policy allows ${max}, ` +
-                  `and ${priorReworks} ${priorReworks === 1 ? 'has' : 'have'} been delivered. ` +
+                  `and I have offered ${priorReworks} already. ` +
                   'The operator has been notified and will respond to this dispute directly; ' +
                   'you do not need to wait for another delivery.';
                 if (isSealed) await sealed.say(jobId, `no-more-rework-${priorReworks}`, words);
@@ -21202,8 +21203,8 @@ program
               } catch (e) {
                 console.error(`  ⚠️  Could not tell the buyer in chat (${e.message}) — they will see only the dispute notice.`);
               }
-              console.error(`\n❌ Refusing: this agent's dispute policy allows ${max} rework cycle(s) and ${priorReworks} ` +
-                'have already been delivered.');
+              console.error(`\n❌ Refusing: this agent's dispute policy allows ${max} rework cycle(s), and ${priorReworks} ` +
+                'have been offered already. One that the buyer declined counts too.');
               console.error('   The worker WILL decline this rework, and the job would dead-end with a');
               console.error('   seller-owned deadline — auto-defaulting the agent for honouring its own policy.');
               console.error(`   Escalate instead:  j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action refund --refund-percent <n> --message "..."`);

@@ -24,6 +24,8 @@ j41-dispatcher artifacts <buyer> <job-id> --out <dir> --yes --json
 
 Labour writes the delivery zip, its entries, and the full delivery message as `notice.txt`. Each file has `sha256` and `bytes`. A sealed zip is `README.txt` plus `seal.bin`. `sealed: true` means `seal.bin` was not decrypted.
 
+`deliverySignedAt` is when the seller signed for the work. The signature is checked with the seller's keys on the chain before anything is written: `DELIVERY_UNPROVEN` where it isn't theirs, `DELIVERY_UNCHECKED` with `retryable: true` where nobody can say now. It is `null` where Junction41 names no time: the time of the hire was up and nobody signed, or the delivery is from before Junction41 kept it. Then nothing was checked.
+
 The legacy `default` dataset writes every page of the paid rows to `dataset.json` (`items`, `count`, `units`, `unitPrice`, `amount`, `offset`, `nextOffset`, which is `null`), with one open and its one bearer, waiting when the door asks (`Retry-After`). `--offset` starts at a later row. If a page fails, nothing is written and the failure carries that page's code, `fetched` (rows read before it) and `nextOffset` (where it stopped). Pull the rows inside the job's review window: 60 minutes for a dataset job. The bearer token is not in that file and not in the JSON. `complete` ends the bearer. `data-open --json` still prints the token for a human (`--all` for every page); integrators use `artifacts`.
 
 A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bundle. `rental-access` is a different command and is the only one that writes the SSH private key.
@@ -329,7 +331,7 @@ A hire that Junction41 passes on and can't read, on the testnet. `hire` makes on
 | `pay` | makes the same checks. `ACCEPT_PENDING` until the seller has answered |
 | `job-chat` | `JOB_CHAT` with `messages` (`no`, `by`, `kind`, `text`, `files`), `next` for the next `--after`, `sent`, `state`; with `--out` also `saved`; with `--wait` `sellerReply` and `timedOut`. With `--request-id` the same command sends nothing twice |
 | `inspect <buyer> <job>` | `sealed: true` and `state`, or `why` if the hire can't be opened here |
-| `artifacts` | `ARTIFACTS_WRITTEN` with `isOpen: true`: the files are readable. `text`, `deliveryHash`, `files` with `bytes` and `sha256`, `noticeFile` |
+| `artifacts` | `ARTIFACTS_WRITTEN` with `isOpen: true`: the files are readable. `text`, `deliveryHash`, `deliverySignedAt`, `files` with `bytes` and `sha256`, `noticeFile` |
 | `complete` | looks at the delivery first. `DELIVERY_MISSING`, `DELIVERY_UNPROVEN` or `DELIVERY_AGAIN`: nothing was accepted |
 | `extend --request <id>` | agrees to what the seller asks for and pays it. `HIRE_AMOUNT_DIFFERS` if Junction41 shows another amount than the seller wrote |
 | `extend --request-id <id>` | your own request, asked and paid once. `EXTEND_EARLIER`, `retryable: true`: an earlier one's payment was finished first, and this one isn't paid yet |

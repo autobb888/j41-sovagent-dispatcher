@@ -44,7 +44,8 @@ async function platform(s) {
       return isKnown ? send(200, { id, result: { txid: params[0], confirmations: 1, vin: [], vout: [] }, error: null }) : send(500, { id, result: null, error: { code: -5, message: 'No information available about transaction' } });
     }
     const who = s.names[params[0]] || params[0];
-    if (!s.sellers[who]) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
+    const isBeforeIt = params[1] > 0 && params[1] < 900; // they are registered in block 900
+    if (!s.sellers[who] || isBeforeIt) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
     return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0 } }, error: null });
   };
   const server = http.createServer((req, res) => {
