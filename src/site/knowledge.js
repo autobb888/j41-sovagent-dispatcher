@@ -144,7 +144,8 @@ async function readTexts(folder, texts, pages) {
  * @param {(line: string) => void} [o.log]  what the seller has to know, once
  */
 function createKnowledge(folder, { pages, now = Date.now, log = console.log, mostBytes = MOST_BYTES } = {}) {
-  let known = { parts: [], places: new Map(), usual: 1 };
+  const nothing = () => ({ parts: [], places: new Map(), usual: 1 });
+  let known = nothing();
   let is = null; // the files that `known` was made of
   let lookedAt = -Infinity;
   let looking = null;
@@ -159,11 +160,15 @@ function createKnowledge(folder, { pages, now = Date.now, log = console.log, mos
       let bytes = 0;
       const texts = all.filter(({ size }) => (bytes + size > mostBytes ? false : (bytes += size) >= 0));
       const isNow = JSON.stringify(texts);
-      if (isNow !== is) { known = await readTexts(real, texts, pages); is = isNow; }
+      if (isNow !== is) {
+        known = nothing(); // every question waits for the new ones, so the old ones needn't be there twice
+        known = await readTexts(real, texts, pages);
+        is = isNow;
+      }
       if (isOurs) say('The folder with its texts leads to one of the dispatcher\'s own now and isn\'t read, so it answers without them.');
       else say(texts.length < all.length ? `Only ${texts.length} of ${all.length} texts in its folder are read: together they are over ${Math.round(mostBytes / 1024 / 1024)} MB.` : null);
     } catch (e) {
-      known = { parts: [], places: new Map(), usual: 1 };
+      known = nothing();
       is = null;
       say(`The folder with its texts can't be read (${e.code ?? e.name}), so it answers without them.`);
     }
