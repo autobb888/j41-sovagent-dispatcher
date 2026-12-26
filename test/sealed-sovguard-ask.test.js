@@ -160,7 +160,9 @@ test('the day\'s share is used up: which hire, how much and until when is told o
   await x.words(['x'.repeat(10_000)], { jobId: 'job-2' });
   assert.deepEqual([lines, limits()], [[], []]);
   g.says = () => ({ result: 'not_checked', code: 'limit_reached' });
-  assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'limit_reached', 300_000));
+  // Asked again after five minutes, or five seconds after midnight if that is sooner.
+  const toMidnight = Math.ceil((new Date(at).setUTCHours(24, 0, 0, 0) - at) / 1000);
+  assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'limit_reached', Math.min(300, toMidnight + 5) * 1000));
   await x.words();
   assert.equal(lines.length, 1, 'told once');
   assert.match(lines[0], /hire job-1 today[^]*20 KB of texts went to it from here\. All paid hires of one together have used 30 KB\. What waits is read after midnight UTC, in \d+ h \d+ min\. To read it unchecked/);
