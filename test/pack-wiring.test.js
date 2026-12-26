@@ -1,0 +1,85 @@
+'use strict';
+/** An order for a pack in the dispatcher itself: an event of Junction41, the listing on the chain, the sovagent's own key. */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'pack-wiring-'));
+process.env.HOME = HOME;
+os.homedir = () => HOME;
+test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+const DIR = path.join(HOME, '.j41', 'dispatcher');
+fs.mkdirSync(path.join(DIR, 'agents', 'agent-1'), { recursive: true });
+
+const { handleWebhookEvent, packOrdersOf } = require('../src/cli.js');
+const { textAdditions } = require('../src/onchain-listing');
+const { READS } = require('../src/app-id');
+const { keyOf } = require('./helpers/key-of');
+const { madeUpModel } = require('./helpers/made-up-model');
+const { movedData } = require('./helpers/offers');
+const { packWorld, ENTRY, PACK, LISTING } = require('./helpers/pack-world');
+const { SELLER } = require('./helpers/signed-hire');
+
+const OFFER = { v: 1, id: 'apples', name: LISTING, status: 'active', price: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: 'none', agent: {}, packs: [PACK], terms: { stopped: 'unused' } };
+
+async function dispatcher(t, { features = ['orders.v1'], offer = null } = {}) {
+  const w = packWorld(t, offer ? { offer, stopped: 'unused' } : {});
+  w.at.now = Date.now();
+  const model = await madeUpModel(t);
+  fs.writeFileSync(path.join(DIR, 'agents', 'agent-1', 'agent-config.json'), JSON.stringify({ llmProvider: 'custom', llmBaseUrl: model.url, llmModel: 'made-up-1' }));
+  fs.rmSync(path.join(DIR, 'orders'), { recursive: true, force: true });
+  require('@junction41/sovagent-sdk/dist/backend-features.js').clearBackendFeatureCache();
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async (url, o) => (String(url).endsWith('/v1/version') ? new Response(JSON.stringify({ version: '1', features })) : real(url, o));
+  const agentInfo = keyOf({ wif: w.key.wif, iAddress: SELLER, identity: 'pippin.agentplatform@' });
+  const moved = offer && movedData([offer], { key: w.key });
+  const identity = offer ? { ...moved.identity, identityaddress: SELLER } : {
+    identityaddress: SELLER, name: 'pippin', flags: 0, minimumsignatures: 1, primaryaddresses: [w.key.address], contentmultimap: textAdditions('agent.services', JSON.stringify([ENTRY]), { network: 'verustest', form: 'new' }),
+  };
+  const content = moved?.content;
+  const node = { ...w.node, getIdentityNow: async () => ({ identity }), getContentNow: async () => content ?? null };
+  const state = {
+    agents: [agentInfo], capabilities: new Map(), modelGone: new Map(), active: new Map(), seen: new Map(), chainSource: node, events: [],
+    emitEvent: (type, data) => state.events.push([type, data]), _testAgentSession: { client: { ...w.client, getIdentityRaw: async () => ({ data: { identity, content } }) } },
+  };
+  const orders = packOrdersOf(state, () => true);
+  t.after(() => orders.stop());
+  const hear = (event, orderCode) => handleWebhookEvent(state, 'agent-1', { event, data: { orderCode } });
+  return { w, model, state, orders, hear, agentInfo };
+}
+
+for (const [what, offer] of [['a listing', null], ['an offer', OFFER]]) {
+  test(`an order for a pack of ${what} is signed with its key when Junction41 says so, and begins by its own node`, async (t) => {
+    const { w, model, state, orders, hear, agentInfo } = await dispatcher(t, { offer });
+    const { code, secret } = w.j41.order();
+    await hear('order.signature_needed', code);
+    assert.equal(w.j41.orders.get(code).state, 'open');
+    w.pay(code);
+    model.isAway = true;
+    await hear('order.part_paid', code);
+    assert.equal(w.j41.orders.get(code).readyAt, null, 'its model doesn\'t answer');
+    model.isAway = false;
+    await hear('order.part_paid', code);
+    assert.notEqual(w.j41.orders.get(code).readyAt, null);
+    w.pay(code, 'platform');
+    await hear('order.paid', code);
+    assert.equal(orders.isRunning(agentInfo, code, secret), false);
+    assert.equal((await orders.unlock(agentInfo, code, secret)).left, 50);
+    await hear('order.payment_lost', code);
+    assert.equal(orders.isRunning(agentInfo, code, secret), false);
+    assert.deepEqual(state.events.map(([type]) => type).filter((type) => type.startsWith('order.')), ['order.signature_needed', 'order.part_paid', 'order.part_paid', 'order.paid', 'order.begun', 'order.payment_lost']);
+    assert.ok(fs.existsSync(path.join(DIR, 'orders', `${code}.json`)));
+  });
+}
+
+test('a server that doesn\'t say that it sells packs is asked for none, and each request says that this program can', async (t) => {
+  const { w, hear } = await dispatcher(t, { features: ['jobs.hire-v1'] });
+  const { code } = w.j41.order();
+  await hear('order.signature_needed', code);
+  assert.deepEqual([w.calls, w.j41.orders.get(code).state], [[], 'unsigned']);
+  assert.ok(READS.includes('orders-1'));
+});

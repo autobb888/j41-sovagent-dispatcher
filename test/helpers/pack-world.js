@@ -157,7 +157,7 @@ function packWorld(t, { entry = ENTRY, offer = null, refundHours = 72, stopped =
       return { data: all.slice(from, from + limit).map(view), nextCursor: from + limit < all.length ? String(from + limit) : null };
     },
   };
-  const counted = Object.fromEntries(Object.entries(client).map(([name, call]) => [name, async (...args) => {
+  const counted = w.client = Object.fromEntries(Object.entries(client).map(([name, call]) => [name, async (...args) => {
     w.calls.push([name, ...args]);
     if (w.away) throw w.away;
     return (clientOver?.[name] ?? call)(...args);
