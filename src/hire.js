@@ -517,4 +517,5 @@ module.exports = {
   pickDatasetService,
   listingRowFromService,
   fetchMarketplaceListings,
+  publicDatasetsClient,
 };

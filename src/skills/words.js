@@ -28,12 +28,13 @@ function needsLines(needs, before = null) {
   })];
 }
 
+const needTitle = (key) => NEEDS[key].title;
 /** Which needs weren't there before, for `updates`. */
 const newNeeds = (needs, before) => Object.fromEntries(Object.entries(needs).map(([key, list]) => [key, list.filter((value) => !before[key].includes(value))]));
 
-function foundLines({ found, isMoreFound }) {
+function foundLines({ found, isMoreFound }, isTerminal) {
   if (found.length === 0) return ['  Its files show nothing that the seller didn\'t name.', `  ${SAYS.careless}`];
-  return ['  What its files show and the seller didn\'t name:', ...found.map((f) => `    ${name(f.message, 500)}`), ...(isMoreFound ? [`    ${SAYS.more}`] : []), `  ${SAYS.careless}`];
+  return ['  What its files show and the seller didn\'t name:', ...found.map((f) => red(`    ${name(f.message, 500)}`, isTerminal)), ...(isMoreFound ? [`    ${SAYS.more}`] : []), `  ${SAYS.careless}`];
 }
 
 /** An order of more lines than this isn't something that a person reads and says yes to. */
@@ -58,7 +59,37 @@ function orderLines(order, texts, isTerminal) {
   ];
 }
 
+/** What a seller and Junction41 say of a skill, before anybody has it. `needsBefore`: of the edition that is here. */
+function pageLines(page, needsBefore = null) {
+  const { title, sellerName, seller, edition, licence, format, free, wholePrice, found, warning, bytes } = page;
+  return [
+    `${name(title, 120)}, edition ${edition.number}, from ${sellerName ? `${name(sellerName, 80)} (${seller})` : seller}`,
+    `  ${free ? 'It costs nothing' : `It costs ${name(wholePrice?.amount, 40)} ${name(wholePrice?.currency, 60)}, and the fee`}. ${sizeOf(bytes)}, format ${name(format, 40)}, licence: ${name(licence, 100) || 'none named'}`,
+    ...(page.description ? [`  The seller says: ${name(page.description, 1000)}`] : []),
+    ...(warning ?? []).flatMap((w) => [red(`  Other buyers met with this seller: ${name(w.text, 300)}`), ...(w.sellerSays ? [`    The seller says: ${name(w.sellerSays, 500)}`] : [])]),
+    ...filesLines({ files: page.files }), ...needsLines(page.needs, needsBefore), ...foundByOthers(found),
+    `  ${SAYS.notLookedAt}`,
+  ];
+}
+const foundByOthers = ({ nothing, warnings }) => (nothing + warnings === 0 ? ['  Nobody has said yet what they found in it.']
+  : [`  Others looked at this very package: ${nothing} found nothing, ${warnings === 0 ? 'and none warns' : `and ${red(`${warnings} ${warnings === 1 ? 'warns' : 'warn'}`)}`}.`]);
+
+/** What others signed about it (results.js). Whoever counts here comes first, by the name that the person gave them. */
+function resultLines(is, isTerminal) {
+  if (!is.ok) return [red(`  ${is.message}`, isTerminal)];
+  const { found: { nothing, warnings }, results } = is;
+  if (nothing + warnings === 0) return ['  Nobody has said yet what they found in it.'];
+  const say = (r) => {
+    const who = r.isTrusted ? `${name(r.name ?? r.signer, 80)}, whose word counts for you` : r.signer;
+    const line = `    ${who}: ${r.says} (${r.day})${r.isTrusted && !r.isSigned ? ' Their signature couldn\'t be checked, so this may not be from them.' : ''}`;
+    return r.result === 'warning' ? red(line, isTerminal) : line;
+  };
+  return [`  Others looked at this very package: ${nothing} found nothing, ${warnings} warn. Anybody can say so, so a number of them proves little.`, ...results.slice(0, RESULTS_SHOWN).map(say),
+    ...(results.length > RESULTS_SHOWN ? [`    And ${results.length - RESULTS_SHOWN} more: j41-dispatcher skill show`] : [])];
+}
+const RESULTS_SHOWN = 10;
+
 const SKILL_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'SKILL'.padEnd(24)} ${'PRICE'.padEnd(18)} ${'WARNINGS'.padEnd(9)} TITLE`;
 const skillTableLine = (r) => `  ${name(r.seller, 60).padEnd(38)} ${name(r.skillId, 48).padEnd(24)} ${name(r.free ? 'free' : `${r.price} ${r.currency}`, 40).padEnd(18)} ${String(r.found.warnings).padEnd(9)} ${name(r.title, 80)}${r.qualifiedName ? `  (${name(r.qualifiedName, 80)})` : ''}`;
 
-module.exports = { SKILL_TABLE_HEADER, skillTableLine, red, sizeOf, name, filesLines, needsLines, newNeeds, foundLines, linesOfOrder, orderLines };
+module.exports = { pageLines, resultLines, SKILL_TABLE_HEADER, skillTableLine, red, sizeOf, name, filesLines, needsLines, needTitle, newNeeds, foundLines, linesOfOrder, orderLines };

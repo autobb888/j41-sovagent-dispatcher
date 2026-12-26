@@ -114,9 +114,11 @@ const SELLER_DIFFERS = { ok: false, code: 'SELLER_DIFFERS', message: 'Junction41
 /**
  * The dataset as Junction41 lists it now. Everything that is bought comes in here, also when it is read again: its seller gets
  * the money, so another one's is refused, and so is another dataset.
+ * @param {{isSkill?: boolean}} [o] - a skill is sold like a dataset, and Junction41 lists it apart
  * @returns {Promise<{ok: true, record: object} | {ok: false, code: string, message: string}>}
  */
-async function readDataset(client, seller, id) {
+async function readDataset(client, seller, id, { isSkill = false } = {}) {
+  if (isSkill) return require('./skills/get').readForSale(client, { seller, id });
   const notForSale = { ok: false, code: 'DATASET_NOT_FOUND', message: `This seller has no dataset ${id} for sale. \`j41-dispatcher listings --kind data\` lists what is.` };
   let record;
   try {
@@ -149,7 +151,7 @@ async function planDatasetHire(o = {}) {
   if (named) {
     const id = String(o.dataset);
     if (!DATASET_ID_RE.test(id)) return refused(`--dataset ${id} is not a dataset id (lower-case letters, digits and -, at most 48).`);
-    const read = await readDataset(client, seller, id);
+    const read = await readDataset(client, seller, id, { isSkill: Boolean(o.skill) });
     if (!read.ok) return read;
     record = read.record;
   } else {

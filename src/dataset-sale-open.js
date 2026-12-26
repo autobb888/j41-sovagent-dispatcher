@@ -33,7 +33,7 @@ const { purchaseFile, deliveryDir, readPurchase, readPurchases, damagedPurchases
 const {
   FIRST_NAP_MS, LAST_NAP_MS, SLOWER, PAYMENT_DIED, factsOf, isNo, jobById, locked, minute, readFailure, refuse, save,
 } = require('./dataset-sale-buyer');
-const { fileNameOf, formatsOf } = require('./dataset-save-as');
+const { fileNameOf, formatsOf, isOneFile } = require('./dataset-save-as');
 const { isMissing, ifThere, makeFolder, replace, cleanUp } = require('./disk-files');
 const { nodeFix } = require('./doctor');
 const { printableText } = require('./hire');
@@ -111,7 +111,7 @@ function formatsFor(o) {
   const all = formatsOf(record);
   const { format = all[0] } = o.wishes;
   if (all.includes(format)) return [...new Set([all[0], format])];
-  throw refuse('FORMAT_NOT_POSSIBLE', record.kind === 'file' ? 'This is a file, and it comes as it is. Leave --format out.' : `This data can be saved as ${all.join(', ')}, and not as ${printableText(format, 40)}.`);
+  throw refuse('FORMAT_NOT_POSSIBLE', isOneFile(record) ? 'This is a file, and it comes as it is. Leave --format out.' : `This data can be saved as ${all.join(', ')}, and not as ${printableText(format, 40)}.`);
 }
 
 const folderOf = (o) => deliveryDir(o.agentDir, o.state);
@@ -515,6 +515,7 @@ async function signatureOf(o, { manifest, signature, signedAt }) {
 function inPlainWords({ code, detail }, { terms }) {
   const [first, second] = (detail.match(/\d+/g) || []).map((n) => Number(n).toLocaleString('en-US'));
   switch (code) {
+    case 'PACKAGE_DIFFERS': case 'PACKAGE_BREAKS_RULES': return detail;
     case 'PART_DOESNT_OPEN': return `Part ${first} of it wasn't made for the key of this order, or isn't whole.`;
     case 'CONTENT_SIZE': return 'It doesn\'t have the size that the seller signed for.';
     case 'CONTENT_HASH': return 'The seller signed for other data than this.';
@@ -557,6 +558,16 @@ function dataIsWrong(o, failures, { signed, isTooOften }) {
 const aboutSignature = ({ signed, sellerChanged }) => (sellerChanged ? ['The seller\'s identity has changed since they signed for this. Nothing is wrong with the data.']
   : signed ? [] : [`${signed === false ? 'The seller\'s signature for this delivery doesn\'t fit the seller\'s keys, neither those of now nor those of then.'
     : 'Whether the seller signed for this delivery couldn\'t be checked now.'} Nothing is wrong with the data itself.`]);
+
+/** A skill has to be what the seller's own list of files says, and to keep the rules for a package. One that doesn't isn't left where a person would open it. */
+function packageFailures(o) {
+  if (o.state.record.kind !== 'package') return null;
+  const file = fileOf(o, o.formats[0]);
+  const { ok, code, message } = require('./skills/get').checkPackage(fs.readFileSync(file), o.state.record);
+  if (ok) return null;
+  fs.rmSync(file, { force: true });
+  return [{ code: code === 'PACKAGE_DIFFERS' ? code : 'PACKAGE_BREAKS_RULES', detail: message }];
+}
 
 /** It is in the person's folder, whole. Only now it is said. */
 function dataIsHere(o, { rows, saved, other, ...end }, signature) {
@@ -608,7 +619,8 @@ async function goOn(o) {
   const came = await openAndCheck(o, delivery, toHex(ivk));
   const wasSigned = o.state.signedFor === manifestHash(delivery.manifest, hashes); // checked before the payment
   const signature = o.state.signature ?? (wasSigned ? { signed: true } : await signatureOf(o, delivery));
-  return came.failures ? dataIsWrong(o, came.failures, signature) : dataIsHere(o, came, signature);
+  const failures = came.failures ?? packageFailures(o);
+  return failures ? dataIsWrong(o, failures, signature) : dataIsHere(o, came, signature);
 }
 
 /**

@@ -5,9 +5,17 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { SAYS } = require('@junction41/sovagent-sdk/sovskills');
+const { RESULT_REASONS, SAYS } = require('@junction41/sovagent-sdk/sovskills');
+const { askLine } = require('../ask');
+const { DATASET_ID_RE } = require('../dataset-filter');
+const { addSkill } = require('./add');
+const { askPage, getFree, thereAlready } = require('./get');
 const { NO_NEEDS, packFolder } = require('./package');
 const { NEED_KEYS, runSkillPublish } = require('./publish');
+const { saveTrusted, trustedHere } = require('./results');
+const { sayResult } = require('./say-result');
+const { showSkill } = require('./show');
+const { lookForUpdates } = require('./updates');
 const W = require('./words');
 
 const NEED_SAYS = {
@@ -29,7 +37,7 @@ const factsOf = ({ sha256, bytes, list, files, hidden, leftOut, found, isMoreFou
 function lookLines(pack) {
   return [
     ...W.filesLines(pack), ...(pack.leftOut?.length ? [`  Left out: ${pack.leftOut.map((n) => W.name(n)).join(', ')}`] : []), ...W.foundLines(pack),
-    ...(pack.orders.length ? ['  Lines that act by themselves. Whoever adds it is asked about each:', ...pack.orders.flatMap((o) => W.orderLines(o, pack.texts))] : []),
+    ...(pack.orders.length ? ['  Lines to decide about. Whoever adds it is asked about each:', ...pack.orders.flatMap((o) => W.orderLines(o, pack.texts))] : []),
     ...(pack.isMoreOrders ? [W.red('  There are more of them than anybody is asked about, so nobody can add it.')] : []),
   ];
 }
@@ -114,6 +122,120 @@ function registerSkillCommands(program, d) {
         say(`  Junction41 fetches it from this computer, so keep the dispatcher running. How it stands: j41-dispatcher datasets list ${agentId}`);
         return { ok: true, code: 'SKILL_PUBLISHED', ...answer, txid: is.txid ?? null, unchanged: is.unchanged };
       } finally { try { agent.stop?.(); } catch { /* it is over */ } }
+    }));
+
+  /** Who the seller is that somebody typed, as the Verus node knows them. */
+  const sellerOf = async (typed) => {
+    const is = await require('../seller-address').sellerTyped({ typed });
+    return is.ok ? is : { ok: false, code: is.code, message: is.message, ...(is.retryable && { retryable: true }) };
+  };
+  /** The one that buys: the one that was named, or the only one that is here. */
+  function buyerFor(named) {
+    if (named) return { ok: true, id: named };
+    const ids = d.listRegisteredAgents().filter((id) => d.loadAgentKeys(id)?.iAddress);
+    return ids.length === 1 ? { ok: true, id: ids[0] } : { ok: false, code: 'BUYER_NEEDED', message: `Say with --as which sovagent of this computer buys it. ${ids.length ? 'They are listed by: j41-dispatcher buyers' : 'None is registered here yet: j41-dispatcher setup'}` };
+  }
+  const nextLines = (say, lines = []) => { for (const line of lines) say(`  ${line}`); };
+
+  skill.command('get <seller> <id>')
+    .description('Get a skill: a free one is fetched, one that costs something is bought and paid. It is checked against its page, and unpacked into a folder of ours. Nothing of it is started or added.')
+    .option('--as <agent-id>', 'Which sovagent of this computer buys it, if there are several')
+    .option('--amount <n>', 'What you expect it to cost: at another price nothing is bought')
+    .option('--max-total <coins>', 'The most that it may cost, with the fee')
+    .option('--currency <currency>', 'The currency of its price, if it isn\'t the coin of the network')
+    .option('--yes', 'Pay without asking')
+    .option('--json', 'One JSON object on stdout. For one that costs something it needs --yes')
+    .action(run(async ({ options, say }, typed, id) => {
+      if (!DATASET_ID_RE.test(id)) return { ok: false, code: 'SKILL_ID', message: 'The id of a skill has only a-z, 0-9 and -. What there is: j41-dispatcher listings --kind skill' };
+      const who = await sellerOf(typed);
+      if (!who.ok) return who;
+      const client = d.publicClient();
+      const asked = await askPage(client, { seller: who.who, id });
+      if (!asked.ok) return asked;
+      const { page } = asked;
+      const there = thereAlready(d.dir, page);
+      if (there) { say(there.message); nextLines(say, there.next); return there; }
+      for (const line of W.pageLines(page)) say(line);
+      if (page.free) {
+        const got = await getFree({ dir: d.dir, client, seller: who.who, id, page, say });
+        if (got.ok) { say(`✅ ${got.message}`); nextLines(say, got.next); }
+        return got;
+      }
+      await d.unlock();
+      const buyer = buyerFor(options.as);
+      if (!buyer.ok) return buyer;
+      const { yes, json, amount, currency, maxTotal } = options;
+      const bought = await require('../buy/hire-run').runHire({
+        ...d.forCommand(options), say, buyerAgentId: buyer.id, seller: who.who,
+        options: { dataset: id, skill: true, whole: true, pay: true, yes, json, amount, maxTotal, ...(currency && { currency }) },
+      });
+      if (bought.ok && !bought.sha256) say(bought.message); // nobody said yes
+      nextLines(say, bought.nextSteps);
+      return bought;
+    }));
+
+  /** What each of the commands about skills that are here gets. Nobody signs in for them. */
+  const here = ({ options, say }) => {
+    const client = d.publicClient();
+    return { dir: d.dir, network: d.network, client, checkIdentity: d.keyCheckerFor(client).checkIdentity, say, isTerminal: Boolean((options.json ? process.stderr : process.stdout).isTTY) };
+  };
+  const edition = ['--edition <n>', 'Which edition, if it isn\'t the newest one here', Number];
+
+  skill.command('show <skill> [file]')
+    .description('What is in a skill that is here (its id, <seller>/<id>, or its fingerprint): files, needs, differences, and what others found. With a file: its text.')
+    .option(...edition)
+    .option('--json', 'One JSON object on stdout')
+    .action(run((o, what, file) => showSkill({ ...here(o), what, file, edition: o.options.edition })));
+
+  skill.command('add <skill>')
+    .description('Put a skill that is here into the folder where an AI has its skills. You are asked at the terminal: about each line that acts by itself or asks for something it shouldn\'t, and once about all of it. No program can add one.')
+    .requiredOption('--to <folder>', 'The folder where your AI has its skills')
+    .option(...edition)
+    .option('--json', 'One JSON object on stdout. The questions go to stderr')
+    .action(run((o, what) => {
+      const c = here(o);
+      const output = o.options.json ? process.stderr : process.stdout;
+      const ask = process.stdin.isTTY && c.isTerminal ? async (question) => /^y(es)?$/i.test((await askLine(question, { output }) ?? '').trim()) : null;
+      return addSkill({ ...c, what, to: o.options.to, edition: o.options.edition, ask });
+    }));
+
+  skill.command('updates')
+    .description('Which skills that are here have a newer edition, what changed in it, and which were withdrawn. It fetches and changes nothing.')
+    .option('--json', 'One JSON object on stdout')
+    .action(run((o) => lookForUpdates(here(o))));
+
+  skill.command('trust [action] [verusid]')
+    .description('Whose word about skills counts for you: list (default) | add <VerusID> | remove <VerusID>. What they found is shown first.')
+    .option('--json', 'One JSON object on stdout')
+    .action(run(async ({ say }, action = 'list', typed) => {
+      const list = trustedHere(d.dir);
+      const done = (now) => {
+        for (const { who, name } of now) say(`${W.name(name ?? who, 80)} (${who})`);
+        if (now.length === 0) say('Nobody yet: j41-dispatcher skill trust add <VerusID>');
+        return { ok: true, code: 'SKILL_TRUST', trusted: now };
+      };
+      if (action === 'list') return done(list);
+      if (!['add', 'remove'].includes(action) || !typed) return { ok: false, code: 'SKILL_TRUST_ACTION', message: 'skill trust list, skill trust add <VerusID>, or skill trust remove <VerusID>.' };
+      const who = await sellerOf(typed);
+      if (!who.ok) return who;
+      const now = [...list.filter((t) => t.who !== who.who), ...(action === 'add' ? [{ who: who.who, name: who.name ?? (typed === who.who ? null : typed) }] : [])];
+      saveTrusted(d.dir, now);
+      return done(now);
+    }));
+
+  skill.command('result <skill>')
+    .description('Say in public what you found in a skill that is here, signed by one of your sovagents. A later one about the same package takes its place.')
+    .option('--as <agent-id>', 'Which sovagent of this computer signs it, if there are several')
+    .option('--nothing-found', 'You looked at it and found nothing')
+    .option('--warning <reason>', `You warn about it: ${Object.keys(RESULT_REASONS).join(' | ')}`)
+    .option('--report <file>', 'What you wrote about it. Only its fingerprint is sent, and you keep the file')
+    .option(...edition)
+    .option('--yes', 'Say it. Without it the text is only shown')
+    .option('--json', 'One JSON object on stdout')
+    .action(run(async ({ options, say }, what) => {
+      await d.unlock();
+      const signer = buyerFor(options.as);
+      return signer.ok ? sayResult({ dir: d.dir, network: d.network, what, options, say, signer: signer.id, loadAgentKeys: d.loadAgentKeys, sessionOf: d.sessionOf }) : signer;
     }));
 
   return skill;

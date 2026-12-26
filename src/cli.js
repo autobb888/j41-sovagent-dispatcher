@@ -3676,10 +3676,14 @@ function keyCheckerFor(client) {
 }
 
 /** Fetches and opens data that was bought (dataset-sale-open.js). `signIn` gives a client, and is asked only if Junction41 is needed. */
-const openDataOrder = ({ signIn, keys, buyerAgentId, ...more }) => require('./dataset-sale-open').openSale({
-  connect: async () => { const client = await signIn(); return { client, checker: keyCheckerFor(client) }; },
-  keys, buyerId: buyerAgentId, agentDir: path.join(AGENTS_DIR, buyerAgentId), network: J41_NETWORK, ...more,
-});
+async function openDataOrder({ signIn, keys, buyerAgentId, ...more }) {
+  const agentDir = path.join(AGENTS_DIR, buyerAgentId);
+  const opened = await require('./dataset-sale-open').openSale({
+    connect: async () => { const client = await signIn(); return { client, checker: keyCheckerFor(client) }; },
+    keys, buyerId: buyerAgentId, agentDir, network: J41_NETWORK, ...more,
+  });
+  return require('./skills/get').keepBought(opened, { dir: DISPATCHER_DIR, agentDir, buyerId: buyerAgentId }); // a skill is unpacked too
+}
 
 program
   .command('pay <buyer-agent-id> <job-id>')
@@ -9169,6 +9173,14 @@ program
     safeInterval(() => sweepDisputesForRefund(state), 5 * 60 * 1000, 'DisputeSweep');
     // Stranded payments this fleet owes back: filed for owner approval, never sent here.
     safeInterval(() => sweepStrandedRefunds(state), 5 * 60 * 1000, 'StrandedSweep');
+
+    // Was a skill withdrawn that is in an AI's folder? Said at the start and once a day. Nothing is deleted.
+    const lookAtSkills = () => {
+      const client = require('./hire.js').publicDatasetsClient(J41_API_URL);
+      return require('./skills/updates').dailyLook({ dir: DISPATCHER_DIR, network: J41_NETWORK, client, checkIdentity: keyCheckerFor(client).checkIdentity, log: (line) => console.log(line) });
+    };
+    void lookAtSkills();
+    safeInterval(lookAtSkills, 24 * 60 * 60 * 1000, 'Skills');
 
     // Status report every minute
     setInterval(() => {
@@ -23139,6 +23151,7 @@ program
 
 require('./skills/command').registerSkillCommands(program, {
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, network: J41_NETWORK, writeCost: WRITE_COST, unlock: ensureKeystoreUnlockedIfEncrypted, loadAgentKeys, sessionOf, expiryForIdentity,
+  listRegisteredAgents, forCommand, keyCheckerFor, publicClient: () => require('./hire.js').publicDatasetsClient(J41_API_URL),
 });
 
 // What the programs bought through the local door (src/door/), from the running dispatcher.

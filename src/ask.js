@@ -2,9 +2,12 @@
 /** What a command asks whoever runs it. */
 const { createInterface } = require('node:readline');
 
-/** The line that somebody types. Null if nobody does: the input is closed, because there is no terminal, or by Ctrl-C or Ctrl-D. */
-async function askLine(question) {
-  const { stdin: input, stdout: output } = process;
+/**
+ * The line that somebody types. Null if nobody does: the input is closed, because there is no terminal, or by Ctrl-C or Ctrl-D.
+ * @param {{output?: object}} [o] - where the question goes, if stdout is for a program
+ */
+async function askLine(question, { output = process.stdout } = {}) {
+  const { stdin: input } = process;
   if (input.readableEnded) return null; // an earlier question read to its end, and readline would wait for ever
   const rl = createInterface({ input, output });
   try {
