@@ -3344,6 +3344,7 @@ program
   .option('--description-file <file>', TEXT_FILE)
   .option('--request-id <id>', 'Your own number for this hire, up to 200 characters. The same command with it again makes no second hire and no second payment')
   .option('--max-total <n>', 'The most that this may cost, with Junction41\'s fee. Above it nothing is ordered')
+  .option('--terms <fingerprint>', 'Order only on these terms: `terms.sha256` of an earlier answer, or of the listing at Junction41. On other ones nothing is ordered')
   .option('--sovguard', 'SovGuard reads the messages and files of this hire and looks for tricks. Without it: as the listing says, and off unless that says yes. Not for data, and not for a sealed hire: there j41-dispatcher sovguard says it')
   .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
   .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])

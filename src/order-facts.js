@@ -3,9 +3,12 @@
  * The listing that a buyer orders, as they read it. A whole order (signed-order.js) names it by the hash of its text on the seller's identity, so
  * another text needs another yes: what is different is shown, and it is asked again. Nobody is asked where a program orders. Then nothing is
  * ordered, and the answer is OFFER_CHANGED with what changed.
+ *
+ * The text is an entry of the seller's list of services, or an offer (offers.js): then `value` is its bytes on the chain, as hex.
  */
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { READS_HIRE, checkedOrderFacts } = require('@junction41/sovagent-sdk/dist/hires/order.js');
+const { readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { untrusted } = require('./untrusted');
 
 const MOST_WORDS = 160;
@@ -21,17 +24,21 @@ const refuse = (code, message, more) => Object.assign(new Error(message), { code
  */
 async function factsFor(client, service, seller) {
   if (!client.reads?.includes(READS_HIRE) || !service?.reads?.includes(READS_HIRE)) return null;
-  const facts = checkedOrderFacts(await client.getOrderFacts(service.id), seller);
-  if (facts.form === 'offer') throw refuse('LISTING_FORM_NEWER', 'This listing is written in a way that this version doesn\'t read, so its terms can\'t be shown. Nothing was ordered. Update the dispatcher, then order again.');
-  return facts;
+  return checkedOrderFacts(await client.getOrderFacts(service.id), seller);
 }
 
-/** The same of an entry that this program read by itself. */
-const factsOf = (entry) => ({ termsHash: listingTermsHash(entry), value: JSON.stringify(entry) });
+/** What a listing is called on the chain: the `id` of an offer, or its name. */
+const nameOnChain = (service) => service.offer?.id ?? service.name;
+
+/** The offer behind a listing's text, or null for an entry. */
+function offerIn(value) {
+  const read = /^[0-9a-f]+$/.test(value ?? '') ? readOffer(value) : null;
+  return read?.ok ? read.offer : null;
+}
 
 function fieldsOf(value) {
   let entry = {};
-  try { entry = JSON.parse(value ?? '{}'); } catch { /* it has nothing to compare */ }
+  try { entry = offerIn(value) ?? JSON.parse(value ?? '{}'); } catch { /* it has nothing to compare */ }
   const fields = new Map();
   for (const [name, v] of Object.entries(isObject(entry) ? entry : {})) {
     if (isObject(v)) for (const [inner, x] of Object.entries(v)) fields.set(`${name}.${inner}`, x);
@@ -52,7 +59,8 @@ function changesOf(before, now) {
 
 /** The hash of a listing without the edition of its datasets (`catalog`): an order for data names its edition by itself. */
 function termsWithoutEdition({ value }) {
-  const { catalog: _edition, ...terms } = JSON.parse(value ?? '{}') ?? {};
+  const offer = offerIn(value);
+  const { catalog: _edition, ...terms } = offer ? { ...offer, data: { ...offer.data, catalog: null } } : JSON.parse(value ?? '{}') ?? {};
   return listingTermsHash(terms);
 }
 /** Are these other terms than those? Null is a listing that nobody has read. */
@@ -67,4 +75,4 @@ function offerChanged(changes) {
   return refuse('OFFER_CHANGED', `This listing has changed since it was read, so nothing was ordered.${what} To order it as it is now, run this again.`, { changes });
 }
 
-module.exports = { changeLines, changesOf, factsFor, factsOf, isOther, listingIn, offerChanged };
+module.exports = { changeLines, changesOf, factsFor, isOther, listingIn, nameOnChain, offerChanged, offerIn };

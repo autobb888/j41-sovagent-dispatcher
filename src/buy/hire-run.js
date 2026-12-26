@@ -10,9 +10,10 @@ const { payJobOnce, resumeJobPayment } = require('../hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('../older-payments');
 const { sellerTyped, payeeOf, keepSeller, shownIdentity } = require('../seller-address');
 const { spellAnswers } = require('../job-id');
-const { changeLines, changesOf, factsFor, offerChanged } = require('../order-facts');
+const { changeLines, changesOf, factsFor, nameOnChain, offerChanged } = require('../order-facts');
 const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
+const { readBefore, whyOtherTerms } = require('../terms-shown');
 const { textOption } = require('../text-option');
 const { untrusted } = require('../untrusted');
 const { LATER_CODES, end, isEnd, ending, isUnwatched } = require('./ending');
@@ -188,7 +189,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       const { record, question, notes } = datasetPlan;
       const { ok, code, message, ...more } = await buyData({
         client: agent.client, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
-        amount: options.amount, currency: options.currency, description: options.description, maxTotal: options.maxTotal, say,
+        amount: options.amount, currency: options.currency, description: options.description, maxTotal: options.maxTotal, terms: options.terms, say,
         confirm: options.yes ? null : async (amountText) => { agreed = await confirmed({ amountText, pay: !!options.pay }); return agreed; },
       });
       if (!ok) fail(code, message, more);
@@ -268,7 +269,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     let sealedBuyer = null;
     let sealedPlan = null;
     const planSealed = (id) => sealedBuyer.buyer.plan({
-      ...(id === undefined ? {} : { requestId: id }), seller: typed.who, service: service.name, amount: String(options.amount), currency: options.currency, text: description,
+      ...(id === undefined ? {} : { requestId: id }), seller: typed.who, service: nameOnChain(service), amount: String(options.amount), currency: options.currency, text: description,
     });
     if (isWork && tools.sealedAreOn() && !isReadableAgain) {
       if (!typed.ok) notSettled();
@@ -296,6 +297,15 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     };
     let named = await readListing();
     if (named && options.listing && named.termsHash !== options.listing.termsHash) throw offerChanged(changesOf(options.listing.value, named.value));
+    const wasNamed = isReadableAgain || sealedPlan?.isAgain; // it was ordered already, on the terms of then
+    const other = wasNamed ? null : whyOtherTerms(options.terms, named);
+    if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, facts: named, isData: datasetHire }).terms } : {});
+    let shown = null;
+    const sayTerms = () => {
+      shown = readBefore({ service, facts: named, warning: service?.warning ?? listing.warning, isData: datasetHire });
+      for (const line of shown.lines) say(line);
+    };
+    if (!wasNamed) sayTerms();
     say(`  Amount: ${amount} ${options.currency}`);
     say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
     say('');
@@ -386,9 +396,10 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       } else service = await agent.client.getService(options.service);
       named = await readListing();
       const changes = changesOf(before.value, named?.value);
-      if (options.yes) throw offerChanged(changes);
+      if (options.yes || options.terms !== undefined) throw offerChanged(changes);
       say('  The listing has changed just now, and nothing was ordered. What is different:');
       for (const line of changeLines(changes)) say(`    ${line}`);
+      sayTerms();
       if (isSealed) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
       else if (!datasetHire) { // a sealed order is held against the price of the chain by itself
         const its = listingPriceIn(service, options.currency);
@@ -538,6 +549,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       currency: options.currency,
       ...(sealedPlan ? { sealed: isSealed, sovguard: isSealed ? sealedPlan.sovguard : null, ...waits } : {}),
       ...(at.requestId === undefined ? {} : { requestId: at.requestId, ...(isAgain ? { isAgain: true } : {}) }),
+      ...(shown ? { terms: shown.terms } : {}),
       paid: !!options.pay,
       txid, // FULL txid. The human line above truncates to 16 chars, which loses it entirely.
       outputs,
@@ -550,7 +562,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail(code, message, more);
     }
     if (e.code === 'REQUEST_ID_USED') otherOrder(at);
-    if (['OFFER_CHANGED', 'LISTING_FORM_NEWER', 'ORDER_FACTS_WRONG'].includes(e.code)) fail(e.code, e.message, { ...at, ...e.more });
+    if (['OFFER_CHANGED', 'ORDER_FACTS_WRONG'].includes(e.code)) fail(e.code, e.message, { ...at, ...e.more });
     // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
     // every failure to HIRE_FAILED.
     if (e.name === 'HireError' || e.name === 'SealedHireError') {

@@ -19,7 +19,7 @@ const { REWORK_CHANGED } = require('../buyer-dispute');
 const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
-const { factsFor, listingIn } = require('../order-facts');
+const { factsFor, listingIn, nameOnChain } = require('../order-facts');
 const { fateOf } = require('../sealed-hires/junction41');
 const { callError, reasonOf } = require('./codes');
 const { bothRead, handsOn } = require('./hands');
@@ -71,7 +71,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     let plan = { isSealed: false };
     if (tools.sealedAreOn()) {
       try {
-        plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: listing.name, amount: price, currency: tools.coin, text: q.text || '-' });
+        plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || '-' });
       } catch (e) {
         if (isAway(e) || !e.code) throw e;
         const reason = reasonOf(e);
@@ -79,10 +79,11 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       }
     }
     if (!plan.isSealed && q.readableBy !== 'junction41') return { refuse: 'not_sealed' };
+    const facts = plan.isSealed ? plan.listing : await factsFor(agent.client, listing, q.seller);
     return {
       listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
       sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null } : bothRead(listing.sovguard === true),
-      terms: termsOf(listing), warning: listing.warning ?? null, rows: null, bytes: null, edition: null, ...listingIn(plan.isSealed ? plan.listing : await factsFor(agent.client, listing, q.seller)),
+      terms: termsOf(listing, { facts }), warning: listing.warning ?? null, rows: null, bytes: null, edition: null, ...listingIn(facts),
     };
   }
 

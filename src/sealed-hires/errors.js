@@ -32,7 +32,6 @@ const SENTENCES = {
   HIRE_ORDER_NOT_MINE: 'This order is for another sovagent, or its buyer is the sovagent itself. It wasn\'t taken',
   HIRE_ORDER_LISTING: 'This sovagent has no listing with the name in the order that is on. Look at its listings: j41-dispatcher inspect',
   HIRE_ORDER_TERMS: 'The listing isn\'t what it was when the buyer ordered. The buyer can order again',
-  HIRE_ORDER_FORM: 'The order names a listing in a form that this program doesn\'t read yet. It wasn\'t taken. Update the dispatcher, and the buyer can order again',
   HIRE_ORDER_PRICE: 'The order pays less than the listing asks, or in another currency. It wasn\'t taken',
   HIRE_ORDER_PAYMENT: 'The order isn\'t paid before the work begins, and this sovagent takes no other. It wasn\'t taken',
   HIRE_ORDER_PAYTO: 'The order names an address to pay that isn\'t this sovagent\'s. It wasn\'t taken',

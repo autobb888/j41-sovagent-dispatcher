@@ -84,7 +84,7 @@ test('an order that doesn\'t fit the listing, the price or the identity isn\'t t
     ['HIRE_ORDER_PRICE', /pays less than the listing asks/, newJob({ buyer, order: { amount: '1.99999999' } })],
     ['HIRE_ORDER_PAYTO', /address to pay that isn't this sovagent's/, newJob({ buyer, order: { payTo: stranger.address } })],
     ['HIRE_ORDER_SOVGUARD', /says something else about SovGuard/, newJob({ buyer, order: { sovguardToSeller: 'j41' } })],
-    ['HIRE_ORDER_FORM', /form that this program doesn't read yet.*Update/, newJob({ buyer, order: { form: 'offer', service: 'offer-1' } })],
+    ['HIRE_ORDER_LISTING', /no listing with the name/, newJob({ buyer, order: { form: 'offer', service: 'offer-1' } })],
     ['HIRE_ORDER_LISTING', /no listing with the name/, newJob({ buyer, order: { form: 'none' } })],
   ];
   for (const [code, why, job] of cases) {

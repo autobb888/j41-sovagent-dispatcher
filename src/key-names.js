@@ -97,6 +97,12 @@ function labelOf(address, network) {
 /** Whether the identity offers the jailbox. That key has no new name, so on mainnet nobody has it. */
 const offersJailbox = (cmm, network) => network === 'verustest' && [VDXF_KEYS.workspace.capability, PARENT_KEYS.workspace].some((address) => Boolean(cmm[address]));
 
+/** Keys that offers have replaced. What stood in the second and third was written by older setups without a question, and is nobody's promise. */
+const REPLACED = ['agent.services', 'terms.dispute', 'terms.policy'];
+
+/** Has this seller moved to offers (offers.js)? Once `listing.since` was written they have, also where the last update left it out. */
+const hasMoved = (identityData) => Boolean(identityData?.content) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
+
 module.exports = {
-  FEATURE, addressesOf, hasNewNames, holdsOne, inNamesOf, isRepeated, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
+  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isRepeated, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
 };

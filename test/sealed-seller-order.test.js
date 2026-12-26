@@ -53,8 +53,8 @@ const LINES = [
   ['that the data may train a model', { dataTerms: { allowTraining: true } }, 'HIRE_ORDER_DATA'],
   ['that the data is kept', { dataTerms: { retention: '30-days' } }, 'HIRE_ORDER_DATA'],
   ['in the newer line: other terms than the listing has now', { form: 'entry', termsHash: 'b'.repeat(64) }, 'HIRE_ORDER_TERMS'],
-  ['in the newer line: a listing in the form that comes later', { form: 'offer', service: 'offer-1' }, 'HIRE_ORDER_FORM'],
-  ['in the newer line: no listing on the chain, and there is one', { form: 'none', termsHash: null }, 'HIRE_ORDER_TERMS'],
+  ['in the newer line: an offer, and this sovagent has none', { form: 'offer', service: 'offer-1' }, 'HIRE_ORDER_LISTING'],
+  ['in the newer line: no listing on the chain, and there is one', { form: 'none', termsHash: null }, 'HIRE_ORDER_LISTING'],
 ];
 for (const [what, line, code] of LINES) {
   test(`refused: ${what} (${code})`, async (t) => {
