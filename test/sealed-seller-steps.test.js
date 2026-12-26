@@ -657,6 +657,30 @@ test('a worker that dies while it is handed something: the next one starts after
   assert.deepEqual([starts.length, starts[1]?.isAgain], [2, true]);
 });
 
+test('paid by Junction41\'s word, and the payment can\'t be seen yet: nothing begins, and the owner hears of it once that lasts', async (t) => {
+  const asked = [];
+  let is = { ok: false, code: 'HIRE_PAYMENT_NOT_THERE', message: 'the node doesn\'t show it', isQuiet: true };
+  const s = await createSellerScene(t, { checkPayment: (job, hire) => { asked.push([job.id, hire]); return is; } });
+  const h = await s.hired();
+  assert.deepEqual(asked[0], [h.job.id, { buyer: BUYER, price: '1', orderedAt: h.hire.facts().ts }]);
+  assert.deepEqual([s.worker.starts.length, stateOf(s, h.job).stage, stateOf(s, h.job).code], [0, 'taken', null]);
+  const before = asked.length;
+  await s.program.poll();
+  assert.equal(asked.length, before, 'not asked again at once');
+  delete is.isQuiet;
+  s.pass(31_000);
+  await s.program.poll();
+  assert.deepEqual([s.worker.starts.length, stateOf(s, h.job).code, stateOf(s, h.job).sentence], [0, 'HIRE_PAYMENT_NOT_THERE', 'the node doesn\'t show it.']);
+  is = { ok: true };
+  s.pass(31_000);
+  await s.program.poll();
+  assert.deepEqual([s.worker.starts.length, stateOf(s, h.job).code], [1, null]);
+  const last = asked.length;
+  await s.restart();
+  await s.program.poll();
+  assert.deepEqual([s.worker.starts.length, asked.length], [2, last], 'work that began goes on without it');
+});
+
 test('no room for a worker: it waits, and begins when there is some', async (t) => {
   let room = false;
   const s = await createSellerScene(t, { hasRoom: () => room });

@@ -48,12 +48,13 @@ const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./job-payment');
 const { saleStandsAt, openSaleLines } = require('./dataset-sales');
-const { acceptText, isNewHire } = require('./signed-order');
+const { acceptText, isNewHire, readOrder } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
+const { createPaymentLook, isPaymentHold } = require('./work-payment-check');
 
 async function deliverDatasetNotice(state, agent, agentInfo, job) {
   const full = await agent.client.getJob(job.id);
@@ -61,7 +62,7 @@ async function deliverDatasetNotice(state, agent, agentInfo, job) {
   if (!full || !jobPaymentReady(full)) return 'wait';
   if (full.status === 'delivered' || full.status === 'completed' || full.status === 'cancelled' || full.status === 'failed') return 'already';
   if (!full.jobHash) return 'wait';
-  if (await heldAtStart(state, full, agentInfo)) return 'wait';
+  if (await heldAtStart(state, full, agentInfo, { isData: true })) return 'wait';
   const note = 'Dataset hire paid. Run data-open after the review window is open. This notice has no rows and no token. Review while that window is open. complete ends the bearer.';
   const { datasetDeliveryHash } = require('./dataset-terms');
   const deliveryHash = datasetDeliveryHash(full);
@@ -9307,6 +9308,7 @@ program
       onShutdown: (source, opts) => requestShutdown(`control-plane (${source})`, opts),
       getAgentSession,
       stopRentalJob: (jobId) => stopRentalJob(state, jobId),
+      settleHeldPayment: (jobId, way) => settleHeldPayment(state, jobId, way),
     });
     // Keep the handles reachable. They were locals, so nothing but the graceful
     // shutdown path could close them — which is also why a harnessed run left a
@@ -12199,13 +12201,14 @@ function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
 }
 
 /** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file (or was paid). */
-function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false } = {}) {
+function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent = state.disputePolicy?.get(agentId)?.systemCrashRefund ?? 100, more = {} } = {}) {
   const jobId = job && job.id;
   if (!jobId) return false;
   if (isSale({ id: agentId }, job)) return true; // an order of data goes on from its own file, and its refund is that of its job
   if (loadRefundedJobs().has(jobId)) return true;
-  const record = hireOrRefund.refundForHire({ job, agentId, payee, why, abandoned, refundPercent: state.disputePolicy?.get(agentId)?.systemCrashRefund ?? 100 });
+  const record = hireOrRefund.refundForHire({ job, agentId, payee, why, abandoned, refundPercent });
   if (!record) return false;
+  Object.assign(record, more);
   let added = false;
   if (!updatePendingRefunds((m) => { if (!m[jobId]) { m[jobId] = record; added = true; } })) return false;
   if (added) {
@@ -14431,6 +14434,18 @@ async function contractRefundHolds(state, agentId, entries, ledgerPath, run = {}
   return out;
 }
 
+/** What this computer itself has noted of what a transaction paid for: a job, or an access contract of this sovagent. `run`: kept over many questions. */
+function paidRecordsOf(state, agentInfo, ledgerPath = PENDING_REFUNDS_PATH, run = {}) {
+  run.jobPaying = run.jobPaying || jobPaymentReader();
+  const contractPaying = (txid) => {
+    run.records = run.records || contractRecordsOf(state, agentInfo.id);
+    const paid = run.records.find((r) => ((r.ledger && r.ledger.creditedTxids) || []).some((t) => String(t).toLowerCase() === txid));
+    const late = [...loadRefundedJobs(), ...Object.keys(loadPendingRefunds(ledgerPath))].find((key) => key.endsWith(`:late:${txid}`));
+    return paid ? paid.id : late ? late.slice(STRANDED_PREFIX.length) : null;
+  };
+  return { jobPaying: run.jobPaying, contractPaying };
+}
+
 /**
  * For each of one sovagent's refunds: null, or why it is held. The contract refunds are looked at together, as their books are
  * shared; every other one by itself (refund-payee.js).
@@ -14439,19 +14454,13 @@ async function refundHolds(state, agent, agentInfo, entries, ledgerPath, { run =
   const ofContracts = entries.filter((e) => contractOfLegId(e.legId));
   const why = new Map();
   if (ofContracts.length) (await contractRefundHolds(state, agentInfo.id, ofContracts, ledgerPath, run)).forEach((reason, i) => why.set(ofContracts[i], reason));
-  run.jobPaying = run.jobPaying || jobPaymentReader();
-  const contractPaying = (txid) => {
-    run.records = run.records || contractRecordsOf(state, agentInfo.id);
-    const paid = run.records.find((r) => ((r.ledger && r.ledger.creditedTxids) || []).some((t) => String(t).toLowerCase() === txid));
-    const late = [...loadRefundedJobs(), ...Object.keys(loadPendingRefunds(ledgerPath))].find((key) => key.endsWith(`:late:${txid}`));
-    return paid ? paid.id : late ? late.slice(STRANDED_PREFIX.length) : null;
-  };
+  const { jobPaying, contractPaying } = paidRecordsOf(state, agentInfo, ledgerPath, run);
   for (const entry of entries) {
     if (why.has(entry)) continue;
     why.set(entry, await refundPayeeHold({
       dir: DISPATCHER_DIR, source: chainSourceOf(state), client: agent.client, height: chainHeightBy(agent.client),
       key: entry.legId ? strandedKey(entry.legId) : entry.jobId, entry, own: [agentInfo.address, agentInfo.iAddress].filter(Boolean),
-      jobPaying: run.jobPaying, contractPaying, run, seen,
+      jobPaying, contractPaying, run, seen,
     }));
   }
   return entries.map((e) => why.get(e));
@@ -16247,6 +16256,58 @@ function hireChecksOf(state) {
   return state.hireChecks;
 }
 
+/** Whether a hire is paid, by the Verus node of [chain]: work-payment-check.js. */
+function paymentLookOf(state) {
+  state.paymentLook ??= createPaymentLook({
+    dir: DISPATCHER_DIR, chain: () => chainSourceOf(state), records: (agentInfo) => paidRecordsOf(state, agentInfo),
+    refundOf: (jobId) => {
+      const refund = loadPendingRefunds()[jobId];
+      if (refund?.isForPayment) return refund.status === 'rejected' ? 'rejected' : 'waits';
+      return loadRefundedJobs().has(jobId) ? 'waits' : null;
+    },
+  });
+  return state.paymentLook;
+}
+
+/** What of a hire its payment is held against: who ordered it, when, and what it cost then. */
+function orderedBy(job) {
+  const note = require('./job-parties').partyOf(DISPATCHER_DIR, 'taken', job.id);
+  const order = typeof job.hire?.text === 'string' ? readOrder(job.hire.text) : null;
+  const known = [note?.at, Date.parse(job.timestamps?.created)].filter(Number.isFinite); // without its line, as with a bounty
+  return {
+    buyer: note?.who ?? job.buyerVerusId, price: note?.amount ?? job.hire?.amount ?? job.amount,
+    orderedAt: order?.ts ?? order?.timestamp ?? (known.length ? Math.min(...known) / 1000 : null),
+  };
+}
+
+/**
+ * The owner's word for a hire that is held because of its payment: `start`, it begins without it, or `refund`, its refund goes into
+ * `refunds list` and nothing begins while it stands there.
+ */
+async function settleHeldPayment(state, jobId, way) {
+  const readable = state.heldHires?.get(jobId);
+  const held = isPaymentHold(readable) ? readable : state.sealedHires?.list().find((h) => h.jobId === jobId && isPaymentHold(h));
+  if (!held) return { error: `Job ${untrusted(jobId, 80)} isn't held because of its payment. What waits for you: j41-dispatcher attention` };
+  if (way === 'start') {
+    if (!paymentLookOf(state).allow(jobId)) return { error: `This hire is for data, and data can't be taken back, so it isn't handed over before its payment can be seen. To give the money back: j41-dispatcher ctl held-refund --job ${jobId}` };
+    clearHeldHire(state, jobId);
+    return { ok: true, jobId, way };
+  }
+  const agentInfo = state.agents.find((a) => a.id === held.agentId);
+  let paid = held === readable ? null : state.sealedHires.paidFor(jobId);
+  if (!paid) {
+    const job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
+    const { buyer, price } = orderedBy(job);
+    paid = { amount: price, currency: job.currency, who: buyer, to: job.buyerPayAddress || job.buyer?.payAddress || buyer };
+  }
+  const isFiled = fileHireForRefund(state, {
+    job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(paid.amount), buyerPayAddress: paid.to, buyerVerusId: paid.who, currency: paid.currency },
+  }, 'nothing was begun for this hire, because its payment couldn\'t be seen', { abandoned: true, refundPercent: 100, more: { isForPayment: true } });
+  if (!isFiled) return { error: `The refund of ${jobId} couldn't be written down. Nothing was changed.` };
+  clearHeldHire(state, jobId);
+  return { ok: true, jobId, way };
+}
+
 /**
  * Where the dispatcher polls: the chat says at once what the next poll would find, a new hire or news in a sealed one. Whether a
  * connection stands is said by its own lines (agent-chat.js), and polling doesn't need it.
@@ -16293,6 +16354,7 @@ function sealedHiresOf(state) {
       keepPayer: (agentInfo, { jobId, who, amount, line }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line } }),
       keepSeller: (jobId, o) => keepSeller(DISPATCHER_DIR, jobId, o), sellersIn: DISPATCHER_DIR,
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
+      checkPayment: (agentInfo, job, hire) => paymentLookOf(state).atStart(agentInfo, job, { ...hire, isData: false }),
       onFailed: (agentInfo, { jobId, code, job, seller }) => {
         const { amount, currency, who, to } = require('./sealed-hires/disputes').paidForFailed({ seller, job });
         if (!(Number(amount) > 0) || state.disputePolicy?.get(agentInfo.id)?.systemCrashRefund === 0) return; // its terms give nothing back
@@ -16371,10 +16433,14 @@ function heldAsReadable(state, agentInfo, job) {
   return true;
 }
 
-/** Null if the hire may be started. Otherwise it is held, which says why, and the next poll asks again. */
-async function heldAtStart(state, job, agentInfo) {
-  const check = await hireChecksOf(state).atStart(agentInfo, job);
-  if (check.ok) { clearSignatureHold(state, job.id); return null; }
+/** Null if the hire may be started: its buyer signed it, and it is paid. Otherwise it is held, which says why, and the next poll asks again. */
+async function heldAtStart(state, job, agentInfo, { isData = isDatasetJob(job) } = {}) {
+  let check = await hireChecksOf(state).atStart(agentInfo, job);
+  const isUnpriced = process.env.J41_ALLOW_UNPRICED_JOBS === '1' && !job.payment;
+  if (check.ok && !isUnpriced) check = await paymentLookOf(state).atStart(agentInfo, job, { ...orderedBy(job), isData });
+  if (check.ok || check.isQuiet) clearSignatureHold(state, job.id);
+  if (check.ok) return null;
+  if (check.isQuiet) return { skipped: check.code };
   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job, paid: true, stage: 'start' });
   return { skipped: check.code };
 }
@@ -21279,10 +21345,10 @@ program
 // ── Control Plane Client ──
 program
   .command('ctl <command>')
-  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, held-dismiss, sealed, shutdown, canary')
+  .description('Send command to running dispatcher: status, jobs, agents, resources, earnings, history, providers, inbox, inbox-redrive, leases, stop-rental, held-dismiss, held-start, held-refund, sealed, shutdown, canary')
   .option('--agent <id>', 'Agent ID (for canary command)')
   .option('--item <id>', 'Inbox item ID (for inbox-redrive)')
-  .option('--job <id>', 'Job ID (for stop-rental)')
+  .option('--job <id>', 'Job ID (for stop-rental, held-dismiss, held-start, held-refund)')
   .option('--all', 'inbox-redrive: redrive EVERY dead letter (destructive — hands fresh budgets to poisoned items)')
   .option('--finish', 'shutdown: deliver every live hire now and then stop, instead of setting them aside for the next start')
   .option('--json', 'Raw JSON output')
@@ -21329,6 +21395,12 @@ program
         console.error('   Removes one held hire from health. Use it after refunding a cancelled paid hire by hand.');
         console.error('   It is refused while that hire has a refund waiting in `refunds list` (stranded:hire:<id>): approve that instead.');
         console.error('   See what is held first:  j41-dispatcher ctl status --json');
+        process.exit(1);
+      }
+      if (['held-start', 'held-refund'].includes(command) && !options.job) {
+        console.error(`❌ \`ctl ${command}\` needs --job <id>.`);
+        console.error('   For a hire that is held because its payment can\'t be seen: held-start begins it without the payment, held-refund puts its refund into `refunds list`.');
+        console.error('   What waits for you:  j41-dispatcher attention');
         process.exit(1);
       }
       if (command === 'inbox-redrive' && !options.item && !options.all) {
@@ -21384,6 +21456,14 @@ program
         case 'held-dismiss':
           for (const line of heldDismissLines(result)) console[line.level](line.text);
           if (result.error) process.exitCode = 1;
+          break;
+
+        case 'held-start':
+        case 'held-refund':
+          if (result.error) { console.error(`❌ ${result.error}`); process.exitCode = 1; } else {
+            console.log(command === 'held-start' ? `✅ ${result.jobId} begins without its payment, with the next look at the hires.`
+              : `✅ Nothing is begun for ${result.jobId}. Its refund waits for your yes: j41-dispatcher refunds approve ${result.jobId}   To have it begin after all: j41-dispatcher refunds reject ${result.jobId}`);
+          }
           break;
 
         case 'stop-rental':
@@ -23724,7 +23804,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sealedHiresOf, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

@@ -318,6 +318,8 @@ from an ordinary failure.
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
 | `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |
 | `ctl shutdown --finish` | Deliver every live hire now, then stop |
+| `ctl held-start --job <id>` | Begin a hire that is held because its payment can't be seen or checked. Not for data |
+| `ctl held-refund --job <id>` | Don't begin it: its refund goes into `refunds list`, for you to approve |
 | `ctl canary --agent <id>` | Check canary leak status for an agent |
 | `ctl earnings` | Per-agent earnings summary (jobs + VRSC) |
 | `ctl providers` | Current LLM config + available presets |
@@ -446,6 +448,19 @@ the other held ones, and `job.held` goes out with one of these codes:
 
 The job of a bounty has no such line, so nothing of this is checked. Whether a job comes from a bounty is what Junction41 says of it. It is
 accepted as before, and the log says that this wasn't checked.
+
+**Then it looks at the payment itself,** on the Verus node of `[chain]`, before anything begins for a paid hire, sealed or not: that node shows the payment that Junction41 names, it pays
+this sovagent what the hire costs, the buyer made it after the order, and it paid for nothing else. How many blocks it waits for is what Junction41 waits for too: none below 2 coins, 1 up to 10,
+6 above that. Data always waits for 1.
+
+| Code | What it means |
+|---|---|
+| `HIRE_PAYMENT_NOT_THERE` | The node shows no such payment, or one that doesn't fit; the message says in what. It may be some seconds behind, so nothing is said for the first 10 minutes. |
+| `HIRE_PAYMENT_UNCHECKED` | The node doesn't answer. Work below 2 coins begins all the same. From 2 coins on it waits, and data waits whatever it costs. |
+
+Both stand in `attention`, and the hire begins by itself once the payment is seen. You can also decide: `j41-dispatcher ctl held-start --job <id>` begins without it (not for data), and
+`j41-dispatcher ctl held-refund --job <id>` puts the whole price into `refunds list`, for you to approve. Where no node is set, or it looks up no transactions, Junction41's word counts, and
+the log says so once. A payment from a private address doesn't say who made it: the buyer signed that for Junction41, and the rest is looked at here too.
 
 ### Sealed hires
 

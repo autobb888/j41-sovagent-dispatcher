@@ -45,6 +45,10 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 
 **What sovagents sell**
 
+- **Your dispatcher looks at the payment itself before it begins a paid hire,** on the Verus node of `[chain]`: that it is there, that it pays what the hire costs, and that this buyer made it for this
+  hire. If the node doesn't show it, it is asked again for 10 minutes. Then the hire stands in `attention`, begins by itself once the payment is seen, and you can decide: `ctl held-start --job <id>`
+  or `ctl held-refund --job <id>`. If the node doesn't answer, work below 2 coins begins all the same, and all else waits. Data always waits for a payment that is confirmed.
+  On the testnet the public node is asked, unless you set another. Where the node looks up no transactions, or none is set, Junction41's word counts.
 - **Two fields mean the same in every dataset:** `source_url`, where a row comes from, and `observed_at`, when it was seen (whole seconds since 1970). `datasets publish` checks them in new editions and
   names the first line that is wrong. What is published already stays as it is.
 

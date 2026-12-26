@@ -28,6 +28,7 @@ const { endWork } = require('./worker-end');
 const FIRST_WAIT_MS = 60_000;
 const LONGEST_WAIT_MS = 30 * 60_000;
 const ASK_AGAIN_MS = 5 * 60_000;
+const PAY_AGAIN_MS = 30_000;
 const DAY_MS = 24 * 3600 * 1000;
 /** So many workers may end without the work of a round. What stopped three of them stops the next one too. */
 const TRIES = 3;
@@ -62,6 +63,8 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {(job: object) => Promise<{ok: boolean, code?: string, message?: string, laterMs?: number}>} o.checkBuyer - the buyer's signature under
  *   the line, at both sources (hire-signature.js)
  * @param {(job: object, line: object) => Promise<{code: string, message: string}|null>} o.rules - today's rules for a hire
+ * @param {(job: object, hire: {buyer: string, price: string, orderedAt: number}) => Promise<{ok: boolean, code?: string, message?: string, isQuiet?: boolean}>} o.checkPayment -
+ *   before the work begins: is the hire paid, by the Verus node?
  * @param {() => boolean} o.hasRoom - may one more worker start now?
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<{message: Function, step: Function, stop: Function}>} o.startWork - see desk.js
@@ -71,7 +74,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
-  sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false,
+  sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false,
   takesOrders = () => true, onFailed = () => {}, goesOnAfterFailing = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now,
 }) {
   const { me } = sealed;
@@ -88,7 +91,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, laters: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, job: null, line: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, laters: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, payAt: 0, job: null, line: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -193,6 +196,16 @@ function createSeller({
 
   // ── a hire that is here ─────────────────────────────────────────────────────
 
+  /** False: it may be there in a moment, and is looked for again. Once the owner has to see it, it is thrown. */
+  async function isPaid(s, hire, job) {
+    const { from, amount, ts } = hire.facts();
+    const is = await checkPayment(job, { buyer: from, price: amount, orderedAt: ts });
+    s.payAt = is.ok ? 0 : now() + PAY_AGAIN_MS;
+    if (is.ok) return true;
+    if (!is.isQuiet) throw new HireError(is.code, { sentence: is.message, laterMs: PAY_AGAIN_MS });
+    return false;
+  }
+
   /**
    * The round of work that is due, or null: the first one when it is paid, and another one each time the buyer sent the work back
    * (their signed message names the delivery) or agreed to a rework (their VerusID signed it, and it costs what was offered).
@@ -216,7 +229,7 @@ function createSeller({
       return next(`rework ${kept.reworkAccepted.no}`);
     }
     if (!jobPaymentReady(job)) return null;
-    if (round.no === 0) return next('paid');
+    if (round.no === 0) return await isPaid(s, hire, job) ? next('paid') : null;
     if (kept.delivery?.round !== round.no) return round;
     if (Object.hasOwn(kept.rejections ?? {}, kept.delivery.hash)) return next(`rejected ${kept.delivery.commit}`);
     if (kept.delivery.at >= s.viewAt) return null; // it went out after Junction41 was asked
@@ -379,9 +392,10 @@ function createSeller({
     const isDecided = said !== s.said;
     s.said = said;
     const mark = markOf(s.job);
-    const isDue = isForced || isDecided || mark !== s.mark || isAtEnd(s) || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || s.stage === 'queued' || (s.stage === 'failed' && goesOnAfterFailing(s.jobId));
+    const isDue = isForced || isDecided || mark !== s.mark || isAtEnd(s) || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || (s.payAt > 0 && s.payAt <= now()) || s.stage === 'queued' || (s.stage === 'failed' && goesOnAfterFailing(s.jobId));
     if (!isDue || (s.until > now() && !isForced && !isDecided && mark === s.mark)) return;
     const { laters } = s;
+    s.payAt = 0;
     try {
       s.viewAt = now();
       const job = await sealed.junction41().job(s.jobId);

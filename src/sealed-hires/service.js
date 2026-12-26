@@ -11,6 +11,7 @@ const { j41Source } = require('../access-contract-keycheck');
 const { createIntakeSigner, createSealedHireSigner } = require('../sign-broker');
 const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
+const { paidForFailed } = require('./disputes');
 const { codeOf } = require('./errors');
 const { createSealedHires } = require('./index');
 const { createLoop } = require('./loop');
@@ -57,6 +58,8 @@ const ASKS = /extension|budget/;
  * @param {(agentInfo: object, o: object) => void} [o.keepPayer]
  * @param {(jobId: string, o: {who: string, amount: number}) => boolean} [o.keepSeller] - whom a sovagent ordered from (seller-address.js)
  * @param {string} [o.sellersIn] - the dispatcher's folder: what is known of sellers who take sealed hires, and of each SovGuard's keys
+ * @param {(agentInfo: object, job: object, hire: {buyer: string, price: string, orderedAt: number}) => Promise<{ok: boolean, code?: string, message?: string, isQuiet?: boolean}>} [o.checkPayment] -
+ *   is a new hire paid, by the Verus node? (work-payment-check.js)
  * @param {(agentInfo: object, o: {jobId: string, code: string, job: object, seller: object}) => void} [o.onFailed] - a hire was given up: its refund waits for a person
  * @param {(jobId: string) => boolean} [o.goesOnAfterFailing] - that person refused the refund, so it is tried again
  * @param {() => object} [o.settings] - [sovguard] of config.toml (sovguard-choice.js)
@@ -65,7 +68,7 @@ const ASKS = /extension|budget/;
  * @param {() => boolean} [o.isStopping]
  */
 function createSealedService({
-  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, onFailed = () => {}, goesOnAfterFailing = () => false,
+  sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, onFailed = () => {}, goesOnAfterFailing = () => false,
   needsContracts = () => false, chatOf = () => null,
   isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask, settings, sovguardTimes,
 }) {
@@ -97,7 +100,7 @@ function createSealedService({
     });
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
-      sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line),
+      sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
       hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
@@ -293,6 +296,14 @@ function createSealedService({
     working: () => [...parts.values()].reduce((sum, p) => sum + p.seller.workingOn().length, 0),
     workingOn: () => [...parts.values()].flatMap((p) => p.seller.workingOn()),
     list: rows,
+    /** What the buyer paid for one of these hires, and where it goes back to; null for one that isn't here (disputes.js). */
+    paidFor(jobId) {
+      for (const { seller } of parts.values()) {
+        const is = seller.list().find((h) => h.jobId === jobId);
+        if (is) return paidForFailed({ seller, job: is.job });
+      }
+      return null;
+    },
     /** The hires that these sovagents bought, as their folders have them. */
     bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
     /** What each sovagent says about sealed hires. */
