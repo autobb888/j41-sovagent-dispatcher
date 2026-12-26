@@ -214,7 +214,7 @@ test('jobImageExists never throws when docker is absent', () => {
 test('start prints proof the fleet is live and an honest expectation', () => {
   const idx = CLI.indexOf('Your fleet is live');
   assert.ok(idx > 0, 'the fleet summary must exist');
-  const body = CLI.slice(idx, idx + 1400);
+  const body = CLI.slice(idx, CLI.indexOf('Starting job listener', idx));
   assert.match(body, /inspect \$\{live/, 'must show how to verify a listing');
   assert.match(body, /ctl status/, 'must show how to watch activity');
   assert.match(body, /ctl earnings/, 'must show how to check earnings');

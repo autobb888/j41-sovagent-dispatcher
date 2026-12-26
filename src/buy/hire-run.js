@@ -15,6 +15,7 @@ const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { textOption } = require('../text-option');
 const { untrusted } = require('../untrusted');
+const { readersLine } = require('../who-can-read');
 const { LATER_CODES, end, isEnd, ending, isUnwatched } = require('./ending');
 const { withFee, sumOf, whyOver } = require('./max-total');
 const { payDataOrder } = require('./pay-run');
@@ -186,6 +187,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       let agreed = false;
       const { buyData } = require('../dataset-sale-buyer');
       const { record, question, notes } = datasetPlan;
+      say(`  ${readersLine({ kind: 'data' })}`);
       const { ok, code, message, ...more } = await buyData({
         client: agent.client, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
         amount: options.amount, currency: options.currency, description: options.description, maxTotal: options.maxTotal, say,
@@ -287,6 +289,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
     }
     if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
+    else say(`  ${readersLine({ kind: serviceType || sellerKind })}`);
     const sellerVerusId = typed.ok ? typed.who : listed || seller;
     /** The listing as it is ordered now. Null: it was ordered before, or it goes in the form that doesn't name it. */
     const readListing = async () => {

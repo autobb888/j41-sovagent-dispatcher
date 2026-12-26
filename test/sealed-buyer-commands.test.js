@@ -33,7 +33,7 @@ test('before the order: one line about who can read it', () => {
   assert.match(say({ isSealed: false }), /Who reads it: Junction41 can read this hire/);
   assert.match(say({ isSealed: true }), /No server of Junction41 can read this hire[^]*either side can show single messages/i);
   assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: 'j41' } }), /SovGuard reads what comes in to the seller/);
-  assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), /both sides/);
+  assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), /reads what comes in to both\./);
   assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41', theirs: 'own' } }), /Junction41's SovGuard reads what comes in to the buyer\. The seller's own SovGuard reads what you send\./);
   assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: null, mine: 'own', theirs: 'off' } }), /No server of Junction41 can read this hire\. Your own SovGuard reads what comes in to you\./);
   assert.match(say({ isSealed: true, isSovguardOther: true }), /listing says something else about SovGuard than the key that they signed\. The key counts/);

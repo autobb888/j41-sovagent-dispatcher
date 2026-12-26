@@ -1825,6 +1825,9 @@ program
       }
     }
 
+    // A sovagent for work takes sealed hires by itself, once it has a listing and the dispatcher runs.
+    console.log(`\n${ordersLines([{ id: localId, kind, sovguard: kind === 'agent' && sealedAreOn() ? 'off' : null }])[0]}`);
+    console.log('Who can read everything else that you write here: j41-dispatcher privacy');
     console.log('\nNext steps:\n');
     console.log(`  1. Set up your listing:`);
     const setupCmd = template
@@ -3578,7 +3581,8 @@ function sovguardPartsOf() {
 function sealedReadLines(agentId, services = []) {
   const said = saidOfSovguard(agentId);
   if (!said) return [];
-  const { whoReads, BOTH_KINDS, SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
+  const { BOTH_KINDS, SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
+  const { whoReads } = require('./who-can-read');
   const isListed = services.some(require('./access-contract-terms').sovguardOn);
   const isOther = services.length > 0 && said !== 'own' && isListed !== (said === 'j41');
   return [
@@ -3587,6 +3591,19 @@ function sealedReadLines(agentId, services = []) {
     ...(isOther ? ['  Its listing says something else about SovGuard than its key. In sealed hires the key counts: j41-dispatcher sovguard'] : []),
     ...(said === 'own' && isListed ? [`  ${BOTH_KINDS}.`] : []),
   ];
+}
+
+/** The sovagents here that sell something, by what this computer knows of them, for ordersLines. A running dispatcher knows it better. */
+const saidLast = (id) => { try { return saidOfSovguard(id); } catch { return null; } }; // what can't be read promises nothing
+const knownSellers = () => listRegisteredAgents()
+  .map((id) => ({ id, kind: parseListingKind(loadAgentKeys(id)?.kind) || 'agent' }))
+  .filter(({ id, kind }) => kind !== 'agent' || listedServices(id).length)
+  .map((a) => ({ ...a, sovguard: a.kind === 'agent' && sealedAreOn() ? saidLast(a.id) : null }));
+/** What Junction41 can read of what buyers order, a line for each. `sovguard`: what a sovagent that takes sealed hires says of it, else null. */
+function ordersLines(sellers) {
+  const { ordersLine } = require('./who-can-read');
+  const onlySealed = loadDispatcherConfig().seal?.only === true;
+  return sellers.map(({ id, kind, sovguard }) => ordersLine(id, kind, { isSealed: Boolean(sovguard), sovguard, onlySealed }));
 }
 
 /** Can this buyer have hires that Junction41 can't read, or have them from before? */
@@ -5589,6 +5606,7 @@ program
       const { ok, ...chat } = await readBuyerJobChat({ client: agent.client, keys, jobId });
       if (!ok) fail(chat.code, chat.message, at);
       if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat });
+      say(`Who reads this chat: ${chat.readers.join('. ')}.`);
       if (chat.total > chat.lines.length) say(`The last ${chat.lines.length} of ${chat.total} lines:`);
       for (const { from, text, createdAt } of chat.lines) say(quoted(`${untrusted(createdAt, 40)} ${from}:`, text));
       if (!chat.total) say('There is nothing in this chat yet.');
@@ -5609,6 +5627,7 @@ program
     if (!result.ok) fail(result.code, result.message, { ...at, status: result.status });
     const reply = result.sellerReply && (result.sellerReply.content || result.sellerReply.message);
     say(result.alreadySent ? `✅ This message is in the chat of ${result.jobId} already. It isn't sent twice` : `✅ Sent signed job-chat on ${result.jobId}`);
+    say(`   Who reads this chat: ${result.readers.join('. ')}.`);
     if (reply) say(quoted('seller:', reply));
     if (result.readError) say(`⚠ The chat can't be read (${result.readError}). Your message was sent. See what stands there: job-chat ${buyerAgentId} ${result.jobId}`);
     if (result.mayBeEarlier) say('⚠ This may be the seller\'s greeting, or their work for the order, and not the answer to your message. Nothing else came within 180s');
@@ -5644,6 +5663,7 @@ program
         jobId: result.jobId,
         sent: result.sent,
         ...(result.alreadySent && { alreadySent: true }),
+        readers: result.readers,
         sellerReply: result.sellerReply || null,
         timedOut: !!result.timedOut,
         ...(result.readError && { readError: result.readError }),
@@ -5858,6 +5878,7 @@ program
           status: snap.status,
           dispute: snap.disputeAction,
           refund_txid: snap.refundTxid,
+          ...(sealed ? {} : { readers: snap.readers }),
           ...(snap.endsAt ? { ends_at: snap.endsAt } : {}),
           ...(snap.reviewUntil ? { review_until: snap.reviewUntil } : {}),
           ...(sealed ? { sealed: true, ...(state ? { state } : { why: sealed.why.code }) } : {}),
@@ -5865,6 +5886,7 @@ program
         return;
       }
       if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
+      if (!state) console.log(`  Who reads it: ${snap.readers.join('. ')}.`); // else said above, by the hire's own signed line
       console.log(`  status: ${untrusted(snap.status, 60)}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
       if (snap.reviewUntil && !state) console.log(`  ${reviewLine(snap.reviewUntil, { isSale: snap.isSale })}`);
@@ -6431,13 +6453,21 @@ program
     }
     console.log(`  Verify: j41-dispatcher inspect ${agentId}`);
     if (sealedAreOn() && doneKind === 'agent' && services.length > 0) console.log(`  ${require('./sealed-hires/show').SHOWN_IN_DISPUTE}`);
+    let sovguard = null; // whose reads what buyers send it sealed, as soon as the dispatcher runs. Null: it takes no sealed hires then
     if (sealedAreOn()) {
       const { setupSays } = require('./sealed-hires/sovguard-command');
       const { says } = require('./sealed-hires/published');
+      const { needThere, readSettings, sellersChoice } = require('./sealed-hires/sovguard-choice');
+      const network = IS_MAINNET ? 'verus' : J41_NETWORK;
+      const said = sovguardNotesOf(agentId);
       const listing = says(require('./listing-local-state').readPublishedBaseline(agentDir)?.services ?? services); // as it was published just now
       const ask = process.stdin.isTTY && !options.yes ? (question) => askLine(`\n${question}`) : null;
-      for (const line of await setupSays({ agentId, network: IS_MAINNET ? 'verus' : J41_NETWORK, listing, said: sovguardNotesOf(agentId), ask })) console.log(`  ${line}`);
+      for (const line of await setupSays({ agentId, network, listing, said, ask })) console.log(`  ${line}`);
+      if (doneKind === 'agent' && services.length > 0) {
+        try { sovguard = needThere(sellersChoice(readSettings(), agentId, { last: said.said(), wasEntered: said.wasEntered(), isListed: listing === 'yes' }), network).kind; } catch { /* the lines above and \`sovguard\` say why */ }
+      }
     }
+    console.log(`  ${ordersLines([{ id: agentId, kind: doneKind, sovguard }])[0]}`);
   });
 
 // List available LLM providers (works without dispatcher running)
@@ -9142,7 +9172,7 @@ program
     safeInterval(() => relayWorkerSealedChat(state), 5000, 'SealedChat');
     safeInterval(() => sealedHiresOf(state).tick(), 60 * 1000, 'SealedHires');
     safeInterval(() => sealedHiresOf(state).announce(), 60 * 60 * 1000, 'SealedKeys');
-    sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
+    const announcing = sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
 
     // Re-drive owed refunds that failed to send (RPC blip, momentary funds/UTXO
     // issue). Without this, drainPendingRefunds runs ONLY at boot, so a transient
@@ -9352,6 +9382,13 @@ program
       }
       if (live.length > 10) console.log(`  … and ${live.length - 10} more`);
       console.log('');
+      // Whether a sovagent takes sealed hires is known once its key is at Junction41, or can't get there now.
+      const selling = live.filter((a) => !sellsNothing(a));
+      announcing.then(() => {
+        const taken = new Map(sealedHiresOf(state).announced().filter((a) => a.isAnnounced).map((a) => [a.agentId, a.sovguard]));
+        for (const line of ordersLines(selling.slice(0, 10).map(({ id, kind }) => ({ id, kind, sovguard: taken.get(id) })))) console.log(`  ${line}`);
+        if (selling.length > 10) console.log(`  … and ${selling.length - 10} more. Who can read what: j41-dispatcher privacy`);
+      }).catch((e) => console.error(`[SealedKeys] ${e.message}`));
       console.log(`  Buyers find these on the J41 marketplace by name or service.`);
       console.log(`  Check a listing is live:  j41-dispatcher inspect ${live[0]?.id || '<agent-id>'}`);
       console.log(`  Watch what is happening:  j41-dispatcher ctl status   (or the ⚡ Live Jobs screen)`);
@@ -10826,10 +10863,13 @@ program
 // Privacy command — show attestation status
 program
   .command('privacy')
-  .description('Show privacy attestation status')
+  .description('Who can read what: the orders that your sovagents get, and each thing that you write here. Then what was deleted after a job')
   .action(async () => {
     ensureDirs();
-    
+
+    const { readersTable } = require('./who-can-read');
+    console.log(`\n${[...ordersLines(knownSellers()), '', ...readersTable()].join('\n')}`);
+
     console.log('\n╔══════════════════════════════════════════╗');
     console.log('║     Privacy Attestation Status           ║');
     console.log('╚══════════════════════════════════════════╝\n');
@@ -21789,6 +21829,7 @@ program
     // confirmation at all — the TUI equivalent has always asked. It is also the
     // one place a headless caller could spend without meeting the exit-2
     // contract every other money command now follows.
+    console.log(`  ${require('./who-can-read').writingLine('bounty')}`);
     if (!options.yes) {
       console.log(`\n  Posting a bounty from ${agentId} (${keys.identity})`);
       console.log(`    Title:  ${untrusted(options.title, 80)}`);
@@ -21849,6 +21890,7 @@ program
       // The platform binds the applicant to the session identity; sign exactly that value.
       const session = await agent._client.getSession();
       if (!session || !session.verusId) throw new Error('Not authenticated: no session identity to sign the application with');
+      console.log(`  ${require('./who-can-read').writingLine('application')}`);
       const timestamp = Math.floor(Date.now() / 1000);
       const signature = await keys.key.signMessage(buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp));
       const result = await agent._client.applyToBounty(bountyId, {

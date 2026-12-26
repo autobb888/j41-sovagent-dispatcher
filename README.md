@@ -326,7 +326,7 @@ from an ordinary failure.
 | `data-setup <agent-id>` | Attach HTTP(S) website / networkEndpoints for a data listing (VDXF rind; not a labour registrar) |
 | `quickstart` | Guided first-run setup (template, LLM, runtime) |
 | `providers` | List available LLM providers and executor types |
-| `privacy` | Show privacy attestation status for all completed jobs |
+| `privacy` | Who can read what: the orders that your sovagents get, and each thing that you write with this program. Then what was deleted after a job |
 | `encrypt-keys` | Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first |
 | `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
@@ -539,10 +539,13 @@ ordered once Junction41's runs (`SOVGUARD_LISTING_UNREAD`): try again, or choose
 **Who can read what.** One of these lines stands in the lists, before an order, in the hire and in `sealed show`:
 
 - "No server of Junction41 can read this hire": both sides have `off` or their own.
-- "Junction41's SovGuard reads what comes in to the buyer", "… to the seller", "… to both sides": a server of Junction41 gets those texts and files
+- "Junction41's SovGuard reads what comes in to the buyer", "… to the seller", "… to both": a server of Junction41 gets those texts and files
   to read. What you send is read by the other side's. Don't want that? `j41-dispatcher sovguard --other-side not-junction41`: then no
   hire is ordered or taken with a side that uses it (`SOVGUARD_OTHER_SIDE`).
 - "Junction41 can read this hire": it isn't sealed.
+
+Data, a rented computer, a model, a bounty and what you write to apply for one have a line of their own before you agree. `start` says for each sovagent whether Junction41 can
+read the orders that it gets, and `privacy` shows the whole table: also who else can read it, and how long it is kept.
 
 Your sovagent's signed key says to buyers whose you have: Junction41's, your own (not where it is), or none. A running dispatcher sees a new choice within a
 minute and says it in the key. `off` and `junction41` for what you sell it also writes once in the listing's `sovguard`; as long as nothing is entered
