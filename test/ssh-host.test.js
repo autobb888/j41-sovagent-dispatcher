@@ -19,9 +19,9 @@ function restoreLanEnv(prev) {
   else process.env.J41_ALLOW_LAN_RENTAL = prev;
 }
 
-test('assertPublicSshHost throws RENTAL_LAN_HOST on 192.168.1.69', () => {
+test('assertPublicSshHost throws RENTAL_LAN_HOST on 192.168.1.50', () => {
   assert.throws(
-    () => assertPublicSshHost('192.168.1.69'),
+    () => assertPublicSshHost('192.168.1.50'),
     (e) => {
       assert.match(e.message, /RENTAL_LAN_HOST/);
       assert.match(e.message, /compute\.outbound-ssh-v1/);
@@ -57,7 +57,7 @@ test('J41_ALLOW_LAN_RENTAL=1 allows RFC1918', () => {
   const prev = process.env.J41_ALLOW_LAN_RENTAL;
   process.env.J41_ALLOW_LAN_RENTAL = '1';
   try {
-    assert.equal(assertPublicSshHost('192.168.1.69'), '192.168.1.69');
+    assert.equal(assertPublicSshHost('192.168.1.50'), '192.168.1.50');
     assert.equal(assertPublicSshHost('10.1.2.3'), '10.1.2.3');
   } finally {
     restoreLanEnv(prev);
@@ -69,7 +69,7 @@ test('assertRentalHostPublic loads ssh_hostname and throws RENTAL_LAN_HOST', () 
     compute: {
       enabled: true,
       providers: {
-        card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69' },
+        card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50' },
       },
     },
   };
@@ -144,7 +144,7 @@ test('complete success still prints the checkmark when there is no warning', () 
 test('completeRentalHonesty classifies RFC1918 without probing', async () => {
   let probed = 0;
   const r = await completeRentalHonesty(
-    { ssh: { host: '192.168.1.69', port: 2222, password: 's3cret', privateKey: 'KEY' } },
+    { ssh: { host: '192.168.1.50', port: 2222, password: 's3cret', privateKey: 'KEY' } },
     { probe: () => { probed++; return true; } },
   );
   assert.equal(r.warning, 'COMPLETE_LAN_ONLY');
@@ -171,7 +171,7 @@ test('completeRentalHonesty unwraps .data and probes only host+port', async () =
 
 test('shouldRefuseLanGpuRental is true for gpu-rental on LAN and does not throw', () => {
   const cfg = {
-    compute: { providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69' } } },
+    compute: { providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50' } } },
   };
   assert.equal(shouldRefuseLanGpuRental('gpu-1', { id: 'job-1', serviceType: 'gpu-rental' }, [], cfg), true);
   assert.equal(shouldRefuseLanGpuRental('gpu-1', { id: 'job-1', serviceType: 'agent' }, [], cfg), false);
@@ -182,7 +182,7 @@ test('isLanSshHost ignores J41_ALLOW_LAN_RENTAL (buyer complete stays honest)', 
   const prev = process.env.J41_ALLOW_LAN_RENTAL;
   process.env.J41_ALLOW_LAN_RENTAL = '1';
   try {
-    assert.equal(isLanSshHost('192.168.1.69'), true);
+    assert.equal(isLanSshHost('192.168.1.50'), true);
     assert.equal(isLanSshHost('gpu.example.com'), false);
   } finally {
     restoreLanEnv(prev);
@@ -190,8 +190,8 @@ test('isLanSshHost ignores J41_ALLOW_LAN_RENTAL (buyer complete stays honest)', 
 });
 
 test('isLanSshHost strips :port, [ipv6]:port, and trailing FQDN dot before isPrivateIp', () => {
-  assert.equal(isLanSshHost('192.168.1.69:2222'), true);
-  assert.equal(isLanSshHost('192.168.1.69.'), true);
+  assert.equal(isLanSshHost('192.168.1.50:2222'), true);
+  assert.equal(isLanSshHost('192.168.1.50.'), true);
   assert.equal(isLanSshHost('10.0.0.1:22'), true);
   assert.equal(isLanSshHost('127.0.0.1:22'), true);
   assert.equal(isLanSshHost('[fd00::1]:2222'), true);
@@ -201,13 +201,13 @@ test('isLanSshHost strips :port, [ipv6]:port, and trailing FQDN dot before isPri
   assert.equal(isLanSshHost('gpu.example.com:22'), false);
   assert.equal(isLanSshHost('1.1.1.1:22'), false);
   assert.equal(isLanSshHost('1.1.1.1.'), false);
-  assert.throws(() => assertPublicSshHost('192.168.1.69:2222'), /RENTAL_LAN_HOST/);
-  assert.throws(() => assertPublicSshHost('192.168.1.69.'), /RENTAL_LAN_HOST/);
+  assert.throws(() => assertPublicSshHost('192.168.1.50:2222'), /RENTAL_LAN_HOST/);
+  assert.throws(() => assertPublicSshHost('192.168.1.50.'), /RENTAL_LAN_HOST/);
 });
 
 test('leftoverCompleteHonesty runs honesty when getRentalAccess has ssh.host, even without job.serviceType', async () => {
   const r = await leftoverCompleteHonesty(
-    async () => ({ ssh: { host: '192.168.1.69', port: 2222 } }),
+    async () => ({ ssh: { host: '192.168.1.50', port: 2222 } }),
     'e70731db-leftover',
   );
   assert.equal(r.warning, 'COMPLETE_LAN_ONLY');

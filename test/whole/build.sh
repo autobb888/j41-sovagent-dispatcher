@@ -1,7 +1,7 @@
 #!/bin/sh
 # A built copy of Junction41 for the rig: the committed state of J41_RIG_SOURCE at J41_RIG_COMMIT, with its node_modules.
 set -eu
-source=${J41_RIG_SOURCE:-/home/bigbox/code/wt-j41-sales}
+source=${J41_RIG_SOURCE:?say where a checkout of the server of Junction41 is}
 commit=${J41_RIG_COMMIT:-HEAD}
 to=${J41_RIG_BACKEND:-/dev/shm/j41-rig/j41}
 at=$(git -C "$source" rev-parse "$commit")

@@ -31,7 +31,7 @@ test('rental-setup fails closed without a TCP-tunnel hostname on home-gpu', () =
 });
 
 test('rental-setup fails closed on RFC1918 ssh_hostname unless J41_ALLOW_LAN_RENTAL=1', () => {
-  const cfg = { compute: { enabled: true, providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69', ssh_tunnel_port: 2222, memory_mb: 8192, disk_gb: 40 } } } };
+  const cfg = { compute: { enabled: true, providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50', ssh_tunnel_port: 2222, memory_mb: 8192, disk_gb: 40 } } } };
   const prevLan = process.env.J41_ALLOW_LAN_RENTAL;
   const prevEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = 'test';
@@ -52,7 +52,7 @@ test('rental-setup fails closed on RFC1918 ssh_hostname unless J41_ALLOW_LAN_REN
 });
 
 test('rental-setup with injected outboundSshV1 skips public-host; without token still RENTAL_LAN_HOST', () => {
-  const cfg = { compute: { enabled: true, providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69', ssh_tunnel_port: 2222, memory_mb: 8192, disk_gb: 40 } } } };
+  const cfg = { compute: { enabled: true, providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50', ssh_tunnel_port: 2222, memory_mb: 8192, disk_gb: 40 } } } };
   const prevLan = process.env.J41_ALLOW_LAN_RENTAL;
   const prevEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = 'test';

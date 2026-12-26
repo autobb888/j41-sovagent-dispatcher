@@ -16,7 +16,7 @@ const CLI = fs.readFileSync(path.join(ROOT, 'src', 'cli.js'), 'utf8');
 const PARENT_NM = process.env.NODE_PATH
   || [
     path.join(ROOT, 'node_modules'),
-    '/home/xd322/src/j41-sovagent-dispatcher-integrate/node_modules',
+    '/home/someone/src/j41-sovagent-dispatcher/node_modules',
   ].find((p) => fs.existsSync(path.join(p, 'commander')));
 
 function runInit(home, args) {

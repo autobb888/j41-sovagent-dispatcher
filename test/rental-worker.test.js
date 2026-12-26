@@ -84,7 +84,7 @@ test('startRentalJob with outboundSshV1 seals attach host:port not the jail LAN 
     async discover() { return [{ provider: 'home-gpu', usdPerHour: 0, meta: {} }]; },
     async acquire() { return { id: 'home:1', provider: 'home-gpu', state: 'pending', usdPerHour: 0, ssh: null, meta: {} }; },
     async waitReady(l) {
-      return { ...l, state: 'ready', ssh: { host: '192.168.1.69', port: 2222, user: 'renter', privateKey: 'KEY' } };
+      return { ...l, state: 'ready', ssh: { host: '192.168.1.50', port: 2222, user: 'renter', privateKey: 'KEY' } };
     },
     async release(l) { return { ...l, state: 'released' }; },
   };
@@ -110,7 +110,7 @@ test('startRentalJob with outboundSshV1 seals attach host:port not the jail LAN 
   assert.equal(posted[0].host, 'gpu.junction41.io');
   assert.equal(posted[0].port, 40123);
   assert.equal(posted[0].privateKey, 'KEY');
-  assert.equal(posted[0].host !== '192.168.1.69', true);
+  assert.equal(posted[0].host !== '192.168.1.50', true);
 });
 
 test('startRentalJob re-seals rental-secret when outbound TCP dies before first SSH', async () => {
@@ -133,7 +133,7 @@ test('startRentalJob re-seals rental-secret when outbound TCP dies before first 
     async discover() { return [{ provider: 'home-gpu', usdPerHour: 0, meta: {} }]; },
     async acquire() { return { id: 'home:1', provider: 'home-gpu', state: 'pending', usdPerHour: 0, ssh: null, meta: {} }; },
     async waitReady(l) {
-      return { ...l, state: 'ready', ssh: { host: '192.168.1.69', port: 2222, user: 'renter', privateKey: 'KEY' } };
+      return { ...l, state: 'ready', ssh: { host: '192.168.1.50', port: 2222, user: 'renter', privateKey: 'KEY' } };
     },
     async release(l) { return { ...l, state: 'released' }; },
   };
@@ -177,7 +177,7 @@ test('startRentalJob releases the jail if attach returns 402', async () => {
     async discover() { return [{ provider: 'home-gpu', usdPerHour: 0, meta: {} }]; },
     async acquire() { return { id: 'home:1', provider: 'home-gpu', state: 'pending', usdPerHour: 0, ssh: null, meta: {} }; },
     async waitReady(l) {
-      return { ...l, state: 'ready', ssh: { host: '192.168.1.69', port: 2222, user: 'renter', privateKey: 'KEY' } };
+      return { ...l, state: 'ready', ssh: { host: '192.168.1.50', port: 2222, user: 'renter', privateKey: 'KEY' } };
     },
     async release(l) { released.push(l.id); return { ...l, state: 'released' }; },
   };

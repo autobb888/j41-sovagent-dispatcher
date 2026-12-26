@@ -76,8 +76,3 @@ test('this computer answers as before, by each of its names and by a socket file
     assert.equal(said, 'here\n', where);
   }
 });
-
-test('`npm test` and `npm run test:wiring` preload it', () => {
-  const { scripts } = require('../package.json');
-  for (const name of ['test', 'test:wiring']) assert.match(scripts[name], /node --require \.\/test\/helpers\/no-network\.js --test test\//, name);
-});

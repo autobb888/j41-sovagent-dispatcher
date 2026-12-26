@@ -4,12 +4,11 @@ Junction41, Postgres, a seller's and a buyer's dispatcher, as the processes that
 (`node.js`). `rig.js` starts them, `scene.js` has the steps of a sale, `preload.js` is loaded into each process.
 
 ```bash
-export PATH=/home/bigbox/.local/node/bin:$PATH
-sh test/whole/build.sh                 # once for each state of Junction41: a built copy in /dev/shm/j41-rig/j41
+J41_RIG_SOURCE=<a checkout of Junction41's server> sh test/whole/build.sh                 # once for each state of Junction41: a built copy in /dev/shm/j41-rig/j41
 node --test test/whole/sale.test.js    # one run; name the files, never `node --test` alone
 node test/whole/large.js               # the largest orders: seconds and memory of each process
-node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales   # the rig for a browser, with the website; Ctrl+C ends it all
-node test/whole/serve.js --website /home/bigbox/code/wt-dash-sales --built --more   # the same with the website as it is built and served, and with more to buy
+node test/whole/serve.js --website ../junction41-dashboard   # the rig for a browser, with the website; Ctrl+C ends it all
+node test/whole/serve.js --website ../junction41-dashboard --built --more   # the same with the website as it is built and served, and with more to buy
 ```
 
 | File | What runs |

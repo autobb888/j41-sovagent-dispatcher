@@ -20,7 +20,7 @@ enabled = true
 [compute.providers.card0]
 type = "home-gpu"
 agent_id = "gpu-1"
-ssh_hostname = "192.168.1.69"
+ssh_hostname = "192.168.1.50"
 ssh_tunnel_port = 2222
 memory_mb = 8192
 disk_gb = 40
@@ -255,7 +255,7 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
     client: {
       async getJob() { return job; },
       async getRentalAccess() {
-        return { ssh: { host: '192.168.1.69', port: 2222, password: 's3cret' } };
+        return { ssh: { host: '192.168.1.50', port: 2222, password: 's3cret' } };
       },
       async getJobWitness() { return null; },
     },

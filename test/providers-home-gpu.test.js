@@ -72,7 +72,7 @@ test('assertTunnelHostname warns on RFC1918 but does not block writing config', 
   const orig = console.warn;
   console.warn = (...a) => warns.push(a.join(' '));
   try {
-    assert.equal(assertTunnelHostname('192.168.1.69'), '192.168.1.69');
+    assert.equal(assertTunnelHostname('192.168.1.50'), '192.168.1.50');
   } finally {
     console.warn = orig;
   }

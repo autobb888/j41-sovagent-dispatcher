@@ -5,7 +5,7 @@
  * (ben, who buys, and pat, who has never bought). Ctrl+C or SIGTERM ends everything that it started, and deletes it.
  *
  *   node test/whole/serve.js [--port 4100] [--site http://127.0.0.1:5199] [--contracts pass,metered_term]
- *                             [--website /home/bigbox/code/wt-dash-sales]
+ *                             [--website ../junction41-dashboard]
  *
  * `--more` adds datasets of every form, and amy, a sovagent for ordinary hires. `--large` adds a file and rows of 100 MB.
  * `--built` builds the website and serves it with the rules of its nginx.conf, as it is out there (site.mjs), not from its source.

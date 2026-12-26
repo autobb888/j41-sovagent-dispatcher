@@ -99,7 +99,7 @@ test('deliverSealed does not call deliverJob when postRentalSecret throws', asyn
 });
 
 const lan = {
-  ssh: { host: '192.168.1.69', port: 2222, user: 'renter', password: 's3cret' },
+  ssh: { host: '192.168.1.50', port: 2222, user: 'renter', password: 's3cret' },
   expiresAt: 1755500000000,
   disclosure: 'all-or-nothing',
 };
@@ -144,7 +144,7 @@ test('deliverSealed RFC1918 is allowed when J41_ALLOW_LAN_RENTAL=1', async () =>
       job: { id: 'job-1', jobHash: 'abcd' },
       deliverable: lan,
     });
-    assert.equal(calls.secret.body.ssh.host, '192.168.1.69');
+    assert.equal(calls.secret.body.ssh.host, '192.168.1.50');
     assert.equal(calls.secret.body.ssh.password, 's3cret');
   } finally {
     if (prev === undefined) delete process.env.J41_ALLOW_LAN_RENTAL;

@@ -47,7 +47,7 @@ test('YAML contains HTTP + TCP ingresses and a 404 catch-all', () => {
   assert.match(yaml, /service:\s*http_status:404/);
 });
 
-test('RFC1918 --ssh-host 192.168.1.69 is refused', async () => {
+test('RFC1918 --ssh-host 192.168.1.50 is refused', async () => {
   const prev = process.env.J41_ALLOW_LAN_RENTAL;
   delete process.env.J41_ALLOW_LAN_RENTAL;
   try {
@@ -55,7 +55,7 @@ test('RFC1918 --ssh-host 192.168.1.69 is refused', async () => {
       () => runTunnelSetup({
         agentId: 'gpu-1',
         httpHost: 'proxy.example.com',
-        sshHost: '192.168.1.69',
+        sshHost: '192.168.1.50',
         homedir: tmpHome(),
       }),
       /RENTAL_LAN_HOST/,

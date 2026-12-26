@@ -7,7 +7,7 @@ const path = require('path');
 const { dispatcherLogPath, stdoutIsLogFile, attachDispatcherLog } = require('../src/dispatcher-log');
 
 test('dispatcherLogPath is under ~/.j41/dispatcher/dispatcher.log', () => {
-  assert.equal(dispatcherLogPath('/home/xd322'), '/home/xd322/.j41/dispatcher/dispatcher.log');
+  assert.equal(dispatcherLogPath('/home/someone'), '/home/someone/.j41/dispatcher/dispatcher.log');
 });
 
 test('stdoutIsLogFile is true when inodes match', () => {

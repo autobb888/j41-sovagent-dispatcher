@@ -18,6 +18,7 @@ os.homedir = () => TEST_HOME;
 process.env.NODE_ENV = 'test';
 const dir = path.join(TEST_HOME, '.j41', 'dispatcher');
 fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: 'local' })); // no test here asks the Docker of this computer
 const cli = require('../src/cli.js');
 const { queueDisputeReport } = require('../src/dispute-refund-reports.js');
 

@@ -64,7 +64,7 @@ test('parseAttachBody requires public host and job-scoped port; same-socket dial
   assert.equal(a.dialHost, 'gpu.junction41.io');
   assert.equal(a.dialPort, 40123);
   assert.equal(a.token, HELLO);
-  assert.throws(() => parseAttachBody({ host: '192.168.1.69', port: 40123, token: HELLO }), /RENTAL_LAN_HOST/);
+  assert.throws(() => parseAttachBody({ host: '192.168.1.50', port: 40123, token: HELLO }), /RENTAL_LAN_HOST/);
   assert.throws(() => parseAttachBody({ host: 'gpu.junction41.io', token: HELLO }), /COMPUTE_EDGE_BAD_ATTACH/);
 });
 

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Contract tests for src/doctor.js (docs/spec-kit/mass-onboarding/contracts/doctor.md).
+ * Contract tests for src/doctor.js.
  * Injected deps only — no live Docker, API, or ~/.j41.
  */
 const test = require('node:test');
@@ -712,7 +712,7 @@ test('compute agent RFC1918 ssh_hostname: rental.ssh_public fail', async () => {
         compute: {
           enabled: true,
           providers: {
-            card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69', ssh_tunnel_port: 2222 },
+            card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50', ssh_tunnel_port: 2222 },
           },
         },
       },
@@ -743,7 +743,7 @@ test('compute agent RFC1918 ssh_hostname + outboundSshV1: rental.ssh_public pass
         compute: {
           enabled: true,
           providers: {
-            card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69', ssh_tunnel_port: 2222 },
+            card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50', ssh_tunnel_port: 2222 },
           },
         },
       },
@@ -1024,7 +1024,7 @@ test('listingAdvertiseRefusal skips labour; refuses LAN compute and model withou
       agentId: 'gpu-1',
       keys: { identity: 'g.sovcompute@', kind: 'compute' },
       cfg: {
-        compute: { providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69' } } },
+        compute: { providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50' } } },
       },
     });
     assert.equal(lan.code, 'rental.ssh_public');
@@ -1033,7 +1033,7 @@ test('listingAdvertiseRefusal skips labour; refuses LAN compute and model withou
       agentId: 'gpu-1',
       keys: { identity: 'g.sovcompute@', kind: 'compute' },
       cfg: {
-        compute: { providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.69' } } },
+        compute: { providers: { card0: { type: 'home-gpu', agent_id: 'gpu-1', ssh_hostname: '192.168.1.50' } } },
       },
       outboundSshV1: true,
     });
