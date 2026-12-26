@@ -5,7 +5,8 @@
  * it is taken or nothing is left to change. What was learned holds for that address and model.
  *
  * In `learned`, and nothing else counts there:
- *   limit             'max_tokens' or 'max_completion_tokens': under this name; false: no limit goes along
+ *   limit             'max_tokens' or 'max_completion_tokens': under this name; false: no limit goes along, since it knows neither
+ *   most, least       the number that goes under that name is never above, or below, this one
  *   temperature       false: it doesn't go along
  *   reasoning_effort  'none': this goes along; false: it doesn't
  *
@@ -37,10 +38,14 @@ function readLearned(value) {
   if (!from || typeof from !== 'object') return {};
   const learned = {};
   if (from.limit === false || LIMITS.includes(from.limit)) learned.limit = from.limit;
+  for (const k of ['most', 'least']) if (Number.isSafeInteger(from[k]) && from[k] > 0) learned[k] = from[k];
   if (from.temperature === false) learned.temperature = false;
   if (from.reasoning_effort === false || from.reasoning_effort === 'none') learned.reasoning_effort = from.reasoning_effort;
   return learned;
 }
+
+/** How many tokens an answer gets, of those that we want it to have. */
+const fitting = (maxTokens, { most = Infinity, least = 1 }) => Math.min(Math.max(maxTokens, least), most);
 
 /** The body of a call. The order of its fields is part of it: who took the calls of before gets the same bytes. */
 function chatBody({ baseUrl, model, messages, tools = [], maxTokens, temperature, learned }) {
@@ -49,7 +54,7 @@ function chatBody({ baseUrl, model, messages, tools = [], maxTokens, temperature
     model,
     messages,
     ...(form.temperature === false ? {} : { temperature }),
-    ...(form.limit ? { [form.limit]: maxTokens } : {}),
+    ...(form.limit ? { [form.limit]: fitting(maxTokens, form) } : {}),
     ...(form.reasoning_effort ? { reasoning_effort: form.reasoning_effort } : {}),
     ...(tools.length > 0 ? { tools } : {}),
   };
@@ -96,16 +101,40 @@ function refusedField(status, text, body) {
 /** Does a refusal say that the parameter itself isn't known or taken, and not that its value is wrong? */
 const isAboutName = (text) => /(?:not|n't) (?:be )?(?:support|permitted|allowed|recogni[sz]ed|accept)|unsupported|unknown|unrecogni[sz]ed|unexpected|forbidden|deprecated|instead|together|at the same time/i.test(text);
 
-/** Is the number too high for this model or this conversation? Another name doesn't help then. */
-const isAboutSize = (text) => !isAboutName(text) && /too (?:large|long|high|many|big)|at most|maximum|exceed|less than|context (?:length|window|size)/i.test(text);
+/** The conversation and its answer together: no number in such a refusal is one for each answer. */
+const isAboutContext = (text) => /context (?:length|window|size)/i.test(text);
+const SIZE = /too (?:large|long|high|many|big|low|small|short|few)|at (?:most|least)|maximum|minimum|exceed|(?:less|fewer|lower|smaller|greater|more|higher) than|between|range|up to/i;
 
 /**
- * What to do from now on, once `field` was refused, or null if nothing is left to change.
- * `refused`: the names of the limit that were refused in this very call, this one among them.
+ * What a refusal of the number `sent` says that it may be: { most } or { least }, {} where it is about the size and names none that helps,
+ * null where it isn't about the size. A number below 16 or glued to a word is another one: of a list, a version, a request.
  */
-function learn({ baseUrl, model, learned = {} }, field, { refused = new Set([field]), text = '' } = {}) {
+function sizeSaid(text, sent) {
+  const { words } = readRefusal(text || '');
+  if (isAboutContext(words)) return {};
+  if (!SIZE.test(words)) return null;
+  const numbers = [...words.matchAll(/((?:less|fewer|lower|smaller) than\W*|(?<![\w./-]))(\d{1,3}(?:,\d{3})+|\d+)(?!\.?\d|[\w/-])/gi)]
+    .map(([, than, n]) => Number(n.replaceAll(',', '')) - (than ? 1 : 0)).filter((n) => n >= 16);
+  const [below, above] = [numbers.filter((n) => n < sent), numbers.filter((n) => n > sent)];
+  if (below.length) return { most: Math.max(...below) };
+  if (above.length) return { least: Math.min(...above) };
+  return isAboutName(text) ? null : {};
+}
+
+/**
+ * What to do from now on, once `field` was refused, or null if nothing is left to change. The limit of an answer is left out only for one
+ * who knows neither of its names: about its number, what the refusal names counts, and otherwise it stays as it is.
+ * `refused`: the names of the limit that were refused in this very call, this one among them; `sent`: the number that was.
+ */
+function learn({ baseUrl, model, learned = {} }, field, { refused = new Set([field]), text = '', sent } = {}) {
   const now = { ...startingForm(baseUrl, model), ...learned };
-  if (LIMITS.includes(field)) return now.limit ? { ...learned, limit: (!isAboutSize(text) && LIMITS.find((name) => !refused.has(name))) || false } : null;
+  if (LIMITS.includes(field)) {
+    if (!now.limit) return null;
+    const size = sizeSaid(text, sent);
+    if (size) return Object.keys(size).length ? { ...learned, ...size } : null;
+    const other = LIMITS.find((name) => !refused.has(name));
+    return other || isAboutName(text) ? { ...learned, limit: other || false } : null;
+  }
   if (field === 'temperature') return now.temperature === false ? null : { ...learned, temperature: false };
   if (field === 'reasoning_effort') return now.reasoning_effort === false ? null : { ...learned, reasoning_effort: now.reasoning_effort ? false : 'none' };
   return null;
@@ -134,7 +163,7 @@ async function callLearning(send, ask, { mayGuess = false } = {}) {
     if (answer.ok) return isNew ? { ...answer, learned } : answer;
     const field = refusedField(answer.status, answer.text, body);
     if (field) refused.add(field);
-    let next = more > 0 && field ? learn({ ...ask, learned }, field, { refused, text: answer.text }) : null;
+    let next = more > 0 && field ? learn({ ...ask, learned }, field, { refused, text: answer.text, sent: body[field] }) : null;
     if (!next && !hasGuessed && !field && [400, 422].includes(answer.status)) {
       hasGuessed = true;
       if (JSON.stringify(chatBody({ ...ask, learned: WORDS_ONLY })) !== JSON.stringify(body)) next = { ...WORDS_ONLY };
@@ -150,6 +179,8 @@ function learnedText(learned) {
   const without = [learned.temperature === false && 'temperature', learned.reasoning_effort === false && 'reasoning_effort'].filter(Boolean);
   return [
     learned.limit && `the limit of an answer goes as ${learned.limit}`,
+    learned.most && `an answer gets at most ${learned.most} tokens`,
+    learned.least && `the limit of an answer is at least ${learned.least} tokens`,
     learned.limit === false && 'no limit of an answer goes along (the token budget of a hire still ends it)',
     learned.reasoning_effort && `reasoning_effort goes along as "${learned.reasoning_effort}"`,
     without.length && `${without.join(' and ')} ${without.length > 1 ? 'are' : 'is'} left out`,
@@ -159,6 +190,7 @@ function learnedText(learned) {
 // ── for a worker, which has one model ───────────────────────────────────────
 
 let known = null;
+let hasSaidSize = false;
 
 /** callLearning, with what the dispatcher knew at the start of this hire and what was learned in it. */
 async function askInHire(send, ask) {
@@ -168,9 +200,19 @@ async function askInHire(send, ask) {
     known = answer.learned;
     console.log(`[LLM] ${ask.model} doesn't take every parameter that we send. From now on: ${learnedText(known)}.`);
   }
-  if (known.limit !== false && (answer.ok ? isCutOff(answer.data) : endedAtLimit(answer.text))) sayCutOff(ask.maxTokens);
+  const maxTokens = fitting(ask.maxTokens, known);
+  if (known.limit !== false && (answer.ok ? isCutOff(answer.data) : endedAtLimit(answer.text))) sayCutOff(maxTokens, known);
+  if (isSizeRefused(answer) && !hasSaidSize) {
+    hasSaidSize = true;
+    const isRoom = isAboutContext(answer.text);
+    console.log(`[LLM] ${ask.model} refused the limit of ${maxTokens} tokens for an answer${isRoom ? ': with this conversation it is more than the model can hold' : ', and doesn\'t say how many it takes'}. The limit stays. ${
+      ask.maxTokens > 2048 ? 'Choose a model that takes that many' : "llmMaxTokens in the sovagent's agent-config.json sets how many it gets (up to 2048)"}.`);
+  }
   return answer;
 }
+
+/** Is what stays refused after all that was tried the number of tokens? */
+const isSizeRefused = (answer) => !answer.ok && LIMITS.includes(answer.refused) && sizeSaid(answer.text, 0) !== null;
 
 /** A model that thinks can use up its limit before the first word. OpenAI answers 400 to that, in these words; others with an empty answer. */
 const endedAtLimit = (text) => /max_tokens or model output limit was reached/i.test(text || '');
@@ -185,9 +227,9 @@ function isCutOff(data) {
 const wordsOf = (text) => (readRefusal(text || '').words || String(text || '')).replace(/[\x00-\x1f\x7f-\x9f\s]+/g, ' ').trim();
 
 /** The buyer sees what they see for no answer; the seller reads why. */
-function sayCutOff(maxTokens) {
-  console.log(`[LLM] The model used up its ${maxTokens} tokens before it said anything; one that thinks first does that. ${maxTokens > 2048 ? 'Choose one that thinks less'
+function sayCutOff(maxTokens, { most } = {}) {
+  console.log(`[LLM] The model used up its ${maxTokens} tokens before it said anything; one that thinks first does that. ${maxTokens > 2048 || most ? 'Choose one that thinks less'
     : "llmMaxTokens in the sovagent's agent-config.json sets how many it gets (up to 2048)"}.`);
 }
 
-module.exports = { LIMITS, isOpenAI, startingForm, readLearned, chatBody, refusedField, isAboutName, learn, callLearning, learnedText, askInHire, endedAtLimit, wordsOf };
+module.exports = { LIMITS, isOpenAI, startingForm, readLearned, chatBody, refusedField, isAboutName, learn, callLearning, learnedText, askInHire, isSizeRefused, endedAtLimit, wordsOf };

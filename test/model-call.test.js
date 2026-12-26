@@ -114,12 +114,69 @@ test('what a refusal names: in a field of its own, in a list, in its sentence; n
   for (const status of [401, 404, 429, 500]) assert.equal(says(unsupported('max_tokens')[1], status), null);
 });
 
-test('a number that is too high for the model: once more without a limit, under no other name', async (t) => {
+// How servers say that the number doesn't suit them, and what goes from then on: [what they say, how much they take at most, or at least].
+const SIZES = [
+  ['max_tokens is too large: 8192. This model supports at most 4096 completion tokens, whereas you provided 8192.', { most: 4096 }],
+  ['max_tokens: 8192 > 4,096, which is the maximum allowed number of output tokens for some-model-3-20240229', { most: 4096 }],
+  ['`max_tokens` must be less than or equal to `4096`, the maximum value for `max_tokens` is less than the `context_window` for this model', { most: 4096 }],
+  ['Range of max_tokens should be [1, 4096]', { most: 4096 }],
+  ['max_tokens is not allowed to exceed 4096.', { most: 4096 }],
+  ['Error code 400: max_tokens must be less than 4097', { most: 4096 }],
+  ['max_tokens is too large. See https://docs.example/v2/limits-2026 (request req-5123-ab)', {}],
+  ['1 validation error: max_tokens is too large', {}],
+  ['This model\'s maximum context length is 8000 tokens. However, you requested 8300 tokens (108 in the messages, 8192 in the max_tokens).', {}],
+];
+
+test('a number that is too high for the model: from then on the one that it names, and no call without a limit', async (t) => {
+  const baseUrl = 'https://model.example/v1';
+  for (const [says, { most }] of SIZES) {
+    for (const body of [inOpenAIsForm(says, 'max_tokens', 'invalid_value'), { detail: says }]) {
+      const lines = quiet(t);
+      const s = standIn(t, { takes: new Set() }, (b) => (!(b.max_tokens <= 4096) ? [400, body] : null));
+      const x = worker('mcp', { baseUrl, model: 'm' });
+      const said = [await x.handleMessage('Hello?'), await x.handleMessage('Again?')];
+      const sent = s.calls.map(({ body: { max_tokens, max_completion_tokens } }) => max_completion_tokens ?? max_tokens);
+      assert.ok(sent.every((n) => n > 0), `${says}: ${sent}`);
+      if (most) {
+        assert.deepEqual([said, sent], [['An answer.', 'An answer.'], [8192, most, most]], says);
+        assert.equal(lines.filter((l) => /From now on: an answer gets at most 4096 tokens\./.test(l)).length, 1, lines.join('\n'));
+      } else {
+        assert.deepEqual([said.filter((a) => a === 'An answer.'), new Set(sent)], [[], new Set([8192])], says);
+        assert.equal(lines.filter((l) => /the limit of 8192 tokens for an answer/.test(l)).length, 1, `said once\n${lines.join('\n')}`);
+      }
+    }
+  }
+});
+
+test('a number that is too low: the least that the model takes, and never less of a limit than that; what was learned is kept', async (t) => {
   quiet(t);
   noFile();
-  const s = standIn(t, { takes: new Set() }, (b) => (b.max_tokens > 4096 ? [400, inOpenAIsForm(`max_tokens is too large: ${b.max_tokens}. This model supports at most 4096 completion tokens.`, 'max_tokens', 'invalid_value')] : null));
-  assert.equal(await worker('mcp', { baseUrl: 'https://model.example/v1', model: 'm' }).handleMessage('Hello?'), 'An answer.');
-  assert.deepEqual(s.calls.map(({ body: { max_tokens, max_completion_tokens } }) => [max_tokens, max_completion_tokens]), [[8192, undefined], [undefined, undefined]]);
+  const at = { baseUrl: 'https://model.example/v1', model: 'm', apiKey: 'k' };
+  const s = standIn(t, { takes: new Set() }, (b) => (!(b.max_tokens >= 100 && b.max_tokens <= 900) ? [422, { detail: [{ type: 'x', loc: ['body', 'max_tokens'], msg: 'Input should be at least 100 and at most 900' }] }] : null));
+  assert.equal((await probeLLM(at)).ok, true);
+  assert.deepEqual([s.calls.map((c) => c.body.max_tokens), learnedOf(at.baseUrl, 'm')], [[16, 100], { least: 100 }]);
+  s.calls.length = 0;
+  assert.equal(await worker('local-llm', { ...at, learned: learnedOf(at.baseUrl, 'm') }).handleMessage('Hello?'), 'An answer.');
+  assert.deepEqual(s.calls.map((c) => c.body.max_tokens), [1024, 900]);
+  // It names no number: nothing is learned from that, and the small question doesn't call it a model that takes no calls.
+  noFile();
+  s.answer = (b) => (!(b.max_tokens >= 100) ? [400, inOpenAIsForm('max_tokens is too small', 'max_tokens', 'invalid_value')] : null);
+  const { ok, refused } = await probeLLM(at);
+  assert.deepEqual([ok, refused, learnedOf(at.baseUrl, 'm')], [false, null, {}]);
+  assert.equal(await worker('local-llm', at).handleMessage('Hello?'), 'An answer.');
+});
+
+test('the other name and the number together, and a provider that knows neither name: only there no limit goes along', async (t) => {
+  quiet(t);
+  noFile();
+  const at = { baseUrl: 'https://model.example/v1', model: 'm' };
+  const s = standIn(t, { takes: new Set(['model', 'messages', 'temperature', 'tools', 'max_completion_tokens']), unknown: unsupported }, (b) => (b.max_completion_tokens > 4096 ? [400, inOpenAIsForm('max_completion_tokens is too large: 8192. At most 4096.', 'max_completion_tokens')] : null));
+  assert.equal(await worker('mcp', at).handleMessage('Hello?'), 'An answer.');
+  assert.deepEqual(s.calls.map(({ body: { max_tokens, max_completion_tokens } }) => [max_tokens, max_completion_tokens]), [[8192, undefined], [undefined, 8192], [undefined, 4096]]);
+  s.calls.length = 0;
+  s.answer = (b) => { const p = ['max_tokens', 'max_completion_tokens'].find((n) => n in b); return p ? [400, inOpenAIsForm(`Invalid value for ${p}`, p, 'invalid_value')] : null; };
+  assert.match(await worker('mcp', at).handleMessage('Hello?'), /I encountered an issue/);
+  assert.ok(s.calls.every(({ body: { max_tokens, max_completion_tokens } }) => max_tokens || max_completion_tokens), 'what may be the number doesn\'t end the limit');
 });
 
 test('a refusal that stays ends after five calls, and the buyer reads what they read today', async (t) => {

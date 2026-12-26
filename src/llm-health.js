@@ -4,7 +4,7 @@
  * so what a provider doesn't take is learned here, before a buyer waits for it. Anything but an answer in the form of OpenAI's chat is
  * ok: false.
  */
-const { callLearning, endedAtLimit } = require('./executors/model-call.js');
+const { callLearning, endedAtLimit, isSizeRefused } = require('./executors/model-call.js');
 const { learnedOf, remember } = require('./model-learned.js');
 
 /** For a sovagent that works with tools: does its model take any at all? */
@@ -49,6 +49,7 @@ async function probeLLM(llmConfig, opts = {}) {
     baseUrl, model, messages: [{ role: 'user', content: 'ping' }], tools: tools ? [TINY_TOOL] : [], maxTokens: FEW_TOKENS, temperature: 0.6, learned: learnedOf(baseUrl, model),
   }, { mayGuess: true });
   if (answer.learned) remember(baseUrl, model, answer.learned);
+  if (isSizeRefused(answer)) answer.refused = null; // this question's few tokens don't suit it: that is no word about the calls of a hire
   // Some say the wrong key back.
   const said = apiKey && apiKey.length > 4 ? answer.text.split(apiKey).join('…') : answer.text;
   const isAboutTools = !answer.ok && tools && [400, 404, 422].includes(answer.status) && (['tools', 'reasoning_effort'].includes(answer.refused) || /(?<!\w)tools?(?!\w)|function.?call/i.test(answer.text));
