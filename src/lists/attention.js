@@ -30,10 +30,14 @@ const WHY_OWNER = {
   identity_revoked: 'the identity that pays is revoked', files_missing: 'files of the delivery are missing', held_back: 'a check that you turned on holds the delivery back',
 };
 
+const whatOf = (p) => `${p.kind === 'data' ? 'data' : 'work'} from ${said(p.offer?.sellerName ?? p.seller, 60)}`;
+/** Over, paid, and neither completed nor refunded. What the program took back out of a dispute was its own choice. */
+const isOwedBack = (p) => p.state === 'ended' && p.paid.length > 0 && !['refunded', 'dispute_withdrawn'].includes(p.reason);
+
 function purchases({ dir, now }) {
   const book = createBook({ dir, now });
   const items = book.list((p) => ['pending_approval', 'needs_owner'].includes(p.state)).map((p) => {
-    const what = `${p.kind === 'data' ? 'data' : 'work'} from ${said(p.sellerName ?? p.seller, 60)}`;
+    const what = whatOf(p);
     const isAsked = p.state === 'pending_approval';
     return item('purchase', p.id, {
       agentId: p.buyerAgent ?? null, since: p.updatedAt, until: isAsked ? p.expiresAt ?? null : null, amount: p.offer?.total ?? null, currency: p.offer?.currency ?? null, isMoney: !isAsked,
@@ -41,6 +45,12 @@ function purchases({ dir, now }) {
       do: isAsked ? `j41-dispatcher approvals approve ${p.id}` : `j41-dispatcher purchases show ${p.id}`,
     });
   });
+  for (const p of book.list((x) => isOwedBack(x))) {
+    items.push(item('purchase', p.id, {
+      agentId: p.buyerAgent ?? null, since: p.endedAt, amount: p.spent, currency: p.offer?.currency ?? null, isMoney: true,
+      text: `A purchase of ${whatOf(p)} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.`, do: `j41-dispatcher purchases show ${p.id}`,
+    }));
+  }
   for (const file of book.damaged()) {
     items.push(item('purchase', path.basename(file, '.json'), { isMoney: true, text: `The file of this purchase can't be read: ${file}. It stands still until you put it back from a copy.`, do: null }));
   }

@@ -151,7 +151,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
   }
 
   async function cancel(p) {
-    const end = () => { move(p.id, over('ended', p.cancelled)); return {}; };
+    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(sent?.txid ? { paid: paidNow(p, sent.txid).paid, spent: p.offer.total } : {}) }); return {}; };
     if (!p.begun) return end();
     const state = orderOf(p);
     if (!state || state.step === 'priced') return end();
@@ -165,10 +165,10 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const { agent: { client }, keys } = await buyerOf(p);
     const { payment, sale } = await client.getJob(p.jobId);
     if ((paid && !paid.isRefused) || payment?.txid) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
-    if (sale?.stage !== 'hired') return end(); // it isn't paid, and so it ends by itself
+    if (sale?.stage !== 'hired') return end(paid); // it isn't paid, and so it ends by itself
     const is = await cancelBuyerJob({ client, keys, jobId: p.jobId });
     if (!is.ok && is.retryable) return { again: AGAIN_MS };
-    return end();
+    return end(paid);
   }
 
   // ── the data ────────────────────────────────────────────────────────────────────────────────────────────────────

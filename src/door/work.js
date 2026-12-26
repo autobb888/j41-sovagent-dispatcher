@@ -84,18 +84,20 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     };
   }
 
+  /** The price as it was paid. Money that left this computer stands here, whatever became of the hire. */
+  const asPaid = (p, txid) => ({ paid: [...p.paid, { what: 'price', amount: p.offer.total, txid: txid ?? null, at: txid ? new Date(now()).toISOString() : null }], spent: p.offer.total });
+
   /** What the hire or its payment came to. */
   function bought(p, out) {
     const at = out.jobId && !p.jobId ? { jobId: out.jobId } : {};
     if (out.ok) {
-      const paid = [...p.paid, { what: 'price', amount: p.offer.total, txid: out.txid, at: new Date(now()).toISOString() }];
-      move(p.id, { ...at, state: 'working', reason: null, cause: null, todo: 'follow', paid, spent: p.offer.total });
+      move(p.id, { ...at, state: 'working', reason: null, cause: null, todo: 'follow', ...asPaid(p, out.txid) });
       return {};
     }
     const { code } = out;
     const has = Boolean(at.jobId ?? p.jobId);
     if (code === 'ACCEPT_PENDING') { move(p.id, { ...at, state: 'placed', reason: null, cause: null }); return at.jobId ? { again: SOON_MS } : {}; } // their answer is news
-    if (code === 'PAY_ALREADY_PAID') { move(p.id, { ...at, state: 'working', reason: null, cause: null, todo: 'follow', paid: [{ what: 'price', amount: p.offer.total, txid: null, at: null }], spent: p.offer.total }); return {}; }
+    if (code === 'PAY_ALREADY_PAID') { move(p.id, { ...at, state: 'working', reason: null, cause: null, todo: 'follow', ...asPaid(p, null) }); return {}; }
     const reason = reasonOf(out);
     if (reason === 'limit_of_the_hour') { move(p.id, { ...at, state: 'paying', reason, cause: code }); return { again: HOUR_AGAIN_MS }; }
     if (code === 'PAY_PENDING') { move(p.id, { ...at, state: 'paying', reason: null, cause: code }); return { again: WALLET_AGAIN_MS }; }
@@ -127,12 +129,21 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       if (!p.begun) p = move(p.id, { begun: true }); // from here the order may exist
       return bought(p, await order(p, true));
     }
-    return await seen(p) ?? bought(p, await runPay({ tools, buyerAgentId: p.buyerAgent, jobId: p.jobId, options: { yes: true, maxTotal: p.maxTotal }, ...quiet }));
+    const at = await standing(p);
+    if (at === 'over') return {};
+    if (at === 'unknown') return { again: WALLET_AGAIN_MS };
+    const out = await runPay({ tools, buyerAgentId: p.buyerAgent, jobId: p.jobId, options: { yes: true, maxTotal: p.maxTotal }, ...quiet });
+    if (at === 'open') return bought(p, out);
+    // It came too late, and Junction41 knows of it now: so it is owed back.
+    const isTold = out.ok || out.code === 'PAY_ALREADY_PAID' || (out.txid && (await paymentOnFile(p))?.isRefused);
+    if (!isTold) return bought(p, out);
+    move(p.id, { ...over('ended', 'expired_unpaid'), ...asPaid(p, out.txid) });
+    return {};
   }
 
   /** The program or the owner takes it back. Money that went out before that isn't taken back: then it goes on as bought. */
   async function cancel(p) {
-    const end = () => { move(p.id, over('ended', p.cancelled)); return {}; };
+    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(sent?.txid ? asPaid(p, sent.txid) : {}) }); return {}; };
     if (!p.jobId) {
       if (!mayBeOut(p)) return end();
       const { jobId, ordered, retryable } = await order(p, false); // finds the hire that was ordered
@@ -143,20 +154,28 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     const paid = await paymentOnFile(p);
     if (paid?.code) return { again: WALLET_AGAIN_MS };
     if (paid && !paid.isRefused) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
-    if (await seen(p)) return {};
+    if (!paid) {
+      const at = await standing(p);
+      if (at !== 'open') return at === 'over' ? {} : { again: WALLET_AGAIN_MS };
+    }
     const hire = await hands(p);
     if ((await hire.look()).isPaid) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
     await hire.cancel();
-    return end();
+    return end(paid);
   }
 
-  /** A hire that ended while it wasn't paid: nothing is paid for it any more. Null while it goes on. */
-  async function seen(p) {
+  /**
+   * How a hire stands that Junction41 has no payment for. `open`: it goes on. `over`: it ended, nothing was paid, and that is written down.
+   * What this computer sent goes before what Junction41 says: `late` where it ended and a payment is on file, `unknown` where the file can't say.
+   */
+  async function standing(p) {
     const { client } = (await tools.openBuyer(p.buyerAgent, (code, message) => { throw Object.assign(new Error(message), { code }); })).agent;
     const { status, payment, timestamps } = await client.getJob(p.jobId);
-    if (payment?.txid || !['cancelled', 'failed', 'resolved', 'resolved_rejected'].includes(status)) return null;
+    if (payment?.txid || !['cancelled', 'failed', 'resolved', 'resolved_rejected'].includes(status)) return 'open';
+    const paid = await paymentOnFile(p);
+    if (paid) return paid.code ? 'unknown' : 'late';
     move(p.id, stateOf(p, { status: 'cancelled', isTaken: Boolean(timestamps?.accepted) }));
-    return {};
+    return 'over';
   }
 
   const over = (state, reason) => ({ state, reason, cause: null, todo: null, asks: [] });
@@ -167,7 +186,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       ? { state: 'needs_owner', reason: p.held.reason, cause: null, asks } : { state, reason: null, cause: null, asks, held: null });
     switch (is.status) {
       case 'completed': return over('completed', null);
-      case 'cancelled': return p.cancelled ? over('ended', p.cancelled) : is.isTaken ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
+      case 'cancelled': return p.cancelled ? over('ended', p.cancelled) : is.isTaken || p.paid.length ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
       case 'resolved': return over('ended', 'refunded');
       case 'resolved_rejected': return over('ended', p.withdrawn ? 'dispute_withdrawn' : 'dispute_rejected');
       case 'failed': case 'attach_failed': case 'defaulted': return over('ended', 'failed');
