@@ -302,6 +302,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
 
   const api = {
     /** Hires that are made from now on have signed steps: both programs read steps-1. */
+    prices: steps.prices,
     signedSteps: Boolean(process.env.SEALED_SIGNED_STEPS),
     url: `http://127.0.0.1:${server.address().port}`,
     jobs,

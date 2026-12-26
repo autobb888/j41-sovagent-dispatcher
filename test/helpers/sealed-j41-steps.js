@@ -41,7 +41,8 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
     await isBy(who, b.text, b.signature);
     return line;
   }
-  const minutesOf = (amount) => Math.round(Number(amount) * 60);
+  const prices = { minutesPerCoin: 60 };
+  const minutesOf = (amount) => Math.round(Number(amount) * prices.minutesPerCoin);
   async function askOf(job, who, b, what, rows) {
     const line = await stepOf(job, who, b, texts.readMoreV1, { kind: what === 'time' ? 'extension_reason' : 'budget_reason', isFree: Number(b.amount) === 0 });
     if (!line) return { amount: String(b.amount) };
@@ -164,6 +165,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
   };
 
   return {
+    prices,
     bindings,
     identities,
     attestations,

@@ -3,8 +3,11 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { checkQuestion, questionHash } = require('@junction41/sovagent-sdk/sovdata');
 const { hireRef, readHireV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { offerHash, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { hashes } = require('../src/sovdata-hashes');
 const { RED, buy, filesOf, hitsOf, jobsOf, setUp, stateOf } = require('./helpers/sale-buyer');
 
 const READS = { reads: ['hire-1', 'steps-1'] };
@@ -54,11 +57,12 @@ test('the answer to the order is lost: it is found by its number, and a line tha
 
   const other = await world(t);
   other.j41.after = async (what) => { if (what === 'order') return { status: 502, code: 'BAD_GATEWAY' }; };
-  other.j41.ordered = ({ view }) => { view.jobHash = 'e'.repeat(64); };
+  const { ordered } = other.j41;
+  other.j41.ordered = (job) => { ordered(job); job.view.jobHash = 'e'.repeat(64); };
   const { result } = await buy(other, RED, READS);
   other.j41.after = async () => {};
   const next = await buy(other, RED, READS);
-  assert.deepEqual([result.ok, next.result.ok, jobsOf(other).length], [false, false, 1], JSON.stringify([result.code, next.result.code]));
+  assert.deepEqual([result.ok, next.result.code, jobsOf(other).length], [false, 'ORDER_DIFFERS', 1], JSON.stringify([result, next.result]));
 });
 
 test('the listing says something else by the time of the order: a person reads what, and is asked again; a program orders nothing', async (t) => {
@@ -85,14 +89,26 @@ test('on other terms than somebody said yes to before nothing is ordered; a new 
   assert.deepEqual([same.result.code, jobsOf(w).length], ['DATA_READY', 1], same.result.message);
 });
 
-test('a fee that isn\'t 5 % of the price, or a listing of somebody else: nothing is ordered', async (t) => {
+test('a fee that isn\'t 5 % of the price, a listing of somebody else, or one in a form that isn\'t read here: nothing is ordered', async (t) => {
   const w = await world(t);
-  w.j41.after = async (what) => (what === 'price' ? { data: { edition: 1, editionSha256: w.j41.shelf.values().next().value.view.edition.sha256, buy: 'rows', rows: 13, bytes: 400, price: '0.001', amount: '0.013', fee: '0.00066', currency: 'VRSCTEST', questionHash: 'a'.repeat(64) } } : undefined);
+  const { view, size } = w.j41.shelf.values().next().value;
+  const question = checkQuestion({ buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] }, view.fields).question;
+  const said = { edition: 1, editionSha256: view.edition.sha256, buy: 'rows', ...await size(question), price: '0.001', amount: '0.013', fee: '0.00066', currency: 'VRSCTEST', questionHash: questionHash('apples', 1, question, hashes) };
+  w.j41.after = async (what) => (what === 'price' ? { data: said } : undefined);
   const dear = await buy(w, RED, READS);
-  assert.deepEqual([dear.result.ok, jobsOf(w).length], [false, 0], JSON.stringify(dear.result));
+  assert.deepEqual([dear.result.code, jobsOf(w).length], ['PRICE_DIFFERS', 0], JSON.stringify(dear.result));
+  assert.match(dear.result.message, /^The fee that Junction41 named/);
 
   const o = await world(t);
   o.j41.after = async (what) => (what === 'facts' ? { data: { seller: o.buyer.iAddress, service: 'data', form: 'entry', ...listingOf(o.j41.listing), payTo: o.buyer.address, currency: 'VRSCTEST', sovguardToSeller: null, reads: ['hire-1'], warning: null } } : undefined);
   const { result } = await buy(o, RED, READS);
-  assert.deepEqual([result.ok, jobsOf(o).length], [false, 0], JSON.stringify(result));
+  assert.deepEqual([result.code, result.retryable, jobsOf(o).length], ['ORDER_FACTS_WRONG', undefined, 0], JSON.stringify(result));
+  assert.match(result.message, /^What Junction41 says about this listing doesn't fit together/);
+
+  const n = await world(t);
+  const value = writeOffer({ v: 1, id: 'data', name: 'Data', status: 'active', data: { catalog: 'ab'.repeat(32) } });
+  const offered = { termsHash: offerHash(value), value };
+  n.j41.after = async (what) => (what === 'facts' ? { data: { seller: n.agent.iAddress, service: 'data', form: 'offer', ...offered, payTo: n.agent.address, currency: 'VRSCTEST', sovguardToSeller: null, reads: ['hire-1'], warning: null } } : undefined);
+  const newer = await buy(n, RED, READS);
+  assert.deepEqual([newer.result.code, jobsOf(n).length], ['LISTING_FORM_NEWER', 0], JSON.stringify(newer.result));
 });

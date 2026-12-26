@@ -209,6 +209,18 @@ test('a no to a rework: the seller answers the same dispute once more, and the b
   assert.deepEqual([action, refundPercent, code], ['refund', 40, null]);
 });
 
+test('a coin buys another time by the next try: the same request is signed anew, with the time of now', async (t) => {
+  const h = await hired(t);
+  const { s, job } = h;
+  s.j41.lie.answer = ({ method, path: p, stage }) => stage === 'before' && method === 'POST' && p.endsWith('/extensions') && { status: 503, code: 'BUSY' };
+  assert.equal((await s.worker.desk.askMore({ id: '1', amount: '0.5', why: 'There are more pages.' })).isDone, false);
+  s.j41.lie.answer = null;
+  s.j41.prices.minutesPerCoin = 40;
+  s.pass(MIN);
+  await s.program.poll();
+  assert.deepEqual(job.extensions.map((r) => readMoreV1(r.signed.text).minutes), [20]);
+});
+
 test('a crash between the words and the step: the same step goes on with the same words, once', async (t) => {
   const h = await hired(t);
   const { s, job } = h;
