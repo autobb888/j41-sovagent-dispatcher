@@ -22,10 +22,20 @@ const FIXTURES = path.join(__dirname, '..', 'fixtures');
 const once = { effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100' };
 
 /**
+ * Called before the world is made: what a test cleans up goes in that order, and a door that still writes must be gone before its folder is.
+ * Else the folder can't be removed on a busy computer, and the test is red though nothing in it was.
+ */
+function doorGoesFirst(t) {
+  const ends = [];
+  t.after(async () => { for (const end of ends) await end(); });
+  return ends;
+}
+
+/**
  * What the head of this file says of a door, for a world of its own: `x` has home, dir, url, chainUrl, agents, token and `tick`, what the
  * world does in the meantime.
  */
-function openDoorFor(t, x) {
+function openDoorFor(ends, x) {
   let child = null;
 
   x.open = ({ kill = '', files = '', env = {} } = {}) => new Promise((resolve, reject) => {
@@ -61,7 +71,7 @@ function openDoorFor(t, x) {
   const over = () => (x.dead || !child ? null : new Promise((go) => { child.once('close', go); }));
   x.shut = async () => { const end = over(); child?.kill('SIGTERM'); await end; };
   x.kill = async () => { const end = over(); child?.kill('SIGKILL'); await end; };
-  t.after(x.kill);
+  ends.push(x.kill);
   /** Junction41 tells the dispatcher of something. */
   x.tells = (event, jobId) => child.stdin.write(`${JSON.stringify({ event, jobId })}\n`);
 
@@ -109,6 +119,7 @@ function openDoorFor(t, x) {
 
 /** @param {object} [o] - as createCliScene's; `rules`: the buy list, by default one that allows each purchase up to 5 */
 async function createDoorScene(t, { rules = [once], ...o } = {}) {
+  const ends = doorGoesFirst(t);
   const x = await createCliScene(t, o);
   const registry = createHarnessRegistry({ dir: x.dir });
   const { harness, token } = await registry.addHarness({ name: 'brain' });
@@ -116,7 +127,7 @@ async function createDoorScene(t, { rules = [once], ...o } = {}) {
   x.rules = (list) => createBuyLists({ dir: x.dir }).put(harness.id, list);
   if (rules.length) x.rules(rules);
   Object.assign(x, { chainUrl: `${x.url}/chain`, passphrase: 'a passphrase for a test', agents: 'one' });
-  openDoorFor(t, x);
+  openDoorFor(ends, x);
 
   x.wish = (key, more = {}) => ({ idempotencyKey: key, kind: 'agent', seller: x.SELLER, listingId: 'svc-1', text: `Translate this into Dutch. ${key}`, maxTotal: '2', ...more });
   x.buy = (key, more) => x.call('POST /v1/harness/purchases', x.wish(key, more));
@@ -158,4 +169,4 @@ async function createDoorScene(t, { rules = [once], ...o } = {}) {
   return x;
 }
 
-module.exports = { createDoorScene, openDoorFor, once };
+module.exports = { createDoorScene, doorGoesFirst, openDoorFor, once };

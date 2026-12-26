@@ -6,13 +6,14 @@
 const path = require('node:path');
 const { createHarnessRegistry } = require('../../src/harness-registry');
 const { createBuyLists } = require('../../src/harness-buylist');
-const { openDoorFor, once } = require('./door-scene');
+const { doorGoesFirst, openDoorFor, once } = require('./door-scene');
 const { setUp, sendAgain } = require('./sale-buyer');
 const { askAgain, deliverData } = require('./sale-world');
 
 const RED = { where: [{ field: 'color', op: 'eq', value: 'red' }] }; // 13 of the 26 rows
 
 async function createDataScene(t, { rules = [once], datasets } = {}) {
+  const ends = doorGoesFirst(t);
   const world = await setUp(t, datasets);
   const { j41, agent } = world;
   const dir = path.join(world.home, '.j41', 'dispatcher');
@@ -24,7 +25,7 @@ async function createDataScene(t, { rules = [once], datasets } = {}) {
   /** What the seller's program does with an order. */
   x.answers = (job) => deliverData(world, job);
   j41.ordered = (job) => x.answers?.(job);
-  openDoorFor(t, x);
+  openDoorFor(ends, x);
   x.wish = (key, more = {}) => ({ idempotencyKey: key, kind: 'data', seller: agent.iAddress, listingId: 'svc-data', datasetId: 'apples', question: RED, maxTotal: '1', ...more });
   x.buy = (key, more) => x.call('POST /v1/harness/purchases', x.wish(key, more));
   x.jobs = () => [...j41.jobs.values()];
