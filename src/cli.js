@@ -14964,31 +14964,13 @@ async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
  * Returns the array of entries shown (for tests).
  */
 function refundsList(state, opts = {}, ledgerPath) {
-  const ledger = loadPendingRefunds(ledgerPath);
-  const entries = Object.entries(ledger).map(([jobId, entry]) => ({ jobId, ...entry }));
-  // A refund blocked by an in-flight marker is `approved`, so the default filter
-  // hid it entirely and `refunds list` printed "No pending refunds." while money
-  // was stuck. A blocked refund needs a human more urgently than a pending one.
-  const blocked = entries.filter(e => !!readRefundInflight(e.jobId));
-  const blockedIds = new Set(blocked.map(e => e.jobId));
-
-  // Markers whose ledger entry has gone. Blocked entries are derived from the
-  // ledger, so if the ledger is lost or hand-edited the marker becomes invisible
-  // — and it is the ONLY record that a payment may have happened. There is no
-  // double-pay risk (nothing left to drain), but the operator loses the pointer
-  // precisely when the ledger is broken, which is when they need it most.
-  let orphans = [];
-  try {
-    orphans = fs.readdirSync(REFUND_LOCKS_DIR)
-      .filter(f => f.endsWith('.inflight.json'))
-      .map(f => {
-        const name = f.slice(0, -'.inflight.json'.length);
-        const m = readRefundInflight(name);
-        // A stranded key has colons the file name cannot carry; the marker names the real key.
-        return m && typeof m.jobId === 'string' && m.jobId ? m.jobId : name;
-      })
-      .filter(id => !blockedIds.has(id));
-  } catch { /* no locks dir yet */ }
+  // What is shown is chosen in one place, for this list and for the one that programs read (src/lists/refunds.js). A blocked refund
+  // needs a human more urgently than a pending one, and `approved` is owed and not sent yet: neither is ever left out.
+  const { choose, markersWithout } = require('./lists/refunds');
+  if (!readRefundLedger(ledgerPath)) console.log(`\n⛔ ${ledgerPath || PENDING_REFUNDS_PATH}, or refunded-jobs.json beside it, can't be read. Refunds that wait may be missing here: put it back from a copy.`);
+  const { blocked, isBlocked: blockedIds, visible } = choose(loadPendingRefunds(ledgerPath), readRefundInflight, { all: opts.all });
+  // Markers whose entry has gone. Each is the ONLY record that a payment may have happened.
+  const orphans = markersWithout(DISPATCHER_DIR, blockedIds);
   if (orphans.length) {
     console.log(`\n⚠️  ${orphans.length} in-flight marker(s) with NO ledger entry — a possible payment with no record:`);
     for (const id of orphans) {
@@ -14997,18 +14979,6 @@ function refundsList(state, opts = {}, ledgerPath) {
       for (const line of refundInflightGuidance(id, '      ', m.txid)) console.log(line);
     }
   }
-  const visible = opts.all
-    ? entries
-    // `approved` belongs in the default view: it is an owed refund that has been
-    // authorised and NOT yet sent. Hiding it meant a rate-limit deferral vanished
-    // from every CLI surface — `list` showed nothing, `approve` said "no action",
-    // and `approve --all` said "no pending_approval entries" — while the money was
-    // still owed.
-    : entries.filter(e => blockedIds.has(e.jobId)
-        || e.status === 'pending_approval'
-        || e.status === 'needs_review'
-        || e.status === 'approved');
-
   if (blocked.length) {
     console.log(`\n⛔ ${blocked.length} refund(s) BLOCKED — a send failed and we cannot tell whether it broadcast.`);
     for (const e of blocked) {
@@ -17296,6 +17266,13 @@ function agentContractWallet(state, agentInfo) {
   }
 }
 
+/** What needs the owner, sales and refunds, for `attention`, `sales`, `refunds list --json` and the menu (src/lists). */
+function listRoutesOf(state) {
+  const { createLists, listRoutes } = require('./lists');
+  const running = require('./lists/running').createRunning({ state, sessionOf: (agentInfo) => getAgentSession(state, agentInfo) });
+  return listRoutes(createLists({ dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, running }));
+}
+
 /**
  * What the local door buys with (src/door): this computer as for the commands, with the keys and the sessions of the running
  * dispatcher, so a purchase signs nobody in again and asks nobody anything.
@@ -17376,6 +17353,7 @@ function createHarnessFrontDoor(state, busEmit) {
     buying: doorPartsOf(state),
     log: (line) => console.log(line),
   });
+  frontDoor.routes.push(...listRoutesOf(state));
   return frontDoor;
 }
 
@@ -23128,6 +23106,31 @@ program
     }
   });
 
+/** A list for the owner, as text or as data. Exits with 1 where it can't be made at all. */
+async function printList(name, options) {
+  try {
+    await require('./lists/command').runListCommand(name, options, { dir: DISPATCHER_DIR, port: cfg.runtime.control_api_port });
+  } catch (e) {
+    console.error(`❌ ${e.message}`);
+    process.exit(1);
+  }
+}
+
+program
+  .command('attention')
+  .description('What waits for you: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets. It names what it couldn\'t look at')
+  .option('--json', 'The list as data')
+  .action((options) => printList('attention', options));
+
+program
+  .command('sales')
+  .description('What your sovagents sold, the newest first, a page at a time, from the running dispatcher')
+  .option('--since <day>', 'Nothing older, such as 2026-12-01')
+  .option('--next <place>', 'The page after: the last line of a page gives it')
+  .option('--limit <n>', 'How many at a time, at most 100', '50')
+  .option('--json', 'The list as data')
+  .action((options) => printList('sales', options));
+
 // Stage 1D Task 3: a harness's buy list (src/harness-buylist.js). The first matching rule decides.
 program
   .command('buylist [action] [args...]')
@@ -23349,14 +23352,16 @@ program
   .command('refunds [action] [job-id] [txid]')
   .description('Refund approval queue — actions: list (default) | approve <job-id>|--all | reject <job-id> | report <id> <txid> (a refund that was paid) | unblock <job-id> (a blocked send that did NOT arrive)')
   .option('--all', 'list: include refunded/rejected; approve: approve every pending_approval entry')
+  .option('--json', 'list: as data')
   .option('--yes', 'approve: skip the interactive confirmation prompt')
   .option('--pay-unconfirmed', 'approve <id>: send this one held refund although the Verus node that this computer asks does not show the buyer\'s payment, or that the address is theirs')
   .option('--reason <text>', 'reject: rejection reason', 'owner-rejected')
   .action(async (action, jobId, reportTxid, options) => {
+    action = (action || 'list').toLowerCase();
+    if (options.json && action === 'list') return printList('refunds', options); // only files are read: no key is needed
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
     const state = buildRefundsState();
-    action = (action || 'list').toLowerCase();
 
     // Owner types short jobId prefixes from `refunds list` — resolve to the full
     // ledger key. Refuse on ambiguity so a prefix can never approve the wrong job.

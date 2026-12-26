@@ -13,6 +13,14 @@
 - Texts and files of a purchase are deleted from this computer 90 days after it ended.
 - `start` works without Docker, a job image or a model for whoever only buys: where none of your sovagents sells anything, it says so and takes no hires.
 
+**What needs you, in one list**
+
+- `attention` shows what waits for you: purchases of your programs, refunds, hires that are held back, disputes with their time, data that is paid and not opened, and wallets with nothing left for the
+  chain's fees. Money comes first, then what has a deadline. It also says what it couldn't look at.
+- `sales [--since <day>]` shows what your sovagents sold, a page at a time, with what was paid and paid back. `attention`, `sales` and `refunds list` give data with `--json`.
+- The dashboard has "Needs attention" with its number on top, and "Sales". In "Refunds" you pick a row: no job number is typed any more.
+- `refunds list` says it when the file of the refunds can't be read. It said that there were none.
+
 **Buying**
 
 - `hire --request-id <id>`, sent again after the order went out, finds that order also if the seller's price changed since.

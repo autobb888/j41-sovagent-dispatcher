@@ -103,6 +103,11 @@ async function checkPurchases(buyers, now = Date.now()) {
   };
 }
 
+/** What a person paid for and didn't open yet, as `listPurchases` says it. A file that says too little is named there. */
+const unopened = ({ agentDir, buyerId, now = Date.now() }) => readPurchases(agentDir).filter((s) => isPaid(s) && !isOfProgram(s)).flatMap((state) => {
+  try { return [rowOf(state, { agentDir, buyerId, now })]; } catch { return []; }
+});
+
 // ── while the dispatcher runs ───────────────────────────────────────────────
 
 /** A command that pays is at it first, and puts the data where the person said. This only goes on where that one was stopped. */
@@ -197,4 +202,4 @@ function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout
   };
 }
 
-module.exports = { listPurchases, purchaseLines, checkPurchases, createPurchases };
+module.exports = { listPurchases, unopened, purchaseLines, checkPurchases, createPurchases };

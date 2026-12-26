@@ -1,0 +1,119 @@
+'use strict';
+/**
+ * Refunds that wait for somebody, or that may have been sent: what `refunds list` prints, as data. Only files are read, so it says the
+ * same with the dispatcher running and without.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { readRefundLedger } = require('../refund-ledger');
+const { loadDisputeReports, reportAgeMs: disputeAgeMs, STALE_DISPUTE_REPORT_MS } = require('../dispute-refund-reports');
+const { loadStrandedReports, reportAgeMs, STALE_REPORT_MS } = require('../stranded-refunds');
+const { untrusted } = require('../untrusted');
+
+const LOCKS = 'refund-locks';
+const OPEN = ['pending_approval', 'needs_review', 'approved'];
+const TXID = /^[0-9a-f]{64}$/i;
+
+const markerPath = (dir, key) => path.join(dir, LOCKS, `${String(key).replace(/[^A-Za-z0-9._-]/g, '_')}.inflight.json`);
+
+/** What was noted before a refund was sent whose end isn't known. null: there is none. One that can't be read still says that there may be a payment. */
+function readMarker(dir, key) {
+  try { return JSON.parse(fs.readFileSync(markerPath(dir, key), 'utf8')); } catch (e) {
+    return e.code === 'ENOENT' ? null : { unreadable: true, error: String(e.message).slice(0, 200) };
+  }
+}
+
+/** The keys of markers that no entry of the queue belongs to: what is left where the queue was lost. */
+function markersWithout(dir, keys) {
+  let names = [];
+  try { names = fs.readdirSync(path.join(dir, LOCKS)); } catch { /* there are none */ }
+  return names.filter((f) => f.endsWith('.inflight.json')).map((f) => {
+    const name = f.slice(0, -'.inflight.json'.length);
+    const is = readMarker(dir, name);
+    return typeof is?.jobId === 'string' && is.jobId ? is.jobId : name; // the name of a file can't hold a colon
+  }).filter((key) => !keys.has(key));
+}
+
+/**
+ * Which of the queue is shown: what waits, what is blocked, and markers without an entry.
+ * @param {Record<string, object>} entries @param {(key: string) => object|null} markerOf
+ */
+function choose(entries, markerOf, { all = false } = {}) {
+  const rows = Object.entries(entries).map(([jobId, entry]) => ({ jobId, ...entry }));
+  const blocked = rows.filter((e) => markerOf(e.jobId) !== null);
+  const isBlocked = new Set(blocked.map((e) => e.jobId));
+  return { blocked, isBlocked, visible: all ? rows : rows.filter((e) => isBlocked.has(e.jobId) || OPEN.includes(e.status)) };
+}
+
+const run = (what) => `j41-dispatcher refunds ${what}`;
+const said = (v, most = 300) => untrusted(v ?? '', most);
+
+/** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
+function stepOf(state, key, { reason, txid, isByHand } = {}) {
+  switch (state) {
+    case 'blocked': return TXID.test(txid ?? '')
+      ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. It is noted by itself once it does.`, do: run(`report ${key} <txid>`) }
+      : { isYours: true, text: 'It may have been sent, and nobody can say. Look at that address on the chain. If the money arrived, report it; if it didn\'t, unblock it, and it is sent again.', do: run(`report ${key} <txid>`), or: run(`unblock ${key}`) };
+    case 'pending_approval': return { isYours: true, text: `It waits for your yes.${reason ? ` ${said(reason)}` : ''}`, do: run(`approve ${key}`), or: run(`reject ${key}`) };
+    case 'held': return { isYours: true, text: `It is held: ${said(reason, 400)}. It is asked about again by itself. Only if you know that you were paid, and that this address is the buyer's, send it anyway.`, do: run(`approve ${key} --pay-unconfirmed`), or: run(`reject ${key}`) };
+    case 'needs_review': return { isYours: true, text: `This program can't send it.${reason ? ` ${said(reason)}` : ''} Pay it yourself, and report the transaction.`, do: run(`report ${key} <txid>`), or: run(`reject ${key}`) };
+    case 'approved': return { isYours: false, text: 'You said yes, and it goes out by itself.', do: null };
+    case 'not_recorded': return { isYours: false, text: `It was sent as ${said(txid, 64)}, and Junction41 hasn't noted that yet. It is told again by itself.`, do: null };
+    case 'not_found': return { isYours: true, text: `It was sent as ${said(txid, 64)}, and Junction41 still hasn't noted that. Look for the transaction on the chain: if it isn't there, the buyer wasn't paid. Then pay them, and report that transaction.`, do: run(`report ${key} <txid>`) };
+    case 'not_accepted': return { isYours: true, text: `It was paid as ${said(txid, 64)}, and Junction41 doesn't take that as this refund (${said(reason)}). Look at the transaction, and report the right one.`, do: run(`report ${key} <txid>`), ...(isByHand && { or: run(`approve ${key}`) }) };
+    default: return { isYours: false, text: state === 'refunded' ? 'It was sent.' : state === 'rejected' ? `You said no.${reason ? ` ${said(reason)}` : ''}` : 'This program doesn\'t know this state.', do: null };
+  }
+}
+
+const isoOf = (at) => (Number.isFinite(new Date(at ?? NaN).getTime()) ? new Date(at).toISOString() : null);
+
+function itemOf(key, state, more, about) {
+  return {
+    key, jobId: more.jobId ?? null, agentId: more.agentId ?? null, state, amount: more.amount == null ? null : String(more.amount), currency: more.currency ?? null,
+    buyer: more.buyer ? said(more.buyer, 60) : null, buyerName: more.buyerName ? said(more.buyerName, 40) : null, since: isoOf(more.since), txid: TXID.test(more.txid ?? '') ? more.txid : null, ...stepOf(state, key, about),
+  };
+}
+
+/** The job that a refund is for. A stranded payment has a key of its own. */
+const jobOf = (key, e) => (String(key).startsWith('stranded:') ? e.strandedJobId ?? null : key);
+
+/**
+ * @param {object} o
+ * @param {string} o.dir - the dispatcher's folder
+ * @param {boolean} [o.all] - those that are over too
+ * @returns {{items: object[], next: null, notAsked: {what: string, why: string}[]}}
+ */
+function collect({ dir, all = false }) {
+  const items = [];
+  const notAsked = [];
+  const file = path.join(dir, 'pending-refunds.json');
+  const ledger = readRefundLedger(file, path.join(dir, 'refunded-jobs.json'));
+  if (!ledger) notAsked.push({ what: 'the refunds that wait', why: `${file}, or refunded-jobs.json beside it, can't be read. Put it back from a copy` });
+  const entries = ledger?.entries ?? {};
+  const markerOf = (key) => readMarker(dir, key);
+  const { isBlocked, visible } = choose(entries, markerOf, { all });
+  for (const e of visible) {
+    const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
+    items.push(itemOf(e.jobId, marker ? 'blocked' : e.held ? 'held' : e.status ?? 'unknown', {
+      jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, since: e.enqueuedAt, txid: marker?.txid ?? e.refundTxid,
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: marker?.txid }));
+  }
+  for (const key of markersWithout(dir, isBlocked)) {
+    const m = markerOf(key) ?? {};
+    items.push(itemOf(key, 'blocked', { jobId: jobOf(key, m), amount: m.amount, currency: m.currency, buyer: m.buyerAddress, since: m.at, txid: m.txid }, { txid: m.txid }));
+  }
+  for (const [load, name, isLate] of [
+    [loadStrandedReports, 'stranded-reports.json', (r) => reportAgeMs(r) >= STALE_REPORT_MS], [loadDisputeReports, 'dispute-refund-reports.json', (r) => disputeAgeMs(r) >= STALE_DISPUTE_REPORT_MS],
+  ]) {
+    let reports = {};
+    try { reports = load(path.join(dir, name)); } catch (e) { notAsked.push({ what: 'refunds that were sent', why: e.message }); }
+    for (const [key, r] of Object.entries(reports)) {
+      items.push(itemOf(key, r.refusedAt ? 'not_accepted' : isLate(r) ? 'not_found' : 'not_recorded', {
+        jobId: jobOf(key, { ...r, strandedJobId: r.strandedJobId ?? r.jobId }), agentId: r.agentInfoId, amount: r.amount, currency: r.currency, since: r.queuedAt, txid: r.txid,
+      }, { txid: r.txid, reason: r.refusedMessage ?? r.refusedCode, isByHand: r.byHand }));
+    }
+  }
+  return { items, next: null, notAsked };
+}
+
+module.exports = { collect, choose, readMarker, markerPath, markersWithout };

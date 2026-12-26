@@ -246,7 +246,7 @@ test('money owed to buyers is surfaced on the FIRST screen, not buried', () => {
   // refunds were pending or a fee tank had drained.
   const idx = DASH.indexOf('const money = readMoneyAttention(');
   assert.ok(idx > 0, 'the menu must compute the counts');
-  const body = DASH.slice(idx, idx + 700);
+  const body = DASH.slice(idx, idx + 900);
   assert.match(body, /awaiting your approval/);
   assert.match(body, /buyers are owed until you act/);
 });
@@ -308,8 +308,9 @@ test('a drained fee tank is surfaced on the first screen, not only inside [19]',
 // read-only-render-plus-footer design — was superseded by fuller interactive
 // screens (`walletScreen`, `refundsScreen`, each `(inquirer)` only) that let
 // the operator act, not just read. These tests assert the same properties
-// against the screens that actually run.
-const MONEY_SCREENS = ['walletScreen', 'refundsScreen'];
+// against the screens that actually run. The refunds are a list with rows to
+// pick now (src/tui/list-screens.js, tested in owner-lists.test.js).
+const MONEY_SCREENS = ['walletScreen'];
 
 function moneyScreenBody(name) {
   const start = DASH.indexOf(`async function ${name}(`);
@@ -324,6 +325,7 @@ test('the TUI money screens shell out to the CLI instead of copying money logic'
   for (const name of MONEY_SCREENS) {
     assert.match(moneyScreenBody(name), /runDispatcherCli\(/, `${name} must shell out via runDispatcherCli, not reimplement money logic`);
   }
+  assert.match(DASH, /createListScreens\(\{[^}]*run: runDispatcherCli,/);
   // runDispatcherCli itself is the one place that spawns the real CLI process.
   assert.match(DASH, /function runDispatcherCli\(args\) \{\s*\n\s*return runCommandAsync\(process\.execPath, \[process\.argv\[1\], \.\.\.args\]\);/);
 });

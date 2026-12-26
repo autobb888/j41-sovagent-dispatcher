@@ -271,6 +271,9 @@ function mainMenuChoices(status = {}, money = {}, identityRows = []) {
   const m = money || {};
   const rows = Array.isArray(identityRows) ? identityRows : [];
   return [
+    { name: `Needs attention${m.needsYou === null || m.needsYou === undefined ? '' : ` (${m.needsYou})`}`, value: 'attention' },
+    { name: 'Sales', value: 'sales' },
+    { separator: '  ── Sovagents ──' },
     { name: `[1]  View agents (${formatIdentitySummary(rows)})`, value: 'agents' },
     { name: '[2]  Sign up — register a listing', value: 'add' },
     { name: '[3]  Configure Agent Executor', value: 'executor' },
@@ -307,7 +310,7 @@ function mainMenuChoices(status = {}, money = {}, identityRows = []) {
     { name: '     Sales mode (invite / open)', value: 'sales_mode' },
     { separator: '  ── Money ──' },
     { name: `[19] Wallet & Fee Tanks${m.feeTanksNeedingFunding ? ` \x1b[31m(${m.feeTanksNeedingFunding} empty)\x1b[0m` : m.feeTanksLow ? ` \x1b[33m(${m.feeTanksLow} low)\x1b[0m` : ''}`, value: 'wallet' },
-    { name: `[20] Refunds Queue${m.pendingRefunds ? ` \x1b[33m(${m.pendingRefunds} awaiting you)\x1b[0m` : ''}`, value: 'refunds' },
+    { name: `[20] Refunds${m.pendingRefunds ? ` \x1b[33m(${m.pendingRefunds} awaiting you)\x1b[0m` : ''}`, value: 'refunds' },
     { separator: undefined },
     { name: '     Quit', value: 'quit' },
   ];
@@ -336,6 +339,7 @@ async function mainMenu(inquirer) {
   // levels down. Refunds are held until approved, so they sit silently owed
   // until somebody looks — and this menu is where a human operator actually lives.
   const money = readMoneyAttention(agents);
+  money.needsYou = await require('./tui/list-screens').countAttention({ dir: DISPATCHER_DIR, port: cfg.runtime.control_api_port });
   if (money.pendingRefunds) {
     console.log(`  \x1b[33m⚠ ${money.pendingRefunds} refund(s) awaiting your approval — buyers are owed until you act ([20])\x1b[0m`);
   }
@@ -2709,38 +2713,16 @@ async function walletScreen(inquirer) {
   }
 }
 
+/** The lists for the owner (src/lists): a row is picked, and what is done with it is the command's. */
+function listScreens(inquirer) {
+  const { createListScreens } = require('./tui/list-screens');
+  return createListScreens({
+    prompt: (question) => promptWithEsc(inquirer, [question]), run: runDispatcherCli, dir: DISPATCHER_DIR, port: loadCfg().runtime.control_api_port,
+  });
+}
+
 async function refundsScreen(inquirer) {
-  for (;;) {
-    console.clear();
-    console.log('\n  ═══ Refunds Queue ═══\n');
-    await runDispatcherCli(['refunds', 'list']);
-    console.log('');
-    const { action } = await promptWithEsc(inquirer, [{
-      type: 'list', name: 'action', message: 'Refunds:',
-      choices: [
-        { name: '  Approve a refund', value: 'approve' },
-        { name: '  Reject a refund', value: 'reject' },
-        { name: '  Record a refund that was paid (txid)', value: 'report' },
-        { name: '  Unblock a blocked send that did NOT arrive', value: 'unblock' },
-        new inquirer.Separator(),
-        { name: '  ← Back', value: '__back' },
-      ],
-    }]);
-    if (action === '__back') return;
-    const { jobId } = await promptWithEsc(inquirer, [{ type: 'input', name: 'jobId', message: 'Job id:' }]);
-    const id = String(jobId || '').trim();
-    if (!id) continue;
-    let extra = [];
-    if (action === 'report') {
-      const { txid } = await promptWithEsc(inquirer, [{ type: 'input', name: 'txid', message: 'Transaction id of the refund:' }]);
-      const t = String(txid || '').trim();
-      if (!t) continue;
-      extra = [t];
-    }
-    console.log('');
-    await runDispatcherCli(['refunds', action, id, ...extra]);
-    await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to continue' }]);
-  }
+  await listScreens(inquirer).refunds();
 }
 
 async function respondDisputeScreen(inquirer, agentId) {
@@ -4240,6 +4222,8 @@ async function main() {
     try { choice = await mainMenu(inquirer); } catch (e) { if (e === BACK) continue; throw e; }
 
     switch (choice) {
+      case 'attention': await withBack(() => listScreens(inquirer).attention()); break;
+      case 'sales': await withBack(() => listScreens(inquirer).sales()); break;
       case 'agents': await withBack(() => agentListScreen(inquirer)); break;
       case 'add': await withBack(() => addAgentScreen(inquirer)); break;
       case 'executor': await withBack(() => executorConfigScreen(inquirer)); break;

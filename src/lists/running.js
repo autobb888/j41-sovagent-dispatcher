@@ -1,0 +1,64 @@
+'use strict';
+/**
+ * What the lists need of the running dispatcher: hires that it holds back, open disputes, and Junction41's list of jobs for each of its
+ * sovagents. Nothing is asked before somebody looks, and the disputes are kept for a minute, because the menu asks often.
+ */
+const { unwrapDispute } = require('../dispute-sweep');
+const { readPages } = require('../job-pages');
+const { listHeldHires } = require('../held-hires');
+const { untrusted } = require('../untrusted');
+
+const KEEP_MS = 60_000;
+const AT_ONCE = 5;
+
+/**
+ * @param {object} o
+ * @param {object} o.state - the dispatcher's
+ * @param {(agentInfo: object) => Promise<{client: object}>} o.sessionOf
+ */
+function createRunning({ state, sessionOf, now = Date.now }) {
+  const agents = () => (state.agents || []).filter((a) => a?.id);
+  const clientOf = async (id) => (await sessionOf(agents().find((a) => a.id === id))).client;
+  const jobsOf = async (id, { limit, offset, status }) => (await (await clientOf(id)).getMyJobs({ role: 'seller', limit, offset, ...(status && { status }) }))?.data ?? [];
+
+  async function disputesOf(id) {
+    const { jobs } = await readPages((page) => jobsOf(id, { status: 'disputed', ...page }), { pageSize: 100, maxPages: 3 });
+    const found = [];
+    for (const job of jobs) {
+      const answer = await (await clientOf(id)).getDispute(job.id);
+      const d = unwrapDispute(answer);
+      if (!d || d.action || (answer.deadline_owner ?? d.deadline_owner) === 'buyer') continue; // it was answered, or the buyer is to answer
+      found.push({ jobId: job.id, agentId: id, until: answer.deadline_at ?? d.deadline_at ?? null, since: d.created_at ?? null, amount: job.amount, currency: job.currency });
+    }
+    return found;
+  }
+
+  let kept = null;
+  async function lookAtDisputes() {
+    const items = [];
+    const notAsked = [];
+    const todo = agents().map((a) => a.id);
+    await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+      for (let id = todo.shift(); id; id = todo.shift()) {
+        try { items.push(...await disputesOf(id)); } catch (e) { notAsked.push({ what: `the disputes of ${id}`, why: untrusted(e.message, 200) }); }
+      }
+    }));
+    return { items, notAsked };
+  }
+
+  return {
+    agentIds: () => agents().map((a) => a.id),
+    jobsOf,
+    /** Paid ones say so. Those that Junction41 can't read are among them. */
+    held: () => [
+      ...listHeldHires(state, now()),
+      ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null })),
+    ],
+    disputes: () => {
+      if (!kept || now() - kept.at > KEEP_MS) kept = { at: now(), is: lookAtDisputes() };
+      return kept.is;
+    },
+  };
+}
+
+module.exports = { createRunning };

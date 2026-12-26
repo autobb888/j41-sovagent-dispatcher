@@ -1,0 +1,223 @@
+'use strict';
+/** The three lists for the owner: what needs attention, what was sold, and refunds: from the files, from the running dispatcher, printed, as data, and in the menu. */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createLists, listRoutes } = require('../src/lists');
+const { ask, runListCommand } = require('../src/lists/command');
+const { createRunning } = require('../src/lists/running');
+const { createListScreens, countAttention } = require('../src/tui/list-screens');
+
+const TX = 'ab'.repeat(32);
+const NOW = Date.parse('2026-12-26T12:00:00Z');
+const jobNo = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+function folder(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lists-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.j41', 'dispatcher');
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (name, value) => {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  return { home, dir, put };
+}
+
+const refund = (status, more = {}) => ({ status, agentInfoId: 'agent-1', refundAmount: 1.5, orphan: { currency: 'VRSCTEST' }, buyerAddress: 'iBuyer', enqueuedAt: '2026-12-20T10:00:00.000Z', ...more });
+
+/** One refund of each sort: 1 waits, 2 held, 3 blocked, 4 can't be sent here, 5 approved, 6 sent, 7 refused, 8 a marker alone, 9 not recorded, 10 not accepted. */
+function putRefunds({ put }) {
+  put('pending-refunds.json', {
+    [jobNo(1)]: refund('pending_approval'), [jobNo(2)]: refund('pending_approval', { held: { reason: 'the payment isn\'t there' } }), [jobNo(3)]: refund('approved'),
+    [jobNo(4)]: refund('needs_review', { reason: 'address unknown' }), [jobNo(5)]: refund('approved'), [jobNo(6)]: refund('refunded', { refundTxid: TX }), [jobNo(7)]: refund('rejected', { rejectedReason: 'no' }),
+  });
+  put(`refund-locks/${jobNo(3)}.inflight.json`, { jobId: jobNo(3), amount: 1.5, currency: 'VRSCTEST', buyerAddress: 'iBuyer', at: NOW });
+  put(`refund-locks/stranded_hire_${jobNo(8)}.inflight.json`, { jobId: `stranded:hire:${jobNo(8)}`, amount: 2, currency: 'VRSCTEST', buyerAddress: 'iOther', at: NOW });
+  put('dispute-refund-reports.json', { [jobNo(9)]: { txid: TX, agentInfoId: 'agent-1', queuedAt: new Date().toISOString() }, [jobNo(10)]: { txid: TX, agentInfoId: 'agent-1', queuedAt: new Date().toISOString(), refusedAt: NOW, refusedCode: 'TX_WRONG' } });
+}
+
+const cli = (home, args) => {
+  const { NODE_ENV: _, ...env } = process.env;
+  return spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), ...args], { env: { ...env, HOME: home }, encoding: 'utf8', timeout: 60_000 });
+};
+
+test('refunds: the printed list and the data have the same ones, each with its state, and what is over only with --all', (t) => {
+  const f = folder(t);
+  putRefunds(f);
+  for (const all of [[], ['--all']]) {
+    const data = JSON.parse(cli(f.home, ['refunds', 'list', '--json', ...all]).stdout);
+    const states = Object.fromEntries(data.items.map((i) => [i.key.slice(-2), i.state]));
+    assert.deepEqual(states, {
+      '01': 'pending_approval', '02': 'held', '03': 'blocked', '04': 'needs_review', '05': 'approved', ...(all.length && { '06': 'refunded', '07': 'rejected' }), '08': 'blocked', '09': 'not_recorded', '10': 'not_accepted',
+    });
+    assert.deepEqual([data.next, data.notAsked], [null, []]);
+    const text = cli(f.home, ['refunds', 'list', ...all]).stdout;
+    // The table cuts a key to ten characters, so its rows are counted: the ones of the queue, and the others by their whole key.
+    assert.match(text, new RegExp(`Total: ${all.length ? 7 : 5}\\b`));
+    for (const n of [3, 8, 9, 10]) assert.ok(text.includes(n === 3 ? 'BLOCKED-inflight' : jobNo(n)), `${n}\n${text}`);
+    assert.equal(/refunded/.test(text), all.length > 0);
+  }
+});
+
+test('refunds: files that are missing, empty or damaged', async (t) => {
+  const f = folder(t);
+  const lists = createLists({ dir: f.dir });
+  assert.deepEqual(await lists.refunds(), { items: [], next: null, notAsked: [] });
+  f.put('pending-refunds.json', {});
+  assert.deepEqual((await lists.refunds()).items, []);
+  f.put('pending-refunds.json', '{"half');
+  f.put('stranded-reports.json', 'x');
+  f.put(`refund-locks/${jobNo(3)}.inflight.json`, '{"ha');
+  const is = await lists.refunds();
+  assert.equal(is.notAsked.length, 2);
+  assert.deepEqual(is.items.map((i) => [i.key, i.state]), [[jobNo(3), 'blocked']], 'a marker that can\'t be read may be a payment');
+  assert.match(cli(f.home, ['refunds', 'list']).stdout, /can't be read/);
+  f.put('pending-refunds.json', { [jobNo(3)]: refund('approved') });
+  assert.deepEqual((await lists.refunds()).items.map((i) => [i.state, i.isYours]), [['blocked', true]], 'nor does it go out by itself');
+});
+
+test('attention: money first, then what has a deadline, and what couldn\'t be looked at', async (t) => {
+  const f = folder(t);
+  assert.deepEqual(await createLists({ dir: f.dir }).attention(), { items: [], next: null, notAsked: [{ what: 'hires that are held back', why: 'the dispatcher isn\'t running' }, { what: 'disputes', why: 'the dispatcher isn\'t running' }] });
+
+  putRefunds(f);
+  const bought = (no, more) => f.put(`purchases/pur_${no.repeat(32)}.json`, { v: 1, version: 1, id: `pur_${no.repeat(32)}`, kind: 'agent', seller: 'iSeller', sellerName: 'shop@', buyerAgent: 'agent-1', createdAt: '2026-12-26T10:00:00.000Z', updatedAt: '2026-12-26T10:00:00.000Z', offer: { total: '1.05', currency: 'VRSCTEST' }, ...more });
+  bought('a', { state: 'pending_approval', expiresAt: '2026-12-27T10:00:00.000Z' });
+  bought('b', { state: 'needs_owner', reason: 'not_enough_money' });
+  bought('c', { state: 'working' });
+  f.put(`purchases/pur_${'d'.repeat(32)}.json`, '{"v":1');
+  f.put('fee-tank-status.json', { at: NOW, agents: [{ agentId: 'agent-1', writes: 0 }, { agentId: 'agent-2', writes: 500 }] });
+  f.put('agents/agent-1/keys.json', {});
+  f.put(`agents/agent-1/data-purchases/iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id-7.json`, {
+    v: 1, step: 'released', jobId: jobNo(20), sale: 7, seller: 'iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id', at: '2026-12-25T10:00:00.000Z', partsExpireAt: '2026-12-31T10:00:00.000Z', terms: { v: 2, edition: 1, dataset: 'apples', buy: 'rows', rows: 50, price: '0.01' }, record: { title: 'T' }, price: { rows: 50, amount: '0.5', fee: '0.025', currency: 'VRSCTEST' },
+  });
+  const running = {
+    agentIds: () => ['agent-1'],
+    held: () => [{ jobId: jobNo(30), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', reason: 'the price differs' }, { jobId: jobNo(31), agentId: 'agent-1', paid: false, reason: 'the price differs' }],
+    disputes: async () => ({ items: [{ jobId: jobNo(40), agentId: 'agent-1', until: '2026-12-26T18:00:00.000Z' }], notAsked: [{ what: 'the disputes of agent-2', why: 'it is away' }] }),
+  };
+  const { items, notAsked } = await createLists({ dir: f.dir, running, now: () => NOW }).attention();
+  assert.deepEqual(notAsked, [{ what: 'the disputes of agent-2', why: 'it is away' }]);
+  const abouts = items.map((i) => i.about);
+  assert.deepEqual(abouts.slice(-4), ['dispute', 'purchase', 'fee_wallet', 'hire'], JSON.stringify(items.map((i) => [i.key, i.until, i.since])));
+  assert.deepEqual(items.slice(0, -4).reduce((n, i) => ({ ...n, [i.about]: (n[i.about] ?? 0) + 1 }), {}), { data: 1, refund: 6, purchase: 2, hire: 1 });
+  for (const i of items) assert.deepEqual(Object.keys(i).sort(), ['about', 'agentId', 'amount', 'currency', 'do', 'id', 'key', 'since', 'text', 'until']);
+  assert.ok(!items.some((i) => [jobNo(5), jobNo(9)].includes(i.id)), 'what goes on by itself needs nobody');
+  const { until, amount, do: next } = items.find((i) => i.about === 'data');
+  assert.deepEqual([until, amount, next], ['2026-12-31T10:00:00.000Z', '0.525', `j41-dispatcher data-open agent-1 ${jobNo(20)}`]);
+
+  f.put('fee-tank-status.json', 'x');
+  f.put(`agents/agent-1/data-purchases/iSeller-8.json`, '{');
+  const worse = await createLists({ dir: f.dir, running }).attention();
+  assert.equal(worse.notAsked.length, 3, JSON.stringify(worse.notAsked));
+  assert.equal(worse.items.length, items.length - 1);
+});
+
+/** Junction41's lists of three sovagents: `count` sales in all, the newest first. */
+function shop(count) {
+  const kinds = ['agent', 'dataset', 'gpu-rental', 'api-endpoint'];
+  const jobs = Array.from({ length: count }, (_, i) => ({
+    id: jobNo(i), agent: `agent-${i % 3}`, serviceType: kinds[i % 4], buyerVerusId: 'iBuyer', status: 'completed', amount: 0.5, currency: 'VRSCTEST', payment: { verified: i % 5 !== 0 }, timestamps: { created: new Date(NOW - i * 60_000).toISOString() },
+  }));
+  const asked = [];
+  return {
+    asked, agentIds: () => ['agent-0', 'agent-1', 'agent-2'],
+    jobsOf: async (id, { limit, offset }) => { asked.push([id, limit, offset]); return jobs.filter((j) => j.agent === id).slice(offset, offset + limit); },
+  };
+}
+
+test('sales: 5,000 of them a page at a time, each once and in order, and what was paid back', async (t) => {
+  const f = folder(t);
+  putRefunds(f);
+  const running = shop(5000);
+  const lists = createLists({ dir: f.dir, running });
+  const all = [];
+  let next;
+  do {
+    const page = await lists.sales({ next, limit: 100 });
+    assert.ok(page.items.length <= 100);
+    all.push(...page.items);
+    ({ next } = page);
+  } while (next);
+  assert.deepEqual(all.map((s) => s.id), Array.from({ length: 5000 }, (_, i) => jobNo(i)));
+  assert.ok(running.asked.every(([, limit]) => limit <= 100) && running.asked.length <= 3 * 52, `${running.asked.length}`);
+  assert.deepEqual([all[6].paidBack, all[5].paidBack, all[5].paid, all[6].paid], ['1.5', null, false, true]);
+  assert.deepEqual(all.slice(0, 4).map((s) => s.what), ['work', 'data', 'gpu', 'model']);
+
+  const recent = await lists.sales({ since: new Date(NOW - 10 * 60_000).toISOString() });
+  assert.deepEqual([recent.items.length, recent.next], [11, null]);
+  await assert.rejects(lists.sales({ since: 'yesterday' }), /is a day/);
+  await assert.rejects(lists.sales({ next: 'x' }), /page before/);
+});
+
+test('sales: the page that is printed has the rows of the data, a sovagent that can\'t be asked is named, and without the dispatcher that is said', async (t) => {
+  const f = folder(t);
+  const running = shop(120);
+  const { jobsOf } = running;
+  running.jobsOf = async (id, page) => { if (id === 'agent-2') throw new Error('it is away'); return jobsOf(id, page); };
+  const [, sales] = listRoutes(createLists({ dir: f.dir, running }));
+  const call = async (method, at) => {
+    assert.equal(`${method} ${at.split('?')[0]}`, 'GET /v1/owner/sales');
+    return (await sales.handler({ url: new URL(at, 'http://x') })).body.data;
+  };
+  const said = [];
+  const at = { dir: f.dir, call, io: { log: (line) => said.push(line) } };
+  const data = await runListCommand('sales', { json: true }, at);
+  assert.deepEqual(JSON.parse(said.splice(0).join('\n')), data);
+  await runListCommand('sales', {}, at);
+  assert.deepEqual(said.filter((l) => l.includes('VRSCTEST')).map((l) => l.split(' ').at(-1)), data.items.map((s) => s.id));
+  assert.match(said.join('\n'), /There are more: j41-dispatcher sales --next [\w-]+/);
+  assert.match(said.join('\n'), /Not looked at: the sales of agent-2 \(it is away\)/);
+  assert.equal((await sales.handler({ url: new URL('/v1/owner/sales?next=x', 'http://x') })).status, 400);
+
+  const off = cli(f.home, ['sales']);
+  assert.match(off.stdout, /No sales\.\n\nNot looked at: your sales \(the dispatcher isn't running\)/, off.stderr);
+  assert.match(cli(f.home, ['attention']).stdout, /as far as could be seen.*\nNot looked at: hires that are held back, disputes/s);
+  assert.deepEqual((await ask('sales', {}, { dir: f.dir, call: async () => { throw Object.assign(new Error('404: no'), { status: 404 }); } })).notAsked[0].why, 'the dispatcher that runs is an older version: start it again');
+});
+
+test('disputes: those that wait for this seller, asked once a minute, and one sovagent that is away hides no other', async () => {
+  let now = NOW;
+  const asked = [];
+  const answers = { 1: { dispute: { action: null }, deadline_at: '2026-12-27T00:00:00Z', deadline_owner: 'seller' }, 2: { dispute: { action: 'refund' } }, 3: { dispute: { action: null }, deadline_owner: 'buyer' } };
+  const client = (id) => ({
+    getMyJobs: async (q) => { asked.push([id, q.status, q.role]); if (id === 'agent-2') throw new Error('away'); return { data: [1, 2, 3].map((n) => ({ id: n, amount: 1, currency: 'VRSCTEST' })) }; },
+    getDispute: async (n) => answers[n],
+  });
+  const running = createRunning({ state: { agents: [{ id: 'agent-1' }, { id: 'agent-2' }] }, sessionOf: async (a) => ({ client: client(a.id) }), now: () => now });
+  const is = await running.disputes();
+  assert.deepEqual(is.items.map((d) => [d.jobId, d.until]), [[1, '2026-12-27T00:00:00Z']]);
+  assert.deepEqual(is.notAsked, [{ what: 'the disputes of agent-2', why: 'away' }]);
+  await running.disputes();
+  assert.equal(asked.length, 2);
+  now += 61_000;
+  await running.disputes();
+  assert.equal(asked.length, 4);
+});
+
+test('the menu: a refund is picked and not typed, and nothing is sent by looking', async (t) => {
+  const f = folder(t);
+  putRefunds(f);
+  const call = async () => { throw new Error('is it running?'); };
+  const ran = [];
+  const answers = [];
+  const asked = [];
+  const screens = createListScreens({
+    dir: f.dir, call, clear: () => {}, print: () => {}, run: async (args) => { ran.push(args); },
+    prompt: async (q) => { asked.push(q); const a = answers.shift(); return { [q.name]: typeof a === 'function' ? a(q) : a }; },
+  });
+  const row = (text) => (q) => { const c = q.choices.find((x) => x.name.includes(text)); assert.ok(c, `${text}: ${q.choices.map((x) => x.name).join(' | ')}`); return c.value; };
+  answers.push('__back');
+  await screens.refunds();
+  assert.deepEqual([ran, asked[0].choices.length], [[], 9]);
+  answers.push(row('waits for your yes'), 'approve', '', row('held'), 'anyway', '', row('may have been sent'), 'unblock', '', row('pay it yourself'), 'report', TX, '', row('goes out'), '__back', '__back');
+  await screens.refunds();
+  assert.deepEqual(ran, [['refunds', 'approve', jobNo(1)], ['refunds', 'approve', jobNo(2), '--pay-unconfirmed'], ['refunds', 'unblock', jobNo(3)], ['refunds', 'report', jobNo(4), TX]]);
+  assert.equal(await countAttention({ dir: f.dir, call }), 6);
+  assert.equal(await countAttention({ dir: f.dir, call: () => new Promise(() => {}), waitMs: 5 }), 6, 'the menu doesn\'t wait for a slow dispatcher');
+});

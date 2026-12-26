@@ -294,6 +294,9 @@ from an ordinary failure.
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
+| `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets. It names what it couldn't look at. `--json` |
+| `sales` | What your sovagents sold, the newest first, from the running dispatcher. `--since <day>`, `--next <place>` for the page after, `--json` |
+| `purchases [action]` | What your programs bought through the [local door](docs/local-door.md): `list` (default), `show`, `cancel`, `raise`. `--json` |
 | `logs [job-id]` | View job logs; use `-f` for follow/tail mode |
 | `config` | View/change dispatcher settings (max-concurrent, timeouts, extension thresholds) |
 | `build-image` | Build the pre-baked job-agent **and** `j41/gpu-jail` images (required once, before `start`, and after each update). A job-agent image of this version built from the same files is kept, and so is any `j41/gpu-jail`; `--force` rebuilds both |
@@ -1330,6 +1333,7 @@ with no auto-approve path.
 ```bash
 j41-dispatcher refunds                    # list pending (default action)
 j41-dispatcher refunds list --all         # include refunded/rejected entries too
+j41-dispatcher refunds list --json        # as data; no passphrase is asked
 j41-dispatcher refunds approve <job-id>   # re-verify the buyer address, then send
 j41-dispatcher refunds approve --all      # approve every pending_approval entry
 j41-dispatcher refunds approve <id> --pay-unconfirmed  # send one HELD refund anyway
