@@ -119,6 +119,7 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 | `total` | A rule fits, but not for this much. |
 | `daily_cap` | A rule fits, but its sum for today is used up. |
 | `price_changed` | It costs something else than when the owner was asked. |
+| `offer_changed` | The listing says something else than when you asked for it. No rule decides that: the owner is asked, also where a rule had allowed it. `changes` has each field with what stood there `before` and what stands there `now`. |
 | `seller_declined` | The seller said no. |
 | `seller_silent` | The seller didn't answer. |
 | `expired_unpaid` | It wasn't paid in time. |

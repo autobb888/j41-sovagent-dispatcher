@@ -64,10 +64,10 @@ const addressOf = async (world, sale) => (await saleKey(world.buyerDir, { buyer:
 
 /**
  * The buyer's program, with a clock that only its naps move (`onNap` runs in each). {result, text, asked, naps}: what came
- * out, what it said, the totals it asked about, and how long it wanted to wait.
+ * out, what it said, the totals it asked about, and how long it wanted to wait. `reads`: what this program tells Junction41 that it reads.
  */
-async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(READY_BY) - HOUR, ...over } = {}) {
-  const client = new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1 });
+async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(READY_BY) - HOUR, reads, ...over } = {}) {
+  const client = new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1, ...(reads ? { reads } : {}) });
   const plan = await planDatasetHire({ client, seller: world.agent.iAddress, dataset: 'apples', ...flags });
   assert.equal(plan.ok, true, plan.message);
   const lines = [];

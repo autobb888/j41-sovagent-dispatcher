@@ -19,7 +19,7 @@ const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/v
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
-const { buildHireV1, hireFee, hireRef, wordsHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { buildHireV1, hireFee, hireRef, readHireV1, wordsHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createKeyChecker, j41Source, rpcChainSource } = require('../../src/access-contract-keycheck');
 const { buildCatalog, validateCatalog } = require('../../src/dataset-catalog');
@@ -284,12 +284,13 @@ const OPEN = ['hired', 'sealed'];
 
 /**
  * What a buyer asks Junction41. `j41.shelf` has the datasets for sale by "<seller>/<id>": {view, size(question)}; `j41.buyer`
- * is who is signed in. `ordered(job)` is called with each new order: there a test lets the seller answer.
+ * is who is signed in. `ordered(job)` is called with each new order: there a test lets the seller answer. `reads`: what the seller's
+ * program reads, and `listing` their listing, which a whole order (`J41-HIRE`) names.
  */
 function orderRoutes(j41, identities, { refusal, viewOf }) {
   const numbers = new Map(); // "<buyer> <seller>" → the last one that was given out
   const counted = new Map(); // questions that have a price
-  Object.assign(j41, { shelf: new Map(), buyer: null, ordered: () => {} });
+  Object.assign(j41, { shelf: new Map(), buyer: null, ordered: () => {}, reads: [], listing: DATA_LISTING });
   const lastNumber = (seller) => numbers.get(`${j41.buyer.iAddress} ${seller}`) || 0;
   const mine = (test) => [...j41.jobs.values()].filter(({ view }) => view.buyerVerusId === j41.buyer.iAddress && test(view));
 
@@ -319,7 +320,9 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
   }
   /** The checks of saleOf and hireTurn, in their order. */
   function order(_, body) {
-    const d = JSON.parse(body.toString());
+    const said = JSON.parse(body.toString());
+    const line = said.line && readHireV1(said.line);
+    const d = line ? { ...said, sellerVerusId: line.to, serviceId: 'svc-data', description: said.words, amount: Number(line.amount), currency: line.currency, timestamp: line.ts } : said;
     if (Math.abs(j41.now() / 1000 - d.timestamp) > 600) return refusal(400, 'INVALID_TIMESTAMP');
     const on = j41.shelf.get(`${d.sellerVerusId}/${d.datasetTerms.dataset}`);
     if (!on || d.serviceId !== on.view.serviceId) return refusal(409, 'DATASET_NOT_AVAILABLE');
@@ -344,14 +347,26 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     if (mine((v) => OPEN.includes(v.sale.stage)).length >= 3) return refusal(409, 'TOO_MANY_UNPAID_SALES');
     const facts = { to: d.sellerVerusId, description: d.description, amount: d.amount, currency: d.currency, termsHash: made.hash, ts: d.timestamp };
     if (on.hasSovguard && d.sovguardEnabled === false) return refusal(400, 'SOVGUARD_REQUIRED');
-    const text = hireText({ ...facts, sovGuard: d.sovguardEnabled === false ? 'no' : 'yes' });
+    if (line) {
+      const is = listingFacts(d.sellerVerusId);
+      if (!j41.reads.includes('hire-1')) return refusal(409, 'FORM_NOT_READ');
+      if (line.termsHash !== is.termsHash || line.service !== is.service || line.form !== is.form) return refusal(409, 'OFFER_CHANGED', { detail: is.termsHash });
+      if (line.saleTermsHash !== made.hash) return refusal(409, 'SALE_TERMS_DIFFER');
+      if (line.wordsHash !== wordsHash(line.hireNonce, d.description) || line.from !== j41.buyer.iAddress || line.payTo !== is.payTo || line.fee !== hireFee(line.amount)) return refusal(400, 'VALIDATION_ERROR');
+    }
+    const text = said.line ?? hireText({ ...facts, sovGuard: d.sovguardEnabled === false ? 'no' : 'yes' });
     if (!identities.get(j41.buyer.iAddress).primaryaddresses.some((a) => verifyVerusMessage(text, a, d.signature))) return refusal(401, 'INVALID_SIGNATURE');
     const job = newJob({ buyer: j41.buyer, seller: { iAddress: d.sellerVerusId }, made, facts, ...size, hire: { text, form: 'signmessage', signature: d.signature } });
+    if (line) job.view.jobHash = job.expected.jobHash = hireRef(text);
     j41.jobs.set(job.view.id, { ...job, record: view, asked });
     const answer = viewOf(job);
     j41.ordered(j41.jobs.get(job.view.id));
     return { status: 201, data: answer };
   }
+  /** What a whole order has to name (GET /v1/services/:id/order). */
+  const listingFacts = (seller) => ({
+    seller, service: j41.listing.name, form: 'entry', termsHash: listingTermsHash(j41.listing), value: JSON.stringify(j41.listing), payTo: identities.get(seller).primaryaddresses[0], currency: 'VRSCTEST', sovguardToSeller: null, reads: j41.reads, warning: null,
+  });
   const textToSign = (_, body, req) => {
     const q = Object.fromEntries(new URL(req.url, 'http://loopback').searchParams);
     return { data: { message: hireText({ to: q.sellerVerusId, description: q.description, amount: Number(q.amount), currency: q.currency, ts: q.timestamp, sovGuard: q.sovguardEnabled === 'false' ? 'no' : 'yes' }) } };
@@ -371,8 +386,9 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
     ['GET', /^\/v1\/services\/([^/?]+)$/, 'listing', (id) => {
       const its = [...j41.shelf.values()].filter((on) => on.view.serviceId === id);
-      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', sovguard: its.some((on) => on.hasSovguard) } };
+      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', sovguard: its.some((on) => on.hasSovguard), ...(j41.reads.length ? { reads: j41.reads } : {}) } };
     }],
+    ['GET', /^\/v1\/services\/([^/?]+)\/order$/, 'facts', (id) => ({ data: listingFacts([...j41.shelf.values()].find((on) => on.view.serviceId === id).view.seller) })],
     ['POST', /^\/v1\/jobs$/, 'order', order],
     ['GET', /^\/v1\/me\/jobs$/, 'list', list],
   ];

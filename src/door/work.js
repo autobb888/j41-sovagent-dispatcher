@@ -19,6 +19,7 @@ const { REWORK_CHANGED } = require('../buyer-dispute');
 const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
+const { factsFor, listingIn } = require('../order-facts');
 const { fateOf } = require('../sealed-hires/junction41');
 const { callError, reasonOf } = require('./codes');
 const { handsOn } = require('./hands');
@@ -81,7 +82,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     return {
       listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
       sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine } : listing.sovguard === true,
-      terms: termsOf(listing), warning: listing.warning ?? null, rows: null, bytes: null, edition: null,
+      terms: termsOf(listing), warning: listing.warning ?? null, rows: null, bytes: null, edition: null, ...listingIn(plan.isSealed ? plan.listing : await factsFor(agent.client, listing, q.seller)),
     };
   }
 
@@ -106,6 +107,8 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       return { again: out.retryable || has ? WALLET_AGAIN_MS : OWNER_AGAIN_MS };
     }
     if (!has) {
+      // Nothing is ordered, and it isn't any more what somebody said yes to. The buyer's own node may be some seconds ahead of Junction41's, or behind it.
+      if (reason === 'offer_changed') { move(p.id, { begun: false, judgedAt: 0, cause: code }); return { again: WALLET_AGAIN_MS }; }
       if (reason === 'not_enough_money') { move(p.id, { state: 'needs_owner', reason, cause: code }); return { again: OWNER_AGAIN_MS }; }
       move(p.id, { state: 'refused', reason, cause: code, todo: null });
       return {};
@@ -120,7 +123,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
   const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
   const order = (p, pay) => runHire({
     tools, buyerAgentId: p.buyerAgent, seller: p.seller, onlySealed: p.readableBy !== 'junction41', acceptWaitMs: 0, ...quiet,
-    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text },
+    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text, listing: p.offer.listing },
   });
 
   async function buy(p) {

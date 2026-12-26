@@ -23,6 +23,7 @@ const { buyData, priceNow } = require('../dataset-sale-buyer');
 const { keyToSend, noteDispute } = require('../dataset-sale-dispute');
 const { formatsOf } = require('../dataset-save-as');
 const { listingRefusal } = require('../harness-approvals');
+const { factsFor, listingIn } = require('../order-facts');
 const { callError, isOver, reasonOf } = require('./codes');
 const { moneyOf } = require('./money');
 const { termsOf } = require('./terms');
@@ -79,7 +80,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     }
     return {
       listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: listing.sovguard === true,
-      terms: termsOf(listing, { data: record }), warning: listing.warning ?? null, rows: price.rows, bytes: price.bytes, edition: record.edition.number,
+      terms: termsOf(listing, { data: record }), warning: listing.warning ?? null, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(await factsFor(client, listing, q.seller)),
     };
   }
 
@@ -100,7 +101,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (!asked.ok) return { ok: false, code: 'DATASET_PRICE_CHANGED' };
     if (!p.begun) move(p.id, { begun: true });
     return buyData({
-      client, keys, key: keys.key, buyerId: p.buyerAgent, agentDir: dirOf(p), record, question: asked.question, notes: [], amount: p.offer.price, maxTotal: p.maxTotal, currency: p.offer.currency,
+      client, keys, key: keys.key, buyerId: p.buyerAgent, agentDir: dirOf(p), record, question: asked.question, notes: [], listing: p.offer.listing, amount: p.offer.price, maxTotal: p.maxTotal, currency: p.offer.currency,
       say: quiet.say, confirm: null, purchase: p.id, isOnce: true, now,
     });
   }
@@ -130,7 +131,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (ORDER_LATER.includes(is.code)) return waits(p, { cause: is.code }, OWNER_AGAIN_MS);
     if (known || is.code === 'PURCHASE_FILE_DAMAGED') return waits(p, { ...at, state: 'needs_owner', reason, cause: is.code }, OWNER_AGAIN_MS);
     // Nothing is ordered, and it isn't any more what somebody said yes to: it is judged anew.
-    if (reason === 'price_changed' || is.code === 'DATASET_EDITION_CHANGED') return waits(p, { begun: false, judgedAt: 0 }, 1000);
+    if (['price_changed', 'offer_changed'].includes(reason) || is.code === 'DATASET_EDITION_CHANGED') return waits(p, { begun: false, judgedAt: 0 }, 1000);
     move(p.id, over('refused', reason, is.code));
     return {};
   }

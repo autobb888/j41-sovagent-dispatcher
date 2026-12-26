@@ -1,5 +1,6 @@
 'use strict';
 /** What became of an order: `hire` that breaks off has to say whether there is a job. */
+const { hireRef } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { jobHashOf } = require('./hire-signature');
 const { datasetTermsHash } = require('./dataset-terms');
 const { mayHaveArrived } = require('./post-outcome');
@@ -19,11 +20,10 @@ async function newestOrders(client) {
 /**
  * From now on `at.ordered` says what became of the order that goes out through this client: false, true (then with `at.jobId`) or
  * 'unknown'. If its answer gets lost, the job is looked for in the buyer's own list, by the hash of what was signed. Found
- * there, it is what createJob returns.
+ * there, it is what the call returns.
  */
 function noteOrder(client, at, { buyer, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   at.ordered ??= false; // of an earlier run with this --request-id it may say more
-  const create = client.createJob.bind(client);
   async function find(jobHash) {
     for (const ms of LOOKS_MS) {
       await sleep(ms);
@@ -33,7 +33,7 @@ function noteOrder(client, at, { buyer, sleep = (ms) => new Promise((r) => setTi
     }
     return null;
   }
-  client.createJob = async (order) => {
+  const lookedFor = (create, hashOf) => async (order) => {
     at.ordered = 'unknown';
     try {
       const job = await create(order);
@@ -41,13 +41,15 @@ function noteOrder(client, at, { buyer, sleep = (ms) => new Promise((r) => setTi
       return job;
     } catch (e) {
       if (!mayHaveArrived(e)) { at.ordered = false; throw e; }
-      const jobHash = jobHashOf(buyer, order.sellerVerusId, { ...order, datasetTermsHash: order.datasetTerms && datasetTermsHash(order.datasetTerms) });
+      const jobHash = hashOf(order);
       const jobId = await find(jobHash);
       if (!jobId) { at.jobHash = jobHash; throw e; }
       Object.assign(at, { ordered: true, jobId });
       return client.getJob(jobId);
     }
   };
+  client.createJob = lookedFor(client.createJob.bind(client), (order) => jobHashOf(buyer, order.sellerVerusId, { ...order, datasetTermsHash: order.datasetTerms && datasetTermsHash(order.datasetTerms) }));
+  if (client.createHireV1) client.createHireV1 = lookedFor(client.createHireV1.bind(client), (order) => hireRef(order.line));
   const seal = client.createSealedHire?.bind(client);
   if (!seal) return;
   client.createSealedHire = async (order) => { // the same bytes again are the same order, so nobody has to look for it

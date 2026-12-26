@@ -10,6 +10,7 @@
 const { randomUUID } = require('node:crypto');
 const { hireAmount, listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { jobAlreadyPaid } = require('../hire-pay');
+const { factsOf } = require('../order-facts');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
@@ -64,8 +65,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire;
   }
 
-  async function make(id, wish, says, { guard, isEntered }) {
-    const { entry } = await says.listing(wish.service);
+  async function make(id, wish, says, { entry, guard, isEntered }) {
     const sats = satsOf(wish.amount);
     const asked = askedOf(entry, wish.currency);
     if (!asked || sats < asked) throw new HireError('SELLER_PRICE');
@@ -110,7 +110,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
       // Junction41 looks first whether it has this order, so it doesn't. The number is free again before the keys go.
       requests.remove(id);
       await sealed.drop(hire.ref);
-      throw new HireError('HIRE_ORDER_NOT_TAKEN', { why });
+      throw why === 'OFFER_CHANGED' ? new HireError(why) : new HireError('HIRE_ORDER_NOT_TAKEN', { why });
     }
     await number(hire, job);
     return { hire, job, requestId: id };
@@ -121,7 +121,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
 
   /**
    * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
-   * and `order()`, which orders and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
+   * `listing`, its text on the chain with the hash that is signed, and `order()`, which orders on those terms and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
    * name on the chain, `deadline` in seconds or null.
    */
   async function plan({ requestId = randomUUID(), ...o }) {
@@ -138,7 +138,9 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
         async order() {
           try { return { ...await send(before, requestId), isAgain: true }; } catch (e) {
             if (e.code !== 'HIRE_ORDER_NOT_TAKEN' || e.why !== 'INVALID_TIMESTAMP') throw e;
-            return (await plan({ requestId, ...o })).order(); // it never got there, and is too old by now
+            const anew = await plan({ requestId, ...o }); // it never got there, and is too old by now
+            if (anew.listing && anew.listing.termsHash !== before.facts().termsHash) throw new HireError('OFFER_CHANGED');
+            return anew.order();
           }
         },
       };
@@ -151,12 +153,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const { guard, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
     const isEntered = Boolean(sovguard.entered('buying'));
     refuseOurs(says.sovguard);
+    const { entry } = await says.listing(wish.service);
     return {
-      isSealed: true, isAgain: false, requestId, isSovguardOther: says.isSovguardOther,
+      isSealed: true, isAgain: false, listing: factsOf(entry), requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
       isYesWaiting,
       isFirstByListing: guard.kind === 'j41' && !isEntered && !sealed.list().some((h) => h.role === 'buyer'),
-      order: async () => send(await make(requestId, wish, says, { guard, isEntered }), requestId),
+      order: async () => send(await make(requestId, wish, says, { entry, guard, isEntered }), requestId),
     };
   }
 

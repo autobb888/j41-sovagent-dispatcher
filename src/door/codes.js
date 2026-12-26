@@ -22,7 +22,7 @@ const REASONS = [
   // refused before anything was ordered
   'kind_not_available', 'seller_mismatch', 'seller_unavailable', 'seller_revoked', 'no_buyer_agent', 'harness_revoked', 'deny_rule', 'owner_denied', 'not_sealed', 'over_max_total', 'invalid_request',
   // it waits for the owner's yes
-  'no_rule', 'total', 'daily_cap', 'price_changed',
+  'no_rule', 'total', 'daily_cap', 'price_changed', 'offer_changed',
   // the order and its payment
   'seller_declined', 'seller_silent', 'expired_unpaid', 'limit_of_the_hour', 'not_enough_money', 'gate_refused', 'wrong_address', 'payment_unknown', 'identity_revoked',
   // what came
@@ -35,7 +35,7 @@ const EVENTS = [...[...OPEN, ...ENDS].map((state) => `purchase.${state}`), 'purc
 
 /** What a run of src/buy refuses, as a reason. Every other code of theirs is `error`, with the code in `cause`. */
 const REASON_OF = {
-  OVER_MAX_TOTAL: 'over_max_total',
+  OVER_MAX_TOTAL: 'over_max_total', OFFER_CHANGED: 'offer_changed',
   NOT_SEALED: 'not_sealed', SEALED_ONLY: 'not_sealed', SELLER_KEY_HIDDEN: 'not_sealed', SELLER_KEY_OLD: 'not_sealed', SELLER_KEY_WRONG: 'not_sealed',
   LISTING_PRICE: 'price_changed', SELLER_PRICE: 'price_changed', AMOUNT_NOT_PRICE: 'price_changed', DATASET_PRICE_CHANGED: 'price_changed', CURRENCY_NOT_ACCEPTED: 'price_changed', OPEN_ORDER_COSTS_MORE: 'price_changed',
   SELLER_LISTING: 'kind_not_available', DATASET_NOT_FOUND: 'kind_not_available', SELLER_REVOKED: 'seller_revoked', SELLER_DIFFERS: 'seller_mismatch', DATASET_UNAVAILABLE: 'seller_unavailable',

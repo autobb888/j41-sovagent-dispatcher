@@ -64,6 +64,7 @@ const SENTENCES = {
   SEALED_SELLERS_DAMAGED: 'The list of the sellers that take sealed hires can\'t be read, so nobody is hired. Take sealed-sellers.json in the dispatcher\'s folder back from a copy, or delete it: then a seller is known again once they have said it again',
   REQUEST_ID_USED: 'This --request-id was used for another order. Nothing was ordered. Take a new one for a new order',
   REQUESTS_DAMAGED: 'What was ordered with this --request-id can\'t be read, so nothing was ordered. Look at your hires first: j41-dispatcher sealed list',
+  OFFER_CHANGED: 'This listing has changed since it was read, so nothing was ordered. To order it as it is now, do the same again',
   HIRE_ORDER_NOT_TAKEN: 'Junction41 didn\'t take the order, so there is no hire, and nothing is paid',
   HIRE_ORDER_WAITS: 'Junction41 hasn\'t said yet that it has the order. It is kept here, and nothing is paid. Do the same again with the same --request-id: that makes no second hire',
   ACCEPT_PENDING: 'The seller hasn\'t taken this hire yet, so nothing is paid. Pay later with: j41-dispatcher pay',
@@ -85,8 +86,8 @@ const SENTENCES = {
   HIRE_ANSWER_WORDLESS: 'The seller\'s answer came without words. Its numbers are only what Junction41 says',
   // Steps of a hire
   HIRE_AMOUNT_DIFFERS: 'What Junction41 shows of this request isn\'t what the other side wrote in the hire. It wasn\'t approved',
-  HIRE_ASK_UNSEEN: 'When the other side asked for this, they hadn\'t seen the last messages from here. It isn\'t approved by itself. Read the hire and decide',
   HIRE_ASK_UNPROVEN: 'Junction41 says that the other side signed this request, and the signature isn\'t theirs. It wasn\'t approved',
+  HIRE_ASK_UNSEEN: 'When the other side asked for this, they hadn\'t seen the last messages from here. It isn\'t approved by itself. Read the hire and decide',
   HIRE_ASK_BUSY: 'This computer is busy, so it isn\'t approved by itself now. It is once there is room. You can also decide it yourself',
   HIRE_ASK_NONE: 'There is no such request in this hire that waits for an answer',
   HIRE_STEP_LATER: 'It is kept, and Junction41 doesn\'t have it yet. It goes out by itself as soon as that is possible',

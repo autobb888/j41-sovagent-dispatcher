@@ -10,6 +10,7 @@ const { payJobOnce, resumeJobPayment } = require('../hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('../older-payments');
 const { sellerTyped, payeeOf, keepSeller, shownIdentity } = require('../seller-address');
 const { spellAnswers } = require('../job-id');
+const { changeLines, changesOf, factsFor, offerChanged } = require('../order-facts');
 const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { textOption } = require('../text-option');
@@ -28,7 +29,8 @@ const LOOK_AGAIN_MS = 5000;
  * @param {string} o.buyerAgentId - which sovagent of this computer buys
  * @param {string} o.seller - as it was typed: a name or an i-address
  * @param {object} o.options - as the command's. `pay` pays at once, `requestId` makes the same call again the same hire, `maxTotal` is the most
- *   that it may cost with the fee, `yes` means that nobody is asked and the spend gate decides
+ *   that it may cost with the fee, `yes` means that nobody is asked and the spend gate decides. `listing`: { termsHash, value } of the listing
+ *   that somebody said yes to before: on other terms nothing is ordered
  * @param {(line: string) => void} o.say - what a person reads meanwhile
  * @param {(question: object) => Promise<boolean>} o.ask - asks a person for their yes; not called with `yes`
  * @param {(line: string) => void} [o.warn]
@@ -265,13 +267,13 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     const isReadableAgain = options.requestId !== undefined && Boolean(requests.read(options.requestId)?.jobId); // it was ordered already
     let sealedBuyer = null;
     let sealedPlan = null;
+    const planSealed = (id) => sealedBuyer.buyer.plan({
+      ...(id === undefined ? {} : { requestId: id }), seller: typed.who, service: service.name, amount: String(options.amount), currency: options.currency, text: description,
+    });
     if (isWork && tools.sealedAreOn() && !isReadableAgain) {
       if (!typed.ok) notSettled();
       sealedBuyer = tools.sealedBuyerOf(buyerAgentId, agent);
-      sealedPlan = await sealedBuyer.buyer.plan({
-        ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
-        seller: typed.who, service: service.name, amount: String(options.amount), currency: options.currency, text: description,
-      });
+      sealedPlan = await planSealed(options.requestId);
     }
     const isSealed = Boolean(sealedPlan?.isSealed);
     const waits = sealedPlan?.isYesWaiting ? { sovguardWaiting: true } : {}; // their listing says yes, and nobody checks yet: a person reads it below
@@ -285,6 +287,15 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
     }
     if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
+    const sellerVerusId = typed.ok ? typed.who : listed || seller;
+    /** The listing as it is ordered now. Null: it was ordered before, or it goes in the form that doesn't name it. */
+    const readListing = async () => {
+      if (isSealed) return sealedPlan.listing ?? null;
+      if (isReadableAgain || !options.service) return null;
+      return factsFor(agent.client, service?.reads ? service : await agent.client.getService(options.service), sellerVerusId);
+    };
+    let named = await readListing();
+    if (named && options.listing && named.termsHash !== options.listing.termsHash) throw offerChanged(changesOf(options.listing.value, named.value));
     say(`  Amount: ${amount} ${options.currency}`);
     say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
     say('');
@@ -322,42 +333,70 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       }
     }
 
-    if (!options.yes) {
+    const agree = async () => {
+      if (options.yes) return;
       const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: typed.ok ? shownIdentity(typed) : null });
       if (!ok) {
         end({ ok: false, code: 'CANCELLED', message: 'Cancelled.' });
       }
-    }
+    };
+    await agree();
 
-    const sellerVerusId = typed.ok ? typed.who : listed || seller;
     noteOrder(agent.client, at, { buyer: keys.iAddress });
     if (sealedPlan?.isAgain) knownOrder(at, sealedPlan.jobId);
     let job;
     let isAgain = false;
     let sealedHire = null;
-    if (isSealed) {
-      ({ hire: sealedHire, job, isAgain = false } = await sealedPlan.order());
-    } else if (datasetHire) {
-      const { createDatasetHire } = require('../dataset-hire');
-      job = await createDatasetHire({
-        agent,
-        key: keys.key,
-        sellerVerusId,
-        description,
-        amount,
-        currency: options.currency,
-        serviceId: options.service,
-        terms: datasetPlan.terms,
-      });
-    } else {
-      const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}) };
-      if (options.requestId === undefined) job = await agent.createJob(wish);
-      else {
-        ({ job, isAgain } = await require('../hire-requests').orderOnce(requests, {
-          id: options.requestId, wish, create: () => agent.createJob(wish), getJob: (id) => agent.client.getJob(id), onKnown: (id) => knownOrder(at, id),
-          mine: async () => (await agent.client.request('GET', '/v1/me/jobs?role=buyer&limit=100'))?.data ?? [],
-        }));
+    const order = async () => {
+      if (isSealed) {
+        ({ hire: sealedHire, job, isAgain = false } = await sealedPlan.order());
+      } else if (datasetHire) {
+        const { createDatasetHire } = require('../dataset-hire');
+        job = await createDatasetHire({
+          agent,
+          key: keys.key,
+          sellerVerusId,
+          description,
+          amount,
+          currency: options.currency,
+          serviceId: options.service,
+          terms: datasetPlan.terms,
+          buyer: keys.iAddress,
+          facts: named,
+        });
+      } else {
+        const create = () => agent.createJob({ ...wish, ...(named ? { termsHash: named.termsHash } : {}) });
+        const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}) };
+        if (options.requestId === undefined) job = await create();
+        else {
+          ({ job, isAgain } = await require('../hire-requests').orderOnce(requests, {
+            id: options.requestId, wish, create, getJob: (id) => agent.client.getJob(id), onKnown: (id) => knownOrder(at, id),
+            mine: async () => (await agent.client.request('GET', '/v1/me/jobs?role=buyer&limit=100'))?.data ?? [],
+          }));
+        }
       }
+    };
+    try { await order(); } catch (e) {
+      if (e.code !== 'OFFER_CHANGED' || !named) throw e;
+      // It was changed while it was read here: what is different is shown, and it is asked again, once.
+      const before = named;
+      if (isSealed) {
+        sealedPlan = await planSealed(sealedPlan.requestId);
+        if (!sealedPlan.isSealed) throw e;
+      } else service = await agent.client.getService(options.service);
+      named = await readListing();
+      const changes = changesOf(before.value, named?.value);
+      if (options.yes) throw offerChanged(changes);
+      say('  The listing has changed just now, and nothing was ordered. What is different:');
+      for (const line of changeLines(changes)) say(`    ${line}`);
+      if (isSealed) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
+      else if (!datasetHire) { // a sealed order is held against the price of the chain by itself
+        const its = listingPriceIn(service, options.currency);
+        const fits = its.ok ? require('../listing-price').assertPaysListing({ serviceType, amount: options.amount, listedPrice: its.price }) : { code: 'CURRENCY_NOT_ACCEPTED', message: `${noPriceText(its.why, options.currency)}.` };
+        if (!fits.ok) fail(fits.code, `${fits.message} Nothing was ordered.`);
+      }
+      await agree();
+      await order();
     }
     Object.assign(at, { ordered: true, jobId: job.id });
     if (sealedPlan) at.requestId = sealedPlan.requestId;
@@ -511,6 +550,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail(code, message, more);
     }
     if (e.code === 'REQUEST_ID_USED') otherOrder(at);
+    if (['OFFER_CHANGED', 'LISTING_FORM_NEWER'].includes(e.code)) fail(e.code, e.message, { ...at, ...e.more });
     // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
     // every failure to HIRE_FAILED.
     if (e.name === 'HireError' || e.name === 'SealedHireError') {

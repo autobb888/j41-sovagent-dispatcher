@@ -22,7 +22,9 @@ const path = require('node:path');
 const {
   canonicalJson, questionHash, saleAmount, saleLines, saleTerms, toHex, units,
 } = require('@junction41/sovagent-sdk/sovdata');
+const { newOrder, READS_HIRE } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
+const { hireFee, hireRef } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const { hasSovguard, hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
@@ -33,7 +35,9 @@ const { holdFile } = require('./file-lock');
 const { printableText } = require('./hire');
 const { whyOver, withFee } = require('./buy/max-total');
 const { PAGE, MAX_PAGES, readPages } = require('./job-pages');
+const { changeLines, changesOf, factsFor, isOther, offerChanged } = require('./order-facts');
 const { saleKey, mustOpen } = require('./sale-key');
+const { readOrder: readAnyOrder } = require('./signed-order');
 const { hashes } = require('./sovdata-hashes');
 
 /** How long it asks a seller who is counting or busy, and how long it waits where Junction41 doesn't say. */
@@ -44,7 +48,7 @@ const [FIRST_NAP_MS, LAST_NAP_MS, SLOWER] = [2000, 60_000, 1.4];
 const DAY_MS = 24 * 3600_000;
 
 const PATIENCE = ['SELLER_COUNTING', 'SELLER_BUSY'];
-const CHANGED = ['DATASET_PRICE_CHANGED', 'DATASET_EDITION_CHANGED'];
+const CHANGED = ['DATASET_PRICE_CHANGED', 'DATASET_EDITION_CHANGED', 'OFFER_CHANGED'];
 const NUMBER_GONE = ['SALE_NUMBER_UNKNOWN', 'SALE_NUMBER_USED'];
 
 /** The stages of an order at Junction41, each with the time that it counts to. */
@@ -293,13 +297,19 @@ async function readOrder(o, job, { record, price, message }) {
     throw refuse('ORDERED_ELSEWHERE', `You have ordered this already, with a key that this computer doesn't have (job ${job.id}): on a phone, on another computer, or with a seal-seed.json that is gone. The data opens only with that key, so go on with it there. To order it here, ${endIt(o, job)}`, { jobId: job.id });
   }
   // Nobody else can sign with this buyer's key. A text of another time is from an order before this one, or from an earlier try.
-  const { text, signature } = job.sale.hire ?? {};
+  const { text, signature } = job.sale.hire ?? job.hire ?? {};
   const isSigned = text === message || verifyVerusMessage(text, o.keys.address, signature);
-  const hire = isSigned && readHire(text);
-  const jobHash = hire && jobHashOf(o.keys.iAddress, seller, hire);
+  const hire = isSigned && readSigned(text);
+  const jobHash = hire && (hire.isNew ? hireRef(text) : jobHashOf(o.keys.iAddress, seller, hire));
   if (!hire || hire.to !== seller || hire.termsHash !== hash || exact(hire.amount) !== exact(saleAmount(terms)) || jobHash !== job.jobHash) throw differs;
   if (!isOver) checkNotDearer(o, { amount: saleAmount(terms), currency: hire.currency }, job, price);
   return { sale: terms.sale, terms, termsHash: hash, message: text, jobId: job.id, jobHash };
+}
+
+/** What an order of either form says. A whole one names the listing's terms too: here they are those of the sale. */
+function readSigned(text) {
+  const order = readAnyOrder(text);
+  return order?.isNew ? { ...order, termsHash: order.saleTermsHash } : readHire(text);
 }
 
 /** The buyer agreed to the price that was shown, and not to more. */
@@ -337,9 +347,22 @@ async function findOrder(o) {
   return { state: unused, job: null };
 }
 
+/** A whole order (signed-order.js), built here: it names the listing as it was read, the price, the seller's address, and the terms of this sale. */
+function wholeOrder(o, facts, { price: { amount, fee, currency }, description }, saleTermsHash) {
+  if (exact(fee) !== exact(hireFee(amount))) throw refuse('PRICE_DIFFERS', 'The fee that Junction41 named isn\'t the one of an order at this price, so nothing was ordered. Try again later. If it happens again, tell support.');
+  const timestamp = Math.floor(o.now() / 1000);
+  const { line } = newOrder({ from: o.keys.iAddress, facts, words: description, amount, currency, sovguardToBuyer: null, now: timestamp, saleTermsHash });
+  return { timestamp, message: line };
+}
+
+/** The listing that the order will name, or null where it goes in the form of before. */
+async function listingOf(o, { serviceId, seller }) {
+  return o.client.reads?.includes(READS_HIRE) ? factsFor(o.client, await o.client.getService(serviceId), seller) : null;
+}
+
 /** Orders what was offered, unless it is ordered already. */
 async function placeOrder(o, offer) {
-  const { record, bought, price } = offer;
+  const { record, bought, price, facts } = offer;
   const seller = record.seller;
   const found = await findOrder(o);
   if (found.job) {
@@ -347,7 +370,7 @@ async function placeOrder(o, offer) {
     return found;
   }
   let { state } = found;
-  const sovguardEnabled = await hasSovguard(o.client, record.serviceId);
+  const sovguardEnabled = !facts && await hasSovguard(o.client, record.serviceId);
   for (let isFirst = true; ; isFirst = false) {
     if (!state) {
       const { sale } = await o.client.newSaleNumber(seller);
@@ -362,9 +385,9 @@ async function placeOrder(o, offer) {
     const made = saleTerms({ v: 2, ...bought, sale: state.sale, sealTo: addressHex }, record, hashes);
     if (!made.ok) throw refuse('VALIDATION_ERROR', made.message);
     const order = { sellerVerusId: seller, description: o.description || 'Dataset hire', amount: Number(price.amount), currency: price.currency, sovguardEnabled };
-    const { timestamp, message } = await hireLine({ client: o.client, ...order }, made.hash, o.now);
-    const says = readHire(message);
-    const isOurs = says && says.to === seller && says.description === order.description && exact(says.amount) === exact(price.amount)
+    const { timestamp, message } = facts ? wholeOrder(o, facts, { price, description: order.description }, made.hash) : await hireLine({ client: o.client, ...order }, made.hash, o.now);
+    const says = facts ? null : readHire(message);
+    const isOurs = facts || says && says.to === seller && says.description === order.description && exact(says.amount) === exact(price.amount)
       && says.currency === order.currency && says.termsHash === made.hash && says.timestamp === String(timestamp)
       && says.feeCurrency === order.currency && isRounded(says.fee, price.fee) && says.sovGuard === (sovguardEnabled ? 'yes' : 'no') && Object.keys(CONDITIONS).every((name) => says[name] === CONDITIONS[name]);
     if (!isOurs) throw refuse('HIRE_TEXT_DIFFERS', 'The text that Junction41 gave to sign isn\'t the one for this order, so nothing was signed. Try again later. If it happens again, tell support.');
@@ -373,7 +396,8 @@ async function placeOrder(o, offer) {
     state = save(o, { ...state, step: 'keyed', record, price, terms: made.terms, termsHash: made.hash, message });
     let job;
     try {
-      job = await o.client.createJob({ ...order, serviceId: record.serviceId, timestamp, signature, datasetTerms: made.terms });
+      job = await (facts ? o.client.createHireV1({ line: message, words: order.description, signature, datasetTerms: made.terms })
+        : o.client.createJob({ ...order, serviceId: record.serviceId, timestamp, signature, datasetTerms: made.terms }));
     } catch (e) {
       if (isFirst && NUMBER_GONE.includes(e.code)) {
         forget(o, state);
@@ -420,6 +444,14 @@ async function order(o) {
       checkMost(o, next.price);
       if (offer && !o.confirm && exact(totalOf(next.price)) > exact(totalOf(offer.price))) {
         throw refuse('DATASET_PRICE_CHANGED', `The price has changed just now: it is ${totalOf(next.price)} ${next.price.currency} in all, and was ${totalOf(offer.price)}. Nothing was ordered. To order at the new price, run this again.`, { amount: next.price.amount });
+      }
+      next.facts = await listingOf(o, o.record);
+      const read = offer ? offer.facts : o.listing;
+      if (isOther(read, next.facts)) {
+        const changes = changesOf(read.value, next.facts.value);
+        if (!o.confirm) throw offerChanged(changes);
+        o.say('  The listing has changed just now, and nothing was ordered. What is different:');
+        for (const line of changeLines(changes)) o.say(`    ${line}`);
       }
       offer = next;
       for (const line of wordsFor(offer)) o.say(`  ${line}`);
@@ -535,6 +567,7 @@ function factsOf(state) {
  * @param {string} [o.maxTotal] - the most that it may cost, with the fee
  * @param {string} o.currency
  * @param {string} [o.description]
+ * @param {{termsHash: string, value: string}} [o.listing] - the listing that somebody said yes to before: on other terms nothing is ordered
  * @param {(line: string) => void} o.say
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there
  * @param {string} [o.purchase] - the number of a purchase of the local door
