@@ -22,7 +22,7 @@ test('paymentOutputs and the pay guard keep job.payment.address', () => {
 });
 
 test('every pay path checks its outputs immediately before sendMultiPayment: the two job paths the job address, the contract wallet its outputs, and an order of data in paySale', () => {
-  const cli = fs.readFileSync('src/cli.js', 'utf8');
+  const cli = require('./helpers/cli-source').cliSource();
   const sites = [];
   let from = 0;
   while (from < cli.length) {
@@ -36,7 +36,7 @@ test('every pay path checks its outputs immediately before sendMultiPayment: the
     const window = cli.slice(Math.max(0, at - 500), at);
     if (/assertPaysJobAddress\(outputs, job\)/.test(window)) return 'job';
     if (/assertContractOutputs\(outputs\);\s*const txid = await agent\.sendMultiPayment\(outputs\)$/.test(window + 'agent.sendMultiPayment(outputs)')) return 'contract';
-    if (/await paySale\(\{[^}]*send: \(outputs, onBuilt, more\) => $/.test(window)) return 'sale'; // checkInvoice: test/dataset-sale-pay.test.js
+    if (/await paySale\(\{[^}]*send: \(outputs, onBuilt, how\) => $/.test(window)) return 'sale'; // checkInvoice: test/dataset-sale-pay.test.js
     return 'unchecked';
   });
   assert.deepEqual(kinds.sort(), ['contract', 'job', 'job', 'sale']);
@@ -83,7 +83,7 @@ test('seller identity keys add every primary R to the spend-gate list', async ()
 });
 
 test('autonomous pay asks for the seller identity, not the logged-in raw identity', () => {
-  const cli = fs.readFileSync('src/cli.js', 'utf8');
+  const cli = require('./helpers/cli-source').cliSource();
   const extend = fs.readFileSync('src/buyer-extend.js', 'utf8');
   assert.equal(cli.split('loadSellerRecipientSet(').length - 1, 2);
   assert.equal(extend.split('loadSellerRecipientSet(').length - 1, 1);

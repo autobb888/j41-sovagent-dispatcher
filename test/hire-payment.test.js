@@ -569,11 +569,11 @@ test('resume with no note does nothing', async () => {
   assert.deepEqual(a.log, []);
 });
 
-const CLI = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+const CLI = require('./helpers/cli-source').cliSource();
 const section = (from, to) => { const s = CLI.indexOf(from); return CLI.slice(s, CLI.indexOf(to, s)); };
 test('hire --pay, pay and the operator script all pay through payJobOnce; pay finishes an old payment before it asks for a new one', () => {
   const hire = section(".command('hire <buyer-agent-id> <seller>')", ".command('buyers')");
-  const pay = section(".command('pay <buyer-agent-id> <job-id>')", ".command('complete <buyer-agent-id> <job-id>')");
+  const pay = section(".command('pay <buyer-agent-id> <job-id>')", ".command('complete <buyer-agent-id> <job-id>')").replace(/async function payDataOrder[\s\S]*?\n}\n/, ''); // an order of data: test/dataset-sale-pay.test.js
   const script = fs.readFileSync(path.join(__dirname, '../scripts/pay-jobs.js'), 'utf8');
   for (const src of [hire, pay, script]) {
     assert.match(src, /payJobOnce\(/);

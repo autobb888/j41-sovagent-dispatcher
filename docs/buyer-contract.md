@@ -260,6 +260,7 @@ Every `hire` that ends without `ok: true` has `ordered`: `true` with the `jobId`
 |---|---|---|
 | `HIRE_NOT_MADE` | `false` | There is no job, and nothing was paid. The message says why. Hire again when that is put right. |
 | `HIRE_UNKNOWN` | `"unknown"` | Junction41 gave no answer to the order, and the job wasn't among this buyer's orders in the six seconds after that. Nothing was paid. Don't hire again before you have looked with the command in `next`: `inspect <buyer> --orders`. With `--json` that is `ORDERS` with `orders`, the newest first, each with `jobId`, `jobHash`, `status`, `seller`, `amount`, `currency` and `createdAt`. The order that you look for has the `jobHash` of this answer. With `--request-id` there is `retryable: true` and no `next`: run the same command again, and it goes on with the job that is there, or makes it. (Then `ordered` also counts what an earlier run with that id ordered.) |
+| `OVER_MAX_TOTAL` | `false`, or `true` | With `--max-total <coins>`: price and Junction41's fee together come to more than that, and `total` says how much. Nothing was paid. With `ordered: true` the order asks for more than its listing did, and it stays unpaid. The same for data. |
 | `HIRE_NOT_FINISHED` | `true` | There is a job, and then something failed. Don't hire again. `next` pays it, or finds the payment if there is one. |
 
 If only the answer to the order got lost and the job is there, `hire` goes on with it: that is no failure.

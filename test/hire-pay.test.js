@@ -27,7 +27,7 @@ test('planHirePayment refuses an in-flight stamp and --force passes', () => {
 });
 
 test('hire create-only copy does not say Pay later with --pay; CLI has pay complete review', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const cli = require('./helpers/cli-source').cliSource();
   assert.doesNotMatch(cli, /Pay later with --pay/);
   assert.match(cli, /planHirePayment/);
   assert.match(cli, /saveWalletPending/);
@@ -41,7 +41,7 @@ test('hire create-only copy does not say Pay later with --pay; CLI has pay compl
 });
 
 test('hire --pay gates wallet-pending BEFORE createJob (no unpaid leftover on PAY_PENDING)', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const cli = require('./helpers/cli-source').cliSource();
   const start = cli.indexOf(".command('hire <buyer-agent-id> <seller>')");
   const end = cli.indexOf(".command('buyers')", start);
   const hireSrc = cli.slice(start, end);
@@ -57,7 +57,7 @@ test('hire --pay gates wallet-pending BEFORE createJob (no unpaid leftover on PA
 });
 
 test('pay --wait polls resolveWalletPending AFTER broadcast, not only before', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const cli = require('./helpers/cli-source').cliSource();
   const start = cli.indexOf(".command('pay <buyer-agent-id> <job-id>')");
   const end = cli.indexOf(".command('complete <buyer-agent-id> <job-id>')", start);
   const paySrc = cli.slice(start, end);
@@ -70,7 +70,7 @@ test('pay --wait polls resolveWalletPending AFTER broadcast, not only before', (
 });
 
 test('hire --pay --wait also waits after broadcast; planHirePayment stays before createJob', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const cli = require('./helpers/cli-source').cliSource();
   const start = cli.indexOf(".command('hire <buyer-agent-id> <seller>')");
   const end = cli.indexOf(".command('buyers')", start);
   const hireSrc = cli.slice(start, end);

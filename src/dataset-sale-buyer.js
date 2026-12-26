@@ -28,6 +28,7 @@ const { create } = require('./disk-create');
 const { makeFolder, replace } = require('./disk-files');
 const { holdFile } = require('./file-lock');
 const { printableText } = require('./hire');
+const { whyOver, withFee } = require('./buy/max-total');
 const { PAGE, MAX_PAGES, readPages } = require('./job-pages');
 const { saleKey, mustOpen } = require('./sale-key');
 const { hashes } = require('./sovdata-hashes');
@@ -196,6 +197,12 @@ function checkAmount(o, { amount, currency }, open) {
   if (o.amount == null || exact(String(o.amount).trim()) === exact(amount)) return;
   throw refuse('AMOUNT_NOT_PRICE', open ? `You have an open order for this at ${amount} ${currency}, and not at ${o.amount}. To go on with it, pass --amount ${amount} or leave it out. To order at another price, ${endIt(o, open)}`
     : `This costs ${amount} ${currency}, and not ${o.amount}. Pass --amount ${amount}, or leave it out.`, { amount, currency });
+}
+
+/** The buyer's own limit, with the fee: above it nothing is ordered, and an order that is open isn't gone on with. */
+function checkMost(o, { amount, fee, currency }) {
+  const over = whyOver(fee === undefined ? withFee(amount) : exact(amount) + exact(fee), o.maxTotal, currency);
+  if (over) throw refuse(over.code, `${over.message} This run ordered nothing.`, { total: over.total });
 }
 
 // ── the purchase's file ─────────────────────────────────────────────────────
@@ -396,6 +403,7 @@ async function order(o) {
     try {
       const next = await askPrice(o);
       checkAmount(o, next.price);
+      checkMost(o, next.price);
       if (offer && !o.confirm && exact(totalOf(next.price)) > exact(totalOf(offer.price))) {
         throw refuse('DATASET_PRICE_CHANGED', `The price has changed just now: it is ${totalOf(next.price)} ${next.price.currency} in all, and was ${totalOf(offer.price)}. Nothing was ordered. To order at the new price, run this again.`, { amount: next.price.amount });
       }
@@ -510,6 +518,7 @@ function factsOf(state) {
  * @param {string} o.buyerId - the buyer's name on this computer, for the commands to go on with
  * @param {object} o.record - the dataset as Junction41 lists it; with `question` and `notes` from planDatasetHire
  * @param {string} [o.amount] - what the buyer expects to pay to the seller
+ * @param {string} [o.maxTotal] - the most that it may cost, with the fee
  * @param {string} o.currency
  * @param {string} [o.description]
  * @param {(line: string) => void} o.say
@@ -528,7 +537,10 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
     if (found.job) {
       o.state = found.state;
       const { record, terms, at } = found.state;
-      if (OPEN.includes(found.job.sale.stage)) checkAmount(o, costOf(found.state), found.job);
+      if (OPEN.includes(found.job.sale.stage)) {
+        checkAmount(o, costOf(found.state), found.job);
+        checkMost(o, costOf(found.state));
+      }
       o.say(`  You have ordered this already (${minute(at)}). It goes on from there.`);
       for (const line of wordsFor({ record, bought: terms, price: costOf(found.state), notes: [] })) o.say(`  ${line}`);
     } else found = await order(o);

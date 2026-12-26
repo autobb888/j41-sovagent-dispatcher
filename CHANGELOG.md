@@ -1,5 +1,11 @@
 # Changelog
 
+## Next
+
+**Buying**
+
+- `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
+
 ## 2.42.1 (2026-12-26)
 
 **After the update** run `j41-dispatcher build-image` once and start again. Look at two things if they are about you: the next point, and OpenAI's models that end on 14 January.

@@ -505,7 +505,7 @@ const between = (from, to) => {
 };
 
 test('cli hire: --dataset and repeatable --where; the dataset is planned before the gate, and quoted before it is signed', () => {
-  const hire = between(".command('hire <buyer-agent-id> <seller>')", ".command('buyers')");
+  const hire = between(".command('hire <buyer-agent-id> <seller>')", ".command('buyers')") + fs.readFileSync(path.join(__dirname, '../src/buy/hire-run.js'), 'utf8');
   assert.match(hire, /\.option\('--dataset <id>'/);
   assert.match(hire, /\.option\('--where <field:op:value>',[^\n]*\(value, acc\) => \{ acc\.push\(value\); return acc; \}, \[\]\)/);
   const plan = hire.indexOf('planDatasetHire(');
@@ -593,7 +593,7 @@ test('I-1(b) cli wiring: artifacts and data-open --all pull every page', () => {
   const dataOpen = between(".command('data-open <buyer-agent-id> <job-id>')", ".command('artifacts <buyer-agent-id> <job-id>')");
   assert.match(dataOpen, /\.option\('--all'/);
   assert.match(dataOpen, /options\.all \? fetchAllDatasetPages\(/);
-  const artifacts = between(".command('artifacts <buyer-agent-id> <job-id>')", ".command('access <buyer-agent-id> <seller>')");
+  const artifacts = fs.readFileSync(path.join(__dirname, '../src/buy/files-run.js'), 'utf8');
   assert.match(artifacts, /await fetchAllDatasetPages\(\{/);
   assert.doesNotMatch(artifacts, /fetchDatasetPage\(/, 'artifacts writes every page, never one');
 });

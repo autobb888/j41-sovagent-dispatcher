@@ -1,0 +1,517 @@
+'use strict';
+/**
+ * Hires a sovagent or buys data, once: the command `hire`, and the local door. What it does and answers is the same for both; who is
+ * asked, and what is printed, comes from outside.
+ */
+const path = require('node:path');
+const { loadDispatcherConfig } = require('../config-loader');
+const { planHirePayment, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
+const { payJobOnce, resumeJobPayment } = require('../hire-payment');
+const { whyBlocked: whyOlderBlocks } = require('../older-payments');
+const { sellerTyped, payeeOf, keepSeller, shownIdentity } = require('../seller-address');
+const { spellAnswers } = require('../job-id');
+const { gateExternalSend } = require('../spend-policy');
+const { textOption } = require('../text-option');
+const { untrusted } = require('../untrusted');
+const { LATER_CODES, end, isEnd, ending, isUnwatched } = require('./ending');
+const { withFee, sumOf, whyOver } = require('./max-total');
+const { payDataOrder } = require('./pay-run');
+
+/** So long it waits for the seller of a sealed hire before it pays. */
+const ACCEPT_WAIT_MS = 120_000;
+const LOOK_AGAIN_MS = 5000;
+
+/**
+ * @param {object} o
+ * @param {object} o.tools - this computer: its folders, keys and sessions (buyTools of cli.js)
+ * @param {string} o.buyerAgentId - which sovagent of this computer buys
+ * @param {string} o.seller - as it was typed: a name or an i-address
+ * @param {object} o.options - as the command's. `pay` pays at once, `requestId` makes the same call again the same hire, `maxTotal` is the most
+ *   that it may cost with the fee, `yes` means that nobody is asked and the spend gate decides
+ * @param {(line: string) => void} o.say - what a person reads meanwhile
+ * @param {(question: object) => Promise<boolean>} o.ask - asks a person for their yes; not called with `yes`
+ * @param {(line: string) => void} [o.warn]
+ * @param {boolean} [o.hasTerminal]
+ * @returns {Promise<object>} never throws: {ok, code, message | what was hired}. `ordered` and `jobId` say in every failure what became of the order
+ */
+function runHire(o) {
+  const at = {};
+  return ending('HIRE_NOT_MADE', at, () => hire({ ...o, at, options: { where: [], currency: o.tools.coin, ...o.options } }));
+}
+
+async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn = () => {}, hasTerminal = false, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
+  const { dir, agentsDir, isMainnet, unlock } = tools;
+  const agentDir = path.join(agentsDir, buyerAgentId);
+  at.ordered = false; // and `jobId`: what became of the order (order-outcome.js), in every failure
+  // Every end carries a stable `code`, so a caller branches on that and not on prose, and the whole txid.
+  const fail = (code, message, extra = {}) => end({ ok: false, code, message, ...at, ...extra });
+  const confirmed = (what) => ask({ ...what, undone: 'nothing was ordered' });
+
+  // Under --json nobody is there to answer a question, so without --yes this would wait forever rather than fail.
+  if (options.json && !options.yes) {
+    fail('JSON_REQUIRES_YES', '--json is non-interactive and requires --yes');
+  }
+
+  await unlock();
+  tools.ensureDirs();
+
+  if (options.amount != null && options.amount !== '') {
+    const amountEarly = Number(options.amount);
+    if (!Number.isFinite(amountEarly) || amountEarly <= 0) {
+      fail('BAD_AMOUNT', '--amount must be a positive number');
+    }
+  }
+  const badMost = whyOver(0n, options.maxTotal);
+  if (badMost) fail(badMost.code, badMost.message);
+
+  const keys = tools.loadAgentKeys(buyerAgentId);
+  if (!keys) {
+    fail('BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);
+  }
+  if (!keys.identity || !keys.key || !keys.address) {
+    fail('BUYER_NOT_REGISTERED', `Agent ${buyerAgentId} is not registered — hire is a buyer identity, not a local folder.`);
+  }
+
+  const { assertHireAllowed, paymentOutputs, assertPaysJobAddress, loadSellerRecipientSet } = require('../hire.js');
+  try { options.description = textOption(options, 'description'); } catch (e) { fail(e.code, e.message.replace(/^TEXT_OPTION: /, '')); }
+  const agent = tools.sessionOf(keys);
+
+  spellAnswers(agent.client);
+
+  // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
+  const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
+  const { noteOrder, knownOrder, earlierRun, otherOrder, brokeOff } = require('../order-outcome');
+  if (isSale) delete at.ordered; // its `step` says it
+  const { I_ADDRESS_RE, planDatasetHire } = require('../dataset-hire');
+  // An i-address that was typed is the seller, whatever the listing says.
+  const flags = { ...options, client: agent.client, seller: I_ADDRESS_RE.test(seller) ? seller : null };
+  const inWords = (e) => require('../dataset-sale-buyer').inWordsBefore(e, buyerAgentId, agentDir, flags);
+
+  // `at` holds the job, once there is one: a failure after that names it.
+  const requests = require('../hire-requests').createRequests(agentDir);
+  try {
+    if (options.requestId !== undefined && !isSale) earlierRun(at, requests, options.requestId);
+    await agent.authenticate();
+    const listing = await agent.client.getAgent(seller);
+    // Who the seller is, is settled here, before there is a job: every payment for it is held against this.
+    const typed = await sellerTyped({ typed: seller, withKeys: !!options.pay, height: tools.chainHeightBy(agent.client) });
+    const notSettled = () => fail(typed.code, `${typed.message} No job was made.`, { retryable: typed.retryable });
+    if (!typed.ok && (options.pay || typed.code !== 'PAY_NOT_CHECKED')) notSettled();
+    const listed = listing.id || listing.verusId;
+    if (typed.ok && listed !== typed.who) {
+      fail('SELLER_DIFFERS', `Junction41 names another identity for ${untrusted(seller, 80)} than the Verus node, where it is ${shownIdentity(typed)}. No job was made, and nothing was paid. Type the seller's full name, like shop.agentplatform@, or the i-address.`);
+    }
+    let service = null;
+    if (options.service) {
+      service = await agent.client.getService(options.service);
+    }
+    const sellerKind = listing.kind || listing.listingKind || null;
+    let serviceType = service && (service.serviceType || service.service_type);
+    const {
+      normalizeDatasetTerms, hasDatasetFilter, descriptionCarriesFilter,
+    } = require('../dataset-terms');
+    const legacyTerms = normalizeDatasetTerms({
+      color: options.color, kind: options.kind, taste: options.taste, q: options.q,
+    });
+    const datasetHire = sellerKind === 'data' || serviceType === 'dataset' || hasDatasetFilter(legacyTerms)
+      || (options.dataset != null && options.dataset !== '') || options.where.length > 0
+      || options.sort != null || options.limit != null || options.whole === true;
+    // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
+    // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
+    let datasetPlan = null;
+    if (datasetHire && options.sovguard) fail('SOVGUARD_NOT_HERE', 'Data has SovGuard on only where its listing says so, so --sovguard isn\'t for it. Nothing was ordered.');
+    if (datasetHire) {
+      if (!typed.ok) notSettled(); // it is ordered for this seller's key, whether it is paid now or not
+      flags.seller = typed.who;
+      // Without a filter for a `default` dataset it is about one of a catalog, also where the list of them doesn't come.
+      datasetPlan = await planDatasetHire(flags).catch(async (e) => ({
+        ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...((isSale || !hasDatasetFilter(legacyTerms)) && await inWords(e)),
+      }));
+      if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message, datasetPlan.more);
+      const sold = datasetPlan.record.serviceId || null;
+      if (options.service && sold && options.service !== sold) {
+        fail('DATASET_SERVICE_MISMATCH', `--service ${options.service} is not the listing dataset ${datasetPlan.datasetId} is sold under (${sold}).`);
+      }
+      if (!options.service && sold) {
+        const pricing = datasetPlan.record.pricing || {};
+        options.service = sold;
+        service = { id: sold, serviceType: 'dataset', price: pricing.amount, currency: pricing.currency };
+      }
+      serviceType = 'dataset';
+    }
+    // What the listing asks in the currency of this hire. Its `price` is only the first of its prices. (Data has its own way.)
+    const { listingPriceIn, noPriceText } = require('../listing-price');
+    const asked = service && !datasetHire ? listingPriceIn(service, options.currency) : null;
+    const price = asked && asked.ok ? asked.price : (service ? service.price : null);
+    const gate = assertHireAllowed({
+      sellerKind,
+      serviceType,
+      serviceId: options.service || null,
+      price,
+    });
+    if (!gate.ok) {
+      fail(gate.code, gate.message);
+    }
+    if (asked && !asked.ok) {
+      fail('CURRENCY_NOT_ACCEPTED', `Nothing was ordered: ${noPriceText(asked.why, options.currency)}. Its first price is ${untrusted(service.price, 40)} ${untrusted(service.currency, 60)}.`);
+    }
+    if (options.requestId !== undefined && !requests.isId(options.requestId)) fail('REQUEST_ID', '--request-id has 1 to 200 characters, without spaces. Nothing was ordered.');
+    if (options.requestId !== undefined && datasetHire) fail('REQUEST_ID_NOT_USED', '--request-id isn\'t for data: the same question again finds the order that is there. Nothing was ordered.');
+    // Headless mainnet payment is opt-in through its own env var, deliberately NOT --yes:
+    // --yes is a general "skip the prompt" flag a script sets once and forgets, and it must
+    // never be the thing that authorises real money with nobody watching. Setting this also
+    // routes the send through the spend gate below.
+    const headlessMainnetPay = process.env.J41_HEADLESS_MAINNET_PAY === '1';
+    if (options.pay && isMainnet && options.yes && !hasTerminal && !headlessMainnetPay) {
+      fail('MAINNET_TTY_REQUIRED',
+        '--yes cannot skip hire payment confirmation on mainnet without a TTY. ' +
+        'Set J41_HEADLESS_MAINNET_PAY=1 to authorise headless mainnet payment.');
+    }
+
+    const opensHere = options.pay && datasetPlan && datasetPlan.version === 2;
+    if (options.out != null && !opensHere) fail('OUT_NOT_USED', '--out is for data that is bought and paid for with one command: pass --pay too. This run ordered nothing.');
+    if (options.out != null) {
+      const trouble = require('../dataset-sale-open').whyNotSaved(agentDir, options.out);
+      if (trouble) fail(trouble.code, trouble.message);
+    }
+    if (datasetPlan && datasetPlan.version === 2) {
+      delete at.ordered;
+      let agreed = false;
+      const { buyData } = require('../dataset-sale-buyer');
+      const { record, question, notes } = datasetPlan;
+      const { ok, code, message, ...more } = await buyData({
+        client: agent.client, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
+        amount: options.amount, currency: options.currency, description: options.description, maxTotal: options.maxTotal, say,
+        confirm: options.yes ? null : async (amountText) => { agreed = await confirmed({ amountText, pay: !!options.pay }); return agreed; },
+      });
+      if (!ok) fail(code, message, more);
+      // It is paid once it is ready, or finds that it is paid already. Who agreed to this price just now isn't asked again.
+      if (options.pay && code !== 'NOT_ORDERED') {
+        return payDataOrder({ tools, agent, keys, buyerAgentId, jobId: more.jobId, options, agreed, opens: true, say, ask, warn, fail });
+      }
+      say(`${['NOT_ORDERED', 'PAYMENT_MISSING'].includes(code) ? '' : '✅ '}${message}`);
+      return { ok, code, message, ...more };
+    }
+    const amount = Number(options.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      fail('BAD_AMOUNT', '--amount must be a positive number');
+    }
+
+    if (datasetHire && descriptionCarriesFilter(options.description)) {
+      const { TERMS_USE_FLAGS } = require('../dataset-hire');
+      fail('DATASET_TERMS_USE_FLAGS', TERMS_USE_FLAGS);
+    }
+    if (datasetHire && amount < 0.0001) {
+      fail('BAD_AMOUNT', 'A dataset hire needs a positive amount of at least 0.0001. The price-0 placeholder is not a free job.');
+    }
+    if (service && !datasetHire) {
+      const { assertPaysListing, serviceAmountCeiling, listingMarkup } = require('../listing-price');
+      const listed = assertPaysListing({
+        serviceType: serviceType || service.serviceType || service.service_type,
+        amount: options.amount,
+        listedPrice: price,
+      });
+      if (!listed.ok) fail(listed.code, listed.message);
+      const sessionType = serviceType || service.serviceType || service.service_type;
+      if (sessionType === 'api-endpoint' || sellerKind === 'model') {
+        const cap = serviceAmountCeiling(price, listingMarkup(service));
+        if (cap && amount > cap.ceiling) {
+          fail('AMOUNT_EXCEEDS_SERVICE_PRICE',
+            `Amount ${amount} is above the session ceiling ${cap.ceiling}. One extension cannot buy more than that. A bigger window is another extension while the job is open.`);
+        }
+        if (!cap) {
+          say('  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.');
+        }
+      }
+    }
+    let datasetQuote = null;
+    if (datasetHire) {
+      const { datasetDoorOrigin, fetchDatasetQuote } = require('../dataset-quote');
+      const { assertDatasetHireAmount } = require('../dataset-price');
+      const origin = datasetDoorOrigin(listing);
+      if (!origin) fail('DATA_URL_MISSING', 'Seller listing has no website to price the question.');
+      const fetched = await fetchDatasetQuote({ origin, seller: datasetPlan.record.seller, terms: datasetPlan.terms });
+      if (!fetched.ok) fail(fetched.code, fetched.message, fetched.retryAfter != null ? { retryAfter: fetched.retryAfter } : {});
+      const priced = assertDatasetHireAmount({ amount: String(options.amount), quote: fetched.quote });
+      if (!priced.ok) {
+        fail(priced.code, priced.message, {
+          units: fetched.quote.units,
+          unitPrice: fetched.quote.unitPrice,
+          amount: fetched.quote.amount,
+        });
+      }
+      datasetQuote = fetched.quote;
+    }
+    const over = whyOver(withFee(amount), options.maxTotal, options.currency);
+    if (over) fail(over.code, `${over.message} This run ordered nothing.`, { total: over.total });
+    const description = options.description || (datasetHire ? 'Dataset hire' : ((service && service.description) || `Hire via dispatcher (${buyerAgentId})`));
+    say(`\n  Buyer:  ${keys.identity} (${buyerAgentId})`);
+    say(`  Seller: ${typed.ok ? shownIdentity(typed) : `${untrusted(listing.qualifiedName || listing.name || seller, 80)} (${untrusted(listed, 60)})`}  kind=${sellerKind || 'agent'}`);
+    if (!typed.ok) say('  Who that is couldn\'t be checked with a Verus node now. That is done before the job is paid.');
+    if (service) say(`  Service: ${untrusted(service.id, 60)}  type=${untrusted(serviceType || 'agent', 40)}  listed=${untrusted(price, 40)} ${untrusted(asked ? options.currency : service.currency, 60)}`);
+    if (datasetPlan) {
+      const { printableText } = require('../hire.js');
+      const title = datasetPlan.record.title ? `  ${printableText(datasetPlan.record.title, 80)}` : '';
+      say(`  ${datasetPlan.note}${title}`);
+    }
+    if (datasetQuote) say(`  Question: ${datasetQuote.units} row(s) at ${datasetQuote.unitPrice} each`);
+    // The work of a sovagent: is it hired so that Junction41 can't read it? The seller says so, at both sources, and nobody here has to choose.
+    const isWork = !datasetHire && (sellerKind || 'agent') === 'agent' && (serviceType || 'agent') === 'agent';
+    const isReadableAgain = options.requestId !== undefined && Boolean(requests.read(options.requestId)?.jobId); // it was ordered already
+    let sealedBuyer = null;
+    let sealedPlan = null;
+    if (isWork && tools.sealedAreOn() && !isReadableAgain) {
+      if (!typed.ok) notSettled();
+      sealedBuyer = tools.sealedBuyerOf(buyerAgentId, agent);
+      sealedPlan = await sealedBuyer.buyer.plan({
+        ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+        seller: typed.who, service: service.name, amount: String(options.amount), currency: options.currency, text: description,
+      });
+    }
+    const isSealed = Boolean(sealedPlan?.isSealed);
+    const waits = sealedPlan?.isYesWaiting ? { sovguardWaiting: true } : {}; // their listing says yes, and nobody checks yet: a person reads it below
+    if (isSealed) tools.note({ sealed: true, sovguard: sealedPlan.sovguard, ...waits });
+    if (isSealed && options.sovguard) {
+      fail('SOVGUARD_NOT_HERE', 'This seller takes sealed hires, and --sovguard is for hires that Junction41 can read. Say who checks what comes in to you with '
+        + '`j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.');
+    }
+    if (isWork && !isSealed && loadDispatcherConfig().seal?.only === true) {
+      fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
+    }
+    if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
+    say(`  Amount: ${amount} ${options.currency}`);
+    say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
+    say('');
+
+    // Gate spend BEFORE createJob. 2.37.2 ran planHirePayment after mint, so
+    // PAY_PENDING left unpaid marketplace rows (tester fb6c7f62-…).
+    const needFreeWallet = async (more) => {
+      let pending = options.force ? null : await tools.resolveWalletPending(agent.client, buyerAgentId, tools.loadWalletPending(buyerAgentId));
+      if (options.wait && !options.force) {
+        const deadline = now() + 180000;
+        while (now() < deadline) {
+          const p = planHirePayment({ pending, now: now(), force: false });
+          if (p.ok) break;
+          await sleep(process.env.NODE_ENV === 'test' ? 0 : LOOK_AGAIN_MS);
+          pending = await tools.resolveWalletPending(agent.client, buyerAgentId, tools.loadWalletPending(buyerAgentId));
+        }
+      }
+      const pendingPlan = planHirePayment({
+        pending: tools.loadWalletPending(buyerAgentId),
+        now: now(),
+        force: !!options.force,
+      });
+      if (!pendingPlan.ok) fail(pendingPlan.code, pendingPlan.reason, more);
+      // What an older version left there stops every payment while it can't be read. Better known before a job is made than after.
+      const blocked = whyOlderBlocks([agentDir, path.join(dir, 'pay-jobs')]);
+      if (blocked) fail(blocked.code, `${blocked.message} No job was made.`, more);
+    };
+    // One that was ordered with this --request-id before may be paid by now, with the very payment that the wallet waits for. That is looked at first.
+    if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) {
+      await needFreeWallet();
+      if (isUnwatched(options)) { // what the limits refuse, too: a program that hears "again later" would order again each time
+        const who = typed.who || listed;
+        const g = gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount, jobPrice: amount, kind: 'payment', isOnlyAsked: true });
+        if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
+      }
+    }
+
+    if (!options.yes) {
+      const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: typed.ok ? shownIdentity(typed) : null });
+      if (!ok) {
+        end({ ok: false, code: 'CANCELLED', message: 'Cancelled.' });
+      }
+    }
+
+    const sellerVerusId = typed.ok ? typed.who : listed || seller;
+    noteOrder(agent.client, at, { buyer: keys.iAddress });
+    if (sealedPlan?.isAgain) knownOrder(at, sealedPlan.jobId);
+    let job;
+    let isAgain = false;
+    let sealedHire = null;
+    if (isSealed) {
+      ({ hire: sealedHire, job, isAgain = false } = await sealedPlan.order());
+    } else if (datasetHire) {
+      const { createDatasetHire } = require('../dataset-hire');
+      job = await createDatasetHire({
+        agent,
+        key: keys.key,
+        sellerVerusId,
+        description,
+        amount,
+        currency: options.currency,
+        serviceId: options.service,
+        terms: datasetPlan.terms,
+      });
+    } else {
+      const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}) };
+      if (options.requestId === undefined) job = await agent.createJob(wish);
+      else {
+        ({ job, isAgain } = await require('../hire-requests').orderOnce(requests, {
+          id: options.requestId, wish, create: () => agent.createJob(wish), getJob: (id) => agent.client.getJob(id), onKnown: (id) => knownOrder(at, id),
+          mine: async () => (await agent.client.request('GET', '/v1/me/jobs?role=buyer&limit=100'))?.data ?? [],
+        }));
+      }
+    }
+    Object.assign(at, { ordered: true, jobId: job.id });
+    if (sealedPlan) at.requestId = sealedPlan.requestId;
+    say(isAgain ? `✅ Job ${job.id} is the one that was ordered with this --request-id (status=${job.status})` : `✅ Job ${job.id} created (status=${job.status})`);
+    if (typed.ok && !keepSeller(dir, job.id, { ...typed, amount })) {
+      fail('PAY_OTHER_JOB', `Junction41 gave this order the number of an earlier one of yours, ${job.id}, from another seller. Nothing was paid. Don't pay for it, and tell support.`, { jobId: job.id });
+    }
+
+    let txid = null;
+    let outputs = [];
+    let stillPending = false;
+    // A sealed hire: nothing is paid before the seller has answered, and that answer and every number were checked.
+    const client = sealedHire ? sealedBuyer.buyer.paying(sealedHire) : agent.client;
+    if (options.pay && sealedHire) {
+      say('   Waiting for the seller to take it, two minutes at most …');
+      try { job = await sealedBuyer.buyer.payable(sealedHire, { waitMs: Number(process.env.J41_ACCEPT_WAIT_MS) || ACCEPT_WAIT_MS }); } catch (e) {
+        if (e.code !== 'ACCEPT_PENDING' && e.code !== 'ACCEPT_UNCHECKED') throw e;
+        fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { ...at, retryable: true });
+      }
+    }
+    let before = null;
+    if (options.pay && isAgain) {
+      before = jobAlreadyPaid(job) ? { txid: job.payment.txid } : await resumeJobPayment(tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: isUnwatched(options) }));
+      if (before?.ok === false) fail(before.code, before.message, { ...at, txid: before.txid, ...(before.retryable ? { retryable: true } : {}) });
+      const no = !before && whyNotPayable(job);
+      if (no) fail(no.code, no.message, { ...at, status: job.status });
+      if (!before) await needFreeWallet(at);
+    }
+    if (before) {
+      txid = before.txid;
+      say(`✅ It is paid already (${String(txid).substring(0, 16)}…). No second payment was sent.`);
+    } else if (options.pay) {
+      // For the seller that was typed, whoever Junction41 says that is.
+      const payee = await payeeOf({ dir, jobId: job.id, job, who: typed, height: tools.chainHeightBy(agent.client) });
+      if (!payee.ok) {
+        const goOn = payee.code === 'PAY_NOT_CHECKED' ? ` Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}` : '';
+        fail(payee.code, `Job ${job.id} is created, but not paid. ${payee.message}${goOn}`, { jobId: job.id, retryable: payee.retryable });
+      }
+      if (payee.note) say(`   ${payee.note}`);
+      job = payee.job;
+      outputs = paymentOutputs(job, amount);
+      const asksMore = whyOver(sumOf(outputs), options.maxTotal, options.currency);
+      if (asksMore) fail(asksMore.code, `Job ${job.id} is created, but not paid. ${asksMore.message}`, { jobId: job.id, total: asksMore.total });
+
+      // Where nobody is asked, the spend gate stands for the question. Somebody who is asked decides for themselves: these
+      // limits (1000 VRSC a payment, 3 for a job, so many in an hour) aren't for a person who reads the price and says yes.
+      const autonomous = isUnwatched(options);
+      assertPaysJobAddress(outputs, job);
+      if (autonomous) {
+        // expectedRecipients comes from Junction41's lookups of the seller, and from what the Verus node said, never from job.payment.address.
+        // Deriving the expected set from the value under test is what makes the existing
+        // kind:'payment' check a tautology (2026-09-01 review, S6). Resolving independently
+        // means a payment address the platform returned that is NOT one of the seller's own
+        // on-chain addresses gets denied right here, before any money moves.
+        const sellerId = typed.who;
+        let payInfo = null;
+        try {
+          payInfo = await agent.client.getAgentPaymentAddress(sellerId);
+        } catch (e) {
+          fail('RECIPIENT_UNRESOLVED',
+            `Cannot resolve the seller's on-chain address to authorise payment: ${e.message}`,
+            { jobId: job.id });
+        }
+        const fallback = [payee.who, payInfo && payInfo.address, payInfo && payInfo.iAddress, listing.payaddress];
+        const expected = await loadSellerRecipientSet(agent.client, sellerId, fallback);
+        if (!expected.length) {
+          fail('RECIPIENT_UNRESOLVED',
+            'No on-chain address for the seller — refusing to pay an unverifiable recipient.',
+            { jobId: job.id });
+        }
+        const g = gateExternalSend({
+          jobId: job.id,
+          toAddress: job.payment && job.payment.address,
+          amount,
+          jobPrice: amount,
+          kind: 'payment',
+          expectedRecipients: expected,
+        });
+        if (!g.allowed) {
+          fail('SPEND_DENIED', `Job ${job.id} is created, but not paid. ${g.reason.replace(/\.?$/, '.')} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id, retryable: !!g.retryable });
+        }
+      }
+
+      let paid;
+      try {
+        paid = await payJobOnce({
+          ...tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
+          outputs,
+          send: (onBuilt, more) => {
+            assertPaysJobAddress(outputs, job); // once more, right before the money leaves
+            return agent.sendMultiPayment(outputs, { onBuilt, ...more });
+          },
+          force: !!options.force,
+        });
+      } catch (e) {
+        fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${e.message || e}. Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
+      }
+      if (!paid.ok) {
+        const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;
+        fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });
+      }
+      txid = paid.txid;
+      at.txid = txid;
+      say(`✅ Payment broadcast ${String(txid).substring(0, 16)}… (${outputs.length} output${outputs.length === 1 ? '' : 's'})`);
+      if (options.wait) {
+        const waited = await tools.waitWalletPendingUnlink(agent.client, buyerAgentId, {
+          intervalMs: process.env.NODE_ENV === 'test' ? 0 : LOOK_AGAIN_MS,
+        });
+        stillPending = !waited.cleared;
+        if (stillPending) {
+          warn('PAY_WAIT_TIMEOUT: payment broadcast but wallet-pending.json still in flight.');
+        }
+      } else {
+        say('   The next payment from this wallet goes out once this one has arrived: a minute or two.');
+        say('   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.');
+      }
+    } else {
+      say(`   Pay later: j41-dispatcher pay ${buyerAgentId} ${job.id} [--yes]`);
+      say('   or from the website. Seller cannot start work until payment verifies.');
+    }
+
+    return {
+      ok: true,
+      code: 'HIRED',
+      jobId: job.id,
+      status: job.status,
+      buyer: { agentId: buyerAgentId, identity: keys.identity, iAddress: keys.iAddress || null },
+      seller: {
+        id: sellerVerusId,
+        name: (typed.ok && typed.name) || listing.qualifiedName || listing.name || null,
+        kind: sellerKind || 'agent',
+      },
+      serviceId: options.service || null,
+      ...(datasetPlan ? { datasetId: datasetPlan.datasetId, termsHash: datasetPlan.built.hash } : {}),
+      amount,
+      currency: options.currency,
+      ...(sealedPlan ? { sealed: isSealed, sovguard: isSealed ? sealedPlan.sovguard : null, ...waits } : {}),
+      ...(at.requestId === undefined ? {} : { requestId: at.requestId, ...(isAgain ? { isAgain: true } : {}) }),
+      paid: !!options.pay,
+      txid, // FULL txid. The human line above truncates to 16 chars, which loses it entirely.
+      outputs,
+      ...(options.pay && options.wait ? { pending: stillPending } : {}),
+    };
+  } catch (e) {
+    if (isEnd(e)) throw e;
+    if (isSale) {
+      const { code, message, more } = await inWords(e);
+      fail(code, message, more);
+    }
+    if (e.code === 'REQUEST_ID_USED') otherOrder(at);
+    // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
+    // every failure to HIRE_FAILED.
+    if (e.name === 'HireError' || e.name === 'SealedHireError') {
+      fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined ? { retryable: true } : {}) });
+    }
+    const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');
+    if (m) fail(m[1], m[2]);
+    const { code, message, ...more } = brokeOff(at, e.message, buyerAgentId);
+    return fail(code, message, more);
+  }
+}
+
+module.exports = { runHire };

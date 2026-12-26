@@ -23,7 +23,7 @@ const {
   LISTING_KINDS,
 } = require('../src/listing-kind.js');
 
-const CLI = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+const CLI = require('./helpers/cli-source').cliSource();
 const DASH = fs.readFileSync(path.join(__dirname, '..', 'src', 'dashboard.js'), 'utf8');
 
 test('parseListingKind accepts agent, compute, data, model', () => {

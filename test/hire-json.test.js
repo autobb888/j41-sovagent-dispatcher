@@ -21,7 +21,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const CLI_PATH = path.join(__dirname, '..', 'src', 'cli.js');
-const CLI = fs.readFileSync(CLI_PATH, 'utf8');
+const CLI = require('./helpers/cli-source').cliSource();
 
 function runHire(args) {
   const r = spawnSync(process.execPath, [CLI_PATH, 'hire', ...args], {
@@ -165,7 +165,7 @@ test('headless mainnet payment is opt-in through its own env var, never through 
   // --yes is a general "skip the prompt" flag a script sets once and forgets. It must not be the
   // thing that authorises real money with nobody watching.
   assert.match(HIRE_SRC, /J41_HEADLESS_MAINNET_PAY/);
-  assert.match(HIRE_SRC, /IS_MAINNET[\s\S]{0,120}headlessMainnetPay/,
+  assert.match(HIRE_SRC, /isMainnet[\s\S]{0,120}headlessMainnetPay/,
     'the mainnet TTY refusal no longer consults the opt-in');
 });
 

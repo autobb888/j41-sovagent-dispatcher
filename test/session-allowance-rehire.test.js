@@ -214,7 +214,7 @@ test('a zero token rate does not reserve and a bad job id does not join a path',
   assert.equal(assertPaysListing({ serviceType: 'api-endpoint', amount: '0.0005', listedPrice: '0.001' }).code, 'LISTING_PRICE');
   assert.equal(assertPaysListing({ serviceType: 'api-endpoint', listedPrice: '0.001' }).code, 'BAD_AMOUNT');
   assert.equal(serviceAmountCeiling(0.001, 0).ceiling, 0.01);
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
+  const cli = require('./helpers/cli-source').cliSource();
   assert.match(cli, /AMOUNT_EXCEEDS_SERVICE_PRICE/);
   assert.match(cli, /closeOwnedModelSession\(state, agentInfo, jobId, \['resolved', 'resolved_rejected'\]\)/);
   assert.match(cli, /job\.status !== 'resolved' && job\.status !== 'resolved_rejected'/);
