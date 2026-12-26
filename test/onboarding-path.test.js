@@ -1,7 +1,6 @@
 'use strict';
 /**
- * The install-to-earning path (B2/B3/B4/B5 of the 2026-08-14 soft-launch audit,
- * docs/testing/2026-08-14-soft-launch-readiness.md).
+ * The install-to-earning path (B2/B3/B4/B5 of the 2026-08-14 soft-launch audit).
  *
  * All four blockers were the same shape: the product knew a prerequisite and
  * told the user nowhere, too late, or in a path they could not execute.

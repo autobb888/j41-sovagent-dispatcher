@@ -1,7 +1,7 @@
 'use strict';
 /**
  * The operator path's two machine-operator defects, from the 2026-08-14
- * soft-launch audit (docs/testing/2026-08-14-soft-launch-readiness.md).
+ * soft-launch audit.
  *
  * This product has three operator classes: a human, a human running an
  * assistant, and a self-sovereign agent with no human anywhere. The last one

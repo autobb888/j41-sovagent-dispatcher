@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Regression coverage for the 11 blockers found in the 2026-08-25 CLI/TUI
- * new-user robustness audit (docs/testing/2026-08-25-cli-tui-newuser-audit.md).
+ * new-user robustness audit.
  * Each blocker was the same family of failure as the prior soft-launch audits:
  * the CLI either reported success while publishing wrong/empty/free state, or
  * moved money/on-chain state with no recap and no confirmation.

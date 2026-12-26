@@ -100,8 +100,7 @@ test('empty-allowlist log is once per agent via _inviteHeld', () => {
 test('allowlist add stores resolved i-address and warns if unresolved', () => {
   // 2026-08-25: the resolve-to-i-address logic (resolveAllowlistEntries,
   // getAgent) moved into a shared `resolveAllowlistIdentity` helper — used by
-  // both add and remove, so a fix to one applies to both (see B3 in
-  // docs/testing/2026-08-25-cli-tui-newuser-audit.md). The command body now
+  // both add and remove, so a fix to one applies to both. The command body now
   // calls that helper instead of inlining the resolution itself.
   const helperStart = CLI.indexOf('async function resolveAllowlistIdentity(');
   assert.ok(helperStart > -1);

@@ -1,7 +1,7 @@
 'use strict';
 // 2B wiring fix wave (W2): the buyer's money path, through cli.js's own client, the vendored SDK and loopback HTTP, under
 // Junction41's real rules (test/helpers/j41-rules.js). The wiring audit of 2026-12-15 found each of these in the running
-// dispatcher (.superpowers/sdd/…/wiring-audit/REPORT.md): a purchase blocked by a spend long confirmed (2), a paid top-up
+// dispatcher: a purchase blocked by a spend long confirmed (2), a paid top-up
 // dropped on a passing error (5), a late first payment never refunded (6), a purchase ended by a brief outage (7).
 const nodeTest = require('node:test');
 const assert = require('node:assert/strict');

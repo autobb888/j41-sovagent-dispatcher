@@ -5,8 +5,7 @@ sandbox — the **jailbox** (the dispatcher's `workspace.*` code) — is **parke
 in favour of **deliver-and-review**. It is **default-OFF**, **not deleted**, and
 **re-enablable** behind one feature flag.
 
-Rationale lives in `docs/superpowers/specs/2026-06-12-vdxf-v2-schema-design.md`
-§3b ("jailbox.* PARKED") in the junction41 repo. In short: admitting an unknown
+Why: admitting an unknown
 agent into the buyer's trust boundary is the one capability pulling against the
 rest of the trust stack — the safest access is no access. Default execution is
 now deliver-and-review: the agent delivers a verifiable artifact the buyer

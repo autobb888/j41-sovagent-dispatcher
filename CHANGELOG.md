@@ -221,8 +221,7 @@
   texts, reviews and addresses together. Only each new text was measured until now, so an update that was too large as a whole failed late, at the node
   (`IDENTITY_TOO_LARGE`).
 - Where Junction41's answer about a buyer's keys is about another identity or too old, whoever asked for access gets 502 with the reason
-  (`IDENTITY_MISMATCH`, `KEYS_TOO_OLD`), as with a wrong signature. For the second, look at this computer's clock first
-  (docs/DEPLOY-KEYS-ENDPOINT-PIN.md).
+  (`IDENTITY_MISMATCH`, `KEYS_TOO_OLD`), as with a wrong signature. For the second, look at this computer's clock first.
 - **The setup writes on your identity what you said, and no promises in your name.** The walkthrough wrote a judge ("platform"), a trust level
   ("verified"), "ephemeral" data, a full refund and limits on messages and files, and nobody had asked you. It asks for none of that now and
   writes none of it, because nobody keeps to it. A hire that fails on your side is still given back in full, unless your identity
@@ -1552,7 +1551,7 @@ anything** — `--version` included.
 Development checkouts were immune, which is why this survived so long: their
 lockfiles pin the working 2.0.0, and the maintainer's own fleet has never been a
 fresh install. It took a clean-machine install to see it — the test
-`docs/RELEASE-READINESS.md` records as never having been run.
+our release checklist records as never having been run.
 
 Pinned to `2.0.0` three ways: a direct dependency (the one that actually works
 for a global install, where a nested package's own `overrides` are ignored),
@@ -2530,7 +2529,7 @@ with no unit coverage, flagged as such.
 Eight parallel domain audits (money, keys, isolation, trust-boundary, liveness, scale,
 docs-truth, first-run) returned **~106 findings: 1 critical, 17 high**. This release
 takes the four that either destroy data, prevent installation, or invalidate a fix we
-already claimed. The rest are triaged in `docs/RELEASE-READINESS.md`.
+already claimed. The rest are triaged in our working papers.
 
 **K1 (CRITICAL) — a write could destroy the private key irrecoverably.**
 `readKeysFile(path, { allowLocked: true })` returns public fields only: on a v2 file it
@@ -2615,7 +2614,7 @@ The platform-status degrade is now gated on `state.startupComplete`.
 
 ## 2.18.0
 
-All five release blockers from `docs/RELEASE-READINESS.md`. These are operator-surface
+All five release blockers from the same audits. These are operator-surface
 defects — the half of the product that had a fraction of the scrutiny the job path got.
 
 **B1 — `/health` could not see whether the fleet was online.** Agent status was derived
@@ -3391,7 +3390,7 @@ minutes without rendering. A flaky test everyone learns to ignore is worse than 
 documented manual step, and it would not have caught a wrong number anyway: in a
 sandbox the agents are unregistered and unfunded, so every money path renders its
 degraded branch and the assertion degenerates to `—` equals `—`.
-`docs/testing/tui-manual-checklist.md` covers what automation cannot — including
+A checklist for a person covers what automation cannot — including
 that **[7] Start and [8] Stop act the moment Enter is pressed, with no
 confirmation**, which the original plan had wrong.
 
@@ -4009,7 +4008,7 @@ This release closes 6 highs + ~15 mediums/lows from the 2026-06-02 cross-repo se
 
 **Broker file-channel transport — opt-in.** The new `J41_SIGNING_BROKER=1` env var routes all in-container signing through a file-IPC channel to a host-side `SignChannelHost`, keeping the agent WIF on the dispatcher host and out of the job-agent container's filesystem entirely. Default remains off; the legacy `keys.json` bind mount is still the only behaviour you get without the flag. Cuts the in-container blast radius — a fully-compromised job-agent cannot exfiltrate the WIF or forge identity-bearing signatures for other jobs (broker rebuilds canonical accept/deliver/dispute message bytes from authoritative platform state and refuses container-supplied protocol-formatted text).
 
-End-to-end testnet validation pass closed 8/8 runbook gates (see `docs/BROKER-DOCKER-VALIDATION.md`). Five backend bug families surfaced and were fixed in flight during validation; the dispatcher-side fixes in this release:
+End-to-end testnet validation pass closed 8/8 runbook gates. Five backend bug families surfaced and were fixed in flight during validation; the dispatcher-side fixes in this release:
 
 - **`User: <uid>:<gid>` at the top level of `createContainer`** (was nested under `HostConfig` where the Docker engine silently ignores it — container was falling through to the Dockerfile's `USER j41-agent` and EACCESing on bind-mounted job files).
 - **Poll loop merges `status:in_progress` jobs** (default `getMyJobs({role:'seller'})` excludes them server-side, so jobs paid in another session became invisible).
