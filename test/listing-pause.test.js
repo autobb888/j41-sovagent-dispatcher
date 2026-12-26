@@ -234,13 +234,16 @@ test('platform refresh is skipped when the caller refreshes itself, and a refres
   assert.equal(h.calls.includes('refreshAgent'), false);
   assert.equal(r.refreshed, null);
 
-  const failing = harness({ chain: { services: [] }, over: { refreshAgent: async () => { throw new Error('429 Too Many'); } } });
+  const failing = harness({ chain: { services: [svc('Chain A', 'active')] }, over: { refreshAgent: async () => { throw new Error('Failed to refresh identity from chain'); } } });
   const r2 = await failing.run({ paused: true, onChain: true });
   assert.equal(r2.refreshed, false);
-  const warned = [];
-  const { printListingPauseResult } = require('../src/listing-pause');
-  printListingPauseResult(r2, { paused: true, agentId: 'a1', log: () => {}, warn: (l) => warned.push(l) });
-  assert.ok(warned.some((l) => /refresh failed: 429/.test(l)));
+  const [said, warned] = [[], []];
+  printListingPauseResult(r2, { paused: true, agentId: 'a1', log: (l) => said.push(l), warn: (l) => warned.push(l) });
+  assert.equal(said.at(-1).trim(), 'Junction41 hasn\'t read the change yet. It does so by itself once the change is in a block, and then the listing follows.');
+  assert.deepEqual(warned, [], 'the change is made: nothing went wrong');
+  said.length = 0;
+  printListingPauseResult({ ...r2, txid: null }, { paused: true, agentId: 'a1', log: (l) => said.push(l), warn: (l) => said.push(l) });
+  assert.doesNotMatch(said.join('\n'), /read the change/, 'nothing was written, so nothing follows');
 });
 
 test('printListingPauseResult reports every API error and says so', () => {

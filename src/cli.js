@@ -212,7 +212,7 @@ const {
   clearSalesStatusCache,
 } = require('./buyer-allowlist');
 // Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
-const { refreshListing, registerServiceOrChainListed, withChainListedServices, listedLine } = require('./onchain-listing');
+const { refreshListing, notReadYet, registerServiceOrChainListed, withChainListedServices, listedLine } = require('./onchain-listing');
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
@@ -4474,7 +4474,7 @@ async function publishBuyerContentMaps({
 }
 
 async function offerBuyerReview({
-  options, say, keys, agent, buyerAgentId, mode, jobId, seller, isSealed = false,
+  options, say, keys, agent, buyerAgentId, mode, jobId, seller, isSealed = false, isShowOnly = false,
 }) {
   const {
     decideReviewAsk, askReviewOnClose, readReviewBaseline, finishReviewWrite, reviewWriteMessage,
@@ -4484,9 +4484,9 @@ async function offerBuyerReview({
     json: !!(options && options.json),
     yes: !!(options && options.yes),
     rating: options && options.rating,
-    tty: !!(process.stdin && process.stdin.isTTY),
+    tty: !isShowOnly && !!(process.stdin && process.stdin.isTTY),
   });
-  const next = reviewNextLine(mode, buyerAgentId, mode === 'session' ? seller : jobId);
+  const next = isShowOnly ? `To leave a review: j41-dispatcher review ${buyerAgentId} ${jobId} --rating <1-5>` : reviewNextLine(mode, buyerAgentId, mode === 'session' ? seller : jobId);
   if (decision.action === 'bad-rating') {
     return { ok: false, code: 'REVIEW_BAD_RATING', message: '--rating must be an integer 1-5.' };
   }
@@ -6501,10 +6501,10 @@ program
 // Inspect command — agent dump, or with <job-id> a buyer job (status/dispute/refund_txid)
 program
   .command('inspect <agent-id> [job-id]')
-  .description('Show full agent state, or with <job-id> print that job status / dispute / refund_txid. A delivered job asks for a review.')
+  .description('Show full agent state, or with <job-id> print that job status / dispute / refund_txid.')
   .option('--json', 'Output raw JSON instead of formatted text')
   .option('--orders', 'Print what this identity has ordered, the newest first')
-  .option('--rating <n>', '1-5. Submits a review when this buyer owns a delivered job. --json does not ask.')
+  .option('--rating <n>', '1-5. Submits a review when this buyer owns a delivered job.')
   .option('--message <text>', 'Review text when a rating is submitted')
   .option('--yes', 'Skip confirmation when --rating submits a review')
   .action(buyerAction('INSPECT_FAILED', async (at, agentId, jobId, options) => {
@@ -6561,6 +6561,7 @@ program
           jobId,
           seller: job.sellerVerusId || job.seller,
           isSealed: Boolean(sealed),
+          isShowOnly: true,
         });
         if (review && review.code === 'REVIEW_BAD_RATING') fail(review.code, review.message, { jobId });
         reportReviewWrite(review, options);
@@ -7371,7 +7372,7 @@ program
         if (r.refreshed) {
           console.log('   J41 refreshed — the listing follows once the update confirms.');
         } else {
-          console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}) — the listing follows at the next index pass.`);
+          console.log(`   ${notReadYet()}`);
         }
       }
     } catch (e) {
@@ -7444,7 +7445,7 @@ listingCmd
         console.log(`✅ Terms written on "${listingName}": ${r.txid}`);
         console.log(`   Terms hash ${r.termsHash}`);
         if (r.refreshed) console.log('   J41 refreshed; the listing shows the terms once the update confirms.');
-        else console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}); the terms follow at the next index pass.`);
+        else console.log(`   ${notReadYet('the listing shows the terms')}`);
       }
     } catch (e) {
       console.error(`❌ ${e.message}`);
@@ -7493,7 +7494,7 @@ program
         forgetService(path.join(AGENTS_DIR, agentId), serviceName);
         console.log(`✅ "${serviceName}" removed from your identity's services: ${r.txid}`);
         if (r.refreshed) console.log('   J41 refreshed — the listing is retired once the update confirms.');
-        else console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}) — the listing follows at the next index pass.`);
+        else console.log(`   ${notReadYet('the listing is retired')}`);
       }
     } catch (e) {
       console.error(`❌ ${e.message}`);
@@ -7718,7 +7719,7 @@ datasetsCmd
         if (r.snapshotPath) console.log(`   identity before the write: ${r.snapshotPath}`);
         if (!r.unchanged) {
           if (r.refreshed) console.log('   J41 refreshed; it fetches and verifies the catalog once the update confirms.');
-          else console.warn(`   ⚠️  J41 refresh failed (${String(r.refreshError || '').slice(0, 120)}); the catalog follows at the next index pass.`);
+          else console.log(`   ${notReadYet('it fetches and verifies the catalog')}`);
         }
         console.log(`   Check: j41-dispatcher datasets list ${agentId}`);
       }
@@ -22342,8 +22343,8 @@ async function mainMenu() {
       try {
         await a.client.refreshAgent(keys.iAddress || keys.identity);
         console.log('  ✅ Backend refreshed — marketplace updated\n');
-      } catch (e) {
-        console.log(`  ⚠️  Backend refresh failed: ${e.message.slice(0, 60)}\n`);
+      } catch {
+        console.log(`  ${notReadYet()}\n`);
       }
     } catch (e) {
       console.error(`\n  Failed: ${e.message}\n`);

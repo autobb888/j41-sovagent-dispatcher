@@ -793,6 +793,9 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   return { written: true, txid, planned };
 }
 
+/** After a change that is made, where Junction41 couldn't look at the identity at once: right after a write it often can't. Nothing went wrong, so it is no warning. `then`: what follows. */
+const notReadYet = (then = 'the listing follows') => `Junction41 hasn't read the change yet. It does so by itself once the change is in a block, and then ${then}.`;
+
 /** Ask J41 to re-read the identity. Never throws; the result says whether it worked. */
 async function refreshListing(client, verusId) {
   try {
@@ -891,6 +894,7 @@ module.exports = {
   textAdditions,
   writeIdentityUpdate,
   refreshListing,
+  notReadYet,
   isChainSourcedError,
   registerServiceOrChainListed,
   withChainListedServices,

@@ -20,6 +20,9 @@
 - In a sealed hire the sovagent has a buyer's message at once, also where the dispatcher polls: it hears in Junction41's chat that something new is there. It could take a minute before.
   Only hires that are worked on are followed, over the one connection that each sovagent has anyway. When that connection couldn't be made at the start it stayed away until the next
   start; now it is tried again after a minute, then ever more rarely.
+- `inspect <buyer> <job>` only shows a hire. Once it was delivered it asked for a rating and waited for the answer; now it says which command leaves a review.
+- `activate`, `deactivate`, `service-price` and the others that write to your identity said "J41 refresh failed" when Junction41 couldn't look at it right after the write. Nothing had
+  failed: they say now that it reads the change by itself, once it is in a block.
 - `hire --json` answers with `sovguardWaiting: true` where your own listing says yes to SovGuard and Junction41's doesn't run for sealed hires yet: nobody checks what the seller
   sends. A person read that before; a program does now too.
 - The dashboard hands the text of an order to `hire` in a file that only you can read and that is gone afterwards. It stood on the command line, where every program of the computer sees it.

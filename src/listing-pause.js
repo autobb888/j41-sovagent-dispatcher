@@ -20,6 +20,7 @@ const {
   planPauseWrite,
   writeIdentityUpdate,
   refreshListing,
+  notReadYet,
 } = require('./onchain-listing');
 
 /** False when the VDXF is already `invite` — `sales-mode open` is the floodgate, not activate. */
@@ -195,9 +196,7 @@ function printListingPauseResult(result, { paused, agentId, indent = '   ', log 
       + `${leftPaused.join(', ')}`);
   }
   for (const e of result.apiErrors) warn(`${indent}❌ Service "${e.name}" (${e.id}) not ${verb}: [${e.code}] ${e.message}`);
-  if (result.refreshed === false) {
-    warn(`${indent}J41 refresh failed${result.refreshError ? `: ${String(result.refreshError).slice(0, 120)}` : ''} — the listing follows at the next index pass.`);
-  }
+  if (result.refreshed === false && result.txid) log(`${indent}${notReadYet()}`);
   return result.apiErrors.length > 0;
 }
 
