@@ -63,7 +63,8 @@ async function runtimeKeyCheck(info) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = nodeFetch(info, sellerKey, seen);
   const agentInfo = { id: `cs-wiring-${process.pid}-${info.name}`, key: keyOf(sellerKey), iAddress: SELLER, address: sellerKey.address };
-  const state = { agents: [agentInfo], _testAgentSession: { client: fakeClient(sellerKey) }, emitEvent: () => {} };
+  // Without sealed hires: whether this sovagent takes those is asked of the same node, and only the key checks are looked at here.
+  const state = { agents: [agentInfo], _testAgentSession: { client: fakeClient(sellerKey) }, emitEvent: () => {}, sealedHires: { isOn: false } };
   fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher', 'agents', agentInfo.id), { recursive: true });
   try {
     assert.equal(cli.ensureContractRuntime(state, agentInfo, identityWith([ENTRY])), true);

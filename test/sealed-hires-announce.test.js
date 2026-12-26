@@ -72,10 +72,16 @@ test('the key of the sealed hires is gone, or locked: nothing is announced, and 
   const { createAnnouncer } = require('../src/sealed-hires/announce');
   const lines = [];
   const marks = [];
+  let looks = 0;
+  let sellsWork = false;
   const a = createAnnouncer({
-    me: s.seller.me, store: { epochs: () => [], add: () => assert.fail('no key is made') }, client: () => assert.fail('nobody is asked'), signer: null, published: null,
-    choice: () => assert.fail('no choice is needed'), saidBefore: { said: () => null, note: () => assert.fail('nothing was said') }, canKeep: () => ({ code: 'KEYSTORE_KEY_GONE' }), log: (l) => lines.push(l), isOn: true, noteAnnounced: (is) => marks.push(is),
+    me: s.seller.me, store: { epochs: () => [], add: () => assert.fail('no key is made') }, client: () => assert.fail('nobody is asked'), signer: null, published: { sellsWork: async () => sellsWork },
+    choice: () => assert.fail('no choice is needed'), saidBefore: { said: () => null, note: () => assert.fail('nothing was said') }, canKeep: () => { looks += 1; return { code: 'KEYSTORE_KEY_GONE' }; }, log: (l) => lines.push(l), isOn: true, noteAnnounced: (is) => marks.push(is),
   });
+  await a.tick();
+  assert.deepEqual([a.state().code, looks, marks.splice(0)], ['NOTHING_FOR_SALE', 0, [false]], 'who sells no work needs no key, and none is made for them');
+  lines.length = 0;
+  sellsWork = true;
   await a.tick();
   await a.tick();
   assert.deepEqual([a.state(), lines.length, marks], [{ isAnnounced: false, code: 'KEYSTORE_KEY_GONE' }, 1, [false, false]]);
