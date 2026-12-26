@@ -12,6 +12,8 @@
   in the list `send-history.json`, and counts from the first moment. The list says of each whether it was a refund or a payment.
 - A payment that can't be counted doesn't leave without a question: it can be tried again, and a refund waits. A list that can't be read is never written over, and
   the refusal names the file. In `/health` the summary has `send_records_waiting` and `send_history_unreadable`, in place of `send_history_unserialized_writes`.
+- `pay-shielded --yes` keeps to the same limits as `pay --yes`: 3 payments for one job, 10 in an hour, and the ceiling of each. A refusal comes before anything is
+  proved, and says how you can pay all the same.
 - A computer's clock that was ahead for a while holds up payments for an hour at most.
 
 ## 2.42.0 (26 December 2026): sealed hires, both sides

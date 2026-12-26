@@ -134,8 +134,9 @@ async function buildPreparedHire({ buildSpend, seedHex, plan, note }) {
  * @param {object} o
  * @param {(hex: string) => Promise<*>} o.broadcast - hands a signed transaction to lightwalletd
  * @param {(line: string) => string} o.sign, @param {(body: {txid, signature}) => Promise<*>} o.post - the report to Junction41
+ * @param {Function} o.recordSend, @param {Function} o.unsent - for the limits of the spend gate: it went out, or surely nothing did
  */
-function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, sign, post, more = '', mayPayTwice = false }) {
+function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, sign, post, more = '', mayPayTwice = false, recordSend, unsent }) {
   const { labourSats, feeSats } = costOf(job);
   const run = `j41-dispatcher pay-shielded ${buyer} ${job.id} --yes${more}`;
   return {
@@ -146,6 +147,8 @@ function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, 
     lookup: (txid) => client.getTxStatus(txid),
     node,
     resend: broadcast,
+    recordSend,
+    unsent,
     report: async (txid) => {
       const signature = await sign(shieldedPayLine({ jobHash: job.jobHash, txid, sellerIAddress: job.sellerVerusId, labourSats, feeSats }));
       if (typeof signature !== 'string' || !signature) throw Object.assign(new Error('The payment line was not signed.'), { code: 'SHIELD_SIGN' });

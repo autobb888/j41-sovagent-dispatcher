@@ -1292,7 +1292,7 @@ payments: then J41's word stands for the payment, but only for an order that the
 `rpc_url` on mainnet: there is no default there.
 
 **Every outbound send that nobody is asked about passes one spend-policy gate**, also a buyer's
-payment with `--yes` or `--json`, though not yet `pay-shielded` (`src/spend-policy.js`):
+payment with `--yes` or `--json`, `pay-shielded` as well (`src/spend-policy.js`):
 counterparty authorization (the allowlist for refunds; the job record for
 payments), per-job / value-ceiling / hourly / cooldown rate limits, and a
 compiled **hard ceiling** (`×2.0` of job price, 10 sends/job, 100/hour, 1000 VRSC

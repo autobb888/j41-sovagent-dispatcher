@@ -565,19 +565,20 @@ function depositAlreadySent(limiterKey) {
 
 const HARD_MAX = { max_sends_per_job: HARD_MAX_SENDS_PER_JOB, max_sends_per_hour: HARD_MAX_SENDS_PER_HOUR };
 /** A payment that stops at a number of payments: the owner can lift that, so the refusal says how. A refund waits for their yes as it is. */
-const withWayOut = (kind, { setting }, decision) => (kind !== 'payment' || !setting ? decision : {
+const withWayOut = (kind, whoAsks, { setting }, decision) => (kind !== 'payment' || !setting ? decision : {
   ...decision,
-  reason: `${decision.reason}. Without --yes and --json you are asked, and your yes has no such limit. The limit itself: ${setting} under [refund_limits] in config.toml, ${HARD_MAX[setting]} at most.`,
+  reason: `${decision.reason}. ${whoAsks}, and your yes has no such limit. The limit itself: ${setting} under [refund_limits] in config.toml, ${HARD_MAX[setting]} at most.`,
 });
 
 /**
  * The single gate before an outbound broadcast. A yes takes one of the hour's places: whoever got it says what became of the
  * payment, with recordSendOutcome, or giveBackSend if surely nothing left. `isOnlyAsked`: nothing is about to be sent.
+ * `whoAsks`: how the owner pays this by a yes of their own, where that isn't the same command.
  * @returns {{allowed:boolean, retryable:boolean, reason?:string, checks:object}}
  *   `retryable` distinguishes "wait and retry" from "needs operator action";
  *   callers must not drop a retryable send.
  */
-function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind, expectedRecipients, isOnlyAsked = false, now = Date.now() }) {
+function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind, expectedRecipients, isOnlyAsked = false, whoAsks = 'Without --yes and --json you are asked', now = Date.now() }) {
   const checks = {
     suspension: 'skip', counterparty: 'skip', perJobCap: 'skip',
     valueCeiling: 'skip', hourlyCap: 'skip', cooldown: 'skip', absoluteCap: 'skip',
@@ -656,7 +657,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
       : jobPrice;
     askLimits = () => checkDispatcherRateLimit(limiterKey, amtNum, contract ? Number(jobPrice) : priceForLimit, now, contract);
     const rl = askLimits();
-    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, rl, finish(false, rl.retryable, rl.reason)); }
+    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, whoAsks, rl, finish(false, rl.retryable, rl.reason)); }
     checks.suspension = 'pass';
     checks.perJobCap = 'pass'; checks.valueCeiling = 'pass';
     checks.hourlyCap = 'pass'; checks.cooldown = 'pass';
@@ -692,7 +693,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   const takes = external && !isOnlyAsked;
   if (takes) {
     const rl = reserveSend(limiterKey, amtNum, askLimits, now, kind);
-    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, rl, finish(false, rl.retryable, rl.reason)); }
+    if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, whoAsks, rl, finish(false, rl.retryable, rl.reason)); }
   }
   const decision = finish(true, false, null);
   if (takes && !decision.allowed) giveBackSend({ kind, jobId });

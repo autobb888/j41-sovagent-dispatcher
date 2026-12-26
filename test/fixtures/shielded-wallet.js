@@ -4,6 +4,7 @@
 const Module = require('node:module');
 const real = Module._load;
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
 const { rawTx } = require('../helpers/raw-tx');
 const HEX = 'ab'.repeat(43);
 class LightwalletdClient {
@@ -14,11 +15,16 @@ class LightwalletdClient {
   }
   close() {}
 }
+function proves() {
+  if (process.env.PROVED) fs.appendFileSync(process.env.PROVED, 'x');
+  if (process.env.PROOF_FAILS) throw new Error('the proof failed');
+}
 const sapling = {
   verifyCanonicalParams: async () => {},
   deriveSaplingAccount: async () => ({ extskHex: 'cd'.repeat(169) }),
   // It spends the note it is told to. The outputs can be read from what comes behind it, and no two of them are the same.
-  buildShieldedSpend: async (_lwd, _prove, { note, transparentOutputs, expiryHeight }) => ({ hex: rawTx({ notes: [createHash('sha256').update(`${note.txid}:${note.outputIndex}`).digest('hex')], last: expiryHeight }).rawhex + Buffer.from(JSON.stringify({ outs: transparentOutputs.map((o) => [o.scriptHex, String(o.valueSats)]), at: process.hrtime.bigint().toString() })).toString('hex') }),
+  // PROVED: a file with one letter for each proof. PROOF_FAILS: there is none.
+  buildShieldedSpend: async (_lwd, _prove, { note, transparentOutputs, expiryHeight }) => (proves(), { hex: rawTx({ notes: [createHash('sha256').update(`${note.txid}:${note.outputIndex}`).digest('hex')], last: expiryHeight }).rawhex + Buffer.from(JSON.stringify({ outs: transparentOutputs.map((o) => [o.scriptHex, String(o.valueSats)]), at: process.hrtime.bigint().toString() })).toString('hex') }),
 };
 const fakes = {
   './shield-live': (m) => ({

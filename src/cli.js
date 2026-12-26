@@ -11216,6 +11216,8 @@ program
         sign: (line) => keys.key.signMessage(line),
         post: ({ txid, signature }) => agent.client.request('POST', `/v1/jobs/${encodeURIComponent(job.id)}/payment-shielded`, { txid, signature }),
         more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '', mayPayTwice: options.riskPayingTwice === true,
+        recordSend: (txid) => recordSendOutcome({ kind: 'payment', jobId: job.id, toAddress: (job.payment && job.payment.address) || null, amount: job.amount, txid }),
+        unsent: () => giveBackSend({ kind: 'payment', jobId: job.id }),
       });
       const ended = (r) => finish(r.ok ? { ...r, code: 'SHIELDED_HIRE_SUBMITTED' } : { ok: false, code: r.code, txid: r.txid || undefined, message: r.message });
       // One that was started before is finished first, as in `pay`: reported, or the same one is sent again.
@@ -11282,19 +11284,30 @@ program
       const ready = await ensureParams(paramsDir);
       if (!ready.ok) finish(ready);
       const stored = readStoredAccount(accountFile(AGENTS_DIR, agentId));
-      const built = await buildPreparedHire({
-        seedHex: stored.seedHex,
-        plan: prepared.plan,
-        note: prepared.note,
-        buildSpend: () => proveHireSpend({
+      // Nobody is asked here, so it keeps to the limits as `pay --yes` does. Its place is taken before the proof, which takes a minute.
+      const g = gateExternalSend({
+        jobId: job.id, toAddress: sellerAddress, amount: job.amount,
+        // The list counts a payment that may have gone out; the one that replaces it needs room beside it.
+        jobPrice: earlier ? Number(job.amount) * (1 + attemptsOf(PAYMENT_NOTES_DIR, job.id)) : job.amount,
+        kind: 'payment', expectedRecipients: [payee.address], whoAsks: `j41-dispatcher pay ${agentId} ${job.id} pays from the wallet and asks you`,
+      });
+      if (!g.allowed) finish({ ok: false, code: 'SPEND_DENIED', message: g.reason, retryable: g.retryable });
+      let built;
+      try {
+        built = await buildPreparedHire({
           seedHex: stored.seedHex,
-          paramsDir,
-          lightwalletdUrl,
           plan: prepared.plan,
           note: prepared.note,
-        }),
-      });
-      payee.keep();
+          buildSpend: () => proveHireSpend({
+            seedHex: stored.seedHex,
+            paramsDir,
+            lightwalletdUrl,
+            plan: prepared.plan,
+            note: prepared.note,
+          }),
+        });
+        payee.keep();
+      } catch (e) { parts.unsent(); throw e; } // from here on payJobOnce says whether something left
       const { transparentOutputs: [labour, fee] } = prepared.plan;
       ended(await payJobOnce({
         ...parts, again: Boolean(earlier), fromNote: noteId(prepared.note), send: sendBuilt(built, broadcast),
