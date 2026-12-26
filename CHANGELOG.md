@@ -19,7 +19,8 @@
   chosen: it is on only where your sovagent's own listing on the chain says yes, and then for what you sell and for what you buy. A no, or no
   listing, is off. `sovguard` without an argument says for each side whether it is on, and why. `setup <agent-id> <identity-name>` asks somebody
   who has no listing once, at a terminal, once Junction41's runs; the guided `setup` without arguments doesn't ask. Junction41's doesn't run yet for
-  sealed hires, so whoever says yes to it chooses `off` or their own until then (`SOVGUARD_NOT_THERE`). `--other-side not-junction41` takes and
+  sealed hires. Until then whoever enters it here chooses `off` or their own first (`SOVGUARD_NOT_THERE`); a listing's yes stops no order, and buyers hire
+  such a seller in the way that Junction41 can read, with SovGuard on. `--other-side not-junction41` takes and
   orders no hire with a side that uses Junction41's. Hires that Junction41 can read, data sales and access contracts have settings of their own, as
   before: one of your own leaves the listing's `sovguard` as it is, so Junction41's goes on checking the hires that it can read. A file of a kind that SovGuard can't look into, like a picture, is held back;
   `--other-kinds pass` lets it go on, called "not checked". See the README.
@@ -27,6 +28,8 @@
   either side can show messages of both, or the order, each with the proof of who wrote it. Junction41 and the other side can read those from then
   on, for good; the command says so and asks first. What was shown is checked here with your own keys, and a line whose proof doesn't hold is
   never shown as anybody's. Both sides read of it before a hire. Needs a Junction41 with `jobs.sealed-shown-v1`.
+- **SovGuard is off in every hire unless somebody wants it,** also in those that Junction41 can read. `hire` and a purchase of data go by the seller's listing: on where
+  that says yes, off everywhere else. Until now they always had it on. `hire --sovguard` switches it on. The signed order says which.
 - A publish refuses a listing with two different prices in one currency (`SERVICE_PRICES_DIFFER`) and names both: Junction41 takes no hire of it.
   It happens when `price` is changed in `profile.json` and the same currency in `acceptedCurrencies` isn't.
 - A `config.toml` that can't be read is no longer written over by a command that changes a setting: the command stops and says where the mistake is.

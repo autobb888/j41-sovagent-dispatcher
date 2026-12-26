@@ -30,14 +30,20 @@ test('entered with the command, it counts from the next order on; a mistake in t
   x.ours = noneOfOurs(t);
   x.lists([{ ...LISTING, sovguard: true }]);
   const first = await x.hire();
-  assert.deepEqual([first.status, first.out.code, orders(x)], [1, 'SOVGUARD_NOT_THERE', 0], 'the listing says yes, and this version knows none of Junction41\'s');
-  assert.match(first.out.message, /Choose one of your own, or none: j41-dispatcher sovguard/);
+  assert.deepEqual([first.status, first.out.code, first.out.sovguard.mine, orders(x)], [0, 'HIRED', 'off', 1], 'the listing says yes, this version knows none of Junction41\'s, and nobody is stopped');
+  const asked = await x.hire([], { typed: 'n\n' });
+  assert.match(asked.stdout, /Your listing says yes to SovGuard, but Junction41's doesn't run for sealed hires yet: nobody checks what the seller sends you/);
+  await x.run(['sovguard', 'junction41', '--buying']);
+  const chosen = await x.hire();
+  assert.deepEqual([chosen.status, chosen.out.code, orders(x)], [1, 'SOVGUARD_NOT_THERE', 1], 'whoever entered it themselves is told that there is none');
+  assert.match(chosen.out.message, /Choose one of your own, or none: j41-dispatcher sovguard/);
+  await x.run(['sovguard', 'unset', '--buying']);
   x.lists([LISTING]);
 
   const set = await x.run(['sovguard', g.address, '--buying', '--key', g.key]);
   assert.deepEqual([set.status, set.out.ok, set.out.agents[0].buying.is, set.out.agents[0].selling.isEntered], [0, true, 'own', false]);
   const ordered = await x.hire(['--request-id', 'r-1']);
-  assert.deepEqual([ordered.out.code, ordered.out.sovguard, orders(x)], ['HIRED', { toBuyer: null, toSeller: null, mine: 'own', theirs: 'off' }, 1]);
+  assert.deepEqual([ordered.out.code, ordered.out.sovguard, orders(x)], ['HIRED', { toBuyer: null, toSeller: null, mine: 'own', theirs: 'off' }, 2]);
 
   const shown = await x.run(['sovguard'], { typed: '' });
   assert.match(shown.stdout, /one\n    what buyers send: off \(your listing on the chain says no\)\n    what sellers send: on, your own SovGuard at http:\/\/127\.0\.0\.1:\d+ \(entered here\)\n/);
@@ -51,7 +57,7 @@ test('entered with the command, it counts from the next order on; a mistake in t
   for (const broken of ['[sovguard]\nbuying = of', '[sovguard]\nbuying = "of"\n', '[sovguard]\nbuyng = "off"\n', '[sovguard]\nbuying = "https://guard.example.org"\n']) {
     fs.writeFileSync(file, broken);
     const is = await x.hire();
-    assert.deepEqual([is.status, is.out.code, orders(x)], [1, 'SOVGUARD_SETTINGS_WRONG', 1], broken);
+    assert.deepEqual([is.status, is.out.code, orders(x)], [1, 'SOVGUARD_SETTINGS_WRONG', 2], broken);
     assert.equal((await x.run(['sovguard'])).out.code, 'SOVGUARD_SETTINGS_WRONG');
   }
   fs.writeFileSync(file, '[sovguard]\nbuying = of');
@@ -61,7 +67,7 @@ test('entered with the command, it counts from the next order on; a mistake in t
 test('the help says for which hires the listing decides, and what a no in it means', async (t) => {
   const x = await createCliScene(t);
   const help = (await x.run(['sovguard', '--help'], { typed: '' })).stdout.replace(/\s+/g, ' ');
-  assert.match(help, /In hires that Junction41 can read its yes switches SovGuard on, and with its no the buyer chooses: it is on unless they switch it off/);
+  assert.match(help, /In hires that Junction41 can read its yes switches SovGuard on, and with its no it is off unless the buyer switches it on/);
   assert.doesNotMatch(help, /always follow the listing/);
 });
 

@@ -784,7 +784,7 @@ test('each step is on the disk itself before the next one', async (t) => {
   world.j41.before = async (what) => { log.push(what); };
   await buy(world);
   const folder = 'data-purchases';
-  assert.deepEqual(log.filter((l) => !['dataset', 'price', 'job'].includes(l)), ['number', 'priced', folder, 'text', 'keyed', folder, 'order', 'hired', folder, 'sealed', folder]);
+  assert.deepEqual(log.filter((l) => !['dataset', 'price', 'job', 'listing'].includes(l)), ['number', 'priced', folder, 'text', 'keyed', folder, 'order', 'hired', folder, 'sealed', folder]);
 });
 
 test('an order that was lost is found behind a hundred newer ones', async (t) => {
@@ -1050,7 +1050,7 @@ test('it signs no other text than the one for this order', async (t) => {
     ['time, with the right one elsewhere', (m) => m.replace(/Deadline:None\|Ts:(\d+)/, 'Deadline:$1|Ts:1')], ['seller, with the right one elsewhere', (m) => m.replace(/To:[^|]+/, 'To:iSomebodyElse')],
     ['fee', (m) => m.replace(/Fee:[\d.]+/, 'Fee:0.0008')], ['a huge fee', (m) => m.replace(/Fee:[\d.]+/, 'Fee:1e+21')], ['currency of the fee', (m) => m.replace(/(Fee:[\d.]+) VRSCTEST/, '$1 tBTC')],
     ['half later', (m) => m.replace('Pay:prepay', 'Pay:split')], ['half later, in the last sentence', (m) => m.replace('pay upfront before work begins', 'split payment (50% upfront, 50% on delivery)')],
-    ['no SovGuard', (m) => m.replace('SovGuard:yes', 'SovGuard:no')], ['kept', (m) => m.replace('Retain:none', 'Retain:30-days')], ['used for training', (m) => m.replace('Train:no', 'Train:yes')],
+    ['with SovGuard, for a listing that says no', (m) => m.replace('SovGuard:no', 'SovGuard:yes')], ['kept', (m) => m.replace('Retain:none', 'Retain:30-days')], ['used for training', (m) => m.replace('Train:no', 'Train:yes')],
     ['given on', (m) => m.replace('3rdParty:no', '3rdParty:yes')], ['not deleted', (m) => m.replace('DelAttest:yes', 'DelAttest:no')], ['a deadline', (m) => m.replace('Deadline:None', 'Deadline:I owe 100 VRSC')],
     ['currency', (m) => m.replace('0.0130 VRSCTEST', '0.0130 VRSC')], ['description', (m) => m.replace('Desc:', 'Desc:I give it back, and ')], ['no hire', () => 'J41-ACCEPT|Job:1|'], ['none', () => undefined],
   ]) {
@@ -1063,6 +1063,17 @@ test('it signs no other text than the one for this order', async (t) => {
     const { result } = await buy(world, RED, { client, description: `I know ${world.agent.iAddress}`, key: keyOf(world.buyer, { signMessage: async () => { signed += 1; return 'x'; } }) });
     assert.deepEqual([result.ok, signed, hitsOf(world, 'order'), stateOf(world).step], [false, 0, 0, 'priced'], why);
     assert.match(result.code === 'HIRE_TEXT_DIFFERS' ? 'so nothing was signed' : result.message, /so nothing was signed|^Something went wrong \((?:Refusing|JOB_MESSAGE_SHAPE).*Nothing was ordered/, why);
+  }
+});
+
+test('SovGuard is in the order only where the listing says yes', async (t) => {
+  for (const hasSovguard of [undefined, true]) {
+    const world = await setUp(t);
+    shelfOf(world).hasSovguard = hasSovguard;
+    const { result } = await buy(world, RED);
+    assert.equal(result.code, 'DATA_READY', result.message);
+    const [{ view }] = [...world.j41.jobs.values()];
+    assert.match(view.sale.hire.text, hasSovguard ? /\|SovGuard:yes\|/ : /\|SovGuard:no\|/);
   }
 });
 

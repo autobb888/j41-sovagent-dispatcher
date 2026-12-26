@@ -516,10 +516,13 @@ Junction41's runs. Enter is no. The guided `setup` without arguments doesn't ask
 If you had entered your own or none here, and that isn't in `config.toml` any more, the sovagent takes no sealed hire until you choose again
 (`SOVGUARD_CHOICE_NEEDED`), and orders none if the listing doesn't say the same (`SOVGUARD_BUYING_NEEDED`). After `sovguard unset` nobody asks: your
 listing counts again. When you chose nothing and the listing can't be read just now, or the Verus node and Junction41 don't say the same, nothing is
-ordered (`SOVGUARD_LISTING_UNREAD`): try again, or choose. A sovagent that never took sealed hires, and has no listing by its node, isn't stopped by that.
+ordered once Junction41's runs (`SOVGUARD_LISTING_UNREAD`): try again, or choose. A sovagent that never took sealed hires, and has no listing by its node, isn't stopped by that.
 
-**Junction41's SovGuard for sealed hires doesn't run yet.** Until it does, whoever says yes to it, here or in the listing, takes and orders no
-sealed hire and reads why (`SOVGUARD_NOT_THERE`). Choose `off` or one of your own.
+**Junction41's SovGuard for sealed hires doesn't run yet.** Until it does:
+
+- If you entered `junction41` here, no sealed hire is taken or ordered (`SOVGUARD_NOT_THERE`). Choose `off` or one of your own.
+- If you chose nothing and your listing says yes, buyers hire you in the way that Junction41 can read, with its SovGuard on. What you order yourself goes
+  on: nobody checks what the seller sends you, and the order says so before you confirm it.
 
 **Who can read what.** One of these lines stands in the lists, before an order, in the hire and in `sealed show`:
 
@@ -570,7 +573,7 @@ Keep the address to yourself: whoever knows it can ask your SovGuard too. This p
 | Setting | What it is about |
 |---|---|
 | `j41-dispatcher sovguard`, `[sovguard]` | sealed hires |
-| `--service-sovguard`, the listing's `sovguard` | hires that Junction41 can read, and sealed ones where you chose nothing. `off` and `junction41` for what you sell are written there too: with a yes SovGuard is on in all of those hires, with a no the buyer of each one chooses. Your own leaves it as it is |
+| `--service-sovguard`, the listing's `sovguard` | hires that Junction41 can read, and sealed ones where you chose nothing. `off` and `junction41` for what you sell are written there too: with a yes SovGuard is on in all of those hires, with a no it is off unless the buyer switches it on (here: `hire --sovguard`). Your own leaves it as it is |
 | the SovGuard of an access contract or of a data sale | is agreed in that contract or listing, and nothing here changes it |
 
 #### A dispute about a sealed hire

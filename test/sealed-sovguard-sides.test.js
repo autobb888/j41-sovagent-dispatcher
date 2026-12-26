@@ -294,10 +294,11 @@ test('a buyer goes by their own content map: yes in a listing that is on is Junc
   s.listing([{ ...GUARDED, status: 'inactive' }]);
   assert.equal(await s.mine(), 'off', 'one that isn\'t on says nothing');
   s.listing([GUARDED]);
-  await s.refuses('SOVGUARD_NOT_THERE'); // a yes never becomes "off" by itself
+  const early = await s.me.plan(s.wish);
+  assert.deepEqual([early.sovguard.mine, early.isYesWaiting], ['off', true], 'yes, but Junction41\'s isn\'t there yet: they order, and read that nobody checks it');
   asOurs(t, await madeUpSovguard(t, { isOurs: true }), { chains: [s.chain], j41: s.j41 });
   const first = await s.me.plan(s.wish);
-  assert.deepEqual([first.sovguard, first.isFirstByListing], [{ toBuyer: 'j41', toSeller: null, mine: 'j41', theirs: 'off' }, true]);
+  assert.deepEqual([first.sovguard, first.isFirstByListing, first.isYesWaiting], [{ toBuyer: 'j41', toSeller: null, mine: 'j41', theirs: 'off' }, true, false]);
   const { hire } = await first.order();
   assert.equal(hire.facts().sovguardToBuyer, 'j41', 'and it stands in what they sign');
   assert.equal((await s.me.plan(s.wish)).isFirstByListing, false, 'it is said with the first one');

@@ -126,7 +126,7 @@ async function buyerAct(kind, args, key, onSend = () => {}) {
     const answer = await atTime(args.timestamp, () => fetchDatasetPage({ origin: 'http://127.0.0.1:1', jobId: args.jobId, keys, key, fetchImpl }));
     return { sent, answer };
   }
-  const client = { getJobRequestMessage: async (o) => ({ message: jobLine(o) }), createJob: async (o) => { take(o); return { id: 'job-41' }; } };
+  const client = { getService: async () => ({ sovguard: true }), getJobRequestMessage: async (o) => ({ message: jobLine(o) }), createJob: async (o) => { take(o); return { id: 'job-41' }; } };
   const answer = await createDatasetHire({ agent: { client }, key, ...args.order, serviceId: 's-41', terms: args.terms, now: () => args.timestamp * 1000 });
   return { sent, answer };
 }

@@ -59,7 +59,6 @@ test('a name that isn\'t its own is never taken over', async (t) => {
     'another address': own(OTHER),
     'one of two addresses': own(address, { primaryAddresses: [address, OTHER] }),
     'two signatures': own(address, { minimumSignatures: 2 }),
-    'under another parent': own(address, { name: 'newbie.somebody@' }),
     'no i-address': own(address, { iaddress: undefined }),
   };
   for (const [what, id] of Object.entries(cases)) {
@@ -71,6 +70,18 @@ test('a name that isn\'t its own is never taken over', async (t) => {
     const now = facts();
     assert.deepEqual([now.identity, now.iAddress, now.pendingName], [undefined, undefined, undefined], `${what}: and the name isn't held for it`);
   }
+});
+
+test('an answer about another identity says nothing about the name: it isn\'t taken over either', async (t) => {
+  const { j41, facts, start } = await rig(t);
+  await start('init', '-n', '1').done;
+  const { address } = facts();
+  j41.names.newbie = own(address, { name: 'newbie.somebody@' });
+  const run = start(...SETUP);
+  assert.equal(await run.done, 1, run.out);
+  assert.match(run.out, /already registered on the Verus blockchain\. Whether it is yours couldn't be read .*same command again/);
+  const now = facts();
+  assert.deepEqual([now.identity, now.iAddress, now.pendingName], [undefined, undefined, 'newbie']);
 });
 
 test('whose it is can\'t be read, or it is still being registered: said so, and the name stays noted', async (t) => {

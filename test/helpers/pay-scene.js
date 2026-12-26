@@ -115,10 +115,10 @@ async function platform(s) {
       const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
       if (kind) return ok(what === 'keys' ? { iaddress: who, primaryAddresses: [s.payTo] } : { address: s.payTo, iAddress: who });
       if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' });
-      if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST' });
+      if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST', ...s.service });
       if (at === 'GET /v1/jobs/message/request') {
         const p = new URL(req.url, 'http://x').searchParams;
-        return ok({ message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')) }) });
+        return ok({ message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) });
       }
       if (at === 'POST /v1/jobs') { s.ordered.push(JSON.parse(raw)); return send(201, { data: s.job }); }
       if (at === `POST /v1/jobs/${JOB}/cancel`) { s.job = { ...s.job, status: 'cancelled' }; return ok(s.job); }

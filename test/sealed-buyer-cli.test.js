@@ -62,6 +62,13 @@ test('a whole hire with the same commands as today: Junction41 reads no word of 
   for (const word of ['Marta', 'Friday', 'accent', 'Kind and fast', 'brief.txt', 'letter.txt']) assert.ok(!seen(x).includes(word), word);
 });
 
+test('--sovguard is for hires that Junction41 can read: a seller of sealed ones gets no order, and the way to say it there is named', async (t) => {
+  const x = await createCliScene(t);
+  const { status, out } = await x.hire(['--sovguard']);
+  assert.deepEqual([status, out.code, out.ordered, x.j41.jobs.size], [1, 'SOVGUARD_NOT_HERE', false, 0]);
+  assert.match(out.message, /j41-dispatcher sovguard <address> --key <key> --buying.*Nothing was ordered/);
+});
+
 test('hire --pay: it waits for the seller, checks and pays; the same again makes and pays nothing', async (t) => {
   const x = await createCliScene(t);
   const stop = x.selling();

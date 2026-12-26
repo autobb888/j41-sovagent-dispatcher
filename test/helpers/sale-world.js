@@ -338,7 +338,8 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     if (toSeller.some((j) => j.view.sale.sale === terms.sale)) return refusal(409, 'SALE_NUMBER_USED');
     if (mine((v) => OPEN.includes(v.sale.stage)).length >= 3) return refusal(409, 'TOO_MANY_UNPAID_SALES');
     const facts = { to: d.sellerVerusId, description: d.description, amount: d.amount, currency: d.currency, termsHash: made.hash, ts: d.timestamp };
-    const text = hireText({ ...facts, sovGuard: 'yes' });
+    if (on.hasSovguard && d.sovguardEnabled === false) return refusal(400, 'SOVGUARD_REQUIRED');
+    const text = hireText({ ...facts, sovGuard: d.sovguardEnabled === false ? 'no' : 'yes' });
     if (!identities.get(j41.buyer.iAddress).primaryaddresses.some((a) => verifyVerusMessage(text, a, d.signature))) return refusal(401, 'INVALID_SIGNATURE');
     const job = newJob({ buyer: j41.buyer, seller: { iAddress: d.sellerVerusId }, made, facts, ...size, hire: { text, form: 'signmessage', signature: d.signature } });
     j41.jobs.set(job.view.id, { ...job, record: view, asked });
@@ -348,7 +349,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
   }
   const textToSign = (_, body, req) => {
     const q = Object.fromEntries(new URL(req.url, 'http://loopback').searchParams);
-    return { data: { message: hireText({ to: q.sellerVerusId, description: q.description, amount: Number(q.amount), currency: q.currency, ts: q.timestamp, sovGuard: 'yes' }) } };
+    return { data: { message: hireText({ to: q.sellerVerusId, description: q.description, amount: Number(q.amount), currency: q.currency, ts: q.timestamp, sovGuard: q.sovguardEnabled === 'false' ? 'no' : 'yes' }) } };
   };
   function list(_, body, req) {
     const { searchParams: q } = new URL(req.url, 'http://loopback');
@@ -363,6 +364,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     ['POST', /^\/v1\/datasets\/([^/]+)\/([^/]+)\/price$/, 'price', price],
     ['POST', /^\/v1\/datasets\/sales$/, 'number', number],
     ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
+    ['GET', /^\/v1\/services\/([^/?]+)$/, 'listing', (id) => ({ data: { id, sovguard: [...j41.shelf.values()].some((on) => on.view.serviceId === id && on.hasSovguard) } })],
     ['POST', /^\/v1\/jobs$/, 'order', order],
     ['GET', /^\/v1\/me\/jobs$/, 'list', list],
   ];

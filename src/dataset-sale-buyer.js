@@ -21,7 +21,7 @@ const {
 } = require('@junction41/sovagent-sdk/sovdata');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
-const { hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
+const { hasSovguard, hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
 const { SEAL_NETWORK, readHire, jobHashOf } = require('./dataset-sale-seller');
 const { create } = require('./disk-create');
@@ -51,7 +51,7 @@ const JOB_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** What a hire of data always says, beside what is bought. */
 const CONDITIONS = {
-  payment: 'prepay', sovGuard: 'yes', retain: 'none', train: 'no', thirdParty: 'no', deletionProof: 'yes', deadline: 'None', agreesTo: 'pay upfront before work begins',
+  payment: 'prepay', retain: 'none', train: 'no', thirdParty: 'no', deletionProof: 'yes', deadline: 'None', agreesTo: 'pay upfront before work begins',
 };
 /** The fee in that text is rounded to four decimals. */
 const FEE_ROUNDED = 10_000n;
@@ -333,6 +333,7 @@ async function placeOrder(o, offer) {
     return found;
   }
   let { state } = found;
+  const sovguardEnabled = await hasSovguard(o.client, record.serviceId);
   for (let isFirst = true; ; isFirst = false) {
     if (!state) {
       const { sale } = await o.client.newSaleNumber(seller);
@@ -346,12 +347,12 @@ async function placeOrder(o, offer) {
     const { addressHex } = await saleKey(o.agentDir, { buyer: o.keys.iAddress, seller, sale: state.sale });
     const made = saleTerms({ v: 2, ...bought, sale: state.sale, sealTo: addressHex }, record, hashes);
     if (!made.ok) throw refuse('VALIDATION_ERROR', made.message);
-    const order = { sellerVerusId: seller, description: o.description || 'Dataset hire', amount: Number(price.amount), currency: price.currency };
+    const order = { sellerVerusId: seller, description: o.description || 'Dataset hire', amount: Number(price.amount), currency: price.currency, sovguardEnabled };
     const { timestamp, message } = await hireLine({ client: o.client, ...order }, made.hash, o.now);
     const says = readHire(message);
     const isOurs = says && says.to === seller && says.description === order.description && exact(says.amount) === exact(price.amount)
       && says.currency === order.currency && says.termsHash === made.hash && says.timestamp === String(timestamp)
-      && says.feeCurrency === order.currency && isRounded(says.fee, price.fee) && Object.keys(CONDITIONS).every((name) => says[name] === CONDITIONS[name]);
+      && says.feeCurrency === order.currency && isRounded(says.fee, price.fee) && says.sovGuard === (sovguardEnabled ? 'yes' : 'no') && Object.keys(CONDITIONS).every((name) => says[name] === CONDITIONS[name]);
     if (!isOurs) throw refuse('HIRE_TEXT_DIFFERS', 'The text that Junction41 gave to sign isn\'t the one for this order, so nothing was signed. Try again later. If it happens again, tell support.');
     const signature = await o.key.signMessage(message);
     const before = state;

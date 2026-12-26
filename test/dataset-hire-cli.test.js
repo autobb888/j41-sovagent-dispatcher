@@ -91,13 +91,17 @@ const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res, raw) => {
     send(res, 200, { data: { id: 'svc-1', serviceType: { agent: 'agent', model: 'api-endpoint', compute: 'gpu-rental' }[kind], price: 1, currency: 'VRSCTEST' } });
     return;
   }
+  if (req.method === 'GET' && u.pathname === '/v1/services/svc-orchard') {
+    send(res, 200, { data: { id: 'svc-orchard', serviceType: 'dataset', sovguard: false } });
+    return;
+  }
   if (req.method === 'GET' && u.pathname === `/v1/datasets/${SELLER}/default`) {
     send(res, 200, { data: DATASET });
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/jobs/message/request') {
     const p = u.searchParams;
-    send(res, 200, { data: { message: buildJobRequestMessage(Object.fromEntries(p)) } });
+    send(res, 200, { data: { message: buildJobRequestMessage({ ...Object.fromEntries(p), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) } }); // as Junction41 reads it
     return;
   }
   if (req.method === 'POST' && u.pathname === '/v1/jobs') {
@@ -173,7 +177,7 @@ test('control: a good quote is signed (J41-JOB with its DataFilter) and posted, 
   const post = run.j41Hits.find((h) => h.method === 'POST' && h.url === '/v1/jobs');
   assert.ok(post, 'POST /v1/jobs');
   const { signature, timestamp, ...body } = post.body;
-  assert.deepEqual(body, { sellerVerusId: SELLER, description: 'Dataset hire', amount: 0.0002, currency: 'VRSCTEST', serviceId: 'svc-orchard', datasetTerms: { color: 'red' } });
+  assert.deepEqual(body, { sellerVerusId: SELLER, description: 'Dataset hire', amount: 0.0002, currency: 'VRSCTEST', serviceId: 'svc-orchard', sovguardEnabled: false, datasetTerms: { color: 'red' } });
   assert.equal(typeof signature, 'string');
   assert.equal(jobLines[0], buildJobRequestMessage({ ...body, timestamp, datasetTermsHash: RED_HASH }));
   assert.deepEqual([run.out.code, run.out.datasetId, run.out.termsHash, run.out.amount], ['HIRED', 'default', RED_HASH, 0.0002]);
@@ -184,6 +188,13 @@ test('a 409 from the door: no hire line signed, nothing posted', async () => {
   const run = await hireAgainst({ status: 409, body: { error: 'DATASET_CURRENCY_MISMATCH', message: 'This dataset is priced in VRSC.' } }, HIRE_ARGS);
   assert.equal(run.r.status, 1);
   assert.equal(run.out.code, 'DATASET_CURRENCY_MISMATCH');
+  assertNothingSignedOrPosted(run);
+});
+
+test('--sovguard on data: nothing signed, nothing posted, and it says why', async () => {
+  const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, [...HIRE_ARGS, '--sovguard']);
+  assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'SOVGUARD_NOT_HERE', false]);
+  assert.match(run.out.message, /^Data .*listing.*Nothing was ordered/);
   assertNothingSignedOrPosted(run);
 });
 

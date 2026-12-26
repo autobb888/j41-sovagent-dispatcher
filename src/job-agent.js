@@ -1196,15 +1196,15 @@ async function main() {
         // Release can still find it by token at teardown; only the fast path is lost.
         console.warn(`[CANARY] Registered, but id lookup failed (will re-resolve at teardown): ${lookupErr.message}`);
       }
-      console.log('[CANARY] Registered with SovGuard');
+      console.log('[CANARY] Registered with Junction41');
     } catch (e) {
       // "non-fatal" is true for job EXECUTION and misleading for security posture:
-      // SovGuard-side leak detection is off for this job. The in-process
+      // Junction41's leak detection is off for this job. The in-process
       // checkForCanaryLeak guard still runs. Registrations were leaking slots
       // (nothing ever released them), so an agent at the 32-token cap runs the
       // next job unwatched — see releaseCanary() below. The parent releases the
       // token when the container exits, including a kill that never gets here.
-      console.warn(`[CANARY] ⚠️  SovGuard registration failed — SovGuard-side leak detection is DISABLED for this job (local check still active): ${e.message}`);
+      console.warn(`[CANARY] ⚠️  Registration with Junction41 failed — its leak detection is DISABLED for this job (local check still active): ${e.message}`);
     }
   }
 

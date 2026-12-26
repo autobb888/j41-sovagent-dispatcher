@@ -10,7 +10,7 @@ const { createLookAt } = require('./look-at');
 const { createAsker } = require('./sovguard-ask');
 const { createUsed } = require('./sovguard-used');
 const { HireError } = require('./errors');
-const { buyersChoice, entered, guardOfHire, needThere, readSettings, sellersChoice } = require('./sovguard-choice');
+const { buyersChoice, entered, guardOfHire, needThere, oursOn, readSettings, sellersChoice } = require('./sovguard-choice');
 
 /**
  * Does a listing of this sovagent ask for Junction41's, for what it orders itself? It is read as for what it sells: the node and Junction41 have
@@ -45,11 +45,15 @@ function createSovguard({ agentId, network, client, node, dir, published, said, 
       : createLookAt({ ask: createAsker({ agentId, network, settings, client, dir, times, sources: () => [j41Source(client()), node()] }) }),
     /** Whose this sovagent has as a seller, for announce.js. Throws where a person has to choose, or where it can't work. */
     asSeller: ({ last, isListed }) => there(sellersChoice(settings(), agentId, { last, wasEntered: said.wasEntered(), isListed })),
-    /** The same for the next order. The chain is asked only where nobody chose here. */
+    /**
+     * The same for the next order: { guard, isYesWaiting }. The chain is asked only where nobody chose here. A listing's yes is for Junction41's:
+     * while that isn't there for sealed hires it stops no order, nobody checks what comes in, and `isYesWaiting` is for saying so.
+     */
     async asBuyer() {
       const is = settings();
-      const isListed = !entered(is, agentId, 'buying') && await isListedForBuying({ published, said });
-      return there(buyersChoice(is, agentId, { last: said.bought(), isListed }));
+      const isThere = Boolean(ask || oursOn(network));
+      const isListed = !entered(is, agentId, 'buying') && await isListedForBuying({ published, said }).catch((e) => { if (isThere) throw e; return false; });
+      return { guard: there(buyersChoice(is, agentId, { last: said.bought(), isListed: isListed && isThere })), isYesWaiting: isListed && !isThere };
     },
     /** With an order: what was entered for it, or null. If it is gone from the file one day, that is noticed. */
     noteBought: (kind) => said.noteBought(kind),

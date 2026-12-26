@@ -13,17 +13,18 @@ const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
 const { marked, plain, SHOWN_IN_DISPUTE, whoReads } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
-const { listedLine } = require('./sovguard-command');
+const { listedLine, waitingLine } = require('./sovguard-command');
 
 const WAIT_MS = 180_000;
 const EVERY_MS = 3000;
 
 /** What a buyer hears before they order. */
-const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByListing }) => [
+const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByListing, isYesWaiting }) => [
   `  Who reads it: ${whoReads({ isSealed, sovguard })}.`,
   ...(isSealed ? [`  ${SHOWN_IN_DISPUTE}`] : []),
   ...(isSovguardOther ? ['  The seller\'s listing says something else about SovGuard than the key that they signed. The key counts.'] : []),
   ...(isFirstByListing ? [`  ${listedLine('buying')}`] : []),
+  ...(isYesWaiting ? [`  ${waitingLine}`] : []),
 ];
 
 /**

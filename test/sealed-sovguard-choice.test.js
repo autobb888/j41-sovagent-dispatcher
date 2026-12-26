@@ -148,6 +148,16 @@ test('without a choice the command says for each side whether it is on, and why'
   ]);
 });
 
+test('while Junction41\'s isn\'t there, a listing\'s yes stops no order: off for buying, and said why', async (t) => {
+  noneOfOurs(t);
+  const { says } = commandFor({ one: sovagent({ listing: 'yes' }), two: sovagent({ listing: 'HIRE_LISTING_UNREAD' }) });
+  const now = await says({});
+  assert.match(now, /  one\n    what buyers send: on, Junction41's SovGuard \(your listing on the chain says yes\)\n      SOVGUARD_NOT_THERE: [^\n]*\n    what sellers send: off \(your listing on the chain says yes, but Junction41's doesn't run for sealed hires yet\)\n/);
+  assert.match(now, /  two\n[^]*what sellers send: off \(Junction41's doesn't run for sealed hires yet\)\n/);
+  const { agents } = JSON.parse(await says({ json: true }));
+  assert.deepEqual(agents.map((a) => a.buying), [{ is: 'off', why: 'not_there', isEntered: false, code: null }, { is: 'off', why: 'not_there', isEntered: false, code: null }]);
+});
+
 test('the chain is asked only for what nobody entered', async () => {
   const never = async () => { throw new Error('nobody has to ask'); };
   const { says } = commandFor({ one: { ...sovagent(), published: { sovguard: never, isUnlistedAtNode: never } } });
@@ -166,7 +176,7 @@ test('the command enters a choice, in words and for a program, and shows no addr
   assert.match(sells, /Nothing is entered for what sellers send you, so that goes by your listing, and changes with it\. To choose it: the same command with --buying/);
   assert.match(await says({ choice: 'off', buying: true }), /What sellers send to your sovagents is checked by nobody/);
   assert.doesNotMatch(await says({ choice: 'junction41' }), /Nothing is entered for what sellers send you/);
-  assert.match(await says({ choice: 'off', agent: 'two' }), /The listing's SovGuard then says no\. In hires that Junction41 can read the buyer chooses then, and it is on unless they switch it off\./);
+  assert.match(await says({ choice: 'off', agent: 'two' }), /The listing's SovGuard then says no\. In hires that Junction41 can read it is off then too, unless the buyer switches it on\./);
   await says({ choice: 'junction41', agent: 'two' });
   assert.match(await says({}), /A kind that it can't look into, like a picture: held back until you let it through \(hold\)/);
   assert.match(await says({ onDown: 'local', otherSide: 'not-junction41', otherKinds: 'pass' }), /can't look into[^\n]*pass/);
@@ -260,7 +270,7 @@ test('setup asks nobody where there is no terminal, where a listing or an entry 
   noneOfOurs(t);
   const early = await setupWith({ answer: '' });
   assert.deepEqual([early.asked, early.lines.length, /^SovGuard is off for what sellers send you[^\n]*Junction41's doesn't run for sealed hires yet[^\n]*<address>/.test(early.lines[0])], [[], 1, true]);
-  assert.match((await setupWith({ listing: 'yes' })).lines.join('\n'), /^⚠️  Junction41's SovGuard for sealed hires doesn't run on this network yet/);
+  assert.match((await setupWith({ listing: 'yes' })).lines.join('\n'), /^Your listing says yes to SovGuard, and Junction41's doesn't run for sealed hires yet\. So buyers hire you in the way that Junction41 can read, with SovGuard on[^\n]*sovguard off or[^\n]*\nWhat sellers send you in sealed hires is checked by nobody until then\./);
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   await early.once();
   assert.equal(early.asked.length, 1, 'it wasn\'t asked before, so it is now');

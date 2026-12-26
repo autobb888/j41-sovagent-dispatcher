@@ -30,6 +30,15 @@ test('it breaks off before the order, or Junction41 refuses it: nothing was orde
   assert.deepEqual([own.out.code, own.out.ordered], ['BAD_AMOUNT', false], 'a refusal with a code of its own says it too');
 });
 
+test('SovGuard is in a hire where the listing says yes or the buyer gives --sovguard, and in no other; the order says which', async (t) => {
+  const { s, run } = await scene(t);
+  const said = async (service, ...more) => { s.service = service; const { out } = await run([...HIRE, ...more]); return [out.code, s.ordered.at(-1).sovguardEnabled]; };
+  assert.deepEqual(await said({}), ['HIRED', false]);
+  assert.deepEqual(await said({ sovguard: false }), ['HIRED', false]);
+  assert.deepEqual(await said({ sovguard: true }), ['HIRED', true]);
+  assert.deepEqual(await said({}, '--sovguard'), ['HIRED', true]);
+});
+
 test('the answer to the order is lost, and the job stands in the list: the hire goes on with it and pays it', async (t) => {
   const { s, run } = await scene(t);
   s.answers = loses(s, { lists: true });

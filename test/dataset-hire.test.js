@@ -120,7 +120,9 @@ test('the hire of `default`: the line with DataFilter in it is signed, the terms
   const agent = {
     defaultCurrency: 'VRSCTEST',
     client: {
+      async getService(id) { assert.equal(id, 'svc-default'); return { sovguard: true }; }, // as the golden line says it
       async getJobRequestMessage(q) {
+        assert.equal(q.sovguardEnabled, true);
         assert.equal(q.timestamp, p.timestamp);
         assert.equal(q.sellerVerusId, p.sellerVerusId);
         assert.equal(Object.prototype.hasOwnProperty.call(q, 'datasetTerms'), false, 'the filter never rides the GET');
@@ -140,8 +142,22 @@ test('the hire of `default`: the line with DataFilter in it is signed, the terms
   assert.deepEqual(signed, [golden.line]);
   assert.deepEqual(posted, [{
     sellerVerusId: p.sellerVerusId, description: p.description, amount: p.amount, currency: p.currency, serviceId: 'svc-default',
-    timestamp: p.timestamp, signature: 'sig', datasetTerms: golden.datasetTerms,
+    sovguardEnabled: true, timestamp: p.timestamp, signature: 'sig', datasetTerms: golden.datasetTerms,
   }]);
+});
+
+test('the hire of `default` has SovGuard only where the listing says yes, and says which in the line and in the order', async () => {
+  const golden = goldens.hireLines.find((c) => !('v' in c.datasetTerms));
+  const { params: p } = golden;
+  for (const listing of [{ sovguard: false }, {}]) {
+    const [signed, posted] = [[], []];
+    const client = { getService: async () => listing, getJobRequestMessage: async (q) => ({ message: buildJobRequestMessage(q) }), createJob: async (body) => { posted.push(body); return { id: 'job-1' }; } };
+    await createDatasetHire({
+      agent: { client }, ...p, serviceId: 'svc-default', terms: golden.datasetTerms, now: () => p.timestamp * 1000,
+      key: keyOf({ wif: 'wif' }, { signMessage: async (message) => { signed.push(message); return 'sig'; } }),
+    });
+    assert.deepEqual([signed, posted.map((b) => b.sovguardEnabled)], [[golden.line.replace('SovGuard:yes', 'SovGuard:no')], [false]]);
+  }
 });
 
 test('the hire of `default` signs nothing when Junction41\'s line isn\'t the one of this order, or its own could be read in two ways', async () => {
@@ -149,7 +165,7 @@ test('the hire of `default` signs nothing when Junction41\'s line isn\'t the one
   const { params: p } = golden;
   const base = golden.line.replace(`DataFilter:${golden.termsHash}|`, '');
   const hire = (order, client) => createDatasetHire({
-    agent: { client: { createJob: () => assert.fail('it was sent'), ...client } }, ...p, ...order, terms: golden.datasetTerms, now: () => p.timestamp * 1000,
+    agent: { client: { getService: async () => ({ sovguard: true }), createJob: () => assert.fail('it was sent'), ...client } }, ...p, ...order, terms: golden.datasetTerms, now: () => p.timestamp * 1000,
     key: keyOf({ wif: 'wif' }, { signMessage: () => assert.fail('it was signed') }),
   });
   for (const [message, field] of [

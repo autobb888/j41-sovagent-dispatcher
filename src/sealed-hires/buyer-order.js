@@ -148,12 +148,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep();
     if (trouble) throw new HireError(trouble.code);
-    const guard = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where Junction41's isn't there
+    const { guard, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
     const isEntered = Boolean(sovguard.entered('buying'));
     refuseOurs(says.sovguard);
     return {
       isSealed: true, isAgain: false, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
+      isYesWaiting,
       isFirstByListing: guard.kind === 'j41' && !isEntered && !sealed.list().some((h) => h.role === 'buyer'),
       order: async () => send(await make(requestId, wish, says, { guard, isEntered }), requestId),
     };

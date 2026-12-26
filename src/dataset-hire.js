@@ -201,10 +201,10 @@ async function planDatasetHire(o = {}) {
  * The line that a buyer signs for a dataset hire: the line of every hire (J41-JOB), with the hash of the terms in it. It is
  * built here, from the order. Junction41's own is held against it first, without the terms: those don't go to
  * GET /v1/jobs/message/request.
- * @param {{client: object, sellerVerusId: string, description: string, amount: number, currency: string}} order
+ * @param {{client: object, sellerVerusId: string, description: string, amount: number, currency: string, sovguardEnabled: boolean}} order
  */
-async function hireLine({ client, sellerVerusId, description, amount, currency }, datasetTermsHash, now) {
-  const order = { sellerVerusId, description, amount, currency, timestamp: Math.floor(now() / 1000) };
+async function hireLine({ client, sellerVerusId, description, amount, currency, sovguardEnabled }, datasetTermsHash, now) {
+  const order = { sellerVerusId, description, amount, currency, sovguardEnabled, timestamp: Math.floor(now() / 1000) };
   const served = await client.getJobRequestMessage(order);
   const other = jobRequestDifference(buildJobRequestMessage(order), served && served.message);
   if (other) {
@@ -216,6 +216,12 @@ async function hireLine({ client, sellerVerusId, description, amount, currency }
   }
   return { timestamp: order.timestamp, message };
 }
+
+/**
+ * SovGuard reads the chat of a hire only where the seller's listing says yes: such a listing takes no hire without it. An order always
+ * says which, because Junction41 takes one that doesn't for a yes.
+ */
+const hasSovguard = async (client, serviceId) => (await client.getService(serviceId)).sovguard === true;
 
 /**
  * The hire of a `default` dataset. The filter is datasetTerms on POST /v1/jobs, never on GET /v1/jobs/message/request, and
@@ -233,7 +239,7 @@ async function createDatasetHire({
   now = Date.now,
 }) {
   const { posted: datasetTerms, hash } = hireTerms(terms || {});
-  const order = { sellerVerusId, description, amount, currency: currency || agent.defaultCurrency };
+  const order = { sellerVerusId, description, amount, currency: currency || agent.defaultCurrency, sovguardEnabled: await hasSovguard(agent.client, serviceId) };
   const { timestamp, message } = await hireLine({ client: agent.client, ...order }, hash, now);
   const signature = await key.signMessage(message);
   try {
@@ -260,6 +266,7 @@ module.exports = {
   parseWhereFlags,
   readDataset,
   planDatasetHire,
+  hasSovguard,
   hireLine,
   createDatasetHire,
   TERMS_USE_FLAGS,

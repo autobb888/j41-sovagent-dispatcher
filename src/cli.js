@@ -3332,6 +3332,7 @@ program
   .option('--description <text>', 'Job description. For a dataset hire this is a label, not the filter.')
   .option('--description-file <file>', TEXT_FILE)
   .option('--request-id <id>', 'Your own number for this hire, up to 200 characters. The same command with it again makes no second hire and no second payment')
+  .option('--sovguard', 'SovGuard reads the messages and files of this hire and looks for tricks. Without it: as the listing says, and off unless that says yes. Not for data, and not for a sealed hire: there j41-dispatcher sovguard says it')
   .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
   .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])
   .option('--sort <field:asc|desc>', 'The order of the rows that you buy')
@@ -3433,6 +3434,7 @@ program
       // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
       // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
       let datasetPlan = null;
+      if (datasetHire && options.sovguard) fail('SOVGUARD_NOT_HERE', 'Data has SovGuard on only where its listing says so, so --sovguard isn\'t for it. Nothing was ordered.');
       if (datasetHire) {
         if (!typed.ok) notSettled(); // it is ordered for this seller's key, whether it is paid now or not
         flags.seller = typed.who;
@@ -3583,6 +3585,10 @@ program
       }
       const isSealed = Boolean(sealedPlan?.isSealed);
       if (isSealed) inEveryBuyerJson({ sealed: true, sovguard: sealedPlan.sovguard });
+      if (isSealed && options.sovguard) {
+        fail('SOVGUARD_NOT_HERE', 'This seller takes sealed hires, and --sovguard is for hires that Junction41 can read. Say who checks what comes in to you with '
+          + '`j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.');
+      }
       if (isWork && !isSealed && loadDispatcherConfig().seal?.only === true) {
         fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
       }
@@ -3653,7 +3659,7 @@ program
           terms: datasetPlan.terms,
         });
       } else {
-        const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service };
+        const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}) };
         if (options.requestId === undefined) job = await agent.createJob(wish);
         else {
           ({ job, isAgain } = await require('./hire-requests').orderOnce(requests, {
@@ -21819,7 +21825,7 @@ program
 
 program
   .command('sovguard [choice]')
-  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. In hires that Junction41 can read its yes switches SovGuard on, and with its no the buyer chooses: it is on unless they switch it off')
+  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. In hires that Junction41 can read its yes switches SovGuard on, and with its no it is off unless the buyer switches it on')
   .option('--agent <id>', 'Only for this sovagent')
   .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
   .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')
