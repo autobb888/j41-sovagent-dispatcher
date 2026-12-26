@@ -4,6 +4,9 @@
  * where sites.json says so. Whoever asks here is a stranger: they get answers (answer.js) within limits (limits.js), and nothing else.
  *
  * What was asked and answered isn't kept: an answer stays in memory for ten minutes, for a page whose line broke, and is gone then.
+ *
+ * Where Junction41 sells packs, the page hands over an order that a visitor made in the frame around it (src/orders/). Such a pack answers when no
+ * question is free any more.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -15,7 +18,9 @@ const { labourMaxTokens } = require('../executors/local-llm');
 const { isPrivateIp } = require('../proxy-handler');
 const { answerVisitor } = require('./answer');
 const { createKnowledge } = require('./knowledge');
-const { networkOf, createCounts, createQueue } = require('./limits');
+const { networkOf, createCounts, createMisses, createQueue } = require('./limits');
+const { readPacks, ORDER_CODE } = require('@junction41/sovagent-sdk/dist/packs/index.js');
+const { coinOf } = require('../signed-order');
 const NUMBERS = require('./page/numbers');
 const { readSites, originOf } = require('./sites');
 
@@ -51,20 +56,43 @@ const NONE_FREE = refusal(403, 'NO_FREE_QUESTIONS', 'There are no free questions
 const NOT_RIGHT = refusal(400, 'QUESTION_NOT_RIGHT', `A question has 1 to ${NUMBERS.questionChars} characters.`);
 const NOT_OURS = refusal(403, 'NOT_THIS_PAGE', 'Only the page of this chat asks here.');
 
+/** What src/orders/ says no with (orders/errors.js). `WAIT` isn't here: it means that there is no answer yet. */
+const ORDER_NO = Object.fromEntries([
+  refusal(404, 'ORDER_UNKNOWN', 'There is no such order here.'),
+  refusal(409, 'ORDER_NOT_TAKEN', 'The seller\'s program doesn\'t take this order. What was paid for it goes back.'),
+  refusal(409, 'ORDER_ENDED', 'This order is over.'),
+  refusal(409, 'PAYMENT_NOT_FOUND', 'The payment for this order can\'t be found.'),
+  refusal(503, 'SELLER_NOT_READY', 'The sovagent can\'t answer just now. Nothing more has to be paid until it can.'),
+  refusal(403, 'WRONG_SECRET', 'This isn\'t the secret of this order.'),
+  refusal(409, 'PACK_PAUSED', 'A payment for this pack can\'t be seen any more. The pack goes on by itself once the payment is there again.'),
+  refusal(409, 'PACK_OVER', 'This pack is used up, or its days are over.'),
+  PACKS_OFF,
+].map((no) => [no.body.error.code, no]));
+/** Requests about orders that came to nothing: so many for one network address in ten minutes. Each may have cost a question to Junction41. */
+const MISSES = { most: 60, windowMs: 10 * 60_000 };
+/** Where no orders are taken, as in a dispatcher without them. */
+const NO_ORDERS = { isOn: async () => false, isRunning: () => false, hold: async () => { throw Object.assign(new Error(), { name: 'OrderNo', code: 'PACKS_OFF' }); } };
+
 const LATER = { 'retry-after': NUMBERS.againSeconds };
 
-/** What a page sent, as a question: { askId, visitor, turns, isPaid }, or null where it isn't one. The turns take it in turn, and the last is the visitor's. */
+const jsonOf = (raw) => { try { return JSON.parse(raw) ?? {}; } catch { return {}; } };
+/** The order that a page names: { code, secret }, or null. `secret` is null where none is sent. */
+function orderOf({ code, unlockSecret = null }) {
+  const isRight = typeof code === 'string' && ORDER_CODE.test(code) && (unlockSecret === null || (typeof unlockSecret === 'string' && /^[\w-]{16,200}$/.test(unlockSecret)));
+  return isRight ? { code, secret: unlockSecret } : null;
+}
+
+/** What a page sent, as a question: { askId, visitor, turns, pack }, or null where it isn't one. The turns take it in turn, and the last is the visitor's. */
 function questionOf(raw) {
-  let asked;
-  try { asked = JSON.parse(raw); } catch { return null; }
-  const { askId, visitor, turns, code } = asked ?? {};
+  const asked = jsonOf(raw);
+  const { askId, visitor, turns, code } = asked;
   if (typeof askId !== 'string' || !ASK_ID.test(askId) || typeof visitor !== 'string' || !VISITOR.test(visitor) || !Array.isArray(turns)) return null;
   const last = turns.slice(-NUMBERS.turns);
   if (last[0]?.role === 'assistant') last.shift();
   if (!last.length || last.length % 2 === 0) return null;
   if (last.some((t, i) => !t || t.role !== (i % 2 ? 'assistant' : 'user') || typeof t.content !== 'string' || !t.content.trim())) return null;
   if (last.at(-1).content.length > NUMBERS.questionChars) return null;
-  return { askId, visitor, turns: last.map(({ role, content }) => ({ role, content: content.slice(0, NUMBERS.questionChars).toWellFormed() })), isPaid: code !== undefined };
+  return { askId, visitor, turns: last.map(({ role, content }) => ({ role, content: content.slice(0, NUMBERS.questionChars).toWellFormed() })), pack: code === undefined ? null : orderOf(asked) ?? { code: '', secret: '' } };
 }
 
 /**
@@ -73,9 +101,11 @@ function questionOf(raw) {
  * @param {string} o.agentsDir
  * @param {(agentId: string) => object} o.settingsOf          its agent-config.json
  * @param {(agentId: string) => object[]} o.servicesOf        its listings, as they stand on chain
+ * @param {object} [o.orders]                                 src/orders/, where packs can be sold
+ * @param {'verus'|'verustest'} [o.network]
  */
 function createSiteDoor({
-  agents, agentsDir, settingsOf, servicesOf, config = loadDispatcherConfig, now = Date.now, log = console.log, waitMs = NUMBERS.lineSeconds * 1000, sendingAtOnce = NUMBERS.sending,
+  agents, agentsDir, settingsOf, servicesOf, orders = NO_ORDERS, network = 'verustest', config = loadDispatcherConfig, now = Date.now, log = console.log, waitMs = NUMBERS.lineSeconds * 1000, sendingAtOnce = NUMBERS.sending,
 }) {
   const atOnce = config().site.answers_at_once;
   const queue = createQueue({ atOnce: Number.isInteger(atOnce) && atOnce > 0 ? atOnce : NUMBERS.answersAtOnce, most: NUMBERS.waiting, waitMs: NUMBERS.waitingSeconds * 1000 });
@@ -86,6 +116,8 @@ function createSiteDoor({
   let sites = { at: -Infinity, all: new Map() };
   const sending = new Set(); // lines whose question isn't in yet, the longest first
   const underWay = new Map(); // address → how many questions of it
+  const misses = createMisses({ ...MISSES, now });
+  const coin = { name: coinOf(network), also: ['VRSC'] };
 
   /** For the seller, once as long as it stays the same. Never what somebody asked, nor what a provider said. */
   function say(placement, line, about = placement) {
@@ -126,7 +158,8 @@ function createSiteDoor({
     const embed = originOf(cfg.site.embed_origin || new URL(cfg.platform.api_url).origin);
     if (!embed) return off('embed_origin under [site] in config.toml isn\'t an address like https://api.junction41.io');
     said.delete(`off ${placement}`);
-    return { ...site, sovagent: agent.identity, llm, maxTokens: labourMaxTokens({ J41_LLM_MAX_TOKENS: settings.llmMaxTokens ?? settings.llm_max_tokens }), frames: `${embed} ${site.origin}` };
+    const packs = listings.length === 1 && readPacks(listings[0], coin).ok ? listings[0].packs ?? [] : [];
+    return { ...site, its: agent, packs, embed, sovagent: agent.identity, llm, maxTokens: labourMaxTokens({ J41_LLM_MAX_TOKENS: settings.llmMaxTokens ?? settings.llm_max_tokens }), frames: `${embed} ${site.origin}` };
   }
 
   function textsOf({ placement, folder, pages }) {
@@ -176,15 +209,15 @@ function createSiteDoor({
   };
 
   /** Waits for a turn, asks, and counts. What comes back is { status, body }. */
-  async function answerFor(site, turns, held) {
-    const leave = await queue.enter();
+  async function answerFor(site, turns, held, isPaid) {
+    const leave = await queue.enter({ isPaid });
     if (!leave) { held.done('not asked'); return BUSY; }
     try {
       const got = await answerVisitor({ ...site, soul: await soulOf(site), texts: textsOf(site), turns });
       if (got.text) {
-        held.done('answered');
+        held.done('answered'); // a unit of a pack is written down here, and only then the answer goes out
         said.delete(site.placement);
-        return { status: 200, body: { answer: got.text, sources: got.sources } };
+        return { status: 200, body: { answer: got.text, sources: got.sources, ...(held.view ? { pack: held.view() } : {}) } };
       }
       say(site.placement, `its sovagent ${site.agent} gave no answer (${got.why}).`);
     } catch (e) {
@@ -196,9 +229,9 @@ function createSiteDoor({
     return NO_ANSWER;
   }
 
-  function begin(key, site, turns, held) {
+  function begin(key, site, turns, held, isPaid) {
     const one = { until: Infinity, letGo: null };
-    one.coming = answerFor(site, turns, held).then((got) => {
+    one.coming = answerFor(site, turns, held, isPaid).then((got) => {
       if (got === BUSY) answers.delete(key); else one.until = now() + NUMBERS.keptMinutes * 60_000;
       return got;
     });
@@ -209,33 +242,55 @@ function createSiteDoor({
   const sweep = setInterval(() => { for (const [key, { until }] of answers) if (now() >= until) answers.delete(key); }, 60_000);
   sweep.unref();
 
-  async function ask({ req, res, site, address, readBody }) {
+  /** What our own page sent: { raw }, or { no } with the answer; `no` is null where nobody is there to answer. */
+  async function sentBy({ req, res, site, address, readBody }) {
     // A page of somebody else could send words too, but not under this name without asking first, and nobody here says yes to that.
     const isOurs = /^application\/json\b/i.test(req.headers['content-type'] ?? '') && ['same-origin', undefined].includes(req.headers['sec-fetch-site']);
-    if (!isOurs) return NOT_OURS;
+    if (!isOurs) return { no: NOT_OURS };
     if (!takeLine(res, address)) {
       sayShared(site, address);
-      return { ...BUSY, headers: { ...LATER, connection: 'close' } };
+      return { no: { ...BUSY, headers: { ...LATER, connection: 'close' } } };
     }
     const raw = await bodyOf(req, res, readBody);
-    if (raw === null) return null; // readBody has answered
+    return raw === null ? { no: null } : { raw }; // readBody has answered
+  }
+
+  /** The answer to what src/orders/ says no to. `waits`: what it is where there is no answer yet. */
+  function noOf(e, waits) {
+    if (e?.name !== 'OrderNo') throw e;
+    return e.code === 'WAIT' ? waits : ORDER_NO[e.code];
+  }
+
+  /** Why there is no free question for them, as an answer, or a place for one. */
+  function freeHold(site, visitor, address, free) {
+    if (free().most === 0) return { no: { status: NONE_FREE.status, body: { ...NONE_FREE.body, free: free() } } };
+    const held = counts.hold(site, visitor, address);
+    if (!held.why) return { held };
+    if (held.why === 'address') sayShared(site, address);
+    const text = held.isTried ? 'Too many questions stayed without an answer today. Come back tomorrow.' : held.why === 'site' ? 'The free questions of this page are used up for today.' : 'Your free questions are used up for today.';
+    return { no: { ...refusal(429, 'QUESTIONS_TODAY', text, { free: free() }), headers: { 'retry-after': Math.ceil((Date.parse(held.backAt) - now()) / 1000) } } };
+  }
+
+  async function ask(asker) {
+    const { site, address } = asker;
+    const { raw, no } = await sentBy(asker);
+    if (raw === undefined) return no;
     const asked = questionOf(raw);
     if (!asked) return NOT_RIGHT;
-    if (asked.isPaid) return PACKS_OFF;
-    const { visitor, turns } = asked;
+    const { visitor, turns, pack } = asked;
+    const isPaid = pack !== null && orders.isRunning(site.its, pack.code, pack.secret);
+    if (pack && !isPaid && !await orders.isOn()) return PACKS_OFF;
     const free = () => freeOf(site, visitor, address);
-    if (free().most === 0) return { status: NONE_FREE.status, body: { ...NONE_FREE.body, free: free() } };
     const key = crypto.createHash('sha256').update(JSON.stringify([site.placement, visitor, asked.askId, turns])).digest('base64');
     let one = answers.get(key);
     if (one && now() >= one.until) one = null;
     if (!one) {
-      const held = counts.hold(site, visitor, address);
-      if (held.why) {
-        if (held.why === 'address') sayShared(site, address);
-        const text = held.isTried ? 'Too many questions stayed without an answer today. Come back tomorrow.' : held.why === 'site' ? 'The free questions of this page are used up for today.' : 'Your free questions are used up for today.';
-        return { ...refusal(429, 'QUESTIONS_TODAY', text, { free: free() }), headers: { 'retry-after': Math.ceil((Date.parse(held.backAt) - now()) / 1000) } };
+      let { held, no: none } = freeHold(site, visitor, address, free);
+      if (none && pack) {
+        try { held = await orders.hold(site.its, pack.code, pack.secret, key); } catch (e) { none = noOf(e, BUSY); }
       }
-      one = begin(key, site, turns, held);
+      if (!held) return { ...none, body: { ...none.body, free: free() } };
+      one = begin(key, site, turns, held, isPaid);
     }
     // One line for each question: where the page asks again, the line before is let go.
     one.letGo?.();
@@ -246,10 +301,37 @@ function createSiteDoor({
     return { status: got.status, body: { ...got.body, free: free() }, headers: got === BUSY || got === NO_ANSWER ? LATER : {} };
   }
 
+  // ── orders for packs ──────────────────────────────────────────────────────
+
+  /** A route about an order. `step` gets it and gives the answer's body. */
+  const orderRoute = (step) => async (asker) => {
+    const { site, address } = asker;
+    const { raw, no } = await sentBy(asker);
+    if (raw === undefined) return no;
+    if (!await orders.isOn()) return PACKS_OFF;
+    const order = orderOf(jsonOf(raw));
+    if (!order) return ORDER_NO.ORDER_UNKNOWN;
+    const whose = networkOf(address);
+    if (misses.isFull(whose)) return { ...BUSY, headers: LATER };
+    try { return { status: 200, body: await step(site.its, order) ?? {} }; } catch (e) {
+      const is = noOf(e, { status: 202, body: { waiting: true } });
+      if (is.status !== 202) misses.add(whose);
+      return is;
+    }
+  };
+  const order = orderRoute((its, { code }) => orders.sign(its, code));
+  const paid = orderRoute((its, { code }) => orders.ready(its, code));
+  const unlock = orderRoute(async (its, { code, secret }) => ({ pack: await orders.unlock(its, code, secret ?? '') }));
+  /** The offer of an order as this sovagent signed it. Whoever has the number can read it: Junction41 shows no more there. */
+  async function offerOf({ site, parts }) {
+    if (!await orders.isOn()) return PACKS_OFF;
+    try { return { status: 200, body: orders.offerOf(site.its, parts.at(-1)) }; } catch (e) { return noOf(e); }
+  }
+
   function state({ req, site, address }) {
     const visitor = String(req.headers['x-j41-visitor'] ?? '');
     const carriedBy = req.headers['cf-ray'] || req.headers['cf-connecting-ip'] ? 'Cloudflare' : null; // it opens the line and closes it again, so it can read along
-    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: false, carriedBy } };
+    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: site.packs.length > 0, ...(site.packs.length ? { frame: site.embed } : {}), carriedBy } };
   }
 
   function chat({ res, site }) {
@@ -261,9 +343,6 @@ function createSiteDoor({
     send(res, 200, PAGE[name].body, { 'content-type': PAGE[name].type, 'cache-control': 'max-age=300' });
     return null;
   };
-  /** The four routes about orders have their place here. As long as packs are off, this is their answer. */
-  const packsOff = () => PACKS_OFF;
-
   const ROUTES = [
     { method: 'GET', path: '/j41/site/:placement/chat', handler: chat },
     { method: 'GET', path: '/j41/site/:placement/chat.js', handler: file('chat.js') },
@@ -271,10 +350,10 @@ function createSiteDoor({
     { method: 'GET', path: '/j41/site/:placement/chat.css', handler: file('chat.css') },
     { method: 'GET', path: '/j41/site/:placement/state', handler: state },
     { method: 'POST', path: '/j41/site/:placement/ask', handler: ask },
-    { method: 'POST', path: '/j41/site/:placement/order', handler: packsOff },
-    { method: 'POST', path: '/j41/site/:placement/paid', handler: packsOff },
-    { method: 'POST', path: '/j41/site/:placement/unlock', handler: packsOff },
-    { method: 'GET', path: '/j41/site/:placement/orders/:code', handler: packsOff },
+    { method: 'POST', path: '/j41/site/:placement/order', handler: order },
+    { method: 'POST', path: '/j41/site/:placement/paid', handler: paid },
+    { method: 'POST', path: '/j41/site/:placement/unlock', handler: unlock },
+    { method: 'GET', path: '/j41/site/:placement/orders/:code', handler: offerOf },
   ].map((route) => ({ ...route, parts: route.path.split('/') }));
 
   /** A request under /j41/site/. `address`: whose it is (caller-address.js); `readBody`: the public server's own. */
@@ -289,7 +368,8 @@ function createSiteDoor({
         else send(res, OFF.status, OFF.body);
         return;
       }
-      const got = await route.handler({ req, res, site: { ...site, packs: [] }, address, readBody });
+      const packs = site.packs.length && await orders.isOn() ? site.packs : [];
+      const got = await route.handler({ req, res, site: { ...site, packs }, parts, address, readBody });
       if (got) send(res, got.status, got.body, got.headers);
     } catch (e) {
       say(parts[3], `a request failed (${e.code ?? e.name}).`);
@@ -297,7 +377,13 @@ function createSiteDoor({
     }
   }
 
-  return { handle };
+  /** Is a chat on here for this sovagent, and for this listing of it? */
+  function isOnFor(agentId, listing) {
+    placeOf('');
+    return [...sites.all.values()].some(({ site }) => site?.isOn && site.agent === agentId && (listing === undefined || site.listing === listing.trim()) && siteOf(site.placement));
+  }
+
+  return { handle, isOnFor };
 }
 
 module.exports = { createSiteDoor };

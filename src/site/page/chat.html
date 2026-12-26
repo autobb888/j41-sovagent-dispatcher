@@ -19,7 +19,10 @@
   <noscript><p class="intro">This chat needs JavaScript.</p></noscript>
 </main>
 <form id="form">
-  <p id="left" role="status"></p>
+  <div class="rest">
+    <p id="left" role="status"></p>
+    <button id="buy" type="button" hidden>Buy a pack</button>
+  </div>
   <label for="question">Your question</label>
   <div class="row">
     <textarea id="question" rows="1" enterkeyhint="send" aria-describedby="room note"></textarea>

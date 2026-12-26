@@ -75,6 +75,17 @@ function createCounts({ now = Date.now } = {}) {
   return { left, hold, size: () => counts.size };
 }
 
+/** Requests that came to nothing, for each network address in a stretch of time. They are never sorted out one by one: all go at its end. */
+function createMisses({ most, windowMs, now = Date.now }) {
+  let began = -Infinity;
+  let counts = new Map();
+  const those = () => { if (now() - began >= windowMs) { began = now(); counts = new Map(); } return counts; };
+  return {
+    isFull: (whose) => (those().get(whose) ?? 0) >= most,
+    add(whose) { those().set(whose, (counts.get(whose) ?? 0) + 1); },
+  };
+}
+
 /** At most `atOnce` answers at once, `most` questions wait, each at most `waitMs`. Paid ones go first. */
 function createQueue({ atOnce, most, waitMs }) {
   let running = 0;
@@ -117,4 +128,4 @@ function createQueue({ atOnce, most, waitMs }) {
   return { enter, running: () => running };
 }
 
-module.exports = { networkOf, createCounts, createQueue };
+module.exports = { networkOf, createCounts, createMisses, createQueue };

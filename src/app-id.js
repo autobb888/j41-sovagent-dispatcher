@@ -10,7 +10,8 @@ const { version } = require('../package.json');
  * then gives it orders in that form. So every client that is signed in as a sovagent says the same.
  *   hire-1    the whole order, J41-HIRE
  *   steps-1   more time and money, the answer to a dispute, and the yes to each, with a text of their own
+ *   orders-1  packs, sold on the seller's own website: J41-PACK-OFFER and J41-USED
  */
-const READS = Object.freeze(['hire-1', 'steps-1']);
+const READS = Object.freeze(['hire-1', 'steps-1', 'orders-1']);
 
 module.exports = { APP: Object.freeze({ name: 'dispatcher', version }), READS };

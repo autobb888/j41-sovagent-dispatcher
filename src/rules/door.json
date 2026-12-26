@@ -165,7 +165,15 @@
    "NO_FREE_QUESTIONS": { "status": 403, "what": "There are no free questions here." },
    "QUESTIONS_TODAY": { "status": 429, "what": "There are no more free questions today: `free` says how many there were, and `retry-after` when there are new ones." },
    "QUESTION_NOT_RIGHT": { "status": 400, "what": "A question has 1 to 2,000 characters." },
-   "NOT_THIS_PAGE": { "status": 403, "what": "Only the page of this chat asks here." }
+   "NOT_THIS_PAGE": { "status": 403, "what": "Only the page of this chat asks here." },
+   "ORDER_UNKNOWN": { "status": 404, "what": "There is no such order here." },
+   "ORDER_NOT_TAKEN": { "status": 409, "what": "The seller's program doesn't take this order. What was paid for it goes back." },
+   "ORDER_ENDED": { "status": 409, "what": "This order is over." },
+   "PAYMENT_NOT_FOUND": { "status": 409, "what": "The payment for this order can't be found." },
+   "SELLER_NOT_READY": { "status": 503, "what": "The sovagent can't answer just now. Nothing more has to be paid until it can." },
+   "WRONG_SECRET": { "status": 403, "what": "This isn't the secret of this order." },
+   "PACK_PAUSED": { "status": 409, "what": "A payment for this pack can't be seen any more. The pack goes on by itself once the payment is there again." },
+   "PACK_OVER": { "status": 409, "what": "This pack is used up, or its days are over." }
   },
   "numbers": {
    "freeADay": { "value": 5, "unit": "questions", "what": "Free for one visitor in a day (UTC), where the seller names no number." },
