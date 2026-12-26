@@ -4,7 +4,10 @@
  * nothing is open. News of a hire is looked at when it comes. The question is there for what no news came of: every five minutes where
  * Junction41 tells this dispatcher of changes, and every 30 seconds where it doesn't.
  */
-const OPEN = ['requested', 'accepted', 'in_progress', 'paused', 'delivered', 'disputed', 'rework', 'defaulted', 'attach_failed'];
+const { door: { jobStatuses } } = require('../junction41-rules');
+
+/** Hires that can still change: those that aren't over, and those whose seller owes the money back. */
+const OPEN = Object.keys(jobStatuses).filter((status) => !jobStatuses[status].isOver || ['defaulted', 'attach_failed'].includes(status));
 const PAGE = 100;
 const TICK_MS = 30_000;
 const WITH_NEWS_MS = 5 * 60_000;

@@ -39,7 +39,8 @@ function createFiles({ book, now = Date.now }) {
       book.change(p.id, { files, delivery: { key: delivery.key, round } });
       return null;
     },
-    list: (p) => p.files.map(({ no, name, size, sha256 }) => ({ no, name, size, sha256 })),
+    /** `name` is the seller's, and `safeName` the one that it lies under here: that one can be part of a path. */
+    list: (p) => p.files.map(({ no, name, size, sha256, at }) => ({ no, name, safeName: path.basename(at), size, sha256 })),
     /** One file, open to be read: {name, size, sha256, fd}. The caller closes it. */
     open(p, no) {
       const f = p.files.find((x) => String(x.no) === String(no));

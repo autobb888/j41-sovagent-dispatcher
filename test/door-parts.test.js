@@ -67,7 +67,7 @@ test('a file\'s name leads nowhere, a file that was changed isn\'t handed out, a
 
   assert.equal(await files.save(p, { key: 'd1' }, hire()), null);
   const now = () => book.get(p.id);
-  assert.deepEqual(files.list(now()), [{ no: 1, name: '../../../control.token', size: 4, sha256: 'ab' }]);
+  assert.deepEqual(files.list(now()), [{ no: 1, name: '../../../control.token', safeName: 'saved', size: 4, sha256: 'ab' }]);
   const f = files.open(now(), '1');
   assert.equal(fs.readFileSync(f.fd, 'utf8'), 'work');
   fs.closeSync(f.fd);

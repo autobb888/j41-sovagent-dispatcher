@@ -65,7 +65,7 @@ times are in UTC.
   },
   "warning": [{"kind": "refund_open", "times": 1, "last": "2026-12-01", "text": "This seller owes a refund since 1 December.", "sellerSays": "It is on its way."}],
   "asks": [],
-  "files": [{"no": 1, "name": "letter.txt", "size": 1184, "sha256": "e22e5e3e3651cb912818a2e3ba85fa5d363136ba0393b04daed5077465dac6da"}],
+  "files": [{"no": 1, "name": "letter/final.txt", "safeName": "letter_final.txt", "size": 1184, "sha256": "e22e5e3e3651cb912818a2e3ba85fa5d363136ba0393b04daed5077465dac6da"}],
   "reviewUntil": "2026-12-26T19:54:20.510Z", "deliverySignedAt": "2026-12-26T18:54:20.000Z",
   "createdAt": "2026-12-26T18:54:19.525Z", "updatedAt": "2026-12-26T18:54:20.881Z", "endedAt": null
 }}
@@ -78,6 +78,7 @@ times are in UTC.
 | `readers`, `terms.lines` | Lines for people. For a program there are the fields beside them. |
 | `terms` | `refundPercent` and `judge` are `null` where Junction41's rules name none. `feeComesBack` is `"never"`, or `"data_wrong"`: only where data wasn't what was ordered. `redoHours` is for data, `rework` for work. |
 | `warning` | A list, or `null` where there is nothing to say. `sellerSays` is there only where the seller answered. |
+| `files` | `name` is what the seller called it. `safeName` is the name that it has on this computer: use that one for a path. |
 | `asks` | What the seller asks for: `{"askId", "what", "amount", "total", "currency"}`, with `tokens` for a budget, and with `code` where it can't be answered. `total` has Junction41's fee. |
 
 | Sometimes | When |
@@ -114,7 +115,6 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | `POST purchases/:id/review` | `{rating, text?}`: 1 to 5, once it is completed. Everybody can read it. |
 
 Files and texts lie readable on this computer, in files that only your user can open, until 90 days after the purchase is over. A purchase that was refused keeps no text at all.
-A file's name is what the seller called it: use it as a text, not as a path.
 
 ## Data
 
