@@ -85,7 +85,7 @@
 
   function sourcesOf(sources) {
     if (!sources?.length) return [];
-    return [el('ul', { class: 'pages', 'aria-label': 'Pages about this' }, ...sources.map(({ title, url }) => el('li', {}, el('a', { text: title, href: url, target: '_blank', rel: 'noopener noreferrer', title: 'Opens in a new tab' }))))];
+    return [el('p', { class: 'pages', text: 'Read more:' }), el('ul', { class: 'pages', 'aria-label': 'Read more' }, ...sources.map(({ title, url }) => el('li', {}, el('a', { text: title, href: url, target: '_blank', rel: 'noopener noreferrer', title: 'Opens in a new tab' }))))];
   }
 
   /** What went wrong, under the question, and a button to ask it again. */

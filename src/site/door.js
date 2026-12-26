@@ -8,6 +8,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isThisMachine } = require('../caller-address');
 const { loadDispatcherConfig } = require('../config-loader');
 const { sovguardOn } = require('../access-contract-terms');
 const { modelOf, lacksModel } = require('../model-check');
@@ -202,6 +203,7 @@ function createSiteDoor({
     if (!one) {
       const held = counts.hold(site, visitor, address);
       if (held.why) {
+        if (held.why === 'address' && isThisMachine(address)) say(site.placement, 'all its visitors come from this computer\'s own address and share one limit. If they come through a Cloudflare tunnel, set behind_cloudflare = true under [runtime] in config.toml.');
         const text = site.free === 0 ? 'There are no free questions here.' : held.why === 'site' ? 'The free questions of this page are used up for today.' : 'Your free questions are used up for today.';
         return { ...refusal(429, 'FREE_USED_UP', text, { free: free() }), headers: { 'retry-after': Math.ceil((Date.parse(held.backAt) - now()) / 1000) } };
       }

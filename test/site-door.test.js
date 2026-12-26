@@ -199,6 +199,13 @@ test('the free questions run out for a visitor, for an address and for the site;
   assert.equal((await ask('good morning')).status, 200);
 });
 
+test('where all visitors share this computer\'s address, the seller reads how that is changed', async (t) => {
+  const { ask, said } = await dispatcher(t, { sites: { [SHOP]: { ...ON, free: 1 } } });
+  for (let i = 0; i < 6; i++) await ask('q', { visitor: `v${i}`, ip: 'nobody' });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /behind_cloudflare = true/);
+});
+
 test('a model that fails takes no question away, and the log says only what it was', async (t) => {
   const { ask, state, model, said } = await dispatcher(t);
   model.isAway = true;
