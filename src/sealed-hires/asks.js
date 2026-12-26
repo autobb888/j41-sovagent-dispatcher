@@ -7,8 +7,12 @@
  * Junction41 can't be believed about the first alone. So a request is approved only when there is such a message for it that nobody
  * used yet, with the same amount, currency and tokens. Is there none, or another amount, or had the buyer not seen the last
  * messages from here when they wrote it, it waits for a person, and with another amount a person can't approve it either.
+ *
+ * In a hire with signed steps the request has a signed text of its own, which names that message. Then there is no choice between two of them, and
+ * the yes is signed for that text and its amount, once the text is theirs and says the same as the message.
  */
 const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { buildMoreYesV1, hireFee, readMoreV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { fateOf } = require('./junction41');
 
@@ -16,18 +20,24 @@ const KINDS = { extension_reason: 'extension', budget_reason: 'budget' };
 const same = (shown, said) => { try { return hireAmount(shown) === hireAmount(said); } catch { return false; } };
 const NEVER = new Set(['rejected', 'expired', 'closed']);
 
-/** @param {{client: () => object, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no'}} o */
-function createAsks({ client, mayExtend, now }) {
+/** What a signed request says, or null for a row that has none. One that can't be read says nothing that fits. */
+function readLine(signed) {
+  if (!signed) return null;
+  try { return readMoreV1(signed.text); } catch { return {}; }
+}
+
+/** @param {{client: () => object, sign: (text: string) => Promise<string>, checkSigned: (o: object) => Promise<boolean|null>, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no'}} o */
+function createAsks({ client, sign, checkSigned, mayExtend, now }) {
   async function rowsOf(hire) {
     const extensions = await client().getExtensions(hire.jobId);
     const budgets = (await client().request('GET', `/v1/jobs/${hire.jobId}/budget-requests`))?.data;
     const { from, to, currency } = hire.facts();
     return [
       ...(Array.isArray(extensions) ? extensions : []).filter((r) => r?.kind !== 'rework').map((r) => ({
-        what: 'extension', id: r.id, by: { [from]: 'buyer', [to]: 'seller' }[r.requester] ?? null, amount: r.amount, currency, tokens: r.estimatedTokens ?? null, status: r.status,
+        what: 'extension', id: r.id, by: { [from]: 'buyer', [to]: 'seller' }[r.requester] ?? null, amount: r.amount, currency, tokens: r.estimatedTokens ?? null, status: r.status, signed: r.signed ?? null,
       })),
       ...(Array.isArray(budgets) ? budgets : []).map((r) => ({
-        what: 'budget', id: r?.id, by: { buyer: 'buyer', agent: 'seller' }[r?.requester] ?? null, amount: r?.amount, currency: r?.currency ?? currency, tokens: null, status: r?.status,
+        what: 'budget', id: r?.id, by: { buyer: 'buyer', agent: 'seller' }[r?.requester] ?? null, amount: r?.amount, currency: r?.currency ?? currency, tokens: null, status: r?.status, signed: r?.signed ?? null,
       })),
     ].filter((r) => typeof r.id === 'string' && /^[0-9a-zA-Z-]{1,64}$/.test(r.id));
   }
@@ -41,6 +51,12 @@ function createAsks({ client, mayExtend, now }) {
   function askFor(hire, row) {
     const asks = asksOf(hire);
     const its = asks.find((a) => a.rowId === row.id);
+    const line = readLine(row.signed);
+    if (line) {
+      const named = asks.find((a) => a.commit === line.wordsHash);
+      if (!named || (named.rowId && named.rowId !== row.id)) return { code: 'HIRE_ASK_NONE' };
+      return isSame(row, named) ? { ask: named } : { code: 'HIRE_AMOUNT_DIFFERS' };
+    }
     if (its) return isSame(row, its) ? { ask: its } : { code: 'HIRE_AMOUNT_DIFFERS' };
     const free = asks.filter((a) => !a.rowId && a.what === row.what).sort((a, b) => a.no - b.no);
     const ask = free.find((a) => isSame(row, a));
@@ -48,10 +64,26 @@ function createAsks({ client, mayExtend, now }) {
     return { code: free.length ? 'HIRE_AMOUNT_DIFFERS' : 'HIRE_ASK_NONE' };
   }
 
+  /** The signed yes to a request that has a signed text, or null. Throws where that text isn't theirs, or says something else than their message. */
+  async function yesTo(hire, row, ask) {
+    const line = readLine(row.signed);
+    if (!line) return null;
+    const { from, to, currency } = hire.facts();
+    const fits = line.ref === hire.ref && line.what === (row.what === 'extension' ? 'time' : 'budget') && same(line.amount, ask.amount) && line.currency === currency && same(line.fee, hireFee(ask.amount));
+    if (!fits) throw new HireError('HIRE_AMOUNT_DIFFERS');
+    const isTheirs = await checkSigned({ by: hire.role === 'buyer' ? to : from, text: row.signed.text, signature: row.signed.signature });
+    if (isTheirs === false) throw new HireError('HIRE_ASK_UNPROVEN');
+    if (isTheirs !== true) throw new HireError('HIRE_SIGNATURE_UNCHECKED', { laterMs: 30_000 });
+    const text = buildMoreYesV1({ ref: hire.ref, line: stepHash(row.signed.text), amount: line.amount, currency, ts: Math.floor(now() / 1000) });
+    return { text, signature: await sign(text) };
+  }
+
   async function answer(hire, row, ask, isYes, more = {}) {
+    const yes = isYes && ask ? await yesTo(hire, row, ask) : null;
     // Which message it was is on the disk before the answer goes: it is used up by this row, also after a crash.
     if (ask) await hire.change((kept) => { Object.assign(kept.asks[ask.commit], { rowId: row.id, said: isYes ? 'yes' : 'no', at: now(), ...more }); });
-    if (row.what === 'extension') await (isYes ? client().approveExtension(hire.jobId, row.id) : client().rejectExtension(hire.jobId, row.id));
+    if (yes) await client().approveMoreV1(hire.jobId, row.what === 'extension' ? 'time' : 'budget', row.id, yes);
+    else if (row.what === 'extension') await (isYes ? client().approveExtension(hire.jobId, row.id) : client().rejectExtension(hire.jobId, row.id));
     else if (isYes) await client().request('POST', `/v1/jobs/${hire.jobId}/budget-request/${row.id}/approve`, {});
     else await client().request('POST', `/v1/jobs/${hire.jobId}/budget-request/${row.id}/decline`, {});
   }
@@ -90,7 +122,7 @@ function createAsks({ client, mayExtend, now }) {
         const may = ask.said === 'yes' ? 'yes' : mayExtend(hire, about);
         if (may === 'later') { isLater = true; waits.push({ ...about, code: 'HIRE_ASK_BUSY' }); continue; }
         try { await answer(hire, row, ask, may === 'yes'); } catch (e) {
-          if (fateOf(e) === 'later') isLater = true;
+          if (e instanceof HireError ? e.laterMs !== undefined : fateOf(e) === 'later') isLater = true;
           else waits.push({ ...about, code: codeOf(e) });
         }
       }

@@ -283,6 +283,17 @@ class SealedDoor extends EventEmitter {
   connectChat() { return Promise.resolve(); }
   joinJobChat() {}
   setHandler(handler) { this.handler = handler; }
+
+  /** What the program outside asks the buyer for, with this reason; it signs that itself. */
+  async requestMore(jobId, { amount, reason, estimatedTokens: tokens }) {
+    const open = [...this.asks.values()].find((a) => a.requester === ME && (a.status === 'pending' || a.status === 'approved'));
+    if (open) return open; // asked before a crash, and not answered yet
+    const id = `a${[...this.asks.values()].filter((a) => a.requester === ME).length + 1}`;
+    const ask = { what: 'more', id, amount: Number(amount).toFixed(8).replace(/\.?0+$/, ''), tokens: Number.isInteger(tokens) && tokens > 0 ? tokens : null, why: wellFormed(reason) };
+    const is = await this.#within(this.#ask(ask, { log: { more: `more-${id}`, amount: ask.amount } }));
+    if (is?.code) throw Object.assign(new Error(is.code), { code: is.code, statusCode: 409 });
+    return this.asks.get(`more-${id}`);
+  }
   listFiles() { return Promise.resolve({ data: [] }); } // they come with their message
   stop() { this.isStopped = true; clearInterval(this.timer); }
 
@@ -307,15 +318,6 @@ class SealedDoor extends EventEmitter {
         return { data: rows.slice(offset, offset + limit).map((m) => this.#row(m)), meta: { total: rows.length } };
       },
       getExtensions: async () => [...this.asks.values()],
-      requestExtension: async (jobId, amount, why, tokens) => {
-        const open = [...this.asks.values()].find((a) => a.requester === ME && (a.status === 'pending' || a.status === 'approved'));
-        if (open) return open; // asked before a crash, and not answered yet
-        const id = `a${[...this.asks.values()].filter((a) => a.requester === ME).length + 1}`;
-        const ask = { what: 'more', id, amount: Number(amount).toFixed(8).replace(/\.?0+$/, ''), tokens: Number.isInteger(tokens) && tokens > 0 ? tokens : null, why: wellFormed(why) };
-        const is = await this.#within(this.#ask(ask, { log: { more: `more-${id}`, amount: ask.amount } }));
-        if (is?.code) throw Object.assign(new Error(is.code), { code: is.code, statusCode: 409 });
-        return this.asks.get(`more-${id}`);
-      },
       pauseJob: async () => {
         const is = await this.#within(this.#openAsk((a) => a.what === 'pause')?.done ?? this.#ask({ what: 'pause' }));
         if (is === null) throw new Error('not yet');

@@ -37,7 +37,7 @@ class CountedExecutor extends Executor {
 }
 
 /** `list`: what Junction41 answers for the extensions of this job, changed by the test. */
-function world({ perAnswer = 30_000, rate = '1', minutes = 60, status = 'in_progress', requestExtension } = {}) {
+function world({ perAnswer = 30_000, rate = '1', minutes = 60, status = 'in_progress', requestMore } = {}) {
   process.env.J41_LLM_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
   if (rate) { process.env.J41_VRSC_USD_RATE = rate; process.env.J41_VRSC_USD_RATE_AT = String(T0); } else delete process.env.J41_VRSC_USD_RATE;
   process.env.J41_VRSC_RATE_MAX_AGE_MS = String(24 * 60 * MIN);
@@ -58,13 +58,14 @@ function world({ perAnswer = 30_000, rate = '1', minutes = 60, status = 'in_prog
       pauseJob: async () => { w.paused = true; },
       getJob: async () => ({ status, session }),
       getExtensions: async () => { w.reads += 1; return w.list; },
-      requestExtension: requestExtension || (async (_job, amount, _reason, tokens) => {
-        w.asked.push({ amount, tokens });
-        const row = { id: `ext-${w.asked.length}`, requester: 'iSeller', status: 'pending', kind: 'extension', amount, createdAt: iso(Date.now()) };
-        w.list = [...w.list, row];
-        return row;
-      }),
     },
+    requestMore: requestMore || (async (_job, { what, amount, estimatedTokens: tokens }) => {
+      assert.equal(what, 'time');
+      w.asked.push({ amount, tokens });
+      const row = { id: `ext-${w.asked.length}`, requester: 'iSeller', status: 'pending', kind: 'extension', amount, createdAt: iso(Date.now()) };
+      w.list = [...w.list, row];
+      return row;
+    }),
   };
   const job = {
     id: 'job-budget-1', description: 'Which apple for a pie?', buyer: 'iBuyer', buyerVerusId: 'iBuyer', amount: '0.05', currency: 'VRSCTEST',
@@ -224,7 +225,7 @@ test('nobody can be asked (no rate, or Junction41 refuses the request): it deliv
   assert.equal(w.asked.length, 0);
   t.mock.timers.reset();
 
-  const w2 = world({ requestExtension: async () => { throw Object.assign(new Error('Extension amount exceeds'), { statusCode: 400 }); } });
+  const w2 = world({ requestMore: async () => { throw Object.assign(new Error('Extension amount exceeds'), { statusCode: 400 }); } });
   const r2 = await run(t, w2);
   await r2.says('And which sugar?');
   await r2.advance(10_000);
@@ -233,7 +234,7 @@ test('nobody can be asked (no rate, or Junction41 refuses the request): it deliv
 
 test('Junction41 does not answer the request: it is sent again, and the hire waits', async (t) => {
   let n = 0;
-  const w = world({ requestExtension: async () => { n += 1; throw Object.assign(new Error('fetch failed'), {}); } });
+  const w = world({ requestMore: async () => { n += 1; throw Object.assign(new Error('fetch failed'), {}); } });
   const r = await run(t, w);
   await r.says('And which sugar?');
   await r.advance(3 * MIN);

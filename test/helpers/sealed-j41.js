@@ -99,7 +99,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
           address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
           platformFeeAddress: FEES_TO, feeAmount: Number(line.fee), platformFeeTxid: null,
         },
-        reworkCost: job.reworkCost ?? null, reworkInvoice: job.reworkInvoice ?? null, session: { minutes: 60 },
+        ...(job.signedSteps ? { signedSteps: true } : {}), reworkCost: job.reworkCost ?? null, reworkInvoice: job.reworkInvoice ?? null, session: { minutes: 60 },
       }),
       sealed: {
         v: 2, accepted: job.accepted, last: job.last, ...(line && { sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } }),
@@ -127,7 +127,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       return [before ? 200 : 201, { data: { ...view(job, true, who), ...(before ? { existing: true } : {}) } }];
     }
     const [, id, rest = ''] = /^\/v1\/jobs\/([0-9a-f-]{36})(\/.*)?$/.exec(p) ?? [];
-    const asked = { method, path: p, rest, job: id && partyJob(id, who), who, body, view: (j, isWhole) => view(j, isWhole, who) };
+    const asked = { method, path: p, query: url.searchParams, rest, job: id && partyJob(id, who), who, body, view: (j, isWhole) => view(j, isWhole, who) };
     const step = shown.route(asked) ?? await steps.route(asked) ?? await buyers.route(asked);
     if (step) return step;
     if (!id) throw new No(404, 'NOT_FOUND');
@@ -301,6 +301,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   await new Promise((ready) => { server.listen(0, '127.0.0.1', ready); });
 
   const api = {
+    /** Hires that are made from now on have signed steps: both programs read steps-1. */
+    signedSteps: Boolean(process.env.SEALED_SIGNED_STEPS),
     url: `http://127.0.0.1:${server.address().port}`,
     jobs,
     hits,
@@ -325,7 +327,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     /** POST /v1/jobs and what the checks there leave. */
     addJob({ ref, buyer, seller, order, text = null, signature = null, id = crypto.randomUUID() }) {
       const line = text && parseHireLine(text);
-      const job = { id, ref, buyer, seller, order, text, signature, line, at: at(), amount: line && Number(line.amount), currency: line?.currency, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
+      const job = { id, ref, buyer, seller, order, text, signature, line, at: at(), amount: line && Number(line.amount), currency: line?.currency, signedSteps: api.signedSteps, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
       jobs.set(id, job);
       return job;
     },

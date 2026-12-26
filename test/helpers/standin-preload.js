@@ -73,6 +73,8 @@ class J41Agent extends stub.modules.J41Agent {
     if (role === 'worker' && fs.existsSync(dies) && text.includes(fs.readFileSync(dies, 'utf8'))) { fs.rmSync(dies); process.exit(1); }
     return said;
   }
+  /** Its hires have no signed steps: the yes goes as before. */
+  async approveMore(jobId, { id }) { return rpc(this.iAddress, 'approveExtension', [jobId, id]); }
   async stop() { clearInterval(this._chat); }
 }
 

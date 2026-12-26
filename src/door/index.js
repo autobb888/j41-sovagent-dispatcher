@@ -396,8 +396,9 @@ function createDoor({
         runner.wake(p.id);
         return is;
       }
-      if (ask.what !== 'rework') await withHire(p, (hire) => hire.decline(askId));
-      book.change(p.id, { declined: [...(p.declined ?? []), askId], held: p.held?.askId === askId ? null : p.held ?? null });
+      await withHire(p, (hire) => (ask.what === 'rework' ? hire.declineRework() : hire.decline(askId)));
+      // The seller may offer another rework after a no to this one, and that is a new question.
+      book.change(p.id, { ...(ask.what === 'rework' ? {} : { declined: [...(p.declined ?? []), askId] }), held: p.held?.askId === askId ? null : p.held ?? null });
       if (p.todo === 'follow') await runner.goOn(p.id);
       return book.get(p.id);
     }),

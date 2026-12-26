@@ -4,9 +4,10 @@
  *
  * Junction41 says that work was delivered, or how a dispute was answered. Both only count with what the seller signed and sealed: a
  * delivery is the message that the seller's signed line names, and the percentage or the price of an answer stands at the head of its
- * words. Where the two don't fit, that is said, and nothing follows from it.
+ * words, and in what they signed for it where the hire has signed steps. Where these don't fit, that is said, and nothing follows from it.
  */
 const { parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { readDisputeAnswerV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { sameCurrency } = require('../dataset-price');
 const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
@@ -25,6 +26,18 @@ function headOf(text) {
   if (cost !== undefined) return { action: 'rework', refundPercent: null, reworkCost: cost, currency };
   if (head === 'Rework at no cost.') return { action: 'rework', refundPercent: null, reworkCost: '0', currency: null };
   return head === 'The dispute is rejected.' ? { action: 'rejected', refundPercent: null, reworkCost: null, currency: null } : null;
+}
+
+/**
+ * What the seller signed as their answer. In a hire with signed steps the text names the numbers and the words (`signed`, with `line`, which a yes to it
+ * names); before that only what was decided. One that can't be read decides nothing.
+ */
+function answerIn(text) {
+  if (text.startsWith('J41-DISPUTE-RESPOND|')) return { action: /\|Action:([a-z]+)\|/.exec(text)?.[1] };
+  let is;
+  try { is = readDisputeAnswerV1(text); } catch { return {}; }
+  const { action, percent, amount, currency, wordsHash } = is;
+  return { action, signed: { action, refundPercent: percent, reworkCost: action === 'rework' ? amount : null, currency, words: wordsHash, line: stepHash(text) } };
 }
 
 /** Does Junction41 say the same as the seller wrote? */
@@ -49,17 +62,16 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   /** What comes, for a pass of the loop or of a command. Its words stay in the hire; here only what steps follow from. */
   const handlers = (hire) => ({
     async message(m) {
-      const { kind, no, text } = m;
+      const { kind, no, commit, text } = m;
       if (asks.isReason(kind)) await asks.keep(hire, m);
       if (kind === 'dispute_response') await hire.change((kept) => {
-        kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, said: headOf(text) }].slice(-KEPT_ANSWERS);
+        kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, commit, said: headOf(text) }].slice(-KEPT_ANSWERS);
       });
     },
     async event({ event, isMine, no, text }) {
       if (isMine) return;
       if (event === 'dispute_answered') {
-        const [, action] = /\|Action:([a-z]+)\|/.exec(text) ?? [];
-        await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, action }; });
+        await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, ...answerIn(text) }; });
       }
       if (event === 'line_shown') say(hire, `the seller showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${hire.jobId}`);
       if (event === 'keys_lost') say(hire, sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')));
@@ -116,7 +128,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
 
   /**
    * How the dispute stands: { no, action, refundPercent, reworkCost, currency, code }. `code` null: it is pending, or Junction41 shows
-   * the numbers that the seller wrote and signed for.
+   * the numbers that the seller wrote and signed for. `line`: what a yes to a signed rework names.
    */
   async function dispute(hire) {
     const { no, action, refundPercent, reworkCost } = await steps.disputeOf(hire.jobId);
@@ -126,9 +138,12 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     const { answered, answers = [] } = hire.kept();
     if (!answered) return { ...is, code: 'HIRE_ANSWER_UNPROVEN' };
     if (answered.action !== action) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
-    const words = answers.filter((a) => a.no < answered.no && a.no > answered.after).at(-1);
-    if (!words) return { ...is, code: 'HIRE_ANSWER_WORDLESS' };
-    return { ...is, code: words.said && isAnswer(is, words.said, line) ? null : 'HIRE_ANSWER_DIFFERS' };
+    const { signed = null } = answered;
+    if (signed && !isAnswer(is, signed, line)) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
+    const words = signed ? answers.find((a) => a.commit === signed.words) : answers.filter((a) => a.no < answered.no && a.no > answered.after).at(-1);
+    if (!words && !signed) return { ...is, code: 'HIRE_ANSWER_WORDLESS' };
+    if (words && !(words.said && isAnswer(is, words.said, line))) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
+    return { ...is, code: null, ...(signed ? { line: signed.line } : {}) };
   }
 
   /** Everything new comes in, and what waits here goes out. Gives why it stopped, or null. */

@@ -138,6 +138,8 @@ class FakeAgent {
   async authenticate() { log({ call: 'authenticate' }); }
   stop() {}
   async createJob(args) { log({ call: 'createJob', args }); return jobView(); }
+  /** These hires have no signed steps: the agent asks as before. */
+  requestMore(jobId, { amount, reason }) { return client.requestExtension(jobId, amount, reason); }
   async sendMultiPayment(outputs) {
     log({ call: 'sendMultiPayment', outputs });
     const s = scenario.send || {};

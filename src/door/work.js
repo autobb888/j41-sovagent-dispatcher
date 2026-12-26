@@ -15,6 +15,7 @@ const { KIND_OF_SERVICE } = require('../access-contract-buyer');
 const { LATER_CODES } = require('../buy/ending');
 const { runHire } = require('../buy/hire-run');
 const { runPay } = require('../buy/pay-run');
+const { REWORK_CHANGED } = require('../buyer-dispute');
 const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
@@ -224,7 +225,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       if (!may.ok) return paidMore(p, may, 'more');
       if (hire.known && !before) { move(p.id, { more: { ...p.more, before: await hire.known() } }); return { again: 0 }; }
       let agreed;
-      try { agreed = await hire.agree(askId, { before }); } catch (e) { if (isAway(e) || !e.code) throw e; return leftOut(p); }
+      try { agreed = await hire.agree(askId, { before, amount }); } catch (e) { if (isAway(e) || !e.code) throw e; return leftOut(p); }
       if (satsOf(agreed.amount) !== satsOf(amount)) return leftOut(p);
       ({ extensionId } = agreed);
       p = move(p.id, { more: { ...p.more, extensionId } });
@@ -242,7 +243,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
         if (cost !== p.more.amount) return leftOut(p); // they changed it since
         const may = await payMore({ what: 'rework', isOnlyAsked: true, hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount: cost });
         if (!may.ok) return paidMore(p, may, 'rework');
-        await hire.acceptRework();
+        try { await hire.acceptRework(cost); } catch (e) { if (REWORK_CHANGED.includes(e.code)) return leftOut(p); throw e; }
       }
       p = move(p.id, { more: { ...p.more, isAgreed: true } });
     }

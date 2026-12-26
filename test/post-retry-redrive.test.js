@@ -5,7 +5,7 @@
 //  - deliverJob (rental delivery): judged by the job after a failure; a landed delivery whose
 //    answer was lost is success (the caller would otherwise release the lease of a delivered
 //    rental), and a 5xx on a job still not delivered is sent once more.
-//  - approveExtension / rejectExtension: a failed answer that may not have landed is re-driven by
+//  - approveMore / rejectExtension: a failed answer that may not have landed is re-driven by
 //    the poll ({ deferred: true }); a 4xx is the platform's answer and is not.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -69,7 +69,7 @@ test('I8: a failed extension answer that may not have landed is re-driven by the
     const state = {
       active: new Map([['job-1', { kind: 'gpu-rental', leaseId: 'none', agentInfo: { id: 'a1' } }]]),
       queue: [],
-      _testAgentSession: { client: { rejectExtension: async (j, x) => { rejects.push(x); throw e; }, approveExtension: async () => { throw new Error('not expected'); } } },
+      _testAgentSession: { client: { rejectExtension: async (j, x) => { rejects.push(x); throw e; } }, approveMore: async () => { throw new Error('not expected'); } },
     };
     const orig = console.error; console.error = () => {};
     let decision;

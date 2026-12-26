@@ -318,13 +318,13 @@ async function runBuyerExtend({
   ext = ext || (isMine ? list.find((e) => e && isMine(e.id)) : unpaidRequest(list, job, amt));
   if (!ext && extensionId) return refuse('EXTEND_FAILED', `Junction41 has no extension ${extensionId} for this job. Nothing was paid.`);
   if (!ext) {
-    if (typeof client.requestExtension !== 'function') return refuse('EXTEND_FAILED', 'Client cannot requestExtension.');
     if (pay && autonomous) {
       const denied = await limitsRefuse({ client, job, amount: amt, list, notesDir, gate: gateExternalSend });
       if (denied) return refuse(denied.code, `${denied.message} No extension was asked for.`, null, { retryable: denied.retryable });
     }
     try {
-      ext = unwrapExtension(await client.requestExtension(job.id, amt, reason));
+      // A sealed one goes with its reason in the hire, and `client` does that (buyer.js: paying).
+      ext = unwrapExtension(await (job.sealed ? client.requestExtension(job.id, amt, reason) : agent.requestMore(job.id, { what: 'time', amount: amt, reason })));
     } catch (e) {
       return refuse(hireCode(e, 'EXTEND_FAILED'), e.message || String(e));
     }

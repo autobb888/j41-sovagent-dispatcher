@@ -5012,9 +5012,11 @@ program
     } else {
       result = await acceptBuyerRework({
         client: agent.client,
+        agent,
         keys,
         key: keys.key,
         jobId,
+        maxCost: quote.cost,
       });
     }
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
@@ -5038,6 +5040,23 @@ program
         ...(isOtherPrice ? { priceChanged: true } : {}),
       });
     }
+  }));
+
+program
+  .command('rework-decline <buyer-agent-id> <job-id>')
+  .description('Buyer says no to the rework that the seller offers in a dispute. Nothing is signed or paid, and the seller answers the dispute again.')
+  .option('--yes', 'Skip confirmation')
+  .option('--json', 'One JSON object on stdout. Requires --yes.')
+  .action(buyerAction('REWORK_DECLINE_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
+    const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
+    if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+    const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+    if (!options.yes && !await askYes('Say no to the rework? The dispute goes on, and the seller answers it again. (y/N) ')) { console.log('Cancelled.'); process.exit(0); }
+    const is = await require('./buyer-dispute').declineBuyerRework({ client: agent.client, keys, jobId });
+    if (!is.ok) fail(is.code, is.message, { jobId });
+    if (options.json) emitBuyerJson({ ok: true, code: 'REWORK_DECLINED', jobId, status: is.status });
+    else console.log(`✅ You said no to the rework on ${jobId}. The seller answers the dispute again.`);
   }));
 
 program
@@ -15880,6 +15899,7 @@ async function announceRentalExtension(state, jobId, agentInfo, result) {
  * SDK 2.17 resends no non-idempotent POST on a 5xx, so this re-drive is what answers it.
  */
 function extensionAnswerFailed(e) {
+  if (e?.name === 'HireTextError') return undefined; // what the buyer signed can't be read, and asking again changes nothing
   const s = Number(e && (e.statusCode != null ? e.statusCode : e.status));
   if (!Number.isFinite(s) || s >= 500 || s === 429 || s === 408) return { deferred: true, failed: true };
   return undefined;
@@ -15964,7 +15984,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     try {
       const agent = await getAgentSession(state, agentInfo);
       if (decision.approve) {
-        await agent.client.approveExtension(jobId, extensionId);
+        await agent.approveMore(jobId, { what: 'time', id: extensionId, maxAmount: Number(extAmount) }); // no more than what was decided on
         console.log(`[Extension] Rental ${extensionId.substring(0, 8)} approved — buys ${decision.grant.minutes} more minutes on lease ${lease.id}`);
       } else {
         await agent.client.rejectExtension(jobId, extensionId);
@@ -15984,7 +16004,7 @@ async function handleExtensionRequest(state, jobId, extensionId, agentInfo, amou
     const agent = await getAgentSession(state, agentInfo);
     if (canApprove) {
       if (state._extensionQueued) state._extensionQueued.delete(extensionId);
-      await agent.client.approveExtension(jobId, extensionId);
+      await agent.approveMore(jobId, { what: 'time', id: extensionId, ...(amount == null ? {} : { maxAmount: Number(amount) }) });
       console.log(`[Extension] Auto-approved ${extensionId.substring(0, 8)} for job ${jobId.substring(0, 8)} (queue=0, slots=${MAX_AGENTS - setAside.placesTaken(state)}, load=${loadAvg1m.toFixed(1)}/${cpuCount}, mem=${Math.round(freeMem / 1024 / 1024)}MB)`);
       return { deferred: false };
     }
@@ -17892,7 +17912,8 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.disputed':
     case 'job.dispute.filed': {
-      console.log(`[Webhook] ⚠️  Dispute filed for job ${jobId?.substring(0, 8)} by ${untrusted(data?.disputedBy, 60) || '?'}: ${untrusted(data?.reason, 500) || '?'}`);
+      if (data?.systemReason === 'REWORK_DECLINED') console.log(`[Webhook] ⚠️  The buyer said no to the rework on job ${jobId?.substring(0, 8)}. The dispute waits for your answer again: j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action …`);
+      else console.log(`[Webhook] ⚠️  Dispute filed for job ${jobId?.substring(0, 8)} by ${untrusted(data?.disputedBy, 60) || '?'}: ${untrusted(data?.reason, 500) || '?'}`);
       let modelDispute = false;
       if (jobId) {
         try {
@@ -20253,7 +20274,7 @@ async function startJobLocal(state, job, agentInfo) {
             const agent = await getAgentSession(state, agentInfo);
             // Pass estimatedTokens (SDK 2.7.0) so the platform can echo it on
             // approval and we grant exactly the requested amount (WP-D4 P1-1).
-            await agent.client.requestExtension(msg.jobId, msg.amount, msg.reason, msg.estimatedTokens);
+            await agent.requestMore(msg.jobId, { what: 'time', amount: msg.amount, reason: msg.reason, estimatedTokens: msg.estimatedTokens });
             console.log(`[Extension] Submitted to platform for buyer approval`);
           } catch (e) {
             console.error(`[Extension] Failed to submit: ${e.message}`);
@@ -23648,7 +23669,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sealedHiresOf, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines,
+  module.exports = { sealedHiresOf, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

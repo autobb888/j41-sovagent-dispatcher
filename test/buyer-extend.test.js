@@ -7,8 +7,10 @@ const path = require('path');
 const {
   isGpuRentalJob,
   assertExtendOpen,
-  runBuyerExtend,
+  runBuyerExtend: extendWith,
 } = require('../src/buyer-extend');
+/** The hires here have no signed steps, so the buyer's agent asks as before. */
+const runBuyerExtend = (o) => extendWith({ agent: { requestMore: (id, { amount, reason }) => o.client.requestExtension(id, amount, reason) }, ...o });
 const { dualPayTxids } = require('../src/hire-pay');
 
 const TX = 'ab'.repeat(32);

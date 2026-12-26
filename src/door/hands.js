@@ -77,6 +77,7 @@ function sealedHands({ buyer, commands, hire, job }) {
     cancel: () => kept(() => commands.cancel(hire)),
     agree: (id) => buyer.agree(hire, id),
     decline: (id) => buyer.decline(hire, id),
+    declineRework: () => buyer.declineRework(hire),
     reworkCost: async () => (await buyer.reworkOffer(hire)).cost,
     async acceptRework() {
       const is = await buyer.acceptRework(hire);
@@ -155,14 +156,15 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       await client.withdrawDispute(job.id, { timestamp, signature: await key.signMessage(buildDisputeWithdrawMessage(job.jobHash, timestamp)) });
     },
     cancel: async () => { must(await cancelBuyerJob({ client, keys, jobId: job.id })); },
-    async agree(id, { before = null } = {}) {
+    /** Yes to a request, for no more than `amount`. */
+    async agree(id, { before = null, amount } = {}) {
       const { row, all } = await asked(id);
       const known = before ?? all.map((r) => r.id);
       if (row.what === 'more_time') {
-        if (row.status === 'pending') await client.approveExtension(job.id, id);
+        if (row.status === 'pending') await agent.approveMore(job.id, { what: 'time', id, maxAmount: Number(amount) });
         return { extensionId: id, amount: sum(row.amount), currency: job.currency };
       }
-      if (row.status === 'pending') await client.request('POST', `/v1/jobs/${job.id}/budget-request/${id}/approve`, {});
+      if (row.status === 'pending') await agent.approveMore(job.id, { what: 'budget', id, maxAmount: Number(amount) });
       const made = (await rows()).find((r) => r.what === 'more_time' && !known.includes(r.id) && sum(r.amount) === sum(row.amount)); // an approved budget is paid as an extension of its own
       if (!made) throw new HireError('HIRE_ASK_NONE');
       return { extensionId: made.id, amount: sum(row.amount), currency: job.currency };
@@ -175,7 +177,8 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       else await client.request('POST', `/v1/jobs/${job.id}/budget-request/${id}/decline`, {});
     },
     async reworkCost() { return String(must(await reworkQuote({ client, job })).cost); },
-    async acceptRework() { must(await acceptBuyerRework({ client, keys, key, jobId: job.id })); },
+    async acceptRework(cost) { must(await acceptBuyerRework({ client, agent, keys, key, jobId: job.id, maxCost: Number(cost) })); },
+    declineRework: () => client.declineRework(job.id),
   };
 }
 

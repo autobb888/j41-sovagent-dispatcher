@@ -24,14 +24,13 @@ function rig(extensions = []) {
   const events = [];
   const client = {
     getExtensions: async () => extensions,
-    approveExtension: async (_job, id) => { answered.push(['yes', id]); },
     rejectExtension: async (_job, id) => { answered.push(['no', id]); },
     getMyJobs: async () => ({ data: [] }),
     getJob: async () => ({ id: JOB, status: 'in_progress' }),
     getWorkspaceStatus: async () => { throw new Error('none'); },
   };
   const state = {
-    agents: [SELLER, BUYER], _testAgentSession: { client }, capabilities: new Map(),
+    agents: [SELLER, BUYER], _testAgentSession: { client, approveMore: async (_job, { what, id }) => { assert.equal(what, 'time'); answered.push(['yes', id]); } }, capabilities: new Map(),
     active: new Map([[JOB, { agentId: SELLER.id, agentInfo: SELLER, job: { id: JOB }, process: { connected: true, send() {}, kill() {} } }]]),
     seen: new Map([[JOB, Date.now()]]), available: [], queue: [], retries: new Map(), pendingPayment: new Map(), modelGone: new Map(),
     reactivationQueue: [], _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(),

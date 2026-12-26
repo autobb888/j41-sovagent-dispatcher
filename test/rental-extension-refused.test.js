@@ -69,10 +69,10 @@ function stateFor({ ctrl = null, job = { id: 'job-r' }, kind } = {}) {
     ...(ctrl ? { computeSupply: ctrl } : {}),
     _testAgentSession: {
       client: {
-        approveExtension: async (_j, x) => { answers.approve.push(x); },
         rejectExtension: async (_j, x) => { answers.reject.push(x); },
         getExtensions: async () => [],
       },
+      approveMore: async (_j, { id, maxAmount }) => { answers.approve.push(id); answers.most = maxAmount; },
     },
   };
   return { state, answers };
@@ -92,7 +92,7 @@ test('B-I4: refused controller, rental not adopted — a whole-period amount is 
   const ctrl = await refusedController({ 'home:r2': rentalLease('home:r2', 'job-r2') });
   const { state, answers } = stateFor({ ctrl, job: { id: 'job-r2' } });
   await quietly(() => handleExtensionRequest(state, 'job-r2', 'ext-two-periods', AGENT, 4));
-  assert.deepEqual(answers.approve, ['ext-two-periods']);
+  assert.deepEqual([answers.approve, answers.most], [['ext-two-periods'], 4], 'and for no more than it was decided on');
   assert.deepEqual(answers.reject, []);
 });
 
