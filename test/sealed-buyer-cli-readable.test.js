@@ -12,8 +12,8 @@ const { createCliScene, SELLER } = require('./helpers/sealed-cli-scene');
 const { SIGN_IN_ASKS } = require('./helpers/signed-login');
 
 const put = (x, name, text) => { const file = path.join(x.root, name); fs.writeFileSync(file, text); return file; };
-/** What `hire` asked of Junction41 before there were sealed ones, in this order. */
-const ASKED = [...SIGN_IN_ASKS, `GET /v1/agents/${SELLER}`, 'GET /v1/services/svc-1', ...SIGN_IN_ASKS, `GET /v1/agents/${SELLER}/payment-address`, 'GET /v1/jobs/message/request', 'POST /v1/jobs'];
+/** What `hire` asks of Junction41 for a hire that isn't sealed, in this order. The second look at the listing: whether it has SovGuard. */
+const ASKED = [...SIGN_IN_ASKS, `GET /v1/agents/${SELLER}`, 'GET /v1/services/svc-1', ...SIGN_IN_ASKS, 'GET /v1/services/svc-1', `GET /v1/agents/${SELLER}/payment-address`, 'GET /v1/jobs/message/request', 'POST /v1/jobs'];
 
 test('switched off: the seller says that they take sealed hires, and everything goes as before', async (t) => {
   const x = await createCliScene(t, { isOn: false });

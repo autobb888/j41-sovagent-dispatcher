@@ -100,7 +100,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST' } };
     if (at === 'GET /v1/jobs/message/request') {
       const p = url.searchParams;
-      return { data: { message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')) }) } };
+      return { data: { message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) } };
     }
     if (at === 'POST /v1/jobs' && !JSON.parse(raw).line) {
       const order = JSON.parse(raw);
