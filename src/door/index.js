@@ -233,9 +233,11 @@ function createDoor({
     if (!p.isOwners && now() - p.judgedAt < FRESH_MS) return p;
     const is = await look(p.harnessId, p);
     p = book.get(p.id);
-    if (is.offer && SAME.every((k) => JSON.stringify(is.offer[k]) === JSON.stringify(p.offer[k]))) return p;
-    // Their price or their terms are others by now, or it isn't sold any more.
-    giveBack(p, p.taken);
+    if (p.taken.length && is.offer && SAME.every((k) => JSON.stringify(is.offer[k]) === JSON.stringify(p.offer[k]))) return p;
+    // Their price or their terms are others by now, or it isn't sold any more. What it took from the day goes back once: the purchase forgets it first.
+    const { taken } = p;
+    p = book.change(p.id, { taken: [], judgedAt: 0 });
+    giveBack(p, taken);
     const anew = match(p.harnessId, p, is);
     if (p.isOwners && anew.state !== 'refused') {
       audit({ action: 'queue', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'queue', reason: 'price_changed' });

@@ -56,3 +56,27 @@ test('Junction41 refuses the payment for good, because the hire ended before it:
   assert.deepEqual([p.state, p.reason, p.spent, today(x), new Set(x.broadcasts).size], ['ended', 'expired_unpaid', '1.05000000', 1.05, 1]);
   assert.equal((await attention(x)).filter((i) => i.id === id).length, 1);
 });
+
+test('a purchase that is refused at the last look before its order gives back its own part of the day, once', async (t) => {
+  const x = await createDoorScene(t, { rules: [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '2', dailyCap: '2.2' }] });
+  await x.open();
+  const a = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  await x.goesTo(a.id, 'delivered');
+  await x.shut();
+  await x.open({ kill: 'write 2 before', files: '/purchases/pur_[0-9a-f]+\\.json$|/buylist-spend\\.json$' });
+  await x.buy('b').catch(() => null);
+  await x.until(() => x.dead, () => 'b was ordered');
+  const folder = path.join(x.dir, 'purchases');
+  const file = fs.readdirSync(folder).filter((f) => f.endsWith('.json') && !f.startsWith(a.id)).map((f) => path.join(folder, f))[0];
+  const b = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([b.state, b.begun, b.taken.length, today(x)], ['placed', false, 1, 2.1]);
+  fs.writeFileSync(file, JSON.stringify({ ...b, judgedAt: b.judgedAt - 300_000 })); // five minutes went by
+  x.listing = { price: 3 };
+  await x.open();
+  const p = await x.goesTo(b.id, 'refused', 'pending_approval', 'working');
+  assert.deepEqual([p.state, p.reason, today(x)], ['refused', 'over_max_total', 1.05], 'what the first one paid still counts');
+  x.listing = {};
+  const c = await x.does('POST /v1/harness/purchases', x.wish('c'));
+  const d = await x.does('POST /v1/harness/purchases', x.wish('d'));
+  assert.deepEqual([c.state, d.state, d.reason], ['placed', 'pending_approval', 'daily_cap']);
+});
