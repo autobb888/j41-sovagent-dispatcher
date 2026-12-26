@@ -230,7 +230,18 @@ function setPath(obj, dotted, value) {
   cur[parts[parts.length - 1]] = value;
 }
 
+/** Before another general provider counts: the address in [llm] is that of the one before, and so is api_key, which goes on as its line. */
+function leaveProvider({ llm, provider_keys: keys }, next) {
+  const { provider, api_key: key } = llm;
+  if (!next || !provider || next === provider) return;
+  llm.base_url = '';
+  if (!key || keys[provider]) return; // one beside its own line is for the others
+  keys[provider] = key;
+  llm.api_key = '';
+}
+
 function applyEnvOverrides(cfg) {
+  leaveProvider(cfg, process.env.J41_LLM_PROVIDER);
   for (const [env, dotted, kind] of ENV_OVERRIDES) {
     const raw = process.env[env];
     if (raw === undefined || raw === '') continue;
@@ -345,10 +356,7 @@ function saveDispatcherConfig(partial) {
   const file = CONFIG_FILE();
   return withConfigLock(() => {
     const now = deepMerge(DEFAULTS, readForChange(file));
-    // [llm] api_key is the general provider's. Another one doesn't get it: it goes on as the line of the one before.
-    const { provider, api_key: key } = now.llm;
-    const isLeft = partial.llm?.provider && provider && partial.llm.provider !== provider && key && !now.provider_keys[provider];
-    if (isLeft) { now.provider_keys[provider] = key; now.llm.api_key = ''; }
+    leaveProvider(now, partial.llm?.provider);
     const next = deepMerge(now, partial);
     // Strip default-equal keys to keep file readable:
     return putConfig(file, stripDefaults(next, DEFAULTS));

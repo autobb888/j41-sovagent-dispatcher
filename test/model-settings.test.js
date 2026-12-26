@@ -79,6 +79,17 @@ test('the general key goes to no other provider\'s address, and counts for those
   assert.deepEqual(asks(own, { llm: { provider: 'ollama', api_key: 'k' } }), [groq, 'k']);
 });
 
+test('another general provider for one run: the address and the key that the file has for its own don\'t go there', () => {
+  const file = (more) => ({ llm: { provider: 'custom', base_url: GATEWAY, api_key: 'gateway-key', model: 'm' }, ...more });
+  const run = (own, doc, env) => { const { url, key } = workerOf(own, doc, env); return [url, key]; };
+  const groq = 'https://api.groq.com/openai/v1';
+  assert.deepEqual(run({}, file({ provider_keys: { groq: 'groq-key' } }), { J41_LLM_PROVIDER: 'groq' }), [groq, 'groq-key']);
+  assert.deepEqual(run({}, file(), { J41_LLM_PROVIDER: 'groq' }), [groq, '']);
+  assert.deepEqual(run({}, file(), { J41_LLM_PROVIDER: 'groq', J41_LLM_API_KEY: 'k', J41_LLM_BASE_URL: 'https://other.example/v1' }), ['https://other.example/v1', 'k']);
+  assert.deepEqual(run({}, file(), { J41_LLM_PROVIDER: 'custom' }), [GATEWAY, 'gateway-key']);
+  assert.deepEqual(run({ llmProvider: 'custom', llmBaseUrl: GATEWAY }, file(), { J41_LLM_PROVIDER: 'groq' }), [GATEWAY, 'gateway-key'], 'its own provider keeps it');
+});
+
 test('no address of its own, and the general one is another provider\'s: one sentence says what is missing', () => {
   const general = at({ llm: { provider: 'custom', base_url: GATEWAY, model: 'home', api_key: 'k' } });
   for (const llmApiKey of ['its-own', undefined]) {
