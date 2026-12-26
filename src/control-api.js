@@ -239,8 +239,11 @@ function compileRoute(r) {
 // HTTP server
 // ─────────────────────────────────────────
 
+/** The code of an answer whose part of the program names none, so that every no has one (rules/door.json, `callCodes`). */
+const CODE_OF = { 400: 'bad_request', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 405: 'method_not_allowed', 409: 'wrong_state', 413: 'body_too_large', 415: 'unsupported_media_type', 500: 'internal' };
+
 function sendJson(res, status, body, headers = {}) {
-  const payload = JSON.stringify(body);
+  const payload = JSON.stringify(status >= 400 && typeof body?.error === 'string' && !body.code ? { ...body, code: CODE_OF[status] ?? 'internal' } : body);
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), ...headers });
   res.end(payload);
 }
@@ -459,7 +462,7 @@ function startControlApi(state, handlers, opts = {}) {
     } catch (e) {
       if (res.headersSent) { try { res.end(); } catch {} return undefined; }
       if (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 500) {
-        return sendJson(res, e.status, { error: e.message, ...(e.code ? { code: e.code } : {}) });
+        return sendJson(res, e.status, { error: e.message, ...(e.code ? { code: e.code } : {}), ...(e.more?.cause ? { cause: e.more.cause } : {}) });
       }
       // Review M12: the detail (it may carry file paths) goes to the log, never to the caller.
       console.error(`[ControlAPI] ${req.method} ${String(req.url || '').split('?')[0]}: ${e && e.message}`);

@@ -273,6 +273,6 @@ test('review M12: an unexpected error answers 500 with no detail (the message ma
   await withRoutes([{ method: 'POST', path: '/v1/owner/boom', handler: () => { throw new Error('ENOENT: /home/someone/.j41/secret/file.json'); } }], async (post) => {
     const r = await post('/v1/owner/boom', '{}');
     assert.equal(r.status, 500);
-    assert.deepEqual(r.body, { error: 'internal error' });
+    assert.deepEqual(r.body, { error: 'internal error', code: 'internal' });
   });
 });

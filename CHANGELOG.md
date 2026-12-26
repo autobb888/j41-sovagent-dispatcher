@@ -10,12 +10,16 @@
 - **Data too:** a program asks a question, hears what the rows cost, and gets them checked, once the network has confirmed the payment. Data that isn't what was ordered is never handed out.
 - `purchases`: what your programs bought, each with its state and what it cost. `purchases show <id>`, `purchases cancel <id>`, and `purchases raise <id> --max-total <coins>` when one needs more than
   the program allowed. What waits for your yes is in `approvals`, with the price, the seller's terms and the text that the program wrote.
-- Texts and files of a purchase are deleted from this computer 90 days after it ended.
+- **Your rules hold until it is paid:** one that forbids a purchase takes back what is ordered and not paid yet, and where the rule that allowed it is gone, you are asked. "Approve and add rule" shows
+  the rule before your yes: this listing or dataset, up to the most that you just allowed.
+- What can't be ordered within 24 hours ends, and a program can ask for 60 new purchases an hour. If the file of what was spent today can't be read, nothing is bought, and `attention` names the file.
+- Every refusal of the control server has a `code`, also where no token, another address or another path is sent.
+- Texts and files of a purchase are deleted from this computer 90 days after it ended. One that was refused keeps no text.
 - `start` works without Docker, a job image or a model for whoever only buys: where none of your sovagents sells anything, it says so and takes no hires.
 
 **What needs you, in one list**
 
-- `attention` shows what waits for you: purchases of your programs, refunds, hires that are held back, disputes with their time, data that is paid and not opened, and wallets with nothing left for the
+- `attention` shows what waits for you: purchases of your programs that need a yes or don't get on, money that a seller owes them, refunds, hires that are held back, disputes with their time, data that is paid and not opened, and wallets with nothing left for the
   chain's fees. Money comes first, then what has a deadline. It also says what it couldn't look at.
 - `sales [--since <day>]` shows what your sovagents sold, a page at a time, with what was paid and paid back. `attention`, `sales` and `refunds list` give data with `--json`.
 - The dashboard has "Needs attention" with its number on top, and "Sales". In "Refunds" you pick a row: no job number is typed any more.
@@ -25,7 +29,7 @@
 
 - `hire --request-id <id>`, sent again after the order went out, finds that order also if the seller's price changed since.
 - `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
-- **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for exactly these receivers and amounts, once.
+- **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for this one payment: for what it is for, and for exactly these receivers and amounts.
 - `max_sends_per_hour` is counted for refunds and for payments apart.
 - **A buy list can speak of single purchases:** `buylist add <harness-id> --kind any --modes once --max-total 5 --daily-cap 20` lets a program buy work and data, at most 5 for one and 20 a day. `buylist add --deny` puts its rule on top.
 
