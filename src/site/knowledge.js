@@ -7,6 +7,7 @@
  */
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { isApart } = require('./sites');
 
 const IS_TEXT = /\.(?:md|markdown|txt)$/i;
 const MOST_BYTES = 20 * 1024 * 1024;
@@ -152,12 +153,15 @@ function createKnowledge(folder, { pages, now = Date.now, log = console.log, mos
 
   async function look() {
     try {
-      const all = await textsIn(folder);
+      const real = await fs.realpath(folder); // it may have become a link since it was named
+      const isOurs = !isApart(real);
+      const all = isOurs ? [] : await textsIn(real);
       let bytes = 0;
       const texts = all.filter(({ size }) => (bytes + size > mostBytes ? false : (bytes += size) >= 0));
       const isNow = JSON.stringify(texts);
-      if (isNow !== is) { known = await readTexts(folder, texts, pages); is = isNow; }
-      say(texts.length < all.length ? `Only ${texts.length} of ${all.length} texts in its folder are read: together they are over ${Math.round(mostBytes / 1024 / 1024)} MB.` : null);
+      if (isNow !== is) { known = await readTexts(real, texts, pages); is = isNow; }
+      if (isOurs) say('The folder with its texts leads to one of the dispatcher\'s own now and isn\'t read, so it answers without them.');
+      else say(texts.length < all.length ? `Only ${texts.length} of ${all.length} texts in its folder are read: together they are over ${Math.round(mostBytes / 1024 / 1024)} MB.` : null);
     } catch (e) {
       known = { parts: [], places: new Map(), usual: 1 };
       is = null;

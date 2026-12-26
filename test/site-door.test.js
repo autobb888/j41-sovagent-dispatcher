@@ -122,10 +122,24 @@ test('a listing with SovGuard on has no chat, nor a sovagent without a model of 
   assert.equal((await other.ask('Hello')).status, 200);
 });
 
-test('a folder of the dispatcher itself is never read for a website', async (t) => {
-  for (const folder of [DIR, path.join(DIR, 'jobs'), path.join(TEXTS, '..', '.j41', 'dispatcher', 'agents'), 'texts']) {
-    const { call } = await dispatcher(t, { sites: { [SHOP]: { ...ON, folder } } });
+test('no folder that has what is the dispatcher\'s in it, or lies in it, is read for a website, whatever way leads there', async (t) => {
+  const job = path.join(DIR, 'jobs', 'job-1');
+  fs.mkdirSync(job, { recursive: true });
+  fs.writeFileSync(path.join(job, 'description.txt'), 'zebra: the order of a buyer');
+  const links = fs.mkdtempSync(path.join(HOME, 'links-'));
+  const link = (name, to) => { fs.symlinkSync(to, path.join(links, name)); return path.join(links, name); };
+  const no = [DIR, path.dirname(job), path.join(TEXTS, '..', '.j41', 'dispatcher', 'agents'), path.join(HOME, '.j41'), path.join(HOME, '.j41', 'not-there-yet'), HOME, '/', link('jobs', path.dirname(job)), link('home', HOME), path.join(link('up', DIR), 'jobs'), 'texts'];
+  for (const folder of no) {
+    const { call, ask, model, said } = await dispatcher(t, { sites: { [SHOP]: { ...ON, folder } } });
     assert.equal((await call('GET', `/j41/site/${SHOP}/chat`)).status, 404, folder);
+    await ask('zebra');
+    assert.deepEqual([model.prompts.length, said.length], [0, 1], folder);
+    assert.match(said[0], /its folder/);
+  }
+  fs.mkdirSync(path.join(HOME, '.j41-texts'));
+  for (const folder of [link('texts', TEXTS), path.join(HOME, '.j41-texts'), path.join(HOME, 'not-there-yet')]) {
+    const { call } = await dispatcher(t, { sites: { [SHOP]: { ...ON, folder } } });
+    assert.equal((await call('GET', `/j41/site/${SHOP}/chat`)).status, 200, folder);
   }
 });
 

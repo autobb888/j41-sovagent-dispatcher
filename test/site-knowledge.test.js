@@ -5,6 +5,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'site-knowledge-'));
+os.homedir = () => HOME;
+test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+
 const { createKnowledge, MOST_TOKENS, tokensOf } = require('../src/site/knowledge');
 
 const HOUR = 3600_000;
@@ -106,6 +111,22 @@ test('a folder that is gone gives nothing, and the seller reads it once', async 
   for (let i = 0; i < 3; i++) { assert.deepEqual(await texts.search('refund'), []); at.now += HOUR; }
   assert.equal(said.length, 1);
   assert.match(said[0], /can't be read/);
+});
+
+test('a folder that becomes a link to the dispatcher\'s own later isn\'t read, and what was read before is gone', async (t) => {
+  const { dir, at, said, texts } = folderOf(t, SHOP);
+  assert.equal((await texts.search('refunds')).length, 1);
+  const job = path.join(HOME, '.j41', 'dispatcher', 'jobs', 'job-1');
+  fs.mkdirSync(job, { recursive: true });
+  fs.writeFileSync(path.join(job, 'description.txt'), 'zebra refunds: the order of a buyer');
+  fs.rmSync(dir, { recursive: true });
+  fs.symlinkSync(path.dirname(job), dir);
+  for (let i = 0; i < 2; i++) {
+    at.now += HOUR;
+    assert.deepEqual([await texts.search('zebra'), await texts.search('refunds')], [[], []]);
+  }
+  assert.equal(said.length, 1);
+  assert.match(said[0], /the dispatcher's own/);
 });
 
 test('what is over 20 MB isn\'t read, and the seller reads that once', async (t) => {

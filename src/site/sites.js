@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ifThere } = require('../disk-files');
+const { ifThere, isMissing } = require('../disk-files');
 
 const HOME = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const fileOf = () => path.join(HOME(), 'sites.json');
@@ -35,6 +35,21 @@ function pagesOf(text) {
   try { const u = new URL(text); return originOf(u.origin) && !u.username && !u.password ? `${u.origin}${u.pathname}` : null; } catch { return null; }
 }
 
+/** Where a path really leads, its links followed; for one that isn't there, where it would be. */
+function realOf(at) {
+  try { return fs.realpathSync.native(at); } catch (e) {
+    if (!isMissing(e) || at === path.dirname(at)) throw e;
+    return path.join(realOf(path.dirname(at)), path.basename(at));
+  }
+}
+const holds = (outer, inner) => { const way = path.relative(outer, inner); return way !== '..' && !way.startsWith(`..${path.sep}`) && !path.isAbsolute(way); };
+
+/** May a folder be read for a website? `real`: where it really leads. Not where it lies in ~/.j41, nor where ~/.j41 lies in it: hires, keys and other sovagents are there. */
+function isApart(real) {
+  const ours = realOf(path.dirname(HOME()));
+  return !holds(ours, real) && !holds(real, ours);
+}
+
 /** One place as the chat uses it, or a throw that says what isn't right. */
 function checkSite(placement, raw) {
   const no = (why) => { throw new Error(why); };
@@ -46,8 +61,9 @@ function checkSite(placement, raw) {
   const pages = raw.pages == null ? null : pagesOf(raw.pages) ?? no('the address of its pages isn\'t right');
   if (folder != null) {
     if (typeof folder !== 'string' || !path.isAbsolute(folder)) no('its folder has to be a whole path');
-    const [ours, its] = [path.resolve(HOME()), path.resolve(folder)];
-    if (its === ours || its.startsWith(ours + path.sep)) no('its folder can\'t be one of the dispatcher\'s own');
+    let isFree;
+    try { isFree = isApart(realOf(folder)); } catch (e) { no(`its folder can't be looked at (${e.code ?? e.name})`); }
+    if (!isFree) no('its folder can\'t be one of the dispatcher\'s own (~/.j41), nor one that has it inside');
   }
   const numbers = Object.fromEntries(Object.entries(FREE).map(([name, { usual, most }]) => {
     const n = raw[name] ?? usual;
@@ -66,4 +82,4 @@ function readSites() {
   }));
 }
 
-module.exports = { readSites, checkSite, originOf, fileOf };
+module.exports = { readSites, checkSite, isApart, originOf, fileOf };
