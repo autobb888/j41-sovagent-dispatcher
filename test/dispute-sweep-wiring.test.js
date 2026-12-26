@@ -137,6 +137,25 @@ test('sweepDisputesForRefund: a dispute signed by the buyer is left pending: no 
   assert.deepEqual([respondCalls, events, readLedger()], [[], [], {}]);
 });
 
+test('sweepDisputesForRefund: in a hire of an offer the buyer gets the share that it promises, and nobody promises more in the seller\'s name', async () => {
+  const { newBuyer, newJob, offerFacts } = require('./helpers/signed-hire');
+  const { REVIEW } = require('./helpers/offers');
+  const buyer = { ...newBuyer(), iAddress: BUYER_I };
+  const done = {};
+  for (const [id, terms] of [['half', { refundPercent: 50 }], ['silent', undefined], ['nothing', { refundPercent: 0 }]]) {
+    clearLedger();
+    const { value, ...order } = offerFacts({ ...REVIEW, ...(terms && { terms }) });
+    const { hire } = newJob({ buyer, order });
+    const [respondCalls, events] = [[], []];
+    const job = makeUndeliveredJob({ id, hire, terms: { form: 'offer', ruleVersion: '0', text: value } });
+    const state = makeState({ job, dispute: makeConfidentDispute(), respondCalls, events });
+    await sweepDisputesForRefund(state);
+    await sweepDisputesForRefund(state);
+    done[id] = [respondCalls.map((c) => [c.opts.refundPercent, /in full/.test(c.opts.message)]), readLedger()[id]?.refundPercent, readLedger()[id]?.refundAmount];
+  }
+  assert.deepEqual(done, { half: [[[50, false]], 50, 1.25], silent: [[[100, true]], 100, 2.5], nothing: [[], undefined, undefined] });
+});
+
 // ── Test 2: Unverified target → needs_review, respondToDispute still called ──
 
 test('sweepDisputesForRefund: unverified target (raised_by≠buyerVerusId) → respondToDispute called, needs_review, refund.needs_review emitted', async () => {

@@ -3,8 +3,10 @@
  * What a buyer reads before their yes: what other buyers of this seller had to go through, in Junction41's words, and then what holds for the
  * hire. The terms of an offer are worked out here, from the text on the chain that the order names, and not taken from Junction41's numbers.
  */
+const offers = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { termsOf } = require('./door/terms');
 const { printableText } = require('./hire');
+const { silent } = require('./junction41-rules');
 const { serviceTypeOf } = require('./onchain-listing');
 
 const LONGEST = 500;
@@ -43,4 +45,10 @@ function whyOtherTerms(wanted, facts) {
     : { code: 'TERMS_NOT_NAMED', message: 'An order for this listing can\'t name its terms, so --terms can\'t be kept to: the seller\'s program doesn\'t read such an order yet. Nothing was ordered.' };
 }
 
-module.exports = { readBefore, whyOtherTerms };
+/** The end of a setup: what buyers of a new listing read about money back, and how to promise more. `isMoved`: its listings are offers already. */
+function promiseLine(kind, { agentId, isMoved = false }) {
+  const [first] = offers.termsLines(offers.termsOf(kind, silent));
+  return `Buyers read now: "${first}" To promise more: ${isMoved ? '' : `j41-dispatcher keys move ${agentId}, once, and then `}j41-dispatcher offer set ${agentId} <offer> --refund-percent <n>`;
+}
+
+module.exports = { promiseLine, readBefore, whyOtherTerms };

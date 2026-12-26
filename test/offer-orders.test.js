@@ -130,6 +130,7 @@ test('a sealed order of an offer names it in the newer line; on other terms it i
   await s.program.poll();
   assert.deepEqual([s.program.seller.list().find((x) => x.jobId === job.id).code, good.job.status], ['HIRE_ORDER_TERMS', 'accepted']);
   assert.match(good.mine.line, /^J41-JOB\|v:3\|/);
+  assert.deepEqual(s.o.payers.map((p) => [p.jobId, p.offer]), [[good.job.id, value]], 'and what was ordered is kept');
 });
 
 test('a buyer signs what the chain says of the offer, and hears it with the order', async (t) => {

@@ -20,6 +20,7 @@ const path = require('node:path');
 const { Transaction, networks } = require('./verus-utxo-lib');
 const { formOf, fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { MAX_IDENTITY_BYTES, makeSubDD, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { keepPolicyBefore } = require('./hire-terms');
 const { decodeIdentityScriptHex, identityInTx, openValue, sizeWith, verifyIdentityWrite, MULTIMAPREMOVE_KEY } = require('./identity-update');
 const { isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
 const offers = require('./offers');
@@ -387,6 +388,7 @@ async function send({ agent, dir, client, at, goal, note = null }, deps) {
     const move = { identityData: is.data, vdxfAdditions: next.additions, clearContentmultimap: next.clears };
     const rawhex = await agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(tip) });
     verifyIdentityWrite({ ...move, iAddress: agent.key.iAddress, txHex: rawhex, network });
+    if (next.clears) keepPolicyBefore(dir, is.data, network);
     const sent = { txid: Transaction.fromHex(rawhex, networks[network]).getId(), spends: is.at, at: now(), since: next.since, isLast: next.isLast, rawhex };
     writeNote(dir, { ...stands, sent });
     coins.stamp({ txid: sent.txid, at: sent.at, kind: 'keys-move' });

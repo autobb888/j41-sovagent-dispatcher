@@ -25,17 +25,17 @@ const fileOf = (dir, side, jobId) => {
 };
 
 /**
- * {who, name, amount, at, asked?} of a job; null if nothing is noted; {broken: true, file} if it is there and can't be read.
+ * {who, name, amount, at, asked?, offer?} of a job; null if nothing is noted; {broken: true, file} if it is there and can't be read.
  * `at`: when it was noted, in ms; null where that was later than it was settled. `asked`: the hash of the line that the buyer
- * signed for it, as it was then; not there where Junction41 gave none.
+ * signed for it, as it was then; not there where Junction41 gave none. `offer`: the offer that they ordered (hire-terms.js).
  */
 function partyOf(dir, side, jobId) {
   const file = fileOf(dir, side, jobId);
   let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? null : { broken: true, file }; }
   try {
-    const { v, who, name, amount, at, isLate, asked } = JSON.parse(text);
-    if (v === 1 && isIAddress(who)) return { who, name: typeof name === 'string' ? name : null, amount: Number.isFinite(amount) ? amount : null, at: isLate ? null : Date.parse(at), ...(asked && { asked }) };
+    const { v, who, name, amount, at, isLate, asked, offer } = JSON.parse(text);
+    if (v === 1 && isIAddress(who)) return { who, name: typeof name === 'string' ? name : null, amount: Number.isFinite(amount) ? amount : null, at: isLate ? null : Date.parse(at), ...(asked && { asked }), ...(offer && { offer }) };
   } catch { /* below */ }
   return { broken: true, file };
 }
@@ -45,10 +45,10 @@ function partyOf(dir, side, jobId) {
  * (`asked`), was settled before, and that stays. `isLate`: it was settled some time ago. A note that can't be read is only
  * replaced where a person has just said who it is (`isSaid`). Throws when it can't be written.
  */
-function keepParty(dir, side, jobId, { who, name = null, amount = null, isLate, asked }, { isSaid = false } = {}) {
+function keepParty(dir, side, jobId, { who, name = null, amount = null, isLate, asked, offer }, { isSaid = false } = {}) {
   if (!isIAddress(who)) throw new Error('Not an identity');
   const file = fileOf(dir, side, jobId);
-  const text = JSON.stringify({ v: 1, who, name, amount, at: new Date().toISOString(), isLate, asked });
+  const text = JSON.stringify({ v: 1, who, name, amount, at: new Date().toISOString(), isLate, asked, offer });
   makeFolder(path.dirname(file));
   if (create(file, text)) return true;
   const is = partyOf(dir, side, jobId);

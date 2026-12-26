@@ -67,7 +67,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {(hire: object, sealed: object) => Promise<{message: Function, step: Function, stop: Function}>} o.startWork - see desk.js
  * @param {(o: {jobId: string, code: string, job: object}) => void} [o.onFailed] - the hire was given up
  * @param {(jobId: string) => boolean} [o.goesOnAfterFailing] - a person wants it to be tried again
- * @param {(o: {jobId: string, who: string, amount: string, line: string}) => void} [o.notePayer] - throws where this job was another's before
+ * @param {(o: {jobId: string, who: string, amount: string, line: string, offer?: string}) => void} [o.notePayer] - `offer`: the bytes of the one that was ordered. Throws where this job was another's before
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
@@ -141,15 +141,16 @@ function createSeller({
       throw e;
     }
     const hire = await opened.take({ jobId: s.jobId });
-    await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure, check: opened.check });
+    await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure, check: opened.check, ...(listing.form === 'offer' && { offer: listing.value }) });
     await answer(s, hire);
   }
 
   /** The accept: signed once, and the same bytes each time it goes. Before that this order counts as taken. */
   async function answer(s, hire) {
     const { from, amount, currency, ts } = hire.facts();
+    const { offer } = hire.kept();
     await book.taken({ ref: s.ref, ts, jobId: s.jobId });
-    notePayer({ jobId: s.jobId, who: from, amount, line: hire.line });
+    notePayer({ jobId: s.jobId, who: from, amount, line: hire.line, ...(offer && { offer }) });
     if (!hire.kept().signature) {
       const signature = await sign(hire.answer().text);
       await hire.change((kept) => { kept.signature ??= signature; });

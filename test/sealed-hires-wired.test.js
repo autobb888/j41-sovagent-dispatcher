@@ -359,7 +359,7 @@ async function asCommand(t, w, { policy = null } = {}) {
     const asked = loginAnswer(req);
     if (asked) { send(asked); return; }
     if (req.url === '/auth/consent/verify') { req.resume(); send({ success: true }, { 'set-cookie': `verus_session=${SELLER}; Path=/` }); return; }
-    if (req.url === '/v1/me/identity' && policy) { send({ contentmultimap: textAdditions('terms.dispute', JSON.stringify(policy), { network: 'verustest', form: 'new' }) }); return; }
+    if (req.url === '/v1/me/identity/raw' && policy) { send({ identity: { contentmultimap: textAdditions('terms.dispute', JSON.stringify(policy), { network: 'verustest', form: 'new' }) } }); return; }
     if (req.url === '/v1/chain/info') { send({ blockHeight: 5000 }); return; }
     const on = http.request(w.j41.url + req.url, { method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
     on.on('error', () => res.destroy());

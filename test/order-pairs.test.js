@@ -196,3 +196,23 @@ test('an offer that changes while it is ordered: a person reads what is differen
   const no = await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', termsHash], { typed: ['yes', 'yes'], json: false });
   assert.deepEqual([j.jobs.size, /listing has changed since it was read/.test(no.stdout + no.stderr)], [0, true], no.stdout + no.stderr);
 });
+
+test('the seller answers a dispute: without a number it is the share of the offer, and one below it is said before it goes', async (t) => {
+  const s = await scene(t);
+  const { x, j } = s;
+  moves(s, OFFER);
+  const { does, said } = s;
+  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, ...HIRE);
+  await said('accept-job', 'shop', jobId);
+  moves(s, { ...OFFER, terms: { refundPercent: 10 } }); // a new offer isn't theirs
+  Object.assign(j.jobs.get(jobId), { status: 'delivered', terms: null });
+  await does('DISPUTED', 'dispute', 'one', jobId, '--reason', 'It is in German.');
+  const answer = (...more) => x.run(['respond-dispute', jobId, '--agent', 'shop', '--action', 'refund', '--message', 'You are right.', ...more], { typed: '' });
+  const less = await answer('--refund-percent', '20'); // nobody is there to be asked
+  assert.match(less.stdout, /You promised 50 %\. With 20 % your listing gets a warning\.\n$/);
+  assert.equal(j.jobs.get(jobId).dispute.action, 'pending');
+  const own = await answer('--yes');
+  assert.match(own.stdout, /Action: refund \(50% refund\)/);
+  assert.doesNotMatch(own.stdout, /warning/);
+  assert.deepEqual([j.jobs.get(jobId).dispute.action, readDisputeAnswerV1(j.took.findLast(([at]) => at === 'dispute/respond')[1].text).percent], ['refund', 50], own.stdout + own.stderr);
+});

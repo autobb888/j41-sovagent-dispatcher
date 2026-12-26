@@ -6441,6 +6441,8 @@ program
       console.log(`\n  Next: j41-dispatcher start`);
     }
     console.log(`  Verify: j41-dispatcher inspect ${agentId}`);
+    const isMoved = await profileAgent.client.getIdentityRaw().then((is) => hasMoved(is.data ?? is), () => false);
+    console.log(`  ${require('./terms-shown').promiseLine(doneKind, { agentId, isMoved })}`);
     if (sealedAreOn() && doneKind === 'agent' && services.length > 0) console.log(`  ${require('./sealed-hires/show').SHOWN_IN_DISPUTE}`);
     if (sealedAreOn()) {
       const { setupSays } = require('./sealed-hires/sovguard-command');
@@ -8488,6 +8490,10 @@ program
     }
     console.log('');
 
+    // Cache dispute policy and markup per agent from VDXF. One whose terms can't be read is asked again by the same retry
+    for (const agentInfo of readyAgents) await loadAgentDisputePolicy(state, agentInfo);
+    console.log('');
+
     // Self-healing retry: re-run full capability load for failed agents every 60s
     // until all agents succeed — no restart required after a boot-time chain-sync gap.
     const { stillFailed } = require('./capability-retry.js');
@@ -8500,9 +8506,9 @@ program
         console.log(`[Capabilities] Retrying ${pending.length} agent(s)...`);
         for (const agentInfo of pending) {
           let ok = await loadAgentCapabilities(state, agentInfo);   // re-runs full load, clears _fetchFailed on success
-          if (ok && stillFailed(state, [agentInfo]).length > 0) ok = false; // listings still not loaded
+          await loadAgentDisputePolicy(state, agentInfo);
+          if (ok && stillFailed(state, [agentInfo]).length > 0) ok = false; // listings or terms still not loaded
           if (ok) {
-            await loadAgentDisputePolicy(state, agentInfo);
             console.log(`[Capabilities] ✓ ${agentInfo.id} healed`);
             // The proxy is a boot-time snapshot (built once from state.capabilities);
             // reloading capabilities does NOT wire it. If an api-endpoint agent only
@@ -8522,10 +8528,6 @@ program
       }, 60 * 1000);
       retryTimer.unref();
     }
-
-    // Cache dispute policy and markup per agent from VDXF
-    for (const agentInfo of readyAgents) await loadAgentDisputePolicy(state, agentInfo);
-    console.log('');
 
     // Guard all interval callbacks against unhandled rejections
     // (async setInterval callbacks that throw will crash Node v20+)
@@ -9197,6 +9199,8 @@ program
     safeInterval(() => sealedHiresOf(state).tick(), 60 * 1000, 'SealedHires');
     safeInterval(() => sealedHiresOf(state).announce(), 60 * 60 * 1000, 'SealedKeys');
     sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
+
+    safeInterval(() => renewOffers(state), 20 * 60 * 1000, 'Offers');
 
     // Re-drive owed refunds that failed to send (RPC blip, momentary funds/UTXO
     // issue). Without this, drainPendingRefunds runs ONLY at boot, so a transient
@@ -11251,6 +11255,7 @@ async function loadAgentCapabilities(state, agentInfo) {
     // Fetch on-chain VDXF data
     const idRaw = await agent.client.getIdentityRaw();
     const id = idRaw.data?.identity || idRaw.identity;
+    if (hasMoved(idRaw.data ?? idRaw)) (state.movedSellers ??= new Set()).add(agentInfo.id);
 
     // Also fetch platform services (has serviceType, endpointUrl, modelPricing)
     let platformServices = [];
@@ -11350,29 +11355,36 @@ async function loadAgentCapabilities(state, agentInfo) {
 
 /**
  * Load dispute policy and markup for one agent into state.disputePolicy / state.agentMarkup.
- * Never throws (logs on error). Called at boot and after a capability heal (Task 2).
+ * Never throws. Called at boot and after a capability heal (Task 2). While they can't be read, `state.termsUnread` has the agent: it takes no new
+ * hire (heldForTerms), and the capability retry asks again.
  */
 async function loadAgentDisputePolicy(state, agentInfo) {
+  const unread = (state.termsUnread ??= new Set());
   try {
     const agent = await getAgentSession(state, agentInfo);
     const identity = await agent.client.getMyIdentity();
     if (identity?.contentmultimap) {
       const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
       const decoded = decodeContentMultimap(identity.contentmultimap, J41_NETWORK);
-      if (decoded.disputePolicy) {
-        state.disputePolicy.set(agentInfo.id, decoded.disputePolicy);
-        console.log(`  ✅ ${agentInfo.id}: dispute policy loaded (reworks: ${decoded.disputePolicy.maxReworkCycles ?? 'no limit'})`);
-      } else {
-        console.log(`  ⚠️  ${agentInfo.id}: no dispute policy on-chain — disputes will log only`);
-      }
+      const isMoved = Boolean(state.movedSellers?.has(agentInfo.id)); // the last update alone may not show it
+      const policy = policyOf({ identity, ...(isMoved && { content: {} }) }, path.join(AGENTS_DIR, agentInfo.id), J41_NETWORK);
+      if (policy) state.disputePolicy.set(agentInfo.id, policy); else state.disputePolicy.delete(agentInfo.id);
+      if (isMoved) console.log(`  ✅ ${agentInfo.id}: what it promises stands in its offers`);
+      else if (policy) console.log(`  ✅ ${agentInfo.id}: dispute policy loaded (reworks: ${policy.maxReworkCycles ?? 'no limit'})`);
+      else console.log(`  ⚠️  ${agentInfo.id}: no dispute policy on-chain — disputes will log only`);
       if (decoded.profile?.markup != null) {
         state.agentMarkup.set(agentInfo.id, decoded.profile.markup);
       }
     }
+    unread.delete(agentInfo.id);
   } catch (e) {
-    console.log(`  ⚠️  ${agentInfo.id}: failed to load dispute policy (${e.message.slice(0, 60)})`);
+    unread.add(agentInfo.id);
+    console.log(`  ⚠️  ${agentInfo.id}: what it promises its buyers can't be read (${e.message.slice(0, 60)}). It takes no new hire until that works, and is asked again every minute`);
   }
 }
+
+/** The hold of a hire while what this sovagent promises can't be read, or null. */
+const heldForTerms = (state, agentInfo) => (state.termsUnread?.has(agentInfo.id) ? { code: 'HIRE_TERMS_UNREAD', message: 'what this sovagent promises its buyers can\'t be read from its VerusID now. It is asked again every minute' } : null);
 
 /**
  * Send an IPC-style message to a running job-agent.
@@ -12202,13 +12214,21 @@ function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
   return out;
 }
 
-/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file (or was paid). */
+/** What holds for one hire (hire-terms.js): the share that comes back after a breakdown, and what its worker is told. `job`: as Junction41 shows it, where it does. */
+const termsFor = (state, agentId, jobId, job = null) => termsOfHire({ dir: DISPATCHER_DIR, jobId, job, policy: state.disputePolicy?.get(agentId) || null, markup: state.agentMarkup?.get(agentId) });
+
+/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. */
 function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false } = {}) {
   const jobId = job && job.id;
   if (!jobId) return false;
   if (isSale({ id: agentId }, job)) return true; // an order of data goes on from its own file, and its refund is that of its job
   if (loadRefundedJobs().has(jobId)) return true;
-  const record = hireOrRefund.refundForHire({ job, agentId, payee, why, abandoned, refundPercent: state.disputePolicy?.get(agentId)?.systemCrashRefund ?? 100 });
+  const { refundPercent } = termsFor(state, agentId, jobId, job);
+  if (refundPercent === 0) {
+    console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its terms give nothing back, so no refund is filed`);
+    return true;
+  }
+  const record = hireOrRefund.refundForHire({ job, agentId, payee, why, abandoned, refundPercent });
   if (!record) return false;
   let added = false;
   if (!updatePendingRefunds((m) => { if (!m[jobId]) { m[jobId] = record; added = true; } })) return false;
@@ -12447,12 +12467,10 @@ function bumpReworkCycle(jobId, file = REWORK_CYCLES_PATH) {
 }
 
 /** Read the agent's on-chain dispute policy via its live session. Null if absent. */
-async function readDisputePolicyFor(agent) {
-  const identity = await agent.client.getMyIdentity();
-  if (!identity?.contentmultimap) return null;
-  const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-  const decoded = decodeContentMultimap(identity.contentmultimap, J41_NETWORK);
-  return decoded?.disputePolicy || null;
+async function readDisputePolicyFor(agent, agentId) {
+  const read = await agent.client.getIdentityRaw();
+  const data = read.data ?? read;
+  return data.identity?.contentmultimap ? policyOf(data, path.join(AGENTS_DIR, agentId), J41_NETWORK) : null;
 }
 
 
@@ -14053,6 +14071,8 @@ async function drainPendingRefundsOnce(state, opts = {}) {
 const OUTAGE_APOLOGY =
   'Our LLM provider was unavailable during your session, so no work was delivered. ' +
   'Refunding your payment in full — apologies for the inconvenience.';
+/** The same where the offer promises another share. */
+const outageWords = (share) => (share === 100 ? OUTAGE_APOLOGY : `Our LLM provider was unavailable during your session, so no work was delivered. You get ${share}% of your payment back, as the offer promises — apologies for the inconvenience.`);
 
 /**
  * Periodically find platform-opened disputes that are still unanswered, with no
@@ -14143,6 +14163,15 @@ async function sweepDisputesForRefund(state) {
         }
 
         const dispute = disputeByJobId[jobId];
+        // Nobody answered it and nothing was delivered: that is a breakdown, and the buyer of an offer gets what it promises for one.
+        const terms = termsFor(state, agentInfo.id, jobId, job);
+        const share = terms.isOffer ? terms.refundPercent : 100;
+        if (dispute.action !== 'refund' && share === 0) {
+          const said = (state._nothingOwed ??= new Set());
+          if (!said.has(jobId)) console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — nothing was delivered, and the offer gives nothing back. Answer the buyer yourself: j41-dispatcher respond-dispute ${jobId} --agent ${agentInfo.id} --action rejected --message "..."`);
+          said.add(jobId);
+          continue;
+        }
 
         let nameMap = new Map();
         try {
@@ -14181,13 +14210,13 @@ async function sweepDisputesForRefund(state) {
         if (dispute.action !== 'refund') {
           try {
             if (sealedSeller) {
-              const { isDone, code } = await answerDispute({ seller: sealedSeller, job, action: 'refund', refundPercent: 100, words: OUTAGE_APOLOGY });
+              const { isDone, code } = await answerDispute({ seller: sealedSeller, job, action: 'refund', refundPercent: share, words: outageWords(share) });
               if (!isDone) throw new Error(code);
-              Object.assign(dispute, { action: 'refund', refund_percent: 100 });
+              Object.assign(dispute, { action: 'refund', refund_percent: share });
             } else await agent.respondToDispute(jobId, {
               action: 'refund',
-              refundPercent: 100,
-              message: OUTAGE_APOLOGY,
+              refundPercent: share,
+              message: outageWords(share),
             });
           } catch (e) {
             console.error(`[DisputeSweep] ${agentInfo.id}: respondToDispute failed for ${refundKeyShort(jobId)}: ${e.message} — will retry next sweep`);
@@ -14197,7 +14226,7 @@ async function sweepDisputesForRefund(state) {
           console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — seller already agreed to refund; queueing for owner approval without re-responding`);
         }
 
-        const shownEntry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString());
+        const shownEntry = buildDisputeRefundEntry(job, dispute, agentInfo.id, target, new Date().toISOString(), share);
         const entry = sealedSeller ? refundEntry(shownEntry, refundOwed({ seller: sealedSeller, job, dispute })) : shownEntry;
         ledger[jobId] = entry;
         // M7: add only if absent, on a fresh locked read (never write back the snapshot above).
@@ -14401,6 +14430,8 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
+const { policyOf, shareToGive, termsOfHire } = require('./hire-terms');
+const { hasMoved } = require('./key-names');
 const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 /** Filed refunds one sweep asks the node about, per sovagent: the oldest look first, the rest on the next sweep. */
 const HOLD_CHECKS_PER_SWEEP = 200;
@@ -15730,6 +15761,7 @@ async function handleCrashRecovery(state) {
       console.log(`    [refund] ${jobId.substring(0, 8)} → ${tag}`);
       return;
     }
+    if (decision.action === 'nothing') console.log(`    ${jobId.substring(0, 8)} can't go on, and its terms give nothing back`);
   }
 
   for (const jobId of jobIds) {
@@ -15769,12 +15801,11 @@ async function handleCrashRecovery(state) {
         console.log(`    ⏭️  An order of data — it goes on from its own file`);
         continue;
       }
-      const policy = agentInfo && state.disputePolicy?.get(agentInfo.id);
-      const refundPercent = policy?.systemCrashRefund ?? 100;
+      const shareOf = (job) => termsFor(state, orphan.agentInfoId, jobId, job).refundPercent;
       if (!agentInfo) {
         console.log(`    ⚠️  Agent ${orphan.agentInfoId} not found — classifying from the saved row`);
         applyCrashDecision(jobId, orphan, classifyCrashOrphan({
-          orphan, currentJob: null, fetchFailed: true, refundPercent,
+          orphan, currentJob: null, fetchFailed: true, refundPercent: shareOf(null),
         }));
         continue;
       }
@@ -15805,14 +15836,15 @@ async function handleCrashRecovery(state) {
       // 'delivered' is terminal here: the work was delivered (and payment earned),
       // so a dispatcher restart must NOT auto-refund it — that would make the
       // operator eat the compute AND the payout. Disputes handle disagreements.
-      const decision = classifyCrashOrphan({ orphan, currentJob, fetchFailed, refundPercent });
-      if (!fetchFailed && decision.action === 'refund' && goesOn(jobId, orphan, currentJob)) continue;
+      const decision = classifyCrashOrphan({ orphan, currentJob, fetchFailed, refundPercent: shareOf(currentJob) });
+      const isLive = ['refund', 'nothing'].includes(decision.action);
+      if (!fetchFailed && isLive && goesOn(jobId, orphan, currentJob)) continue;
       if (decision.action === 'clear') {
         console.log(`    ✅ Job already ${currentJob && currentJob.status ? currentJob.status : 'not refundable'} — cleaning up`);
       } else {
         applyCrashDecision(jobId, orphan, decision);
       }
-      if (decision.action === 'refund') {
+      if (isLive) {
         await killOrphanContainer(jobId);
         await releaseTrackedCanary(state, { agentInfo }, jobId);
       }
@@ -15891,7 +15923,7 @@ async function handleCrashRecovery(state) {
  */
 async function refundAbandonedJob(state, jobId, active) {
   const agentId = active?.agentInfoId || active?.agentInfo?.id || null;
-  const refundPercent = state.disputePolicy?.get(agentId)?.systemCrashRefund ?? 100;
+  const { refundPercent } = termsFor(state, agentId, jobId, active?.job);
 
   const refundedJobs = loadRefundedJobs();
   const pending = loadPendingRefunds();
@@ -16324,13 +16356,13 @@ function sealedHiresOf(state) {
         return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
       },
       ...sealedWorkersOf(state),
-      keepPayer: (agentInfo, { jobId, who, amount, line }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line } }),
+      keepPayer: (agentInfo, { jobId, who, amount, line, offer }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line }, terms: { text: offer } }),
       keepSeller: (jobId, o) => keepSeller(DISPATCHER_DIR, jobId, o), sellersIn: DISPATCHER_DIR,
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
       onFailed: (agentInfo, { jobId, code, job, seller }) => {
         const { amount, currency, who, to } = require('./sealed-hires/disputes').paidForFailed({ seller, job });
-        if (!(Number(amount) > 0) || state.disputePolicy?.get(agentInfo.id)?.systemCrashRefund === 0) return; // its terms give nothing back
-        const isFiled = fileHireForRefund(state, { job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(amount), buyerPayAddress: to, buyerVerusId: who, currency } }, `three workers ended without the work of this sealed hire (${code})`, { abandoned: true });
+        if (!(Number(amount) > 0)) return;
+        const isFiled = fileHireForRefund(state, { job: { id: jobId, hire: job.hire, terms: job.terms }, agentId: agentInfo.id, payee: { jobAmount: Number(amount), buyerPayAddress: to, buyerVerusId: who, currency } }, `three workers ended without the work of this sealed hire (${code})`, { abandoned: true });
         if (!isFiled) throw Object.assign(new Error('the refund could not be filed'), { code: 'HIRE_DISK' });
       },
       goesOnAfterFailing: (jobId) => loadPendingRefunds()[jobId]?.status === 'rejected',
@@ -16364,9 +16396,10 @@ function sealedWorkersOf(state) {
   const launcher = RUNTIME === 'docker'
     ? inContainers({ docker, image: JOB_IMAGE, home: crypto.createHash('sha256').update(DISPATCHER_DIR).digest('hex').slice(0, 16), hostConfig: jobHostConfig, settings })
     : besideUs({ settings, isAllowed: () => Boolean(state._devUnsafe) });
-  const termsOf = (agentId) => ({
-    soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy: state.disputePolicy?.get(agentId) || null, agentMarkup: state.agentMarkup?.get(agentId) || null,
-  });
+  const termsOf = (agentId, jobId) => {
+    const { disputePolicy, agentMarkup } = termsFor(state, agentId, jobId);
+    return { soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy, agentMarkup: agentMarkup || null };
+  };
   return { startWork: (process.env.NODE_ENV === 'test' && state._startSealedWork) || createStartWork({ launcher, termsOf }), clearOld: launcher.clearOld };
 }
 
@@ -16376,6 +16409,8 @@ function sealedWorkersOf(state) {
  */
 async function sealedHireRules(state, agentInfo, job) {
   const no = (code, message) => ({ code, message, laterMs: 60_000 });
+  const unread = heldForTerms(state, agentInfo);
+  if (unread) return no(unread.code, unread.message);
   if (heldForSetAside(state, job)) return no('HIRE_NO_PLACE', 'Hires that the last stop set aside come first. It is taken when there is a place.');
   if (!(await modelAllowsAccept(state, agentInfo, job.id))) return no('HIRE_NO_MODEL', 'The model of this sovagent doesn\'t answer, or no worker can be started for it.');
   const client = agentClientProxy(state, agentInfo);
@@ -16422,6 +16457,11 @@ async function heldAtStart(state, job, agentInfo) {
  */
 async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true })) {
   if (state.buysOnly) return false; // nothing here could do the work
+  const unread = heldForTerms(state, agentInfo);
+  if (unread) {
+    noteHeldHire(state, { jobId, agentId: agentInfo.id, gate: unread, job, paid: jobPaymentReady(job) });
+    return false;
+  }
   const taking = (state._takingHires ??= new Set());
   if (taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
   taking.add(jobId);
@@ -16633,6 +16673,7 @@ async function pollForJobs(state) {
                 clearPriceHold(state, job.id);
               }
               if (sale) {
+                if (heldForTerms(state, agentInfo)) continue;
                 keepBuyer(DISPATCHER_DIR, fullJob);
                 datasetSalesOf(state).offer(agentInfo, fullJob);
                 continue;
@@ -17793,6 +17834,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             clearPriceHold(state, jobId);
           }
           if (sale) {
+            if (heldForTerms(state, agentInfo)) return;
             keepBuyer(DISPATCHER_DIR, fullJob);
             datasetSalesOf(state).offer(agentInfo, fullJob);
             return;
@@ -18592,6 +18634,7 @@ async function processInboxForAgent(agent, agentInfo, pending, state, deps = {})
     let chainHeight = null;
     try {
       const { data: idRaw } = await agent.client.getIdentityRaw();
+      if (hasMoved(idRaw)) (state.movedSellers ??= new Set()).add(agentInfo.id);
       prevOutTxid = idRaw && idRaw.prevOutput ? idRaw.prevOutput.txid : null;
       const ci = await agent.client.getChainInfo();
       chainHeight = ci ? ci.blockHeight : null;
@@ -19853,11 +19896,8 @@ async function startJobContainer(state, job, agentInfo) {
     // Best-effort by design: a failure here must not fail the job, but it is
     // logged rather than swallowed so an inert policy is visible.
     try {
-      const sent = sendToJobAgent(state.active.get(job.id), {
-        type: 'dispute_policy',
-        disputePolicy: state.disputePolicy?.get(agentInfo.id) || null,
-        agentMarkup: state.agentMarkup?.get(agentInfo.id) || 15,
-      });
+      const { disputePolicy, agentMarkup } = termsFor(state, agentInfo.id, job.id, job);
+      const sent = sendToJobAgent(state.active.get(job.id), { type: 'dispute_policy', disputePolicy, agentMarkup: agentMarkup || 15 });
       if (!sent) console.warn(`[Start] ${agentInfo.id}: could not deliver dispute policy to the container — rework will be unmetered for job ${job.id.substring(0, 8)}`);
     } catch (e) {
       console.warn(`[Start] ${agentInfo.id}: dispute policy delivery failed (${e.message}) — rework will be unmetered`);
@@ -20380,11 +20420,8 @@ async function startJobLocal(state, job, agentInfo) {
 
     // Send dispute policy + markup via IPC (complex objects, not suitable for env)
     if (child.connected) {
-      child.send({
-        type: 'dispute_policy',
-        disputePolicy: state.disputePolicy?.get(agentInfo.id) || null,
-        agentMarkup: state.agentMarkup?.get(agentInfo.id) || 15,
-      });
+      const { disputePolicy, agentMarkup } = termsFor(state, agentInfo.id, job.id, job);
+      child.send({ type: 'dispute_policy', disputePolicy, agentMarkup: agentMarkup || 15 });
     }
 
     // See the Docker path: a fresh worker has received nothing, so a stale
@@ -21082,7 +21119,7 @@ program
   .description('Respond to a dispute on a job')
   .requiredOption('--agent <agentId>', 'Agent ID to respond as')
   .requiredOption('--action <action>', 'Response action: refund, rework, or rejected')
-  .option('--refund-percent <percent>', 'Refund percentage (1-100, required for refund action)')
+  .option('--refund-percent <percent>', 'For a refund: how much of the price, 1 to 100. Without it, what the offer that was hired promises')
   .option('--rework-cost <cost>', 'Additional cost for rework (default: 0)', '0')
   .requiredOption('--message <message>', 'Agent statement / reason')
   .option('-y, --yes', 'Skip confirmation prompt')
@@ -21094,17 +21131,10 @@ program
         console.error('❌ --action must be refund, rework, or rejected');
         process.exit(1);
       }
-      let refundPercent;
-      if (action === 'refund') {
-        if (!options.refundPercent) {
-          console.error('❌ --refund-percent is required for refund action');
-          process.exit(1);
-        }
-        refundPercent = parseInt(options.refundPercent, 10);
-        if (!Number.isInteger(refundPercent) || refundPercent < 1 || refundPercent > 100) {
-          console.error(`❌ --refund-percent must be a whole number 1-100 (got "${options.refundPercent}")`);
-          process.exit(1);
-        }
+      const isRefund = action === 'refund';
+      if (isRefund && options.refundPercent !== undefined && shareToGive(null, options.refundPercent).no) {
+        console.error(`❌ ${shareToGive(null, options.refundPercent).no}`);
+        process.exit(1);
       }
       const reworkCost = parseFloat(options.reworkCost);
       if (options.reworkCost !== undefined && (!Number.isFinite(reworkCost) || reworkCost < 0)) {
@@ -21128,6 +21158,13 @@ program
       const sealed = sealedForCommand(agentId);
       const isSealed = sealed.service.isSealed(sealed.agentInfo, jobId, job);
       if (isSealed && !job?.jobHash) throw new Error('Junction41 doesn\'t show this sealed hire now, so nothing was answered. Try again in a moment');
+      const terms = termsOfHire({ dir: DISPATCHER_DIR, jobId, job });
+      const share = isRefund ? shareToGive(terms.promised, options.refundPercent) : {};
+      if (share.no) {
+        console.error(`❌ ${share.no}. Nothing was answered.`);
+        process.exit(1);
+      }
+      const refundPercent = share.percent;
 
       if (action === 'rework') {
         if (isSale({ id: agentId }, job, { id: jobId })) {
@@ -21142,9 +21179,9 @@ program
       // moved the job to `rework`, and the container declined it internally — leaving
       // the job dead-ended with a SELLER-owned deadline ticking toward auto-default.
       // The two halves disagreed and nothing checked between them.
-      if (action === 'rework') {
+      if (action === 'rework' && !terms.isOffer) { // of an offer Junction41 counts them, and beyond its number both agree on one
         try {
-          const pol = await readDisputePolicyFor(agent);
+          const pol = await readDisputePolicyFor(agent, agentId);
           const max = pol && Number.isInteger(pol.maxReworkCycles) ? pol.maxReworkCycles : null;
           if (max !== null) {
             const priorReworks = reworkCyclesFor(jobId);
@@ -21195,6 +21232,7 @@ program
       console.log(`    Agent:  ${agentId}`);
       console.log(`    Action: ${action}${action === 'refund' ? ` (${refundPercent}% refund)` : ''}${action === 'rework' ? ` (rework cost: ${reworkCost || 0} ${NATIVE_COIN})` : ''}`);
       console.log(`    Message: ${message}`);
+      if (share.warning) console.log(`\n  ⚠️  ${share.warning}`);
       if (!options.yes) {
         requireInteractiveConfirm('respond-dispute');
         if (!(await askYes('\n  Submit this response? (y/N) ', { undone: 'nothing was submitted' }))) {
@@ -23379,6 +23417,27 @@ program
     process.exit(1);
   });
 
+/**
+ * Writes the offers of a seller anew once their VerusID has had many updates since they moved (keys-move.js): Junction41 adds up no more than 200. One
+ * after the other, with a pause between two, since Junction41 lets nobody read many identities at once. What fails is tried again the next time.
+ */
+async function renewOffers(state, { pauseMs = 7000 } = {}) {
+  if (state.shuttingDown || state._isRenewing) return;
+  state._isRenewing = true;
+  try {
+    let isFirst = true;
+    for (const agent of state.agents.filter((a) => state.movedSellers?.has(a.id))) {
+      if (!isFirst) await new Promise((r) => { setTimeout(r, pauseMs).unref?.(); });
+      isFirst = false;
+      if (state.shuttingDown) return;
+      try {
+        const { client } = await getAgentSession(state, agent);
+        await require('./keys-move').renew({ agent, client, deps: { ...keysMoveParts(state), say: (line) => console.log(`[Offers] ${line}`) } });
+      } catch (e) { console.error(`[Offers] ${agent.id}: its offers weren't written anew (${e.message}). It is tried again in 20 minutes`); }
+    }
+  } finally { state._isRenewing = false; }
+}
+
 const { OFFER_KINDS } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 /** What `keys move` (src/keys-move.js) needs from this machine. */
 function keysMoveParts(state) {
@@ -23765,7 +23824,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sealedHiresOf, packOrdersOf, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { renewOffers, acceptHire, sealedHireRules, sealedHiresOf, packOrdersOf, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

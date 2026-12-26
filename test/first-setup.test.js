@@ -24,6 +24,7 @@ for (const form of ['before', 'new']) {
     assert.equal(run.out.match(/starting money/gi).length, 1, run.out);
     assert.match(run.out, /Setup Complete/);
     assert.match(run.out, /already registered|already listed/);
+    assert.equal(run.out.match(/Buyers read now: "Money back: the seller promises none\. [^"]+" To promise more: j41-dispatcher keys move agent-1, once, and then j41-dispatcher offer set agent-1 <offer> --refund-percent <n>/g)?.length, 1, run.out);
     assert.deepEqual(j41.services.map((s) => s.name), ['Code Review']);
     assert.equal(j41.broadcasts.length, 1);
     // The listing goes under the names that the registration began with, and none under the others.
