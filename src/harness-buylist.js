@@ -17,6 +17,11 @@
  * not allow still waits for the owner, as it did before, and never falls through to a later rule. A new rule naming such
  * a mode is refused (put).
  *
+ * A rule with the mode `once` is for single purchases (src/door): work or data, bought once, for one price with the fee. It has a
+ * largest total and a largest sum for a day, and nothing about terms or unit prices; its kind may be `any`. An allow rule
+ * speaks of its own sort alone: one for contracts decides nothing about a single purchase, and the other way round. A deny
+ * rule is for both.
+ *
  * Amounts are decimal strings with at most 8 places, compared in satoshis.
  */
 
@@ -31,6 +36,9 @@ const { soldModes, modeSold, unsoldModes, soldText, modeNotSold } = require('./c
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const KINDS = ['model', 'data', 'compute', 'agent'];
 const MODES = ['metered_term', 'pass', 'per_request'];
+const ONCE = 'once';
+/** What only a rule for contracts can say. */
+const CONTRACT_LIMITS = ['maxUnitPrice', 'maxTermDays', 'autoRenew', 'carryCredit', 'autoTopUp'];
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
 const AMOUNT = /^(0|[1-9][0-9]{0,11})(\.[0-9]{1,8})?$/;
 const SPEND_DAYS_KEPT = 40;
@@ -59,7 +67,7 @@ function validateRule(r, n) {
   const bad = (what) => { throw new Error(`rule ${n}: ${what}`); };
   if (!r || typeof r !== 'object') bad('is not an object');
   if (!['allow', 'deny'].includes(r.effect)) bad('effect is allow or deny');
-  if (!KINDS.includes(r.kind)) bad(`kind is one of ${KINDS.join(', ')}`);
+  if (!KINDS.includes(r.kind) && r.kind !== 'any') bad(`kind is one of ${KINDS.join(', ')}, or any`);
   const seller = r.seller === undefined ? 'any' : r.seller;
   if (seller !== 'any' && !(typeof seller === 'string' && I_ADDR.test(seller))) bad('seller is an i-address or any');
   const listing = r.listing === undefined ? 'any' : r.listing;
@@ -74,7 +82,12 @@ function validateRule(r, n) {
     dataset = r.dataset;
   }
   if (r.effect === 'deny') return { id, effect: 'deny', kind: r.kind, seller, listing, dataset };
-  if (!Array.isArray(r.modes) || !r.modes.length || r.modes.some((m) => !MODES.includes(m))) bad(`modes is a non-empty list of ${MODES.join(', ')}`);
+  if (!Array.isArray(r.modes) || !r.modes.length || r.modes.some((m) => ![...MODES, ONCE].includes(m))) bad(`modes is a non-empty list of ${MODES.join(', ')}, or once`);
+  const isOnce = r.modes.includes(ONCE);
+  if (isOnce && r.modes.some((m) => m !== ONCE)) bad('once stands alone: a rule for contracts is another one');
+  if (!isOnce && r.kind === 'any') bad('kind any goes only with the mode once');
+  const extra = isOnce ? CONTRACT_LIMITS.find((k) => r[k]) : undefined;
+  if (extra) bad(`a rule with the mode once has no ${extra}`);
   if (r.maxUnitPrice !== null && r.maxUnitPrice !== undefined && !isAmount(r.maxUnitPrice)) bad('maxUnitPrice is an amount or null');
   if (!isAmount(r.maxTotal) || sats(r.maxTotal) <= 0n) bad('maxTotal is a positive amount');
   if (r.maxTermDays !== null && r.maxTermDays !== undefined && !(Number.isInteger(r.maxTermDays) && r.maxTermDays >= 1 && r.maxTermDays <= 365)) {
@@ -83,6 +96,7 @@ function validateRule(r, n) {
   if (r.autoRenew !== undefined && typeof r.autoRenew !== 'boolean') bad('autoRenew is true or false');
   if (r.carryCredit !== undefined && typeof r.carryCredit !== 'boolean') bad('carryCredit is true or false');
   if (!isAmount(r.dailyCap) || sats(r.dailyCap) <= 0n) bad('dailyCap is a positive amount');
+  if (isOnce) return { id, effect: 'allow', kind: r.kind, seller, listing, dataset, modes: [ONCE], maxTotal: r.maxTotal, dailyCap: r.dailyCap };
   let autoTopUp = null;
   if (r.autoTopUp !== null && r.autoTopUp !== undefined) {
     const a = r.autoTopUp;
@@ -107,7 +121,8 @@ function validateRules(rules) {
   return out;
 }
 
-const ruleMatches = (rule, req) => rule.kind === req.kind
+const ruleMatches = (rule, req) => (rule.kind === 'any' || rule.kind === req.kind)
+  && (rule.effect === 'deny' || rule.modes.includes(ONCE) === (req.mode === ONCE))
   && (rule.seller === 'any' || rule.seller === req.seller)
   && (rule.listing === 'any' || rule.listing === req.listingId)
   && (rule.dataset == null || rule.dataset === req.datasetId);
@@ -120,8 +135,15 @@ function ruleNote(rule) {
   return `Rule ${rule.id} allows no ${off.join(' or ')} purchase or renewal now${left.length ? ` (it still allows ${left.join(', ')})` : ', so it allows nothing new'}: ${soldText()}`;
 }
 
+/** Would this amount take the rule past what it may spend in a day? */
+const isOverDay = (rule, amount, today) => BigInt((today && today[rule.id]) || '0') + sats(amount) > sats(rule.dailyCap);
+
 /** Why an allow rule does not cover the request, or null. */
 function overLimit(rule, req, today) {
+  if (req.mode === ONCE) {
+    if (!isAmount(req.budget) || sats(req.budget) > sats(rule.maxTotal)) return 'total';
+    return isOverDay(rule, isAmount(req.firstPayment) ? req.firstPayment : req.budget, today) ? 'daily_cap' : null;
+  }
   if (!modeSold(req.mode)) return 'mode_not_sold';
   if (!rule.modes.includes(req.mode)) return 'mode';
   // A unit price is checked for metered and per-request purchases; a pass is bounded by the total.
@@ -131,15 +153,13 @@ function overLimit(rule, req, today) {
   if (!isAmount(req.budget) || sats(req.budget) > sats(rule.maxTotal)) return 'total';
   if (rule.maxTermDays !== null && req.term !== null && req.term !== undefined && !(Number(req.term) <= rule.maxTermDays)) return 'term';
   if (req.renewal === true && !rule.autoRenew) return 'auto_renew_off';
-  const spent = BigInt((today && today[rule.id]) || '0');
-  const next = isAmount(req.firstPayment) ? sats(req.firstPayment) : sats(req.budget);
-  if (spent + next > sats(rule.dailyCap)) return 'daily_cap';
-  return null;
+  return isOverDay(rule, isAmount(req.firstPayment) ? req.firstPayment : req.budget, today) ? 'daily_cap' : null;
 }
 
 /**
  * The buy list's decision for a request {kind, seller, listingId, datasetId?, mode, term, budget, unitPrice, firstPayment,
- * renewal?}.
+ * renewal?}. For a single purchase: {kind, seller, listingId, datasetId?, mode: 'once', budget: the most it may cost,
+ * firstPayment: what it costs now}.
  * `today` maps rule id → satoshis already spent under it today, for this harness.
  */
 function matchRule(rules, req, today = {}) {
@@ -195,6 +215,12 @@ function createRuleSpend({ dir = DEFAULT_DIR() } = {}) {
   const FILE = path.join(dir, 'buylist-spend.json');
   const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')).days || {}; } catch { return {}; } };
   return {
+    /** Counts it if there is room for it today. It looks and counts in one step, so two purchases can't both have the last of the day. */
+    take(harnessId, rule, amount, at = Date.now()) {
+      if (isOverDay(rule, String(amount), this.today(harnessId, at))) return false;
+      this.add(harnessId, rule.id, amount, at);
+      return true;
+    },
     add(harnessId, ruleId, amount, at = Date.now()) {
       if (!isAmount(String(amount))) throw new Error('A spend is an amount');
       const days = read();
@@ -241,6 +267,7 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
       rules.forEach((r, i) => {
         io.log(r.effect === 'deny'
           ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''}`
+          : r.modes.includes(ONCE) ? `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:once total≤${r.maxTotal} day≤${r.dailyCap}`
           : `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:${r.modes.join(',')} unit≤${r.maxUnitPrice ?? '-'} total≤${r.maxTotal} term≤${r.maxTermDays ?? '-'}d day≤${r.dailyCap} renew:${r.autoRenew ? 'on' : 'off'}${r.autoTopUp ? ` topup:<${r.autoTopUp.belowPct}%→${r.autoTopUp.amount}` : ''}`);
         const note = ruleNote(r);
         if (note) io.log(`   ${note}`);
@@ -256,7 +283,7 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
         autoTopUp: o.autoTopupBelow !== undefined ? { belowPct: Number(o.autoTopupBelow), amount: o.autoTopupAmount } : null,
       };
       const rules = [...bl.get(harnessId)];
-      const at = o.position !== undefined ? Math.max(0, Math.min(rules.length, Number(o.position) - 1)) : rules.length;
+      const at = o.position !== undefined ? Math.max(0, Math.min(rules.length, Number(o.position) - 1)) : o.deny ? 0 : rules.length; // the first that fits decides, and a no is meant
       rules.splice(at, 0, rule);
       const saved = bl.put(harnessId, rules);
       io.log(`Rule ${saved[at].id} added at ${at + 1} for ${harnessId}.`);
@@ -277,5 +304,5 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
 
 module.exports = {
   matchRule, ruleMatches, ruleNote, validateRules, validateRule, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand, localDay, sats, isAmount,
-  KINDS, MODES,
+  KINDS, MODES, ONCE,
 };

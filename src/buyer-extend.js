@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid } = require('./hire-pay');
+const { permitFor } = require('./signer/permits');
 const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
@@ -356,11 +357,14 @@ async function runBuyerExtend({
 
   try {
     const outputs = extensionOutputs(job, amt);
+    let by = 'typed';
     if (autonomous) {
       const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attemptsOn: (e) => attemptsOf(notesDir, e.id) });
       if (denied) return refuse(denied.code, `${sentence(denied.message)} Extension ${ext.id} is approved, but not paid. The same command later pays it, and asks for no second one.`, ext, { retryable: denied.retryable });
+      by = 'gate';
     }
-    const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, mayPayTwice, send: (onBuilt, more) => send(outputs, onBuilt, more) });
+    const takeBack = permitFor(agent, { by, outputs });
+    const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, mayPayTwice, send: (onBuilt, more) => send(outputs, onBuilt, more) }).finally(takeBack);
     if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable, ...(sent.recorded === undefined ? {} : { recorded: sent.recorded }) });
     const done = paidResult(ext, outputs, sent.txid, sent.resumed ? { resumed: true } : {});
     if (wait && typeof waitUnlink === 'function') {

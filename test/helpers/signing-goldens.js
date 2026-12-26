@@ -178,7 +178,7 @@ async function makePayment(kind, args) {
   const run = kind.startsWith('fee tank sweep') ? executeFeeSweep : executeSend;
   const result = await run({
     ...args, rAddress: GOLDEN_ADDRESS,
-    key: keyOf({ wif: goldenWif() }, { buildPayment: (p) => { params = p; return key.buildPayment(p); } }),
+    key: keyOf({ wif: goldenWif() }, { permit: key.permit, buildPayment: (p) => { params = p; return key.buildPayment(p); } }),
     broadcast: async (hex) => { rawhex = hex; return { txid: utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).getId() }; },
   });
   return { params, rawhex, txid: result.txid };

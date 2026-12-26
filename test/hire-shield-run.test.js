@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { outputScriptFor } = require('../src/shield-live');
 const { shieldedPayLine, MINER_FEE_SATS } = require('../src/hire-shield');
-const { prepareShieldedHire, shieldedParts } = require('../src/hire-shield-run');
+const { prepareShieldedHire, buildPreparedHire, shieldedParts } = require('../src/hire-shield-run');
+const { createPermits } = require('../src/signer/permits');
 
 const TAG = '00112233445566778899aabbccddeeff';
 const SELLER = 'RFzAZGqmJRwYQz3Y7FwYJVD5mnNGZXRDY6';
@@ -111,4 +112,28 @@ test('no covering note is refused', () => {
     notes: [{ txid: '22'.repeat(32), outputIndex: 0, valueSats: 1_000, height: 1 }],
   }));
   assert.deepEqual(result, { ok: false, code: 'NOTE_TOO_SMALL' });
+});
+
+test('a payment from the private address needs a permit too, and is the payment that the permit is for', async () => {
+  const { plan, note } = prepareShieldedHire(input());
+  const outputs = [{ address: SELLER, amount: 0.05 }, { address: FEE, amount: 0.0025 }];
+  const permits = createPermits(() => []);
+  let proved = 0;
+  const build = (over = {}) => buildPreparedHire({
+    seedHex: 'cd'.repeat(32), plan, note, outputs, networkName: 'verustest', changeAddress: 'zs1testchange', usePermit: permits.use,
+    buildSpend: async () => { proved += 1; throw new Error('the proof failed'); }, ...over,
+  });
+  await assert.rejects(build(), { code: 'NO_PERMIT' });
+  permits.note({ by: 'gate', outputs });
+  const [seller, fee, mark] = plan.transparentOutputs;
+  for (const [why, over] of [
+    ['another amount', { plan: { ...plan, transparentOutputs: [{ ...seller, valueSats: seller.valueSats + 1n }, fee, mark] } }],
+    ['another receiver', { plan: { ...plan, transparentOutputs: [{ ...seller, scriptHex: fee.scriptHex }, fee, mark] } }],
+    ['one more receiver', { plan: { ...plan, transparentOutputs: [seller, fee, { ...mark, valueSats: 1n }] } }],
+    ['the change goes to somebody else', { changeAddress: 'zs1mine' }],
+  ]) await assert.rejects(build(over), { code: 'NO_PERMIT' }, why);
+  assert.equal(proved, 0);
+  await assert.rejects(build(), /the proof failed/);
+  await assert.rejects(build(), /the proof failed/, 'what couldn\'t be built left its permit');
+  assert.equal(proved, 2);
 });

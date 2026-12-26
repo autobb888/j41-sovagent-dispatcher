@@ -9,6 +9,7 @@ const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, b
 const { isSealedSale } = require('../job-payment');
 const { isTxid } = require('../money-outcome');
 const { payeeOf } = require('../seller-address');
+const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { end, ending, isUnwatched } = require('./ending');
 const { sumOf, whyOver } = require('./max-total');
@@ -22,7 +23,7 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
   const autonomous = isUnwatched(options);
   const { ok, code, message, ...more } = await paySale({
     client, keys, buyerId: buyerAgentId, agentDir: path.join(tools.agentsDir, buyerAgentId), network: tools.network, jobId, say,
-    send: (outputs, onBuilt, how) => agent.sendMultiPayment(outputs, { onBuilt, ...how }),
+    send: (outputs, onBuilt, how) => agent.sendMultiPayment(outputs, { onBuilt, ...how }), permit: (p) => permitFor(agent, p),
     checker: tools.keyCheckerFor(client),
     parts: (job, amount) => tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => tools.resolveWalletPending(client, buyerAgentId, tools.loadWalletPending(buyerAgentId)),
@@ -146,7 +147,9 @@ async function pay({ at, tools, buyerAgentId, jobId, options, say, ask, warn = (
   } catch (e) {
     fail('PAY_ADDRESS_MISMATCH', e.message || String(e), { jobId: job.id });
   }
-  if (autonomous) {
+  let takeBack = () => {};
+  if (!autonomous) takeBack = permitFor(agent, { by: 'typed', outputs });
+  else {
     const sellerId = job.sellerVerusId || job.seller;
     let payInfo = null;
     try { payInfo = await agent.client.getAgentPaymentAddress(sellerId); }
@@ -161,6 +164,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, say, ask, warn = (
       kind: 'payment', expectedRecipients: expected,
     });
     if (!g.allowed) fail('SPEND_DENIED', g.reason, { jobId: job.id, retryable: !!g.retryable });
+    takeBack = permitFor(agent, { by: 'gate', outputs });
   }
   let sent;
   try {
@@ -177,7 +181,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, say, ask, warn = (
     });
   } catch (e) {
     fail('PAY_FAILED', `Nothing was sent: ${e.message || e}`, { jobId: job.id });
-  }
+  } finally { takeBack(); }
   if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid, recorded: sent.recorded, ...(sent.retryable ? { retryable: true } : {}) });
   const { txid } = sent;
   say(sent.resumed ? fromBefore(txid)

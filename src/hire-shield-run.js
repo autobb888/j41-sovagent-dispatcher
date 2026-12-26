@@ -116,16 +116,32 @@ function notesFor(notes, { dir, jobId }) {
   return same.length ? same : notes;
 }
 
-/** Proves the spend, and gives the signed transaction: {txid, rawhex, expiryHeight}. Nothing has left by then. */
-async function buildPreparedHire({ buildSpend, seedHex, plan, note }) {
-  const { hex: rawhex, expiryHeight } = await buildSpend({ plan, note }) || {};
-  if (typeof rawhex !== 'string' || !rawhex) {
-    const error = new Error('The shielded spend did not produce a transaction.');
-    error.code = 'SHIELD_SPEND';
-    throw error;
-  }
-  assertHexOmitsSeed(rawhex, seedHex);
-  return { txid: txidOfRawHex(rawhex), rawhex, expiryHeight };
+/** Is this plan the payment to these receivers with these amounts, and does what is left come back to `changeAddress`? */
+function isPlanOf(plan, { outputs, networkName, changeAddress }) {
+  const [paid, rest] = [plan.transparentOutputs.slice(0, outputs.length), plan.transparentOutputs.slice(outputs.length)];
+  return paid.length === outputs.length
+    && outputs.every(({ address, amount }, i) => paid[i].scriptHex === outputScriptFor(address, networkName) && Number(paid[i].valueSats) === satsFromCoins(amount))
+    && rest.every((out) => Number(out.valueSats) === 0) // the job's mark
+    && (plan.shieldedOutputs || []).every((out) => out.address === changeAddress);
+}
+
+/**
+ * Proves the spend, and gives the signed transaction: {txid, rawhex, expiryHeight}. Nothing has left by then. As with every payment
+ * it needs a permit for `outputs` (signer/permits.js, `usePermit`), and the plan has to be the payment that it is for.
+ */
+async function buildPreparedHire({ buildSpend, seedHex, plan, note, usePermit, outputs, networkName, changeAddress }) {
+  if (!isPlanOf(plan, { outputs, networkName, changeAddress })) throw Object.assign(new Error('This payment isn\'t the one that was allowed. Nothing was signed.'), { code: 'NO_PERMIT' });
+  const giveBack = usePermit(outputs);
+  try {
+    const { hex: rawhex, expiryHeight } = await buildSpend({ plan, note }) || {};
+    if (typeof rawhex !== 'string' || !rawhex) {
+      const error = new Error('The shielded spend did not produce a transaction.');
+      error.code = 'SHIELD_SPEND';
+      throw error;
+    }
+    assertHexOmitsSeed(rawhex, seedHex);
+    return { txid: txidOfRawHex(rawhex), rawhex, expiryHeight };
+  } catch (e) { giveBack(); throw e; }
 }
 
 /**

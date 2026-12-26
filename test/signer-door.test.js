@@ -94,7 +94,7 @@ test('a handle shows no key', async (t) => {
     buildMultiPayment: g.readSdkGoldens().transactions.find((x) => x.kind === 'multi from R').params, buildIdentityUpdate: g.identityParams(g.readGoldens().identities[0].args),
     requestAccess: { sellerVerusId: ID, ephPub: Buffer.from(secp256k1.getPublicKey(g.EPHEMERAL_KEY, true)) }, mintAccess: { request: g.readGoldens().access.request, payload: g.readGoldens().access.payload },
   };
-  assert.deepEqual([...Object.keys(uses), 'signShieldedInputs'].sort(), Object.keys(bad).filter((k) => typeof Object.getOwnPropertyDescriptor(bad, k).value === 'function').sort());
+  assert.deepEqual([...Object.keys(uses), 'signShieldedInputs', 'permit', 'usePermit'].sort(), Object.keys(bad).filter((k) => typeof Object.getOwnPropertyDescriptor(bad, k).value === 'function').sort());
   for (const [name, arg] of Object.entries(uses)) {
     let promise;
     assert.doesNotThrow(() => { promise = bad[name](arg); }, name);

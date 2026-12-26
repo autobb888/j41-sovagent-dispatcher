@@ -4,9 +4,11 @@
  * signing functions.
  *
  * A key handle is the SDK's KeyHolder (address, publicKey, signMessage, signDatahash, buildPayment, buildMultiPayment,
- * buildIdentityUpdate) with the sovagent's names and three more functions. Plain data goes in and comes out, each answer is
+ * buildIdentityUpdate) with the sovagent's names and a few more functions. Plain data goes in and comes out, each answer is
  * a promise, and no answer, error or print holds the key. Making one decodes nothing: a key that can't be read shows at the
  * first use.
+ *
+ * A payment to somebody else is built only with a permit (permits.js).
  */
 const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-holder.js');
 // Asked for at each call, never copied: tests listen on these modules.
@@ -16,6 +18,7 @@ const { generateKeypair } = require('../keygen');
 const { namesToWrite } = require('../key-names');
 const saplingSign = require('../sapling-sign');
 const { toIAddress } = require('../verus-primitives');
+const { createPermits } = require('./permits');
 
 /** Which identity a write goes to, when only the name is saved: Verus makes the i-address out of the name. */
 const addressOfName = (identity, network) => (identity ? toIAddress(identity, network === 'verus' ? 'VRSC' : 'VRSCTEST') : undefined);
@@ -27,10 +30,22 @@ const addressOfName = (identity, network) => (identity ? toIAddress(identity, ne
  * @returns {object} the key handle, frozen
  */
 function lightKey({ id, wif, network, iAddress, identity, newNames = async () => false }) {
-  const handle = Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(localKeyHolder(wif, network))), {
+  const holder = localKeyHolder(wif, network);
+  const permits = createPermits(() => [holder.address, iAddress]);
+  const permitted = (outputs, build) => async (p) => {
+    const giveBack = permits.use(outputs(p), p.changeAddress);
+    try { return await build(p); } catch (e) { giveBack(); throw e; }
+  };
+  const handle = Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(holder)), {
     id,
     iAddress,
     identity,
+    /** Notes that this one payment may be built: {by, outputs: [{address, amount}]}. The answer takes it back if it wasn't used. */
+    permit: (p) => permits.note(p),
+    /** Uses up a permit for a payment that another key signs: one from a private address of this sovagent. */
+    usePermit: (outputs) => permits.use(outputs),
+    buildPayment: permitted((p) => [{ address: p.toAddress, amount: p.amount }], holder.buildPayment),
+    buildMultiPayment: permitted((p) => p.outputs, holder.buildMultiPayment),
     /** The guarded builder: it refuses an update that would change what the write doesn't own, or another identity of this key. */
     buildIdentityUpdate: async (p) => identityUpdate.buildIdentityUpdateTx({
       ...p, iAddress: p.iAddress ?? iAddress ?? addressOfName(identity, network), wif, network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form,

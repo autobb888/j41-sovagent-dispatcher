@@ -10,6 +10,7 @@ const { payJobOnce, resumeJobPayment } = require('../hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('../older-payments');
 const { sellerTyped, payeeOf, keepSeller, shownIdentity } = require('../seller-address');
 const { spellAnswers } = require('../job-id');
+const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { textOption } = require('../text-option');
 const { untrusted } = require('../untrusted');
@@ -400,7 +401,9 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       // limits (1000 VRSC a payment, 3 for a job, so many in an hour) aren't for a person who reads the price and says yes.
       const autonomous = isUnwatched(options);
       assertPaysJobAddress(outputs, job);
-      if (autonomous) {
+      let takeBack = () => {};
+      if (!autonomous) takeBack = permitFor(agent, { by: 'typed', outputs });
+      else {
         // expectedRecipients comes from Junction41's lookups of the seller, and from what the Verus node said, never from job.payment.address.
         // Deriving the expected set from the value under test is what makes the existing
         // kind:'payment' check a tautology (2026-09-01 review, S6). Resolving independently
@@ -433,6 +436,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         if (!g.allowed) {
           fail('SPEND_DENIED', `Job ${job.id} is created, but not paid. ${g.reason.replace(/\.?$/, '.')} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id, retryable: !!g.retryable });
         }
+        takeBack = permitFor(agent, { by: 'gate', outputs });
       }
 
       let paid;
@@ -448,7 +452,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         });
       } catch (e) {
         fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${e.message || e}. Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
-      }
+      } finally { takeBack(); }
       if (!paid.ok) {
         const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;
         fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });

@@ -5,6 +5,9 @@
 **Buying**
 
 - `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
+- **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for exactly these receivers and amounts, once.
+- `max_sends_per_hour` is counted for refunds and for payments apart.
+- **A buy list can speak of single purchases:** `buylist add <harness-id> --kind any --modes once --max-total 5 --daily-cap 20` lets a program buy work and data, at most 5 for one and 20 a day. `buylist add --deny` puts its rule on top.
 
 ## 2.42.1 (2026-12-26)
 

@@ -75,7 +75,7 @@ const DEFAULTS = Object.freeze({
   refund_limits: {
     max_sends_per_job: 3,        // a refund is normally once; >1 means something retried
     max_value_multiplier: 1.1,   // total refunded per job vs the job price
-    max_sends_per_hour: 10,      // fleet-wide; a pause, not a refusal — see attemptPendingRefund
+    max_sends_per_hour: 10,      // of refunds, and as many payments beside them; fleet-wide; a pause, not a refusal — see attemptPendingRefund
     cooldown_ms: 30000,          // between two sends for the SAME job
   },
   // P6 — external-send approval mode. "always" (the default and today's behaviour)

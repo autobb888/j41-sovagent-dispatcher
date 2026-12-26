@@ -21,6 +21,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { sats, localDay, ruleNote } = require('./harness-buylist');
+const { sendsOf } = require('./spend-policy');
 const { feeOf, unknownPayments, unreportedPayments } = require('./access-contract-buyer');
 const { unconfirmedWith, lastAnswered } = require('./harness-approvals');
 const { unconfirmedSince, behindBy, CLOSE_AFTER_S } = require('./access-contract-seller');
@@ -241,8 +242,7 @@ function spendSummary({ approvals, fleet, history, limits, suspended, contractMa
     byRule: Object.fromEntries(Object.entries(x.byRule).map(([k, v]) => [k, amount(v)])),
   });
   const LIM = limits();
-  const recent = (H.global || []).filter((r) => r.timestamp > t - 3_600_000).length; // as the gate counts its hour
-  const recentSends = recent;
+  const recent = sendsOf(H, 'payment').filter((r) => r.timestamp > t - 3_600_000).length; // as the gate counts its hour
   return {
     today: out(today),
     month: out(thisMonth),
@@ -255,7 +255,7 @@ function spendSummary({ approvals, fleet, history, limits, suspended, contractMa
         return { harnessId: r.harnessId, ruleId: r.ruleId, cap: amount(cap), spentToday: amount(spent), left: amount(cap > spent ? cap - spent : 0n) };
       }),
       monthly: null,
-      hourly: { limit: LIM.maxSendsPerHour, left: Math.max(0, LIM.maxSendsPerHour - recentSends) },
+      hourly: { limit: LIM.maxSendsPerHour, left: Math.max(0, LIM.maxSendsPerHour - recent) },
     },
     gate: {
       suspended: suspended(),

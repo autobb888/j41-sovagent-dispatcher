@@ -165,13 +165,16 @@ function payNow(o, job) {
       return await payJobOnce({
         ...parts, again: o.payAgain, mayPayTwice: o.mayPayTwice, force: o.force,
         askPlatform: async () => (await openJob(o)).payment.txid,
-        send: (onBuilt, more) => {
+        send: async (onBuilt, more) => {
           const [{ address, amount }] = found.outputs;
           // The ledger counts a payment that may have gone out; the one that replaces it needs room beside it.
           const gate = o.gate?.({ jobId: job.id, toAddress: address, amount, jobPrice: amount * (1 + attemptsOf(parts.dir, job.id)), kind: 'payment', expectedRecipients: found.recipients });
           if (gate && !gate.allowed) throw no('SPEND_DENIED', gate.reason, 'Nothing was paid.');
           // First the payment's own note, so that there is one for every purchase that says `paying`.
-          return o.send(found.outputs, (...built) => { onBuilt(...built); save(o, { ...o.state, step: 'paying', signedFor: o.signedFor }); }, more);
+          const takeBack = o.permit({ by: gate ? 'gate' : 'typed', outputs: found.outputs });
+          try {
+            return await o.send(found.outputs, (...built) => { onBuilt(...built); save(o, { ...o.state, step: 'paying', signedFor: o.signedFor }); }, more);
+          } finally { takeBack(); }
         },
       });
     } catch (e) {
@@ -324,6 +327,7 @@ const waitsUntil = ({ state, payBy, start }) => Date.parse(payBy) + (start < Dat
  * @param {{checkIdentity: Function}} o.checker - createKeyChecker
  * @param {(job: object, amount: number) => object} o.parts - jobPaymentParts of cli.js
  * @param {(outputs: object[], onBuilt: Function, more: object) => Promise<string>} o.send
+ * @param {(permit: object) => Function} o.permit - permitFor (signer/permits.js) with the session that pays
  * @param {() => Promise<void>} o.freeWallet - looks whether the wallet's last payment has arrived
  * @param {Function|null} o.gate - gateExternalSend, where nobody watches
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there, or they have agreed already

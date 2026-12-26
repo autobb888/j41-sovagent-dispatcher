@@ -20,11 +20,15 @@ async function assertHandleGives(keyFor) {
     const datahashHex = crypto.createHash('sha256').update(text, 'utf8').digest('hex');
     assert.equal(await key.signDatahash({ signerIAddress: args.seller, datahashHex, blockHeight: args.blockHeight }), signature, kind);
   }
+  const permit = (k, p) => k.permit({ by: 'typed', outputs: p.outputs ?? [{ address: p.toAddress, amount: p.amount }] });
   for (const { kind, params: { network, ...params }, rawhex, txid } of sdk.transactions) {
-    const built = await keyFor(network)[kind.startsWith('multi') ? 'buildMultiPayment' : 'buildPayment'](params);
+    const paying = keyFor(network);
+    permit(paying, params);
+    const built = await paying[kind.startsWith('multi') ? 'buildMultiPayment' : 'buildPayment'](params);
     assert.deepEqual(sent(built, network), [rawhex, txid], kind);
   }
   for (const { kind, params, rawhex, txid } of ours.payments) {
+    permit(key, params);
     assert.deepEqual(sent(await key.buildPayment(params)), [rawhex, txid], kind);
   }
   for (const { kind, args, rawhex } of ours.identities) {

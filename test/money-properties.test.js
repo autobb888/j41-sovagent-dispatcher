@@ -226,7 +226,7 @@ test('property: executeSend NEVER signs or broadcasts a non-R-address input', as
     const utxos = Array.from({ length: 1 + Math.floor(r() * 4) }, () => randomUtxo(r));
     let built = false, cast = false;
     const res = await executeSend({
-      key: keyOf({ wif: 'W' }, { buildPayment: async () => { built = true; return { rawhex: 'aa' }; } }),
+      key: keyOf({ wif: 'W' }, { permit: () => () => {}, buildPayment: async () => { built = true; return { rawhex: 'aa' }; } }),
       broadcast: async () => { cast = true; return { txid: 'x' }; },
       rAddress: R,
       toAddress: pick(r, [R, 'RDest', null]),
@@ -247,7 +247,7 @@ test('property: executeFeeSweep NEVER signs or broadcasts an R-address input', a
     const utxos = Array.from({ length: 1 + Math.floor(r() * 4) }, () => randomUtxo(r));
     let built = false, cast = false;
     await executeFeeSweep({
-      key: keyOf({ wif: 'W' }, { buildPayment: async () => { built = true; return { rawhex: 'aa' }; } }),
+      key: keyOf({ wif: 'W' }, { permit: () => () => {}, buildPayment: async () => { built = true; return { rawhex: 'aa' }; } }),
       broadcast: async () => { cast = true; return { txid: 'x' }; },
       rAddress: R,
       sweepableUtxos: utxos, amountSats: pick(r, [1, 100000, NaN]),

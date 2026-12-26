@@ -126,6 +126,7 @@ const {
   isPendingBlocked,
   txConfirmations,
 } = require('./wallet.js');
+const { permitFor } = require('./signer/permits');
 
 /**
  * Single prefix for every "this agent cannot pay fees" alert, shared by the
@@ -10525,12 +10526,16 @@ program
         kind: 'payment', expectedRecipients: [payee.address], whoAsks: `j41-dispatcher pay ${agentId} ${job.id} pays from the wallet and asks you`,
       });
       if (!g.allowed) finish({ ok: false, code: 'SPEND_DENIED', message: g.reason, retryable: g.retryable });
+      const { transparentOutputs: [labour, fee] } = prepared.plan;
+      const outputs = [{ address: sellerAddress, amount: Number(labour.valueSats) / 1e8 }, { address: qr.feePayment.address, amount: Number(fee.valueSats) / 1e8 }];
+      const takeBack = keys.key.permit({ by: 'gate', outputs });
       let built;
       try {
         built = await buildPreparedHire({
           seedHex: stored.seedHex,
           plan: prepared.plan,
           note: prepared.note,
+          outputs, networkName: network, changeAddress: local.changeAddress, usePermit: keys.key.usePermit,
           buildSpend: () => proveHireSpend({
             seedHex: stored.seedHex,
             paramsDir,
@@ -10540,12 +10545,8 @@ program
           }),
         });
         payee.keep();
-      } catch (e) { parts.unsent(); throw e; } // from here on payJobOnce says whether something left
-      const { transparentOutputs: [labour, fee] } = prepared.plan;
-      ended(await payJobOnce({
-        ...parts, again: Boolean(earlier), fromNote: noteId(prepared.note), send: sendBuilt(built, broadcast),
-        outputs: [{ address: sellerAddress, amount: Number(labour.valueSats) / 1e8 }, { address: qr.feePayment.address, amount: Number(fee.valueSats) / 1e8 }],
-      }));
+      } catch (e) { parts.unsent(); throw e; } finally { takeBack(); } // from here on payJobOnce says whether something left
+      ended(await payJobOnce({ ...parts, again: Boolean(earlier), fromNote: noteId(prepared.note), send: sendBuilt(built, broadcast), outputs }));
     } catch (error) {
       const code = (error && error.code) || 'SHIELDED_HIRE_FAILED';
       finish({ ok: false, code, message: error && error.message ? error.message : '' });
@@ -13564,6 +13565,12 @@ async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
   return true;
 }
 
+/** Sends a refund that the owner approved and the spend gate let through. */
+async function sendRefund(agent, to, amount) {
+  const takeBack = permitFor(agent, { by: 'gate', outputs: [{ address: to, amount }] });
+  try { return await agent.sendCurrency(to, amount); } finally { takeBack(); }
+}
+
 async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH, opts = {}) {
   const { agentInfoId, orphan, refundAmount, refundPercent } = entry;
   const short = refundKeyShort(jobId);
@@ -13717,7 +13724,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     }
     console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
     hasPlace = false;
-    const sending = Promise.resolve().then(() => agent.sendCurrency(buyerAddress, refundAmount));
+    const sending = sendRefund(agent, buyerAddress, refundAmount);
     const out = sendDeadlineMs
       ? await withDeadline(sending, sendDeadlineMs)
       : await sending.then((value) => ({ state: 'value', value }), (error) => ({ state: 'error', error }));
@@ -17255,7 +17262,9 @@ function agentContractWallet(state, agentInfo) {
   async function send(outputs) {
     const agent = await getAgentSession(state, agentInfo);
     assertContractOutputs(outputs);
-    const txid = await agent.sendMultiPayment(outputs);
+    const takeBack = permitFor(agent, { by: 'gate', outputs }); // access-contract-buyer.js has just asked it
+    let txid;
+    try { txid = await agent.sendMultiPayment(outputs); } finally { takeBack(); }
     // Review I1: the money went out; a failed note of pending change must not turn this into a throw.
     try {
       saveWalletPending(agentInfo.id, { txid, at: Date.now(), kind: 'contract-pay', amount: outputs.reduce((a, o) => a + Number(o.amount), 0) });
@@ -23048,21 +23057,21 @@ program
   .command('buylist [action] [args...]')
   .description('A harness\'s buy list — actions: show <harness-id> (default) | add <harness-id> | remove <harness-id> <rule-id>. '
     + 'The first matching rule decides; no match goes to the approval queue; the spend gate always applies on top.')
-  .option('--kind <kind>', 'add: model | data | compute | agent')
+  .option('--kind <kind>', 'add: model | data | compute | agent, or any (with --modes once, or --deny)')
   .option('--seller <i-address>', 'add: one seller (default any)')
   .option('--listing <id>', 'add: one listing (default any)')
   .option('--dataset <id>', 'add: one dataset (kind data, with --seller; default every dataset of the listing)')
-  .option('--deny', 'add: a deny rule (matches kind, seller and listing)')
-  .option('--modes <list>', `add: allowed modes: ${contractModesHelp}`)
+  .option('--deny', 'add: a deny rule (matches kind, seller and listing); it goes on top')
+  .option('--modes <list>', `add: allowed modes: ${contractModesHelp}; or once, for single purchases of work or data (it needs --max-total and --daily-cap)`)
   .addOption(prepaidOption('--max-unit-price <amount>', 'add: the largest price per unit'))
-  .option('--max-total <amount>', 'add: the largest total per contract, top-ups included')
+  .option('--max-total <amount>', 'add: the most for one purchase with the fee, or for one contract with its top-ups')
   .option('--max-term <days>', 'add: the longest term in days')
   .option('--daily-cap <amount>', 'add: the most this rule may spend in a day (resets at local midnight)')
   .option('--auto-renew', 'add: renew contracts this rule bought')
   .addOption(prepaidOption('--carry-credit', 'add: a renewal carries the unused credit (metered only)'))
   .addOption(prepaidOption('--auto-topup-below <pct>', 'add: top up when the balance is below this percent of deposits (1–50)'))
   .addOption(prepaidOption('--auto-topup-amount <amount>', 'add: the amount of each automatic top-up'))
-  .option('--position <n>', 'add: the rule\'s place in the list (1 = first)')
+  .option('--position <n>', 'add: the rule\'s place in the list (1 = first; default last)')
   .action(async (action, args = [], options) => {
     ensureDirs();
     try {

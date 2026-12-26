@@ -7,7 +7,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const utxolib = require('@bitgo/utxo-lib');
-const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
 const { createKeyChecker, j41Source, rpcChainSource } = require('../../src/access-contract-keycheck');
 const { ownNode } = require('../../src/seller-address');
@@ -16,6 +15,8 @@ const { openSale } = require('../../src/dataset-sale-open');
 const { paySale } = require('../../src/dataset-sale-pay');
 const { planDatasetHire } = require('../../src/dataset-hire');
 const { saleKey } = require('../../src/sale-key');
+const { newAgent } = require('../../src/signer/session');
+const { permitFor } = require('../../src/signer/permits');
 const { keyOf } = require('./key-of');
 const { createWorld, publish, shelve, rowsTo, idOf, sha256, deliverData, deliverBytes, release, sentAgain, NETWORK } = require('./sale-world');
 
@@ -119,7 +120,7 @@ function partsIn(world, client, askPlatform) {
 /** The program that pays, as buy() runs the one that orders. `sent`: what the spend ledger got. */
 async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), askPlatform = () => { throw new Error('a sale has a look of its own'); }, ...over } = {}) {
   const { wif, identity, iAddress } = world.buyer;
-  const agent = new J41Agent({ apiUrl: world.j41.url, wif, identityName: identity, iAddress });
+  const agent = newAgent(keyOf({ wif, identity, iAddress, network: NETWORK }), { apiUrl: world.j41.url });
   await agent.authenticate();
   const { client } = agent;
   client.maxRetries = 1; // the SDK asks again by itself, after real seconds
@@ -132,7 +133,7 @@ async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), as
     client, keys: world.buyer, buyerId: 'buyer-1', agentDir: world.buyerDir, network: NETWORK, jobId, parts, gate: null,
     checker: checkerOf(world, client),
     freeWallet: async () => { if (world.j41.network.txs.has(stamps.load()?.txid)) stamps.clear(); },
-    send: (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }),
+    send: (outputs, onBuilt, more) => agent.sendMultiPayment(outputs, { onBuilt, ...more }), permit: (p) => permitFor(agent, p),
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
     sleep: async (ms) => {
       if (naps.push(ms) > 500) throw new Error('it waits for ever');

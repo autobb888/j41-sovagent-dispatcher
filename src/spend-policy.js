@@ -227,8 +227,9 @@ function dispatcherRateLimits() {
  *   outage suspension) from "this will never pass without operator action"
  *   (per-job cap, value ceiling). Callers must not drop a retryable refund.
  *   `setting`: what the limit is called in [refund_limits], if it is a number of payments.
+ *   `kind`: refunds and payments each have an hour of their own, of the same size.
  */
-function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), contract = false) {
+function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), contract = false, kind = 'refund') {
   // effectiveLimits() clamps the configured limits to the compiled hard ceilings
   // (P2) — this is the single place the value-multiplier / per-job / hourly caps
   // are enforced, so clamping here is what closes the config-widen gap.
@@ -282,7 +283,7 @@ function checkDispatcherRateLimit(jobId, amount, jobPrice, now = Date.now(), con
 
   const oneHourAgo = now - 3_600_000;
   // The place that this payment holds already (reserveSend) isn't another one's.
-  const recentGlobal = H.global.filter(r => r.timestamp > oneHourAgo && r.reserved !== jobId);
+  const recentGlobal = sendsOf(H, kind).filter(r => r.timestamp > oneHourAgo && r.reserved !== jobId);
   if (recentGlobal.length >= LIM.maxSendsPerHour) {
     return { allowed: false, retryable: true, reason: `Hourly global limit (${LIM.maxSendsPerHour})`, setting: 'max_sends_per_hour' };
   }
@@ -311,6 +312,8 @@ function historyFor(H, jobId) {
 
 /** What the list says of a payment: a refund is money that goes back to a buyer, and all else is bought. */
 const recordKind = (kind) => (kind === 'refund' ? 'refund' : 'payment');
+/** The sends that count for this kind's hour. An older version didn't write down which it was: such a one counts in both. */
+const sendsOf = (H, kind) => (H.global || []).filter((r) => !r.kind || r.kind === recordKind(kind));
 
 /** A payment went out. `jobId`: its limiter key. */
 function recordDispatcherSend(jobId, amount, now = Date.now(), kind = undefined) {
@@ -655,7 +658,7 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
     const priceForLimit = kind === 'deposit'
       ? depositScopedJobPrice(amtNum, jobPrice, depositAlreadySent(limiterKey))
       : jobPrice;
-    askLimits = () => checkDispatcherRateLimit(limiterKey, amtNum, contract ? Number(jobPrice) : priceForLimit, now, contract);
+    askLimits = () => checkDispatcherRateLimit(limiterKey, amtNum, contract ? Number(jobPrice) : priceForLimit, now, contract, kind);
     const rl = askLimits();
     if (!rl.allowed) { _rateCheckField(checks, rl.reason); return withWayOut(kind, whoAsks, rl, finish(false, rl.retryable, rl.reason)); }
     checks.suspension = 'pass';
@@ -734,7 +737,7 @@ module.exports = {
   addActiveJobToAllowlist, removeActiveJobFromAllowlist, addToRefundAllowlist,
   // send-history + rate limiter
   SEND_HISTORY_PATH, loadSendHistory, sendHistoryReadable, saveSendHistory, withSendHistoryLock, foldSendRecords,
-  dispatcherRateLimits, effectiveLimits, checkDispatcherRateLimit, recordDispatcherSend,
+  dispatcherRateLimits, effectiveLimits, sendsOf, checkDispatcherRateLimit, recordDispatcherSend,
   _resetDispatcherRateLimit,
   // kill switch
   FINANCIAL_SUSPENDED_PATH, isFinanciallySuspended, setFinancialSuspended,

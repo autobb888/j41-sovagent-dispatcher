@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { keyOf } = require('./helpers/key-of');
+const { goldenWif } = require('./helpers/signing-goldens');
 
 const {
   parseVrscAmount,
@@ -418,7 +419,7 @@ test('parseVrscAmount feeds planFleetSend without a float in between', () => {
 // ---------------------------------------------------------------------------
 
 /** A key whose builder is this function. */
-const keyThat = (buildPayment) => keyOf({ wif: 'W' }, { buildPayment: async (p) => ({ rawhex: buildPayment(p) }) });
+const keyThat = (buildPayment) => keyOf({ wif: goldenWif() }, { buildPayment: async (p) => ({ rawhex: buildPayment(p) }) });
 const okBuild = () => 'aa00ff';
 const okBroadcast = async () => ({ txid: 'sent-txid' });
 const baseSend = () => ({

@@ -17,6 +17,7 @@ const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { isVerusAddr, loadSellerRecipientSet } = require('./hire');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
+const { permitFor } = require('./signer/permits');
 const { whyNotThisPrice } = require('./rework-price');
 
 // Junction41's share, 5 %. Used only when the job does not say.
@@ -255,12 +256,15 @@ async function runBuyerPayRework({
   }
   if (payee) payee.keep();
   try { if (freeWallet) await freeWallet(); } catch (e) { return thrown(e, id, 'Nothing was sent: '); }
+  let by = 'typed';
   if (autonomous) { // the last thing before the payment: a yes takes one of the hour's places
     const g = await gateRework({ client, job, amount: plan.total, gate: gateExternalSend, attempts: attemptsOf(notesDir, id) });
     if (!g.ok) return refuse(g, id);
+    by = 'gate';
   }
   try {
-    const sent = await payJobOnce({ ...partsOf(id, { ...plan, legs }), again: payAgain, mayPayTwice, send: (onBuilt, more) => send(plan.outputs, onBuilt, more) });
+    const takeBack = permitFor(agent, { by, outputs: plan.outputs });
+    const sent = await payJobOnce({ ...partsOf(id, { ...plan, legs }), again: payAgain, mayPayTwice, send: (onBuilt, more) => send(plan.outputs, onBuilt, more) }).finally(takeBack);
     return sent.ok ? paid(id, { ...plan, legs }, sent) : refuse(sent, id);
   } catch (e) { return thrown(e, id, 'Nothing was sent: '); }
 }

@@ -35,7 +35,7 @@ test('every pay path checks its outputs immediately before sendMultiPayment: the
   const kinds = sites.map((at) => {
     const window = cli.slice(Math.max(0, at - 500), at);
     if (/assertPaysJobAddress\(outputs, job\)/.test(window)) return 'job';
-    if (/assertContractOutputs\(outputs\);\s*const txid = await agent\.sendMultiPayment\(outputs\)$/.test(window + 'agent.sendMultiPayment(outputs)')) return 'contract';
+    if (/assertContractOutputs\(outputs\);\s*const takeBack = permitFor\(agent, \{ by: 'gate', outputs \}\);.*\s*let txid;\s*try \{ txid = await $/.test(window)) return 'contract';
     if (/await paySale\(\{[^}]*send: \(outputs, onBuilt, how\) => $/.test(window)) return 'sale'; // checkInvoice: test/dataset-sale-pay.test.js
     return 'unchecked';
   });

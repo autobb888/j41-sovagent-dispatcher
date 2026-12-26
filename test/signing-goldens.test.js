@@ -23,7 +23,7 @@ test('the stored signatures hold', async () => {
   for (const { kind, args, signed } of goldens.shieldedInputs) assert.deepEqual(await g.makeShielded(args), { ok: true, hex: signed }, kind);
 });
 
-test('a key handle gives the stored bytes, the SDK\'s and ours', () => assertHandleGives((network) => keyOf({ wif: g.goldenWif(network), network })));
+test('a key handle gives the stored bytes, the SDK\'s and ours', () => assertHandleGives((network) => keyOf({ wif: g.goldenWif(network), network, iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg' })));
 
 for (const kind of SESSIONS) {
   test(`${kind} is the stored transaction, sent by the real program through its session`, async () => {

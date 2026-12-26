@@ -201,15 +201,72 @@ test('2B Task 5: buylist add takes --dataset and show prints it', async () => {
   await runBuylistCommand('add', ['h1'], { kind: 'data', seller: SELLER, listing: 'svc-data', dataset: 'orchard', modes: 'metered_term', maxTotal: '10', dailyCap: '5' }, io, o);
   await runBuylistCommand('add', ['h1'], { kind: 'data', seller: SELLER, dataset: 'pears', deny: true }, io, o);
   await runBuylistCommand('add', ['h1'], { kind: 'model', modes: 'pass', maxTotal: '10', dailyCap: '5' }, io, o);
-  assert.deepEqual(createBuyLists(o).get('h1').map((r) => [r.effect, r.dataset]), [['allow', 'orchard'], ['deny', 'pears'], ['allow', null]]);
+  assert.deepEqual(createBuyLists(o).get('h1').map((r) => [r.effect, r.dataset]), [['deny', 'pears'], ['allow', 'orchard'], ['allow', null]], 'a deny rule goes on top');
   out.length = 0;
   await runBuylistCommand('show', ['h1'], {}, io, o);
-  assert.match(out[0], /allow data seller:\S+ listing:svc-data dataset:orchard modes:/);
-  assert.match(out[1], /deny data seller:\S+ listing:any dataset:pears$/);
+  assert.match(out[1], /allow data seller:\S+ listing:svc-data dataset:orchard modes:/);
+  assert.match(out[0], /deny data seller:\S+ listing:any dataset:pears$/);
   assert.doesNotMatch(out[2], /dataset/);
   await assert.rejects(runBuylistCommand('add', ['h1'], { kind: 'data', dataset: 'orchard', modes: 'pass', maxTotal: '1', dailyCap: '1' }, io, o), /seller/);
   // The command line declares the option (commander refuses an undeclared one).
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   const block = cli.slice(cli.indexOf(".command('buylist [action] [args...]')"), cli.indexOf('.action(', cli.indexOf(".command('buylist [action] [args...]')")));
   assert.match(block, /\.option\('--dataset <id>'/);
+});
+
+// ── one purchase: mode `once` ──
+
+const THIRD = 'iThirdxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
+const once = (over = {}) => ({ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '20', ...over });
+const purchase = (over = {}) => ({ kind: 'agent', seller: SELLER, listingId: 'svc-1', mode: 'once', budget: '5', firstPayment: '2.1', ...over });
+
+test('a rule for single purchases: any kind, at most this for one, at most that a day', () => {
+  const [rule] = validateRules([once({ id: 'r1' })]);
+  assert.deepEqual(rule, { id: 'r1', effect: 'allow', kind: 'any', seller: 'any', listing: 'any', dataset: null, modes: ['once'], maxTotal: '5', dailyCap: '20' });
+  const says = (req, today) => { const m = matchRule([rule], req, today); return [m.decision, m.reason]; };
+  assert.deepEqual(says(purchase()), ['allow', undefined]);
+  assert.deepEqual(says(purchase({ kind: 'data', datasetId: 'apples' })), ['allow', undefined]);
+  assert.deepEqual(says(purchase({ budget: '5.00000001' })), ['queue', 'total']);
+  assert.deepEqual(says(purchase(), { r1: '1790000000' }), ['allow', undefined]);
+  assert.deepEqual(says(purchase(), { r1: '1790000001' }), ['queue', 'daily_cap']);
+  assert.deepEqual(says(purchase({ budget: undefined })), ['queue', 'total']);
+});
+
+test('a rule for single purchases says nothing of terms and unit prices, and needs both its limits', () => {
+  for (const [over, why] of [[{ maxTotal: undefined }, /maxTotal/], [{ dailyCap: undefined }, /dailyCap/], [{ modes: ['once', 'pass'] }, /once/], [{ maxUnitPrice: '1' }, /once.*maxUnitPrice/], [{ maxTermDays: 3 }, /once.*maxTermDays/],
+    [{ autoRenew: true }, /once.*autoRenew/], [{ carryCredit: true }, /once.*carryCredit/], [{ autoTopUp: { belowPct: 10, amount: '1' } }, /once.*autoTopUp/], [{ modes: ['pass'] }, /any/]]) {
+    assert.throws(() => validateRules([once(over)]), why, JSON.stringify(over));
+  }
+});
+
+test('a rule for contracts decides nothing about a single purchase, and the other way round; a denied seller is denied for both', () => {
+  const contracts = allow({ id: 'c', kind: 'data' });
+  const single = once({ id: 'o', kind: 'data' });
+  assert.equal(matchRule(validateRules([contracts, single]), purchase({ kind: 'data', datasetId: 'apples' })).rule.id, 'o');
+  assert.equal(matchRule(validateRules([single, contracts]), req({ kind: 'data' })).rule.id, 'c');
+  assert.equal(matchRule(validateRules([contracts]), purchase({ kind: 'data' })).reason, 'no_rule');
+  for (const one of [purchase(), req()]) assert.equal(matchRule(validateRules([deny({ kind: 'any', seller: SELLER }), single, contracts]), one).decision, 'deny');
+});
+
+test('the CLI: a rule for single purchases, and a deny rule goes on top', async () => {
+  const dir = fresh();
+  const said = [];
+  const io = { log: (l) => said.push(l) };
+  await runBuylistCommand('add', ['h_1'], { kind: 'any', modes: 'once', maxTotal: '5', dailyCap: '20' }, io, { dir });
+  await runBuylistCommand('add', ['h_1'], { kind: 'any', seller: SELLER, deny: true }, io, { dir });
+  await runBuylistCommand('add', ['h_1'], { kind: 'agent', seller: THIRD, deny: true, position: '2' }, io, { dir });
+  assert.deepEqual(createBuyLists({ dir }).get('h_1').map((r) => [r.effect, r.seller]), [['deny', SELLER], ['deny', THIRD], ['allow', 'any']]);
+  said.length = 0;
+  await runBuylistCommand('show', ['h_1'], {}, io, { dir });
+  assert.match(said[2], /^3\. r_\w+ {2}allow any seller:any listing:any modes:once total≤5 day≤20$/);
+});
+
+test('two purchases at once for the last of the day: one of them gets it, and what wasn\'t paid is there again', () => {
+  const spend = createRuleSpend({ dir: fresh() });
+  const [rule] = validateRules([once({ id: 'r1', dailyCap: '3' })]);
+  assert.deepEqual([spend.take('h_1', rule, '2.1'), spend.take('h_1', rule, '2.1')], [true, false]);
+  assert.equal(spend.today('h_1').r1, '210000000');
+  spend.giveBack('h_1', 'r1', '2.1');
+  assert.equal(spend.take('h_1', rule, '3'), true);
+  assert.equal(spend.take('h_1', rule, '0.00000001'), false);
 });

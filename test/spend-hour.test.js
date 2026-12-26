@@ -63,6 +63,22 @@ test('a place becomes the payment, or is given back; one program\'s crash costs 
   assert.equal(SP.loadSendHistory().global.length, 9, 'the second try sent nothing, and nobody knows of the first');
 });
 
+test('an hour full of payments leaves refunds their own places, and the other way round; what doesn\'t say which it was counts in both', () => {
+  const of = (n, kind) => Array.from({ length: n }, () => ({ timestamp: Date.now() - 60_000, amount: 1, kind }));
+  const refund = () => SP.checkDispatcherRateLimit('job-r', 1, 1).allowed;
+  const seen = (global) => { SP.saveSendHistory({ perJob: {}, global }); return [ask('job-a', { isOnlyAsked: true }).allowed, refund()]; };
+  assert.deepEqual(seen(of(10, 'payment')), [false, true]);
+  assert.deepEqual(seen(of(10, 'refund')), [true, false]);
+  assert.deepEqual(seen([...of(9, 'payment'), ...of(9, 'refund')]), [true, true]);
+  assert.deepEqual(seen([...of(9, 'payment'), ...of(9, 'refund'), ...of(1)]), [false, false]);
+  assert.deepEqual(seen(of(10)), [false, false]);
+
+  SP.saveSendHistory({ perJob: {}, global: of(10, 'payment') });
+  SP.addToRefundAllowlist(ADDRESS, 'job-r');
+  assert.equal(SP.gateExternalSend({ kind: 'refund', jobId: 'job-r', toAddress: ADDRESS, amount: 1, jobPrice: 1 }).allowed, true);
+  assert.equal(SP.loadSendHistory().global.at(-1).kind, 'refund', 'and it took one of theirs');
+});
+
 test('what is refused, or only asked for, takes no place', () => {
   SP.saveSendHistory(sent(0));
   assert.equal(ask('job-a', { amount: 5000, jobPrice: 5000 }).allowed, false, 'more than one payment may be');
