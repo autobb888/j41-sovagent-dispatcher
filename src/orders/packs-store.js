@@ -71,6 +71,9 @@ function createPacksStore({ dir, now = Date.now }) {
     }
   }
 
+  /** The order that this payment was taken for, or null. */
+  const whosePayment = (txid, sats) => ifThere(() => fs.readFileSync(path.join(dir, 'payments', `${txid}-${sats}`), 'utf8')) || null;
+
   /** Takes away what is long over. */
   function tidy() {
     for (const order of all()) {
@@ -81,7 +84,7 @@ function createPacksStore({ dir, now = Date.now }) {
     }
   }
 
-  return { read, change, all, takePayment, tidy };
+  return { read, change, all, takePayment, whosePayment, tidy };
 }
 
 module.exports = { createPacksStore, KEPT_MS };

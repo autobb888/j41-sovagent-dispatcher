@@ -5,13 +5,14 @@
  *
  *   sign      signs the text that says what is sold and who is paid what, if it is this sovagent's own (pack-offer.js)
  *   ready     the seller's part is there, and the pack can begin. Only then is the buyer asked for Junction41's part
- *   unlock    begins the pack with the buyer's secret (unlock.js). Only Junction41's answer to that is leave to deliver
+ *   unlock    begins the pack with the buyer's secret. Only Junction41's answer to that is leave to deliver
  *   hold      takes a unit for one question, and counts it when an answer came
  *
- * What is used up, over or stopped is written down with a signed note (notes.js), which Junction41 keeps for both sides.
+ * What is used up, over or stopped is written down with a signed note (notes.js), which Junction41 keeps for both sides. What goes back of the
+ * money stands in the list of refunds with all others (refund-check.js).
  */
 const crypto = require('node:crypto');
-const { readPackOffer } = require('@junction41/sovagent-sdk/dist/packs/index.js');
+const { readPackOffer, readPackUsed } = require('@junction41/sovagent-sdk/dist/packs/index.js');
 const { currencies, junction41: RULES } = require('../rules/defaults.json');
 const { coinOf } = require('../signed-order');
 const { HireError } = require('../sealed-hires/errors');
@@ -20,6 +21,7 @@ const { createNotes } = require('./notes');
 const { PAY_MS, checkOffer, isStillSold } = require('./pack-offer');
 const { depthFor, seePayment } = require('./payment');
 const { createPacksStore } = require('./packs-store');
+const { shareOf } = require('./share');
 
 /** How long Junction41's word that packs are on, or off, holds here. */
 const ON_KEPT_MS = 5 * 60_000;
@@ -239,6 +241,34 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
     };
   }
 
+  // ── the end, before its time ──────────────────────────────────────────────
+
+  /**
+   * What ending this pack now would mean, for the seller to say yes to: { order, isBegun, left, comesBack }, `comesBack` in satoshis by the listing's
+   * words. A pack that began while this program couldn't write that down is taken over from Junction41.
+   */
+  async function atStop(agent, code) {
+    let order = await signedOne(agent, code);
+    if (!order.startedAt) {
+      const theirs = await (await client(agent)).getOrder(code);
+      if (theirs.state === 'active') order = store.change(code, (is) => (is.startedAt ? undefined : { ...is, secretHash: theirs.unlockHash, startedAt: Date.parse(theirs.startedAt), endsAt: Date.parse(theirs.endsAt), used: Math.max(is.used, theirs.used?.used ?? 0), state: 'open' }));
+    }
+    const left = order.units - order.used;
+    return { order, isBegun: Boolean(order.startedAt), left, comesBack: readPackOffer(order.text).stopped === 'unused' ? shareOf(order.sats, order.units, left) : 0n };
+  }
+
+  /** What of this order's money may go back (refund-check.js): its signed text, whether its pack had begun, and what is left of one that the seller ended. */
+  async function refundable(agent, code) {
+    try {
+      const { text, signedAt, startedAt, state, units, used } = await signedOne(agent, code);
+      if (state === 'stopped') return { text, signedAt, hasBegun: true, left: units - used };
+      const theirs = await (await client(agent)).getOrder(code);
+      const note = theirs.used?.state === 'stopped' && await (await signer(agent)).isOwn(theirs.used.text, theirs.used.signature) ? readPackUsed(theirs.used.text) : null;
+      const isEnded = note?.code === code && note.state === 'stopped' && note.units === units;
+      return { text, signedAt, hasBegun: Boolean(startedAt || theirs.startedAt), left: isEnded ? units - note.used : null };
+    } catch (e) { throw orderNo(e); }
+  }
+
   // ── what Junction41 tells ─────────────────────────────────────────────────
 
   function lost(agent, code) {
@@ -303,10 +333,10 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
 
   async function tick() {
     notes.look();
-    if (!await isOn()) return;
     const known = new Set(store.all().map((order) => order.agent));
-    for (const agent of agents()) {
-      if (caughtUp.has(agent.id) || !(known.has(agent.id) || isSoldHere(agent.id))) continue;
+    const due = agents().filter((agent) => !caughtUp.has(agent.id) && (known.has(agent.id) || isSoldHere(agent.id)));
+    if (!due.length || !await isOn()) return;
+    for (const agent of due) {
       try { await catchUp(agent); caughtUp.add(agent.id); } catch (e) { if (orderNo(e).code === 'PACKS_OFF') caughtUp.add(agent.id); }
     }
   }
@@ -333,7 +363,9 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
   }
 
   return {
-    sign, ready, unlock, hold, isRunning, heard, isOn, start, tick, store,
+    sign, ready, unlock, hold, isRunning, heard, isOn, start, tick, store, atStop, refundable,
+    /** Ends a pack that runs, now. true: Junction41 has the note of it. Else it goes out again by itself. */
+    end: async (code) => { notes.end(code, 'stopped'); return notes.send(code); },
     stop() { clearInterval(timer); },
     /** The offer of an order that was signed here, for whoever asks: it holds nothing that Junction41 doesn't show. */
     offerOf: (agent, code) => { const { text, signature } = needed(own(agent, code)); return { text, signature }; },

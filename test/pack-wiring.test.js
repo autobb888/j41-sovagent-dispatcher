@@ -46,7 +46,8 @@ async function dispatcher(t, { features = ['orders.v1'], offer = null } = {}) {
     agents: [agentInfo], capabilities: new Map(), modelGone: new Map(), active: new Map(), seen: new Map(), chainSource: node, events: [],
     emitEvent: (type, data) => state.events.push([type, data]), _testAgentSession: { client: { ...w.client, getIdentityRaw: async () => ({ data: { identity, content } }) } },
   };
-  const orders = packOrdersOf(state, () => true);
+  state.site = { isOnFor: () => true };
+  const orders = packOrdersOf(state);
   t.after(() => orders.stop());
   const hear = (event, orderCode) => handleWebhookEvent(state, 'agent-1', { event, data: { orderCode } });
   return { w, model, state, orders, hear, agentInfo };

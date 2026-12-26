@@ -8978,12 +8978,10 @@ program
       // Contract events that arrive before the front door (a bought contract's engine) is up wait for it, just below the
       // control API: handled now, the buyer's side of them would be lost.
       state.earlyContractEvents = [];
-      const orders = packOrdersOf(state, (...a) => site.isOnFor(...a));
-      const site = require('./site/door').createSiteDoor({ agents: () => state.agents, agentsDir: AGENTS_DIR, settingsOf: loadAgentConfig, servicesOf: (id) => state.capabilities.get(id)?.services ?? [], orders, network: IS_MAINNET ? 'verus' : J41_NETWORK });
+      const site = state.site = require('./site/door').createSiteDoor({ agents: () => state.agents, agentsDir: AGENTS_DIR, settingsOf: loadAgentConfig, servicesOf: (id) => state.capabilities.get(id)?.services ?? [], orders: packOrdersOf(state), network: IS_MAINNET ? 'verus' : J41_NETWORK });
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
       }, proxyContext, { contractLookup, publicUrl: options.webhookUrl, site });
-      orders.start();
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
@@ -9211,6 +9209,7 @@ program
     safeInterval(() => sweepDisputesForRefund(state), 5 * 60 * 1000, 'DisputeSweep');
     // Stranded payments this fleet owes back: filed for owner approval, never sent here.
     safeInterval(() => sweepStrandedRefunds(state), 5 * 60 * 1000, 'StrandedSweep');
+    packOrdersOf(state).start();
 
     // Status report every minute
     setInterval(() => {
@@ -14261,7 +14260,7 @@ async function sweepDisputesForRefund(state) {
 // ── Stranded payments → the approval queue ───────────────────────────────────
 
 const {
-  strandedKey, isStrandedEntry, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
+  strandedKey, isStrandedEntry, orderOfLeg, isUnmatched, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
   settleStrandedReport, clearRefusedStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, isHireLegId, hireEndOf, strandedRefundChatText,
   contractOfLegId, SETTLED_ON_J41,
@@ -14468,7 +14467,7 @@ async function contractRefundHolds(state, agentId, entries, ledgerPath, run = {}
 
 /**
  * For each of one sovagent's refunds: null, or why it is held. The contract refunds are looked at together, as their books are
- * shared; every other one by itself (refund-payee.js).
+ * shared; every other one by itself (refund-payee.js, and orders/refund-check.js for a pack).
  */
 async function refundHolds(state, agent, agentInfo, entries, ledgerPath, { run = {}, seen = {} } = {}) {
   const ofContracts = entries.filter((e) => contractOfLegId(e.legId));
@@ -14483,6 +14482,12 @@ async function refundHolds(state, agent, agentInfo, entries, ledgerPath, { run =
   };
   for (const entry of entries) {
     if (why.has(entry)) continue;
+    if (orderOfLeg(entry.legId)) {
+      why.set(entry, await require('./orders/refund-check').orderRefundHold({
+        dir: DISPATCHER_DIR, source: chainSourceOf(state), orders: packOrdersOf(state), agent: agentInfo, key: strandedKey(entry.legId), entry, jobPaying: run.jobPaying, contractPaying, run, seen,
+      }));
+      continue;
+    }
     why.set(entry, await refundPayeeHold({
       dir: DISPATCHER_DIR, source: chainSourceOf(state), client: agent.client, height: chainHeightBy(agent.client),
       key: entry.legId ? strandedKey(entry.legId) : entry.jobId, entry, own: [agentInfo.address, agentInfo.iAddress].filter(Boolean),
@@ -14782,6 +14787,12 @@ async function sweepStrandedRefunds(state, opts = {}) {
               if (paid.has(key)) { paidKeys.push(leg); continue; }
               if (ledger[key]) continue;
               if (leg.claimId && leg.claimId !== claimId) continue; // another dispatcher of this seller has it
+              if (!leg.payAddress && orderOfLeg(leg.legId)) { // nobody can be read from its payment, and the buyer hasn't said yet to whom it goes
+                const told = (state._strandedNobody ??= new Set());
+                if (!told.has(key)) console.log(`[StrandedSweep] ${agentInfo.id}: ${leg.amount} ${leg.currency || NATIVE_COIN} ${leg.orderCode ? `of order ${leg.orderCode}` : 'that fit no order and no hire'} can't go back yet, as the payment ${leg.txid} doesn't say who made it. It is asked about again by itself.`);
+                told.add(key);
+                continue;
+              }
 
               const claim = await claimStrandedLeg(agent.client, leg.legId, claimId);
               if (!claim.ok) {
@@ -15141,7 +15152,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
     // A stranded entry's id is `stranded:<legId>`: the 10-character column cannot
     // tell two apart, so print the whole id (it is what approve/reject take).
-    if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
+    if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : e.strandedOrder ? `order ${e.strandedOrder}` : orderOfLeg(e.legId) ? `payment ${untrusted(e.strandedTxid, 64)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
     if (e.held) printRefundHold(e.jobId, e.held.reason, '  ');
     if (e.addressChecks) {
       for (const [check, result] of Object.entries(e.addressChecks)) {
@@ -15583,8 +15594,12 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
   // Exclude in-flight entries here too, so `--all` neither attempts them nor reports
   // them as failures — they need the operator to check the chain (`refunds list` says what to do).
   const inflightIds = Object.keys(ledger).filter(id => readRefundInflight(id));
-  const pendingIds = Object.keys(ledger).filter(id => !readRefundInflight(id)
+  const waiting = Object.keys(ledger).filter(id => !readRefundInflight(id)
     && (ledger[id].status === 'pending_approval' || ledger[id].status === 'approved'));
+  // Money that fits nothing may be the seller's own, so it needs a yes by its id.
+  const isLoose = (id) => ledger[id].status === 'pending_approval' && isUnmatched(ledger[id].legId);
+  const pendingIds = waiting.filter((id) => !isLoose(id));
+  if (pendingIds.length < waiting.length) console.log(`[refunds] ${waiting.length - pendingIds.length} payment(s) that fit no order and no hire SKIPPED: approve one by its id if you know that it isn't yours.`);
   const retryCount = pendingIds.filter(id => ledger[id].status === 'approved').length;
   const skippedCount = Object.keys(ledger).filter(id => ledger[id].status === 'needs_review').length;
 
@@ -16309,15 +16324,16 @@ async function openAgentChats(state, agents, { Chat } = {}) {
   }
 }
 
-/** Orders for packs, which visitors of a seller's website make: orders/index.js. `isSoldHere(sovagent, listing)`: is a chat on for it (site/door.js)? */
-function packOrdersOf(state, isSoldHere) {
+/** Orders for packs, which visitors of a seller's website make: orders/index.js. They are sold where a chat is on for that listing (site/door.js). */
+function packOrdersOf(state) {
+  if (state.packOrders) return state.packOrders;
   const { createPublished } = require('./sealed-hires/published');
   const { createPackSigner } = require('./sign-broker');
   const { verifyIdentitySig } = require('./access-contract-keycheck');
   const network = IS_MAINNET ? 'verus' : J41_NETWORK;
   const published = new Map();
   state.packOrders = require('./orders').createOrders({
-    dir: path.join(DISPATCHER_DIR, 'orders'), network, node: () => chainSourceOf(state), agents: () => state.agents, isSoldHere,
+    dir: path.join(DISPATCHER_DIR, 'orders'), network, node: () => chainSourceOf(state), agents: () => state.agents, isSoldHere: (...a) => Boolean(state.site?.isOnFor(...a)),
     client: async (agentInfo) => (await getAgentSession(state, agentInfo)).client,
     signer: async (agentInfo) => {
       const { iAddress, address } = agentInfo;
@@ -17745,7 +17761,7 @@ async function handleWebhookEvent(state, agentId, payload) {
   // A stop begins nothing new. The first poll of the next start finds these.
   if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded', 'job.delivery_check_failed'].includes(event)) return;
 
-  if (String(event).startsWith('order.')) { await state.packOrders?.heard(agentInfo, event, data); return; }
+  if (String(event).startsWith('order.')) { await packOrdersOf(state).heard(agentInfo, event, data); return; }
 
   if (jobId) state._frontDoor?.heard(jobId, event);
   if (await sealedHiresOf(state).heard(agentInfo, event, jobId, data)) return;
