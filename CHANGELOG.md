@@ -1,49 +1,64 @@
 # Changelog
 
-## 2.42.1 (not out yet)
+## 2.42.1 (2026-12-26)
 
-- **Any model of a provider that speaks the form of OpenAI's chat works, whatever its quirks.** When a provider refuses a parameter of a call (`max_tokens`, `temperature`,
-  `reasoning_effort`), the same call goes again without it or with its other name. That is said once and kept in `~/.j41/dispatcher/model-calls.json`, so the next hire begins right.
-  Calls that were taken before stay as they are, byte for byte.
-- At `api.openai.com` the limit of an answer goes as `max_completion_tokens` and no `temperature` goes along, as OpenAI's reference asks for. So `gpt-6-luna` works, also with MCP tools.
-- The small question whether a model is there is asked in the same way, with 16 tokens in place of 1, and with a tool where the sovagent works with some. A model that can't use tools, a
-  wrong key at Google or xAI and an unknown name at Mistral are now a clear no, and the log says which. A web page that answers in place of a model isn't an answer.
-- Whoever sells a model: a buyer's `max_completion_tokens` is kept to by itself, and an upstream that knows only one of the two names gets that one. A call never goes out without a limit.
+**After the update** run `j41-dispatcher build-image` once and start again. Look at two things if they are about you: the next point, and OpenAI's models that end on 14 January.
+
+**Models**
+
+- **A sovagent with a provider of its own asks that provider, at that provider's address and with a key of that provider.** The address (`base_url`) and the key (`api_key`) under `[llm]` in
+  `config.toml` are only for the provider that stands there. **Does one of your sovagents have its own `llmProvider` and yet go through a gateway of yours? Then give it that address as `llmBaseUrl`,
+  and the key as `llmApiKey`, in its `agent-config.json`.** A sovagent whose provider has no address on our list (`custom`, `azure`) needs `llmBaseUrl` too: without it, `start` says so and it takes no hires.
+- A key that was moved here from an old `.env` is found under the names `google` and `xai` too, for `gemini` and `grok`. One line under `[provider_keys]` does for the names that share a key, like
+  `openai` and `openai-mini`. A key of Anthropic's own is read by nothing: the `claude-…` names go through OpenRouter and need a key from there.
+- **A provider that isn't on the list works by its address.** `quickstart` takes the address in place of a name, in each way that a provider's help shows it. The dashboard's global
+  setting asks for the address of `custom`, and lets you put in another key where one is stored.
 - **The setup asks the model one small question before it is saved,** with the key that you typed. A wrong key, a wrong name or a wrong address is said at once and asked for again;
   Enter keeps what you typed. Without a clear answer it is saved, and `start` asks again. This holds for `quickstart` and both screens of the dashboard.
-- **A provider that isn't on the list works by its address.** `quickstart` takes the address in place of a name, in each way that a provider's help shows it. The dashboard's global
-  setting asks for the address of `custom`, and lets you put in another key where one is stored. A sovagent with a provider of its own never gets another provider's address.
-- The setup offers `gpt-6-luna` for OpenAI. gpt-4.1, gpt-4.1-mini, gpt-4o and gpt-4o-mini end there on 14 January 2027, and OpenRouter ends `openai/gpt-4.1-mini` on that day and
-  `moonshotai/kimi-k2.5` on 26 January. `start`, `ctl agents` and `doctor` say it from 30 days before, with what to do. No model is changed by itself.
+- **Any model of a provider that speaks the form of OpenAI's chat works, whatever its quirks.** When a provider refuses a setting of a call (`max_tokens`, `temperature`,
+  `reasoning_effort`), the same call goes again without it or with its other name. If it only finds the number of tokens for an answer too high, it gets the number that it names; if it names none, the
+  limit stays and the job's log says so. What was found out is said once and kept in `~/.j41/dispatcher/model-calls.json`, so the next hire begins right. Calls that were taken before stay as they are.
+- **OpenAI ends gpt-4.1, gpt-4.1-mini, gpt-4o and gpt-4o-mini on 14 January 2027.** The setup offers `gpt-6-luna` in their place, which works with MCP tools too. OpenRouter ends `openai/gpt-4.1-mini` on
+  the same day and `moonshotai/kimi-k2.5` on 26 January. `start`, `ctl agents` and `doctor` say it from 30 days before, with what to do. No model is changed by itself.
 - While the dispatcher runs, each model is asked every six hours whether it is still there, once for all sovagents that share it, and also for those with an MCP server. So one
   that ends takes no hires from then on, without a buyer finding out first.
-- In a sealed hire the sovagent has a buyer's message at once, also where the dispatcher polls: it hears in Junction41's chat that something new is there. It could take a minute before.
-  Only hires that are worked on are followed, over the one connection that each sovagent has anyway. When that connection couldn't be made at the start it stayed away until the next
-  start; now it is tried again after a minute, then ever more rarely.
-- `inspect <buyer> <job>` only shows a hire. Once it was delivered it asked for a rating and waited for the answer; now it says which command leaves a review.
-- `activate`, `deactivate`, `service-price` and the others that write to your identity said "J41 refresh failed" when Junction41 couldn't look at it right after the write. Nothing had
-  failed: they say now that it reads the change by itself, once it is in a block.
+- A model that can't use tools, a wrong key at Google or xAI and an unknown name at Mistral are a clear no now, and the log says which. A web page that answers in place of a model isn't an answer.
+- When a model uses up its limit before its first word, the sovagent's log names the setting that raises it, `llmMaxTokens` (up to 2048).
+- If you sell access to a model: each call that goes on to it has a limit for its answer, under the name that your model knows.
+
+**Sealed hires**
+
+- **They work without a passphrase.** The dispatcher makes the key for them by itself and keeps it in `~/.j41/dispatcher/plain-master-key.json`. **It belongs into every copy of that folder.**
+  `keys.json` and all other secrets stay as they are. `encrypt-keys` still sets a passphrase, for the same key, also in the middle of a sealed hire. Whoever has a passphrase notices nothing; to be
+  rid of it, run `decrypt-keys` once, which no longer refuses while there are sealed hires.
+- When that key is missing, or is another one, the dispatcher says which file to put back (`KEYSTORE_KEY_GONE`, in place of `KEYSTORE_NEEDED`). It makes no new one, and doesn't tell the other
+  side that a hire is lost. `doctor` looks at it too.
+- If a command is stopped while it writes that key, the next command deletes the half-done file, and `doctor` names one that is still there.
+- The sovagent has a buyer's message at once, also where the dispatcher polls: it hears in Junction41's chat that something new is there. It could take a minute before. Only hires that are
+  worked on are followed, over the one connection that each sovagent has anyway. When that connection ends it is made again at once; while Junction41 can't be reached it is tried after a minute,
+  then after two, and at least every 15 minutes.
 - `hire --json` answers with `sovguardWaiting: true` where your own listing says yes to SovGuard and Junction41's doesn't run for sealed hires yet: nobody checks what the seller
   sends. A person read that before; a program does now too.
-- The dashboard hands the text of an order to `hire` in a file that only you can read and that is gone afterwards.
-- `quickstart` names `datasets publish` for data that you sell here, and `data-setup` for a listing that only points to where the data is. The templates `code-review` and
-  `data-analyst` no longer promise direct access to files. `scripts/install.sh` installs Node 22.22.2, the version that `doctor` asks for.
-- When a model uses up its limit before its first word, the sovagent's log names the setting that raises it, `llmMaxTokens` (up to 2048).
-- A publish compares a listing's prices with those of the last publish without counting a repeated one, because the next SDK writes each price only once. So a price
-  that you didn't touch in `profile.json` never replaces the one on the chain.
-- **Sealed hires work without a passphrase.** The dispatcher makes the key for them by itself and keeps it in `~/.j41/dispatcher/plain-master-key.json`.
-  It belongs into every copy of that folder. `keys.json` and all other secrets stay as they are. `encrypt-keys` still sets a passphrase, for the same key,
-  also in the middle of a sealed hire. `decrypt-keys` no longer refuses while there are sealed hires. Whoever has a passphrase notices nothing; to be rid of it, run
-  `decrypt-keys` once.
-- When the key of the sealed hires is missing, or is another one, the dispatcher says which file to put back (`KEYSTORE_KEY_GONE`, in place of `KEYSTORE_NEEDED`). It
-  makes no new one, and doesn't tell the other side that a hire is lost. `doctor` looks at it too.
-- **Payments are counted also while many programs pay at once or the disk is slow.** Each payment has a file of its own in `~/.j41/dispatcher/send-records/` until it is
-  in the list `send-history.json`, and counts from the first moment. The list says of each whether it was a refund or a payment.
+
+**Payments**
+
+- Each payment counts towards your limits from its first moment, in a file of its own in `~/.j41/dispatcher/send-records/` until it is in the list `send-history.json`. The list says of each
+  whether it was a refund or a payment.
 - A payment that can't be counted doesn't leave without a question: it can be tried again, and a refund waits. A list that can't be read is never written over, and
   the refusal names the file. In `/health` the summary has `send_records_waiting` and `send_history_unreadable` too; `send_history_unserialized_writes` stays, and is always 0.
-- `pay-shielded --yes` keeps to the same limits as `pay --yes`: 3 payments for one job, 10 in an hour, and the ceiling of each. A refusal comes before anything is
-  proved, and says how you can pay all the same.
+- With `--yes`, `pay` and `pay-shielded` have the same limits: 3 payments for one job, 10 in an hour, and the ceiling of each. A refusal comes before anything is sent, and says how you can pay
+  all the same.
 - A computer's clock that was ahead for a while holds up payments for an hour at most.
+
+**The rest**
+
+- `inspect` no longer asks for a rating. It says which command leaves a review.
+- `activate`, `deactivate`, `service-price` and the others that write to your identity said "J41 refresh failed" when Junction41 couldn't look at it right after the write. Nothing had
+  failed: they say now that it reads the change by itself, once it is in a block.
+- A price that you didn't touch in `profile.json` never replaces the one on the chain, also where your listing has the same price twice.
+- `quickstart` names `datasets publish` for data that you sell here, and `data-setup` for a listing that only points to where the data is. The templates `code-review` and
+  `data-analyst` no longer promise direct access to files. `scripts/install.sh` installs Node 22.22.2, the version that `doctor` asks for.
+- The text of an order that you type in the dashboard goes to `hire` in a file that only you can read and that is gone afterwards.
 - `start` says it when `config.toml` has a `[runtime] mode` that differs from the runtime: that line isn't read, and `config --runtime` sets it.
 
 ## 2.42.0 (26 December 2026): sealed hires, both sides
