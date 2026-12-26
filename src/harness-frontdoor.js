@@ -27,9 +27,10 @@ const { doorRoutes, purchaseOf } = require('./door/routes');
  * @param {() => Map} o.sellerRuntimes - the seller contract runtimes, by agent
  * @param {object} [o.buying] - what single purchases need (src/door): {tools, payMore, paymentOnFile, enter, hasNews, identityOf, version}.
  *   Without it there are none
+ * @param {(agentId: string) => boolean} [o.mayBuyAs] - whether a program may buy with this key. The one place where a key is kept out of it
  */
 function createFrontDoor({
-  dir, agentIds, makeEngine, publicClient, sellerRuntimes = () => new Map(), emit = () => {}, now = Date.now, log = (m) => console.log(m), buying = null,
+  dir, agentIds, makeEngine, publicClient, sellerRuntimes = () => new Map(), emit = () => {}, now = Date.now, log = (m) => console.log(m), buying = null, mayBuyAs = () => true,
 }) {
   const opts = dir ? { dir } : {};
   const registry = createHarnessRegistry({ ...opts, now });
@@ -41,7 +42,7 @@ function createFrontDoor({
   function buyerAgentOf(harnessId) {
     let h = null;
     try { h = registry.get(harnessId); } catch { return null; }
-    const ids = agentIds();
+    const ids = agentIds().filter((id) => mayBuyAs(id));
     if (h.buyerAgent) return ids.includes(h.buyerAgent) ? h.buyerAgent : null;
     return ids.length === 1 ? ids[0] : null;
   }
@@ -86,7 +87,7 @@ function createFrontDoor({
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
     ...harnessRoutes({ approvals, fleet, publicClient, idempotency, log, now, ...(door ? { purchaseOf: (entry, listing) => purchaseOf(entry, listing, { kinds: door.kinds(), coin }) } : {}) }),
-    ...(door ? doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, now }) : []),
+    ...(door ? doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, now }) : []),
     events.streamRoute({ harnessOf }),
     ...modelRoutes({ approvals, fleet, now, log }),
   ];

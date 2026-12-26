@@ -81,7 +81,7 @@ function fakeEngine(agentId) {
   return e;
 }
 
-function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(), runtimes = new Map(), clock = { t: T0 } } = {}) {
+function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(), runtimes = new Map(), clock = { t: T0 }, mayBuyAs } = {}) {
   const dir = fs.mkdtempSync(path.join(TEST_HOME, 'fd-'));
   const events = [];
   const fd = createFrontDoor({
@@ -101,6 +101,7 @@ function door({ engines = { 'agent-b': fakeEngine('agent-b') }, svc = listing(),
     emit: (type, data) => events.push({ type, data }),
     now: () => clock.t,
     log: () => {},
+    ...(mayBuyAs ? { mayBuyAs } : {}),
   });
   fd.start();
   return { fd, dir, events, engines, clock, svc };
@@ -235,6 +236,22 @@ test('a buy-list PUT with one bad rule is refused whole', async () => {
     await s.close();
     d.fd.stop();
   }
+});
+
+test('a key that is kept out of buying is never bought with: not by name, and not as the only one', async () => {
+  const kept = door({ mayBuyAs: (id) => id !== 'agent-b' });
+  for (const more of [{ buyerAgent: 'agent-b' }, {}]) {
+    const { harness } = await kept.fd.registry.addHarness({ name: `h${Object.keys(more).length}`, ...more });
+    kept.fd.buylists.put(harness.id, [allowRule()]);
+    assert.deepEqual(await kept.fd.approvals.submit(harness.id, ask()).then((r) => [r.state, r.reason]), ['refused', 'no_buyer_agent']);
+  }
+  const other = door({ engines: { 'agent-b': fakeEngine('agent-b'), 'agent-c': fakeEngine('agent-c') }, mayBuyAs: (id) => id !== 'agent-b' });
+  const { harness } = await other.fd.registry.addHarness({ name: 'solo' });
+  other.fd.buylists.put(harness.id, [allowRule()]);
+  assert.notEqual((await other.fd.approvals.submit(harness.id, ask())).reason, 'no_buyer_agent', 'the only one that may');
+  assert.equal(other.engines['agent-b'].records.length, 0);
+  kept.fd.stop();
+  other.fd.stop();
 });
 
 test('a harness with no buying agent, or one the dispatcher does not run, is refused (nothing bought)', async () => {
