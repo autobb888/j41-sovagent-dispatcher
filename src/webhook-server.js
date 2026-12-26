@@ -229,9 +229,10 @@ async function readBody(req, res, maxBytes = MAX_BODY_SIZE) {
  * @param {(nonce: string) => ({secret: string, serve: Function}|null)} [opts.contractLookup] - who answers a sealed
  *   contract call; it needs no API proxy
  * @param {string} [opts.publicUrl] - where the platform and buyers reach this server (caller-address.js)
+ * @param {{handle: Function}} [opts.site] - the chat on sellers' own websites (site/door.js)
  * @returns {http.Server} The running server
  */
-function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contractLookup = proxyContext?.contractLookup, publicUrl } = {}) {
+function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contractLookup = proxyContext?.contractLookup, publicUrl, site } = {}) {
   // Audit 2026-06-02 L-DISPATCHER-ddos-1: slow-loris hardening. Defaults bound
   // every connection so a low-rate stream of bytes can't pin server resources.
   //   - headersTimeout: how long the server waits for request headers
@@ -262,6 +263,11 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
         agents: agentWebhooks.size,
         proxy: !!proxyContext,
       }));
+      return;
+    }
+
+    if (site && req.url?.startsWith('/j41/site/')) {
+      await site.handle(req, res, { address: callerAddress(req), readBody });
       return;
     }
 

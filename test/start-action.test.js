@@ -20,6 +20,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const { runStart } = require('./helpers/dispatcher-harness');
 
@@ -666,6 +668,28 @@ test('webhook mode starts HTTP plus a 60s pollForJobs; banner is honest', async 
   const after = pollFetchCount(r);
   assert.equal(after - before, 3,
     'webhook mode must fire exactly one pollForJobs at the 60s interval');
+});
+
+test('webhook mode has the chat on a website where the seller turned it on, for a sovagent that runs here', async (t) => {
+  const r = await started({ agents: fleet(1), argv: ['--webhook-url', 'https://example.trycloudflare.com'] });
+  t.after(() => r.teardown());
+  const { site } = r.sideEffects.find((s) => s.call === 'startWebhookServer').args.at(-1);
+  const ask = async (placement) => {
+    const res = { writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); }, once() {} };
+    await site.handle({ method: 'GET', url: `/j41/site/${placement}/state`, headers: {} }, res, { address: '203.0.113.9' });
+    return res;
+  };
+  assert.equal((await ask('shop-0001')).status, 404);
+  const dir = path.join(r.home, '.j41', 'dispatcher');
+  fs.writeFileSync(path.join(dir, 'agents', 'agent-1', 'agent-config.json'), JSON.stringify({ llmProvider: 'custom', llmBaseUrl: 'http://127.0.0.1:1/v1', llmModel: 'made-up-1' }));
+  const place = { state: 'on', listing: 'Apples', origin: 'https://shop.example' };
+  fs.writeFileSync(path.join(dir, 'sites.json'), JSON.stringify({ v: 1, sites: { 'shop-0002': { ...place, agent: 'agent-1' }, 'shop-0003': { ...place, agent: 'agent-9' } } }));
+  r.clock.advance(1_000);
+  r.state.capabilities.set('agent-1', { services: [] });
+  assert.equal((await ask('shop-0002')).status, 404, 'its listings aren\'t read yet');
+  r.state.capabilities.set('agent-1', { services: [{ name: 'Apples' }] });
+  assert.equal((await ask('shop-0002')).body.sovagent, r.state.agents[0].identity);
+  assert.equal((await ask('shop-0003')).status, 404);
 });
 
 test('start warns about a Node version that one crafted JSON text can stop, and starts all the same', async (t) => {

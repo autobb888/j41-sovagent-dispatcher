@@ -293,12 +293,12 @@ class LocalLLMExecutor extends Executor {
 // LLM: OpenAI-compatible API (any provider)
 // ─────────────────────────────────────────
 
-function buildHeaders() {
+function buildHeaders({ customHeaders, apiKey }) {
   const h = { 'Content-Type': 'application/json', 'User-Agent': 'j41-agent/1.0' };
-  if (LLM_CONFIG.customHeaders) Object.assign(h, LLM_CONFIG.customHeaders);
+  if (customHeaders) Object.assign(h, customHeaders);
   // A keyless local endpoint gets no Authorization header — `Bearer ` with an empty
   // key is a malformed credential some servers reject outright.
-  else if (LLM_CONFIG.apiKey) h['Authorization'] = `Bearer ${LLM_CONFIG.apiKey}`;
+  else if (apiKey) h['Authorization'] = `Bearer ${apiKey}`;
   return h;
 }
 
@@ -349,19 +349,25 @@ function labourMaxTokens(env = process.env) {
   return Math.min(Math.floor(n), LABOUR_MAX_TOKENS_CEILING);
 }
 
-async function fetchChatCompletions(payload) {
+/**
+ * One call. A worker asks its own model; the chat on a website (src/site/answer.js) names the model of its sovagent, asks once, has a
+ * `signal` for its time, and is quiet: there, what a provider says to a refusal goes into no log.
+ */
+async function fetchChatCompletions(payload, { llm = LLM_CONFIG, attempts = 3, signal, isQuiet = false } = {}) {
+  const say = isQuiet ? () => {} : log.error;
   const body = JSON.stringify(payload);
   let lastErr = null;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     // A failed attempt drops the agent. The next attempt must open a new one.
     const { fetch: doFetch, dispatcher } = http1Fetch();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CHAT_ABORT_MS);
     if (timer.unref) timer.unref();
+    signal?.addEventListener('abort', () => controller.abort(), { once: true });
     try {
-      const res = await doFetch(`${LLM_CONFIG.baseUrl}/chat/completions`, {
+      const res = await doFetch(`${llm.baseUrl}/chat/completions`, {
         method: 'POST',
-        headers: buildHeaders(),
+        headers: buildHeaders(llm),
         signal: controller.signal,
         dispatcher,
         body,
@@ -370,7 +376,7 @@ async function fetchChatCompletions(payload) {
       if (!res.ok) {
         const err = await res.text();
         lastErr = `${res.status}: ${err.substring(0, 200)}`;
-        log.error('LLM API error', { status: res.status, attempt, error: err.substring(0, 200) });
+        say('LLM API error', { status: res.status, attempt, error: err.substring(0, 200) });
         if (res.status === 429 || res.status >= 500 || res.status === 408) continue;
         return { ok: false, error: lastErr, status: res.status, text: err };
       }
@@ -378,7 +384,7 @@ async function fetchChatCompletions(payload) {
     } catch (e) {
       clearTimeout(timer);
       lastErr = e.cause?.message ? `${e.message} (${e.cause.message})` : e.message; // a refusal of the proxy is only in the cause
-      log.error('LLM call failed', { error: lastErr, attempt });
+      say('LLM call failed', { error: lastErr, attempt });
       if (failedTransport(e)) dropHttp1Agent();
     }
   }

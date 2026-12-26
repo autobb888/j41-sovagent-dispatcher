@@ -86,6 +86,9 @@ const DEFAULTS = Object.freeze({
   spend_policy: { approval: 'always' },
   health: { poll_interval_ms: 60000 },
   webhook: { max_body_bytes: 1048576 },
+  // The chat on a seller's own website (src/site). Which sites have one stands in sites.json, and there is none without it.
+  // answers_at_once: for all sites together. embed_origin: whose page may show the chat there; '' = Junction41's (platform.api_url).
+  site: { answers_at_once: require('./site/page/numbers').answersAtOnce, embed_origin: '' },
   retry: { rate_limit_backoff_multiplier: 3 },
   // Token budget enforcement (WP-D4). vrsc_usd_rate is USD per VRSC, set by
   // the operator (0 = unset). The host stamps the rate + a timestamp into

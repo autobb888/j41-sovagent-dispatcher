@@ -8892,9 +8892,10 @@ program
       // Contract events that arrive before the front door (a bought contract's engine) is up wait for it, just below the
       // control API: handled now, the buyer's side of them would be lost.
       state.earlyContractEvents = [];
+      const site = require('./site/door').createSiteDoor({ agents: () => state.agents, agentsDir: AGENTS_DIR, settingsOf: loadAgentConfig, servicesOf: (id) => state.capabilities.get(id)?.services ?? [] });
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
-      }, proxyContext, { contractLookup, publicUrl: options.webhookUrl });
+      }, proxyContext, { contractLookup, publicUrl: options.webhookUrl, site });
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
