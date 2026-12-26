@@ -116,8 +116,14 @@ test('a listing that changed after it was read isn\'t ordered from: that has a w
   assert.equal(plan.listing.termsHash, listingTermsHash(LISTING));
   s.pass(61_000);
   s.show({ list: [{ ...LISTING, description: 'Without the pictures.' }] });
-  s.j41.lie.answer = ({ path: p, stage }) => (p === '/v1/jobs' && stage === 'before' ? { status: 409, code: 'OFFER_CHANGED' } : null); // Junction41 looks at the chain too
+  let named;
+  s.j41.lie.answer = ({ path: p, stage }) => { // Junction41 looks at the chain too
+    if (p !== '/v1/jobs' || stage !== 'before') return null;
+    named = s.buyer.list().map((h) => s.buyer.open(h.ref).facts().termsHash);
+    return { status: 409, code: 'OFFER_CHANGED' };
+  };
   await assert.rejects(plan.order(), { code: 'OFFER_CHANGED' });
+  assert.deepEqual(named, [plan.listing.termsHash], 'it is for the listing that was shown, never for one that was read since');
   assert.deepEqual(s.buyer.list(), []);
   s.j41.lie.answer = null;
   const { hire } = await s.orders({ requestId: 'r' });
