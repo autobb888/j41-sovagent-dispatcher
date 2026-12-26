@@ -404,7 +404,19 @@ function everyPriceError(entry) {
     const parsed = parsePriceText(priceTextOf(e));
     if (!parsed.ok) return { ...parsed, message: `Service "${entry.name}": ${parsed.message}` };
   }
-  return null;
+  return twoPricesError(entry);
+}
+
+/** Two different prices in one currency: Junction41 doesn't guess which one holds, and takes no hire in it. Data with a catalog is priced there. */
+function twoPricesError(entry) {
+  const { chainPriceIn } = require('./listing-price');
+  const { sameCurrency } = require('./dataset-price');
+  const list = (Array.isArray(entry.pricing) ? entry.pricing : []).filter(isServiceObject);
+  const twice = entry.catalog ? undefined : list.find((e) => chainPriceIn(entry, e.currency).why === 'unclear');
+  if (!twice) return null;
+  const prices = [...new Set(list.filter((e) => sameCurrency(e.currency, twice.currency)).map(priceTextOf))].join(' and ');
+  return fail('SERVICE_PRICES_DIFFER', `Service "${entry.name}" has more than one price in ${twice.currency}: ${prices}. Nobody could hire it. `
+    + 'Nothing was written. In profile.json, give `price` and the same currency in `acceptedCurrencies` the same number.');
 }
 
 function firstPriceRuleError(entry) {

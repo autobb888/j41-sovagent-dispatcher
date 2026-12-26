@@ -573,6 +573,27 @@ test('owner 12-12: the ceiling holds for a secondary-currency price too; 1,000,0
   assert.equal(plan([{ currency: 'VRSCTEST', amount: '1000000' }, { currency: 'USD', amount: '1000000' }]).ok, true);
 });
 
+test('two different prices in one currency are refused before a publish, with both named: Junction41 takes no hire of such a listing', () => {
+  const entry = (pricing) => {
+    const list = JSON.parse(buildAgentContentMultimap(PROFILE, [fileSvc({ name: 'Pricey' })])[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
+    return { ...list[0], pricing };
+  };
+  const plan = (pricing, chain = [], baseline = null) => planPublishWrite(identityData({ services: chain }), {
+    additions: { ...buildAgentContentMultimap(PROFILE, []), [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify([entry(pricing)]))] }, baseline,
+  });
+  // The price changed by hand in profile.json, and the same one in acceptedCurrencies forgotten. The coin has two names.
+  for (const second of ['VRSCTEST', 'VRSC']) {
+    const p = plan([{ currency: 'VRSCTEST', amount: '1' }, { currency: second, amount: '0.5' }]);
+    assert.deepEqual([p.ok, p.code], [false, 'SERVICE_PRICES_DIFFER']);
+    assert.match(p.message, /"Pricey".*1 and 0\.5.*acceptedCurrencies/);
+  }
+  assert.equal(plan([{ currency: 'VRSCTEST', amount: '0.5' }, { currency: 'VRSCTEST', amount: '0.50' }]).ok, true, 'the same price twice is one price');
+  assert.equal(plan([{ currency: 'VRSCTEST', amount: '1' }, { currency: 'USD', amount: '0.5' }]).ok, true, 'each currency has its own');
+  // On the chain already, and the price isn't changed by this publish: it is carried as it is.
+  const two = [{ currency: 'VRSCTEST', amount: '1' }, { currency: 'VRSCTEST', amount: '0.5' }];
+  assert.equal(plan(two, [entry(two)], [entry(two)]).ok, true);
+});
+
 // ── Backend change B: one active listing per name; a publish never writes a clash ──────────────────────────────────
 
 test('a publish that would put two services of one name (without case or outer spaces) on the identity is refused', () => {

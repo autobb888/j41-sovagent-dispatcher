@@ -27,6 +27,8 @@
   either side can show messages of both, or the order, each with the proof of who wrote it. Junction41 and the other side can read those from then
   on, for good; the command says so and asks first. What was shown is checked here with your own keys, and a line whose proof doesn't hold is
   never shown as anybody's. Both sides read of it before a hire. Needs a Junction41 with `jobs.sealed-shown-v1`.
+- A publish refuses a listing with two different prices in one currency (`SERVICE_PRICES_DIFFER`) and names both: Junction41 takes no hire of it.
+  It happens when `price` is changed in `profile.json` and the same currency in `acceptedCurrencies` isn't.
 - A `config.toml` that can't be read is no longer written over by a command that changes a setting: the command stops and says where the mistake is.
 - **New for buyers, in every hire:** `send-back`, `end-session` and `dispute-withdraw`. `hire --request-id <your number>`: the same command
   again makes no second hire and no second payment. Texts can come from a file or from standard input (`--description-file`,
