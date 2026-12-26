@@ -2293,6 +2293,18 @@ async function computeProviderScreen(inquirer, agentId) {
   }
 }
 
+/** Runs `hire` with these answers. The order's text goes along in a file that only this user can read, and that is gone afterwards: a command line can be read by every program here. */
+async function runHire({ buyerId, seller, amount, serviceId, pay, text }, run) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-order-'));
+  try {
+    const file = path.join(dir, 'order.txt');
+    fs.writeFileSync(file, `${text}\n`, { mode: 0o600, flag: 'wx' }); // the last line break is taken off again
+    return await run(['hire', buyerId, seller, '--amount', String(amount), '--description-file', file, '--yes', ...(serviceId ? ['--service', serviceId] : []), ...(pay ? ['--pay'] : [])]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function hireScreen(inquirer) {
   console.clear();
   console.log('\n  ═══ Hire a listing ═══\n');
@@ -2485,11 +2497,8 @@ async function hireScreen(inquirer) {
     default: false,
   }]);
 
-  const args = ['hire', buyerId, listing.id || sellerId, '--amount', String(amount), '--description', String(description), '--yes'];
-  if (serviceId) args.push('--service', serviceId);
-  if (pay) args.push('--pay');
   console.log('');
-  await runDispatcherCli(args);
+  await runHire({ buyerId, seller: listing.id || sellerId, amount, serviceId, pay, text: String(description) }, runDispatcherCli);
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
@@ -4472,5 +4481,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, agentDetailScreen, hireScreen, browseBountiesScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
+  loadKeys, createAgent, agentDetailScreen, hireScreen, runHire, browseBountiesScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
 };

@@ -18,6 +18,7 @@ test('a whole hire with the same commands as today: Junction41 reads no word of 
   const order = put(x, 'order.txt', 'Translate this letter of Marta.\n');
   const { status, out } = await x.run(x.hireArgs(['--description-file', order, '--request-id', 'r-1']));
   assert.deepEqual([status, out.code, out.sealed, out.sovguard, out.requestId, out.paid], [0, 'HIRED', true, { toBuyer: null, toSeller: null, mine: 'off', theirs: 'off' }, 'r-1', false]);
+  assert.equal('sovguardWaiting' in out, false);
   const early = await x.run(['pay', 'one', out.jobId]);
   assert.deepEqual([early.status, early.out.code, early.out.retryable, early.out.sealed, early.out.sovguard, x.broadcasts.length], [1, 'ACCEPT_PENDING', true, true, { toBuyer: null, toSeller: null, mine: 'off' }, 0]);
 

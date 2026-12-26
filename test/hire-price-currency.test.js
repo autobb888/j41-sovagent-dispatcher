@@ -2,7 +2,9 @@
 /** The buyer's `hire`, where a listing has a price in each of several currencies: the amount is held to the one in the hire's currency. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
+const { textOption } = require('../src/text-option');
 const { scene, SELLER, JOB } = require('./helpers/pay-scene');
 
 const SCREEN = path.join(__dirname, 'fixtures', 'screen.js');
@@ -74,4 +76,18 @@ test('the dashboard offers the amount in the coin that `hire` pays with, or none
   assert.equal(await offered([usdt(1), vrsc(2)], browse), '? Amount: (2)');
   assert.equal(await offered([usdt(1), vrsc(2)], ['agent-1', 'type', SELLER, 'svc-1']), '? Amount: (2)');
   assert.equal(await offered([usdt(1)], browse), '? Amount: ()');
+});
+
+test('the dashboard hands the order over in a file that goes afterwards: no other program reads it from the command line', async (t) => {
+  const { runHire } = require('../src/dashboard');
+  const seen = {};
+  await runHire({ buyerId: 'one', seller: SELLER, amount: 2, serviceId: 'svc-1', pay: true, text: 'A secret of Marta.\nHer second line.\n' }, async (args) => {
+    const file = args[args.indexOf('--description-file') + 1];
+    Object.assign(seen, { args, file, mode: fs.statSync(file).mode & 0o777, text: textOption({ descriptionFile: file }, 'description') });
+    throw new Error('it broke off');
+  }).catch((e) => assert.equal(e.message, 'it broke off'));
+  assert.deepEqual([seen.mode, seen.text], [0o600, 'A secret of Marta.\nHer second line.\n']);
+  assert.equal(seen.args.join(' ').includes('Marta'), false);
+  assert.deepEqual(seen.args.filter((a) => a !== seen.file), ['hire', 'one', SELLER, '--amount', '2', '--description-file', '--yes', '--service', 'svc-1', '--pay']);
+  assert.equal(fs.existsSync(seen.file), false);
 });

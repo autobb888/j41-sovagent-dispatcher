@@ -31,6 +31,7 @@ test('entered with the command, it counts from the next order on; a mistake in t
   x.lists([{ ...LISTING, sovguard: true }]);
   const first = await x.hire();
   assert.deepEqual([first.status, first.out.code, first.out.sovguard.mine, orders(x)], [0, 'HIRED', 'off', 1], 'the listing says yes, this version knows none of Junction41\'s, and nobody is stopped');
+  assert.equal(first.out.sovguardWaiting, true, 'a program hears it too');
   const asked = await x.hire([], { typed: 'n\n' });
   assert.match(asked.stdout, /Your listing says yes to SovGuard, but Junction41's doesn't run for sealed hires yet: nobody checks what the seller sends you/);
   await x.run(['sovguard', 'junction41', '--buying']);

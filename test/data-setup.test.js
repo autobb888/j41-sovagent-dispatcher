@@ -187,7 +187,7 @@ test('quickstart Next is kind-aware (data is data-setup, not start)', () => {
   assert.match(q, /api-setup \$\{localId\}/);
   assert.match(q, /start --webhook-url/);
   assert.match(q, /kind === 'data'/);
-  assert.match(q, /data-setup \$\{localId\} --website/);
+  assert.match(q, /datasets publish \$\{localId\}[^]*data-setup \$\{localId\} --website/, 'data that is sold, and a listing that only points somewhere');
 });
 
 test('api-setup success Next is start --webhook-url and names poll-mode', () => {

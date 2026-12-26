@@ -1172,6 +1172,7 @@ module.exports = {
   CHECK_IDS,
   CLOCK_SKEW_MS,
   CANONICALIZE_PIN,
+  NODE_FIXED,
   nodeMajor,
   nodeFix,
   nodeWarning,

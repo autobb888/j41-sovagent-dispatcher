@@ -24,6 +24,9 @@ New on-disk state (a 2.8.x install has none of it, and none is required):
 | `refund-locks/*.inflight.json` | crash-safe refund intent | yes |
 | `seen-jobs.json` | now written atomically | yes — existing files read normally |
 | `master-key.json` | at-rest encryption (opt-in) | yes |
+| `plain-master-key.json` | the key of the sealed hires where there is no passphrase (2.42.1) | only as long as there are no sealed hires: with some, put it back from the backup |
+| `send-records/`, `send-history.json` | what was paid and refunded, for the hourly limits (2.42.1) | yes |
+| `model-calls.json` | which parameters a model's provider doesn't take (2.42.1) | yes — found out again |
 
 New config, all optional:
 
@@ -74,6 +77,7 @@ Testnet is unaffected.
       Unregistered agents must show `—`, **never `0.00000000`**.
 - [ ] If keys were encrypted: `J41_KEYS_PASSPHRASE=… j41-dispatcher wallet` unlocks.
       *(If it does not, stop and restore the backup — do not run `encrypt-keys`.)*
+- [ ] If keys were not encrypted: nothing to do, also for sealed hires. `encrypt-keys` is only for those who want a passphrase
 - [ ] `j41-dispatcher inspect <agent>` on one agent — on-chain identity intact
 - [ ] No new files in `~/.j41/dispatcher/` other than those in the table above
 - [ ] Nothing named `*.corrupt.*` appeared — that means a state file failed to parse

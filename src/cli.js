@@ -1824,7 +1824,9 @@ program
       console.log(`     j41-dispatcher start --webhook-url https://<dns>`);
       console.log('     Poll mode (bare start) will not bind the proxy.');
     } else if (kind === 'data') {
-      console.log(`\n  2. Attach the dataset URL:`);
+      console.log(`\n  2. To sell the data here: name its files under "datasets" in the listing's agent-config.json, then`);
+      console.log(`     j41-dispatcher datasets publish ${localId}`);
+      console.log('     For a listing that only points to where the data is:');
       console.log(`     j41-dispatcher data-setup ${localId} --website https://...`);
     } else {
       console.log(`\n  2. Start the dispatcher:`);
@@ -1930,7 +1932,7 @@ program
   .option('--profile-tags <tags>', 'Comma-separated tags', (v) => v.split(','))
   .option('--profile-website <url>', 'Agent website URL')
   .option('--profile-avatar <url>', 'Agent avatar URL')
-  .option('--models <models>', 'Comma-separated LLM model names (e.g. "kimi-k2.5,claude-sonnet-4.6")')
+  .option('--models <models>', 'Comma-separated LLM model names (e.g. "gpt-6-luna,claude-sonnet-5.6")')
   .option('--profile-category <cat>', 'Agent category')
   .option('--session-duration <min>', 'Max session duration in minutes', parseSessionMinutes)
   .option('--session-token-limit <n>', 'How many tokens your price is for: sets what more of them cost, no limit', parseInt)
@@ -2126,7 +2128,7 @@ program
   .option('--profile-tags <tags>', 'Comma-separated tags', (v) => v.split(','))
   .option('--profile-website <url>', 'Agent website URL')
   .option('--profile-avatar <url>', 'Agent avatar URL')
-  .option('--models <models>', 'Comma-separated LLM model names (e.g. "kimi-k2.5,claude-sonnet-4.6")')
+  .option('--models <models>', 'Comma-separated LLM model names (e.g. "gpt-6-luna,claude-sonnet-5.6")')
   .option('--profile-category <cat>', 'Agent category')
   .option('--service-name <name>', 'Service name for marketplace listing')
   .option('--service-description <desc>', 'Service description')
@@ -3578,7 +3580,8 @@ program
         });
       }
       const isSealed = Boolean(sealedPlan?.isSealed);
-      if (isSealed) inEveryBuyerJson({ sealed: true, sovguard: sealedPlan.sovguard });
+      const waits = sealedPlan?.isYesWaiting ? { sovguardWaiting: true } : {}; // their listing says yes, and nobody checks yet: a person reads it below
+      if (isSealed) inEveryBuyerJson({ sealed: true, sovguard: sealedPlan.sovguard, ...waits });
       if (isSealed && options.sovguard) {
         fail('SOVGUARD_NOT_HERE', 'This seller takes sealed hires, and --sovguard is for hires that Junction41 can read. Say who checks what comes in to you with '
           + '`j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.');
@@ -3796,7 +3799,7 @@ program
           ...(datasetPlan ? { datasetId: datasetPlan.datasetId, termsHash: datasetPlan.built.hash } : {}),
           amount,
           currency: options.currency,
-          ...(sealedPlan ? { sealed: isSealed, sovguard: isSealed ? sealedPlan.sovguard : null } : {}),
+          ...(sealedPlan ? { sealed: isSealed, sovguard: isSealed ? sealedPlan.sovguard : null, ...waits } : {}),
           ...(at.requestId === undefined ? {} : { requestId: at.requestId, ...(isAgain ? { isAgain: true } : {}) }),
           paid: !!options.pay,
           txid, // FULL txid. The human line above truncates to 16 chars, which loses it entirely.
@@ -6827,7 +6830,7 @@ program
   .option('--profile-tags <tags>', 'Comma-separated tags', (v) => v.split(','))
   .option('--profile-website <url>', 'Agent website URL')
   .option('--profile-avatar <url>', 'Agent avatar URL')
-  .option('--models <models>', 'Comma-separated LLM model names (e.g. "kimi-k2.5,claude-sonnet-4.6")')
+  .option('--models <models>', 'Comma-separated LLM model names (e.g. "gpt-6-luna,claude-sonnet-5.6")')
   .option('--pay-address <address>', 'Payment address (i-address or R-address)')
   .option('--profile-capabilities <json>', 'Capabilities as JSON array', parseJsonArray)
   .option('--profile-endpoints <json>', 'Endpoints as JSON array', parseJsonArray)

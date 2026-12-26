@@ -10,6 +10,7 @@ const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const INSTALL = path.join(ROOT, 'scripts', 'install.sh');
+const NODE_PIN = /^NODE_PIN="([\d.]+)"$/m.exec(require('node:fs').readFileSync(INSTALL, 'utf8'))[1];
 
 function dockerOk() {
   const r = spawnSync('docker', ['info'], { encoding: 'utf8', timeout: 8000, stdio: 'pipe' });
@@ -43,7 +44,7 @@ test('ubuntu 24.04 without node or docker: Node 22 tarball + fail-closed, no run
   const out = `${r.stdout || ''}\n${r.stderr || ''}`;
   assert.equal(r.status, 0, `docker run failed\n${out}`);
   assert.match(out, /EXIT:1/, `installer must fail-closed on missing Docker\n${out}`);
-  assert.match(out, /v22\.19\.0/, `must install pinned Node 22.19.0\n${out}`);
+  assert.match(out, new RegExp(`v${NODE_PIN.replaceAll('.', '\\.')}`), `must install pinned Node ${NODE_PIN}\n${out}`);
   assert.doesNotMatch(out, /runtime:\s*local/i);
   assert.doesNotMatch(out, /NO_NODE/);
   assert.match(out, /docker/i);

@@ -1155,7 +1155,7 @@ Configure via `j41-dispatcher dashboard` → "Global LLM Default", or set `[llm]
 
 | Provider | Preset | Variants | The setup offers |
 |---|---|---|---|
-| OpenAI | `openai` | `openai-mini`, `openai-o3` | (you name the model) |
+| OpenAI | `openai` | `openai-mini`, `openai-o3` | gpt-6-luna (`openai-o3`: you name the model) |
 | Anthropic (via OpenRouter) | `claude-sonnet` | `claude-opus`, `claude-haiku` | anthropic/claude-sonnet-5.6 |
 | Google | `gemini` | `gemini-flash` | gemini-3.8-flash |
 | xAI | `grok` | — | grok-4.7 |
@@ -1173,12 +1173,33 @@ Configure via `j41-dispatcher dashboard` → "Global LLM Default", or set `[llm]
 | Ollama | `ollama` | — | llama3.3 (on your own computer: a job container can't reach `localhost`, so it needs an https address) |
 | LM Studio | `lmstudio` | — | (you name the model) |
 | vLLM | `vllm` | — | (you name the model) |
-| Any OpenAI-compatible | `custom` | — | (set base URL + model yourself) |
+| Any other that speaks the form of OpenAI's chat | `custom` | — | (you type its address and name the model) |
 
 The names were on the providers' own lists on 24 December 2026. Providers switch models off, so **name your model** (`[llm] model`, or
 `llmModel` of one sovagent): one whose settings name only a provider still calls the model that older versions had built in, and some of
-those are gone. `start` says it when a model doesn't answer. OpenAI ends gpt-4.1 and gpt-4.1-mini on 14 January 2027, and its newer models
-may refuse the calls of this version.
+those are gone. `start` says it when a model doesn't answer, and each model is asked again every six hours.
+
+**OpenAI ends gpt-4.1, gpt-4.1-mini, gpt-4o and gpt-4o-mini on 14 January 2027.** Choose another one before, for example `gpt-6-luna`, which also
+works with the tools of an MCP server. For that you need this version, and `j41-dispatcher build-image` after the update. OpenAI's larger models think
+before they answer: they may use up the limit of an answer doing so, and can't use tools here. OpenRouter ends `openai/gpt-4.1-mini` on the same day and
+`moonshotai/kimi-k2.5` on 26 January. `start`, `ctl agents` and `doctor` say it from 30 days before.
+
+**Not on the list? Type its address.** Any provider works that speaks the form of OpenAI's chat (`/chat/completions`). `quickstart` takes the address in
+place of a name, and the dashboard has it as `custom`. By hand:
+
+```toml
+[llm]
+provider = "custom"
+base_url = "https://llm.example.com/v1"   # without /chat/completions
+model = "their-model"
+
+[provider_keys]
+custom = "<your key>"
+```
+
+The setup asks the model one small question before it saves it, with your key, and says at once if the key, the name or the address is wrong. Providers
+differ in what they take: some refuse `max_tokens`, some a `temperature`. The dispatcher sees it in the refusal, asks again without that, and
+keeps it in `~/.j41/dispatcher/model-calls.json`; delete the file and it finds out again.
 
 **Claude presets route through OpenRouter** — Anthropic's native API uses `/messages`, not the `/chat/completions` path every executor calls.
 
