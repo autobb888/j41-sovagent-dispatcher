@@ -43,7 +43,7 @@ const ORDER_LATER = ['ORDER_OPEN_ALREADY', 'TOO_MANY_UNPAID_SALES'];
 const PAY_OVER = ['PAY_TOO_LATE', 'PAY_DECLINED'];
 
 /** @param {object} o - as createWork's; also `files` (files.js), `wake(id)` (run.js), and in `tools` `openInTurn`: one after the other, because each may take half a gigabyte of memory */
-function createData({ tools, book, move, files, paymentOnFile, wake, isStuck = () => false, now = Date.now }) {
+function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const throws = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -143,13 +143,13 @@ function createData({ tools, book, move, files, paymentOnFile, wake, isStuck = (
     if (is.ok) { move(p.id, paidNow(p, is.txid)); return {}; }
     const reason = reasonOf(is);
     if (reason === 'limit_of_the_hour') return waits(p, { state: 'paying', reason, cause: is.code }, HOUR_AGAIN_MS);
-    if (is.retryable) return waits(p, { ...((is.txid || reason === 'payment_unknown') && isStuck(p) ? { state: 'needs_owner', reason: 'payment_unknown' } : { state: 'paying', reason: null }), cause: is.code }, AGAIN_MS);
+    if (is.retryable) return waits(p, { state: 'paying', reason: null, cause: is.code }, AGAIN_MS); // where a payment may be out, it isn't
     if (PAY_OVER.includes(is.code)) {
       const { txid } = is; // it came too late, and is owed back
       move(p.id, { ...over('ended', reason === 'error' ? 'expired_unpaid' : reason, is.code), ...(txid ? { paid: paidNow(p, txid).paid, spent: p.offer.total } : {}) });
       return {};
     }
-    return waits(p, { state: 'needs_owner', reason, cause: is.code }, OWNER_AGAIN_MS);
+    return waits(p, { state: 'needs_owner', reason: is.txid ? 'payment_unknown' : reason, cause: is.code }, OWNER_AGAIN_MS);
   }
 
   async function cancel(p) {

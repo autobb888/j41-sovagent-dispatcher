@@ -105,6 +105,27 @@ test('a payment that nobody can say anything about for half an hour is the owner
   assert.deepEqual([x.broadcasts.length, await listed(x, id)], [1, []]);
 });
 
+test('the same for data: a payment that Junction41 doesn\'t take, or that nobody knows of, is told to its owner after half an hour, and is made once', async (t) => {
+  for (const [away, sent] of [['report', 1], ['broadcast', 0]]) {
+    const x = await createDataScene(t);
+    await x.open();
+    x.j41.before = async (what) => (what === away ? { status: 503, code: 'DOWN' } : undefined);
+    const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+    const kept = () => JSON.parse(fs.readFileSync(path.join(x.dir, 'purchases', `${id}.json`), 'utf8'));
+    await x.until(() => x.sent() === sent && kept().state === 'paying' && Boolean(kept().cause), () => JSON.stringify({ ...kept(), offer: null }));
+    assert.deepEqual(await listed(x, id), [], 'it may still go through');
+    await wasLongAgo(x, id, (p) => ({ stuck: { since: ago(31), why: p.cause } }));
+    const p = await x.goesTo(id, 'needs_owner', 'ended', 'refused', 'working');
+    assert.deepEqual([p.state, p.reason], ['needs_owner', 'payment_unknown'], `${away}: ${p.cause}`);
+    assert.equal((await listed(x, id)).length, 1);
+    x.j41.before = async () => {};
+    await x.shut();
+    await x.open();
+    await x.goesTo(id, 'delivered');
+    assert.deepEqual([x.sent(), await listed(x, id)], [1, []], away);
+  }
+});
+
 test('data whose price changes at every order is judged anew after a longer wait each time', async (t) => {
   const x = await createDataScene(t);
   await x.open();

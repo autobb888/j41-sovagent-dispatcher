@@ -156,7 +156,7 @@ function createDoor({
   /** A step of it hasn't got on for a while. */
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
   const work = createWork({ tools, move, payMore, paymentOnFile, saveFiles: files.save, tellMessage, takeMore, isStuck, now });
-  const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), isStuck, now }) ?? null;
+  const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
   const kinds = { agent: work, ...(data ? { data } : {}) };
 
   // ── is it bought? ───────────────────────────────────────────────────────────────────────────────────────────────
