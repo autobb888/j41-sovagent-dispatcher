@@ -22,6 +22,7 @@ const { Executor } = require('./base.js');
 const { resolveLLMConfig, logModel, needsModel } = require('./local-llm.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { plainLines } = require('./greeting');
+const { askInHire } = require('./model-call');
 const { isModelOutageText, NOTHING_CAME } = require('../model-outage');
 
 const MCP_COMMAND = process.env.J41_MCP_COMMAND || '';
@@ -31,6 +32,29 @@ const EXECUTOR_TIMEOUT = parseInt(process.env.J41_EXECUTOR_TIMEOUT || '60000');
 const LLM = resolveLLMConfig();
 const MAX_TOOL_ROUNDS = parseInt(process.env.J41_MCP_MAX_ROUNDS || '10');
 const MAX_CONVERSATION_LOG = parseInt(process.env.MAX_CONVERSATION_LOG || '50');
+
+/** One call to the model. Throws where no answer comes. */
+async function fetchChat(body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), EXECUTOR_TIMEOUT);
+  try {
+    const res = await fetch(`${LLM.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'j41-agent/1.0',
+        ...(LLM.customHeaders || (LLM.apiKey ? { Authorization: `Bearer ${LLM.apiKey}` } : {})),
+      },
+      signal: controller.signal,
+      body: JSON.stringify(body),
+    });
+    clearTimeout(timer);
+    if (res.ok) return { ok: true, status: res.status, data: await res.json() };
+    const text = await res.text();
+    console.error(`[MCP] LLM API error ${res.status}: ${text.substring(0, 200)}`);
+    return { ok: false, status: res.status, text };
+  } finally { clearTimeout(timer); }
+}
 
 class MCPExecutor extends Executor {
   constructor() {
@@ -255,49 +279,21 @@ class MCPExecutor extends Executor {
   }
 
   async _callLLM(messages, tools = this.openaiTools) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), EXECUTOR_TIMEOUT);
-
+    const outage = (error) => console.error(`[LLM-OUTAGE] shipping canned fallback model=${LLM.model} base=${LLM.baseUrl} error=${error}`);
     try {
-      const body = {
-        model: LLM.model,
-        messages,
-        temperature: 0.6,
-        max_tokens: 8192,
-      };
-      if (tools.length > 0) body.tools = tools;
-
-      const headers = {
-        'Content-Type': 'application/json',
-        'User-Agent': 'j41-agent/1.0',
-        ...(LLM.customHeaders || (LLM.apiKey ? { Authorization: `Bearer ${LLM.apiKey}` } : {})),
-      };
-
-      const res = await fetch(`${LLM.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify(body),
-      });
-
-      clearTimeout(timer);
-
-      if (!res.ok) {
-        const err = await res.text();
-        console.error(`[MCP] LLM API error ${res.status}: ${err.substring(0, 200)}`);
-        console.error(`[LLM-OUTAGE] shipping canned fallback model=${LLM.model} base=${LLM.baseUrl} error=${res.status}: ${err.substring(0, 200)}`);
+      const answer = await askInHire(fetchChat, { baseUrl: LLM.baseUrl, model: LLM.model, messages, tools, maxTokens: 8192, temperature: 0.6 });
+      if (!answer.ok) {
+        outage(`${answer.status}: ${answer.text.substring(0, 200)}`);
         return { content: 'I encountered an issue processing your request. Please try again.' };
       }
-
-      const data = await res.json();
+      const { data } = answer;
       // Meter every call — without this the MCP executor was invisible to
       // the token budget (and to the usage record both sides sign over).
       this._trackUsage(data.usage);
       return data.choices?.[0]?.message || { content: NOTHING_CAME };
     } catch (e) {
-      clearTimeout(timer);
       console.error(`[MCP] LLM call failed: ${e.message}`);
-      console.error(`[LLM-OUTAGE] shipping canned fallback model=${LLM.model} base=${LLM.baseUrl} error=${e.message}`);
+      outage(e.message);
       return { content: 'I experienced a temporary issue. Please try again.' };
     }
   }

@@ -19878,6 +19878,10 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
     env.J41_LLM_MAX_TOKENS = String(labourMaxTokens({ J41_LLM_MAX_TOKENS: String(configuredMax) }));
   }
 
+  // What this provider is known not to take, so that the hire's first call is right already.
+  const learned = require('./model-learned.js').learnedOf(baseUrl, model);
+  if (Object.keys(learned).length > 0) env.J41_LLM_CALL = JSON.stringify(learned);
+
   // Also populate the preset-specific env-key (e.g. OPENAI_API_KEY) for
   // executors that look it up by preset.envKey rather than the generic name.
   if (preset && preset.envKey && apiKey) {

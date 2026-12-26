@@ -18,6 +18,7 @@ const log = require('../logger.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { isModelOutageText, NOTHING_CAME, ONE_MOMENT } = require('../model-outage');
 const { ASK, shortGreeting } = require('./greeting');
+const { askInHire } = require('./model-call');
 
 // ── LLM Provider Presets ──
 const LLM_PRESETS = {
@@ -409,7 +410,7 @@ async function fetchChatCompletions(payload) {
         lastErr = `${res.status}: ${err.substring(0, 200)}`;
         log.error('LLM API error', { status: res.status, attempt, error: err.substring(0, 200) });
         if (res.status === 429 || res.status >= 500 || res.status === 408) continue;
-        return { ok: false, error: lastErr };
+        return { ok: false, error: lastErr, status: res.status, text: err };
       }
       return { ok: true, data: await res.json() };
     } catch (e) {
@@ -422,18 +423,16 @@ async function fetchChatCompletions(payload) {
   return { ok: false, error: lastErr };
 }
 
+/** One call to this worker's model. What its provider doesn't take is learned on the way (model-call.js). */
+const askModel = (messages, tools) => askInHire(fetchChatCompletions, { baseUrl: LLM_CONFIG.baseUrl, model: LLM_CONFIG.model, messages, tools, maxTokens: labourMaxTokens(), temperature: 0.6 });
+
 async function callLLM(systemPrompt, messages) {
   const apiMessages = [
     { role: 'system', content: systemPrompt },
     ...messages.map(m => ({ role: m.role, content: m.content })),
   ];
 
-  const fetched = await fetchChatCompletions({
-    model: LLM_CONFIG.model,
-    messages: apiMessages,
-    temperature: 0.6,
-    max_tokens: labourMaxTokens(),
-  });
+  const fetched = await askModel(apiMessages);
 
   if (!fetched.ok) {
     log.error('[LLM-OUTAGE] shipping canned fallback', { model: LLM_CONFIG.model, base: LLM_CONFIG.baseUrl, error: fetched.error });
@@ -467,17 +466,7 @@ async function callLLMWithTools(systemPrompt, messages, tools) {
     }),
   ];
 
-  const body = {
-    model: LLM_CONFIG.model,
-    messages: apiMessages,
-    temperature: 0.6,
-    max_tokens: labourMaxTokens(),
-  };
-  if (tools.length > 0) {
-    body.tools = tools;
-  }
-
-  const fetched = await fetchChatCompletions(body);
+  const fetched = await askModel(apiMessages, tools);
   if (!fetched.ok) {
     log.error('[LLM-OUTAGE] shipping canned fallback', { model: LLM_CONFIG.model, base: LLM_CONFIG.baseUrl, error: fetched.error });
     const aborted = /abort/i.test(fetched.error || '');

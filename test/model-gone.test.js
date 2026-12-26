@@ -15,8 +15,8 @@ const { probeLLM } = require('../src/llm-health.js');
 const { modelVerdict, createModelWatch, RECHECK_GONE_MS } = require('../src/model-check.js');
 const { buildAgents } = require('../src/control.js');
 
-const answer = (status, body = '') => async () => ({ ok: status < 400, status, text: async () => body });
-const verdict = async (fetchImpl) => modelVerdict(await probeLLM({ baseUrl: 'https://m/v1', model: 'x', apiKey: 'k' }, { fetchImpl, timeoutMs: 50 }));
+const answer = (status, body = status === 200 ? '{"choices":[{"message":{"content":"hi"}}]}' : '') => async () => ({ ok: status < 400, status, text: async () => body });
+const verdict = async (fetchImpl, more) => modelVerdict(await probeLLM({ baseUrl: 'https://m/v1', model: 'x', apiKey: 'k', ...more }, { fetchImpl, timeoutMs: 50 }));
 
 test('what is a clear no, and what isn\'t', async () => {
   assert.equal((await verdict(answer(200))).is, 'ok');
@@ -31,6 +31,26 @@ test('what is a clear no, and what isn\'t', async () => {
   assert.match(gone.why, /410/);
   assert.match(gone.why, /end of life/);
   assert.match((await verdict(answer(401))).why, /key/);
+  // In the words of Google, xAI and Mistral, whose pages say 400 for these.
+  for (const said of ['API key not valid. Please pass a valid API key.', 'An incorrect API key was supplied', 'Incorrect API key provided: k. You can obtain one']) {
+    assert.deepEqual([(await verdict(answer(400, said))).is, (await verdict(answer(400, said))).key], ['gone', true], said);
+  }
+  assert.equal((await verdict(answer(400, '{"message":"Invalid model: x","type":"invalid_model","code":"1500"}'))).key, undefined);
+  assert.equal((await verdict(answer(400, '{"message":"Invalid model: x","type":"invalid_request","code":"1500"}'))).is, 'gone');
+});
+
+test('what a model refuses for good is a clear no, in its own words', async () => {
+  const no = (message, param) => answer(400, JSON.stringify({ error: { message, param } }));
+  const tools = await verdict(no('This model does not support tools', null), { tools: true });
+  assert.deepEqual([tools.is, tools.tools], ['gone', true]);
+  assert.match(tools.why, /can't use tools, HTTP 400/);
+  const larger = await verdict(no('Function tools with reasoning_effort are not supported for gpt-6.1-terra in /v1/chat/completions. Please use /v1/responses instead.', 'reasoning_effort'), { tools: true });
+  assert.match(larger.why, /can't use tools/);
+  assert.match((await verdict(answer(404, '{"error":{"message":"No endpoints found that support tool use"}}'), { tools: true })).why, /can't use tools/);
+  const calls = await verdict(no('Invalid input', 'messages'));
+  assert.equal(calls.is, 'gone');
+  assert.match(calls.why, /doesn't take the calls of this version/);
+  assert.equal((await verdict(no('Your balance is used up', null))).is, 'unsure', 'a refusal that names nothing can pass');
 });
 
 function rig(agents = [{ id: 'labour-1' }]) {

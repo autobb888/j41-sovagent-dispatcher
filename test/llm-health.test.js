@@ -31,12 +31,12 @@ test('ok:false on timeout/abort', async () => {
   assert.equal(r.ok, false);
 });
 
-test('sends minimal body (max_tokens:1) to /chat/completions with auth header', async () => {
+test('sends a small body (max_tokens:16) to /chat/completions with auth header', async () => {
   let seenUrl, seenBody, seenHeaders;
   const fetchImpl = async (u, o) => { seenUrl = u; seenBody = JSON.parse(o.body); seenHeaders = o.headers; return { ok: true, status: 200 }; };
   await probeLLM(cfg, { fetchImpl });
   assert.equal(seenUrl, 'https://x/v1/chat/completions');
-  assert.equal(seenBody.max_tokens, 1);
+  assert.equal(seenBody.max_tokens, 16);
   assert.equal(seenBody.model, 'm');
   assert.equal(seenHeaders.Authorization, 'Bearer k');
 });

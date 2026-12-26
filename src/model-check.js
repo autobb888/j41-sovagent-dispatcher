@@ -66,7 +66,10 @@ function modelsWithoutPriceLines(agents, fallbackTokens) {
   ];
 }
 
-const NO_SUCH_MODEL = /model_not_found|model_decommissioned|invalid_model|not a valid model|unknown model|model\b[^\n]{0,120}(not found|not exist|n't exist|no longer (available|supported)|decommissioned|retired|end of life)/i;
+const NO_SUCH_MODEL = /model_not_found|model_decommissioned|invalid.model|not a valid model|unknown model|model\b[^\n]{0,120}(not found|not exist|n't exist|no longer (available|supported)|decommissioned|retired|end of life)/i;
+
+/** Google and xAI answer 400 to a wrong key. */
+const NO_SUCH_KEY = /api.?key[^\n]{0,40}(not valid|invalid|incorrect|expired)|(invalid|incorrect|wrong)[^\n]{0,20}api.?key/i;
 
 /** What one tiny request to the model says: 'ok', 'gone' (a clear no) or 'unsure' (no answer, too many requests, a fault there). */
 function modelVerdict(health) {
@@ -74,9 +77,12 @@ function modelVerdict(health) {
   // eslint-disable-next-line no-control-regex
   const said = String(health.detail || '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 160);
   const why = `${health.status ? `HTTP ${health.status}` : health.error}${said ? `: ${said}` : ''}`;
-  if (health.status === 401 || health.status === 403) return { is: 'gone', key: true, why: `the key was refused, ${why}` };
-  const isNo = health.status === 404 || health.status === 410 || ([400, 422].includes(health.status) && NO_SUCH_MODEL.test(health.detail || ''));
-  return { is: isNo ? 'gone' : 'unsure', why };
+  const isRefusal = [400, 422].includes(health.status);
+  if (health.status === 401 || health.status === 403 || (isRefusal && NO_SUCH_KEY.test(health.detail || ''))) return { is: 'gone', key: true, why: `the key was refused, ${why}` };
+  if (health.refused === 'tools') return { is: 'gone', tools: true, why: `it can't use tools, ${why}` };
+  if (health.status === 404 || health.status === 410 || (isRefusal && NO_SUCH_MODEL.test(health.detail || ''))) return { is: 'gone', why };
+  if (health.refused) return { is: 'gone', why: `it doesn't take the calls of this version, ${why}` };
+  return { is: 'unsure', why };
 }
 
 const RECHECK_GONE_MS = 10 * 60 * 1000;
@@ -140,6 +146,7 @@ function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, p
     await isGone(agentInfo, {
       model: model.model, why: v.why,
       fix: v.key ? 'put in a key that works, in the dashboard (Configure Agent Executor) or under [provider_keys] in config.toml'
+        : v.tools ? 'choose a model that can use tools, in the dashboard (Configure Agent Executor), or llmModel in its agent-config.json'
         : 'choose another model in the dashboard (Configure Agent Executor), or llmModel in its agent-config.json',
     }, !state.modelGone.has(id) || !isSame);
   }

@@ -2,6 +2,14 @@
 
 ## 2.42.1 (not out yet)
 
+- **Any model of a provider that speaks the form of OpenAI's chat works, whatever its quirks.** When a provider refuses a parameter of a call (`max_tokens`, `temperature`,
+  `reasoning_effort`), the same call goes again without it or with its other name. That is said once and kept in `~/.j41/dispatcher/model-calls.json`, so the next hire begins right.
+  Calls that were taken before stay as they are, byte for byte.
+- At `api.openai.com` the limit of an answer goes as `max_completion_tokens` and no `temperature` goes along, as OpenAI's reference asks for. So `gpt-6-luna` works, also with MCP tools.
+- The small question whether a model is there is asked in the same way, with 16 tokens in place of 1, and with a tool where the sovagent works with some. A model that can't use tools, a
+  wrong key at Google or xAI and an unknown name at Mistral are now a clear no, and the log says which. A web page that answers in place of a model isn't an answer.
+- Whoever sells a model: a buyer's `max_completion_tokens` is kept to by itself, and an upstream that knows only one of the two names gets that one. A call never goes out without a limit.
+- When a model uses up its limit before its first word, the sovagent's log names the setting that raises it, `llmMaxTokens` (up to 2048).
 - **Sealed hires work without a passphrase.** The dispatcher makes the key for them by itself and keeps it in `~/.j41/dispatcher/plain-master-key.json`.
   It belongs into every copy of that folder. `keys.json` and all other secrets stay as they are. `encrypt-keys` still sets a passphrase, for the same key,
   also in the middle of a sealed hire. `decrypt-keys` no longer refuses while there are sealed hires. Whoever has a passphrase notices nothing; to be rid of it, run

@@ -46,7 +46,7 @@ const PRICING = [{ model: MODEL, inputTokenRate: 0.000001, outputTokenRate: 0.00
 // --- mock upstream control ---
 let upstream;           // http.Server
 let upstreamPort;       // number
-let upstreamMode;       // 'json' | 'stream-no-usage' | 'stream-with-usage' | 'echo'
+let upstreamMode;       // 'json' | 'stream-no-usage' | 'stream-with-usage' | 'echo', or a function of the body that gives [status, answer]
 let lastUpstreamBody;   // raw body string the upstream received
 
 function startUpstream() {
@@ -56,7 +56,11 @@ function startUpstream() {
       req.on('data', (c) => (body += c));
       req.on('end', () => {
         lastUpstreamBody = body;
-        if (upstreamMode === 'json') {
+        if (typeof upstreamMode === 'function') {
+          const [status, said] = upstreamMode(JSON.parse(body));
+          res.writeHead(status, { 'Content-Type': typeof said === 'string' ? 'text/html' : 'application/json' });
+          res.end(typeof said === 'string' ? said : JSON.stringify(said));
+        } else if (upstreamMode === 'json') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             choices: [{ message: { content: 'hi' } }],
@@ -782,4 +786,127 @@ test('D9: after three upstream timeouts the buyer is cooled off that seller (429
     delete process.env.J41_PROXY_DRAIN_CAP_MS;
     invalidateConfigCache();
   }
+});
+
+// ── the limit's two names ────────────────────────────────────────────────────
+
+const LIMIT_NAMES = ['max_tokens', 'max_completion_tokens'];
+const limitsOf = (body) => Object.fromEntries(LIMIT_NAMES.filter((n) => n in body).map((n) => [n, body[n]]));
+/** A model server that is asked, and what each call told it about the limit. `knows`: the names it takes; the others it refuses, or ignores. */
+function askedFor(knows, { ignores = false } = {}) {
+  const seen = [];
+  upstreamMode = (body) => {
+    seen.push(limitsOf(body));
+    const no = LIMIT_NAMES.find((n) => n in body && !knows.includes(n));
+    if (no && !ignores) return [400, { error: { message: `Unsupported parameter: '${no}' is not supported with this model.`, param: no } }];
+    if (body.stream) return [200, 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"usage":{"prompt_tokens":10,"completion_tokens":20}}\n\n'];
+    return [200, { choices: [{ message: { content: 'hi' } }], usage: { prompt_tokens: 10, completion_tokens: 20 } }];
+  };
+  return seen;
+}
+const learnedFile = path.join(TEST_HOME, '.j41', 'dispatcher', 'model-calls.json');
+
+test('MONEY: every call to a model that a buyer pays for has a limit, whatever name the upstream wants, and the reserve is the same', async () => {
+  const buys = [{}, { max_tokens: 300 }, { max_completion_tokens: 300 }, { max_tokens: 200, max_completion_tokens: 300 }];
+  const bounds = [512, 300, 300, 300];
+  for (const knows of [LIMIT_NAMES, ['max_tokens'], ['max_completion_tokens'], []]) {
+    for (const ignores of [false, true]) {
+      for (const stream of [false, true]) {
+        for (const [i, buyers] of buys.entries()) {
+          inflight._reset();
+          fs.rmSync(learnedFile, { force: true });
+          const agentId = `agent-limit-${knows.length}${knows[0] || ''}-${ignores}-${stream}-${i}`;
+          const key = mintApiKey(agentId, 'iBuyerLimit').key;
+          const paid = calculateCost(PRICING, MODEL, 4000, 2000); // exactly what a call reserved before
+          creditDeposit(agentId, 'iBuyerLimit', paid);
+          const seen = askedFor(knows, { ignores });
+          const r = await runProxy(agentId, key, { model: MODEL, messages: [], temperature: 0.3, ...(stream ? { stream } : {}), ...buyers });
+          await new Promise((go) => { setImmediate(go); });
+          const what = `${agentId}: ${JSON.stringify(seen)}`;
+          for (const limits of seen) assert.ok(Object.values(limits).length > 0 && Object.values(limits).every((n) => n === bounds[i]), what);
+          assert.ok(seen.length <= 2, what);
+          const isAnswered = ignores || knows.length > 0;
+          assert.equal(/"content":"hi"/.test(r.body), isAnswered, `${what} ${r.body}`);
+          if (!isAnswered) assert.match(r.body, /not supported/, 'what the upstream says reaches the buyer');
+          const cost = isAnswered ? calculateCost(PRICING, MODEL, 10, 20) : 0;
+          assert.ok(Math.abs(getBalance(agentId, 'iBuyerLimit') - (paid - cost)) < 1e-6, `${what}: billed once, for the answer alone`);
+          assert.equal(JSON.parse(lastUpstreamBody).temperature, 0.3, 'the buyer\'s other fields go through');
+        }
+      }
+    }
+  }
+});
+
+test('an upstream that was asked before: the next call has the name it takes at once; one that takes both gets what it got before', async () => {
+  inflight._reset();
+  fs.rmSync(learnedFile, { force: true });
+  const agentId = 'agent-limit-next';
+  const key = mintApiKey(agentId, 'iBuyerLimitNext').key;
+  creditDeposit(agentId, 'iBuyerLimitNext', 1000);
+  const ask = (more) => runProxy(agentId, key, { model: MODEL, messages: [], ...more });
+  const both = askedFor(LIMIT_NAMES);
+  await ask({ max_tokens: 40 });
+  await ask({ max_completion_tokens: 40 });
+  assert.deepEqual(both, [{ max_tokens: 40 }, { max_tokens: 40, max_completion_tokens: 40 }]);
+  const seen = askedFor(['max_completion_tokens']);
+  await ask({ max_tokens: 40 });
+  await ask({ max_tokens: 50 });
+  assert.deepEqual(seen, [{ max_tokens: 40 }, { max_completion_tokens: 40 }, { max_completion_tokens: 50 }]);
+  // What a hire of the seller's own learned, no limit at all, doesn't hold here.
+  fs.writeFileSync(learnedFile, JSON.stringify({ calls: { [`http://127.0.0.1:${upstreamPort}/v1 ${MODEL}`]: { limit: false } } }));
+  const again = askedFor(LIMIT_NAMES);
+  await ask({});
+  assert.deepEqual(again, [{ max_tokens: 512 }]);
+});
+
+test('an upstream that knows both names and refuses them together gets one', async () => {
+  inflight._reset();
+  fs.rmSync(learnedFile, { force: true });
+  const agentId = 'agent-limit-together';
+  const key = mintApiKey(agentId, 'iBuyerLimitTogether').key;
+  creditDeposit(agentId, 'iBuyerLimitTogether', 1000);
+  const seen = [];
+  upstreamMode = (body) => {
+    seen.push(limitsOf(body));
+    return Object.keys(limitsOf(body)).length > 1 ? [400, { error: { message: 'max_completion_tokens cannot be specified together with max_tokens' } }] : [200, { choices: [{ message: { content: 'hi' } }], usage: { prompt_tokens: 10, completion_tokens: 20 } }];
+  };
+  const r = await runProxy(agentId, key, { model: MODEL, messages: [], max_completion_tokens: 40 });
+  assert.deepEqual([r.statusCode, seen], [200, [{ max_tokens: 40, max_completion_tokens: 40 }, { max_tokens: 40 }]]);
+});
+
+test('MONEY: a number that the upstream finds wrong goes back to the buyer: under the other name it might be ignored', async () => {
+  for (const message of ['max_tokens must be at least 16', 'max_tokens is too large: 300. This model supports at most 100']) {
+    inflight._reset();
+    fs.rmSync(learnedFile, { force: true });
+    const agentId = `agent-limit-value-${message.length}`;
+    const key = mintApiKey(agentId, 'iBuyerLimitValue').key;
+    creditDeposit(agentId, 'iBuyerLimitValue', 1000);
+    const seen = [];
+    upstreamMode = (body) => { seen.push(limitsOf(body)); return body.max_tokens ? [400, { error: { message, param: 'max_tokens' } }] : [200, { choices: [{ message: { content: 'endless' } }] }]; };
+    const r = await runProxy(agentId, key, { model: MODEL, messages: [], max_tokens: 300 });
+    assert.deepEqual([r.statusCode, seen], [400, [{ max_tokens: 300 }]]);
+    assert.ok(r.body.includes(message));
+    assert.equal(fs.existsSync(learnedFile), false);
+  }
+});
+
+test('api.openai.com: the limit has its new name from the first call; the old completions call keeps max_tokens', async (t) => {
+  const undici = require('undici');
+  const real = undici.fetch;
+  t.after(() => { undici.fetch = real; });
+  inflight._reset();
+  fs.rmSync(learnedFile, { force: true });
+  const seen = [];
+  undici.fetch = async (url, o) => { seen.push([url, limitsOf(JSON.parse(o.body))]); return new Response('{"choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}', { headers: { 'content-type': 'application/json' } }); };
+  const agentId = 'agent-limit-openai';
+  const key = mintApiKey(agentId, 'iBuyerLimitOpenAI').key;
+  creditDeposit(agentId, 'iBuyerLimitOpenAI', 1000);
+  const config = { endpointUrl: 'https://api.openai.com' };
+  await runProxy(agentId, key, { model: MODEL, messages: [], max_tokens: 40 }, undefined, config);
+  await runProxy(agentId, key, { model: MODEL, messages: [] }, undefined, config);
+  await runProxy(agentId, key, { model: MODEL, prompt: 'x', max_tokens: 40 }, '/j41/proxy/v1/completions', config);
+  assert.deepEqual(seen, [
+    ['https://api.openai.com/v1/chat/completions', { max_completion_tokens: 40 }], ['https://api.openai.com/v1/chat/completions', { max_completion_tokens: 512 }],
+    ['https://api.openai.com/v1/completions', { max_tokens: 40 }],
+  ]);
 });

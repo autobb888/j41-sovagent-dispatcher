@@ -12,6 +12,8 @@ const { acquire: acquireInflight, release: releaseInflight } = require('./proxy-
 const { loadDispatcherConfig } = require('./config-loader.js');
 const { completionText, settleTokenCounts } = require('./proxy-settle');
 const { jobPaymentReady } = require('./job-payment');
+const { LIMITS, startingForm, refusedField, isAboutName } = require('./executors/model-call');
+const { learnedOf, remember } = require('./model-learned');
 const {
   assertSessionJobId,
   reserveForChat,
@@ -126,6 +128,27 @@ function boundForwardedOutput(parsedBody, cfg) {
     parsedBody.max_tokens = bound;
     if (parsedBody.max_completion_tokens !== undefined) parsedBody.max_completion_tokens = bound;
   }
+}
+
+/**
+ * The name under which the limit goes to this upstream. Until it is known to take only one name, max_tokens goes along always, and
+ * max_completion_tokens where the buyer sent it: one that knows only one of the two is bounded all the same. It never goes without:
+ * what is reserved is reckoned from it. Mutates parsedBody, whose two fields are bounded already.
+ */
+function nameForwardedLimit(parsedBody, name) {
+  if (!name) return;
+  const bound = declaredOutputTokens(parsedBody);
+  for (const n of LIMITS) delete parsedBody[n];
+  parsedBody[name] = bound;
+}
+
+/**
+ * The other name for the limit, where the upstream says that it doesn't know the one it got; else null. A wrong number stays the buyer's to
+ * change: under another name, one that ignores what it doesn't know would answer without end.
+ */
+function otherLimitName(status, text, parsedBody) {
+  const field = refusedField(status, text, parsedBody);
+  return LIMITS.includes(field) && isAboutName(text) ? LIMITS.find((n) => n !== field) : null;
 }
 
 /**
@@ -504,10 +527,10 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   delete parsedBody.j41JobId;
   const model = parsedBody.model || '';
   const isStreaming = parsedBody.stream === true;
-  // Buyer CLI chat sends no max_tokens. NVIDIA reasoning NIMs (Flash, Kimi)
+  // Buyer CLI chat sends no limit. NVIDIA reasoning NIMs (Flash, Kimi)
   // then think until the 60s proxy abort → HTTP 504, meter never runs.
-  // Labour sets a bound; the proxy must too. Explicit max_tokens is unchanged.
-  if (!Number.isFinite(Number(parsedBody.max_tokens)) || Number(parsedBody.max_tokens) <= 0) {
+  // Labour sets a bound; the proxy must too. A limit of the buyer's, under either name, is unchanged.
+  if (!Number.isFinite(declaredOutputTokens(parsedBody))) {
     parsedBody.max_tokens = Number(cfg.proxy.default_max_tokens) > 0
       ? Number(cfg.proxy.default_max_tokens)
       : 32;
@@ -732,7 +755,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   // only when stream_options.include_usage:true is set. If the buyer omits it,
   // no usage frame arrives and the settle keeps the flat estimate → a huge
   // completion is billed at 2000 output tokens. Force-inject include_usage for
-  // every stream:true request before forwarding. forwardBody is what we send
+  // every stream:true request before forwarding. parsedBody is what we send
   // upstream (the original `body` is left intact for callers/logging).
   applyUpstreamModelAlias(parsedBody, config);
   applyUpstreamThinkingDefault(parsedBody, config);
@@ -743,7 +766,13 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       : { include_usage: true };
     parsedBody.stream_options = so;
   }
-  const forwardBody = JSON.stringify(parsedBody);
+  // Known of this server, or api.openai.com, whose chat takes only one of the two names.
+  const isChat = /\/chat\/completions\/?$/.test(upstreamUrl.pathname);
+  const upstreamBase = `${upstreamUrl.origin}${upstreamUrl.pathname}`.replace(/\/(chat\/)?completions\/?$/, '');
+  if (isChat) {
+    const { limit } = startingForm(upstreamBase, parsedBody.model);
+    nameForwardedLimit(parsedBody, learnedOf(upstreamBase, parsedBody.model).limit || (limit === 'max_tokens' ? null : limit));
+  }
 
   // ONE refund, whoever gets there first.
   let _refunded = false;
@@ -793,26 +822,44 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   return inTurn(async () => {
   if (res.destroyed) return;
   isSent = true;
-  const session = http1Fetch();
   const started = Date.now();
-  const fetchP = session.fetch(upstreamUrl.href, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': 'j41-proxy/1.0',
-      ...(config.upstreamAuth ? { Authorization: config.upstreamAuth } : {}),
-    },
-    body: forwardBody,
-    dispatcher: session.dispatcher,
-  });
-  let timeoutHandle;
-  const outcome = await Promise.race([
-    fetchP.then((res) => ({ type: 'res', res }), (err) => ({ type: 'err', err })),
-    new Promise((resolve) => {
-      timeoutHandle = setTimeout(() => resolve({ type: 'timeout' }), cfg.proxy.upstream_timeout_ms);
-    }),
-  ]);
-  clearTimeout(timeoutHandle);
+  const ask = async () => {
+    const session = http1Fetch();
+    const fetchP = session.fetch(upstreamUrl.href, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'j41-proxy/1.0',
+        ...(config.upstreamAuth ? { Authorization: config.upstreamAuth } : {}),
+      },
+      body: JSON.stringify(parsedBody),
+      dispatcher: session.dispatcher,
+    });
+    let timeoutHandle;
+    const outcome = await Promise.race([
+      fetchP.then((res) => ({ type: 'res', res }), (err) => ({ type: 'err', err })),
+      new Promise((resolve) => {
+        timeoutHandle = setTimeout(() => resolve({ type: 'timeout' }), Math.max(1, cfg.proxy.upstream_timeout_ms - (Date.now() - started)));
+      }),
+    ]);
+    clearTimeout(timeoutHandle);
+    return { session, fetchP, outcome };
+  };
+  let { session, fetchP, outcome } = await ask();
+  if (outcome.type === 'res' && [400, 422].includes(outcome.res.status)) {
+    const { status, statusText, headers } = outcome.res;
+    try {
+      const said = Buffer.from(await outcome.res.arrayBuffer());
+      const name = otherLimitName(status, said.toString('utf8'), parsedBody);
+      if (name && !res.destroyed) {
+        // It knows the limit by its other name: once more, with the same number and in the same time. The refused call cost nobody anything.
+        session.close();
+        nameForwardedLimit(parsedBody, name);
+        ({ session, fetchP, outcome } = await ask());
+        if (isChat && outcome.res?.ok) remember(upstreamBase, parsedBody.model, { ...learnedOf(upstreamBase, parsedBody.model), limit: name });
+      } else outcome.res = new Response(said, { status, statusText, headers });
+    } catch (err) { outcome = { type: 'err', err }; }
+  }
   stopWait();
   if (outcome.type !== 'res') {
     const timedOut = outcome.type === 'timeout';
