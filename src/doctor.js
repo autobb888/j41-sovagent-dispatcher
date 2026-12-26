@@ -594,6 +594,7 @@ async function runDoctor(opts = {}) {
     dockerSockExists: opts.dockerSockExists,
     llm: opts.llm,
     outOfReach: opts.outOfReach || [],
+    modelEnds: opts.modelEnds || [],
     computeEnabled: !!opts.computeEnabled,
     nvidiaRuntime: !!opts.nvidiaRuntime,
     dockerDriver: opts.dockerDriver,
@@ -854,11 +855,17 @@ async function runDoctor(opts = {}) {
   const llmConfigured = llm.configured === true || !!(llm.provider && llm.provider !== '');
   const hasLabour = identities.some((r) => r.kind === 'agent');
   const labourOutOfReach = deps.outOfReach.filter((o) => identities.some((r) => r.kind === 'agent' && r.id === o.id));
+  const ending = deps.modelEnds.filter((e) => identities.some((r) => r.kind === 'agent' && r.id === e.id));
   if (!hasLabour) {
     checks.push(mkCheck('llm', 'LLM', 'skip', 'no labour identity'));
   } else if (labourOutOfReach.length) {
     const more = labourOutOfReach.length > 1 ? ` (and ${labourOutOfReach.length - 1} more: ${labourOutOfReach.slice(1, 5).map((r) => r.id).join(', ')})` : '';
     checks.push(mkCheck('llm', 'LLM', 'warn', `${labourOutOfReach[0].id}${more} takes no hires: ${labourOutOfReach[0].why}`,
+      'j41-dispatcher dashboard',
+      'j41-dispatcher dashboard   # [3] Configure Agent Executor'));
+  } else if (ending.length) {
+    const more = ending.length > 1 ? ` The same goes for ${ending.slice(1, 5).map((e) => e.id).join(', ')}${ending.length > 5 ? ` and ${ending.length - 5} more` : ''}: j41-dispatcher ctl agents` : '';
+    checks.push(mkCheck('llm', 'LLM', 'warn', `${ending[0].id}: ${ending[0].text}${more}`,
       'j41-dispatcher dashboard',
       'j41-dispatcher dashboard   # [3] Configure Agent Executor'));
   } else if (!llmConfigured) {

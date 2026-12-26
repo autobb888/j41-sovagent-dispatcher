@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { homeOf, runWrites } = require('./helpers/write-run');
 const { LLM_PRESETS } = require('../src/executors/local-llm');
-const { setupModel, modelHint, modelInUse } = require('../src/setup-models');
+const { modelHint, modelInUse } = require('../src/setup-models');
 
 const dirOf = (home) => path.join(home, '.j41', 'dispatcher');
 const screen = (home, name, answers) => runWrites(home, ['screen', name, JSON.stringify({ agentId: ['a'], confirm: [true], ...answers })]);
@@ -25,7 +25,14 @@ test('the settings of one sovagent: a name is offered or asked for, and one that
   assert.deepEqual(asked.llm, ['groq', 'their-model']);
   assert.match(asked.said, /https:\/\/console\.groq\.com\/docs\/models[^]*refused "" for model: Type the name of the model/);
   assert.deepEqual((await set({ provider: ['groq'] })).llm, ['groq', 'their-model'], 'Enter keeps the name that is there');
-  assert.match((await set({ provider: ['openai'], model: ['gpt-4.1'] })).said, /gpt-4\.1 and gpt-4\.1-mini work until 14 January 2027/);
+  for (const provider of ['openai', 'openai-mini']) {
+    const offered = await set({ provider: [provider] });
+    assert.deepEqual(offered.llm, [provider, 'gpt-6-luna']);
+    assert.match(offered.said, /gpt-4\.1 and gpt-4\.1-mini work until 14 January 2027/);
+    assert.doesNotMatch(offered.said, /may use up the limit/);
+  }
+  assert.match((await set({ provider: ['openai'], model: ['gpt-6-terra'] })).said, /may use up the limit[^]*can't use tools here/);
+  assert.match((await set({ provider: ['openai-o3'], model: ['', 'gpt-6-luna'] })).said, /switched o3 off[^]*refused "" for model/);
 });
 
 test('a model on this computer: the setup says before the question that it can\'t be used yet', () => {
@@ -60,7 +67,7 @@ test('what a sovagent without a model name of its own calls is what it was', () 
 
 test('each provider has a name to offer, or a place where its names stand', () => {
   for (const provider of Object.keys(LLM_PRESETS).filter((p) => !['azure', 'custom', 'lmstudio', 'vllm'].includes(p))) assert.match(modelHint(provider), /https:\/\//, provider);
-  assert.equal(modelInUse({ llm: { provider: 'grok', model: '' } }), setupModel('grok'));
+  assert.equal(modelInUse({ llm: { provider: 'openai', model: '' } }), 'gpt-4.1', 'a listing names what is called, not what the setup would offer');
   assert.equal(modelInUse({ llm: { provider: 'grok', model: 'mine' } }), 'mine');
   assert.equal(modelInUse({ llm: { provider: '', model: '' } }), '');
 });

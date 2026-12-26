@@ -28,4 +28,38 @@ function whyNotInContainer(env) {
   return (env.J41_MCP_COMMAND ? null : at('MCP server', env.J41_MCP_URL)) || model();
 }
 
-module.exports = { whyNotInContainer };
+/**
+ * Validate that a URL is safe to use as an executor endpoint.
+ * Rejects non-https schemes and private/internal IP ranges.
+ */
+function validateExecutorUrl(url, varName) {
+  if (!url) return; // Optional — skip if not set
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`${varName}: invalid URL "${url}"`);
+  }
+  if (parsed.protocol !== 'https:') {
+    // Allow localhost/127.0.0.1 for development explicitly
+    if (parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
+      throw new Error(`${varName}: only HTTPS URLs are allowed (got "${parsed.protocol}")`);
+    }
+  }
+  // Reject private IP ranges (SSRF protection)
+  const PRIVATE_PATTERNS = [
+    /^10\.\d+\.\d+\.\d+$/,
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/,
+    /^192\.168\.\d+\.\d+$/,
+    /^169\.254\.\d+\.\d+$/,   // link-local
+    /^fc00::/i,               // IPv6 ULA
+    /^fe80::/i,               // IPv6 link-local
+    /^::1$/,                  // IPv6 loopback
+    /^0\.0\.0\.0$/,           // unspecified / wildcard
+  ];
+  if (PRIVATE_PATTERNS.some(p => p.test(parsed.hostname))) {
+    throw new Error(`${varName}: private/internal IP address rejected for "${url}" (SSRF protection)`);
+  }
+}
+
+module.exports = { whyNotInContainer, loopback, validateExecutorUrl };

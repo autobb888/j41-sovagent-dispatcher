@@ -903,10 +903,12 @@ async function doctorScreen(inquirer) {
     const apiUrl = loadCfg().platform && loadCfg().platform.api_url;
     outboundSshV1 = await fetchOutboundSshV1({ apiUrl });
   } catch { outboundSshV1 = false; }
-  const report = await runDoctor({ llm, computeEnabled, nvidiaRuntime, outboundSshV1, signing: door.state() });
+  const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled, nvidiaRuntime, outboundSshV1, signing: door.state() });
   console.log(formatDoctorTable(report));
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
+
+const endingModels = () => require('./model-check.js').modelEndsOf(getAgents().map(({ id }) => id), (id) => readAgentConfig(path.join(AGENTS_DIR, id)), loadCfg());
 
 async function statusScreen(inquirer) {
   console.clear();
@@ -943,7 +945,7 @@ async function statusScreen(inquirer) {
       const { fetchOutboundSshV1 } = require('./compute-edge');
       outboundSshV1 = await fetchOutboundSshV1({ apiUrl });
     } catch { outboundSshV1 = false; }
-    const report = await runDoctor({ llm, computeEnabled: !!(cfg.compute && cfg.compute.enabled), outboundSshV1, signing: door.state() });
+    const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled: !!(cfg.compute && cfg.compute.enabled), outboundSshV1, signing: door.state() });
     console.log(formatDoctorTable(report));
   } catch (e) {
     console.log(`  doctor failed: ${e.message}\n`);
@@ -2914,11 +2916,13 @@ async function executorConfigScreen(inquirer) {
 }
 
 /** Asks for the model of a provider. `now`: the name that the settings have, which stays with Enter. */
-async function askModel(inquirer, provider, now) {
-  const { setupModel, modelHint, isNamed } = require('./setup-models');
+async function askModel(inquirer, provider, now, baseUrl) {
+  const { setupModel, modelHint, modelNote, isNamed } = require('./setup-models');
   const hint = modelHint(provider);
   if (hint) console.log(`\n  ${hint}\n`);
   const { model } = await promptWithEsc(inquirer, [{ type: 'input', name: 'model', message: 'Model:', default: now || setupModel(provider), validate: isNamed }]);
+  const note = modelNote(baseUrl, model.trim());
+  if (note) console.log(`  ${note}`);
   return model.trim();
 }
 
@@ -2967,7 +2971,7 @@ async function configureLLMProvider(inquirer, config, now = {}) {
     new inquirer.Separator('  ── Self-Hosted / Local ──'),
     ...local.filter(p => LLM_PRESETS[p]).map(makeChoice),
     new inquirer.Separator(),
-    { name: '  custom        (set base URL + key manually)', value: 'custom' },
+    { name: '  custom        any other provider: you type its address', value: 'custom' },
   ]}]);
 
   config.llmProvider = provider;
@@ -2983,26 +2987,65 @@ async function configureLLMProvider(inquirer, config, now = {}) {
     console.log('     You must set the base URL below.\n');
   }
 
+  const { addressOf } = require('./model-try');
+  const isSame = now.llmProvider === provider;
+  const isLocal = local.includes(provider);
+  const address = async (message, byDefault = '') => {
+    const { baseUrl } = await promptWithEsc(inquirer, [{ type: 'input', name: 'baseUrl', message, default: byDefault, validate: (typed) => addressOf(typed).no ?? true }]);
+    return addressOf(baseUrl).url;
+  };
+  const askKey = async (message) => {
+    const { key } = await promptWithEsc(inquirer, [{ type: 'password', name: 'key', message, mask: '*' }]);
+    return String(key || '').trim();
+  };
+
+  // The address first: the model is tried there.
+  if (provider === 'custom' || provider === 'azure') {
+    config.llmBaseUrl = await address('Base URL (e.g. https://my-api.com/v1):', (isSame && now.llmBaseUrl) || '');
+  } else if (!isLocal) {
+    const { baseOverride } = await promptWithEsc(inquirer, [{ type: 'input', name: 'baseOverride', message: 'Base URL override (Enter for default):', default: '',
+      validate: (typed) => (String(typed || '').trim() ? addressOf(typed).no ?? true : true) }]);
+    if (String(baseOverride || '').trim()) config.llmBaseUrl = addressOf(baseOverride).url;
+  }
+  const general = loadCfg();
+  // The general address is that of another provider: without one of its own, this sovagent would send its key there.
+  if (!config.llmBaseUrl && general.llm.base_url && general.llm.provider !== provider && ['custom', 'azure'].includes(general.llm.provider)) config.llmBaseUrl = preset.baseUrl;
+
   // Prompt for API key using the provider's specific key name
-  if (preset.envKey) {
-    const { key } = await promptWithEsc(inquirer, [{ type: 'password', name: 'key', message: `${preset.envKey}:`, mask: '*' }]);
-    if (key) config.llmApiKey = key;
-  } else if (provider === 'custom') {
-    const { baseUrl } = await promptWithEsc(inquirer, [{ type: 'input', name: 'baseUrl', message: 'Base URL (e.g. https://my-api.com/v1):' }]);
-    if (baseUrl) config.llmBaseUrl = baseUrl;
-    const { key } = await promptWithEsc(inquirer, [{ type: 'password', name: 'key', message: 'API Key (leave empty for none):', mask: '*' }]);
+  const keyName = preset.envKey || 'API Key';
+  const stored = isSame ? now.llmApiKey || '' : '';
+  if (!isLocal) {
+    const key = await askKey(stored ? `${keyName} (Enter keeps the one that is there):` : preset.envKey ? `${keyName}:` : 'API Key (leave empty for none):') || stored;
     if (key) config.llmApiKey = key;
   }
-  // else: local providers (ollama, lmstudio, vllm) — no key needed
 
-  // Model override
-  config.llmModel = await askModel(inquirer, provider, now.llmProvider === provider ? now.llmModel : '');
+  config.llmModel = await askModel(inquirer, provider, isSame ? now.llmModel : '', config.llmBaseUrl || preset.baseUrl);
 
-  // Custom base URL override for non-custom providers
-  if (provider !== 'custom' && provider !== 'ollama' && provider !== 'lmstudio' && provider !== 'vllm') {
-    const { baseOverride } = await promptWithEsc(inquirer, [{ type: 'input', name: 'baseOverride', message: 'Base URL override (Enter for default):', default: '' }]);
-    if (baseOverride) config.llmBaseUrl = baseOverride;
-  }
+  const asked = config.llmApiKey || general.provider_keys[provider] || general.llm.api_key || '';
+  if (isLocal || (preset.envKey && !asked)) return; // nothing to try it with
+  const settled = await require('./model-try').settleModel({
+    baseUrl: config.llmBaseUrl || general.llm.base_url || preset.baseUrl, model: config.llmModel, apiKey: asked, headers: preset.headers, isTyped: Boolean(config.llmBaseUrl) && config.llmBaseUrl !== preset.baseUrl, tools: config.executor === 'mcp',
+  }, {
+    ask: {
+      key: () => askKey(`${keyName} again (Enter keeps what you typed):`),
+      model: () => askModelAgain(inquirer),
+      address: () => askAddressAgain(inquirer),
+    },
+  });
+  config.llmModel = settled.model;
+  if (settled.apiKey !== asked) config.llmApiKey = settled.apiKey;
+  if (config.llmBaseUrl) config.llmBaseUrl = settled.baseUrl;
+}
+
+async function askModelAgain(inquirer) {
+  const { model } = await promptWithEsc(inquirer, [{ type: 'input', name: 'model', message: 'Model again (Enter keeps what you typed):', default: '' }]);
+  return model;
+}
+
+async function askAddressAgain(inquirer) {
+  const { baseUrl } = await promptWithEsc(inquirer, [{ type: 'input', name: 'baseUrl', message: 'Base URL again (Enter keeps what you typed):', default: '',
+    validate: (typed) => (String(typed || '').trim() ? require('./model-try').addressOf(typed).no ?? true : true) }]);
+  return baseUrl;
 }
 
 /** What an earlier try to register left in keys.json: `saveFacts` takes a field away that is set to undefined. */
@@ -3263,34 +3306,57 @@ async function llmScreen(inquirer) {
     if (provider === '__back') return;
 
     const preset = LLM_PRESETS[provider];
-    let apiKey = (cfg.provider_keys[provider]) || cfg.llm.api_key || '';
+    const isLocal = ['ollama', 'lmstudio', 'vllm'].includes(provider);
+    const needsAddress = provider === 'custom' || provider === 'azure';
 
-    if (preset.envKey && !apiKey) {
-      const { key } = await promptWithEsc(inquirer, [{
-        type: 'password',
-        name: 'key',
-        message: `Enter API key for ${provider} (${preset.envKey}):`,
-        mask: '*',
-      }]);
-      apiKey = key;
-    }
-
-    // This name counts for every sovagent without one of its own, whatever provider its own settings have.
+    // This name counts for every sovagent without one of its own, whatever provider its own settings have. So does an address.
     const others = require('./setup-models').hitByGeneralModel(provider, getAgents().map(({ id }) => {
       try { return [id, readAgentConfig(path.join(AGENTS_DIR, id))]; } catch { return [id, null]; }
-    }));
+    }), { hasAddress: needsAddress });
     if (others.length) {
-      console.log(`\n  Nothing was changed. ${others.slice(0, 5).join(', ')}: a provider of its own, but no model. It would get this one too, and its provider doesn't have it.`);
+      console.log(`\n  Nothing was changed. ${others.slice(0, 5).join(', ')}: a provider of its own, but no model${needsAddress ? ' or no address' : ''}. It would get this one too, and its provider doesn't have it.`);
       console.log('  Give it a model first, with [3] Configure Agent Executor.\n');
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
       return;
     }
-    const model = await askModel(inquirer, provider, currentProvider === provider ? cfg.llm.model : '');
+
+    const isSame = currentProvider === provider;
+    let baseUrl = isSame ? cfg.llm.base_url : ''; // of another provider: it goes
+    if (needsAddress) {
+      const { addressOf } = require('./model-try');
+      ({ baseUrl } = await promptWithEsc(inquirer, [{ type: 'input', name: 'baseUrl', message: 'Address of its API (e.g. https://my-api.com/v1):', default: baseUrl, validate: (typed) => addressOf(typed).no ?? true }]));
+      baseUrl = addressOf(baseUrl).url;
+    }
+
+    const askKey = async (message) => {
+      const { key } = await promptWithEsc(inquirer, [{ type: 'password', name: 'key', message, mask: '*' }]);
+      return String(key || '').trim();
+    };
+    const keyName = `API key for ${provider}${preset.envKey ? ` (${preset.envKey})` : ''}`;
+    const stored = isLocal ? '' : cfg.provider_keys[provider] || cfg.llm.api_key || '';
+    let apiKey = stored;
+    if (stored) {
+      const { keyIs } = await promptWithEsc(inquirer, [{ type: 'list', name: 'keyIs', message: `${keyName}:`, choices: [
+        { name: `  Keep the one that is stored (****${stored.slice(-4)})`, value: 'keep' },
+        { name: '  Type a new one', value: 'new' },
+      ] }]);
+      if (keyIs === 'new') apiKey = await askKey(`${keyName}, the new one:`) || stored;
+    } else if (!isLocal) apiKey = await askKey(preset.envKey ? `Enter ${keyName}:` : 'API key (leave empty for none):');
+
+    let model = await askModel(inquirer, provider, isSame ? cfg.llm.model : '', baseUrl || preset.baseUrl);
+    if (!isLocal && (apiKey || !preset.envKey)) {
+      const typed = { baseUrl: baseUrl || preset.baseUrl, model, apiKey };
+      const settled = await require('./model-try').settleModel({ ...typed, headers: preset.headers, isTyped: Boolean(baseUrl), tools: cfg.executor.type === 'mcp' }, {
+        ask: { key: () => askKey(`${keyName} again (Enter keeps what you typed):`), model: () => askModelAgain(inquirer), address: () => askAddressAgain(inquirer) },
+      });
+      ({ model, apiKey } = settled);
+      if (baseUrl) baseUrl = settled.baseUrl;
+    }
 
     // Persist provider + model + key to ~/.j41/dispatcher/config.toml
-    const partial = { llm: { provider, model } };
-    if (preset.envKey && apiKey) {
-      // preset.envKey is OPENAI_API_KEY etc.; map to provider_keys.<provider>
+    const partial = { llm: { provider, model, base_url: baseUrl || '' } };
+    if (!isLocal && (apiKey !== stored || (preset.envKey && apiKey))) {
+      // By the provider's name: a key in [llm] would go to every provider that has none of its own.
       partial.provider_keys = { [provider]: apiKey };
     }
     saveDispatcherConfig(partial);

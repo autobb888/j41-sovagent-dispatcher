@@ -404,7 +404,7 @@ function buildAgents(state) {
       statusAge: ps ? (Date.now() - ps.at) : null,
       hireable: isHeld ? false : (diag ? diag.hireable : null),
       reason: isHeld ? (gone.code || 'model_gone').toLowerCase() : ((diag && diag.blockers[0]) ? diag.blockers[0].code : null),
-      reasonText: gone ? require('./model-check.js').modelGoneText(gone) : null,
+      reasonText: gone ? require('./model-check.js').modelGoneText(gone) : state.modelEnding?.get(a.id) ?? null,
       activeServices: svcs.filter(s => s && s.status === 'active').length,
     };
   });

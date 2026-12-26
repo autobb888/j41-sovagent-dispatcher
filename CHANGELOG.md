@@ -9,6 +9,14 @@
 - The small question whether a model is there is asked in the same way, with 16 tokens in place of 1, and with a tool where the sovagent works with some. A model that can't use tools, a
   wrong key at Google or xAI and an unknown name at Mistral are now a clear no, and the log says which. A web page that answers in place of a model isn't an answer.
 - Whoever sells a model: a buyer's `max_completion_tokens` is kept to by itself, and an upstream that knows only one of the two names gets that one. A call never goes out without a limit.
+- **The setup asks the model one small question before it is saved,** with the key that you typed. A wrong key, a wrong name or a wrong address is said at once and asked for again;
+  Enter keeps what you typed. Without a clear answer it is saved, and `start` asks again. This holds for `quickstart` and both screens of the dashboard.
+- **A provider that isn't on the list works by its address.** `quickstart` takes the address in place of a name, in each way that a provider's help shows it. The dashboard's global
+  setting asks for the address of `custom`, and lets you put in another key where one is stored. A sovagent with a provider of its own never gets another provider's address.
+- The setup offers `gpt-6-luna` for OpenAI. gpt-4.1, gpt-4.1-mini, gpt-4o and gpt-4o-mini end there on 14 January 2027, and OpenRouter ends `openai/gpt-4.1-mini` on that day and
+  `moonshotai/kimi-k2.5` on 26 January. `start`, `ctl agents` and `doctor` say it from 30 days before, with what to do. No model is changed by itself.
+- While the dispatcher runs, each model is asked every six hours whether it is still there, once for all sovagents that share it, and also for those with an MCP server. So one
+  that ends takes no hires from then on, without a buyer finding out first.
 - When a model uses up its limit before its first word, the sovagent's log names the setting that raises it, `llmMaxTokens` (up to 2048).
 - A publish compares a listing's prices with those of the last publish without counting a repeated one, because the next SDK writes each price only once. So a price
   that you didn't touch in `profile.json` never replaces the one on the chain.

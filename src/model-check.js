@@ -6,6 +6,7 @@
 const crypto = require('crypto');
 const { probeLLM } = require('./llm-health.js');
 const { resolveAgentLLMConfig } = require('./preflight-gate.js');
+const { isOpenAI, wordsOf } = require('./executors/model-call.js');
 const { getModelCost, isSelfHostedProvider, FALLBACK_MIN_VRSC } = require('./token-budget.js');
 
 const isLabour = (s) => !!s && !['api-endpoint', 'gpu-rental', 'dataset'].includes(s.serviceType) && !s.endpointUrl && !s._isApiEndpoint;
@@ -19,10 +20,11 @@ function answersWithModel(agentInfo, services) {
   return !(services || []).length || services.some(isLabour);
 }
 
-/** The model a sovagent's workers call, or null when they call none that is known here. */
+/** The model a sovagent's workers call, or null when they call none that is known here. `tools`: it has to use some, those of an MCP server. */
 function modelOf(agentCfg, dispatcherCfg) {
-  const llm = resolveAgentLLMConfig(agentCfg || {}, dispatcherCfg);
-  return llm && llm.baseUrl && llm.model ? { ...llm, provider: (agentCfg && agentCfg.llmProvider) || dispatcherCfg.llm.provider || '' } : null;
+  const tools = (agentCfg?.executor || dispatcherCfg.executor.type) === 'mcp';
+  const llm = resolveAgentLLMConfig(tools ? { ...agentCfg, executor: 'local-llm' } : agentCfg || {}, dispatcherCfg);
+  return llm && llm.baseUrl && llm.model ? { ...llm, provider: (agentCfg && agentCfg.llmProvider) || dispatcherCfg.llm.provider || '', ...(tools ? { tools } : {}) } : null;
 }
 
 /** What keeps a sovagent from calling its model, as its worker sees it: 'no model', 'no API key for …' or ''. */
@@ -66,7 +68,9 @@ function modelsWithoutPriceLines(agents, fallbackTokens) {
   ];
 }
 
-const NO_SUCH_MODEL = /model_not_found|model_decommissioned|invalid.model|not a valid model|unknown model|model\b[^\n]{0,120}(not found|not exist|n't exist|no longer (available|supported)|decommissioned|retired|end of life)/i;
+const NO_SUCH_MODEL = /model_not_found|model_decommissioned|invalid.model|not a valid model|unknown model|no endpoints found|model\b[^\n]{0,120}(not found|not exist|n't exist|no longer (available|supported)|decommissioned|retired|end of life)/i;
+
+const saysNoSuchModel = (text) => NO_SUCH_MODEL.test(text || '');
 
 /** Google and xAI answer 400 to a wrong key. */
 const NO_SUCH_KEY = /api.?key[^\n]{0,40}(not valid|invalid|incorrect|expired)|(invalid|incorrect|wrong)[^\n]{0,20}api.?key/i;
@@ -74,9 +78,8 @@ const NO_SUCH_KEY = /api.?key[^\n]{0,40}(not valid|invalid|incorrect|expired)|(i
 /** What one tiny request to the model says: 'ok', 'gone' (a clear no) or 'unsure' (no answer, too many requests, a fault there). */
 function modelVerdict(health) {
   if (health.ok) return { is: 'ok', why: '' };
-  // eslint-disable-next-line no-control-regex
-  const said = String(health.detail || '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 160);
-  const why = `${health.status ? `HTTP ${health.status}` : health.error}${said ? `: ${said}` : ''}`;
+  const said = wordsOf(health.detail).slice(0, 160);
+  const why = `${health.status && health.status !== 200 ? `HTTP ${health.status}` : health.error}${said ? `: ${said}` : ''}`;
   const isRefusal = [400, 422].includes(health.status);
   if (health.status === 401 || health.status === 403 || (isRefusal && NO_SUCH_KEY.test(health.detail || ''))) return { is: 'gone', key: true, why: `the key was refused, ${why}` };
   if (health.refused === 'tools') return { is: 'gone', tools: true, why: `it can't use tools, ${why}` };
@@ -85,15 +88,54 @@ function modelVerdict(health) {
   return { is: 'unsure', why };
 }
 
+/** The models whose end the provider has announced, each looked up on 26 December 2026: at OpenAI on its page of deprecations, at OpenRouter in the model's own record. */
+const ENDS = [
+  { at: 'OpenAI', is: isOpenAI, models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini'], on: '2027-01-14', instead: 'gpt-6-luna' },
+  { at: 'OpenRouter', is: isOpenRouter, models: ['openai/gpt-4.1-mini'], on: '2027-01-14', instead: 'openai/gpt-6-luna' },
+  { at: 'OpenRouter', is: isOpenRouter, models: ['moonshotai/kimi-k2.5'], on: '2027-01-26', instead: null },
+];
+const DAY_MS = 24 * 3600 * 1000;
+const SAID_BEFORE_MS = 30 * DAY_MS;
+
+function isOpenRouter(baseUrl) {
+  try { return new URL(baseUrl).hostname === 'openrouter.ai'; } catch { return false; }
+}
+
+/** The announced end of a model, from 30 days before it: { on, at, instead }, or null. `instead`: what its provider names in its place, or null. */
+function modelEnds(model, now = Date.now()) {
+  const end = model && ENDS.find((e) => e.models.includes(model.model) && e.is(model.baseUrl));
+  return end && now >= Date.parse(end.on) - SAID_BEFORE_MS ? { on: end.on, at: end.at, instead: end.instead } : null;
+}
+
+/** For `start`, `ctl agents` and `doctor`. No model is changed by itself: the seller pays for it, and their listing may name it. */
+function modelEndsText(id, model, now = Date.now()) {
+  const end = modelEnds(model, now);
+  if (!end) return null;
+  const day = new Date(end.on).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return `its model ${model.model} ${now < Date.parse(end.on) ? `works until ${day}` : `ended on ${day}`}, says ${end.at}. To do: choose another in the dashboard (Configure Agent Executor)${end.instead ? `, for example ${end.instead}` : ''}. `
+    + `Where its listing names the old one, also: j41-dispatcher update-profile ${id} --models ${end.instead || '<name>'}`;
+}
+
+/** For `doctor`: [{ id, text }] of the sovagents with a key for such a model. */
+const modelEndsOf = (ids, configOf, dispatcherCfg) => ids.flatMap((id) => {
+  try {
+    const model = modelOf(configOf(id), dispatcherCfg);
+    const text = model?.apiKey ? modelEndsText(id, model) : null;
+    return text ? [{ id, text }] : [];
+  } catch { return []; } // settings that can't be read are said elsewhere
+});
+
 const RECHECK_GONE_MS = 10 * 60 * 1000;
-const modelKey = (m) => `${m.baseUrl}|${m.model}|${crypto.createHash('sha256').update(String(m.apiKey || '')).digest('hex')}`;
+/** So that no buyer is the first to find out. */
+const RECHECK_OK_MS = 6 * 3600 * 1000;
+const modelKey = (m) => `${m.baseUrl}|${m.model}|${m.tools ? 'tools' : ''}|${crypto.createHash('sha256').update(String(m.apiKey || '')).digest('hex')}`;
 
 /** For `ctl agents` and the log of a hire that isn't accepted. */
 const modelGoneText = (g) => (g.code === 'MODEL_OUT_OF_REACH' ? g.why.replace(/\.$/, '') : g.code === MODEL_NOT_SET ? `${g.why}, so it can't answer a hire (${g.code}). To do: ${g.fix}` : `its model ${g.model} doesn't work (${g.why}). To do: ${g.fix}`);
 
 /**
- * Asks each sovagent's model once whether it is there: at `start`, when its settings name another model or key, and while it
- * isn't there, every ten minutes. `state.modelGone` (sovagent id → { model, why, fix, isPart }) holds those with a clear no,
+ * Asks each sovagent's model whether it is there: at `start`, when its settings name another model or key, every six hours, and while it
+ * isn't there every ten minutes; once for all that have the same model and key. `state.modelGone` (sovagent id → { model, why, fix, isPart }) holds those with a clear no,
  * and those that have none set ({ code: 'MODEL_NOT_SET' }) or none that a job container reaches: they take no hires. No answer is no such no: the sovagent stays as
  * it is, and is asked again at the next look.
  *
@@ -106,6 +148,7 @@ const modelGoneText = (g) => (g.code === 'MODEL_OUT_OF_REACH' ? g.why.replace(/\
  */
 function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, putBack, sellsMore = () => false, probe = probeLLM, now = Date.now, log = console.log }) {
   const known = new Map(); // sovagent id → { key, is, at }
+  const answers = new Map(); // model and key → { v, at }: the last clear answer, for the others that have the same
 
   async function check(agentInfo, { again = false, shared = new Map() } = {}) {
     const { id } = agentInfo;
@@ -117,6 +160,7 @@ function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, p
     }
     const model = modelOfAgent(agentInfo);
     const last = known.get(id);
+    sayItsEnd(id, model);
     if (!model) {
       known.delete(id);
       if (state.modelGone.delete(id)) await putBack(agentInfo);
@@ -124,18 +168,27 @@ function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, p
     }
     const key = modelKey(model);
     const isSame = !!last && last.key === key;
-    if (isSame && !again && (last.is === 'ok' || (last.is === 'gone' && now() - last.at < RECHECK_GONE_MS))) {
+    const isFresh = (seen) => now() - seen.at < (seen.is === 'ok' ? RECHECK_OK_MS : RECHECK_GONE_MS);
+    if (isSame && !again && last.is !== 'unsure' && isFresh(last)) {
       if (last.is === 'gone') await takeOff(agentInfo);
       return;
     }
-    if (!shared.has(key)) shared.set(key, probe(model));
-    const v = modelVerdict(await shared.get(key));
+    const others = answers.get(key);
+    let v;
+    let at;
+    if (isSame && !again && others && others.at > last.at && isFresh(others)) ({ v, at } = others);
+    else {
+      if (!shared.has(key)) shared.set(key, probe(model));
+      v = modelVerdict(await shared.get(key));
+      at = now();
+      if (v.is === 'unsure') answers.delete(key); else answers.set(key, { v, is: v.is, at });
+    }
     if (v.is === 'unsure') {
       if (!isSame) log(`  ⚠️  ${id}: its model ${model.model} gave no clear answer (${v.why}). It stays on offer; the model is asked again in a few minutes.`);
       // Gone before, and the same model: still gone until it says otherwise.
       if (isSame && last.is === 'gone') { last.at = now(); return; }
     }
-    known.set(id, { key, is: v.is, at: now() });
+    known.set(id, { key, is: v.is, at });
     if (v.is !== 'gone') {
       if (state.modelGone.delete(id)) {
         log(`  ✅ ${id}: its model ${model.model} ${v.is === 'ok' ? 'answers' : 'is a new one'}; it takes hires again.`);
@@ -143,12 +196,22 @@ function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, p
       }
       return;
     }
+    const end = modelEnds(model, now());
     await isGone(agentInfo, {
       model: model.model, why: v.why,
       fix: v.key ? 'put in a key that works, in the dashboard (Configure Agent Executor) or under [provider_keys] in config.toml'
         : v.tools ? 'choose a model that can use tools, in the dashboard (Configure Agent Executor), or llmModel in its agent-config.json'
-        : 'choose another model in the dashboard (Configure Agent Executor), or llmModel in its agent-config.json',
+        : `choose another model${end?.instead ? ` (${end.instead})` : ''} in the dashboard (Configure Agent Executor), or llmModel in its agent-config.json`,
     }, !state.modelGone.has(id) || !isSame);
+  }
+
+  /** Said once by this process; `ctl agents` shows it as long as it is so. */
+  function sayItsEnd(id, model) {
+    const said = (state.modelEnding ??= new Map());
+    const text = modelEndsText(id, model, now());
+    if (!text) { said.delete(id); return; }
+    if (said.get(id) !== text) log(`  ⚠️  ${id}: ${text}`);
+    said.set(id, text);
   }
 
   async function isGone(agentInfo, found, isNews) {
@@ -172,6 +235,6 @@ function createModelWatch({ state, modelOfAgent, notSet = () => null, takeOff, p
 }
 
 module.exports = {
-  modelVerdict, createModelWatch, modelGoneText, RECHECK_GONE_MS, isLabour,
+  modelVerdict, saysNoSuchModel, createModelWatch, modelGoneText, RECHECK_GONE_MS, RECHECK_OK_MS, isLabour, modelEnds, modelEndsText, modelEndsOf,
   answersWithModel, modelOf, lacksModel, modelNotSet, outOfReach, MODEL_NOT_SET, modelsWithoutPriceLines,
 };

@@ -37,7 +37,8 @@ async function probeLLM(llmConfig, opts = {}) {
       const isAnswer = res.ok ? text === null || isChatAnswer(text) : endedAtLimit(text);
       return { ok: isAnswer, status: res.status ?? null, text: text ?? '', error: isAnswer ? null : res.ok ? 'no answer of a model came back from this address' : `http ${res.status}` };
     } catch (e) {
-      return { ok: false, status: null, text: '', error: e && e.message ? e.message : String(e) };
+      const why = e?.cause?.message; // "fetch failed" alone says nothing
+      return { ok: false, status: null, text: '', error: e && e.message ? `${e.message}${why ? ` (${why})` : ''}` : String(e) };
     } finally {
       clearTimeout(timer);
     }
@@ -48,8 +49,10 @@ async function probeLLM(llmConfig, opts = {}) {
     baseUrl, model, messages: [{ role: 'user', content: 'ping' }], tools: tools ? [TINY_TOOL] : [], maxTokens: FEW_TOKENS, temperature: 0.6, learned: learnedOf(baseUrl, model),
   }, { mayGuess: true });
   if (answer.learned) remember(baseUrl, model, answer.learned);
+  // Some say the wrong key back.
+  const said = apiKey && apiKey.length > 4 ? answer.text.split(apiKey).join('…') : answer.text;
   const isAboutTools = !answer.ok && tools && [400, 404, 422].includes(answer.status) && (['tools', 'reasoning_effort'].includes(answer.refused) || /(?<!\w)tools?(?!\w)|function.?call/i.test(answer.text));
-  return { ok: answer.ok, latencyMs: Date.now() - start, status: answer.status, error: answer.error, detail: answer.ok ? '' : answer.text.slice(0, 2000), refused: isAboutTools ? 'tools' : answer.refused ?? null };
+  return { ok: answer.ok, latencyMs: Date.now() - start, status: answer.status, error: answer.error, detail: answer.ok ? '' : said.slice(0, 2000), refused: isAboutTools ? 'tools' : answer.refused ?? null };
 }
 
 /** A web page answers 200 too. */

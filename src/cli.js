@@ -161,7 +161,7 @@ const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
 const { readNetworkMode, containerDns } = require('./container-network.js');
-const { whyNotInContainer } = require('./container-reach.js');
+const { whyNotInContainer, validateExecutorUrl } = require('./container-reach.js');
 const { checkContainerEgress, blockedEgressLines, subnetOf, ufwIsOn } = require('./egress-check.js');
 const { defaultExecutors, expiryForIdentity } = require('./broker-executors.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
@@ -632,40 +632,6 @@ function startDispatcherSweep() {
   timer.unref();
   console.log(`[allowlist] Dispatcher sweep timer started (every ${DISPATCHER_SWEEP_INTERVAL / 60_000} min)`);
   return timer;
-}
-
-/**
- * Validate that a URL is safe to use as an executor endpoint.
- * Rejects non-https schemes and private/internal IP ranges.
- */
-function validateExecutorUrl(url, varName) {
-  if (!url) return; // Optional — skip if not set
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`${varName}: invalid URL "${url}"`);
-  }
-  if (parsed.protocol !== 'https:') {
-    // Allow localhost/127.0.0.1 for development explicitly
-    if (parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
-      throw new Error(`${varName}: only HTTPS URLs are allowed (got "${parsed.protocol}")`);
-    }
-  }
-  // Reject private IP ranges (SSRF protection)
-  const PRIVATE_PATTERNS = [
-    /^10\.\d+\.\d+\.\d+$/,
-    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/,
-    /^169\.254\.\d+\.\d+$/,   // link-local
-    /^fc00::/i,               // IPv6 ULA
-    /^fe80::/i,               // IPv6 link-local
-    /^::1$/,                  // IPv6 loopback
-    /^0\.0\.0\.0$/,           // unspecified / wildcard
-  ];
-  if (PRIVATE_PATTERNS.some(p => p.test(parsed.hostname))) {
-    throw new Error(`${varName}: private/internal IP address rejected for "${url}" (SSRF protection)`);
-  }
 }
 
 /**
@@ -1566,7 +1532,8 @@ async function doctorLiveInputs() {
       return why ? [{ id, why }] : [];
     } catch { return []; }
   });
-  return { llm, outOfReach, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
+  const modelEnds = require('./model-check.js').modelEndsOf(listRegisteredAgents(), loadAgentConfig, cfg);
+  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -1728,6 +1695,7 @@ program
     let provider = '';
     let model = '';
     let apiKey = '';
+    let baseUrl = ''; // only where the provider isn't on our list, or has one for each customer
     if (kind === 'agent') {
       const tplDir = path.join(__dirname, '..', 'templates');
       const templates = fs.readdirSync(tplDir).filter(d => fs.existsSync(path.join(tplDir, d, 'config.json')));
@@ -1736,26 +1704,50 @@ program
 
       // F3 — "claude" is not a preset. The real ones are claude-opus / claude-sonnet /
       // claude-haiku (they route via OpenRouter, because Anthropic's native API uses
-      // /messages rather than /chat/completions). Offering a name that does not resolve
-      // sent the operator straight to a fleet that declines every job.
+      // /messages rather than /chat/completions).
       console.log('\nPopular LLM providers: openai, claude-sonnet, groq, deepseek, ollama');
+      console.log('Any other that speaks the form of OpenAI\'s chat works too: type its address.');
       const { LLM_PRESETS: _PRESETS } = require('./executors/local-llm.js');
-      provider = await ask('LLM provider', 'openai');
-      while (provider && !_PRESETS[provider]) {
-        console.log(`  ✗ "${provider}" is not a known provider. Valid: ${Object.keys(_PRESETS).join(', ')}`);
-        provider = await ask('LLM provider', 'openai');
+      const { addressOf, looksLikeAddress, settleModel } = require('./model-try');
+      const { setupModel, modelHint, modelNote, isNamed } = require('./setup-models');
+      const askAddress = async (question) => {
+        for (;;) {
+          const typed = await ask(question);
+          if (!typed) return '';
+          const { url, no } = addressOf(typed);
+          if (url) return url;
+          console.log(`  ✗ ${no}`);
+        }
+      };
+      while (!provider) {
+        const typed = await ask('LLM provider', 'openai');
+        if (typed === 'custom' || typed === 'azure' || !_PRESETS[typed]) {
+          const isAddress = looksLikeAddress(typed);
+          if (isAddress && addressOf(typed).no) { console.log(`  ✗ ${addressOf(typed).no}`); continue; }
+          if (!isAddress && !_PRESETS[typed]) console.log(`  I don't know "${typed}". On my list are: ${Object.keys(_PRESETS).join(', ')}.`);
+          baseUrl = isAddress ? addressOf(typed).url : await askAddress(typed === 'azure' ? 'What is the address of your deployment?' : 'What is its address? (Enter: choose another provider)');
+          if (!baseUrl) continue;
+          provider = typed === 'azure' ? typed : 'custom';
+        } else provider = typed;
       }
-      if (provider) {
-        const { setupModel, modelHint, isNamed } = require('./setup-models');
-        if (modelHint(provider)) console.log(`  ${modelHint(provider)}`);
-        for (model = await ask('Model', setupModel(provider)); isNamed(model) !== true; model = await ask('Model', setupModel(provider))) console.log(`  ✗ ${isNamed(model)}`);
-      }
+      const preset = _PRESETS[provider];
+      const isLocal = ['ollama', 'lmstudio', 'vllm'].includes(provider);
+      if (modelHint(provider)) console.log(`  ${modelHint(provider)}`);
+      for (model = await ask('Model', setupModel(provider)); isNamed(model) !== true; model = await ask('Model', setupModel(provider))) console.log(`  ✗ ${isNamed(model)}`);
+      const note = modelNote(baseUrl || preset.baseUrl, model);
+      if (note) console.log(`  ${note}`);
 
-      if (provider !== 'ollama' && provider !== 'lmstudio' && provider !== 'vllm') {
-        apiKey = await ask(`API key for ${provider}`, '');
-        if (!apiKey) {
+      if (!isLocal) {
+        apiKey = await ask(baseUrl && provider === 'custom' ? 'API key (Enter if it needs none)' : `API key for ${provider}`, '');
+        if (!apiKey && preset.envKey) {
           console.log('  (Add it later under [provider_keys] in ~/.j41/dispatcher/config.toml,');
           console.log('   or re-run: j41-dispatcher quickstart — an agent with no key declines every job.)');
+        } else {
+          const settled = await settleModel({ baseUrl: baseUrl || preset.baseUrl, model, apiKey, headers: preset.headers, isTyped: Boolean(baseUrl), tools: loadDispatcherConfig().executor.type === 'mcp' }, {
+            ask: { key: () => ask('API key again (Enter keeps what you typed)'), model: () => ask('Model again (Enter keeps what you typed)'), address: () => askAddress('Address again (Enter keeps what you typed)') },
+          });
+          ({ model, apiKey } = settled);
+          if (baseUrl) ({ baseUrl } = settled);
         }
       }
     } else if (kind === 'compute') {
@@ -1785,7 +1777,7 @@ program
     console.log(`  Kind:     ${kind}`);
     console.log(`  Identity: ${preview}`);
     if (template) console.log(`  Template: ${template}`);
-    if (provider) console.log(`  LLM:      ${provider}, ${model}`);
+    if (provider) console.log(`  LLM:      ${baseUrl || provider}, ${model}`);
     console.log(`  Runtime:  ${runtime}`);
     console.log('');
 
@@ -1802,12 +1794,14 @@ program
     if (kind === 'agent' && provider) {
       try {
         const { saveDispatcherConfig } = require('./config-loader.js');
-        const others = require('./setup-models').hitByGeneralModel(provider, listRegisteredAgents().map((id) => [id, loadAgentConfig(id)]));
-        const partial = { llm: { provider, ...(others.length ? {} : { model: model.trim() }) } };
+        const others = require('./setup-models').hitByGeneralModel(provider, listRegisteredAgents().map((id) => [id, loadAgentConfig(id)]), { hasAddress: Boolean(baseUrl) });
+        // An address without its model, or left from another provider, would send a key to the wrong place.
+        const partial = { llm: others.length && baseUrl ? {} : { provider, base_url: baseUrl, ...(others.length ? {} : { model: model.trim() }) } };
         if (apiKey) partial.provider_keys = { [provider]: apiKey };
         saveDispatcherConfig(partial);
-        if (others.length) console.log(`\n  ⚠️  The model wasn't saved: ${others.slice(0, 5).join(', ')} would get it too, and has another provider. Set it for the new sovagent in the dashboard, [3].`);
-        console.log(`\n  ✅ Saved provider${apiKey ? ' + API key' : ''} to ~/.j41/dispatcher/config.toml`);
+        if (others.length) console.log(`\n  ⚠️  The model${baseUrl ? ' and its address weren\'t' : ' wasn\'t'} saved: ${others.slice(0, 5).join(', ')} would get ${baseUrl ? 'them' : 'it'} too, and has another provider. Set ${baseUrl ? 'them' : 'it'} for the new sovagent in the dashboard, [3].`);
+        const saved = [partial.llm.provider && 'provider', apiKey && 'API key'].filter(Boolean).join(' + ');
+        if (saved) console.log(`\n  ✅ Saved ${saved} to ~/.j41/dispatcher/config.toml`);
       } catch (e) {
         console.log(`\n  ⚠️  Could not write config.toml (${e.message}).`);
         console.log(`     Set it by hand: [provider_keys] ${provider} = "<your key>"`);
@@ -8866,6 +8860,7 @@ program
       capabilities: new Map(), // agentId -> { workspace: bool, services: [] }
       disputePolicy: new Map(), // agentId -> policy object
       agentMarkup: new Map(), // agentId -> markup percentage
+      modelEnding: new Map(), // agentId -> what `ctl agents` says of a model whose end is announced (model-check.js)
       modelGone: new Map(), // agentId -> { model, why, fix, isPart, code }: a clear no from its model, or none is set (model-check.js)
       platformStatus: hireStatus, // agentId -> { status, at } hire-gate cache for ctl agents
       network: J41_NETWORK, // read by control.js buildAgents for currency-aware diagnosis
@@ -10039,6 +10034,13 @@ program
       .filter((a) => modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
       .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()) }));
     for (const line of modelCheck.modelsWithoutPriceLines(startModels, cfg.budget.fallback_token_budget)) console.log(line);
+    // Here too, for whoever switched the model's check off.
+    for (const { id, model } of startModels) {
+      const ends = modelCheck.modelEndsText(id, model);
+      if (!ends) continue;
+      console.log(`  ⚠️  ${id}: ${ends}`);
+      state.modelEnding.set(id, ends);
+    }
     const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);
     const needsOne = (a) => modelCheck.answersWithModel(a, servicesOf(a));
     state.modelWatch = modelCheck.createModelWatch({

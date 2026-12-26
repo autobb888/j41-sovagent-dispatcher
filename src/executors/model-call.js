@@ -180,10 +180,14 @@ function isCutOff(data) {
   return choice?.finish_reason === 'length' && !String(content ?? '').trim() && !calls?.length;
 }
 
+/** What a server said, in its own words and on one line: without the JSON or the HTML around them. */
+// eslint-disable-next-line no-control-regex
+const wordsOf = (text) => (readRefusal(text || '').words || String(text || '')).replace(/[\x00-\x1f\x7f-\x9f\s]+/g, ' ').trim();
+
 /** The buyer sees what they see for no answer; the seller reads why. */
 function sayCutOff(maxTokens) {
   console.log(`[LLM] The model used up its ${maxTokens} tokens before it said anything; one that thinks first does that. ${maxTokens > 2048 ? 'Choose one that thinks less'
     : "llmMaxTokens in the sovagent's agent-config.json sets how many it gets (up to 2048)"}.`);
 }
 
-module.exports = { LIMITS, isOpenAI, startingForm, readLearned, chatBody, refusedField, isAboutName, learn, callLearning, learnedText, askInHire, endedAtLimit };
+module.exports = { LIMITS, isOpenAI, startingForm, readLearned, chatBody, refusedField, isAboutName, learn, callLearning, learnedText, askInHire, endedAtLimit, wordsOf };

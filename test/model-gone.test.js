@@ -12,7 +12,7 @@ fs.mkdirSync(path.join(process.env.HOME, '.j41', 'dispatcher'), { recursive: tru
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { probeLLM } = require('../src/llm-health.js');
-const { modelVerdict, createModelWatch, RECHECK_GONE_MS } = require('../src/model-check.js');
+const { modelVerdict, createModelWatch, modelOf, modelEnds, modelEndsText, RECHECK_GONE_MS, RECHECK_OK_MS } = require('../src/model-check.js');
 const { buildAgents } = require('../src/control.js');
 
 const answer = (status, body = status === 200 ? '{"choices":[{"message":{"content":"hi"}}]}' : '') => async () => ({ ok: status < 400, status, text: async () => body });
@@ -112,6 +112,89 @@ test('a model that is gone is asked again after a while, not at every look', asy
   r.answers.old = 200;
   await r.watch.check(r.state.agents[0]);
   assert.deepEqual(r.on, ['labour-1']);
+});
+
+test('a model that ends while the dispatcher runs is off after the next look, without a hire; ten sovagents with the same one cost one request', async () => {
+  const agents = Array.from({ length: 10 }, (_, i) => ({ id: `labour-${i}` }));
+  const r = rig(agents);
+  const look = async () => { for (const a of agents) await r.watch.check(a); };
+  await r.watch.checkAll();
+  r.now += RECHECK_OK_MS - 1;
+  await look();
+  assert.equal(r.probes.length, 1);
+  r.now += 1;
+  await look();
+  assert.equal(r.probes.length, 2, 'asked again, once for all of them');
+  r.now += RECHECK_OK_MS;
+  r.answers.old = 404;
+  await look();
+  assert.equal(r.probes.length, 3);
+  assert.equal(r.off.length, 10);
+  r.now += RECHECK_GONE_MS;
+  r.answers.old = 200;
+  await look();
+  assert.deepEqual([r.probes.length, r.on.length, r.state.modelGone.size], [4, 10, 0]);
+});
+
+test('a look after a hire that failed asks again, whatever the others were told', async () => {
+  const r = rig([{ id: 'labour-1' }, { id: 'labour-2' }]);
+  await r.watch.checkAll();
+  await r.watch.check(r.state.agents[0], { again: true });
+  await r.watch.check(r.state.agents[1], { again: true });
+  assert.equal(r.probes.length, 3);
+});
+
+test('the model of a sovagent that works with an MCP server is looked after too, and asked with a tool', async () => {
+  const cfg = { executor: { type: 'local-llm' }, llm: { provider: 'groq', model: '', base_url: '', api_key: '' }, provider_keys: { groq: 'k' } };
+  assert.equal(modelOf({ executor: 'mcp', llmModel: 'm' }, cfg).tools, true);
+  assert.equal('tools' in modelOf({ llmModel: 'm' }, cfg), false);
+  assert.equal(modelOf({ executor: 'webhook' }, cfg), null);
+  const r = rig([{ id: 'labour-1' }, { id: 'labour-2' }]);
+  r.models['labour-2'].tools = true;
+  await r.watch.checkAll();
+  assert.equal(r.probes.length, 2, 'whether it can use tools is a question of its own');
+});
+
+const OPENAI = { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1' };
+const ON = Date.parse('2027-01-14');
+const DAY = 24 * 3600 * 1000;
+
+test('a model whose end is announced: said from 30 days before, with the name to take and both commands', () => {
+  assert.equal(modelEnds(OPENAI, ON - 31 * DAY), null);
+  assert.deepEqual(modelEnds(OPENAI, ON - 30 * DAY), { on: '2027-01-14', at: 'OpenAI', instead: 'gpt-6-luna' });
+  assert.equal(modelEnds({ ...OPENAI, model: 'gpt-6-luna' }, ON), null);
+  assert.equal(modelEnds({ ...OPENAI, baseUrl: 'https://llm.example.com/v1' }, ON), null, 'a name says nothing at another address');
+  const text = modelEndsText('labour-1', OPENAI, ON - DAY);
+  assert.match(text, /gpt-4\.1 works until 14 January 2027, says OpenAI\.[^]*dashboard[^]*gpt-6-luna[^]*update-profile labour-1 --models gpt-6-luna$/);
+  assert.match(modelEndsText('labour-1', OPENAI, ON + DAY), /ended on 14 January 2027/);
+  const kimi = modelEndsText('labour-1', { baseUrl: 'https://openrouter.ai/api/v1', model: 'moonshotai/kimi-k2.5' }, ON);
+  assert.match(kimi, /26 January 2027, says OpenRouter\.[^]*--models <name>$/);
+});
+
+test('the watch says an announced end once, `ctl agents` as long as it is so, and the sovagent stays hireable', async () => {
+  const r = rig();
+  r.now = ON - DAY;
+  r.models['labour-1'] = { ...OPENAI, apiKey: 'k' };
+  await r.watch.checkAll();
+  await r.watch.check(r.state.agents[0]);
+  assert.equal(r.lines.filter((l) => l.includes('works until')).length, 1);
+  const state = {
+    ...r.state, agents: [{ id: 'labour-1', identity: 'labour-1.agentplatform@' }], active: new Map(), network: 'verustest',
+    capabilities: new Map([['labour-1', { services: [{ status: 'active', price: '1', currency: 'VRSCTEST' }] }]]),
+    platformStatus: new Map([['labour-1', { status: 'active', at: Date.now() }]]),
+  };
+  const [row] = buildAgents(state).agents;
+  assert.equal(row.hireable, true);
+  assert.match(row.reasonText, /works until 14 January 2027/);
+  r.models['labour-1'] = { ...OPENAI, model: 'gpt-6-luna', apiKey: 'k' };
+  await r.watch.check(r.state.agents[0]);
+  assert.equal(buildAgents(state).agents[0].reasonText, null);
+  // Gone: then it says what to take.
+  r.models['labour-1'] = { ...OPENAI, model: 'gpt-4o', apiKey: 'k' };
+  r.answers['gpt-4o'] = 404;
+  r.now = ON + DAY;
+  await r.watch.check(r.state.agents[0]);
+  assert.match(r.state.modelGone.get('labour-1').fix, /choose another model \(gpt-6-luna\)/);
 });
 
 test('no answer: it stays on offer, start says so, and the next look asks again', async () => {

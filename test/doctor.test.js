@@ -687,6 +687,7 @@ test('a model at localhost: doctor names the sovagent and says that it isn\'t po
   };
   assert.match(doctor({ kind: 'agent', llmProvider: 'ollama', llmModel: 'x' }), /a takes no hires: its model \(http:\/\/localhost:11434\) is on this computer itself\. That isn't possible yet/);
   assert.doesNotMatch(doctor({ kind: 'agent', llmProvider: 'groq', llmModel: 'x', llmApiKey: 'k' }), /takes no hires/);
+  assert.match(doctor({ kind: 'agent', llmProvider: 'openai', llmApiKey: 'k' }), /a: its model gpt-4\.1 (works until|ended on) 14 January 2027/, 'also where the settings name no model');
 });
 
 test('CHECK_IDS includes rental.ssh_public, model.public_url, model.webhook, data.endpoint, image.canonicalize', () => {
@@ -836,6 +837,17 @@ test('no compute/model listings: rental.ssh_public and model checks skip', async
   assert.equal(check(report, 'model.public_url').status, 'skip');
   assert.equal(check(report, 'model.webhook').status, 'skip');
   assert.equal(check(report, 'data.endpoint').status, 'skip');
+});
+
+test('a model whose end is announced is a warning, for each sovagent that calls it', async () => {
+  const home = tmpHome();
+  const modelEnds = [{ id: 'agent-1', text: 'its model gpt-4.1 works until 14 January 2027' }, { id: 'agent-2', text: 'x' }];
+  for (const id of ['agent-1', 'agent-2']) writeKeys(home, id, { wif: 'x', identity: `${id}.agentplatform@`, iAddress: 'iA', kind: 'agent' });
+  const row = check(await runDoctor(baseOpts({ homedir: home, modelEnds })), 'llm');
+  assert.equal(row.status, 'warn');
+  assert.match(row.detail, /agent-1: its model gpt-4\.1 works until 14 January 2027[^]*agent-2/);
+  assert.match(row.nextCommand, /dashboard/);
+  assert.equal(check(await runDoctor(baseOpts({ homedir: home, modelEnds: [{ id: 'gone-1', text: 'x' }] })), 'llm').status, 'pass');
 });
 
 test('0 identities: identity Next is labour setup agent-1; llm skip', async () => {
