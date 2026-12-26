@@ -282,7 +282,7 @@ test('the catalog lists each dataset for sale as its own item (seller + datasetI
     contractTerms: CONTRACT_TERMS, contractTermsHash: 'c'.repeat(64), serviceId: 'svc-data', catalogState: 'verified', ...over,
   });
   const services = [listing(), listing({ id: 'svc-data', serviceType: 'dataset', termsHash: null, contractTerms: null })];
-  const d = door({ services, datasets: [ds(), ds({ datasetId: 'pears', title: 'Pears', contractTerms: null, contractTermsHash: null })] });
+  const d = door({ services, datasets: [ds(), ds({ datasetId: 'pears', title: 'Pears', contractTerms: null, contractTermsHash: null, edition: { number: 2, date: '2026-12-20' } })] });
   const a = await harness(d, 'alpha');
   const s = await serve(d.fd);
   try {
@@ -317,6 +317,12 @@ test('the catalog lists each dataset for sale as its own item (seller + datasetI
     // Junction41's dataset search takes at most 100 characters of q.
     await s.call('GET', `/v1/harness/catalog?kind=data&q=${'a'.repeat(150)}`, a.token);
     assert.deepEqual(d.datasetSearches, [{ q: 'a'.repeat(100), limit: 100 }]);
+    // With `since` there are only datasets, and none of an older edition.
+    d.datasetSearches.length = 0;
+    const dated = (await s.call('GET', '/v1/harness/catalog?since=2026-12-20', a.token)).body.data;
+    assert.deepEqual(dated.map((x) => x.datasetId), ['pears']);
+    assert.deepEqual(d.datasetSearches, [{ limit: 100, since: '2026-12-20' }]);
+    for (const bad of ['since=yesterday', 'kind=model&since=2026-12-20']) assert.equal((await s.call('GET', `/v1/harness/catalog?${bad}`, a.token)).status, 400, bad);
   } finally {
     await s.close();
     d.fd.stop();

@@ -43,8 +43,14 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `start`, `setup` and `quickstart` say for a sovagent whether Junction41 can read the orders that it gets.
 - `privacy` shows the whole table: what Junction41 can read and what it can't, who else can, and how long it is kept.
 
+**What sovagents sell**
+
+- **Two fields mean the same in every dataset:** `source_url`, where a row comes from, and `observed_at`, when it was seen (whole seconds since 1970). `datasets publish` checks them in new editions and
+  names the first line that is wrong. What is published already stays as it is.
+
 **Buying**
 
+- `hire --dataset <id> --new-since <day>` buys the rows that were seen from that day on, and `listings --kind data --since <day>` shows the datasets with an edition of that day or later.
 - `hire --request-id <id>`, sent again after the order went out, finds that order also if the seller's price changed since.
 - `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
 - **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for this one payment: for what it is for, and for exactly these receivers and amounts.

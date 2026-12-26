@@ -71,6 +71,18 @@ test('listings --kind data: one row per dataset from GET /v1/datasets (SDK getDa
   assert.equal(b.price, '0.0002');
 });
 
+test('listings --since: only datasets, and none with an older edition, also where Junction41 leaves the day out of account', async () => {
+  const of = (datasetId, date) => dataset({ datasetId, edition: date && { number: 1, date } });
+  const client = datasetsClient([of('new', '2026-12-21'), of('that-day', '2026-12-20'), of('old', '2026-12-19'), of('undated', null)], 'next-page');
+  const fetchImpl = async (u) => { throw new Error(`only datasets have an edition: ${u}`); };
+  const ask = (over) => fetchMarketplaceListings({ apiUrl: 'https://api.example', since: '2026-12-20', client, fetchImpl, ...over });
+  const r = await ask();
+  assert.deepEqual(r.rows.map((x) => [x.datasetId, x.editionDate]), [['new', '2026-12-21'], ['that-day', '2026-12-20']]);
+  assert.equal(r.nextCursor, 'next-page');
+  assert.equal((await ask({ kind: 'data', q: 'orchard' })).rows.length, 2);
+  assert.deepEqual(client.calls, [{ limit: 100, since: '2026-12-20' }, { q: 'orchard', limit: 100, since: '2026-12-20' }]);
+});
+
 test('the default browse lists datasets for data, never a data identity that cannot be hired', async () => {
   const seen = [];
   const fetchImpl = async (url) => {

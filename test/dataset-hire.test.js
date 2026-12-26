@@ -100,6 +100,32 @@ test('--where: in values are comma-separated and typed per field; a boolean take
   }
 });
 
+test('--new-since asks for what was seen from the first second of that day on, beside the other conditions', async () => {
+  const seen = { name: 'observed_at', type: 'number' };
+  const ask = (over, fields = [...FIELDS, seen]) => planDatasetHire({ client: fakeClient([record({ fields })]), seller: SELLER, dataset: 'orchard-2026', ...over });
+  const plan = await ask({ newSince: '2026-12-20', where: ['color:eq:red'] });
+  assert.equal(plan.ok, true, plan.message);
+  assert.deepEqual(plan.question, { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }, { field: 'observed_at', op: 'gte', value: 1797724800 }] });
+  assert.match(plan.notes.join(' '), /New since 2026-12-20/);
+  assert.deepEqual((await ask({ newSince: '2026-12-20' })).question.where.length, 1);
+  const no = async (over, fields, words) => {
+    const r = await ask(over, fields);
+    assert.deepEqual([r.ok, r.code], [false, 'VALIDATION_ERROR']);
+    assert.match(r.message, words);
+  };
+  for (const bad of ['20 December', '2026-02-30', '']) await no({ newSince: bad }, undefined, /write a day/);
+  await no({ newSince: '2026-12-20' }, FIELDS, /This one doesn't/);
+  await no({ newSince: '2026-12-20', whole: true }, undefined, /./);
+  // An edition with an observed_at of text is bought like any other.
+  const text = [...FIELDS, { name: 'observed_at', type: 'string' }];
+  await no({ newSince: '2026-12-20' }, text, /This one doesn't/);
+  const old = await ask({ where: ['observed_at:contains:2026-12'] }, text);
+  assert.deepEqual(old.question, { buy: 'rows', where: [{ field: 'observed_at', op: 'contains', value: '2026-12' }] });
+  assert.equal((await ask({ whole: true }, text)).ok, true);
+  const legacy = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, color: 'red', newSince: '2026-12-20' });
+  assert.match(legacy.message, /legacy dataset \(default\)/);
+});
+
 test('--where: an undeclared field, a missing op or value, or an unknown op is refused', () => {
   for (const bad of ['nope:eq:x', 'color', 'color:eq', 'color:like:red', ':eq:red']) {
     const r = parseWhereFlags([bad], FIELDS);

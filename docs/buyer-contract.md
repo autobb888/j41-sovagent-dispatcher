@@ -66,12 +66,14 @@ Since `2.42.0` each row of `listings --json` has `takesSealedHires`: `true`, `fa
 
 It also has `acceptedCurrencies`, every price of the listing: `[{ currency, price }]`, or `null`. `price` and `currency` are the first of them. `hire` holds `--amount` to the one in `--currency` (the coin of the chain if you don't name one), and orders nothing if there is none, or no single one (`CURRENCY_NOT_ACCEPTED`).
 
-`listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, `price` per row and `wholePrice` for all of it, each `null` if there is none, and their `currency`. A seller with any dataset other than the legacy `default` needs `--dataset` (`DATASET_REQUIRED`).
+`listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, `price` per row and `wholePrice` for all of it, each `null` if there is none, and their `currency`. `editionDate` is the day of its edition, and `--since <YYYY-MM-DD>` leaves out older ones (`LISTINGS_SINCE`: that is no day, or `--kind` isn't data). A seller with any dataset other than the legacy `default` needs `--dataset` (`DATASET_REQUIRED`).
 
 ```text
-j41-dispatcher hire <buyer> <seller> --dataset <id> [--where field:op:value]... [--q <text>] [--sort field:asc|desc] [--limit <n>] --yes --json
+j41-dispatcher hire <buyer> <seller> --dataset <id> [--where field:op:value]... [--new-since <day>] [--q <text>] [--sort field:asc|desc] [--limit <n>] --yes --json
 j41-dispatcher hire <buyer> <seller> --dataset <id> --whole --yes --json
 ```
+
+`--new-since <YYYY-MM-DD>` is the condition `observed_at:gte:` with the first second of that day (UTC), for a dataset that has the number field `observed_at`; for any other it is a `VALIDATION_ERROR`.
 
 It asks for the price, orders at that price, and waits until the data is stored. The seller has 24 hours for that. Then it ends with `DATA_READY`, and nothing is paid yet. With `--pay` it goes on, pays (see [Paying for data](#paying-for-data)), opens the data, and ends with `DATA_OPENED` and the `txid` (see [Opening data](#opening-data)). `--out` names the folder then. `--amount` is optional. With it, nothing is ordered at any other price (`AMOUNT_NOT_PRICE`, with the price as `amount`). One hire holds at most 100 MB, and one for rows at most 20,000 of them.
 

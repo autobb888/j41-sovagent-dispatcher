@@ -28,7 +28,7 @@ const path = require('path');
 const crypto = require('crypto');
 const P = require('./verus-primitives');
 const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { readDatasetsConfig, catalogPathFor } = require('./data-setup');
+const { readDatasetsConfig, catalogPathFor, STANDARD_FIELD_LINES } = require('./data-setup');
 const { buildCatalog } = require('./dataset-catalog');
 const {
   buildEdition, readEdition, copyWithoutFile, whatIsPublished, publishedEditions, editionsToRemember, stillOnSale, editionsRecordPath, checkNewSaltKey, makeSaltKey,
@@ -102,7 +102,7 @@ function declaredDatasets({ agentDir, agentConfig = null, forPublish = false }) 
   if (!declared.declared) {
     return fail('DATASETS_NONE',
       'agent-config.json declares no datasets. Add a "datasets" list: [{"id", "file", "title", "description", "edition", "fields", '
-      + '"price": {"currency", "amount"}}]. Nothing was written.');
+      + `"price": {"currency", "amount"}}]. Two fields that buyers know, if your rows have them: ${STANDARD_FIELD_LINES.join(' ')} Nothing was written.`);
   }
   // While no contract is sold at all, terms offer nothing, and they don't hold up the data: its rows are sold without them.
   for (const d of forPublish && soldModes().length ? declared.datasets.filter((x) => x.status === 'active') : []) {

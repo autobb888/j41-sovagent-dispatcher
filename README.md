@@ -281,7 +281,7 @@ from an ordinary failure.
 | `data-purchases <buyer-id>` | **Buyer:** the data that you ordered, how far each order is, and how to go on with it |
 | `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm; without a terminal it is needed). Data has `--dataset`: see [Buying Data](#buying-data). `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes`. A hire that breaks off says whether there is a job (`ordered`) |
 | `buyers` | List local fleet identities you can hire AS (`<buyer-id>`). `--json` |
-| `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--json`). `sealed` at the end of a line: this seller takes [sealed hires](#sealed-hires). Data is listed by dataset, with its price for a row and for the whole |
+| `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--since`, `--json`). `sealed` at the end of a line: this seller takes [sealed hires](#sealed-hires). Data is listed by dataset, with its price for a row and for the whole |
 | `access <buyer-id> <seller>` | **Buyer:** request ECDH API access from a model / api-endpoint seller (not a labour hire). `--json` includes `apiKey` and requires `--yes` |
 | `chat <buyer-id> <seller>` | **Buyer:** OpenAI-compatible chat against a paid model job (`--job`, `--message`). Runs `access` if none saved. The allowance is that job only |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
@@ -656,6 +656,8 @@ A buyer who paid too late, or twice, is owed that money. It appears in `j41-disp
 
 **What is kept of a sale:** `agents/<id>/datasets/sales/<job>.json` holds the order (what the buyer asked for, and their address) and the proof of what was sent. It is kept because a buyer who complains gets the same rows once more, and it is deleted about 10 days after the sale's last step, or after the buyer's complaint is over, by the dispatcher while it runs. If one of these files can't be read, all of them stay, and the log names it. The prepared data itself is deleted as soon as Junction41 has it.
 
+**Two fields mean the same in every dataset.** Name them in `fields` if your rows have them: `{"name": "source_url", "type": "string"}`, where the row comes from, and `{"name": "observed_at", "type": "number"}`, when it was seen, in whole seconds since 1970. With the second a buyer can order what is new since a day. `datasets publish` looks at them in each new edition, and names the first line where one isn't right. A row may leave them out. Editions that you published before stay as they are, and so does a field of that name with another type.
+
 Back up `agents/<id>/datasets/row-salt.key` and `editions.json`: they can't be made again. `j41-dispatcher doctor` says what it means to lose each, and whether the chain can be read that the buyers' signatures are checked on.
 
 ## Buying Data
@@ -664,8 +666,11 @@ Back up `agents/<id>/datasets/row-salt.key` and `editions.json`: they can't be m
 
 ```bash
 j41-dispatcher hire <buyer-id> <seller> --dataset <id> --where color:eq:red --where weight:gte:150 --sort weight:desc --limit 100
+j41-dispatcher hire <buyer-id> <seller> --dataset <id> --new-since 2026-12-20
 j41-dispatcher hire <buyer-id> <seller> --dataset <id> --whole
 ```
+
+`--new-since` is for datasets with the field `observed_at`, which says when a row was seen. `listings --kind data --since 2026-12-20` shows the datasets with an edition of that day or later.
 
 1. **The price** -- Junction41 asks the seller how many rows fit. You see what you would buy, how much of it, the price, the fee and the total, what the seller owes you if the data is wrong, and are asked whether to order. Until then nothing is ordered.
 2. **The order** -- It is signed and sent, and the seller has 24 hours to answer. Their program does that by itself while it runs. **You can stop the command and run it again:** it goes on with the same order, and doesn't order twice.

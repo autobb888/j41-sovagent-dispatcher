@@ -1846,6 +1846,8 @@ program
     } else if (kind === 'data') {
       console.log(`\n  2. To sell the data here: name its files under "datasets" in the listing's agent-config.json, then`);
       console.log(`     j41-dispatcher datasets publish ${localId}`);
+      console.log('     Two "fields" that buyers know, if your rows have them (with the second they can order what is new since a day):');
+      for (const line of require('./data-setup').STANDARD_FIELD_LINES) console.log(`       ${line}`);
       console.log('     For a listing that only points to where the data is:');
       console.log(`     j41-dispatcher data-setup ${localId} --website https://...`);
     } else {
@@ -3350,6 +3352,7 @@ program
   .option('--sovguard', 'SovGuard reads the messages and files of this hire and looks for tricks. Without it: as the listing says, and off unless that says yes. Not for data, and not for a sealed hire: there j41-dispatcher sovguard says it')
   .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
   .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])
+  .option('--new-since <day>', 'Buy the rows that were seen from this day on (YYYY-MM-DD, UTC), where the dataset has observed_at')
   .option('--sort <field:asc|desc>', 'The order of the rows that you buy')
   .option('--limit <n>', 'Buy at most this many rows, after the sort')
   .option('--whole', 'Buy the whole dataset, or the file')
@@ -3400,13 +3403,20 @@ program
   .option('--kind <kind>', 'agent | compute | data | model')
   .option('--service-type <type>', 'agent | gpu-rental | api-endpoint | dataset')
   .option('-q, --query <text>', 'Search')
+  .option('--since <day>', 'Data only: datasets with an edition of this day or later (YYYY-MM-DD, UTC)')
   .option('--limit <n>', 'Max rows', '100')
   .option('--json', 'Raw JSON')
   .action(async (options) => {
-    const { fetchMarketplaceListings } = require('./hire.js');
+    const { fetchMarketplaceListings, isDay } = require('./hire.js');
     if (options.kind && !parseListingKind(options.kind)) {
       if (options.json) emitBuyerJson({ ok: false, code: 'LISTINGS_KIND', message: '--kind must be agent, compute, data, or model' });
       else console.error('❌ --kind must be agent, compute, data, or model');
+      process.exit(1);
+    }
+    if (options.since !== undefined && (!isDay(options.since) || (options.kind && parseListingKind(options.kind) !== 'data'))) {
+      const message = '--since is a day like 2026-12-31, and for data only (--kind data)';
+      if (options.json) emitBuyerJson({ ok: false, code: 'LISTINGS_SINCE', message });
+      else console.error(`❌ ${message}`);
       process.exit(1);
     }
     try {
@@ -3415,6 +3425,7 @@ program
         kind: options.kind,
         serviceType: options.serviceType,
         q: options.query,
+        since: options.since,
         limit: options.limit,
       });
       if (options.json) {
@@ -3461,7 +3472,7 @@ program
       }
       if (datasetRows.length) {
         console.log('\n  Buy rows at the price for a row, or all of a dataset or a file at the price under WHOLE. hire names the price before it orders.');
-        console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> [--where field:op:value]... [--q <text>] [--sort field:asc|desc] [--limit <n>]');
+        console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> [--where field:op:value]... [--new-since <day>] [--q <text>] [--sort field:asc|desc] [--limit <n>]');
         console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> --whole');
         console.log('  ops: eq, in (a,b,c), gte, lte (number fields), contains (text fields). Each dataset\'s fields: listings --kind data --json');
         console.log('  The legacy dataset (default) keeps --color/--kind/--taste/--q, and needs --amount.');

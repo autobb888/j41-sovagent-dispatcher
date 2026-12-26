@@ -85,7 +85,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
   spellAnswers(agent.client);
 
   // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
-  const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
+  const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.newSince != null || options.sort != null || options.limit != null || options.whole === true;
   const { noteOrder, knownOrder, earlierRun, otherOrder, brokeOff } = require('../order-outcome');
   if (isSale) delete at.ordered; // its `step` says it
   const { I_ADDRESS_RE, planDatasetHire } = require('../dataset-hire');
@@ -121,7 +121,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     });
     const datasetHire = sellerKind === 'data' || serviceType === 'dataset' || hasDatasetFilter(legacyTerms)
       || (options.dataset != null && options.dataset !== '') || options.where.length > 0
-      || options.sort != null || options.limit != null || options.whole === true;
+      || options.newSince != null || options.sort != null || options.limit != null || options.whole === true;
     // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
     // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
     let datasetPlan = null;

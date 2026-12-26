@@ -1,5 +1,5 @@
 {
- "about": "What holds where a seller says nothing, and Junction41's own numbers. A hire keeps the edition that was in force when it was made. A default is Junction41's rule and never a promise of the seller, so it never names money. `rule` is the rule in RULES.md that says it. A number that a seller can change stands in the editions alone, and `termRules` has its unit and its rule. A program with numbers of its own holds them against this file in a test. `currencies` is the one table of names and addresses: an offer and a signed text have the name, a payment on the chain the address. The own coin is the only one that is taken; `also` is what older listings call it.",
+ "about": "What holds where a seller says nothing, and Junction41's own numbers. A hire keeps the edition that was in force when it was made. A default is Junction41's rule and never a promise of the seller, so it never names money. `rule` is the rule in RULES.md that says it. A number that a seller can change stands in the editions alone, and `termRules` has its unit and its rule. A program with numbers of its own holds them against this file in a test. `currencies` is the one table of names and addresses: an offer and a signed text have the name, a payment on the chain the address. The own coin is the only one that is taken; `also` is what older listings call it. `dataColumns` are the columns that mean the same in every dataset.",
  "inForce": "0",
  "editions": [
   {
@@ -153,5 +153,9 @@
   "skill-needs": { "value": 20, "unit": "entries", "rule": "15.5" },
   "skill-need": { "value": 100, "unit": "characters", "rule": "15.5" },
   "skill-shown": { "value": 50, "unit": "findings", "rule": "15.6" }
+ },
+ "dataColumns": {
+  "source_url": { "type": "string", "what": "Where the row comes from: an address on the web.", "rule": "4.7" },
+  "observed_at": { "type": "number", "what": "When it was seen: whole seconds since 1970.", "rule": "4.7" }
  }
 }

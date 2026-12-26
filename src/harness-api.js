@@ -28,6 +28,7 @@ const { asHttp } = require('./harness-owner');
 const { QUERY_BODY_MAX } = require('./contract-data-handler');
 const { listingRefusal, datasetTerms } = require('./harness-approvals');
 const { datasetCurrency } = require('./dataset-catalog');
+const { datasetsSince } = require('./hire');
 const { soldModes } = require('./contract-modes');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
@@ -297,8 +298,7 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
           const dq = q.slice(0, DATASETS_Q_MAX);
           let res = null;
           try {
-            const wish = { ...(dq ? { q: dq } : {}), ...(at.datasets ? { cursor: at.datasets } : {}), limit: 100 };
-            res = since === null ? await publicClient.getDatasets(wish) : await publicClient.request('GET', `/v1/datasets?${new URLSearchParams({ ...wish, since })}`);
+            res = await datasetsSince(publicClient, { ...(dq ? { q: dq } : {}), ...(at.datasets ? { cursor: at.datasets } : {}), limit: 100 }, since);
             next.datasets = res?.nextCursor || null;
           } catch (err) {
             // Task 8 fix round 1: the datasets' own limit or timeout does not take the other items with it; the
