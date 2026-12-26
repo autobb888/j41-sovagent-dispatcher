@@ -23,11 +23,8 @@ test('TUI can build jail images, rental-setup a compute listing, and activate th
 });
 
 test('TUI money screens can approve refunds and sweep without dumping to CLI-only', () => {
-  assert.match(DASH, /Approve a refund/);
-  // `report` carries the refund's txid as a fourth argument.
-  assert.match(DASH, /\['refunds', action, id, \.\.\.extra\]/);
-  assert.match(DASH, /value: 'report'/);
-  assert.match(DASH, /if \(action === 'report'\)/);
+  // Send it, don't send it, note its transaction, let it be sent again: owner-lists.test.js presses each of them.
+  assert.match(DASH, /listScreens\(inquirer\)\.refunds\(\)/);
   assert.match(DASH, /\['wallet', 'sweep'/);
   assert.match(DASH, /\['wallet', 'send'/);
   assert.doesNotMatch(DASH, /Credit a deposit/);

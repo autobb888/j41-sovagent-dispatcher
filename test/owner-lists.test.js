@@ -216,9 +216,9 @@ test('the menu: a refund is picked and not typed, and nothing is sent by looking
   answers.push('__back');
   await screens.refunds();
   assert.deepEqual([ran, asked[0].choices.length], [[], 9]);
-  answers.push(row('waits for your yes'), 'approve', '', row('held'), 'anyway', '', row('may have been sent'), 'unblock', '', row('pay it yourself'), 'report', TX, '', row('goes out'), '__back', '__back');
+  answers.push(row('waits for your yes'), 'approve', '', row('held'), 'anyway', '', row('may have been sent'), 'unblock', '', row('pay it yourself'), 'report', TX, '', row('goes out'), 'reject', '', row('goes out'), '__back', '__back');
   await screens.refunds();
-  assert.deepEqual(ran, [['refunds', 'approve', jobNo(1)], ['refunds', 'approve', jobNo(2), '--pay-unconfirmed'], ['refunds', 'unblock', jobNo(3)], ['refunds', 'report', jobNo(4), TX]]);
+  assert.deepEqual(ran, [['refunds', 'approve', jobNo(1)], ['refunds', 'approve', jobNo(2), '--pay-unconfirmed'], ['refunds', 'unblock', jobNo(3)], ['refunds', 'report', jobNo(4), TX], ['refunds', 'reject', jobNo(5)]]);
   assert.equal(await countAttention({ dir: f.dir, call }), 6);
   assert.equal(await countAttention({ dir: f.dir, call: () => new Promise(() => {}), waitMs: 5 }), 6, 'the menu doesn\'t wait for a slow dispatcher');
 });
