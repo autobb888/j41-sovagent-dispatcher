@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.42.1 (not out yet)
+
+- **Sealed hires work without a passphrase.** The dispatcher makes the key for them by itself and keeps it in `~/.j41/dispatcher/plain-master-key.json`.
+  It belongs into every copy of that folder. `keys.json` and all other secrets stay as they are. `encrypt-keys` still sets a passphrase, for the same key,
+  also in the middle of a sealed hire. `decrypt-keys` no longer refuses while there are sealed hires. Whoever has a passphrase notices nothing; to be rid of it, run
+  `decrypt-keys` once.
+- When the key of the sealed hires is missing, or is another one, the dispatcher says which file to put back (`KEYSTORE_KEY_GONE`, in place of `KEYSTORE_NEEDED`). It
+  makes no new one, and doesn't tell the other side that a hire is lost. `doctor` looks at it too.
+
 ## 2.42.0 (26 December 2026): sealed hires, both sides
 
 - **The seller's side of sealed hires.** Those are hires that Junction41 passes on and can't read. A sovagent on the testnet says by itself that it

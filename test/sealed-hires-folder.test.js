@@ -5,10 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const keystore = require('../src/keystore');
 const { countSealedHires, createFolders } = require('../src/sealed-hires/folder');
-const { decryptAllKeys } = require('../src/keys-migrate');
 const { buildHealthDocument } = require('../src/control');
 const { createScene, reader } = require('./helpers/sealed-scene');
 
@@ -44,16 +42,6 @@ test('no secret, line or text lies readable on the disk, and nobody else may rea
     assert.equal(fs.statSync(path.dirname(file)).mode & 0o077, 0, file);
   }
   assert.ok(job.entries.length === 2);
-});
-
-test('without a master key nothing is written, and the refusal says what to do', async (t) => {
-  const s = await createScene(t);
-  keystore.lock();
-  keystore.setMasterKeyPath(path.join(s.root, 'none.json'));
-  assert.equal(s.buyer.canKeep().code, 'KEYSTORE_NEEDED');
-  await assert.rejects(s.order(), isCode('KEYSTORE_NEEDED'));
-  assert.equal(fs.existsSync(path.join(s.root, 'buyer', 'sealed-hires')), false);
-  assert.match(s.buyer.canKeep().message, /encrypt-keys/);
 });
 
 test('a locked keystore is no loss: the hire is there again once it is open', async (t) => {
@@ -216,29 +204,13 @@ test('changes of two objects over the same folder all count', async (t) => {
   assert.deepEqual(seller.kept(), other.kept());
 });
 
-test('all sealed hires on this computer can be counted, for whoever wants to put the master key away', async (t) => {
+test('all sealed hires on this computer can be counted: no new key is made where one of them is', async (t) => {
   const s = await createScene(t);
   assert.equal(countSealedHires(s.root), 0);
   await s.hire();
   assert.equal(countSealedHires(s.root), 2);
   assert.equal(countSealedHires(path.join(s.root, 'none')), 0);
   assert.ok(createFolders({ agentDir: path.join(s.root, 'seller'), keystore }).refs().length === 1);
-});
-
-test('decrypt-keys leaves everything as it is while there is a sealed hire: it could never be read again', async (t) => {
-  const s = await createScene(t);
-  const { seller } = await s.hire();
-  const agents = path.join(s.root, '.j41', 'dispatcher', 'agents');
-  fs.mkdirSync(agents, { recursive: true });
-  fs.cpSync(path.join(s.root, 'seller'), path.join(agents, 'seller'), { recursive: true });
-  fs.copyFileSync(path.join(s.root, 'master-key.json'), path.join(agents, '..', 'master-key.json'));
-  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'decrypt-keys', '--yes'], { env: { ...process.env, NODE_ENV: '', HOME: s.root, J41_KEYS_PASSPHRASE: 'a passphrase for a test' }, encoding: 'utf8' });
-  assert.equal(run.status, 1, run.stdout + run.stderr);
-  assert.match(run.stderr, /One sealed hire is kept with this master key[^]*Nothing was changed\.[^]*90 days/);
-  assert.ok(fs.existsSync(path.join(agents, '..', 'master-key.json')));
-  assert.throws(() => decryptAllKeys(agents), (e) => e.changed === 0 && /sealed hire/.test(e.message));
-  keystore.unlock('a passphrase for a test', path.join(s.root, 'master-key.json'));
-  assert.ok(s.again('seller').open(seller.ref));
 });
 
 test('/health has the codes of sealed hires, and only a fault of this computer degrades it', () => {

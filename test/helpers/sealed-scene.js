@@ -31,21 +31,22 @@ function sideOf({ root, name, iAddress, url, lookAt = async () => 'off', now, li
   });
 }
 
-function unlock(root) {
+function unlock(root, { hasPassphrase = true } = {}) {
   const file = path.join(root, 'master-key.json');
   keystore.lock();
   keystore.setMasterKeyPath(file);
+  if (!hasPassphrase) return;
   if (!fs.existsSync(file)) keystore.initMasterKey('a passphrase for a test', file);
   else if (!keystore.isUnlocked()) keystore.unlock('a passphrase for a test', file);
 }
 
 /**
  * Both sides, the stand-in, and `hire()`: an order that was taken. `buyer` and `seller` can be made anew over the same
- * folders (`again('seller')`), as after a restart.
+ * folders (`again('seller')`), as after a restart. `hasPassphrase: false`: nobody ran encrypt-keys here.
  */
-async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerSigns, line: more = {}, ...o } = {}) {
+async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerSigns, line: more = {}, hasPassphrase = true, ...o } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-'));
-  unlock(root);
+  unlock(root, { hasPassphrase });
   const j41 = await createSealedJ41({ now, checkSigned, ...o });
   t.after(async () => {
     await j41.close();

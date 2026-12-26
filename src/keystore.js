@@ -16,7 +16,9 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { flushFolder } = require('./disk-files.js');
+const { flushFolder, ifThere } = require('./disk-files.js');
+const { withFileLockSync } = require('./file-lock.js');
+const { publishExclusive } = require('./steal-gate.js');
 
 const SCRYPT_PARAMS = { N: 131072, r: 8, p: 1 };
 const KEK_LEN = 32;
@@ -80,7 +82,8 @@ function _readMasterDoc(masterKeyPath) {
   return JSON.parse(fs.readFileSync(masterKeyPath, 'utf8'));
 }
 
-function _writeMasterDoc(masterKeyPath, salt, wrapped) {
+/** `check(tmp)` may refuse the file before it has its name. */
+function _writeMasterDoc(masterKeyPath, salt, wrapped, check = () => {}) {
   const doc = { v: 1, kdf: { alg: 'scrypt', N: SCRYPT_PARAMS.N, r: SCRYPT_PARAMS.r, p: SCRYPT_PARAMS.p, salt: salt.toString('base64') }, wrapped };
   const tmp = masterKeyPath + '.tmp';
   const fd = fs.openSync(tmp, 'w', 0o600);
@@ -91,20 +94,24 @@ function _writeMasterDoc(masterKeyPath, salt, wrapped) {
     fs.closeSync(fd);
   }
   fs.chmodSync(tmp, 0o600);
+  check(tmp);
   fs.renameSync(tmp, masterKeyPath); // atomic replace
   flushFolder(path.dirname(masterKeyPath)); // secrets are locked with it next
 }
 
-function initMasterKey(passphrase, masterKeyPath) {
+/** `key`: the one that sealed hires have already (plain-master-key.json). It is wrapped as it is, and opened once before the file counts. */
+function initMasterKey(passphrase, masterKeyPath, { key = null } = {}) {
   if (fs.existsSync(masterKeyPath)) throw new Error('master-key.json already exists');
   const salt = crypto.randomBytes(16);
   const kek = deriveKek(passphrase, { ...SCRYPT_PARAMS, salt });
-  const masterKey = createMasterKey();
-  _writeMasterDoc(masterKeyPath, salt, wrapMasterKey(masterKey, kek));
+  const masterKey = key ? Buffer.from(key) : createMasterKey();
+  _writeMasterDoc(masterKeyPath, salt, wrapMasterKey(masterKey, kek), (tmp) => {
+    if (key && !_openMasterDoc(passphrase, tmp).equals(key)) throw new Error('the new master-key.json does not open with this passphrase');
+  });
   _masterKey = masterKey;
 }
 
-function unlock(passphrase, masterKeyPath) {
+function _openMasterDoc(passphrase, masterKeyPath) {
   const doc = _readMasterDoc(masterKeyPath);
   const kek = deriveKek(passphrase, { N: doc.kdf.N, r: doc.kdf.r, p: doc.kdf.p, salt: Buffer.from(doc.kdf.salt, 'base64') });
   let masterKey;
@@ -115,8 +122,10 @@ function unlock(passphrase, masterKeyPath) {
     e.code = 'EBADPASS';
     throw e;
   }
-  _masterKey = masterKey;
+  return masterKey;
 }
+
+function unlock(passphrase, masterKeyPath) { _masterKey = _openMasterDoc(passphrase, masterKeyPath); }
 
 function changePassphrase(oldPass, newPass, masterKeyPath) {
   const doc = _readMasterDoc(masterKeyPath);
@@ -211,6 +220,79 @@ function lazyUnlockSync() {
   return true;
 }
 
+// ── The key of the sealed hires, while there is no passphrase ─────────────
+// They are only ever kept encrypted. Without a passphrase their key lies in a file of its own, made by itself. Nothing else goes by that
+// file: isUnlocked(), getMasterKey() and hasMasterKey() don't know it, so keys.json and every other secret stay as they are. Were it to count
+// as "open", the next write of a keys.json would lock it. encrypt-keys wraps this same key in master-key.json, and decrypt-keys puts it back.
+const PLAIN_KEY_FILENAME = 'plain-master-key.json';
+/** Who makes the key, wraps it or puts it back has this lock, so there are never two of them. */
+const KEY_LOCK_FILENAME = 'master-key.lock';
+
+const refusal = (code, why) => Object.assign(new Error(code), { code, ...(why && { why }) });
+
+/** The key in this file, or null where there is none. One that can't be read is an error (KEYSTORE_KEY_GONE), and never written over. */
+function readPlainKey(file) {
+  let text;
+  try { text = ifThere(() => fs.readFileSync(file, 'utf8')); } catch (e) { throw refusal('KEYSTORE_KEY_GONE', e.code); }
+  if (text === null) return null;
+  let doc = null;
+  try { doc = JSON.parse(text); } catch { /* below */ }
+  const key = Buffer.from(String(doc?.masterKey), 'base64');
+  if (doc?.v !== 1 || key.length !== MASTER_KEY_LEN || key.toString('base64') !== doc.masterKey) throw refusal('KEYSTORE_KEY_GONE');
+  return key;
+}
+
+/** On the disk itself when this returns. False where a file has that name already: it stays. */
+function writePlainKey(file, key) {
+  return publishExclusive(file, JSON.stringify({ v: 1, masterKey: key.toString('base64') }), { durable: true });
+}
+
+/** One program at a time changes the key files in this folder. Throws KEYSTORE_BUSY. */
+function withKeyLock(folder, work) {
+  let isIn = false;
+  try { return withFileLockSync(path.join(folder, KEY_LOCK_FILENAME), () => { isIn = true; return work(); }); } catch (e) {
+    throw isIn ? e : refusal('KEYSTORE_BUSY');
+  }
+}
+
+let _noneFor = null; // the folder in which no key may be made: something there was locked with one that is gone
+
+/**
+ * The key that sealed hires are kept with. `mayMake()` says whether nothing here was locked before; without it none is made. It looks at every
+ * sovagent, so a no is kept: from then on only a file that comes back counts. `onMade(file)`: a new one is there.
+ * Throws KEYSTORE_LOCKED, KEYSTORE_KEY_GONE or KEYSTORE_BUSY, and what the disk says when a new one can't be written.
+ */
+function hireKey({ mayMake = null, onMade = () => {} } = {}) {
+  if (isUnlocked()) return getMasterKey();
+  if (!_masterKeyPath) throw refusal('KEYSTORE_KEY_GONE');
+  const folder = path.dirname(_masterKeyPath);
+  const file = path.join(folder, PLAIN_KEY_FILENAME);
+  const wrapped = () => {
+    if (!hasMasterKey()) return null;
+    try { lazyUnlockSync(); } catch (e) {
+      if (e.code !== 'EBADPASS') throw e;
+    }
+    if (isUnlocked()) return getMasterKey();
+    throw refusal('KEYSTORE_LOCKED');
+  };
+  // Once more at the end: encrypt-keys writes the one before it takes the other away.
+  const found = () => wrapped() ?? readPlainKey(file) ?? wrapped();
+  const key = found();
+  if (key) return key;
+  if (!mayMake || _noneFor === folder) throw refusal('KEYSTORE_KEY_GONE');
+  return withKeyLock(folder, () => {
+    const theirs = found(); // another program may have made it just now
+    if (theirs) return theirs;
+    let isFree;
+    try { isFree = mayMake(); } catch (e) { throw refusal('KEYSTORE_KEY_GONE', e.code); } // it can't be said now
+    if (!isFree) { _noneFor = folder; throw refusal('KEYSTORE_KEY_GONE'); }
+    const mine = createMasterKey();
+    if (!writePlainKey(file, mine)) throw refusal('KEYSTORE_BUSY');
+    onMade(file);
+    return mine;
+  });
+}
+
 module.exports = {
   SCRYPT_PARAMS,
   deriveKek,
@@ -231,4 +313,9 @@ module.exports = {
   setMasterKeyPath,
   hasMasterKey,
   lazyUnlockSync,
+  PLAIN_KEY_FILENAME,
+  readPlainKey,
+  writePlainKey,
+  withKeyLock,
+  hireKey,
 };

@@ -373,6 +373,8 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 | `HIRE_STEP_BEFORE` | an earlier step like this one was on its way still. That one goes first, and this one wasn't sent. After `send-back`: the seller may have delivered again since, so look at that first |
 | `HIRE_KEYS_LOST_THERE` | the seller has lost the keys. Nothing was sent |
 | `HIRE_FOLDER_NONE`, `HIRE_FOLDER_DAMAGED` | the keys aren't on this computer. `complete`, `cancel`, `dispute` and `dispute-withdraw` go with `--without-keys`, without words |
+| `KEYSTORE_KEY_GONE` | the key of the sealed hires (`plain-master-key.json`, or `master-key.json` with a passphrase) isn't on this computer, or is another one. Nothing was written or sent. Put it back from a copy, and give the same command again |
+| `KEYSTORE_LOCKED`, `KEYSTORE_BUSY` | the passphrase is missing (`J41_KEYS_PASSPHRASE`), or another command works on the key just now. Nothing was written or sent; try again |
 | `PAY_SEALED` | `pay-shielded` doesn't pay a sealed hire. Use `pay` |
 
 ## Labour that never delivers

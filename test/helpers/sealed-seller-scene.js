@@ -62,7 +62,7 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
   const store = createIntakeStore(agentDir, { keystore });
   const announcer = createAnnouncer({
     me: core.me, store, choice: (x) => (o.choice ? o.choice(x) : x.isListed ? OURS : OFF), saidBefore: createSaid({ dir: agentDir, epochs: () => store.epochs() }), client: () => client, signer: o.signer ?? { signdata: async (text) => signedBy(core.me.iAddress, text) }, published,
-    canKeep: () => core.canKeep(), log, now, isOn: o.isOn ?? true, noteAnnounced: o.noteAnnounced, needsContracts: o.needsContracts,
+    canKeep: () => core.canKeep({ isNew: true }), log, now, isOn: o.isOn ?? true, noteAnnounced: o.noteAnnounced, needsContracts: o.needsContracts,
   });
   const book = createOrdersBook({ agentDir, now });
   const seller = createSeller({

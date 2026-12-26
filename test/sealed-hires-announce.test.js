@@ -64,7 +64,7 @@ test('it is published anew every three days, and the key every 28', async (t) =>
   assert.equal(epochOf(s), 2);
 });
 
-test('no master key, or a locked one: nothing is announced, and one line says why', async (t) => {
+test('the key of the sealed hires is gone, or locked: nothing is announced, and one line says why', async (t) => {
   const s = await createSellerScene(t);
   s.j41.bindings.clear();
   await s.restart();
@@ -74,12 +74,12 @@ test('no master key, or a locked one: nothing is announced, and one line says wh
   const marks = [];
   const a = createAnnouncer({
     me: s.seller.me, store: { epochs: () => [], add: () => assert.fail('no key is made') }, client: () => assert.fail('nobody is asked'), signer: null, published: null,
-    choice: () => assert.fail('no choice is needed'), saidBefore: { said: () => null, note: () => assert.fail('nothing was said') }, canKeep: () => ({ code: 'KEYSTORE_NEEDED' }), log: (l) => lines.push(l), isOn: true, noteAnnounced: (is) => marks.push(is),
+    choice: () => assert.fail('no choice is needed'), saidBefore: { said: () => null, note: () => assert.fail('nothing was said') }, canKeep: () => ({ code: 'KEYSTORE_KEY_GONE' }), log: (l) => lines.push(l), isOn: true, noteAnnounced: (is) => marks.push(is),
   });
   await a.tick();
   await a.tick();
-  assert.deepEqual([a.state(), lines.length, marks], [{ isAnnounced: false, code: 'KEYSTORE_NEEDED' }, 1, [false, false]]);
-  assert.match(lines[0], /encrypt-keys/);
+  assert.deepEqual([a.state(), lines.length, marks], [{ isAnnounced: false, code: 'KEYSTORE_KEY_GONE' }, 1, [false, false]]);
+  assert.match(lines[0], /plain-master-key\.json/);
   assert.ok(keystore);
 });
 

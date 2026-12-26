@@ -146,7 +146,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const says = await sellerSays(wish.seller);
     if (!says.isSealed) return { isSealed: false, requestId };
     if (isReadable) throw new HireError('REQUEST_ID_USED');
-    const trouble = sealed.canKeep();
+    const trouble = sealed.canKeep({ isNew: true });
     if (trouble) throw new HireError(trouble.code);
     const { guard, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
     const isEntered = Boolean(sovguard.entered('buying'));

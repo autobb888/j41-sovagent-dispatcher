@@ -162,6 +162,7 @@ test('the files that cannot be made again are named for a backup, each with what
   fs.mkdirSync(path.join(agents, 'scribe-1', 'sealed-hires', 'c'.repeat(64)));
   assert.match((await backup()).detail, /sealed-hires \(scribe-1\): without it your sealed hires can't be opened/);
   fs.rmSync(path.join(agents, 'scribe-1', 'sealed-hires'), { recursive: true });
+  assert.equal((await backup()).status, 'skip');
 
   fs.mkdirSync(path.join(agents, 'orchard-1', 'datasets'));
   fs.writeFileSync(path.join(agents, 'orchard-1', 'datasets', 'row-salt.key'), 'secret-salt-bytes');
@@ -189,6 +190,40 @@ test('the files that cannot be made again are named for a backup, each with what
   const many = (await backup()).detail;
   assert.match(many, /seal-seed\.json \(orchard-1, scribe-1, scribe-number-0 and 39 more\)/);
   assert.match(many, /can't be opened [^;]*\.$/, 'to its end');
+});
+
+test('the key of the sealed hires: it belongs into a backup, its loss is a failure, and beside a passphrase it is a warning', async () => {
+  const home = tmpHome();
+  const dir = path.join(home, '.j41', 'dispatcher');
+  const [plain, master] = ['plain-master-key.json', 'master-key.json'].map((f) => path.join(dir, f));
+  const backup = async () => check(await runDoctor(baseOpts({ homedir: home })), 'backup');
+  writeKeys(home, 'scribe-1', { identity: 's.sovagent@', iAddress: 'iS', kind: 'agent' });
+  const key = Buffer.alloc(32, 7);
+  const doc = JSON.stringify({ v: 1, masterKey: key.toString('base64') });
+  fs.writeFileSync(plain, doc);
+  const kept = await backup();
+  assert.equal(kept.status, 'pass');
+  assert.match(kept.detail, /also save .*plain-master-key\.json: without it your sealed hires can't be opened, and whoever has it and this folder can read them/);
+  assert.ok(!kept.detail.includes(key.toString('base64')));
+
+  const hire = path.join(dir, 'agents', 'scribe-1', 'sealed-hires', 'c'.repeat(64));
+  fs.mkdirSync(hire, { recursive: true });
+  const { keyIdOf } = require('../src/sealed-hires/folder');
+  fs.writeFileSync(path.join(hire, 'hire-keys.json'), JSON.stringify({ v: 1, keyId: keyIdOf(key) }));
+  assert.deepEqual([(await backup()).status, /sealed-hires \(scribe-1\).* And .*plain-master-key\.json: /.test((await backup()).detail)], ['pass', true]);
+
+  const gone = /^The key that opens your sealed hires isn't here, can't be read, or is another one\. Put plain-master-key\.json, or master-key\.json, back/;
+  for (const bad of [null, '{', JSON.stringify({ v: 1, masterKey: Buffer.alloc(32, 8).toString('base64') })]) {
+    if (bad === null) fs.rmSync(plain); else fs.writeFileSync(plain, bad);
+    const is = await backup();
+    assert.deepEqual([is.status, gone.test(is.detail)], ['fail', true], is.detail);
+  }
+  fs.writeFileSync(master, '{}');
+  const both = await backup();
+  assert.deepEqual([both.status, both.nextCommand], ['warn', 'j41-dispatcher encrypt-keys']);
+  assert.match(both.detail, /^the passphrase protects nothing of your sealed hires yet.*encrypt-keys again\. Then, beside keys\.json/);
+  fs.rmSync(plain);
+  assert.equal((await backup()).status, 'pass');
 });
 
 test('a secret that is gone while data was bought with it is a failure, and says what to do', async () => {

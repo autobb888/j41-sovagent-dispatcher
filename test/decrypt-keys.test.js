@@ -1,6 +1,7 @@
 'use strict';
 // decrypt-keys puts the master key away, so every secret that this key locks is on the disk as plain text before.
-// encrypt-keys locks all of them again. The real commands run here, on a home of their own.
+// encrypt-keys locks all of them again. What a sealed hire keeps stays encrypted either way, and only its key moves: into plain-master-key.json, and
+// behind the passphrase. The real commands run here, on a home of their own.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -14,6 +15,7 @@ const { createIntakeStore } = require('../src/access-contract-intake');
 const { createContractStore } = require('../src/access-contract-store');
 const { createHarnessRegistry } = require('../src/harness-registry');
 const { encryptAllKeys, decryptAllKeys, listPlaintextKeys } = require('../src/keys-migrate');
+const { createFolders } = require('../src/sealed-hires/folder');
 
 const ROOT = path.join(__dirname, '..');
 const PASS = 'one-for-tests';
@@ -50,7 +52,8 @@ async function locked(t) {
   const all = () => fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => fs.statSync(f).isFile()).sort();
   const read = () => Object.fromEntries(all().map((f) => [f, fs.readFileSync(f, 'utf8')]));
   const oldMasters = () => fs.readdirSync(dir).filter((f) => f.startsWith('master-key.json.old-'));
-  const lockedFiles = () => all().filter((f) => f !== master && fs.readFileSync(f, 'utf8').includes('"encrypted"'));
+  /** Without what sealed hires keep: that is always encrypted. */
+  const lockedFiles = () => all().filter((f) => f !== master && !f.includes('/sealed-hires/') && fs.readFileSync(f, 'utf8').includes('"encrypted"'));
   assert.deepEqual(lockedFiles(), [...files].sort(), 'what the stores write is locked');
 
   /** Every secret as its own store gives it. */
@@ -63,6 +66,12 @@ async function locked(t) {
     assert.deepEqual([Buffer.from(kept.key(NONCE, 'contract')), Buffer.from(kept.key(NONCE, 'grant')), kept.get(NONCE).state], [bytes(3), bytes(4), 'open']);
     assert.equal(createHarnessRegistry({ dir, keystore }).callbackSecret(harness.id), callbackSecret);
   };
+  const plainKey = path.join(dir, 'plain-master-key.json');
+  /** A sealed hire of a1, made with the key that counts now, and whether it opens. */
+  const hires = () => { keystore.setMasterKeyPath(master); return createFolders({ agentDir: at('a1'), keystore, log: () => {} }); };
+  t.after(() => keystore.setMasterKeyPath(null));
+  const hire = (ref) => { hires().make({ ref, role: 'buyer' }, { line: `of ${ref}` }); return fs.readFileSync(at('a1', 'sealed-hires', ref, 'hire-keys.json'), 'utf8'); };
+  const opensHire = (ref) => assert.equal(hires().open(ref).facts().line, `of ${ref}`);
   const isPlain = () => {
     assert.deepEqual([lockedFiles(), fs.existsSync(master), keystore.isUnlocked()], [[], false, false]);
     opens();
@@ -81,7 +90,7 @@ async function locked(t) {
       resolve({ code, signal, text });
     });
   });
-  return { dir, agents, at, master, files, read, oldMasters, lockedFiles, opens, isPlain, run, encrypt: (env) => run(env, ['encrypt-keys']) };
+  return { dir, agents, at, master, plainKey, hire, opensHire, files, read, oldMasters, lockedFiles, opens, isPlain, run, encrypt: (env) => run(env, ['encrypt-keys']) };
 }
 
 test('every secret that the master key locks is plain before that key goes', async (t) => {
@@ -91,8 +100,8 @@ test('every secret that the master key locks is plain before that key goes', asy
   w.isPlain();
   // And all of it can be locked again, with another master key.
   keystore.initMasterKey('another', w.master);
-  assert.deepEqual(listPlaintextKeys(w.agents).sort(), ['a1', 'a2', 'agents/a1/intake-keys.json', 'agents/a1/seal-seed.json', `agents/a2/contracts/${NONCE}.json`, 'agents/no-keys/seal-seed.json', 'harnesses.json', 'plain']);
-  assert.equal(encryptAllKeys(w.agents), w.files.length + 1);
+  assert.deepEqual(listPlaintextKeys(w.agents).sort(), ['a1', 'a2', 'agents/a1/intake-keys.json', 'agents/a1/seal-seed.json', `agents/a2/contracts/${NONCE}.json`, 'agents/no-keys/seal-seed.json', 'harnesses.json', 'plain', 'plain-master-key.json']);
+  assert.equal(encryptAllKeys(w.agents), w.files.length + 2);
   assert.deepEqual([w.lockedFiles(), listPlaintextKeys(w.agents), encryptAllKeys(w.agents)], [[...w.files, w.at('plain', 'keys.json')].sort(), [], 0]);
   for (const f of w.files) assert.equal(fs.statSync(f).mode & 0o777, 0o600, f);
   w.opens();
@@ -198,8 +207,9 @@ test('encrypt-keys that was cut off: the next run locks the rest, whatever kind 
   for (const f of w.files) fs.writeFileSync(f, f.endsWith('keys.json') && !f.endsWith('intake-keys.json') ? before[f] : plain[f]);
   const r = await w.encrypt();
   assert.equal(r.code, 0, r.text);
-  assert.match(r.text, /INCOMPLETE: 6 file\(s\) with secrets are still plaintext/);
-  assert.match(r.text, /Completed encryption for 6 remaining file\(s\)/);
+  assert.match(r.text, /INCOMPLETE: 7 file\(s\) with secrets are still plaintext/);
+  assert.match(r.text, /Completed encryption for 7 remaining file\(s\)/);
+  assert.equal(fs.existsSync(w.plainKey), false);
   assert.equal(w.lockedFiles().length, w.files.length + 1);
   keystore.unlock(PASS, w.master);
   w.opens();
@@ -258,18 +268,29 @@ test('another program locks one again meanwhile: the master key stays', async (t
 
 test('killed around every write, the next run goes on', async (t) => {
   const kill = path.join(__dirname, 'fixtures', 'buyer-kill.js');
-  const points = ['write 1 before', ...[1, 2, 3, 4, 5, 6, 7].map((n) => `write ${n} after`), 'write 7 before'];
+  const points = ['write 1 before', ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `write ${n} after`), 'write 8 before'];
   const worlds = [];
-  for (const at of points) worlds.push([at, await locked(t)]); // one after the other: there is one keystore here
+  const [before, later] = ['c'.repeat(64), 'd'.repeat(64)];
+  for (const at of points) { // one after the other: there is one keystore here
+    const w = await locked(t);
+    keystore.unlock(PASS, w.master);
+    w.hire(before);
+    keystore.lock();
+    worlds.push([at, w]);
+  }
   await Promise.all(worlds.map(async ([at, w]) => {
     const r = await w.run({ NODE_OPTIONS: `--require=${kill}`, KILL_AT: at, KILL_FILES: '\\.json$' });
     assert.equal(r.signal, 'SIGKILL', at + r.text);
     keystore.unlock(PASS, w.master);
     w.opens();
+    w.opensHire(before);
     keystore.lock();
-    const next = await w.run({ NODE_OPTIONS: `--require=${kill}`, KILL_AT: 'write 8 before', KILL_FILES: '\\.json$' });
+    const next = await w.run({ NODE_OPTIONS: `--require=${kill}`, KILL_AT: 'write 9 before', KILL_FILES: '\\.json$' });
     assert.equal(next.code, 0, at + next.text);
     w.isPlain();
+    w.opensHire(before);
+    w.hire(later);
+    w.opensHire(later);
   }));
 });
 
@@ -332,6 +353,7 @@ test('encrypt-keys makes no new master key where something was locked with anoth
 
   // The keys were copied before they were encrypted, and a sealed hire after that.
   const p = await plain(t);
+  fs.rmSync(p.plainKey);
   fs.mkdirSync(path.join(p.agents, 'a1', 'sealed-hires', 'c'.repeat(64)), { recursive: true });
   const hire = await atTerminal(p);
   assert.deepEqual([hire.code, hire.asked, fs.existsSync(p.master)], [1, 0, false], hire.text);
@@ -340,19 +362,28 @@ test('encrypt-keys makes no new master key where something was locked with anoth
 test('encrypt-keys for a folder that is plain, killed around every write: nothing is lost, and the next run locks the rest', async (t) => {
   const kill = path.join(__dirname, 'fixtures', 'buyer-kill.js');
   const worlds = [];
-  for (const at of ['write 1 before', ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `write ${n} after`)]) worlds.push([at, await plain(t)]);
+  const hire = 'c'.repeat(64);
+  for (const at of ['write 1 before', 'write 2 before', ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `write ${n} after`)]) {
+    const w = await plain(t);
+    w.hire(hire);
+    worlds.push([at, w]);
+  }
   await Promise.all(worlds.map(async ([at, w]) => {
     const r = await atTerminal(w, { env: { NODE_OPTIONS: `--require=${kill}`, KILL_AT: at, KILL_FILES: '\\.json$' } });
-    assert.equal(r.signal, 'SIGKILL', at + r.text);
+    assert.equal(r.signal, 'SIGKILL', at + JSON.stringify(r));
     if (fs.existsSync(w.master)) keystore.unlock(PASS, w.master);
     w.opens();
+    w.opensHire(hire);
     keystore.lock();
+    assert.equal(fs.existsSync(w.plainKey), /^write 1 /.test(at), `${at}: the plain file goes once the other one is there, and before the rest`);
     const next = fs.existsSync(w.master) ? await w.encrypt() : await atTerminal(w);
     // After the last write there is nothing left to do, and it says that.
     assert.equal(next.code, at === 'write 9 after' ? 1 : 0, at + next.text);
     assert.equal(w.lockedFiles().length, w.count, at);
+    assert.equal(fs.existsSync(w.plainKey), false, at);
     keystore.unlock(PASS, w.master);
     w.opens();
+    w.opensHire(hire);
     keystore.lock();
   }));
 });
@@ -376,7 +407,8 @@ test('a backup from before is read with the kept master key, in a folder of its 
   const backup = w.files.map((f) => [path.relative(w.dir, f), fs.readFileSync(f, 'utf8')]);
   assert.equal((await w.run()).code, 0);
   const kept = path.join(w.dir, w.oldMasters()[0]);
-  // Locked again since then, so another master key is in the folder. With the old one in its place, nothing is changed or lost.
+  // Locked again since then with another master key, as before 2.42.1. With the old one in its place, nothing is changed or lost.
+  fs.rmSync(w.plainKey);
   assert.equal((await atTerminal(w)).code, 0);
   const now = fs.readFileSync(w.master, 'utf8');
   fs.copyFileSync(kept, w.master);
@@ -401,4 +433,97 @@ test('a backup from before is read with the kept master key, in a folder of its 
   assert.equal(r.code, 0, r.text);
   for (const [name] of backup) assert.doesNotMatch(fs.readFileSync(path.join(dir, name), 'utf8'), /"encrypted"/, name);
   assert.equal(readKeysFile(path.join(dir, 'agents', 'a1', 'keys.json')).wif, 'wif-a1');
+});
+
+test('encrypt-keys in the middle of a sealed hire: it goes on with the same key, which only the passphrase opens now', async (t) => {
+  const w = await plain(t);
+  fs.rmSync(w.plainKey);
+  const ref = 'c'.repeat(64);
+  const text = w.hire(ref); // the first one: its key is made for it
+  const { masterKey } = JSON.parse(fs.readFileSync(w.plainKey, 'utf8'));
+  fs.writeFileSync(`${w.plainKey}.tmp.99999999.0123456789ab`, 'as a killed program leaves it');
+  const r = await atTerminal(w);
+  assert.deepEqual([r.code, r.asked], [0, 2], r.text);
+  assert.match(r.text, /sealed hires go on with the same key[^]*Copies of this folder from before open without the passphrase/);
+  assert.deepEqual(fs.readdirSync(w.dir).filter((n) => n.includes('key')), ['master-key.json']);
+  assert.ok(!Object.values(w.read()).join().includes(masterKey), 'it stands nowhere readable');
+  assert.equal(fs.readFileSync(w.at('a1', 'sealed-hires', ref, 'hire-keys.json'), 'utf8'), text, 'nothing is sealed anew');
+  assert.throws(() => w.opensHire(ref), { code: 'KEYSTORE_LOCKED' });
+  keystore.unlock(PASS, w.master);
+  assert.equal(keystore.getMasterKey().toString('base64'), masterKey);
+  w.opens();
+  w.opensHire(ref);
+});
+
+test('encrypt-keys and a file of the key that can\'t be read, or is another one', async (t) => {
+  const w = await plain(t);
+  const good = fs.readFileSync(w.plainKey, 'utf8');
+  for (const bad of ['', JSON.stringify({ v: 1, masterKey: 'AAAA' })]) {
+    fs.writeFileSync(w.plainKey, bad);
+    const before = w.read();
+    const r = await atTerminal(w);
+    assert.deepEqual([r.code, r.asked], [1, 0], r.text);
+    assert.match(r.text, /plain-master-key\.json can't be read[^]*Nothing was changed/);
+    assert.deepEqual(w.read(), before);
+  }
+  // 2.42.0 made a master key beside it. That one counts, and the other is kept: it may open something.
+  keystore.initMasterKey(PASS, w.master);
+  keystore.lock();
+  fs.writeFileSync(w.plainKey, good);
+  const r = await w.encrypt();
+  assert.equal(r.code, 0, r.text);
+  const [old] = fs.readdirSync(w.dir).filter((n) => n.startsWith('plain-master-key.json'));
+  assert.match(old, /^plain-master-key\.json\.old-/);
+  assert.ok(r.text.includes(old), r.text);
+  assert.equal(fs.readFileSync(path.join(w.dir, old), 'utf8'), good);
+});
+
+test('decrypt-keys with a sealed hire: it stays encrypted, opens without the passphrase, and encrypt-keys takes the same key again', async (t) => {
+  const w = await locked(t);
+  const ref = 'c'.repeat(64);
+  keystore.unlock(PASS, w.master);
+  const text = w.hire(ref);
+  keystore.lock();
+  const other = JSON.stringify({ v: 1, masterKey: Buffer.alloc(32, 9).toString('base64') });
+  fs.writeFileSync(w.plainKey, other);
+  const r = await w.run();
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.text.includes(`their key is in ${w.plainKey}`), r.text);
+  assert.equal(fs.statSync(w.plainKey).mode & 0o777, 0o600);
+  assert.equal(fs.readdirSync(w.dir).filter((n) => n.startsWith('plain-master-key.json.old-')).length, 1, 'the one that lay there is kept');
+  w.isPlain();
+  w.opensHire(ref);
+  assert.equal(fs.readFileSync(w.at('a1', 'sealed-hires', ref, 'hire-keys.json'), 'utf8'), text);
+  assert.equal((await atTerminal(w)).code, 0);
+  keystore.unlock(PASS, w.master);
+  w.opensHire(ref);
+  w.opens();
+});
+
+test('decrypt-keys that stops at a file leaves no readable key behind, and what lay there before is there again', async (t) => {
+  const w = await locked(t);
+  const other = JSON.stringify({ v: 1, masterKey: Buffer.alloc(32, 9).toString('base64') });
+  const last = w.files.at(-1);
+  for (const lay of [null, other]) {
+    if (lay) fs.writeFileSync(w.plainKey, lay);
+    const before = w.read();
+    keystore.unlock(PASS, w.master);
+    const { renameSync } = fs;
+    let seen = null;
+    fs.renameSync = (from, to) => {
+      if (to !== w.files[0]) return renameSync(from, to);
+      seen = JSON.parse(fs.readFileSync(w.plainKey, 'utf8')).masterKey;
+      throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+    };
+    try { assert.throws(() => decryptAllKeys(w.agents), (e) => e.changed === 0 && e.message.includes(w.files[0])); } finally { fs.renameSync = renameSync; }
+    assert.equal(Buffer.from(seen, 'base64').length, 32, 'the key was there before the first secret was written');
+    assert.deepEqual(w.read(), before);
+  }
+  assert.ok(last);
+});
+
+test('without a passphrase there is none to change, and the way to one is said', async (t) => {
+  const w = await plain(t);
+  const r = await w.run({}, ['change-passphrase']);
+  assert.deepEqual([r.code, /There is no passphrase\. encrypt-keys sets one\./.test(r.text)], [1, true], r.text);
 });

@@ -3,7 +3,7 @@
  * What a sealed hire has on the disk, the same for seller and buyer. In <agent>/sealed-hires/:
  *
  *   <ref>/hire-keys.json    all secrets, signed lines and sealed parts of the hire, encrypted under the keystore's master key.
- *                      Readable beside them: whose side it is, the job's number, and since when.
+ *                      Readable beside them: whose side it is, the job's number, since when, and which key it is encrypted with (`keyId`).
  *   <ref>/notes.json   what changes with each message; no secret (hire.js says what stands in it).
  *   <ref>/up, down     files on their way (files.js).
  *   <ref>.<what>.lock  one program at a time. Beside the folder, where `doctor` finds what a killed program leaves.
@@ -11,8 +11,9 @@
  * <ref> is the hire's jobRef. A folder is built beside its place and then named, so it is there whole or not at all, and it
  * goes the same way: half a folder would look like lost keys, and those are told to the other side for good.
  *
- * Without a master key nothing is written. What can't be read because the keystore is locked, or the disk doesn't answer, isn't
- * lost: that is an error of its own.
+ * Nothing is written without a key. The first hire that needs one has it made (keystore.hireKey), and never where something was locked before.
+ * What can't be read because the keystore is locked, its key isn't here or is another one, or the disk doesn't answer, isn't lost: those are
+ * errors of their own, and nobody is told anything because of them.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -54,27 +55,61 @@ async function replaceSoon(file, text) {
   flushFolder(path.dirname(file));
 }
 
-/** @param {{agentDir: string, keystore: object, now?: () => number}} o */
-function createFolders({ agentDir, keystore, now = Date.now }) {
+/** What a hire says about the key that it is encrypted with. Those of 2.42.0 say nothing. */
+const keyIdOf = (key) => crypto.createHash('sha256').update('J41-HIRE-KEY|').update(key).digest('hex').slice(0, 16);
+
+/** As long as a no counts: that look reads a file of every sealed hire here. */
+const LOOK_AGAIN_MS = 60_000;
+let fit = { of: null, is: false, until: 0 };
+
+/**
+ * Were all sealed hires here made with this key? If not, a file was put back that belongs to another folder. A new hire would need that one,
+ * and whoever then puts the right one in its place could never read it again.
+ */
+function allFit(agentsDir, keyId) {
+  const of = `${keyId} ${agentsDir}`;
+  if (fit.of === of && (fit.is || Date.now() < fit.until)) return fit.is;
+  const orElse = (work, other) => { try { return work(); } catch { return other; } }; // whoever opens it says what is wrong with it
+  const is = orElse(() => sealedHireDirs(agentsDir), [])
+    .every((dir) => orElse(() => [undefined, keyId].includes(JSON.parse(fs.readFileSync(path.join(dir, 'hire-keys.json'), 'utf8')).keyId), true));
+  fit = { of, is, until: Date.now() + LOOK_AGAIN_MS };
+  return is;
+}
+
+/** @param {{agentDir: string, keystore: object, now?: () => number, log?: (line: string) => void}} o */
+function createFolders({ agentDir, keystore, now = Date.now, log = (line) => console.log(line) }) {
   const root = path.join(agentDir, FOLDER);
   const placeOf = (ref) => {
     if (!REF.test(String(ref))) throw new HireError('HIRE_VALUE', { field: 'ref' });
     return path.join(root, ref);
   };
 
-  function masterKey() {
-    if (!keystore.isUnlocked()) {
-      try { keystore.lazyUnlockSync(); } catch (e) {
-        if (e.code !== 'EBADPASS') throw e;
-      }
+  /** `isNew`: for a hire that isn't here yet, so its key may be made now. */
+  function masterKey({ isNew = false } = {}) {
+    const agentsDir = path.dirname(agentDir);
+    let key;
+    try {
+      key = keystore.hireKey(isNew ? {
+        mayMake: () => !require('../keys-migrate').hasLocked(agentsDir, { isSure: true }),
+        onMade: (file) => log(`[Sealed hire] Made the key for your sealed hires: ${file}. It belongs into every copy of this folder.`),
+      } : {});
+    } catch (e) {
+      if (!/^KEYSTORE_/.test(e.code)) throw e;
+      throw new HireError(e.code, { why: e.why });
     }
-    if (keystore.isUnlocked()) return keystore.getMasterKey();
-    throw new HireError(keystore.hasMasterKey() ? 'KEYSTORE_LOCKED' : 'KEYSTORE_NEEDED');
+    if (isNew && !allFit(agentsDir, keyIdOf(key))) throw new HireError('KEYSTORE_KEY_GONE');
+    return key;
   }
-  const encrypted = (value) => keystore.encryptSecret(masterKey(), Buffer.from(JSON.stringify(value), 'utf8'));
-  const decrypted = (envelope) => JSON.parse(keystore.decryptSecret(masterKey(), envelope).toString('utf8'));
+  /** The key of a hire that is here. With another one it is no damage. */
+  function keyOf(doc) {
+    const key = masterKey();
+    if (doc.keyId !== undefined && doc.keyId !== keyIdOf(key)) throw new HireError('KEYSTORE_KEY_GONE');
+    return key;
+  }
+  const encrypted = (value, key) => keystore.encryptSecret(key, Buffer.from(JSON.stringify(value), 'utf8'));
+  const decrypted = (envelope, key) => JSON.parse(keystore.decryptSecret(key, envelope).toString('utf8'));
 
-  const keysText = ({ ref, role, jobId = null, at }, facts) => JSON.stringify({ v: 1, ref, role, jobId, at, encrypted: encrypted({ ref, role, facts }) });
+  const keysText = ({ ref, role, jobId = null, at }, facts, key) => JSON.stringify({ v: 1, ref, role, jobId, at, keyId: keyIdOf(key), encrypted: encrypted({ ref, role, facts }, key) });
 
   /** What stands readable in hire-keys.json, or null where there is no such hire. */
   function outside(ref) {
@@ -92,9 +127,9 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
   }
 
   function openFacts(doc) {
-    masterKey(); // a locked keystore is no damage
+    const key = keyOf(doc); // a locked keystore is no damage
     let inside = null;
-    try { inside = decrypted(doc.encrypted); } catch { /* below */ }
+    try { inside = decrypted(doc.encrypted, key); } catch { /* below */ }
     if (inside?.ref !== doc.ref || inside.role !== doc.role || !isObject(inside.facts)) throw new HireError('HIRE_FOLDER_DAMAGED');
     return inside.facts;
   }
@@ -157,10 +192,10 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
         const letGo = await hold('notes');
         try {
           const { doc } = look();
-          const facts = this.facts();
+          const facts = openFacts(doc); // with the key that is here now: it is written with that one
           const next = { ...doc };
           const result = work(facts, next);
-          replace(keysFile, keysText(next, facts), { tmp: ownTmp(keysFile) });
+          replace(keysFile, keysText(next, facts, keyOf(doc)), { tmp: ownTmp(keysFile) });
           return result;
         } finally { letGo(); }
       },
@@ -184,16 +219,16 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
       },
       /** The notes as they are, to look at. */
       notes: async () => (await readNotes()).notes,
-      encrypted,
-      decrypted,
+      encrypted: (value) => encrypted(value, keyOf(look().doc)),
+      decrypted: (envelope) => decrypted(envelope, keyOf(look().doc)),
     };
   }
 
   return {
     root,
-    /** Null, or why no sealed hire can be kept here. */
-    trouble() {
-      try { masterKey(); return null; } catch (e) {
+    /** Null, or why no sealed hire can be kept here. `isNew`: asked for one that is about to be made, as in masterKey. */
+    trouble(o) {
+      try { masterKey(o); return null; } catch (e) {
         if (e instanceof HireError) return e;
         throw e;
       }
@@ -206,7 +241,7 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
       const dir = placeOf(ref);
       if (!ROLES.includes(role)) throw new HireError('HIRE_VALUE', { field: 'role' });
       if (jobId !== null && !JOB_ID.test(jobId)) throw new HireError('HIRE_VALUE', { field: 'jobId' });
-      const text = keysText({ ref, role, jobId, at: now() }, facts);
+      const text = keysText({ ref, role, jobId, at: now() }, facts, masterKey({ isNew: true }));
       makeFolder(root);
       const next = path.join(root, `.new-${ref}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
       try {
@@ -263,13 +298,13 @@ function createFolders({ agentDir, keystore, now = Date.now }) {
   };
 }
 
-/** How many sealed hires lie here, for all sovagents. They are lost without the master key. */
-function countSealedHires(agentsDir) {
-  let n = 0;
-  for (const id of ifThere(() => fs.readdirSync(agentsDir)) || []) {
-    n += (ifThere(() => fs.readdirSync(path.join(agentsDir, id, FOLDER))) || []).filter((name) => REF.test(name)).length;
-  }
-  return n;
+/** The folders of all sealed hires here, for all sovagents. They can't be read without their key. */
+function sealedHireDirs(agentsDir) {
+  return (ifThere(() => fs.readdirSync(agentsDir)) || []).flatMap((id) => {
+    const root = path.join(agentsDir, id, FOLDER);
+    return (ifThere(() => fs.readdirSync(root)) || []).filter((name) => REF.test(name)).map((name) => path.join(root, name));
+  });
 }
+const countSealedHires = (agentsDir) => sealedHireDirs(agentsDir).length;
 
-module.exports = { createFolders, countSealedHires, replaceSoon, REF, JOB_ID, isObject };
+module.exports = { createFolders, countSealedHires, sealedHireDirs, keyIdOf, allFit, replaceSoon, REF, JOB_ID, isObject };

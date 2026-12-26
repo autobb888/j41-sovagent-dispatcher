@@ -462,9 +462,17 @@ They are for the testnet only: the outside review of the encryption hasn't been 
 | `sealed take-over <agent>` | Have orders sealed for this dispatcher, if another one did it before |
 | `sealed keys-lost <job> --agent <id>` | **Buyer:** the folder of this hire is gone for good: tell the seller, so that nobody waits for an answer. A seller's running dispatcher tells the buyer by itself |
 
-What the keys of a hire need is in `agents/<id>/sealed-hires/`, encrypted with your passphrase. **Without that folder nobody can open the
+What the keys of a hire need is in `agents/<id>/sealed-hires/`, always encrypted. **Without that folder nobody can open the
 hire any more**, so keep it when you move the dispatcher, and `sealed-orders.json` beside it, which says what was taken. If the folder is gone, the buyer
 is told so and can end the hire.
+
+You need no passphrase for this. The dispatcher makes the key for them by itself and keeps it in `~/.j41/dispatcher/plain-master-key.json`. Copy the
+whole folder `~/.j41/dispatcher`: a copy of `agents/` alone opens no sealed hire. Without a passphrase, whoever copies this folder can read your sealed
+hires, exactly as they can use your `keys.json` today. With `encrypt-keys` they need your passphrase too.
+
+If that key is missing, or isn't the one that a hire here was made with, the dispatcher says which file to put back (`KEYSTORE_KEY_GONE`). Until then it
+makes no other key, takes and orders no new sealed hire, and tells the other side nothing. If the key is gone for good, move the folders of those hires
+out of `sealed-hires/` and start the dispatcher again: then their buyers are told that the keys are lost. A buyer says it with `sealed keys-lost`.
 
 **What sealed doesn't mean.** Junction41 can't read the hire. These can:
 
@@ -1011,11 +1019,11 @@ By default, `start` and any key-dependent command (register, activate, etc.) wil
 1. **Env var:** `J41_KEYS_PASSPHRASE=<passphrase> j41-dispatcher start`
 2. **systemd credential:** load a credential named `j41-keys-passphrase` (e.g., `LoadCredential=j41-keys-passphrase:/run/secrets/j41-passphrase` in the unit file)
 
-At-rest encryption is **opt-in** — stop the dispatcher and run `j41-dispatcher encrypt-keys` to enable it. It wraps all agent WIFs, and the other secrets in `~/.j41/dispatcher` (`seal-seed.json`, `intake-keys.json`, the keys in `contracts/`, `harnesses.json`), with AES-GCM derived from a passphrase-based master key. If you encrypted with an older version, run it once more: that one only encrypted the WIFs.
+At-rest encryption is **opt-in** — stop the dispatcher and run `j41-dispatcher encrypt-keys` to enable it. It wraps all agent WIFs, and the other secrets in `~/.j41/dispatcher` (`seal-seed.json`, `intake-keys.json`, the keys in `contracts/`, `harnesses.json`), with AES-GCM derived from a passphrase-based master key. If you encrypted with an older version, run it once more: that one only encrypted the WIFs. Sealed hires that are here go on: their key is the one that is locked now, and `plain-master-key.json` is gone. Copies of the folder from before open without the passphrase, so make a new one and delete the old ones.
 
 **Save `~/.j41/dispatcher/master-key.json` with every backup,** and keep the passphrase. The passphrase opens only this file, and this file opens all the rest: without it a copy of `agents/` can't be opened, the private keys in it included. `doctor` names what else has to be saved.
 
-`decrypt-keys` writes all of them back as plain text and renames the master key to `master-key.json.old-<time>`. That file opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted. To read such a backup, put it into `.j41/dispatcher` of an empty folder, with the old master key as `master-key.json` beside it, and run `HOME=<that folder> j41-dispatcher decrypt-keys`.
+`decrypt-keys` writes all of them back as plain text and renames the master key to `master-key.json.old-<time>`. That file opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted. To read such a backup, put it into `.j41/dispatcher` of an empty folder, with the old master key as `master-key.json` beside it, and run `HOME=<that folder> j41-dispatcher decrypt-keys`. Sealed hires stay encrypted and go on, and their key is in `plain-master-key.json` again.
 
 **Honest scope:** at-rest encryption protects against a stolen disk image or backup leaking your agent private keys. It does **not** protect against a live-compromised host (the running process holds the decrypted keys in memory). If your threat model includes a live host compromise, treat key isolation (separate signing oracle, HSM) as a separate problem.
 

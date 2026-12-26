@@ -21,7 +21,7 @@ const DAY = 24 * 3600_000;
 const DAMAGED_MS = 10 * 60_000;
 const OVER = new Set(['completed', 'cancelled', 'resolved', 'resolved_rejected', 'failed']);
 /** These are faults of this computer. All others are the other side's, Junction41's or the line's, or are being dealt with. */
-const OWN_FAULTS = new Set(['HIRE_FOLDER_DAMAGED', 'HIRE_FOLDER_NONE', 'HIRE_NOTES_DAMAGED', 'HIRE_FRAME_NOTES', 'HIRE_KEYS_LOST_HERE', 'KEYSTORE_LOCKED', 'KEYSTORE_NEEDED', 'HIRE_OWN_LOST', 'ENOSPC', 'EIO', 'EACCES', 'EROFS']);
+const OWN_FAULTS = new Set(['HIRE_FOLDER_DAMAGED', 'HIRE_FOLDER_NONE', 'HIRE_NOTES_DAMAGED', 'HIRE_FRAME_NOTES', 'HIRE_KEYS_LOST_HERE', 'KEYSTORE_LOCKED', 'KEYSTORE_KEY_GONE', 'HIRE_OWN_LOST', 'ENOSPC', 'EIO', 'EACCES', 'EROFS']);
 
 /**
  * @param {object} o

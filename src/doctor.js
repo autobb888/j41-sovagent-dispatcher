@@ -71,6 +71,17 @@ const BACKUP_FILES = {
   'sealed-hires': 'your sealed hires can\'t be opened any more, on either side of them',
 };
 
+/** Can the sealed hires here be opened, as far as that is known without a passphrase? `plain`: the file of their key where there is none. */
+function hasHireKey(agentsDir, plain) {
+  const { sealedHireDirs, keyIdOf, allFit } = require('./sealed-hires/folder');
+  let count = 0;
+  try { count = sealedHireDirs(agentsDir).length; } catch { return true; } // another line says what can't be read
+  try {
+    const key = require('./keystore').readPlainKey(plain);
+    return key ? allFit(agentsDir, keyIdOf(key)) : count === 0;
+  } catch { return false; }
+}
+
 function backupCheck(identities, agentsDir, fileSystem) {
   const hasHires = (folder) => {
     try { return fileSystem.readdirSync(folder).some((name) => require('./sealed-hires/folder').REF.test(name)); } catch { return false; }
@@ -89,11 +100,21 @@ function backupCheck(identities, agentsDir, fileSystem) {
   const master = path.join(agentsDir, '..', 'master-key.json');
   const locked = fileSystem.existsSync(master)
     && `${master}, and keep its passphrase: without both nothing here that is encrypted can be opened, and no copy of it, keys.json neither.`;
+  const plain = path.join(agentsDir, '..', require('./keystore').PLAIN_KEY_FILENAME);
+  const isPlainThere = fileSystem.existsSync(plain);
+  const readable = isPlainThere && !locked && `${plain}: without it your sealed hires can't be opened, and whoever has it and this folder can read them.`;
+  const keyFile = locked || readable;
+  const isGone = !locked && !hasHireKey(agentsDir, plain) && `${require('./sealed-hires/errors').SENTENCES.KEYSTORE_KEY_GONE}.`;
+  const isHalf = locked && isPlainThere && `the passphrase protects nothing of your sealed hires yet, because ${plain} is still there. Stop the dispatcher and run j41-dispatcher encrypt-keys again.`;
   const lost = idsWhere((id) => !has(id, 'seal-seed.json') && needsSecret(id));
   const missing = lost.length > 0 && `seal-seed.json is missing for ${shown(lost)}, and the data that was bought only opens with it. Put it back from a backup.`;
-  if (!save && !missing && !locked) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
+  const wrong = [missing, isGone, isHalf].filter(Boolean).join(' ');
+  if (!save && !wrong && !keyFile) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
   // Longer than mkCheck lets a line be: it cuts the messages of others, and these are ours.
-  return { ...mkCheck('backup', 'Backup', missing ? 'fail' : 'pass'), detail: [missing, save ? save + (locked ? ` And ${locked}` : '') : locked && `beside keys.json, also save ${locked}`].filter(Boolean).join(' Then, ') };
+  return {
+    ...mkCheck('backup', 'Backup', missing || isGone ? 'fail' : isHalf ? 'warn' : 'pass', '', isHalf ? 'j41-dispatcher encrypt-keys' : undefined),
+    detail: [wrong, save ? save + (keyFile ? ` And ${keyFile}` : '') : keyFile && `beside keys.json, also save ${keyFile}`].filter(Boolean).join(' Then, '),
+  };
 }
 
 /** Data that was paid for and not opened: Junction41 keeps it for 7 days. No line if there is none. */

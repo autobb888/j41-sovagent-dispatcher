@@ -6,13 +6,16 @@
  * encryptAllKeys and decryptAllKeys require the keystore to already be unlocked
  * (the CLI command handles passphrase prompting) and the dispatcher to be
  * stopped. decryptAllKeys locks the keystore at the end.
+ *
+ * What the sealed hires keep stays encrypted either way. Only their key moves: behind the passphrase (master-key.json), or into a plain file of
+ * its own (keystore.hireKey). Whoever calls one of the two has the lock for that (keystore.withKeyLock).
  */
 
 const fs = require('fs');
 const path = require('path');
 const keystore = require('./keystore.js');
 const { writeKeysFile } = require('./keys-file.js');
-const { ifThere, replace } = require('./disk-files.js');
+const { cleanUp, flushFolder, ifThere, replace } = require('./disk-files.js');
 const { countSealedHires } = require('./sealed-hires/folder.js');
 
 /** Node's own words for a file that isn't JSON have a part of it, and so of a secret. */
@@ -61,11 +64,59 @@ function plainDoc({ file, name }, lock = () => null) {
   return isPlain ? doc : null;
 }
 
+/** The key of the sealed hires while there is no passphrase. */
+const plainKeyFile = (agentsDir) => path.join(path.dirname(agentsDir), keystore.PLAIN_KEY_FILENAME);
+
+/** That file, and what a killed program left of one: the key is readable in each of them. */
+function plainKeyFiles(agentsDir) {
+  const file = plainKeyFile(agentsDir);
+  const names = ifThere(() => fs.readdirSync(path.dirname(file))) || [];
+  return names.map((name) => path.join(path.dirname(file), name)).filter((at) => at === file || at.startsWith(`${file}.tmp.`));
+}
+const isKeyIn = (file, key) => {
+  try { return keystore.readPlainKey(file)?.equals(key) === true; } catch { return false; }
+};
+/** Another key than the one that counts now, or one that can't be read: it may still open something, so it is kept under another name. */
+function putAside(file) {
+  const old = `${file}.old-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  fs.renameSync(file, old);
+  return old;
+}
+
+/** The key of the sealed hires is behind the passphrase now, so no readable file of it stays. The number of files: one or none. */
+function hidePlainKey(agentsDir) {
+  const file = plainKeyFile(agentsDir);
+  const files = plainKeyFiles(agentsDir);
+  for (const at of files) {
+    if (at !== file || isKeyIn(at, keystore.getMasterKey())) fs.rmSync(at, { force: true }); // what a killed program left is this key too, or one that nothing was sealed with
+    else console.error(`⚠️  ${file} held another key than your passphrase opens. It is kept as ${putAside(file)}.`);
+  }
+  if (files.length) flushFolder(path.dirname(file));
+  return files.includes(file) ? 1 : 0;
+}
+
+/** Puts the master key where the sealed hires find it without a passphrase. Gives back what undoes that. */
+function showPlainKey(agentsDir) {
+  const file = plainKeyFile(agentsDir);
+  if (isKeyIn(file, keystore.getMasterKey())) return () => {};
+  const old = ifThere(() => fs.statSync(file)) && putAside(file);
+  const undo = (isMade) => {
+    if (isMade) fs.rmSync(file, { force: true });
+    if (old) fs.renameSync(old, file);
+    flushFolder(path.dirname(file));
+  };
+  try {
+    if (!keystore.writePlainKey(file, keystore.getMasterKey())) throw new Error('another program made it just now');
+  } catch (e) { cleanUp(() => undo(false)); throw about(file, 'written', e); }
+  return () => undo(true);
+}
+
 /** Locks every secret that is plain, file by file, and gives the number of files. One that can't be is named, and doesn't hold up the others. */
 function encryptAllKeys(agentsDir) {
   let count = 0;
   const skipped = [];
   const lock = (secret) => keystore.encryptSecret(keystore.getMasterKey(), secret);
+  try { count += hidePlainKey(agentsDir); } catch (e) { skipped.push(`${plainKeyFile(agentsDir)} (${reason(e)})`); }
   for (const at of secretFiles(agentsDir, (e) => skipped.push(e.message))) {
     try {
       const doc = plainDoc(at, lock);
@@ -84,9 +135,6 @@ function encryptAllKeys(agentsDir) {
   }
   return count;
 }
-
-/** Sealed hires are only ever kept encrypted: without the master key nobody could read them again. */
-const sealedHiresStay = (n) => `${n === 1 ? 'One sealed hire is' : `${n} sealed hires are`} kept with this master key, and can only be read with it.`;
 
 /** The files that have a locked secret now, with their text as it is when every secret in it is plain. */
 function lockedFiles(agentsDir) {
@@ -112,22 +160,24 @@ function lockedFiles(agentsDir) {
 
 /**
  * Writes every secret that the master key locks back as plain text, on the disk itself: the master key is put away next, and
- * after that no program can open what is still locked. All of them are read before the first is written. Throws with the
- * file's name; `changed` in the error says how many were written by then. Gives the number of files.
+ * after that no program can open what is still locked. All of them are read before the first is written, and the key of the sealed
+ * hires is there before that: they stay encrypted. Throws with the file's name; `changed` in the error says how many were written by
+ * then, and that key isn't left readable. Gives the number of files.
  */
 function decryptAllKeys(agentsDir) {
   let changed = 0;
+  let undo = () => {};
   try {
-    const sealed = countSealedHires(agentsDir);
-    if (sealed) throw new Error(sealedHiresStay(sealed));
-    for (const { file, plain } of lockedFiles(agentsDir)) {
+    const files = lockedFiles(agentsDir);
+    undo = showPlainKey(agentsDir);
+    for (const { file, plain } of files) {
       try { replace(file, plain); } catch (e) { throw about(file, 'written', e); }
       changed += 1;
     }
     const [again] = lockedFiles(agentsDir);
     if (again) throw new Error(`${again.file} was locked again by another program.`);
     return changed;
-  } catch (e) { throw Object.assign(e, { changed }); } finally { keystore.lock(); }
+  } catch (e) { cleanUp(undo); throw Object.assign(e, { changed }); } finally { keystore.lock(); }
 }
 
 /**
@@ -138,9 +188,11 @@ function decryptAllKeys(agentsDir) {
  * present with some keys still in the clear — and the command then refused to
  * run again ("already encrypted"), so those WIFs stayed plaintext permanently
  * while the operator believed the pool was protected.
+ *
+ * With them the key of the sealed hires: as long as its plain file is there, the passphrase protects nothing of theirs.
  */
 function listPlaintextKeys(agentsDir) {
-  const out = [];
+  const out = plainKeyFiles(agentsDir).map((file) => path.basename(file));
   for (const at of secretFiles(agentsDir, () => {})) {
     try {
       if (plainDoc(at)) out.push(at.name ? path.relative(path.dirname(agentsDir), at.file) : path.basename(path.dirname(at.file)));
@@ -149,15 +201,17 @@ function listPlaintextKeys(agentsDir) {
   return out;
 }
 
-/** Whether something here was locked with a master key already. With a new one it can never be opened. */
-function hasLocked(agentsDir) {
-  if (countSealedHires(agentsDir)) return true;
-  return secretFiles(agentsDir, () => {}).some(({ file, name }) => {
-    try {
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return name ? /"encrypted":\s*\{/.test(JSON.stringify(doc)) : doc.v === 2;
-    } catch { return false; } // encryptAllKeys names it
+/**
+ * Whether something here was locked with a master key already. With a new one it can never be opened. `isHireKeyHere`: the sealed hires have
+ * theirs, so only the rest counts. `isSure`: throws where it can't be looked at. Without it that is left out, and encryptAllKeys names it.
+ */
+function hasLocked(agentsDir, { isHireKeyHere = false, isSure = false } = {}) {
+  if (!isHireKeyHere && countSealedHires(agentsDir)) return true;
+  return secretFiles(agentsDir, isSure ? undefined : () => {}).some(({ file }) => {
+    let text = null;
+    try { text = ifThere(() => fs.readFileSync(file, 'utf8')); } catch (e) { if (isSure) throw e; }
+    return text !== null && /"encrypted":\s*\{/.test(text); // also in one that was damaged since
   });
 }
 
-module.exports = { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, countSealedHires, sealedHiresStay };
+module.exports = { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys };

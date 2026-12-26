@@ -29,7 +29,7 @@ const KEPT_MS = 90 * 24 * 3600 * 1000;
  * @param {Function} o.lookAt - see look-at.js
  */
 function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, lookAt, log = (line) => console.log(line), now = Date.now }) {
-  const folders = createFolders({ agentDir, keystore, now });
+  const folders = createFolders({ agentDir, keystore, now, log });
   let calls = null;
   const junction41 = () => {
     const c = client();
@@ -55,9 +55,9 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
     me,
     folders,
     junction41,
-    /** Null, or why no sealed hire can be kept here: there is no master key, or it is locked. */
-    canKeep() {
-      const e = folders.trouble();
+    /** Null, or why no sealed hire can be kept here: its key isn't there, or it is locked. `isNew`: asked for one that is about to come, so its key may be made now. */
+    canKeep(o) {
+      const e = folders.trouble(o);
       return e && { code: e.code, message: e.message };
     },
 
@@ -67,7 +67,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
      * SovGuard this side has when the hire begins (sovguard-choice.js).
      */
     async order({ text, to, intakeKey, line, guard = null }) {
-      const trouble = folders.trouble();
+      const trouble = folders.trouble({ isNew: true });
       if (trouble) throw trouble;
       const { facts, send, keep } = await sealHirePacket({ text, from: me.iAddress, to, intakeKey });
       const signed = buildHireLine({ ...line, ...facts, from: me.iAddress, to });
@@ -82,7 +82,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
      * pass of Junction41's; `guard`: whose SovGuard this side has when the hire begins. `take` takes the hire: its keys are on the disk when it resolves, and then `answer()` is signed and sent.
      */
     async openOrder({ line, order, intakeKeys, isAllowed = false, jobId = null, guard = null }) {
-      const trouble = folders.trouble();
+      const trouble = folders.trouble({ isNew: true });
       if (trouble) throw trouble;
       if (parseHireLine(line).to !== me.iAddress) throw new HireError('HIRE_VALUE', { field: 'To' });
       const { ref, text, kHire, line: read } = await openHirePacket({ line, ...order }, intakeKeys);

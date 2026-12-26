@@ -6,7 +6,8 @@
  */
 const SENTENCES = {
   // The keystore
-  KEYSTORE_NEEDED: 'Sealed hires are only kept encrypted, and this dispatcher has no passphrase yet. Nothing was written or sent. Stop the dispatcher, run j41-dispatcher encrypt-keys, and start it again',
+  KEYSTORE_KEY_GONE: 'The key that opens your sealed hires isn\'t here, can\'t be read, or is another one. Put plain-master-key.json, or master-key.json, back into ~/.j41/dispatcher from your copy. Nothing was written or sent, and nobody was told that a hire is lost',
+  KEYSTORE_BUSY: 'Another program works on the key of your sealed hires just now. Nothing was written or sent. Try again in a moment',
   KEYSTORE_LOCKED: 'The keys are locked, so sealed hires can\'t be opened. Nothing is lost. Set J41_KEYS_PASSPHRASE to the right passphrase, or run this in a terminal, and try again',
   // The folder
   HIRE_VALUE: 'Nothing was written or sent, because a value isn\'t as it has to be',

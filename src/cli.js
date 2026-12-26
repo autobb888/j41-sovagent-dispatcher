@@ -179,7 +179,7 @@ const {
 } = require('./job-lifetime.js');
 const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
-const { encryptAllKeys, decryptAllKeys, hasLocked, countSealedHires, sealedHiresStay, listPlaintextKeys } = require('./keys-migrate.js');
+const { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
 const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
@@ -10706,6 +10706,24 @@ function refuseWhileRunning(command) {
   process.exit(1);
 }
 
+const PLAIN_KEY_PATH = path.join(DISPATCHER_DIR, keystore.PLAIN_KEY_FILENAME);
+
+/** The key that sealed hires are kept with while there is no passphrase, or null. Throws where a new one would shut out something that is here. */
+function keyToWrap() {
+  let key = null;
+  try { key = keystore.readPlainKey(PLAIN_KEY_PATH); } catch {
+    throw new Error(`${PLAIN_KEY_PATH} can't be read, and sealed hires may need it. Nothing was changed.\n   Put it back from your copy. If there never was a sealed hire here, move it out of that folder.`);
+  }
+  if (hasLocked(AGENTS_DIR, { isHireKeyHere: key !== null })) {
+    throw new Error(`Something in ${AGENTS_DIR} was locked with a master-key.json that isn't here, and only that one opens it.\n`
+      + `   Put it back as ${MASTER_KEY_PATH}, from your backup, and use its passphrase. Nothing was changed.\n`
+      + `   For sealed hires without a passphrase it is ${PLAIN_KEY_PATH}.\n`
+      + '   If it is gone for good, what it locked is too: move those files out of that folder first.');
+  }
+  return key;
+}
+const keysBusy = (e) => (e.code === 'KEYSTORE_BUSY' ? 'Another j41-dispatcher command works on the keys just now. Nothing was changed. Try again in a moment.' : e.message);
+
 program
   .command('encrypt-keys')
   .description('Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first')
@@ -10713,6 +10731,7 @@ program
     const sayBackup = () => {
       console.log(`   Keep a copy of ${MASTER_KEY_PATH} with the passphrase, and with every backup of your sovagents.`);
       console.log('   The passphrase opens only this file, and this file opens all the rest. Without it such a backup can\'t be opened.');
+      console.log('   Copies of this folder from before open without the passphrase. Make a new one and delete the old ones.');
     };
     if (fs.existsSync(MASTER_KEY_PATH)) {
       // A master key alone does not mean the pool is encrypted. encrypt-keys
@@ -10746,18 +10765,17 @@ program
         console.error('   Nothing changed; those files are still plaintext.');
         process.exit(1);
       }
-      const done = encryptAllKeys(AGENTS_DIR);
+      let done;
+      try { done = keystore.withKeyLock(DISPATCHER_DIR, () => encryptAllKeys(AGENTS_DIR)); } catch (e) {
+        console.error(`❌ ${keysBusy(e)}`);
+        process.exit(1);
+      }
       keystore.lock();
       console.log(`\n🔐 Completed encryption for ${done} remaining file(s).`);
       sayBackup();
       return;
     }
-    if (hasLocked(AGENTS_DIR)) {
-      console.error(`❌ Something in ${AGENTS_DIR} was locked with a master-key.json that isn't here, and only that one opens it.`);
-      console.error(`   Put it back as ${MASTER_KEY_PATH}, from your backup, and use its passphrase. Nothing was changed.`);
-      console.error('   If it is gone for good, what it locked is too: move those files out of that folder first.');
-      process.exit(1);
-    }
+    try { keyToWrap(); } catch (e) { console.error(`❌ ${e.message}`); process.exit(1); }
     // Setting a NEW passphrase is deliberate, so it is not read from the
     // environment — but a non-TTY must fail loudly rather than silently leave
     // the keys in plaintext while reporting success.
@@ -10771,10 +10789,23 @@ program
     const p1 = await keystore.promptHidden('New passphrase: ');
     const p2 = await keystore.promptHidden('Confirm passphrase: ');
     if (!p1 || p1 !== p2) { console.error('❌ Passphrases empty or do not match. Nothing was encrypted.'); process.exit(1); }
-    keystore.initMasterKey(p1, MASTER_KEY_PATH); // creates file + unlocks
-    const n = encryptAllKeys(AGENTS_DIR);
+    let n;
+    let hasHireKey = false;
+    try {
+      n = keystore.withKeyLock(DISPATCHER_DIR, () => {
+        const key = keyToWrap(); // a first sealed hire may have come meanwhile
+        hasHireKey = key !== null;
+        keystore.initMasterKey(p1, MASTER_KEY_PATH, { key }); // creates file + unlocks
+        return encryptAllKeys(AGENTS_DIR);
+      });
+    } catch (e) {
+      console.error(`❌ ${keysBusy(e)}`);
+      console.error('   Nothing was encrypted.');
+      process.exit(1);
+    }
     keystore.lock();
     console.log(`\n🔐 Encrypted ${n} file(s) with private keys and other secrets.`);
+    if (hasHireKey) console.log('   Your sealed hires go on with the same key. From now on nobody opens them without your passphrase either.');
     sayBackup();
     console.log('   The daemon will prompt for this passphrase on `start`.');
     console.log('   Unattended: set J41_KEYS_PASSPHRASE or a systemd credential (j41-keys-passphrase).');
@@ -10787,12 +10818,6 @@ program
   .option('-y, --yes', 'Skip confirmation prompt')
   .action(async (options) => {
     if (!fs.existsSync(MASTER_KEY_PATH)) { console.error('❌ Keys are not encrypted. (Use encrypt-keys to enable it first.)'); process.exit(1); }
-    const sealedHires = countSealedHires(AGENTS_DIR);
-    if (sealedHires) {
-      console.error(`❌ ${sealedHiresStay(sealedHires)} Nothing was changed.`);
-      console.error('   The keys of a sealed hire are deleted 90 days after its end. Until then your keys have to stay encrypted.');
-      process.exit(1);
-    }
 
     // B4 — this is the most consequential of the three key commands: it
     // permanently writes every agent's WIF back to plaintext on disk. It had
@@ -10827,26 +10852,33 @@ program
     catch (e) { console.error(`❌ ${e.message}`); process.exit(1); }
     refuseWhileRunning('decrypt-keys');
     let n;
-    try { n = decryptAllKeys(AGENTS_DIR); } catch (e) { // locks the keystore internally
-      console.error(`❌ ${e.message}`);
+    // Not deleted: another program may have locked something a moment ago, and a backup is locked too.
+    const old = `${MASTER_KEY_PATH}.old-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    try {
+      n = keystore.withKeyLock(DISPATCHER_DIR, () => {
+        const count = decryptAllKeys(AGENTS_DIR); // locks the keystore internally
+        try { fs.renameSync(MASTER_KEY_PATH, old); } catch (e) { throw Object.assign(e, { changed: true }); }
+        require('./disk-files.js').flushFolder(DISPATCHER_DIR);
+        return count;
+      });
+    } catch (e) {
+      console.error(`❌ ${keysBusy(e)}`);
+      if (e.code === 'KEYSTORE_BUSY') process.exit(1);
       console.error(`   ${e.changed ? 'Some of your secrets are plain text now, and the rest are still encrypted.' : 'Nothing was changed.'} The master key stays, so your passphrase still opens them.`);
       console.error('   Repair that file, or put it back from a backup, and run decrypt-keys again.');
       process.exit(1);
     }
-    // Not deleted: another program may have locked something a moment ago, and a backup is locked too.
-    const old = `${MASTER_KEY_PATH}.old-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-    fs.renameSync(MASTER_KEY_PATH, old);
-    require('./disk-files.js').flushFolder(DISPATCHER_DIR);
     console.log(`\n🔓 Decrypted ${n} file(s). Your private keys and the other secrets are now plaintext at rest (mode 0600 only).`);
     console.log(`   The old master key is kept: ${old}`);
     console.log('   It opens only with your passphrase. Keep both as long as you have backups that were made while your keys were encrypted.');
+    console.log(`   Your sealed hires stay encrypted, and their key is in ${PLAIN_KEY_PATH}. It belongs into every copy of this folder.`);
   });
 
 program
   .command('change-passphrase')
   .description('Change the at-rest encryption passphrase')
   .action(async () => {
-    if (!fs.existsSync(MASTER_KEY_PATH)) { console.error('❌ Keys are not encrypted.'); process.exit(1); }
+    if (!fs.existsSync(MASTER_KEY_PATH)) { console.error('❌ There is no passphrase. encrypt-keys sets one.'); process.exit(1); }
     if (!process.stdin.isTTY) {
       console.error('❌ change-passphrase needs a terminal — stdin is not a TTY. The passphrase was NOT changed.');
       process.exit(1);

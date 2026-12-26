@@ -88,7 +88,7 @@ function createSealedService({
     const sovguard = createSovguard({ agentId: id, network, client, node: chain, dir: sellersIn ?? dir, published, said, settings, ask, times: sovguardTimes });
     const sealed = createSealedHires({ agentDir: dir, me, keystore, client, sign, checkSigned, lookAt: sovguard.lookAt, log, now });
     const announcer = createAnnouncer({
-      me, client, published, store, choice: sovguard.asSeller, isEntered: () => sovguard.entered('selling') !== null, saidBefore: said, log, now, isOn, canKeep: () => sealed.canKeep(), needsContracts: () => needsContracts(agentInfo),
+      me, client, published, store, choice: sovguard.asSeller, isEntered: () => sovguard.entered('selling') !== null, saidBefore: said, log, now, isOn, canKeep: () => sealed.canKeep({ isNew: true }), needsContracts: () => needsContracts(agentInfo),
       signer: createIntakeSigner({ key, seller: iAddress, getHeight: () => j41Source(j41).getHeight() }),
       noteAnnounced: (is) => noteAnnounced(iAddress, is, announcedIn),
     });
@@ -180,6 +180,9 @@ function createSealedService({
     return true;
   }
 
+  /** The key of the sealed hires was away when this sovagent wanted to say that it takes them, and is here again. */
+  const isKeyBack = (p) => /^KEYSTORE_/.test(p.announcer.state().code ?? '') && p.sealed.canKeep({ isNew: true }) === null;
+
   /** What the listing says was written from here, and the chain doesn't show it yet: looked for every minute, for an hour. Until then the two don't differ by anybody's doing. */
   const isListingOnWay = (p) => p.wroteListing > now() - HOUR && p.announcer.isListingOther();
 
@@ -226,7 +229,7 @@ function createSealedService({
 
     /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once, and so is the mark that has come. */
     async tick() {
-      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale() || isMarkDue(p) || isListingOnWay(p)).map((p) => this.announce(p.agentInfo))]);
+      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale() || isMarkDue(p) || isListingOnWay(p) || isKeyBack(p)).map((p) => this.announce(p.agentInfo))]);
     },
     /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. */
     async announce(agentInfo = null) {
