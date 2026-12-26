@@ -32,7 +32,7 @@ function silence() {
 test('health is ok with no blocked lock and no payment that waits for the list', () => {
   const doc = buildHealthDocument(state(), Date.now() - 1000);
   assert.equal(doc.status, 'ok');
-  assert.deepEqual([doc.locks, doc.sendRecords], [{ blocked: [] }, { waiting: 0, unreadable: null }]);
+  assert.deepEqual([doc.locks, doc.sendRecords], [{ blocked: [], sendHistoryUnserializedWrites: { count: 0, lastAt: null } }, { waiting: 0, unreadable: null }]);
   assert.equal(doc.summary.locks_blocked, 0);
   assert.deepEqual([doc.summary.send_records_waiting, doc.summary.send_history_unreadable], [0, false]);
 });

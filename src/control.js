@@ -747,7 +747,8 @@ function buildHealthDocument(state, startedAt) {
     salesWaiting: salesWaiting(state),
     sessionsUnreadable,
     sealedHires: sealedHires.troubles,
-    locks: { blocked: locksBlocked },
+    // Nothing is written without the lock any more. The paths stay for whoever watches them (README, "Health document").
+    locks: { blocked: locksBlocked, sendHistoryUnserializedWrites: { count: 0, lastAt: null } },
     sendRecords: sends,
     // back-compat scalars (pre-WP-D2 consumers / Docker healthcheck)
     active: state.active.size,
@@ -779,6 +780,7 @@ function buildHealthDocument(state, startedAt) {
       sales_waiting: salesWaiting(state).length,
       sessions_unreadable: sessionsUnreadable.length,
       locks_blocked: locksBlocked.length,
+      send_history_unserialized_writes: 0,
       send_records_waiting: sends.waiting,
       send_history_unreadable: sends.unreadable !== null,
       sealed_hire_troubles: sealedHires.troubles.length,
