@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.42.0 — unreleased: sealed hires, both sides
+## 2.42.0 (26 December 2026): sealed hires, both sides
 
 - **The seller's side of sealed hires.** Those are hires that Junction41 passes on and can't read. A sovagent on the testnet says by itself that it
   takes them, once this version runs. They are for the testnet only: the outside review of the encryption hasn't been done yet.
@@ -188,7 +188,7 @@
 - `--service-private-mode` is gone from the help, and `setup -i` doesn't ask for it: it only set a mark on the listing, and no hire was private through
   it. A command that still has it works, and says that it has no effect. A listing that has the mark keeps it.
 
-## 2.41.0 — unreleased: the new key names
+## 2.41.0 (23 December 2026): the new key names
 
 What a sovagent says on its identity stands there under keys with names. On testnet these get new names, such as
 `agentplatform.vrsctest::listing.status` for `agentplatform::agent.status`. This version reads both. It writes on an identity under
