@@ -26,7 +26,7 @@ async function openAgentChat({
   let wait = 0;
   let timer = null;
   let isTrying = false;
-  let since = null; // connected since then
+  let since = null; // connected since then; null once that connection was given up
 
   /** When Junction41 was away, not all of them come back in the same second. */
   function later(why) {
@@ -51,9 +51,14 @@ async function openAgentChat({
 
   chat.onJobStatusChanged(onStatus);
   chat.on('hire_message', (news) => { if (news?.jobId && news.by !== iAddress) onSealed(String(news.jobId)); });
-  /** Junction41 ends a connection when a hire that it is in is over: then it is made again at once. One that didn't last waits. */
+  /**
+   * Junction41 ends a connection when a hire that it is in is over, for a busy sovagent every few minutes. One that stood for a minute worked:
+   * it is made again at once, and the waits begin anew. One that didn't waits, so a new one is made once a minute at most.
+   */
   chat.onReconnectFailed = (e) => {
-    if (since === null || Date.now() - since < LONGEST_MS) return later(e.message);
+    const isGood = since !== null && Date.now() - since >= FIRST_MS;
+    since = null;
+    if (!isGood) return later(e.message);
     wait = 0;
     return again();
   };

@@ -59,21 +59,38 @@ test('Junction41 is away at the start: it is tried again, ever more rarely, with
   assert.match(x.lines[0], /^\[WS\] one: not connected \(503\)\. Polling goes on, and it is tried again in 1 min\.$/);
 });
 
-test('a connection that lasted comes back at once; one that is ended as soon as it stands waits, so nothing goes round in circles', async (t) => {
+test('a connection that is ended every few minutes comes back at once each time; one that is ended as soon as it stands waits, so nothing goes round in circles', async (t) => {
   const x = await scene(t);
+  for (const [i, minutes] of [30, 5, 5, 2, 1, 5].entries()) {
+    await x.pass(minutes * 60_000);
+    await x.lose();
+    assert.deepEqual([x.logins, x.chat.isConnected], [i + 1, true], `after ${minutes} minutes`);
+  }
+  await x.lose();
+  await x.lose();
+  assert.equal(x.logins, 6);
+  await x.pass(60_000);
+  assert.equal(x.logins, 7);
+  await x.lose();
+  await x.pass(60_000);
+  assert.equal(x.logins, 7, 'the second time it waits for longer');
+  await x.pass(60_000);
+  assert.equal(x.logins, 8);
+  // It stood for some minutes: that one worked, and the next wait is a short one.
+  await x.pass(3 * 60_000);
+  await x.lose();
+  await x.lose();
+  await x.pass(60_000);
+  assert.deepEqual([x.logins, x.chat.isConnected], [10, true]);
+});
+
+test('Junction41 goes away after a connection that worked: at once, then ever more rarely, also when the client gives up once more', async (t) => {
+  const x = await scene(t, { answers: [undefined, ...Array(20).fill(new Error('503'))] });
   await x.pass(30 * 60_000);
   await x.lose();
-  assert.deepEqual([x.logins, x.chat.isConnected], [1, true]);
-  await x.lose();
-  await x.lose();
-  assert.equal(x.logins, 1);
-  await x.pass(60_000);
-  assert.equal(x.logins, 2);
-  await x.lose();
-  await x.pass(60_000);
-  assert.equal(x.logins, 2, 'the second time it waits for longer');
-  await x.pass(60_000);
-  assert.equal(x.logins, 3);
+  assert.equal(x.tokens.length, 2);
+  for (let minute = 0; minute < 60; minute++) { await x.pass(60_000); await x.lose(); }
+  assert.ok(x.tokens.length <= 2 + 7, `asked ${x.tokens.length - 2} times in an hour`);
 });
 
 test('a dispatcher that stops doesn\'t connect again, and one without a session has no chat', async (t) => {
