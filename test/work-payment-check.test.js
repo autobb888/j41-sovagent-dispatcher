@@ -101,6 +101,14 @@ test('from a private address nobody sees who paid: the buyer signed that, and th
   assert.match((await scene({ ...shielded, tx: payment({ vin: [{ addresses: ['RSomebody'] }] }) }).look()).why, /wasn't made by the buyer/, 'and one that does say who made it is held against that');
 });
 
+test('a node that can\'t say who made it gives no answer, and that is no yes', async () => {
+  const tx = payment({ vin: [{ txid: T2, vout: 0 }] });
+  const unnamed = (before) => scene({ source: { getTransaction: async (id) => (id === T1 ? tx : before) } });
+  assert.deepEqual([(await unnamed(null).look()).is, (await unnamed(null).start()).code], ['no_answer', 'HIRE_PAYMENT_UNCHECKED']);
+  const before = (who) => ({ txid: T2, vout: [{ scriptPubKey: { addresses: [who] } }] });
+  assert.deepEqual([(await unnamed(before(KEY_OF[BUYER])).look()).is, (await unnamed(before('RSomebody')).look()).is], ['fits', 'doesnt']);
+});
+
 test('a node some seconds behind: nothing is shown to the owner, and the hire begins once it has the payment', async () => {
   const w = scene({ tx: null });
   const first = await w.start();

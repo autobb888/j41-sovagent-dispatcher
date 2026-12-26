@@ -432,7 +432,7 @@ function paidWorld(t, change = {}) {
   w.chain.node.getTransaction = async (txid) => {
     if (w.nodeAway) throw new Error('away');
     return w.isThere ? { txid, confirmations: 1, blockhash: 'ab', blocktime: Math.floor(start / 1000), vin: [{ addresses: [buyer.address] }],
-      vout: [{ valueSat: Math.round(w.job.amount * 1e8), scriptPubKey: { addresses: [SELLER], hex: `76a914${'0'.repeat(40)}88ac` } }] } : null;
+      vout: [{ valueSat: Math.round((w.pays ?? w.job.amount) * 1e8), scriptPubKey: { addresses: [SELLER], hex: `76a914${'0'.repeat(40)}88ac` } }] } : null;
   };
   w.word = (action) => handleCommand({ action, jobId: w.id }, w.state, { settleHeldPayment: (id, way) => cli.settleHeldPayment(w.state, id, way) }, start);
   return w;
@@ -497,6 +497,19 @@ test('a rental, and the window for a model, begin only with a payment that the n
   model.state.seen.clear();
   await ways['the poll'](model);
   assert.ok(readSession('agent-1', model.id), model.said.join('\n'));
+});
+
+test('what the hire cost when it was ordered has to be paid, whatever Junction41 says that it costs now', async (t) => {
+  const more = paidWorld(t);
+  Object.assign(more, { isThere: true, pays: 3 });
+  more.job.amount = 4.5; // more was asked for and paid since
+  await ways['the poll'](more);
+  assert.equal(more.started().length, 1, more.said.join('\n'));
+  const less = paidWorld(t);
+  Object.assign(less, { isThere: true, pays: 0.5 });
+  less.job.amount = 0.5;
+  await ways['the poll'](less);
+  assert.deepEqual(less.started(), [], less.said.join('\n'));
 });
 
 test('the owner\'s word: it begins without the payment, also after a restart; or its refund waits, and nothing begins until they refuse that', async (t) => {

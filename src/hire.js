@@ -369,8 +369,6 @@ function listingRowFromDataset(d) {
   };
 }
 
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-
 /** getDatasets, and with `since` only those with an edition of that day or later, also where Junction41 leaves `since` out of account. */
 async function datasetsSince(client, wish, since) {
   if (since == null) return client.getDatasets(wish);
@@ -511,7 +509,7 @@ module.exports = {
   isVerusAddr,
   localBuyers,
   datasetsSince,
-  isDay: (text) => DAY_RE.test(text),
+  isDay: (text) => require('@junction41/sovagent-sdk/sovdata').firstSecondOf(String(text)) !== null,
   defaultServiceTypeForKind,
   parseServiceType,
   SERVICE_TYPES,

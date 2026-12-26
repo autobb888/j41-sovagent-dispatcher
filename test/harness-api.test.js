@@ -322,7 +322,7 @@ test('the catalog lists each dataset for sale as its own item (seller + datasetI
     const dated = (await s.call('GET', '/v1/harness/catalog?since=2026-12-20', a.token)).body.data;
     assert.deepEqual(dated.map((x) => x.datasetId), ['pears']);
     assert.deepEqual(d.datasetSearches, [{ limit: 100, since: '2026-12-20' }]);
-    for (const bad of ['since=yesterday', 'kind=model&since=2026-12-20']) assert.equal((await s.call('GET', `/v1/harness/catalog?${bad}`, a.token)).status, 400, bad);
+    for (const bad of ['since=yesterday', 'since=2026-02-30', 'kind=model&since=2026-12-20']) assert.equal((await s.call('GET', `/v1/harness/catalog?${bad}`, a.token)).status, 400, bad);
   } finally {
     await s.close();
     d.fd.stop();
