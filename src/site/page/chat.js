@@ -18,6 +18,9 @@
     return `No free questions left today. New ones come at ${timeOf(backAt)}.`;
   }
 
+  /** Who reads what is asked here. `carriedBy`: the company whose tunnel leads to the seller's program, or null. */
+  const readersText = (carriedBy) => `The seller's program and the company of its AI model read what you write${carriedBy ? `, and ${carriedBy}, which carries it there, can too` : ''}. Junction41 doesn't.`;
+
   /**
    * Asks until there is an answer or a clear no. The same question under the same number costs nothing twice, so a line that breaks is
    * tried again, and `202` means: it isn't ready, ask on. null: nobody can be reached.
@@ -33,7 +36,7 @@
     return null;
   }
 
-  if (typeof module !== 'undefined') { module.exports = { turnsToSend, leftText, askOn }; return; }
+  if (typeof module !== 'undefined') { module.exports = { turnsToSend, leftText, readersText, askOn }; return; }
 
   // ── the page ──────────────────────────────────────────────────────────────
 
@@ -140,7 +143,8 @@
       $('intro').textContent = got?.body.error?.message || 'The chat can\'t be reached.';
       return;
     }
-    const { sovagent, listing } = got.body;
+    const { sovagent, listing, carriedBy } = got.body;
+    $('readers').textContent = readersText(carriedBy);
     free = { ...got.body.free, sovagent };
     document.title = listing;
     $('listing').textContent = listing;

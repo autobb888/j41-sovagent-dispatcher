@@ -23,6 +23,9 @@ const FREE = { free: { usual: NUMBERS.freeADay, most: NUMBERS.freeADayMost }, fr
 
 const isThisComputer = ({ hostname }) => /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(hostname);
 
+/** For whoever turns a chat on, before they do. */
+const SOUL_IS_READ = 'Every visitor can get what stands in SOUL.md; put nothing secret there.';
+
 /** An address without a path, as a browser names a website, or null. https; http only for this computer. It goes into a header, so nothing but letters, digits, dots and dashes. */
 function originOf(text) {
   let u;
@@ -83,4 +86,4 @@ function readSites() {
   }));
 }
 
-module.exports = { readSites, checkSite, isApart, originOf, fileOf };
+module.exports = { readSites, checkSite, isApart, originOf, fileOf, SOUL_IS_READ };

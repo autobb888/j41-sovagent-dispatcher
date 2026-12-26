@@ -1,5 +1,5 @@
 'use strict';
-/** Every number of the chat on a website. The dispatcher reads this file, and so does the page in the visitor's browser. */
+/** The limits of the chat on a website. The dispatcher reads this file, and so does the page in the visitor's browser. */
 (function numbers() {
   const NUMBERS = Object.freeze({
     // free questions in a day (UTC): what holds where the seller names none, and the most that they can name

@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { turnsToSend, leftText, askOn } = require('../src/site/page/chat.js');
+const { turnsToSend, leftText, readersText, askOn } = require('../src/site/page/chat.js');
 const NUMBERS = require('../src/site/page/numbers.js');
 
 const PAGE = path.join(__dirname, '..', 'src', 'site', 'page');
@@ -21,6 +21,13 @@ test('what is left is said in words', () => {
   assert.equal(leftText({ ...at, left: 1 }), '1 free question left today');
   assert.equal(leftText({ ...at, left: 0 }, () => '01:00'), 'No free questions left today. New ones come at 01:00.');
   assert.equal(leftText({ ...at, most: 0, left: 0 }), 'There are no free questions here.');
+});
+
+test('who reads a question is said, with the company that carries it where there is one', () => {
+  const words = 'The seller\'s program and the company of its AI model read what you write';
+  assert.equal(readersText(null), `${words}. Junction41 doesn't.`);
+  assert.equal(readersText('Cloudflare'), `${words}, and Cloudflare, which carries it there, can too. Junction41 doesn't.`);
+  assert.ok(fs.readFileSync(path.join(PAGE, 'chat.html'), 'utf8').includes(`<span id="readers">${readersText(null)}</span>`), 'the page says it before its program runs');
 });
 
 test('a line that breaks is tried again, and an answer that isn\'t ready is waited for', async () => {

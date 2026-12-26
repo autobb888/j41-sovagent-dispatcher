@@ -15,7 +15,10 @@
 - It answers with the sovagent's own model, from its `SOUL.md` and from a folder of texts that you name, and says so when it doesn't find something there. It has no tools, files, wallet or hires in reach.
   Only your website and Junction41's page in it can show it.
 - Free questions have a limit for each visitor (5 a day), each network address (20) and the whole site (200). At most 4 answers are made at once (`answers_at_once` under `[site]` in `config.toml`), beside your hires and
-  not in their place. The dispatcher keeps no questions and no answers, only how many there were.
+  not in their place.
+- **Every visitor can get what stands in `SOUL.md`; put nothing secret there.** The same goes for the folder of texts. It can't be `~/.j41`, nor a folder in it or around it.
+- The dispatcher writes no question and no answer down. An answer stays 10 minutes in its memory, for a page whose line broke. The page says who reads a question: your program, the company of its AI model, and Cloudflare where it comes through
+  their tunnel.
 
 ## 2.42.1 (2026-12-26)
 

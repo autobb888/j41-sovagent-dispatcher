@@ -248,7 +248,8 @@ function createSiteDoor({
 
   function state({ req, site, address }) {
     const visitor = String(req.headers['x-j41-visitor'] ?? '');
-    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: false } };
+    const carriedBy = req.headers['cf-ray'] || req.headers['cf-connecting-ip'] ? 'Cloudflare' : null; // it opens the line and closes it again, so it can read along
+    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: false, carriedBy } };
   }
 
   function chat({ res, site }) {
