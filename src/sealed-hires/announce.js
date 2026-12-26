@@ -89,9 +89,9 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     const isNeeded = needsContracts();
     const no = (code) => ({ caps: isNeeded ? CAPS : null, code });
     if (!isOn) return no('OFF');
-    if (!await published.sellsWork()) return no('NOTHING_FOR_SALE');
-    const trouble = canKeep(); // after that: the key may be made here, and who sells no work needs none
+    const trouble = canKeep();
     if (trouble) return no(trouble.code);
+    if (!await published.sellsWork()) return no('NOTHING_FOR_SALE');
     isListed = await published.sovguard() === 'j41';
     let mine = null;
     try { mine = choice({ last: said(), isListed }); } catch (e) {
