@@ -86,6 +86,7 @@ async function running(what) {
       res.end(JSON.stringify(answer ? { data: answer(raw ? JSON.parse(raw) : {}) } : { error: { code: 'NOT_FOUND', message: at } }));
     });
   });
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-session-'));
   const dir = path.join(home, '.j41', 'dispatcher');

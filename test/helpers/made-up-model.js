@@ -15,6 +15,7 @@ async function madeUpModel(t, { listenAt = [0, '127.0.0.1'] } = {}) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: m.answer(asked, messages) }, finish_reason: 'stop' }], usage: { prompt_tokens: m.tokens - 3, completion_tokens: 3, total_tokens: m.tokens } }));
   });
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((go) => { server.listen(...listenAt, go); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   m.url = typeof server.address() === 'object' ? `http://127.0.0.1:${server.address().port}/v1` : null;

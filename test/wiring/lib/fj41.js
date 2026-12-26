@@ -35,7 +35,10 @@ module.exports = function load(DISP) {
     j.sales = createSaleRoutes({ get height() { return j.height; }, get: (id) => identityOf(byI.get(id)) });
     const jobsOf = (a, role, status) => [...j.jobs.values(), ...[...j.sales.jobs.values()].map((s) => s.view)]
       .filter((v) => (role === 'buyer' ? v.buyerVerusId : v.sellerVerusId) === a.iAddress && (status ? v.status === status : v.status !== 'in_progress')).slice(-20).reverse();
-    const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const listen = (server) => {
+      server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
+      return new Promise((r) => server.listen(0, '127.0.0.1', r));
+    };
 
     // ── the Verus node ──
     const node = http.createServer(async (req, res) => {

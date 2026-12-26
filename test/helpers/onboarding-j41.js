@@ -89,6 +89,7 @@ async function junction41({ form = 'before' } = {}) {
       return id ? send(200, { data: id }) : send(404, error('NOT_FOUND', 'no'));
     });
   });
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   return Object.assign(j41, { url: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections(); server.close(); } });
 }

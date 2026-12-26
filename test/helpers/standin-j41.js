@@ -126,6 +126,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   });
   // `docker`: { image, url } — the workers are containers. They may not reach this host (a firewall
   // drops that on many machines), so the server listens on a socket file and `url` puts it on the bridge.
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((r) => (docker ? server.listen(path.join(home, 'standin.sock'), r) : server.listen(0, '127.0.0.1', r)));
   const url = docker ? await docker.url(path.join(home, 'standin.sock')) : `http://127.0.0.1:${server.address().port}`;
 

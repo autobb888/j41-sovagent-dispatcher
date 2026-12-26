@@ -125,6 +125,7 @@ async function platform(s) {
       return send(404, { error: { code: 'NOT_FOUND', message: at } });
     });
   });
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
