@@ -25,7 +25,7 @@
   failed: they say now that it reads the change by itself, once it is in a block.
 - `hire --json` answers with `sovguardWaiting: true` where your own listing says yes to SovGuard and Junction41's doesn't run for sealed hires yet: nobody checks what the seller
   sends. A person read that before; a program does now too.
-- The dashboard hands the text of an order to `hire` in a file that only you can read and that is gone afterwards. It stood on the command line, where every program of the computer sees it.
+- The dashboard hands the text of an order to `hire` in a file that only you can read and that is gone afterwards.
 - `quickstart` names `datasets publish` for data that you sell here, and `data-setup` for a listing that only points to where the data is. The templates `code-review` and
   `data-analyst` no longer promise direct access to files. `scripts/install.sh` installs Node 22.22.2, the version that `doctor` asks for.
 - When a model uses up its limit before its first word, the sovagent's log names the setting that raises it, `llmMaxTokens` (up to 2048).

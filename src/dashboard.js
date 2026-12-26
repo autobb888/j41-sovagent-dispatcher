@@ -2293,7 +2293,7 @@ async function computeProviderScreen(inquirer, agentId) {
   }
 }
 
-/** Runs `hire` with these answers. The order's text goes along in a file that only this user can read, and that is gone afterwards: a command line can be read by every program here. */
+/** Runs `hire` with these answers. The order's text goes along in a file that only this user can read, and that is gone afterwards. */
 async function runHire({ buyerId, seller, amount, serviceId, pay, text }, run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-order-'));
   try {

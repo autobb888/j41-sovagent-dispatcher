@@ -78,7 +78,7 @@ test('the dashboard offers the amount in the coin that `hire` pays with, or none
   assert.equal(await offered([usdt(1)], browse), '? Amount: ()');
 });
 
-test('the dashboard hands the order over in a file that goes afterwards: no other program reads it from the command line', async (t) => {
+test('the dashboard hands the order over in a file that only this user can read and that goes afterwards', async (t) => {
   const { runHire } = require('../src/dashboard');
   const seen = {};
   await runHire({ buyerId: 'one', seller: SELLER, amount: 2, serviceId: 'svc-1', pay: true, text: 'A secret of Marta.\nHer second line.\n' }, async (args) => {
