@@ -129,7 +129,9 @@ test('the lazy client keeps each SDK member its kind, over the real J41Client cl
 test('cli.js has no other client wrapper, and every client member the contract code uses is an async method or a stream', () => {
   const { kindOfMember } = require('../src/session-client');
   const src = path.join(__dirname, '..', 'src');
-  assert.equal((fs.readFileSync(path.join(src, 'cli.js'), 'utf8').match(/new Proxy\(/g) || []).length, 0, 'sessionClient is the one');
+  // The local door puts one around a sovagent's session, for `authenticate` alone: its `client` is the session's own.
+  const wrapped = [...fs.readFileSync(path.join(src, 'cli.js'), 'utf8').matchAll(/new Proxy\((\w+), \{ get: \(of, name\) => \(name === '(\w+)'|new Proxy\(/g)].map(([, what, name]) => [what, name]);
+  assert.deepEqual(wrapped, [['agent', 'authenticate']], 'sessionClient is the one');
   const used = new Set();
   for (const f of fs.readdirSync(src).filter((n) => /^(access-contract|harness|contract-).*\.js$/.test(n))) {
     const text = fs.readFileSync(path.join(src, f), 'utf8').replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, '');
