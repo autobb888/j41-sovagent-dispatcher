@@ -210,12 +210,27 @@ function queryAnswer(e, log) {
   return out(502, 'no_answer', 'The query did not complete');
 }
 
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Where a page of the catalog goes on, in the two lists it is made of: undefined or '' from the start, null where one is at its end. */
+function cursorOf(raw) {
+  if (raw === null) return {};
+  try {
+    const { services, datasets } = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if ((services === null || /^\d{1,9}$/.test(services)) && (datasets === null || (typeof datasets === 'string' && datasets.length <= 1000))) return { services, datasets };
+  } catch { /* none of ours */ }
+  throw httpErr(400, 'bad_request', 'cursor is what `next` was in the answer before');
+}
+
 /** 2B Task 5 (round 1): a dataset's listing, read for the catalog, is kept this long; a failed read is not kept. */
 const LISTING_TTL_MS = 60_000;
 const LISTINGS_KEPT = 1000;
 const LISTING_READS = 8;
 
-function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () => {}, now = Date.now }) {
+/**
+ * `purchaseOf(entry, listing)`: what the local door says of an entry of the catalog as a single purchase (src/door/routes.js); without it
+ * the entries say nothing about that.
+ */
+function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf = null, log = () => {}, now = Date.now }) {
   const notFound = (what) => httpErr(404, 'not_found', `No such ${what}`);
   /**
    * The services rows of these listing ids (null: none; undefined: not read), at most LISTING_READS at a time, each kept a
@@ -254,6 +269,7 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () =
     if (!c || !req || req.harnessId !== harnessId) throw notFound('contract');
     return { c, req };
   }
+  const withPurchase = (entry, listing) => (purchaseOf ? { ...entry, purchase: purchaseOf(entry, listing) } : entry);
   const answer = (r) => ({ requestId: r.id, state: r.state, ...(r.reason ? { reason: r.reason } : {}) });
   return [
     {
@@ -262,31 +278,41 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () =
         const kind = url.searchParams.get('kind');
         if (kind && !KINDS.includes(kind)) throw httpErr(400, 'bad_request', `kind is one of ${KINDS.join(', ')}`);
         const q = String(url.searchParams.get('q') || '').slice(0, Q_MAX);
+        // `since` is about the day of a dataset's edition, so with it there are only datasets.
+        const since = url.searchParams.get('since');
+        if (since !== null && (!DAY_RE.test(since) || (kind && kind !== 'data'))) throw httpErr(400, 'bad_request', 'since is a day like 2026-12-31, and for data only');
+        const at = cursorOf(url.searchParams.get('cursor'));
+        const next = {};
         let data = [];
         let datasetsUnavailable = false;
-        if (kind !== 'data') {
-          const res = await publicClient.getServices({ ...(q ? { q } : {}), limit: 100 });
+        if (kind !== 'data' && since === null && at.services !== null) {
+          const res = await publicClient.getServices({ ...(q ? { q } : {}), ...(at.services ? { offset: Number(at.services) } : {}), limit: 100 });
           const list = Array.isArray(res) ? res : res && Array.isArray(res.data) ? res.data : [];
+          next.services = res?.meta?.hasMore && list.length ? String(Number(at.services ?? 0) + list.length) : null;
           // A dataset listing is offered as its datasets (below), not as the listing.
-          data = list.map(catalogView).filter((s) => s.kind !== 'data' && (!kind || s.kind === kind));
+          data = list.map((s) => withPurchase(catalogView(s), s)).filter((s) => s.kind !== 'data' && (!kind || s.kind === kind));
         }
-        if (!kind || kind === 'data') {
+        if ((!kind || kind === 'data') && at.datasets !== null) {
           // GET /v1/datasets takes a q of at most 100 characters (a longer one is a 400).
           const dq = q.slice(0, DATASETS_Q_MAX);
           let res = null;
           try {
-            res = await publicClient.getDatasets({ ...(dq ? { q: dq } : {}), limit: 100 });
+            const wish = { ...(dq ? { q: dq } : {}), ...(at.datasets ? { cursor: at.datasets } : {}), limit: 100 };
+            res = since === null ? await publicClient.getDatasets(wish) : await publicClient.request('GET', `/v1/datasets?${new URLSearchParams({ ...wish, since })}`);
+            next.datasets = res?.nextCursor || null;
           } catch (err) {
             // Task 8 fix round 1: the datasets' own limit or timeout does not take the other items with it; the
             // whole catalog says they are missing. kind=data asked for them only, so it fails.
             if (kind === 'data') throw err;
             datasetsUnavailable = true;
+            next.datasets = at.datasets ?? ''; // the next page asks for them again
           }
           const list = (res && Array.isArray(res.data) ? res.data : []).filter((d) => d && typeof d.datasetId === 'string');
           const rows = await listingsOf(list.map((d) => d.serviceId).filter((id) => typeof id === 'string' && id));
-          data = data.concat(list.map((d) => datasetCatalogView(d, rows.get(d.serviceId))));
+          data = data.concat(list.map((d) => withPurchase(datasetCatalogView(d, rows.get(d.serviceId)), rows.get(d.serviceId))));
         }
-        return { status: 200, body: { data, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}) } };
+        const isMore = Object.values(next).some((c) => c !== null);
+        return { status: 200, body: { data, next: isMore ? Buffer.from(JSON.stringify({ services: next.services ?? null, datasets: next.datasets ?? null })).toString('base64url') : null, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}) } };
       }),
     },
     {
@@ -368,10 +394,10 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, log = () =
       }),
     },
     {
-      // Sovagent jobs through the harness API come in stage 4.
+      // A sovagent's work is bought and followed as a purchase (src/door/routes.js).
       method: 'GET', path: '/v1/harness/jobs/:id', handler: guard(({ auth }) => {
         harnessOf(auth);
-        throw httpErr(404, 'not_available', 'Sovagent jobs through the harness API arrive in a later stage');
+        throw httpErr(404, 'not_available', 'A sovagent is hired with POST /v1/harness/purchases, and its work is followed at GET /v1/harness/purchases/:id');
       }),
     },
   ];

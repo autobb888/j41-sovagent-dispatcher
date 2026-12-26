@@ -443,6 +443,22 @@ test('what is paid already isn\'t ordered again, but its next edition is', async
   assert.deepEqual((({ code, edition, sale }) => ({ code, edition, sale }))((await buy(world)).result), { code: 'DATA_READY', edition: 2, sale: 2 });
 });
 
+test('a program\'s purchase is one order for ever: also after it was paid, and with a new edition on the shelf', async (t) => {
+  const world = await setUp(t);
+  const purchase = 'pur_1';
+  assert.equal((await buy(world, RED, { purchase })).result.sale, 1);
+  const [job] = world.j41.jobs.values();
+  answer(job, 'released');
+  const { view } = shelfOf(world);
+  view.edition = { ...view.edition, number: 2, sha256: 'cd'.repeat(32) };
+  assert.deepEqual((({ code, sale }) => ({ code, sale }))((await buy(world, RED, { purchase })).result), { code: 'ALREADY_PAID', sale: 1 });
+  answer(job, 'closed', { payBy: READY_BY });
+  job.view.status = 'cancelled';
+  assert.equal((await buy(world, RED, { purchase })).result.code, 'ORDER_EXPIRED');
+  assert.equal((await buy(world, RED, { purchase })).result.code, 'ORDER_EXPIRED', 'also once the file says that it is over');
+  assert.equal(jobsOf(world).length, 1);
+});
+
 test('the data was handed over and its payment died: it says what `pay` says, and not that it is paid', async (t) => {
   const world = await setUp(t);
   await buy(world);

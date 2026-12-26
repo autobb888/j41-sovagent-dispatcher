@@ -2,9 +2,9 @@
 /**
  * Stage 1D Task 7: the harness's events — a server-sent stream and signed callbacks (spec §5.2, R5).
  *
- * Bus events about a harness's requests and contracts are turned into harness events and written to an event log
+ * Bus events about a harness's requests, contracts and purchases (src/door) are turned into harness events and written to an event log
  * (harness-events.jsonl, 0600) with a sequence number and a time; the log keeps 7 days. A harness event carries IDs and
- * states only, never content: {id, type, requestId?, contractId?, state, reason?, at}, and `reason` is one of
+ * states only, never content: {id, type, requestId?, contractId?, purchaseId?, state, reason?, at}, and `reason` is one of
  * REASONS (anything else is `other`). `contractId` is the contract's localId, which the harness API answers to.
  *
  * GET /v1/harness/events streams the caller's own events; a reconnect with Last-Event-ID gets exactly the ones it
@@ -67,7 +67,10 @@ const REASONS = new Set([
   'auto_renew_off', 'no_rule', 'request_expired', 'mode_not_sold',
   'other',
 ]);
-const FIELDS = ['id', 'type', 'requestId', 'contractId', 'state', 'reason', 'at'];
+const { EVENTS: PURCHASE_EVENTS, REASONS: PURCHASE_REASONS } = require('./door/codes');
+const PURCHASE_TYPES = new Set(PURCHASE_EVENTS);
+for (const reason of PURCHASE_REASONS) REASONS.add(reason);
+const FIELDS = ['id', 'type', 'requestId', 'contractId', 'purchaseId', 'state', 'reason', 'at'];
 
 function writeAtomic(file, text) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -161,8 +164,13 @@ function createHarnessEvents({
     let harnessId = null;
     let requestId = null;
     let contractId = null;
+    let purchaseId = null;
     let state = null;
-    if (REQUEST_TYPES.has(type)) {
+    if (PURCHASE_TYPES.has(type)) {
+      harnessId = typeof d.harnessId === 'string' ? d.harnessId : null;
+      purchaseId = d.purchaseId;
+      state = d.state;
+    } else if (REQUEST_TYPES.has(type)) {
       harnessId = typeof d.harnessId === 'string' ? d.harnessId : null;
       requestId = typeof d.requestId === 'string' ? d.requestId : null;
       contractId = typeof d.localId === 'string' ? d.localId : null;
@@ -179,7 +187,7 @@ function createHarnessEvents({
       return null;
     }
     if (!harnessId) return null;
-    const ev = { type, ...(requestId ? { requestId } : {}), ...(contractId ? { contractId } : {}), state: state || null };
+    const ev = { type, ...(requestId ? { requestId } : {}), ...(contractId ? { contractId } : {}), ...(purchaseId ? { purchaseId } : {}), state: state || null };
     if (d.reason != null) ev.reason = REASONS.has(String(d.reason)) ? String(d.reason) : 'other';
     return { harnessId, ev };
   }

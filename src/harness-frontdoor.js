@@ -15,6 +15,8 @@ const { harnessRoutes, createIdempotency, harnessOf } = require('./harness-api')
 const { createHarnessEvents } = require('./harness-events');
 const { modelRoutes } = require('./harness-models');
 const { createAutoRenew } = require('./harness-renew');
+const { createDoor } = require('./door');
+const { doorRoutes, purchaseOf } = require('./door/routes');
 
 /**
  * @param {object} o
@@ -23,9 +25,11 @@ const { createAutoRenew } = require('./harness-renew');
  * @param {(agentId: string) => object|null} o.makeEngine - that agent's 1C buyer engine, over its contract context
  * @param {object} o.publicClient - a Junction41 client for the catalog and seller records (getService, getSellerRecord)
  * @param {() => Map} o.sellerRuntimes - the seller contract runtimes, by agent
+ * @param {object} [o.buying] - what single purchases need (src/door): {tools, payMore, paymentOnFile, enter, hasNews, identityOf, version}.
+ *   Without it there are none
  */
 function createFrontDoor({
-  dir, agentIds, makeEngine, publicClient, sellerRuntimes = () => new Map(), emit = () => {}, now = Date.now, log = (m) => console.log(m),
+  dir, agentIds, makeEngine, publicClient, sellerRuntimes = () => new Map(), emit = () => {}, now = Date.now, log = (m) => console.log(m), buying = null,
 }) {
   const opts = dir ? { dir } : {};
   const registry = createHarnessRegistry({ ...opts, now });
@@ -45,6 +49,7 @@ function createFrontDoor({
   /** Review I7: a revoked (or unknown) harness spends nothing more: no purchase, renewal, approval or top-up. */
   const harnessRevoked = (id) => { try { return Boolean(registry.get(id).revokedAt); } catch { return true; } };
   let approvals = null;
+  let door = null;
   // Task 7: every event about a harness's request or contract goes to its stream and callback.
   const events = createHarnessEvents({
     ...opts, registry, now, log,
@@ -56,7 +61,7 @@ function createFrontDoor({
     try { emit(type, data); } catch { /* the bus is best effort */ }
     events.record(type, data);
   };
-  approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit: internal, now, log, harnessName, buyerAgentOf, contractLive, harnessRevoked });
+  approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit: internal, now, log, harnessName, buyerAgentOf, contractLive, harnessRevoked, purchases: () => door?.owner ?? null });
   const idempotency = createIdempotency({ ...opts, now });
   const autoTopUp = createAutoTopUp({ ...opts, approvals, buylists, ruleSpend, fleet, emit: internal, now, log, harnessRevoked });
   const autoRenew = createAutoRenew({ ...opts, approvals, buylists, fleet, emit: internal, now, log });
@@ -71,10 +76,17 @@ function createFrontDoor({
       }),
     });
   };
+  if (buying) {
+    door = createDoor({
+      ...buying, dir: buying.tools.dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, now, log, emit: internal, audit: approvals.audit,
+    });
+  }
+  const { coin } = buying?.tools ?? {};
   const routes = [
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
-    ...harnessRoutes({ approvals, fleet, publicClient, idempotency, log, now }),
+    ...harnessRoutes({ approvals, fleet, publicClient, idempotency, log, now, ...(door ? { purchaseOf: (entry, listing) => purchaseOf(entry, listing, { kinds: door.kinds(), coin }) } : {}) }),
+    ...(door ? doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, now }) : []),
     events.streamRoute({ harnessOf }),
     ...modelRoutes({ approvals, fleet, now, log }),
   ];
@@ -89,7 +101,7 @@ function createFrontDoor({
     }
   }
   return {
-    registry, buylists, ruleSpend, fleet, approvals, autoTopUp, autoRenew, events, routes, agentIds,
+    registry, buylists, ruleSpend, fleet, approvals, autoTopUp, autoRenew, events, routes, agentIds, door,
     /** Start every agent's buyer engine (each resumes its processes), then the queue and the auto top-up timer. */
     start() {
       fleet.startAll(agentIds());
@@ -97,9 +109,11 @@ function createFrontDoor({
       autoTopUp.start();
       autoRenew.start();
       events.start();
+      door?.start();
       sayUnsoldRules();
     },
     stop() {
+      door?.stop();
       events.stop();
       autoTopUp.stop();
       autoRenew.stop();
@@ -111,6 +125,8 @@ function createFrontDoor({
       events.record(type, data);
       return approvals.onEvent(type, data);
     },
+    /** News of a job of one of the buyers here. True if it is a purchase of the local door: nobody else has to look at it. */
+    heard: (jobId, type) => door?.heard(jobId, type) ?? false,
     /** A contract.* webhook for one agent's buyer side. */
     onContractEvent: (agentId, type, id) => fleet.onContractEvent(agentId, type, id),
   };

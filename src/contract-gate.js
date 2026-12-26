@@ -46,7 +46,7 @@ function createCallGate() {
 }
 
 /** The paths that start or change contract work; a stopping dispatcher answers 503 on them (reads still work). */
-const CONTRACT_WORK = /^\/v1\/(?:harness|owner\/(?:contracts|seller|approvals))\//;
+const CONTRACT_WORK = /^\/v1\/(?:harness|owner\/(?:contracts|seller|approvals|purchases))\//;
 const isContractWork = (method, route) => method !== 'GET' && method !== 'HEAD' && CONTRACT_WORK.test(String(route));
 
 /** The refusal, in the shape its caller reads: an OpenAI error for a model call, {error, code} for the rest. */

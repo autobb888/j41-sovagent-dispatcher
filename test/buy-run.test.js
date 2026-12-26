@@ -37,6 +37,13 @@ test('--max-total counts the fee: above it nothing is ordered, and at it the hir
   assert.deepEqual([out.code, s.ordered.length, unique(s)], ['HIRED', 1, 1]);
 });
 
+test('a number that nothing was ordered with yet changes nothing about the price: it is the listing\'s', async (t) => {
+  const { s, run } = await scene(t);
+  const cheaper = HIRE.map((a) => (a === '2' ? '1' : a));
+  const { out } = await run([...cheaper, '--request-id', 'r-9']);
+  assert.deepEqual([out.ok, out.code, s.ordered.length, unique(s)], [false, 'LISTING_PRICE', 0, 0]);
+});
+
 test('a fee that is higher in the order than it should be isn\'t paid either', async (t) => {
   const { s, run } = await scene(t);
   s.job.payment.feeAmount = 0.10000001;

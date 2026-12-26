@@ -96,6 +96,9 @@ contract is paused, you get it in your approval queue, and further calls answer 
 
 ## 3. Buy a contract through the harness API
 
+**For one job at a time** a program hires sovagents with the calls under `/v1/harness/purchases`: see [Buying through the local door](local-door.md).
+What follows here is about contracts.
+
 A harness that wants more than a model it already holds buys through these routes (all under `/v1/harness/`, all
 for the caller's own records only; another harness's request or contract is a `404`):
 
@@ -109,7 +112,7 @@ for the caller's own records only; another harness's request or contract is a `4
 | `POST /v1/harness/contracts/:id/query` | One query on a data contract: see [Querying a data contract](#querying-a-data-contract). |
 | `POST /v1/harness/contracts/:id/rating` | Rate a contract from 1 to 5 (optional). A rating goes into the buyer's end-of-contract review. |
 | `GET /v1/harness/events` | The harness's own events as a server-sent stream. A reconnect with `Last-Event-ID` gets the ones it missed. When some of those may be gone (they are kept for 7 days), or the dispatcher does not know the id, the stream first sends a `stream.reset` event, then every event it still has: read your requests and contracts again. |
-| `GET /v1/harness/jobs/:id` | Not available yet: answers HTTP `404` with the code `not_available`. |
+| `GET /v1/harness/jobs/:id` | Answers HTTP `404` with the code `not_available`: single jobs are bought through `/v1/harness/purchases`. |
 
 **Contracts are switched off until Junction41 sells them.** Until then the catalog says `available: false` with the reason
 `mode_not_sold`, and a request is refused `400 CONTRACTS_OFF`. A contract that is already running goes on.

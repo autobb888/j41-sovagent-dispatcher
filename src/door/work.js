@@ -1,0 +1,272 @@
+'use strict';
+/**
+ * The steps of a purchase of a sovagent's work: what it would cost, the hire and its payment, and what becomes of it. The hire is the
+ * command's (buy/hire-run.js) with this purchase's own number, so that a step that was cut off and is done again finds the same hire and
+ * the same payment.
+ *
+ *   buy      orders, and pays once the seller has taken it. Without their answer it waits for news, and not for them
+ *   cancel   takes an order back that isn't paid
+ *   follow   looks how it stands, and fetches what was delivered
+ *   more     pays for what the seller asked for, and the program said yes to
+ *   rework   says yes to a rework, and pays for it if it costs something
+ */
+const path = require('node:path');
+const { KIND_OF_SERVICE } = require('../access-contract-buyer');
+const { LATER_CODES } = require('../buy/ending');
+const { runHire } = require('../buy/hire-run');
+const { runPay } = require('../buy/pay-run');
+const { listingRefusal } = require('../harness-approvals');
+const { createRequests } = require('../hire-requests');
+const { listingPriceIn } = require('../listing-price');
+const { fateOf } = require('../sealed-hires/junction41');
+const { callError, reasonOf } = require('./codes');
+const { handsOn } = require('./hands');
+const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
+const { termsOf } = require('./terms');
+
+/** Junction41 takes no more in a hire that it can read. */
+const READABLE_TEXT_MAX = 2000;
+const WALLET_AGAIN_MS = 20_000;
+/** News that came while the order was on its way out is seen with one more look. */
+const SOON_MS = 5000;
+const HOUR_AGAIN_MS = 5 * 60_000;
+const OWNER_AGAIN_MS = 10 * 60_000;
+
+/** Nobody could be asked: the same again later. Every other failure is an answer. */
+const isAway = (e) => e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || (e.name !== 'HireError' && fateOf(e) === 'later');
+const away = (e) => callError('junction41_away', 'Junction41, or the Verus node, can\'t be asked just now. Nothing was kept. Ask again with the same key.', { retryAfter: Math.ceil((e.laterMs ?? 30_000) / 1000), ...(e.code ? { cause: String(e.code) } : {}) });
+
+/**
+ * @param {object} o
+ * @param {object} o.tools - this computer, as for src/buy
+ * @param {(id: string, patch: object) => object} o.move - changes a purchase, and tells of it
+ * @param {(o: object) => Promise<object>} o.payMore - pays an extension or a rework. With `isOnlyAsked` it says whether that could be paid
+ * @param {(purchase: object) => Promise<object|null>} o.paymentOnFile - what this computer noted of its payment (hire-payment.js)
+ * @param {(purchase: object, delivery: object, hire: object) => Promise<object|null>} o.saveFiles
+ * @param {(purchase: object, hire: object) => Promise<void>} o.tellMessage
+ * @param {{back: (purchase: object) => void}} o.takeMore - the day's sum of the rule that a further payment was counted in
+ */
+function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessage, takeMore, now = Date.now }) {
+  const nobody = async () => { throw new Error('Nobody is asked here'); };
+  const quiet = { say: () => {}, warn: () => {}, ask: nobody };
+  const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: p.kind === 'agent' && p.offer.sealed } });
+
+  /**
+   * What this purchase would be now, before anybody agrees to it: the offer, or { refuse, cause }. Throws where nobody can be asked.
+   * Nothing is ordered, and nothing of it is written anywhere.
+   */
+  async function offer(q, buyerAgent) {
+    const { agent } = await tools.openBuyer(buyerAgent, (code) => { throw Object.assign(new Error(code), { code: 'no_buyer_agent' }); });
+    const listing = await agent.client.getService(q.listingId).catch((e) => { if (e.statusCode === 404) return null; throw e; });
+    const no = listingRefusal(q, listing);
+    if (no) return { refuse: no };
+    if ((KIND_OF_SERVICE[listing.serviceType || 'agent'] ?? null) !== 'agent') return { refuse: 'kind_not_available' };
+    if (listing.hireable === false) return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
+    const asked = listingPriceIn(listing, tools.coin);
+    if (!asked.ok || !(Number(asked.price) > 0)) return { refuse: 'kind_not_available', cause: 'CURRENCY_NOT_ACCEPTED' };
+    const price = text(Number(asked.price));
+    let plan = { isSealed: false };
+    if (tools.sealedAreOn()) {
+      try {
+        plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: listing.name, amount: price, currency: tools.coin, text: q.text || '-' });
+      } catch (e) {
+        if (isAway(e) || !e.code) throw e;
+        const reason = reasonOf(e);
+        return { refuse: reason === 'error' ? 'not_sealed' : reason, cause: e.code };
+      }
+    }
+    if (!plan.isSealed && q.readableBy !== 'junction41') return { refuse: 'not_sealed' };
+    if (!plan.isSealed && q.text.length > READABLE_TEXT_MAX) return { refuse: 'invalid_request', cause: 'TEXT_TOO_LONG' };
+    return {
+      listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
+      sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine } : listing.sovguard === true,
+      terms: termsOf(listing), warning: listing.warning ?? null, rows: null, bytes: null, edition: null,
+    };
+  }
+
+  /** What the hire or its payment came to. */
+  function bought(p, out) {
+    const at = out.jobId && !p.jobId ? { jobId: out.jobId } : {};
+    if (out.ok) {
+      const paid = [...p.paid, { what: 'price', amount: p.offer.total, txid: out.txid, at: new Date(now()).toISOString() }];
+      move(p.id, { ...at, state: 'working', reason: null, cause: null, todo: 'follow', paid, spent: p.offer.total });
+      return {};
+    }
+    const { code } = out;
+    const has = Boolean(at.jobId ?? p.jobId);
+    if (code === 'ACCEPT_PENDING') { move(p.id, { ...at, state: 'placed', reason: null, cause: null }); return at.jobId ? { again: SOON_MS } : {}; } // their answer is news
+    if (code === 'PAY_ALREADY_PAID') { move(p.id, { ...at, state: 'working', reason: null, cause: null, todo: 'follow', paid: [{ what: 'price', amount: p.offer.total, txid: null, at: null }], spent: p.offer.total }); return {}; }
+    const reason = reasonOf(out);
+    if (reason === 'limit_of_the_hour') { move(p.id, { ...at, state: 'paying', reason, cause: code }); return { again: HOUR_AGAIN_MS }; }
+    if (code === 'PAY_PENDING') { move(p.id, { ...at, state: 'paying', reason: null, cause: code }); return { again: WALLET_AGAIN_MS }; }
+    // Whether there is a hire isn't known: the same number finds it.
+    if (out.retryable || (!has && out.ordered === 'unknown') || reason === 'payment_unknown' || out.txid) {
+      move(p.id, { ...at, ...(has ? { state: out.txid ? 'paying' : p.state } : {}), cause: code });
+      return { again: out.retryable || has ? WALLET_AGAIN_MS : OWNER_AGAIN_MS };
+    }
+    if (!has) {
+      if (reason === 'not_enough_money') { move(p.id, { state: 'needs_owner', reason, cause: code }); return { again: OWNER_AGAIN_MS }; }
+      move(p.id, { state: 'refused', reason, cause: code, todo: null });
+      return {};
+    }
+    // It is ordered, and wasn't paid. If the hire is over by itself, that is the answer.
+    move(p.id, { ...at, state: 'needs_owner', reason, cause: code });
+    return { again: OWNER_AGAIN_MS };
+  }
+
+  const numberOf = (p) => `door-${p.id}`;
+  /** It is written down before an order leaves (hire-requests.js). */
+  const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
+  const order = (p, pay) => runHire({
+    tools, buyerAgentId: p.buyerAgent, seller: p.seller, onlySealed: p.readableBy !== 'junction41', acceptWaitMs: 0, ...quiet,
+    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text },
+  });
+
+  async function buy(p) {
+    if (!p.jobId) {
+      if (!p.begun) p = move(p.id, { begun: true }); // from here the order may exist
+      return bought(p, await order(p, true));
+    }
+    return await seen(p) ?? bought(p, await runPay({ tools, buyerAgentId: p.buyerAgent, jobId: p.jobId, options: { yes: true, maxTotal: p.maxTotal }, ...quiet }));
+  }
+
+  /** The program or the owner takes it back. Money that went out before that isn't taken back: then it goes on as bought. */
+  async function cancel(p) {
+    const end = () => { move(p.id, over('ended', p.cancelled)); return {}; };
+    if (!p.jobId) {
+      if (!mayBeOut(p)) return end();
+      const { jobId, ordered, retryable } = await order(p, false); // finds the hire that was ordered
+      if (!jobId && (retryable || ordered === 'unknown')) return { again: WALLET_AGAIN_MS };
+      if (!jobId) return end();
+      p = move(p.id, { jobId });
+    }
+    const paid = await paymentOnFile(p);
+    if (paid?.code) return { again: WALLET_AGAIN_MS };
+    if (paid && !paid.isRefused) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
+    if (await seen(p)) return {};
+    const hire = await hands(p);
+    if ((await hire.look()).isPaid) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
+    await hire.cancel();
+    return end();
+  }
+
+  /** A hire that ended while it wasn't paid: nothing is paid for it any more. Null while it goes on. */
+  async function seen(p) {
+    const { client } = (await tools.openBuyer(p.buyerAgent, (code, message) => { throw Object.assign(new Error(message), { code }); })).agent;
+    const { status, payment, timestamps } = await client.getJob(p.jobId);
+    if (payment?.txid || !['cancelled', 'failed', 'resolved', 'resolved_rejected'].includes(status)) return null;
+    move(p.id, stateOf(p, { status: 'cancelled', isTaken: Boolean(timestamps?.accepted) }));
+    return {};
+  }
+
+  const over = (state, reason) => ({ state, reason, cause: null, todo: null, asks: [] });
+  /** The state of a purchase from that of its hire. */
+  function stateOf(p, is) {
+    /** The program said yes to one that is more than this purchase may cost: that is the owner's to decide. */
+    const asking = (asks, state) => (p.held && asks.some((a) => a.id === p.held.askId)
+      ? { state: 'needs_owner', reason: p.held.reason, cause: null, asks } : { state, reason: null, cause: null, asks, held: null });
+    switch (is.status) {
+      case 'completed': return over('completed', null);
+      case 'cancelled': return p.cancelled ? over('ended', p.cancelled) : is.isTaken ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
+      case 'resolved': return over('ended', 'refunded');
+      case 'resolved_rejected': return over('ended', p.withdrawn ? 'dispute_withdrawn' : 'dispute_rejected');
+      case 'failed': case 'attach_failed': case 'defaulted': return over('ended', 'failed');
+      case 'disputed': {
+        const { action, cost, code } = is.dispute ?? {};
+        if (action !== 'rework' || code || p.declined?.includes('rework')) return { state: 'disputed', reason: action === 'refund' && !code ? 'refund_waits' : null, cause: code ?? null, asks: [] };
+        return asking([{ id: 'rework', what: 'rework', amount: text(Number(cost) || 0), currency: p.offer.currency }], 'needs_answer');
+      }
+      default: {
+        const asks = is.asks.filter((a) => !p.declined?.includes(a.id)).map(({ id, what, amount, currency, tokens, code }) => ({ id, what, amount: text(amount), currency, ...(tokens === null ? {} : { tokens }), ...(code ? { code } : {}) }));
+        const at = is.status === 'delivered' ? 'delivered' : asks.some((a) => !a.code) ? 'needs_answer' : 'working';
+        return { ...asking(asks, at), cause: is.trouble };
+      }
+    }
+  }
+
+  async function follow(p) {
+    const hire = await hands(p);
+    const is = await hire.look();
+    if (is.status === 'requested') return {};
+    let next = { ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard };
+    let again;
+    if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
+      if (is.delivery.code) {
+        next = { ...next, state: next.state === 'delivered' ? 'needs_owner' : next.state, reason: reasonOf(is.delivery), cause: is.delivery.code };
+        again = OWNER_AGAIN_MS;
+      } else {
+        const no = await saveFiles(p, is.delivery, hire);
+        if (no) { // it isn't the program's to accept before its files are here
+          next = { ...next, state: next.state === 'delivered' ? 'needs_owner' : next.state, reason: reasonOf(no), cause: no.code };
+          again = isAway(no) ? WALLET_AGAIN_MS : OWNER_AGAIN_MS;
+        } else next = { ...next, deliverySignedAt: is.delivery.signedAt };
+      }
+    }
+    if (next.todo === null && p.more) takeMore.back(p); // nobody pays that any more
+    move(p.id, { ...next, ...(next.todo === null ? { more: null } : {}) });
+    await tellMessage(p, hire);
+    return again === undefined ? {} : { again };
+  }
+
+  const GOES_ON = ['accepted', 'in_progress', 'paused', 'rework', 'delivered', 'disputed'];
+  /** What was to be paid isn't any more: how the hire stands says what comes now. */
+  const leftOut = (p) => { takeMore.back(p); move(p.id, { more: null, todo: 'follow' }); return {}; };
+
+  /** What the program said yes to is paid. That it is within what the purchase may cost was settled with the yes. */
+  async function more(p) {
+    const { askId, extensionId: known, before } = p.more;
+    const hire = await hands(p);
+    if (!GOES_ON.includes(hire.job.status)) return leftOut(p);
+    const { amount } = p.more;
+    let extensionId = known;
+    if (!extensionId) {
+      const may = await payMore({ what: 'extension', isOnlyAsked: true, hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount });
+      if (!may.ok) return paidMore(p, may, 'more');
+      if (hire.known && !before) { move(p.id, { more: { ...p.more, before: await hire.known() } }); return { again: 0 }; }
+      let agreed;
+      try { agreed = await hire.agree(askId, { before }); } catch (e) { if (isAway(e) || !e.code) throw e; return leftOut(p); }
+      if (satsOf(agreed.amount) !== satsOf(amount)) return leftOut(p);
+      ({ extensionId } = agreed);
+      p = move(p.id, { more: { ...p.more, extensionId } });
+    }
+    return paidMore(p, await payMore({ what: 'extension', hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount, extensionId }), 'more');
+  }
+
+  async function rework(p) {
+    const hire = await hands(p);
+    if (!GOES_ON.includes(hire.job.status)) return leftOut(p);
+    if (!p.more.isAgreed) {
+      const { status } = await hire.look();
+      if (status === 'disputed') {
+        const cost = text(await hire.reworkCost());
+        if (cost !== p.more.amount) return leftOut(p); // they changed it since
+        const may = await payMore({ what: 'rework', isOnlyAsked: true, hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount: cost });
+        if (!may.ok) return paidMore(p, may, 'rework');
+        await hire.acceptRework();
+      }
+      p = move(p.id, { more: { ...p.more, isAgreed: true } });
+    }
+    if (satsOf(p.more.amount) === 0n) { move(p.id, { more: null, todo: 'follow', state: 'working', asks: [] }); return {}; }
+    return paidMore(p, await payMore({ what: 'rework', hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount: p.more.amount }), 'rework');
+  }
+
+  function paidMore(p, out, what) {
+    if (out.ok) {
+      const cost = feeOn(p.more.amount);
+      move(p.id, { more: null, todo: 'follow', state: 'working', reason: null, cause: null, asks: [], spent: fixed(satsOf(p.spent) + satsOf(cost)), paid: [...p.paid, { what, amount: cost, txid: out.txid, at: new Date(now()).toISOString() }] });
+      out.told?.(); // it stands in the purchase now: a payment is told once
+      return {};
+    }
+    out.told?.();
+    const reason = reasonOf(out);
+    if (out.code === 'EXTEND_REJECTED' || out.code === 'EXTEND_NOT_OPEN') return leftOut(p);
+    if (reason === 'limit_of_the_hour') { move(p.id, { state: 'paying', reason, cause: out.code }); return { again: HOUR_AGAIN_MS }; }
+    if (out.retryable || out.txid || out.code === 'PAY_PENDING') { move(p.id, { state: 'paying', reason: null, cause: out.code }); return { again: WALLET_AGAIN_MS }; }
+    move(p.id, { state: 'needs_owner', reason, cause: out.code });
+    return { again: OWNER_AGAIN_MS };
+  }
+
+  return { offer, hands, steps: { buy, cancel, follow, more, rework } };
+}
+
+module.exports = { createWork, isAway, away, SOON_MS };

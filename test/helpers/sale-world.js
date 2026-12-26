@@ -364,7 +364,10 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     ['POST', /^\/v1\/datasets\/([^/]+)\/([^/]+)\/price$/, 'price', price],
     ['POST', /^\/v1\/datasets\/sales$/, 'number', number],
     ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
-    ['GET', /^\/v1\/services\/([^/?]+)$/, 'listing', (id) => ({ data: { id, sovguard: [...j41.shelf.values()].some((on) => on.view.serviceId === id && on.hasSovguard) } })],
+    ['GET', /^\/v1\/services\/([^/?]+)$/, 'listing', (id) => {
+      const its = [...j41.shelf.values()].filter((on) => on.view.serviceId === id);
+      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', sovguard: its.some((on) => on.hasSovguard) } };
+    }],
     ['POST', /^\/v1\/jobs$/, 'order', order],
     ['GET', /^\/v1\/me\/jobs$/, 'list', list],
   ];
@@ -382,6 +385,7 @@ const confirmationsNeeded = (view) => (view.amount * 1.05 > 10 ? 6 : 1);
 function releasePaid({ network }, { view }) {
   const { payment, sale } = view;
   if (!['sealed', 'expired', 'released'].includes(sale.stage) || !payment.txid || !payment.platformFeeTxid) return;
+  if (['disputed', 'rework', 'completed', 'resolved', 'resolved_rejected'].includes(view.status)) return; // it was released before
   if (!((network.txs.get(payment.txid) ?? -1) >= confirmationsNeeded(view))) return;
   payment.verified = true;
   release({ view });
@@ -460,6 +464,12 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
     if (isChecked) sale.check = { status: 'pending', codes: null, details: null, checkedAt: null };
     return { data: viewOf(job), ...(sent.saleKey !== undefined && !isChecked && { saleCheck: { code: 'SALE_DATA_DELETED', message: 'Your dispute is open, but Junction41 has already deleted the data of this sale, so it can\'t check it.' } }) };
   }
+  const ends = (id, from, to) => {
+    const { view } = j41.jobs.get(id);
+    if (view.status !== from) return refusal(409, 'INVALID_STATE');
+    view.status = to;
+    return { data: viewOf(j41.jobs.get(id)) };
+  };
   j41.disputes = [];
   function broadcast(_, body) {
     const { rawhex } = JSON.parse(body.toString());
@@ -473,6 +483,8 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
     ['GET', /^\/v1\/jobs\/([^/]+)\/sealed$/, 'sealed', sealed],
     ['GET', /^\/v1\/jobs\/([^/]+)\/payment-qr$/, 'invoice', invoice],
     ['POST', /^\/v1\/jobs\/([^/]+)\/dispute$/, 'dispute', dispute],
+    ['POST', /^\/v1\/jobs\/([^/]+)\/dispute\/withdraw$/, 'withdraw', (id) => ends(id, 'disputed', 'resolved_rejected')],
+    ['POST', /^\/v1\/jobs\/([^/]+)\/complete$/, 'complete', (id) => ends(id, 'delivered', 'completed')],
     ['POST', /^\/v1\/jobs\/([^/]+)\/payment-combined$/, 'report', report],
     ['GET', /^\/v1\/agents\/([^/]+)\/payment-address$/, 'address', (id) => ({ data: { address: identities.get(id).primaryaddresses[0], iAddress: id } })],
     ['GET', /^\/v1\/identity\/([^/]+)\/keys$/, 'keys', (id) => ({ data: { iaddress: id, primaryAddresses: identities.get(id).primaryaddresses } })],

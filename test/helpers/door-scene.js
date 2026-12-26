@@ -1,0 +1,148 @@
+'use strict';
+/**
+ * The local door in a real process (fixtures/door.js) against the whole world of sealed-cli-scene.js: a seller's program, a wallet, a Verus
+ * node, and signatures that are checked. A program of the owner's calls it over HTTP with its token, as every program does.
+ *
+ *   await x.open()             the dispatcher starts; `kill`, `files`: as KILL_AT and KILL_FILES of fixtures/buyer-kill.js
+ *   x.call('POST /v1/…', body) the program's call: { status, data, code, body, headers }
+ *   x.owner('POST /v1/…')      the owner's
+ *   x.goesTo(id, 'delivered')  waits until the purchase is in that state, while the seller works
+ *   await x.shut()             a stop; x.dead: it runs no more, x.wasKilled: KILL_AT ended it
+ */
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createBuyLists } = require('../../src/harness-buylist');
+const { createHarnessRegistry } = require('../../src/harness-registry');
+const { createCliScene } = require('./sealed-cli-scene');
+const { LISTING } = require('./sealed-seller-scene');
+
+const FIXTURES = path.join(__dirname, '..', 'fixtures');
+const once = { effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100' };
+
+/**
+ * What the head of this file says of a door, for a world of its own: `x` has home, dir, url, chainUrl, agents, token and `tick`, what the
+ * world does in the meantime.
+ */
+function openDoorFor(t, x) {
+  let child = null;
+
+  x.open = ({ kill = '', files = '', env = {} } = {}) => new Promise((resolve, reject) => {
+    const { NODE_ENV: _, ...parent } = process.env;
+    const me = spawn(process.execPath, [path.join(FIXTURES, 'door.js')], {
+      env: {
+        ...parent, HOME: x.home, J41_API_URL: x.url, J41_CHAIN_RPC_URL: x.chainUrl, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', DOOR_AGENTS: x.agents, ...(x.passphrase ? { J41_KEYS_PASSPHRASE: x.passphrase } : {}), J41_REFUND_COOLDOWN_MS: '0',
+        SEALED_HIRES: 'on', NODE_OPTIONS: `--require ${path.join(FIXTURES, 'sealed-hires-on.js')} --require ${path.join(FIXTURES, 'buyer-kill.js')}`, KILL_AT: kill, KILL_FILES: files, ...env,
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    child = me;
+    x.dead = false;
+    let said = '';
+    x.said = () => said;
+    me.stdin.on('error', () => {});
+    me.stderr.on('data', (c) => { x.log += c; });
+    me.stdout.on('data', (c) => {
+      said += c;
+      x.log += c;
+      const line = said.split('\n').find((l) => l.startsWith('{"port"'));
+      if (line) { x.at = JSON.parse(line); resolve(x); }
+    });
+    me.on('close', (code, signal) => {
+      if (child === me) Object.assign(x, { dead: true, wasKilled: signal === 'SIGKILL' });
+      if (!x.at) reject(new Error(`the door didn't open (${code ?? signal})\n${x.log.slice(-3000)}`));
+      resolve(x);
+    });
+  });
+  const over = () => (x.dead || !child ? null : new Promise((go) => { child.once('close', go); }));
+  x.shut = async () => { const end = over(); child?.kill('SIGTERM'); await end; };
+  x.kill = async () => { const end = over(); child?.kill('SIGKILL'); await end; };
+  t.after(x.kill);
+  /** Junction41 tells the dispatcher of something. */
+  x.tells = (event, jobId) => child.stdin.write(`${JSON.stringify({ event, jobId })}\n`);
+
+  const request = (token_) => async (call, body) => {
+    const [method, at] = call.split(' ');
+    const answer = await fetch(`http://127.0.0.1:${x.at.port}${at}`, {
+      method, headers: { Authorization: `Bearer ${token_()}`, Connection: 'close', ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) }, ...(method === 'GET' ? {} : { body: JSON.stringify(body ?? {}) }),
+    }).catch((e) => { throw new Error(`${call}: ${e.cause?.code ?? e.message}\n${x.log.slice(-1500)}`); });
+    const bytes = Buffer.from(await answer.arrayBuffer());
+    let is = null;
+    if (answer.headers.get('content-type')?.includes('json')) is = JSON.parse(bytes.toString());
+    return { status: answer.status, data: is?.data, code: is?.code, body: is ?? bytes, headers: answer.headers };
+  };
+  x.call = request(() => x.token);
+  /** The same where it has to go through: its data. */
+  x.does = async (call, body) => {
+    const is = await x.call(call, body);
+    assert.equal(is.status, 200, `${call}: ${JSON.stringify(is.body)}\n${x.log.slice(-1500)}`);
+    return is.data;
+  };
+  x.as = (other) => request(() => other);
+  x.owner = request(() => x.at.token);
+  x.get = async (id) => (await x.call(`GET /v1/harness/purchases/${id}`)).data ?? null;
+  x.until = async (is, why) => {
+    for (const end = Date.now() + 120_000; !await is();) {
+      if (Date.now() > end) assert.fail(`${why()}\n${x.log.slice(-2500)}\n${(x.s?.lines ?? []).slice(-5).join('\n')}`);
+      await x.tick();
+      await new Promise((go) => { setTimeout(go, 40); });
+    }
+  };
+  x.goesTo = async (id, ...states) => {
+    let p = null;
+    await x.until(async () => { p = x.dead ? null : await x.get(id); return p && states.includes(p.state); }, () => `${id} is ${JSON.stringify(p)}`);
+    return p;
+  };
+}
+
+/** @param {object} [o] - as createCliScene's; `rules`: the buy list, by default one that allows each purchase up to 5 */
+async function createDoorScene(t, { rules = [once], ...o } = {}) {
+  const x = await createCliScene(t, o);
+  const registry = createHarnessRegistry({ dir: x.dir });
+  const { harness, token } = await registry.addHarness({ name: 'brain' });
+  Object.assign(x, { registry, harness, token, log: '' });
+  x.rules = (list) => createBuyLists({ dir: x.dir }).put(harness.id, list);
+  if (rules.length) x.rules(rules);
+  Object.assign(x, { chainUrl: `${x.url}/chain`, passphrase: 'a passphrase for a test', agents: 'one' });
+  openDoorFor(t, x);
+
+  x.wish = (key, more = {}) => ({ idempotencyKey: key, kind: 'agent', seller: x.SELLER, listingId: 'svc-1', text: `Translate this into Dutch. ${key}`, maxTotal: '2', ...more });
+  x.buy = (key, more) => x.call('POST /v1/harness/purchases', x.wish(key, more));
+  /** The seller asks another price, in its content map and so at Junction41. */
+  x.asksPrice = (price) => {
+    x.s.pass(61_000); // the seller's program reads its own once a minute
+    x.s.show({ list: [{ ...LISTING, price: String(price) }] });
+    x.listing = { ...x.listing, price };
+  };
+  /** What the seller does with each hire once it is paid; null: nothing by itself. */
+  x.delivers = { text: 'Here it is.', files: { 'brief.txt': 'Lieve Marta', 'bijlage.csv': 'a,b\n1,2\n' } };
+  const delivered = new Map();
+  /** The rest of the world goes on a little: the seller looks, blocks come, and what is paid is worked on. */
+  const status = new Map();
+  x.isTold = true; // false: no news comes from Junction41
+  x.tick = async () => {
+    await x.program.poll();
+    for (const [id, job] of x.j41.jobs) {
+      const is = `${job.status} ${job.entries.length}`;
+      if (status.get(id) === is) continue;
+      status.set(id, is);
+      if (x.isTold && !x.dead) x.tells(`job.${job.status}`, id);
+    }
+    for (const [id, job] of x.j41.jobs) {
+      if (job.txid && job.status === 'accepted') await x.paid(id);
+      if (!x.delivers || job.status !== 'in_progress' || delivered.get(id) === x.delivers) continue;
+      delivered.set(id, x.delivers);
+      const files = Object.entries(x.delivers.files ?? {}).map(([name, text], i) => {
+        const file = path.join(x.s.root, `work-${id}-${i}`);
+        fs.writeFileSync(file, text);
+        return { path: file, name, type: 'text/plain' };
+      });
+      await x.worker.desk.deliver({ text: x.delivers.text, files });
+      job.reviewWindowExpiresAt = new Date(Date.now() + 3600_000).toISOString(); // as Junction41 does with a delivery
+    }
+  };
+  return x;
+}
+
+module.exports = { createDoorScene, openDoorFor, once };

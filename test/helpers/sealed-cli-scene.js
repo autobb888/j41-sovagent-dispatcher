@@ -97,7 +97,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
     if (kind) return { data: what === 'keys' ? { iaddress: who, primaryAddresses: [addressOf(who)] } : { address: SELLER, iAddress: SELLER } };
     if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' } };
-    if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST' } };
+    if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', verusId: SELLER, name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...x.listing } };
     if (at === 'GET /v1/jobs/message/request') {
       const p = url.searchParams;
       return { data: { message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) } };
@@ -116,7 +116,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (job && rest === '/payment-combined') { job.payment.txid = JSON.parse(raw).txid; return { data: job }; }
     if (job) { x.steps.push([`${at.split(' ')[0]} ${rest}`, raw && JSON.parse(raw)]); return { data: { ...job, status: 'done' } }; }
     if (at.startsWith('GET /v1/me/inbox')) return { data: [] };
-    if (at === 'GET /v1/me/jobs' && url.searchParams.get('role') === 'buyer') return { data: x.readable };
+    if (at === 'GET /v1/me/jobs' && url.searchParams.get('role') === 'buyer' && !url.searchParams.has('status')) return { data: x.readable };
     return undefined;
   }
   x.steps = []; // of the readable hires
@@ -158,6 +158,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const url = `http://127.0.0.1:${server.address().port}`;
+  x.url = url;
 
   /** One command. `kill`: as KILL_AT of fixtures/buyer-kill.js says; `files`: which files it counts. `typed`: a person sits there and types this. */
   x.run = (args, { env = {}, typed = null, input = null, kill = '', files = '' } = {}) => new Promise((resolve) => {

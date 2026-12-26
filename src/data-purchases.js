@@ -14,6 +14,9 @@ const { purchaseKey } = require('./sale-key');
 /** How an order ended that brought no data. */
 const ENDS = { declined: 'the seller declined it', unanswered: 'the seller didn\'t answer in time', closed: 'it wasn\'t paid in full in time' };
 
+/** Bought by a program through the local door, which goes on with it by itself and lists it: `j41-dispatcher purchases`. */
+const isOfProgram = (state) => Boolean(state?.purchase);
+
 /** One purchase: what was ordered, how far it is, and the command that goes on with it. */
 function rowOf(state, { agentDir, buyerId, now }) {
   const { step, jobId, over, wrong, partsExpireAt, files = [], record } = state;
@@ -46,6 +49,7 @@ function listPurchases({ agentDir, buyerId, now = Date.now() }) {
     const file = path.join(purchasesDir(agentDir), name);
     const state = readPurchase(file);
     if (state && !state.terms) continue; // it has only a number
+    if (isOfProgram(state)) continue;
     try { purchases.push([Date.parse(state.at), rowOf(state, { agentDir, buyerId, now })]); } catch { damaged.push(file); } // one that says too little doesn't hide the others
   }
   return { purchases: purchases.sort(([a], [b]) => b - a).map(([, row]) => row), damaged };
@@ -78,7 +82,7 @@ async function checkPurchases(buyers, now = Date.now()) {
   const locked = [];
   let next;
   for (const { id, agentDir, iAddress } of buyers) {
-    for (const state of readPurchases(agentDir).filter(isPaid)) {
+    for (const state of readPurchases(agentDir).filter((s) => isPaid(s) && !isOfProgram(s))) {
       const days = Math.floor((Date.parse(state.partsExpireAt) - now) / DAY_MS);
       let row;
       try { row = rowOf(state, { agentDir, buyerId: id, now }); } catch { continue; } // `data-purchases` names a file that says too little
@@ -141,7 +145,12 @@ function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout
   /** One at a time, because each may need half a gigabyte of memory. */
   function look(agentInfo, jobId, tries = 1) {
     going.add(jobId);
-    wait(FIRST_LOOK_MS * 2 ** (tries - 1), () => { turn = turn.then(() => goOn(agentInfo, jobId, tries)); });
+    wait(FIRST_LOOK_MS * 2 ** (tries - 1), () => { inTurn(() => goOn(agentInfo, jobId, tries)); });
+  }
+  function inTurn(work) {
+    const is = turn.then(work);
+    turn = is.catch(() => {});
+    return is;
   }
   const begin = (agentInfo, jobId) => { if (!going.has(jobId)) look(agentInfo, jobId); };
   /** Junction41 has something new about a purchase, or may have. */
@@ -150,16 +159,19 @@ function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout
     for (const agentInfo of agents) {
       let states = [];
       try { states = readPurchases(agentDir(agentInfo)); } catch (e) { log(`[Data] ${agentInfo.id}: the purchases can't be read (${e.code}).`); }
-      for (const state of states) run(agentInfo, state);
+      for (const state of states.filter((s) => !isOfProgram(s))) run(agentInfo, state);
     }
   }
 
   return {
+    /** Opens other data in the same turn. */
+    inTurn,
     /** What Junction41 says of a job. True if it is a purchase of this agent: then nothing of it is a job to do here. */
     heard(agentInfo, event, jobId, { reason, deliveryNumber, deliverAgainBy, action } = {}) {
       if (!['job.accepted', 'job.delivered', 'job.data_expiring', 'job.cancelled', 'job.declined', 'job.delivery_check_failed', 'job.dispute.resolved'].includes(event)) return false;
       const state = stateOf(agentInfo, jobId);
       if (!state) return false;
+      if (isOfProgram(state)) return true;
       const what = `[Data] ${agentInfo.id}: your order ${jobId}`;
       if (['job.delivered', 'job.data_expiring'].includes(event)) {
         if (deliveryNumber > 1 && deliveryNo(state) === 1) ask(agentInfo, jobId);

@@ -33,6 +33,8 @@ const LOOK_AGAIN_MS = 5000;
  * @param {(question: object) => Promise<boolean>} o.ask - asks a person for their yes; not called with `yes`
  * @param {(line: string) => void} [o.warn]
  * @param {boolean} [o.hasTerminal]
+ * @param {boolean} [o.onlySealed] - orders nothing that Junction41 could read
+ * @param {number} [o.acceptWaitMs] - so long it waits for the seller of a sealed hire before it pays
  * @returns {Promise<object>} never throws: {ok, code, message | what was hired}. `ordered` and `jobId` say in every failure what became of the order
  */
 function runHire(o) {
@@ -40,7 +42,7 @@ function runHire(o) {
   return ending('HIRE_NOT_MADE', at, () => hire({ ...o, at, options: { where: [], currency: o.tools.coin, ...o.options } }));
 }
 
-async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn = () => {}, hasTerminal = false, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
+async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn = () => {}, hasTerminal = false, onlySealed = false, acceptWaitMs = Number(process.env.J41_ACCEPT_WAIT_MS) || ACCEPT_WAIT_MS, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
   const { dir, agentsDir, isMainnet, unlock } = tools;
   const agentDir = path.join(agentsDir, buyerAgentId);
   at.ordered = false; // and `jobId`: what became of the order (order-outcome.js), in every failure
@@ -153,7 +155,9 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (!gate.ok) {
       fail(gate.code, gate.message);
     }
-    if (asked && !asked.ok) {
+    // An order that may be out has the price of then. Junction41 and the seller hold it against theirs.
+    const wasOrdered = !datasetHire && options.requestId !== undefined && requests.read(options.requestId) !== null;
+    if (asked && !asked.ok && !wasOrdered) {
       fail('CURRENCY_NOT_ACCEPTED', `Nothing was ordered: ${noPriceText(asked.why, options.currency)}. Its first price is ${untrusted(service.price, 40)} ${untrusted(service.currency, 60)}.`);
     }
     if (options.requestId !== undefined && !requests.isId(options.requestId)) fail('REQUEST_ID', '--request-id has 1 to 200 characters, without spaces. Nothing was ordered.');
@@ -205,7 +209,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (datasetHire && amount < 0.0001) {
       fail('BAD_AMOUNT', 'A dataset hire needs a positive amount of at least 0.0001. The price-0 placeholder is not a free job.');
     }
-    if (service && !datasetHire) {
+    if (service && !datasetHire && !wasOrdered) {
       const { assertPaysListing, serviceAmountCeiling, listingMarkup } = require('../listing-price');
       const listed = assertPaysListing({
         serviceType: serviceType || service.serviceType || service.service_type,
@@ -276,6 +280,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail('SOVGUARD_NOT_HERE', 'This seller takes sealed hires, and --sovguard is for hires that Junction41 can read. Say who checks what comes in to you with '
         + '`j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.');
     }
+    if (isWork && !isSealed && onlySealed) fail('NOT_SEALED', 'This one could be read by Junction41, and it was ordered as one that can\'t. Nothing was ordered.');
     if (isWork && !isSealed && loadDispatcherConfig().seal?.only === true) {
       fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
     }
@@ -368,7 +373,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     const client = sealedHire ? sealedBuyer.buyer.paying(sealedHire) : agent.client;
     if (options.pay && sealedHire) {
       say('   Waiting for the seller to take it, two minutes at most …');
-      try { job = await sealedBuyer.buyer.payable(sealedHire, { waitMs: Number(process.env.J41_ACCEPT_WAIT_MS) || ACCEPT_WAIT_MS }); } catch (e) {
+      try { job = await sealedBuyer.buyer.payable(sealedHire, { waitMs: acceptWaitMs }); } catch (e) {
         if (e.code !== 'ACCEPT_PENDING' && e.code !== 'ACCEPT_UNCHECKED') throw e;
         fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { ...at, retryable: true });
       }

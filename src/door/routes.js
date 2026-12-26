@@ -1,0 +1,218 @@
+'use strict';
+/**
+ * The calls of the local door, under /v1/harness/, and the owner's for the same purchases, under /v1/owner/. A program sees its own
+ * purchases and no others. Every answer is {data}, or {error, code} with a code of codes.js.
+ */
+const fs = require('node:fs');
+const { harnessOf } = require('../harness-api');
+const { ONCE, sats } = require('../harness-buylist');
+const { listingPriceIn } = require('../listing-price');
+const { callError, isOver, OPEN, ENDS } = require('./codes');
+const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
+
+const WAIT_MAX_S = 25;
+const PAGE = 50;
+const MESSAGE_KEY = /^[A-Za-z0-9._:-]{1,100}$/;
+const WORDS_MAX = 20_000;
+
+/** What the program can do now, as the last part of the call. */
+function nextOf(p) {
+  if (isOver(p.state)) return p.state === 'completed' && !p.reviewed ? ['review'] : [];
+  const isPaid = p.paid.length > 0;
+  const asks = p.asks.some((a) => !a.code) && !p.more ? ['answer'] : [];
+  switch (p.state) {
+    case 'pending_approval': return ['cancel'];
+    case 'placed': case 'paying': return isPaid || p.todo !== 'buy' ? [] : ['cancel'];
+    case 'delivered': return [...asks, 'accept', 'send-back', 'dispute', 'messages'];
+    case 'disputed': return ['withdraw', 'messages'];
+    case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework') ? ['withdraw'] : ['dispute']), 'messages'];
+    case 'working': return ['messages', 'dispute'];
+    default: return [...asks, ...(isPaid ? ['messages', 'dispute'] : ['cancel'])];
+  }
+}
+
+/** The same for data, which has no chat and can't be sent back. What isn't what was ordered can only be disputed. */
+function nextOfData(p) {
+  const all = nextOf(p).filter((n) => n !== 'messages' && n !== 'send-back');
+  if (p.reason === 'data_wrong') return all.filter((n) => n !== 'accept');
+  return p.files.length && p.offer.rows !== null && !p.isFile ? [...all, 'rows'] : all;
+}
+
+/** A purchase for its program. */
+function view(p, files) {
+  const o = p.offer ?? {};
+  const isData = p.kind === 'data';
+  return {
+    id: p.id, kind: p.kind, seller: p.seller, sellerName: o.sellerName ?? null, listingId: p.listingId, listingName: o.listingName ?? null,
+    ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
+    state: p.state, reason: p.reason ?? null, cause: p.cause ?? null, version: p.version, jobId: p.jobId, next: isData ? nextOfData(p) : nextOf(p),
+    price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: p.sovguard ?? o.sovguard ?? null,
+    terms: o.terms ?? null, warning: o.warning ?? null,
+    asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
+    files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
+  };
+}
+
+/** What a call is refused with goes out whole, also where nobody could be asked (503). */
+const guard = (fn) => async (ctx) => {
+  try {
+    const is = await fn(ctx);
+    return is === undefined || is.status ? is : { status: 200, body: is };
+  } catch (e) {
+    if (!e.status || !e.code) throw e;
+    const { retryAfter } = e.more ?? {};
+    return { status: e.status, headers: retryAfter ? { 'Retry-After': String(retryAfter) } : {}, body: { error: e.message, code: e.code, ...e.more } };
+  }
+};
+const numberOf = (url, name, { least = 0, most = Infinity, or }) => {
+  const raw = url.searchParams.get(name);
+  if (raw === null) return or;
+  const n = Number(raw);
+  if (!/^\d{1,15}$/.test(raw) || n < least) throw callError('bad_request', `${name} is a whole number from ${least}`);
+  return Math.min(n, most);
+};
+function wordsOf(body, name = 'text') {
+  const v = body?.[name];
+  if (typeof v !== 'string' || !v.trim() || v.length > WORDS_MAX) throw callError('bad_request', `${name} is needed, with at most ${WORDS_MAX} characters`);
+  return v;
+}
+
+/** One file of a purchase, as it lies on the disk. The name goes along as text, and never as a path. */
+function sendFile(res, f) {
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream', 'Content-Length': f.size, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'X-J41-Sha256': f.sha256,
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`,
+  });
+  fs.createReadStream(null, { fd: f.fd }).on('error', () => res.destroy()).pipe(res);
+}
+
+/** Rows as they stand in the data: read and written again, a long number would be another one. */
+function sendRows(res, { lines, ...at }) {
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(`{"data":{"rows":[${lines.join(',')}],${JSON.stringify(at).slice(1)}}`);
+}
+
+/** What a catalog entry adds for a purchase through the door. No seller is asked anything for it. */
+function purchaseOf(entry, listing, { kinds, coin }) {
+  const no = (reason) => ({ available: false, reason, price: null, fee: null, total: null, currency: null, sealed: null, sovguard: null });
+  if (!kinds.includes(entry.kind)) return no('kind_not_available');
+  if (entry.kind === 'data') {
+    const price = entry.price === null || entry.currency !== coin ? null : { price: amountText(Number(entry.price)), fee: null, total: null, currency: coin };
+    return { ...no(null), available: price !== null, reason: price === null ? 'kind_not_available' : null, ...price, per: 'row', sealed: true, sovguard: false };
+  }
+  if (listing.hireable === false) return no('seller_unavailable');
+  const asked = listingPriceIn(listing, coin);
+  if (!asked.ok || !(Number(asked.price) > 0)) return no('kind_not_available');
+  return { available: true, reason: null, ...moneyOf(Number(asked.price), coin), sealed: listing.takesSealedHires === true, sovguard: listing.sovguard === true };
+}
+
+/** @param {{door: object, registry: object, buylists: object, ruleSpend: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, now?: () => number}} o */
+function doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identityOf, version, coin, now = Date.now }) {
+  const { files, program, owner } = door;
+  const show = (p) => ({ data: view(p, files) });
+  const mine = ({ auth, params }) => door.ofProgram(harnessOf(auth), params.id);
+
+  /** The rules about single purchases, and what is left of each today. */
+  function allowed(harnessId) {
+    const today = ruleSpend.today(harnessId, now());
+    return buylists.get(harnessId).filter((r) => r.effect === 'allow' && r.modes.includes(ONCE)).map((r) => {
+      const left = sats(r.dailyCap) - BigInt(today[r.id] || '0');
+      return { kind: r.kind, seller: r.seller, listing: r.listing, ...(r.dataset ? { datasetId: r.dataset } : {}), maxTotal: amountText(r.maxTotal), perDay: amountText(r.dailyCap), leftToday: fixed(left > 0n ? left : 0n) };
+    });
+  }
+
+  /** Lists newest first, a page at a time: `cursor` is the last number of the page before. */
+  function pageOf(list, cursor) {
+    const from = cursor ? list.findIndex((p) => p.id === cursor) + 1 : 0;
+    if (cursor && !from) throw callError('bad_request', 'No such cursor');
+    const page = list.slice(from, from + PAGE);
+    return { page, next: list.length > from + PAGE ? page.at(-1).id : null };
+  }
+  const wantedOf = (url) => {
+    const state = url.searchParams.get('state');
+    if (state !== null && state !== 'open' && ![...OPEN, ...ENDS].includes(state)) throw callError('bad_request', 'state is open, or one state');
+    return (p) => state === null || (state === 'open' ? !isOver(p.state) : p.state === state);
+  };
+
+  const step = (name, run) => ({ method: 'POST', path: `/v1/harness/purchases/:id/${name}`, handler: guard(async (ctx) => show(await run(mine(ctx), ctx.body ?? {}))) });
+
+  const routes = [
+    {
+      method: 'GET', path: '/v1/harness/about', handler: guard(({ auth }) => {
+        const id = harnessOf(auth);
+        const buyer = buyerAgentOf(id);
+        return { data: { door: door.door, version, program: { id, name: registry.get(id).name ?? null }, buysAs: buyer ? identityOf(buyer) : null, currency: coin, kinds: door.kinds(), allowed: allowed(id) } };
+      }),
+    },
+    { method: 'POST', path: '/v1/harness/purchases/price', handler: guard(async ({ auth, body }) => ({ data: await door.price(harnessOf(auth), body) })) },
+    { method: 'POST', path: '/v1/harness/purchases', handler: guard(async ({ auth, body }) => show(await door.place(harnessOf(auth), body))) },
+    {
+      method: 'GET', path: '/v1/harness/purchases', handler: guard(({ auth, url }) => {
+        const id = harnessOf(auth);
+        const wanted = wantedOf(url);
+        const { page, next } = pageOf(door.book.list((p) => p.harnessId === id && wanted(p)), url.searchParams.get('cursor'));
+        return { data: page.map((p) => view(p, files)), next };
+      }),
+    },
+    {
+      method: 'GET', path: '/v1/harness/purchases/:id', handler: guard(async (ctx) => {
+        const p = mine(ctx);
+        const wait = numberOf(ctx.url, 'wait', { most: WAIT_MAX_S, or: 0 });
+        await door.book.whenLater(p.id, numberOf(ctx.url, 'since', { or: p.version }), wait * 1000);
+        return show(mine(ctx));
+      }),
+    },
+    { method: 'GET', path: '/v1/harness/purchases/:id/files', handler: guard((ctx) => ({ data: files.list(mine(ctx)) })) },
+    {
+      method: 'GET', path: '/v1/harness/purchases/:id/files/:no', handler: guard((ctx) => { sendFile(ctx.res, files.open(mine(ctx), ctx.params.no)); return undefined; }),
+    },
+    {
+      method: 'GET', path: '/v1/harness/purchases/:id/messages', handler: guard(async (ctx) => {
+        const p = mine(ctx);
+        if (p.kind === 'data') throw callError('wrong_state', 'Data has no chat');
+        return { data: await program.messages(p, numberOf(ctx.url, 'after', { or: 0 })) };
+      }),
+    },
+    {
+      method: 'POST', path: '/v1/harness/purchases/:id/messages', handler: guard(async (ctx) => {
+        const p = mine(ctx);
+        if (!MESSAGE_KEY.test(String(ctx.body?.messageKey ?? ''))) throw callError('bad_request', 'messageKey is 1 to 100 letters, digits, dots, colons, dashes or underscores');
+        if (p.kind === 'data') throw callError('wrong_state', 'Data has no chat');
+        return { data: await program.say(p, ctx.body.messageKey, wordsOf(ctx.body)) };
+      }),
+    },
+    step('answer', (p, body) => {
+      if (typeof body.askId !== 'string' || typeof body.yes !== 'boolean') throw callError('bad_request', 'askId is one of asks, and yes is true or false');
+      return program.answer(p, body.askId, body.yes);
+    }),
+    step('accept', (p) => program.accept(p)),
+    step('send-back', (p, body) => program.sendBack(p, wordsOf(body))),
+    step('dispute', (p, body) => program.dispute(p, wordsOf(body), body)),
+    step('withdraw', (p) => program.withdraw(p)),
+    step('cancel', (p) => program.cancel(p)),
+    step('review', (p, body) => {
+      if (!Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) throw callError('bad_request', 'rating is a whole number from 1 to 5');
+      return program.review(p, { rating: body.rating, ...(body.text === undefined ? {} : { text: wordsOf(body) }) });
+    }),
+    ...(door.rows ? [{
+      method: 'GET', path: '/v1/harness/purchases/:id/rows', handler: guard(async (ctx) => { sendRows(ctx.res, await door.rows(mine(ctx), { offset: numberOf(ctx.url, 'offset', { or: 0 }), limit: numberOf(ctx.url, 'limit', { least: 1, or: undefined }) })); return undefined; }),
+    }] : []),
+  ];
+
+  const ofOwner = (p) => ({ ...view(p, files), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, readableBy: p.readableBy, ruleId: p.ruleId, paid: p.paid });
+  const nameOf = (id) => { try { return registry.get(id).name; } catch { return null; } };
+  routes.push(
+    {
+      method: 'GET', path: '/v1/owner/purchases', handler: guard(({ url }) => {
+        const { page, next } = pageOf(owner.list(wantedOf(url)), url.searchParams.get('cursor'));
+        return { data: page.map(ofOwner), next, unreadable: door.book.damaged() };
+      }),
+    },
+    { method: 'GET', path: '/v1/owner/purchases/:id', handler: guard(({ params }) => ({ data: ofOwner(owner.get(params.id)) })) },
+    { method: 'POST', path: '/v1/owner/purchases/:id/cancel', handler: guard(async ({ params }) => ({ data: ofOwner(await owner.cancel(params.id)) })) },
+    { method: 'POST', path: '/v1/owner/purchases/:id/raise', handler: guard(async ({ params, body }) => ({ data: ofOwner(await owner.raise(params.id, body?.maxTotal)) })) },
+  );
+  return routes;
+}
+
+module.exports = { doorRoutes, purchaseOf, view, nextOf };

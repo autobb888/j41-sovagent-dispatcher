@@ -1,0 +1,65 @@
+'use strict';
+/**
+ * The files of the door's purchases: <dispatcher's folder>/purchases/<id>/<delivery>/. A program gets them by number and never by a path,
+ * and a name that a seller made up can't lead out of the folder. They and the texts go 90 days after the end of the purchase.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { callError, isOver } = require('./codes');
+
+const KEEP_MS = 90 * 24 * 3600_000;
+
+/** @param {{book: object, now?: () => number}} o */
+function createFiles({ book, now = Date.now }) {
+  const inside = (id, at) => {
+    const root = book.filesOf(id);
+    const file = path.resolve(root, String(at));
+    if (!file.startsWith(root + path.sep)) throw callError('not_found', 'No such file');
+    return file;
+  };
+  /** The number of a delivery's folder: the same delivery again goes into the same one. */
+  const roundOf = (p, key) => (p.delivery?.key === key ? p.delivery.round : (p.delivery?.round ?? 0) + 1);
+
+  return {
+    /** Fetches a delivery and notes its files. Gives null, or why it isn't here: {code}. What came stays for the next try. */
+    async save(p, delivery, hire) {
+      const round = roundOf(p, delivery.key);
+      const into = path.join(book.filesOf(p.id), String(round));
+      let got;
+      try { got = await hire.fetch(into); } catch (e) { return e; }
+      const missing = got.find((f) => f.code || !f.path);
+      if (missing) return { code: missing.code ?? 'HIRE_FILE_ABSENT' };
+      const root = book.filesOf(p.id);
+      const files = got.map((f, i) => {
+        const at = path.relative(root, path.resolve(f.path));
+        inside(p.id, at);
+        return { no: i + 1, name: f.name, size: f.size, sha256: f.sha256, at };
+      });
+      book.change(p.id, { files, delivery: { key: delivery.key, round } });
+      return null;
+    },
+    list: (p) => p.files.map(({ no, name, size, sha256 }) => ({ no, name, size, sha256 })),
+    /** One file, open to be read: {name, size, sha256, fd}. The caller closes it. */
+    open(p, no) {
+      const f = p.files.find((x) => String(x.no) === String(no));
+      if (!f) throw callError('not_found', 'No such file');
+      const file = inside(p.id, f.at);
+      let fd;
+      try { fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); } catch { throw callError('not_found', 'This file isn\'t here any more'); }
+      const is = fs.fstatSync(fd);
+      if (is.isFile() && is.size === f.size) return { ...f, fd };
+      fs.closeSync(fd);
+      throw callError('not_found', 'This file isn\'t as it came any more');
+    },
+    /** What is over for 90 days: files and texts go, the rest stays. `forget` takes away what lies elsewhere. */
+    sweep(forget = () => {}) {
+      for (const p of book.list((x) => isOver(x.state) && !x.textsRemovedAt && now() - Date.parse(x.endedAt) >= KEEP_MS)) {
+        forget(p);
+        fs.rmSync(book.filesOf(p.id), { recursive: true, force: true });
+        book.change(p.id, { text: null, purpose: null, question: null, files: [], textsRemovedAt: new Date(now()).toISOString() });
+      }
+    },
+  };
+}
+
+module.exports = { createFiles, KEEP_MS };

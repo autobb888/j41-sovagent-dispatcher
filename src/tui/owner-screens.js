@@ -57,6 +57,8 @@ function renderApprovals(data) {
     } else if (e.type === 'pause') {
       lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller && e.seller.id)}`);
       lines.push(`    ${DIM}resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${(e.choices || []).map((c) => u(c)).join('|')}${RESET}`);
+    } else if (e.asked?.mode === 'once') {
+      lines.push(...require('../harness-approvals').purchaseLines(e, u).map((line) => `  ${line}`), `    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
     } else {
       const h = e.harness || {};
       const a = e.asked || {};

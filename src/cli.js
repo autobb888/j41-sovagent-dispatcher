@@ -3526,7 +3526,7 @@ const buyTools = () => ({
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, isMainnet: IS_MAINNET, network: J41_NETWORK, coin: NATIVE_COIN,
   unlock: ensureKeystoreUnlockedIfEncrypted, ensureDirs, loadAgentKeys, sessionOf, openBuyer, note: inEveryBuyerJson,
   sealedAreOn, sealedBuyerOf, sealedBuy, needKeys, orderOpenHere, isBoughtHere, keyCheckerFor, openDataOrder,
-  jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy,
+  jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy, walletStamps, payeeFor, ownNode,
 });
 
 /** A text for a command: from the command line, or from a file (text-option.js). */
@@ -3582,26 +3582,27 @@ const maySeal = (buyerAgentId) => (sealedAreOn() || fs.existsSync(path.join(AGEN
 
 /** Its folders, for a command of the buyer. Where they can't be read nobody knows whether the hire is sealed, so nothing is done. */
 function buyerParts(buyerAgentId, agent) {
-  const { parts } = sealedForCommand(buyerAgentId, agent);
+  return readableParts(buyerAgentId, sealedForCommand(buyerAgentId, agent).parts);
+}
+function readableParts(buyerAgentId, parts) {
   if (parts) return parts;
   const { HireError } = require('./sealed-hires/errors');
   throw new HireError('HIRE_FOLDERS_UNREAD', { sentence: `The sealed hires of ${buyerAgentId} can't be read, so nothing was done. Look at ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires')}: may this user read it?` });
 }
 
 /** This sovagent as a buyer of sealed hires, over its folders and with the login of the command that runs. */
-function sealedBuyerOf(buyerAgentId, agent, say = () => {}) {
-  const parts = buyerParts(buyerAgentId, agent);
+function sealedBuyerOf(buyerAgentId, agent, say = () => {}, parts = buyerParts(buyerAgentId, agent)) {
   const { createBuyerCommands } = require('./sealed-hires/buyer-commands');
   return { buyer: parts.buyer, commands: createBuyerCommands({ buyer: parts.buyer, agentId: buyerAgentId, say }) };
 }
 
 /**
  * The hire behind this job, where Junction41 can't read it: { buyer, commands, hire, job }. Null for every other job, and nothing more is
- * asked for that where no hire is sealed here. `hire` is null where its keys aren't here: `why` says so.
+ * asked for that where no hire is sealed here. `hire` is null where its keys aren't here: `why` says so. `partsOf`: a running dispatcher's.
  */
-async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say } = {}) {
+async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say, partsOf = buyerParts } = {}) {
   if (!job?.sealed && !maySeal(buyerAgentId)) return null;
-  const made = sealedBuyerOf(buyerAgentId, agent, say);
+  const made = sealedBuyerOf(buyerAgentId, agent, say, partsOf(buyerAgentId, agent));
   let hire = null;
   let why = null;
   try {
@@ -3623,9 +3624,9 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say } = {}) {
  * An order for a sealed hire that went out from here, and whose number never came back: Junction41 could show it as a job that it can read,
  * and then nobody checked what the seller signed. So a job that wasn't ordered from here isn't paid while there is one.
  */
-function orderOpenHere(buyerAgentId, agent, jobId) {
+function orderOpenHere(buyerAgentId, agent, jobId, partsOf = buyerParts) {
   if (!maySeal(buyerAgentId) || require('./job-parties').partyOf(DISPATCHER_DIR, 'hired', jobId)) return null;
-  const { sealed } = buyerParts(buyerAgentId, agent).buyer;
+  const { sealed } = partsOf(buyerAgentId, agent).buyer;
   const open = sealed.list().find((h) => h.role === 'buyer' && !h.jobId);
   return open ? `An order that Junction41 can't read went out from here ${new Date(open.at).toISOString()}, and its number never came back. This job could be it, so nothing was paid. Give the same hire command again, with its --request-id if it had one, and pay after that. If you don't want that order any more, take its folder away: ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires', open.ref)}` : null;
 }
@@ -7526,6 +7527,7 @@ program
       process.exit(1);
     }
 
+    const { homeGpuConfigured } = require('./rental-setup');
     // Final review lane B, M5: the cheap refusals (local mode, job image, jail image, clock) run
     // BEFORE the bind, the pid file and the boot record. A container restart-looping on one of
     // them used to record a boot each time, evicting the last real boot from daemon-boots.json
@@ -7544,7 +7546,20 @@ program
     // not to do is the worst possible ordering.
     const unreadMode = unreadRuntimeMode(loadDispatcherConfig().runtime.mode, RUNTIME);
     if (unreadMode) console.warn(`⚠️  ${unreadMode}`);
-    if (RUNTIME === 'local' && !_devUnsafe) {
+    // What is asked below is for the work of a sovagent that sells. Where none does, it isn't needed (src/buys-only.js).
+    let buysOnly = false;
+    const needsNoWorker = async () => {
+      if (buysOnly) return true;
+      const { onlyBuys, listingsAt, BUYS_ONLY_LINES } = require('./buys-only');
+      const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+      buysOnly = !homeGpuConfigured(loadDispatcherConfig()) && await onlyBuys({
+        agents, configOf: loadAgentConfig, listedOf: listedServices, factsOf: door.facts, listingsAt: listingsAt(new J41Client({ app: APP, apiUrl: J41_API_URL })),
+        hasHires: () => Object.keys(loadActiveJobs()).length > 0 || loadReactivationQueue().length > 0,
+      });
+      if (buysOnly) for (const line of BUYS_ONLY_LINES) console.log(`  ${line}`);
+      return buysOnly;
+    };
+    if (RUNTIME === 'local' && !_devUnsafe && !(await needsNoWorker())) {
       console.error('\n❌ Refusing to start: runtime is "local", which gives containers ZERO isolation.');
       console.error('   Nothing was accepted and no buyer can pay into this fleet.');
       console.error('');
@@ -7571,7 +7586,7 @@ program
     // the maintainer's own fleet happens to have it. That is the confounded-
     // environment failure this repo has been bitten by before. The preflight
     // itself is covered directly in test/onboarding-path.test.js.
-    if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local' && !jobImageExists()) {
+    if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local' && !jobImageExists() && !(await needsNoWorker())) {
       console.error(`\n❌ Refusing to start: the job image ${JOB_IMAGE} is not built.`);
       console.error('   Nothing was accepted and no buyer can pay into this fleet.');
       console.error('');
@@ -7588,7 +7603,7 @@ program
     if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local') {
       const built = jobImageVersion();
       const own = require('../package.json').version;
-      if (built !== own) {
+      if (built !== own && !(await needsNoWorker())) {
         console.error(`\n❌ Refusing to start: the job image ${JOB_IMAGE} was built ${built ? `for ${untrusted(built, 40)}` : 'by an older version'}, and this is ${own}.`);
         console.error('   Nothing was accepted and no buyer can pay into this fleet.');
         console.error('');
@@ -7601,7 +7616,6 @@ program
     // Home-gpu rentals need the jail image the same way jobs need job-agent:
     // find out before anyone pays. Vast-only / compute-off fleets do not.
     // Gate the same jailImageRef(pcfg) waitReady will create, plus host preflight.
-    const { homeGpuConfigured } = require('./rental-setup');
     const startCfg = loadDispatcherConfig();
     if (process.env.NODE_ENV !== 'test' && RUNTIME !== 'local' && homeGpuConfigured(startCfg)) {
       const tables = (startCfg.compute && startCfg.compute.providers) || {};
@@ -8180,6 +8194,7 @@ program
       _resumeCursor: 0, // round-robin cursor for the poll-mode queued-resume sweep (Task 4)
       _proxyStarted: false, // true once the api-endpoint proxy is wired at boot; drives the heal-time "restart to activate proxy" notice
       _devUnsafe, // security: allows local mode when true
+      buysOnly, // no sovagent here sells anything: nothing is taken
       llmHealth: new Map(), // agentId -> { ok, at } — preflight probe cache (ok-only, 30s TTL)
       _feeSweepPending: new Map(), // agentId -> { txid, at } — guards re-sweeping an unconfirmed sweep
       // agentId -> { feeSats, writes, sweepableSats, reason, at } — the last tank
@@ -8250,7 +8265,7 @@ program
     // setup used to print ✓ while the abandoned work kept mutating the host.
     // Never race setup(); never print ✓ we did not earn.
     const initMarker = path.join(os.homedir(), '.j41', 'dispatcher-security-initialized');
-    if (!fs.existsSync(initMarker)) {
+    if (!fs.existsSync(initMarker) && !buysOnly) {
       console.log('');
       console.log('  ╔══════════════════════════════════════════════════╗');
       console.log('  ║  J41 Dispatcher Security Setup (first run)      ║');
@@ -8291,7 +8306,7 @@ program
     // Timeout ≡ fail. A hung quickCheck used to warn "unavailable" and continue.
     // Do not leave a rejecting timer armed after a passing check — that leftover
     // reject is unhandled. Resolve + clearTimeout; swallow a late checkP.
-    if (secureSetup) {
+    if (secureSetup && !buysOnly) { // it looks at what keeps jobs apart, and there are none
       let checkResult = null;
       let checkError = null;
       let timedOut = false;
@@ -8347,7 +8362,7 @@ program
     // proxy. Listen-on-gateway-only (172.18.0.1) is black-holed when
     // j41-isolated has enable_icc=false and host INPUT drops the bridge.
     state.gatewayIp = '172.17.0.1';
-    if (RUNTIME === 'docker') {
+    if (RUNTIME === 'docker' && !buysOnly) {
       try { if (getDispatcherNetworkMode() !== 'bridge') state.gatewayIp = isolatedGatewayIp(); } catch (e) {
         console.error(`\n❌ ${untrusted(e.message, 300)}. Job containers can't be started without it. Look at docker, then start again.\n`);
         process.exit(1);
@@ -8367,7 +8382,7 @@ program
     }
     console.log(`[egress] proxy listening on ${state.gatewayIp}:${EGRESS_PROXY_PORT}`);
     // A firewall on this computer can still keep the containers from it: found out here, not by a buyer who paid.
-    if (process.env.NODE_ENV !== 'test' && RUNTIME === 'docker' && getDispatcherNetworkMode() !== 'bridge') {
+    if (process.env.NODE_ENV !== 'test' && RUNTIME === 'docker' && !buysOnly && getDispatcherNetworkMode() !== 'bridge') {
       const egress = await checkContainerEgress({ image: JOB_IMAGE, gateway: state.gatewayIp, port: EGRESS_PROXY_PORT });
       if (egress.state === 'blocked') {
         const lines = blockedEgressLines({ gateway: state.gatewayIp, port: EGRESS_PROXY_PORT, subnet: subnetOf(undefined, state.gatewayIp), ufw: ufwIsOn() });
@@ -9261,7 +9276,7 @@ program
     // ── The model of each sovagent that answers hires ──
     const modelCheck = require('./model-check.js');
     const startModels = readyAgents
-      .filter((a) => modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
+      .filter((a) => !buysOnly && modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
       .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()) }));
     for (const line of modelCheck.modelsWithoutPriceLines(startModels, cfg.budget.fallback_token_budget)) console.log(line);
     // Here too, for whoever switched the model's check off.
@@ -9272,7 +9287,9 @@ program
       state.modelEnding.set(id, ends);
     }
     const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);
-    const needsOne = (a) => modelCheck.answersWithModel(a, servicesOf(a));
+    // Whoever sells nothing needs no model. A hire that comes all the same is only taken with one (modelAllowsAccept).
+    const sellsNothing = (a) => buysOnly || (state.capabilities.get(a.id)?.services?.length === 0 && !stillFailed(state, [a]).length && !listedServices(a.id).length);
+    const needsOne = (a) => !sellsNothing(a) && modelCheck.answersWithModel(a, servicesOf(a));
     state.modelWatch = modelCheck.createModelWatch({
       state,
       // `cfg`: what the job containers get. config.toml is read once.
@@ -9293,7 +9310,9 @@ program
     // honest expectation. Without this, "running with no demand" and "silently
     // broken" look identical for hours on a system whose failure mode IS
     // silence.
-    if (live.length > 0) {
+    if (buysOnly) {
+      console.log('  Programs can buy through this dispatcher now. This has to keep running for that. What waits for your yes:  j41-dispatcher approvals\n');
+    } else if (live.length > 0) {
       console.log('\n─── Your fleet is live ───\n');
       for (const a of live.slice(0, 10)) {
         console.log(`  ${(a.id || '').padEnd(10)} ${a.identity || '(no identity)'}`);
@@ -16153,7 +16172,7 @@ async function modelAllowsAccept(state, agentInfo, jobId) {
   // Its settings are asked here again: the watch looks at them every few minutes only.
   const gone = (answersWithModel(agentInfo, servicesForAgent(state, agentInfo, loadAgentConfig)) && modelNotSet(loadAgentConfig(agentInfo.id), loadDispatcherConfig()))
     || state.modelGone?.get(agentInfo.id);
-  const why = gone ? modelGoneText(gone) : whyNoContainer(agentInfo);
+  const why = state.buysOnly ? 'this dispatcher was started to buy only' : gone ? modelGoneText(gone) : whyNoContainer(agentInfo);
   if (!why && await preflightAllowsAccept(state, agentInfo, loadAgentConfig(agentInfo.id), loadDispatcherConfig())) return true;
   // A clear no takes the sovagent off the marketplace as well.
   if (!why) await state.modelWatch?.check(agentInfo, { again: true }).catch((e) => console.warn(`[PREFLIGHT] ${agentInfo.id}: ${e.message}`));
@@ -16184,12 +16203,13 @@ async function openAgentChats(state, agents, { Chat } = {}) {
       const chat = await require('./agent-chat').openAgentChat({
         agentInfo, apiUrl: J41_API_URL, sessionOf: () => getAgentSession(state, agentInfo), isStopping: () => Boolean(state.shuttingDown), Chat,
         onStatus: (event) => {
+          state._frontDoor?.heard(event.jobId);
           if (event.status === 'requested' && !state.seen.has(event.jobId) && !state.active.has(event.jobId)) {
             console.log(`[WS] ${agentInfo.id}: job notification ${event.jobId} — triggering poll`);
             pollForJobs(state).catch(e => console.error(`[WS Poll] ${e.message}`));
           }
         },
-        onSealed: (jobId) => { sealedHiresOf(state).wrote(jobId).catch((e) => console.error(`[WS] ${jobId}: ${e.message}`)); },
+        onSealed: (jobId) => { state._frontDoor?.heard(jobId); sealedHiresOf(state).wrote(jobId).catch((e) => console.error(`[WS] ${jobId}: ${e.message}`)); },
       });
       if (chat) state.chats.set(agentInfo.id, chat);
     } catch (e) {
@@ -16312,6 +16332,7 @@ async function heldAtStart(state, job, agentInfo) {
  * doesn't say that it is taken: the poll writes that too for a hire that Junction41 refused, so that it doesn't ask again.
  */
 async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true })) {
+  if (state.buysOnly) return false; // nothing here could do the work
   const taking = (state._takingHires ??= new Set());
   if (taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
   taking.add(jobId);
@@ -17276,6 +17297,40 @@ function agentContractWallet(state, agentInfo) {
 }
 
 /**
+ * What the local door buys with (src/door): this computer as for the commands, with the keys and the sessions of the running
+ * dispatcher, so a purchase signs nobody in again and asks nobody anything.
+ */
+function doorPartsOf(state) {
+  const { createPayMore } = require('./door/pay-more');
+  const infoOf = (id) => (state.agents || []).find((a) => a.id === id && a.key && a.iAddress) || null;
+  /** The session as it is: `authenticate` was done by whoever opened it. */
+  const opened = (agent) => new Proxy(agent, { get: (of, name) => (name === 'authenticate' ? async () => {} : Reflect.get(of, name)) });
+  /** The sealed hires that this dispatcher has open already: two programs over one folder would wait for each other. */
+  const partsOf = (id) => readableParts(id, sealedHiresOf(state).of(infoOf(id)));
+  const tools = {
+    ...buyTools(), unlock: async () => {}, ensureDirs: () => {}, note: () => {}, loadAgentKeys: infoOf,
+    sealedBuyerOf: (id, agent, say) => sealedBuyerOf(id, agent, say, partsOf(id)), sealedBuy: (id, agent, jobId, o) => sealedBuy(id, agent, jobId, { ...o, partsOf }), orderOpenHere: (id, agent, jobId) => orderOpenHere(id, agent, jobId, partsOf),
+    sessionOf: (keys) => {
+      const agent = (process.env.NODE_ENV === 'test' && state._testAgentSession) || state.agentSessions.get(keys.id)?.agent;
+      return agent ? opened(agent) : sessionOf(keys);
+    },
+    openBuyer: async (id, fail) => {
+      const keys = infoOf(id);
+      if (!keys) return fail('BUYER_NOT_FOUND', `Buyer ${id} doesn't run here.`);
+      return { keys, agent: opened(await getAgentSession(state, keys)) };
+    },
+  };
+  tools.openInTurn = (work) => dataPurchasesOf(state).inTurn(work);
+  return {
+    tools, makeData: require('./door/data').createData, payMore: createPayMore({ tools, notesDir: PAYMENT_NOTES_DIR }), version: require('../package.json').version,
+    paymentOnFile: ({ jobId, buyerAgent }) => paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: buyerAgent }),
+    enter: () => (state.contractGate ? state.contractGate.enter({ always: true }) : () => {}),
+    hasNews: (id) => Boolean(state.webhooksOn?.has(id) || state.chats?.get(id)?.isConnected),
+    identityOf: (id) => { const { identity, iAddress } = infoOf(id) ?? {}; return { agentId: id, identity: identity ?? null, iAddress: iAddress ?? null }; },
+  };
+}
+
+/**
  * Stage 1D: the harness front door (src/harness-frontdoor.js). Each agent can buy as itself: its 1C buyer engine
  * signs with the agent's key through the constrained buyer signer and pays from the agent's wallet (the hire path's
  * sendMultiPayment, with its pending-change check), over the agent's one contract context.
@@ -17318,6 +17373,7 @@ function createHarnessFrontDoor(state, busEmit) {
     sellerRuntimes: () => state.contractRuntimes || new Map(),
     // The front door records its own events; it only needs the bus.
     emit: bus,
+    buying: doorPartsOf(state),
     log: (line) => console.log(line),
   });
   return frontDoor;
@@ -17426,7 +17482,9 @@ async function registerAgentWebhook(state, agentInfo, { webhookUrl, agentWebhook
     });
     if (sync.action === 'registered') console.log(`  ${agentInfo.id}: webhook registered`);
     else if (sync.action === 'synced') console.log(`  ${agentInfo.id}: webhook exists (secret synced, enabled)`);
-    return sync.action !== 'sync-failed'; // that one is tried again; an old backend stays old
+    if (sync.action === 'sync-failed') return false; // that one is tried again; an old backend stays old
+    (state.webhooksOn ??= new Set()).add(agentInfo.id);
+    return true;
   } catch (e) {
     say(`  ${agentInfo.id}: webhook registration skipped (${e.message})`);
     return false;
@@ -17552,6 +17610,7 @@ async function handleWebhookEvent(state, agentId, payload) {
   // A stop begins nothing new. The first poll of the next start finds these.
   if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded', 'job.delivery_check_failed'].includes(event)) return;
 
+  if (jobId) state._frontDoor?.heard(jobId, event);
   if (await sealedHiresOf(state).heard(agentInfo, event, jobId, data)) return;
   if (jobId && dataPurchasesOf(state).heard(agentInfo, event, jobId, data)) return;
   const heard = { ...data, id: jobId };
@@ -23046,6 +23105,23 @@ program
   .action(async (action, args = [], options) => {
     try {
       await require('./harness-approvals').runApprovalsCommand(action, args, options, console, { port: cfg.runtime.control_api_port });
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+  });
+
+// What the programs bought through the local door (src/door/), from the running dispatcher.
+program
+  .command('purchases [action] [args...]')
+  .description('What your programs bought through this dispatcher — actions: list (default) | show <purchase> | cancel <purchase>, before it is paid | raise <purchase> --max-total <coins>: it may cost more. '
+    + 'Talks to the running dispatcher on loopback. What waits for your yes: approvals.')
+  .option('--all', 'list: those that are over too')
+  .option('--max-total <coins>', 'raise: the most that all of it may cost now, with Junction41\'s fee')
+  .option('--json', 'The purchases as data')
+  .action(async (action, args = [], options) => {
+    try {
+      await require('./door/command').runPurchasesCommand(action, args, options, console, { port: cfg.runtime.control_api_port });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);

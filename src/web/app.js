@@ -156,6 +156,11 @@
   }
 
   // ── panels ─────────────────────────────────────────────────────────────────────────────────────────────────────
+  const decide = (id) => h('td', null, h('div', { class: 'actions' },
+    btn('Approve', 'go', { 'data-do': 'approve', 'data-id': id }),
+    btn('Approve and add rule', 'go', { 'data-do': 'approve-rule', 'data-id': id }),
+    btn('Deny', 'stop', { 'data-do': 'deny', 'data-id': id }),
+    btn('Deny and add rule', 'stop', { 'data-do': 'deny-rule', 'data-id': id })));
   function renderApprovals(items, o = {}) {
     const rows = list(items).map((e) => {
       const id = e.id;
@@ -186,6 +191,17 @@
       const a = obj(e.asked);
       const p = obj(e.price);
       const sp = obj(e.spend);
+      if (a.mode === 'once') { // through the local door: one purchase, and not a contract
+        const sg = e.sovguard === true || Boolean(obj(e.sovguard).toSeller || obj(e.sovguard).toBuyer);
+        return h('tr', null, cell('purchase'), cell(id), h('td', null, lines(
+          `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${fmt(e.sellerName || a.seller)}: ${fmt(a.listingName)}`,
+          ...list(e.warning).map((w) => `about this seller: ${fmt(obj(w).text, 500)}`),
+          `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
+          `spend today ${fmt(sp.today)}; after this ${fmt(sp.after)}; queued: ${fmt(e.queueReason)}`,
+          `${e.readableBy === null ? 'only you and the seller can read it' : 'Junction41 can read it'}; SovGuard ${sg ? 'on' : 'off'}`,
+          ...list(e.terms).map((line) => fmt(line, 500)),
+          `written by the program: ${e.text ? fmt(e.text, 2000) : '(nothing)'}`, e.purpose ? `why: ${fmt(e.purpose, 1000)}` : null)), decide(id));
+      }
       return h('tr', null, cell('request'), cell(id), h('td', null, lines(
         `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`,
         e.warning ? `before you approve: ${fmt(e.warning, 4000)}` : null,
@@ -194,11 +210,7 @@
         `queued: ${fmt(e.queueReason)}${e.termsChanged ? '; terms changed since you last approved this' : ''}; SovGuard ${e.sovguard === true ? 'required' : e.sovguard === false ? 'not required' : 'not reported'}`,
         sellerLine(e.seller),
         `written by the harness: ${e.purpose ? fmt(e.purpose, 400) : '(none)'}`)),
-        h('td', null, h('div', { class: 'actions' },
-          btn('Approve', 'go', { 'data-do': 'approve', 'data-id': id }),
-          btn('Approve and add rule', 'go', { 'data-do': 'approve-rule', 'data-id': id }),
-          btn('Deny', 'stop', { 'data-do': 'deny', 'data-id': id }),
-          btn('Deny and add rule', 'stop', { 'data-do': 'deny-rule', 'data-id': id }))));
+        decide(id));
     });
     return h('section', null, h('h2', null, 'Approvals'), table('approvals', ['Kind', 'Id', 'What', 'Decide'], rows, o.limit, 'Nothing waits for approval.'));
   }

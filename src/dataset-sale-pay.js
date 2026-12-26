@@ -332,14 +332,15 @@ const waitsUntil = ({ state, payBy, start }) => Date.parse(payBy) + (start < Dat
  * @param {Function|null} o.gate - gateExternalSend, where nobody watches
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there, or they have agreed already
  * @param {(line: string) => void} o.say
+ * @param {boolean} [o.isOnce] - does what can be done now, and ends with `retryable` where it would wait
  * @param {string} [o.txid] - the owner found the payment in their wallet
  * @param {boolean} [o.payAgain], [o.mayPayTwice], [o.force] - as for payJobOnce
  * @returns {Promise<object>} never throws: {ok, code, message, step, ..., txid?, next?}
  */
 async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), lockWaitMs = 120_000, ...options }) {
   const o = { ...options, now, sleep, lockWaitMs, start: now() };
-  const end = ({ ok, code, message, txid, next, notes }) => ({
-    ok, code, message: printableText(message, 1500), ...factsOf(o.state), ...(txid && { txid }), ...(next && { next }), ...(notes && { notes: notes.map((note) => printableText(note, 1500)) }),
+  const end = ({ ok, code, message, txid, next, notes, retryable }) => ({
+    ok, code, message: printableText(message, 1500), ...(retryable && { retryable }), ...factsOf(o.state), ...(txid && { txid }), ...(next && { next }), ...(notes && { notes: notes.map((note) => printableText(note, 1500)) }),
     ...(o.sent?.resumed && { resumed: true }), ...othersOf(o.sent),
   });
   let told = null;
@@ -351,8 +352,10 @@ async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { se
       try {
         const done = await goOn(o, tell);
         if (done) return end(done);
+        if (o.isOnce) return end({ ok: false, code: 'PAY_WAITS', message: told ?? 'The payment isn\'t confirmed yet.', retryable: true });
       } catch (e) {
         if (!e.passes || !(o.now() + nap <= waitsUntil(o))) throw e;
+        if (o.isOnce) return end({ ok: false, code: e.code || 'PAY_WAITS', message: reasonOf(e), retryable: true });
         tell(`${reasonOf(e)} It is tried again.`);
       }
       await o.sleep(nap);

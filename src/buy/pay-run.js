@@ -17,12 +17,12 @@ const { sumOf, whyOver } = require('./max-total');
 const LOOK_AGAIN_MS = 5000;
 
 /** Pays for an order of data, and says what came of it (dataset-sale-pay.js). A payment ends here, and one with `opens` fetches the data then. */
-async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, agreed = false, opens = false, say, ask, warn, fail }) {
+async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, agreed = false, opens = false, isOnce = false, say, ask, warn, fail }) {
   const { paySale } = require('../dataset-sale-pay');
   const { client } = agent;
   const autonomous = isUnwatched(options);
   const { ok, code, message, ...more } = await paySale({
-    client, keys, buyerId: buyerAgentId, agentDir: path.join(tools.agentsDir, buyerAgentId), network: tools.network, jobId, say,
+    client, keys, buyerId: buyerAgentId, agentDir: path.join(tools.agentsDir, buyerAgentId), network: tools.network, jobId, say, isOnce,
     send: (outputs, onBuilt, how) => agent.sendMultiPayment(outputs, { onBuilt, ...how }), permit: (p) => permitFor(agent, p),
     checker: tools.keyCheckerFor(client),
     parts: (job, amount) => tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
@@ -53,6 +53,7 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
  * @param {object} o - `tools`, `buyerAgentId`, `say`, `ask`, `warn` and `hasTerminal` as for runHire (hire-run.js)
  * @param {string} o.jobId
  * @param {object} o.options - as the command's; also `maxTotal`, the most that it may cost with the fee
+ * @param {boolean} [o.isOnce] - an order for data: it doesn't wait for the network, and says `retryable`
  * @returns {Promise<object>} never throws: {ok, code, message | txid, …}
  */
 function runPay(o) {
@@ -60,7 +61,7 @@ function runPay(o) {
   return ending('PAY_FAILED', at, () => pay({ ...o, at }));
 }
 
-async function pay({ at, tools, buyerAgentId, jobId, options, say, ask, warn = () => {}, hasTerminal = false, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
+async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, say, ask, warn = () => {}, hasTerminal = false, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
   const { dir, isMainnet } = tools;
   const fail = (code, message, extra = {}) => end({ ok: false, code, message, ...extra });
   const tellOfOthers = (r) => { const text = besides(r); if (text) warn(`⚠️  ${text}`); };
@@ -79,7 +80,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, say, ask, warn = (
   if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
   const autonomous = isUnwatched(options);
   if (isSealedSale(job) || tools.isBoughtHere(buyerAgentId, job.id)) {
-    return payDataOrder({ tools, agent, keys, buyerAgentId, jobId: job.id, options, say, ask, warn, fail });
+    return payDataOrder({ tools, agent, keys, buyerAgentId, jobId: job.id, options, isOnce, say, ask, warn, fail });
   }
   // A sealed hire is paid once the seller's answer and every number of it were checked, and they are looked at again right before the money goes.
   const sealed = await tools.sealedBuy(buyerAgentId, agent, jobId, { job });

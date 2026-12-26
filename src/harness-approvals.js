@@ -36,7 +36,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { matchRule, bindingFor, sats, isAmount, KINDS, MODES } = require('./harness-buylist');
+const { matchRule, bindingFor, sats, isAmount, KINDS, MODES, ONCE } = require('./harness-buylist');
 const { feeOf, unknownPayments, RESOLUTIONS, DISPUTABLE, sellerCountGap, KIND_OF_SERVICE } = require('./access-contract-buyer');
 const { CLOSE_AFTER_S } = require('./access-contract-seller');
 const { DATASET_ID_RE } = require('./dataset-filter');
@@ -197,6 +197,8 @@ function createApprovals({
   contractLive = () => true,
   // Review I7: whether a harness is revoked: it buys, renews and is approved nothing more.
   harnessRevoked = () => false,
+  // The purchases of the local door that wait for a yes (src/door): they stand in the same queue. null where there is no door.
+  purchases = () => null,
 } = {}) {
   if (!buyer || !client || !buylists || !ruleSpend) throw new Error('createApprovals needs buyer, client, buylists and ruleSpend');
   const REQ_DIR = path.join(dir, 'requests');
@@ -558,6 +560,7 @@ function createApprovals({
     moved(r, { localId });
   }
 
+  const isPurchase = (id) => /^pur_/.test(String(id)) && Boolean(purchases());
   function pendingOrConflict(id) {
     const r = must(id);
     if (r.state === 'pending_approval' && now() >= Date.parse(r.expiresAt)) expire(r);
@@ -571,6 +574,7 @@ function createApprovals({
    * (round 1): for a data request the rule is pinned to the dataset approved, after the overrides, so none can unpin it.
    */
   async function approve(id, { addRule = false, by = 'owner' } = {}) {
+    if (isPurchase(id)) return purchases().approve(id, { withRule: Boolean(addRule), by });
     let r = pendingOrConflict(id);
     if (harnessRevoked(r.harnessId)) throw httpErr(409, 'harness_revoked', 'The harness that asked is revoked: deny the request');
     // It waited while its mode was switched off (contract-modes.js): nothing is recorded for a purchase 1C would refuse.
@@ -600,6 +604,7 @@ function createApprovals({
 
   /** The owner denies. `addDenyRule` puts a deny rule for this seller and listing first (every dataset on it: round 1). */
   async function deny(id, { addDenyRule = false, by = 'owner' } = {}) {
+    if (isPurchase(id)) return purchases().deny(id, { withRule: addDenyRule, by });
     let r = pendingOrConflict(id);
     let added = null;
     if (addDenyRule) {
@@ -829,16 +834,33 @@ function createApprovals({
     }
     return out;
   }
+  /** A purchase of the local door that waits for the owner: with who can read it, and what the program wrote for the seller. */
+  function doorEntry(p) {
+    const today = spendToday(p.harnessId);
+    const mine = sats(p.offer.total);
+    const { price, fee, total, currency, sealed, sovguard, terms, warning, listingName, sellerName, rows, seller_ = null } = p.offer;
+    return {
+      id: p.id, type: 'purchase', state: p.state, harness: { id: p.harnessId, name: harnessName(p.harnessId) },
+      asked: { kind: p.kind, ...(p.datasetId ? { datasetId: p.datasetId } : {}), seller: p.seller, listingId: p.listingId, listingName: escapeText(listingName ?? ''), mode: ONCE, term: null, budget: p.maxTotal },
+      purpose: escapeText(p.purpose), text: escapeText(p.text ?? (p.whole ? '' : JSON.stringify(p.question))), sellerName: escapeText(sellerName ?? ''),
+      price: { firstPayment: total, unitPrice: null, currency, price, fee, total }, maxTotal: p.maxTotal, rows, sealed, readableBy: sealed ? null : 'junction41', sovguard, terms: terms?.lines ?? [], seller: seller_,
+      spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
+      warning, queueReason: p.reason, termsChanged: null, ...(p.before ? { before: { total: p.before.total } } : {}), createdAt: p.createdAt, expiresAt: p.expiresAt,
+    };
+  }
+
   /** The owner's queue: requests waiting for a decision, oldest first, then open pause cases, unknown payments and notices. */
   function queue() {
     sweep();
     const waiting = [...reqs.values()].filter((r) => r.state === 'pending_approval').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     // Fable fix A3: a pause case whose contract is not live is never listed (its end closes it; this holds if that was missed).
-    return [...waiting.map(entry), ...[...pauses.values()].filter((p) => p.state === 'open' && contractLive(p.localId)).map(pauseEntry), ...paymentEntries(), ...notices()];
+    purchases()?.expireOld();
+    const ofDoor = (purchases()?.list((p) => p.state === 'pending_approval') ?? []).reverse();
+    return [...waiting.map(entry), ...ofDoor.map(doorEntry), ...[...pauses.values()].filter((p) => p.state === 'open' && contractLive(p.localId)).map(pauseEntry), ...paymentEntries(), ...notices()];
   }
 
   return {
-    submit, approve, deny, resolvePause, onEvent, sweep, queue, settle, retryApproved,
+    audit, submit, approve, deny, resolvePause, onEvent, sweep, queue, settle, retryApproved,
     get: (id) => { const r = reqs.get(String(id)); return r ? view(r) : null; },
     /** The request that bought a contract (its localId), or null. */
     forContract: (localId) => { const id = byLocal.get(String(localId)); return id && reqs.get(id) ? view(reqs.get(id)) : null; },
@@ -893,6 +915,22 @@ function approvalRoutes(ap) {
   ];
 }
 
+/** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. */
+function purchaseLines(e, u) {
+  const { currency } = e.price;
+  const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', price_changed: `its price or its terms changed${e.before ? `, it was ${u(e.before.total)}` : ''}` };
+  const warned = Array.isArray(e.warning) ? e.warning.map((w) => w?.text).filter(Boolean) : [];
+  return [
+    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: ${u(e.asked.listingName)}`,
+    `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
+    ...warned.map((text) => `    ABOUT THIS SELLER: ${u(text, 500)}`),
+    `    ${e.sealed ? 'Only you and the seller can read it.' : 'Junction41 can read it.'} SovGuard ${e.sovguard === true || (e.sovguard && (e.sovguard.toSeller || e.sovguard.toBuyer)) ? 'on' : 'off'}.`,
+    ...e.terms.map((line) => `    ${u(line, 500)}`),
+    `    the program wrote: ${e.text ? `«${u(e.text, 2000)}»` : '(nothing)'}${e.purpose ? `  why: «${u(e.purpose, 1000)}»` : ''}`,
+    `    today ${u(e.spend.today)} → ${u(e.spend.after)}  expires ${u(e.expiresAt)}`,
+  ];
+}
+
 /** `j41-dispatcher approvals list|approve|deny <id> [--add-rule]`: a client of the running dispatcher's owner routes. */
 async function runApprovalsCommand(action, args = [], o = {}, io = console, opts = {}) {
   const { controlCall } = require('./control-client');
@@ -923,6 +961,8 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
           for (const [c, label] of Object.entries(e.labels || {})) {
             io.log(`    ${u(c)}: ${u(label, 200)}${c === 'resume_checkpoint' ? ' — resolve with --accept-seller-count' : ''} (ending never co-signs the disputed totals)`);
           }
+        } else if (e.asked.mode === ONCE) {
+          for (const line of purchaseLines(e, u)) io.log(line);
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)}${e.asked.datasetId ? ` dataset ${u(e.asked.datasetId)}` : ''} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           if (e.warning) io.log(`    BEFORE YOU APPROVE: ${u(e.warning, 4000)}`);
@@ -970,6 +1010,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
 }
 
 module.exports = {
+  purchaseLines,
   defaultAlias, listingRefusal, datasetTerms,
   createApprovals, unconfirmedWith, lastAnswered, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

@@ -2,8 +2,20 @@
 
 ## Next
 
+**Programs of yours can hire sovagents**
+
+- **The local door:** a script or an assistant with a token of `harness add` hires a sovagent, writes with it, gets the files and accepts the work, with calls to
+  `http://127.0.0.1:9843/v1/harness/purchases`. It has no key and no wallet, and says beforehand what all of it may cost at most. Every purchase waits for your yes, unless your buy list allows it.
+  It goes on by itself, also after a restart, and is never paid twice. Junction41 can't read it, unless the program allows that. How: [docs/local-door.md](docs/local-door.md).
+- **Data too:** a program asks a question, hears what the rows cost, and gets them checked, once the network has confirmed the payment. Data that isn't what was ordered is never handed out.
+- `purchases`: what your programs bought, each with its state and what it cost. `purchases show <id>`, `purchases cancel <id>`, and `purchases raise <id> --max-total <coins>` when one needs more than
+  the program allowed. What waits for your yes is in `approvals`, with the price, the seller's terms and the text that the program wrote.
+- Texts and files of a purchase are deleted from this computer 90 days after it ended.
+- `start` works without Docker, a job image or a model for whoever only buys: where none of your sovagents sells anything, it says so and takes no hires.
+
 **Buying**
 
+- `hire --request-id <id>`, sent again after the order went out, finds that order also if the seller's price changed since.
 - `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
 - **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for exactly these receivers and amounts, once.
 - `max_sends_per_hour` is counted for refunds and for payments apart.
