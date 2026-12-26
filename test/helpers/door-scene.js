@@ -38,6 +38,7 @@ function openDoorFor(t, x) {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     child = me;
+    const began = Date.now();
     x.dead = false;
     let said = '';
     x.said = () => said;
@@ -51,6 +52,7 @@ function openDoorFor(t, x) {
     });
     me.on('close', (code, signal) => {
       if (child === me) Object.assign(x, { dead: true, wasKilled: signal === 'SIGKILL' });
+      x.log += `\n[scene] the door is gone: ${code ?? signal}, ${((Date.now() - began) / 1000).toFixed(1)} s after its start\n`;
       if (!x.at) reject(new Error(`the door didn't open (${code ?? signal})\n${x.log.slice(-3000)}`));
       resolve(x);
     });
@@ -66,7 +68,10 @@ function openDoorFor(t, x) {
     const [method, at] = call.split(' ');
     const answer = await fetch(`http://127.0.0.1:${x.at.port}${at}`, {
       method, headers: { Authorization: `Bearer ${token_()}`, Connection: 'close', ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) }, ...(method === 'GET' ? {} : { body: JSON.stringify(body ?? {}) }),
-    }).catch((e) => { throw new Error(`${call}: ${e.cause?.code ?? e.message}\n${x.log.slice(-1500)}`); });
+    }).catch(async (e) => {
+      await new Promise((go) => { setTimeout(go, 500); }); // so that its end is in the log
+      throw new Error(`${call}: ${e.cause?.code ?? e.message}\n${x.log.slice(-1500)}`);
+    });
     const bytes = Buffer.from(await answer.arrayBuffer());
     let is = null;
     if (answer.headers.get('content-type')?.includes('json')) is = JSON.parse(bytes.toString());
@@ -91,7 +96,12 @@ function openDoorFor(t, x) {
   };
   x.goesTo = async (id, ...states) => {
     let p = null;
-    await x.until(async () => { p = x.dead ? null : await x.get(id); return p && states.includes(p.state); }, () => `${id} is ${JSON.stringify(p)}`);
+    const how = () => `${id} was ${JSON.stringify(p)}\nits hire: ${JSON.stringify([...(x.j41?.jobs ?? [])].filter(([job]) => job === p?.jobId).map(([, j]) => [j.status, j.txid, j.entries?.length]))}`;
+    await x.until(async () => {
+      if (x.dead) assert.fail(`the door is gone; ${how()}\n${x.log.slice(-1500)}`);
+      p = await x.get(id).catch((e) => { throw new Error(`${how()}\n${e.message}`); }) ?? p;
+      return p && states.includes(p.state);
+    }, how);
     return p;
   };
 }
@@ -132,13 +142,15 @@ async function createDoorScene(t, { rules = [once], ...o } = {}) {
     for (const [id, job] of x.j41.jobs) {
       if (job.txid && job.status === 'accepted') await x.paid(id);
       if (!x.delivers || job.status !== 'in_progress' || delivered.get(id) === x.delivers) continue;
+      const desk = x.worker.desks.get(id);
+      if (!desk) continue; // it is paid, and its work hasn't begun yet
       delivered.set(id, x.delivers);
       const files = Object.entries(x.delivers.files ?? {}).map(([name, text], i) => {
         const file = path.join(x.s.root, `work-${id}-${i}`);
         fs.writeFileSync(file, text);
         return { path: file, name, type: 'text/plain' };
       });
-      await x.worker.desk.deliver({ text: x.delivers.text, files });
+      await desk.deliver({ text: x.delivers.text, files });
       job.reviewWindowExpiresAt = new Date(Date.now() + 3600_000).toISOString(); // as Junction41 does with a delivery
     }
   };

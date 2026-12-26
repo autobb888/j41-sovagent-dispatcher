@@ -36,13 +36,14 @@ function identityOf(services, { iAddress = SELLER, more = {}, isMarked = true } 
   };
 }
 
-/** What the worker's side gets; `fail`: the next start throws. */
+/** What the worker's side gets; `fail`: the next start throws. `desk`: of the work that began last; `desks`: of each hire, by its number. */
 function standInWorker() {
-  const w = { starts: [], got: [], fail: null, refuse: false, desk: null, stopped: [] };
+  const w = { starts: [], got: [], fail: null, refuse: false, desk: null, desks: new Map(), stopped: [] };
   w.start = async (hire, desk) => {
     if (w.fail) throw w.fail;
     w.starts.push(hire);
     w.desk = desk;
+    w.desks.set(hire.jobId, desk);
     const take = (what) => async (x) => { if (w.refuse) throw new Error('the worker is busy'); w.got.push([what, x]); };
     return { message: take('message'), step: take('step'), stop: async (why) => { w.stopped.push(why); } };
   };

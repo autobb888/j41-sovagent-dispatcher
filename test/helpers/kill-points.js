@@ -12,12 +12,14 @@ async function killAtEveryStep({ makeWorld, least, worlds = 4 }) {
   let no = 0;
   let last = Infinity; // the first write that never came
   let killed = 0;
+  let isOver = false; // one failed: the others begin nothing new
   await Promise.all(Array.from({ length: worlds }, async () => {
     const goTo = await makeWorld();
-    for (let i = no++; i < REQUESTS.length || i - REQUESTS.length + 1 < last; i = no++) {
+    for (let i = no++; !isOver && (i < REQUESTS.length || i - REQUESTS.length + 1 < last); i = no++) {
       const write = i - REQUESTS.length + 1;
       const kill = REQUESTS[i] ?? `write ${write} after`;
-      if (await goTo(kill, i)) killed += 1;
+      const is = await goTo(kill, i).catch((e) => { isOver = true; e.message = `${kill}: ${e.message}`; throw e; });
+      if (is) killed += 1;
       else {
         assert.ok(write > 0, `${kill} never came`);
         last = Math.min(last, write);
