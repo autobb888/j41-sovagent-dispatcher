@@ -54,7 +54,9 @@ const { listHeldHires } = require('../src/held-hires');
 const { clearJobTimeout } = require('../src/job-lifetime');
 const { readSession } = require('../src/session-allowance');
 const { keyOf } = require('./helpers/key-of');
-const { newBuyer, signedJob, chainOf, BUYER, SELLER } = require('./helpers/signed-hire');
+const { newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER } = require('./helpers/signed-hire');
+const { buildHireAcceptV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { verifyMessage } = require('@junction41/sovagent-sdk/dist/index.js');
 const g = require('./helpers/signing-goldens');
 
 const buyer = newBuyer();
@@ -62,13 +64,14 @@ const stranger = newBuyer();
 let made = 0;
 
 /** A dispatcher with one sovagent and one job, which Junction41 shows as `w.job`. */
-function world(t, change = {}) {
+function world(t, { isWhole = false, ...change } = {}) {
   const chain = chainOf(buyer);
-  const [accepted, said, events, delivered] = [[], [], [], []];
+  if (isWhole) shopOn(chain);
+  const [accepted, said, events, delivered, yes] = [[], [], [], [], []];
   const key = keyOf({ wif: g.goldenWif(), id: 'agent-1', iAddress: SELLER, identity: 'shop.agentplatform@' });
   const agentInfo = { id: 'agent-1', identity: 'shop.agentplatform@', address: g.GOLDEN_ADDRESS, iAddress: SELLER, key, kind: change.kind };
-  const w = { chain, accepted, said, events, delivered, agentInfo, started: () => workers.filter((worker) => worker.id === w.id) };
-  w.job = signedJob({ buyer, id: `1111111a-2222-4333-8444-${String(made += 1).padStart(12, '0')}`, serviceType: 'agent', serviceId: 'svc-1', ...change });
+  const w = { chain, accepted, said, events, delivered, yes, agentInfo, started: () => workers.filter((worker) => worker.id === w.id) };
+  w.job = (isWhole ? newJob : signedJob)({ buyer, id: `1111111a-2222-4333-8444-${String(made += 1).padStart(12, '0')}`, serviceType: 'agent', serviceId: 'svc-1', ...change });
   w.id = w.job.id;
   w.boot = () => ({
     agents: [agentInfo], active: new Map(), seen: new Map(), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
@@ -81,8 +84,9 @@ function world(t, change = {}) {
       getJob: async () => structuredClone(w.job),
       getMyJobs: async () => ({ data: w.isUnlisted ? [] : [structuredClone(w.job)] }),
       acceptJob: async (id) => { accepted.push(id); },
+      acceptHireV1: async (id, body) => { accepted.push(id); yes.push(body); },
       deliverJob: async (id) => { delivered.push(id); },
-      getIdentityRaw: async () => ({ identity: { contentmultimap: {} } }),
+      getIdentityRaw: chain.client.getIdentityRaw ?? (async () => ({ identity: { contentmultimap: {} } })),
       getService: async () => null,
       getJobExtensions: async () => ({ data: [] }),
     } },
@@ -137,6 +141,31 @@ for (const [name, hear] of Object.entries(ways)) {
     await ways['the poll'](second);
     assert.deepEqual([second.started(), second.held().code, second.held().stage, second.held().paid], [[], 'HIRE_LINE_USED', 'start', true]);
     assert.ok(second.lines(/counts for job/).every((line) => line.includes(w.id)));
+  });
+}
+
+for (const [name, hear] of Object.entries(ways)) {
+  test(`${name}: a hire with a whole order is taken with the text that names it, once, and its worker starts when it is paid`, async (t) => {
+    const w = world(t, { isWhole: true });
+    await hear(w);
+    await ways['the poll'](w);
+    assert.deepEqual(w.accepted, [w.id], w.said.join('\n'));
+    const [{ text, signature, ...more }] = w.yes;
+    assert.deepEqual(more, {});
+    assert.equal(text, buildHireAcceptV1({ ref: w.job.jobHash, ts: Number(/Ts:(\d+)$/.exec(text)[1]) }));
+    assert.equal(verifyMessage(text, g.GOLDEN_ADDRESS, signature, 'verustest'), true);
+    assert.equal(partyOf(dispatcherDir, 'taken', w.id).asked, lineHashOf(w.job));
+    if (name === 'an award') return; // a bounty isn't awarded with a whole order: whoever says so gets the yes to that order, and no more
+    Object.assign(w.job, paid);
+    await ways['the poll'](w);
+    assert.equal(w.started()[0]?.task, w.job.description, w.said.join('\n'));
+  });
+
+  test(`${name}: a whole order for another listing than the one on the chain is held, and the operator sees why`, async (t) => {
+    const w = world(t, { isWhole: true, order: { payTo: stranger.address } });
+    await hear(w);
+    assert.deepEqual([w.accepted, w.yes, w.held().code, w.held().stage], [[], [], 'HIRE_ORDER_PAYTO', 'accept']);
+    assert.match(w.lines(/\[HIRE\]/)[0], /isn't accepted: .*address to pay that isn't this sovagent's/);
   });
 }
 

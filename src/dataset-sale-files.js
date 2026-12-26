@@ -19,7 +19,8 @@ const KEPT_MS = 10 * 24 * HOUR_MS;
 const STEPS = ['offered', 'checked', 'sealed', 'uploaded', 'declining'];
 const DONE = ['posted', 'declined', 'over'];
 const JOB_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const JOB_HASH = /^[0-9a-f]{32}$/;
+/** The number of a hire: the hash of a whole order, or half of one in the form of before. */
+const JOB_HASH = /^(?:[0-9a-f]{64}|[0-9a-f]{32})$/;
 /** What belongs to a sale beside its folder: its file, its lock, and what a program that was killed left of either. */
 const OF_A_SALE = /^([0-9a-f-]{36})\.(.+)$/;
 

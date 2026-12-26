@@ -34,7 +34,7 @@ const { questionKey } = require('../src/dataset-question-count');
 const { readEdition, recordsOnSale } = require('../src/dataset-editions');
 const { isSealedSale } = require('../src/job-payment');
 const { hashes } = require('../src/sovdata-hashes');
-const { createWorld, publish, hire, again, askAgain, sentAgain, release, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, FIELDS } = require('./helpers/sale-world');
+const { createWorld, publish, hire, again, askAgain, sentAgain, release, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, DATA_LISTING, FIELDS } = require('./helpers/sale-world');
 const HIRES = require('./fixtures/sale-hire-vectors.json');
 
 const RED = { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] };
@@ -357,6 +357,59 @@ test('what the text must say: this seller, this amount, and one hash where the h
   assert.equal(readHire(hireText({ to: 'x', amount: 1, termsHash: hash, ...free })).termsHash, hash);
   for (const text of [null, 7, '', 'x'.repeat(10_001), `${job.view.sale.hire.text} `, ` ${job.view.sale.hire.text}`, job.view.sale.hire.text.replace('|Ts:', '|Ts:x')]) assert.equal(readHire(text), null);
   assert.equal(readHire(hireText({ to: 'x', amount: 1, termsHash: hash, description: 'y'.repeat(10_000) })), null);
+});
+
+test('a whole order for data is answered as one of the form of before, on a computer or a phone, and its notes go with it', async (t) => {
+  const world = await setUp(t);
+  for (const form of ['signmessage', 'signdata']) {
+    const job = await hire(world, { question: RED, isWhole: true, form });
+    assert.match(job.view.jobHash, /^[0-9a-f]{64}$/);
+    const seller = sellerOf(world);
+    await seller.answer(job);
+    await delivered(job);
+    assert.equal(fs.readlinkSync(path.join(path.dirname(fileOf(world, job)), job.view.jobHash)), `${job.view.id}.json`);
+  }
+});
+
+test('a whole order that doesn\'t fit the job, the terms or the price of the data is declined', async (t) => {
+  const world = await setUp(t);
+  const cases = {
+    'another seller': { signed: { to: world.buyer.iAddress } },
+    'another buyer': { signed: { from: world.agent.iAddress } },
+    'other words': { change: (v) => { v.description = 'Something else'; } },
+    'another price': { signed: { amount: 0.02 } },
+    'a price a satoshi lower': { signed: { amount: 0.00999999 } },
+    'and shown so': { signed: { amount: 0.00999999 }, change: (v) => { v.amount = 0.00999999; } },
+    'another fee': { signed: { fee: '0' } },
+    'other terms': { signed: { termsHash: 'ab'.repeat(32) } },
+    'no terms': { signed: { termsHash: null } },
+    'another currency': { change: (v) => { v.currency = 'Bridge.vETH'; } },
+    'another number': { change: (v) => { v.jobHash = 'ab'.repeat(32); } },
+    'an address that isn\'t the seller\'s': { signed: { payTo: world.buyer.address } },
+    'SovGuard that the listing doesn\'t ask for': { signed: { sovguardToSeller: 'j41' } },
+  };
+  for (const [name, o] of Object.entries(cases)) assert.equal((await declined(world, { isWhole: true, ...o }))[0], 'terms_invalid', name);
+  assert.match((await declined(world, { isWhole: true, signed: { listing: { ...DATA_LISTING, price: '0.002' } } }))[1], /changed this listing before your order came/);
+});
+
+test('whether a whole order fits the listing waits for a source that doesn\'t answer', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED, isWhole: true });
+  const answers = [{ ok: false, code: 'HIRE_LISTING_UNREAD', message: 'x', isLater: true }, null];
+  const seller = sellerOf(world, { fitsListing: async () => answers.shift() });
+  await seller.answer(job);
+  assert.equal(outcome(job), 'hired');
+  await seller.goOn();
+  await delivered(job);
+});
+
+test('where this computer says something else about SovGuard, data isn\'t sold, and the owner reads why', async (t) => {
+  const world = await setUp(t);
+  const job = await hire(world, { question: RED, isWhole: true });
+  const seller = sellerOf(world, { fitsListing: async () => ({ ok: false, code: 'HIRE_SOVGUARD_DIFFERS', message: 'your listing says yes and config.toml says no' }) });
+  await seller.answer(job);
+  assert.equal(outcome(job), 'seller_cannot_sell');
+  assert.ok(seller.lines.some((l) => /isn't answered with data: your listing says yes and config\.toml says no\./.test(l)), seller.lines.join('\n'));
 });
 
 test('an order that the buyer signed and this seller can\'t fill', async (t) => {

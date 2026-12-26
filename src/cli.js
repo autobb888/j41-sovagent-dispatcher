@@ -48,6 +48,7 @@ const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
 const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./job-payment');
 const { saleStandsAt, openSaleLines } = require('./dataset-sales');
+const { acceptText, isNewHire } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
@@ -636,12 +637,26 @@ function startDispatcherSweep() {
 }
 
 /**
- * The J41-ACCEPT message that is signed to take a job. Whose order it is, is noted before that (refund-payee.js): what this
- * sovagent pays back for the job is held against it, whatever Junction41 says by then.
+ * The message that is signed to take a job, in the form in which it was ordered (signed-order.js). Whose order it is, is noted before that
+ * (refund-payee.js): what this sovagent pays back for the job is held against it, whatever Junction41 says by then.
  */
 function buildAcceptMessage(job, timestamp) {
   keepBuyer(DISPATCHER_DIR, job);
-  return `J41-ACCEPT|Job:${job.jobHash}|Buyer:${job.buyerVerusId}|Amt:${job.amount} ${job.currency}|Ts:${timestamp}|I accept this job and commit to delivering the work.`;
+  return acceptText(job, timestamp);
+}
+
+/** Signs that a hire is taken, and tells Junction41. A new one is paid at the address that its buyer signed; for one of before the address goes along. */
+async function signAndAccept(client, { key, address }, job) {
+  const timestamp = Math.floor(Date.now() / 1000);
+  let text;
+  let signature;
+  try {
+    text = buildAcceptMessage(job, timestamp);
+    signature = await key.signMessage(text);
+  } catch (e) {
+    throw Object.assign(new Error(`it couldn't be signed: ${e.message}`), { code: 'ACCEPT_NOT_SIGNED' });
+  }
+  await (isNewHire(job) ? client.acceptHireV1(job.id, { text, signature }) : client.acceptJob(job.id, signature, timestamp, address));
 }
 
 const program = new Command();
@@ -3298,7 +3313,7 @@ program
         }
       }
       const who = { id: agentId, identity: keys.identity, iAddress: keys.iAddress };
-      const check = await newHireChecks(ownChain, () => agent.client).atAccept(who, fullJob);
+      const check = await newHireChecks(ownChain, () => agent.client).atAccept(who, fullJob, { isAnyPrice: true }); // its price is shown below
       if (!check.ok) {
         console.error(`❌ ${check.code}: ${check.message}. Nothing was signed or accepted.`);
         process.exit(1);
@@ -3308,9 +3323,7 @@ program
       for (const line of await acceptJobPriceLines({ job: fullJob, client: agent.client, agentInfo: who })) {
         console.log(line);
       }
-      const timestamp = Math.floor(Date.now() / 1000);
-      const sig = await keys.key.signMessage(buildAcceptMessage(fullJob, timestamp));
-      await agent.client.acceptJob(jobId, sig, timestamp, keys.address);
+      await signAndAccept(agent.client, keys, fullJob);
       const buyerPayAddr = fullJob.buyerPayAddress || fullJob.buyer?.payAddress;
       if (buyerPayAddr) {
         addActiveJobToAllowlist(jobId, buyerPayAddr);
@@ -16313,12 +16326,7 @@ async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => stat
       return false;
     }
     clearSignatureHold(state, jobId);
-    const timestamp = Math.floor(Date.now() / 1000);
-    let signature;
-    try { signature = await agentInfo.key.signMessage(buildAcceptMessage(job, timestamp)); } catch (e) {
-      throw Object.assign(new Error(`it couldn't be signed: ${e.message}`), { code: 'ACCEPT_NOT_SIGNED' });
-    }
-    await agent.client.acceptJob(jobId, signature, timestamp, agentInfo.address);
+    await signAndAccept(agent.client, agentInfo, job);
     keep();
     return true;
   } finally { taking.delete(jobId); }
@@ -17119,6 +17127,7 @@ function datasetSalesOf(state) {
       agentDir: agentDirOf,
       client: (agentInfo) => agentClientProxy(state, agentInfo),
       keyChecker: (agentInfo) => (chainSourceOf(state).describe().state === 'not_configured' ? null : contractContextsOf(state).for(agentInfo.id).keyChecker),
+      fitsListing: (agentInfo, order) => hireChecksOf(state).listed(agentInfo, order),
       sign: (agentInfo, message) => agentInfo.key.signMessage(message),
       network: IS_MAINNET ? 'verus' : J41_NETWORK,
       scanGate,

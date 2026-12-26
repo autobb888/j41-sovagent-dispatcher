@@ -23,6 +23,15 @@ test('an order that fits is taken: its keys are on the disk, the accept is signe
   assert.equal(only(s).stage, 'taken');
 });
 
+test('an order in the newer line, which says what its terms are made of, is taken as well', async (t) => {
+  const s = await createSellerScene(t);
+  const { mine, job } = await s.buy('Translate this into Dutch.', { form: 'entry' });
+  assert.match(mine.line, /^J41-JOB\|v:3\|/);
+  await s.program.poll();
+  assert.equal(job.status, 'accepted', JSON.stringify(only(s)));
+  assert.equal(s.seller.open(mine.ref).orderText(), 'Translate this into Dutch.');
+});
+
 /** Nothing was opened, kept or answered for this order. */
 function untouched(s, job, code) {
   assert.equal(only(s)?.code, code, only(s)?.sentence);
@@ -43,6 +52,9 @@ const LINES = [
   ['a larger fee', { fee: 0.05000001 }, 'HIRE_ORDER_FEE'],
   ['that the data may train a model', { dataTerms: { allowTraining: true } }, 'HIRE_ORDER_DATA'],
   ['that the data is kept', { dataTerms: { retention: '30-days' } }, 'HIRE_ORDER_DATA'],
+  ['in the newer line: other terms than the listing has now', { form: 'entry', termsHash: 'b'.repeat(64) }, 'HIRE_ORDER_TERMS'],
+  ['in the newer line: a listing in the form that comes later', { form: 'offer', service: 'offer-1' }, 'HIRE_ORDER_FORM'],
+  ['in the newer line: no listing on the chain, and there is one', { form: 'none', termsHash: null }, 'HIRE_ORDER_TERMS'],
 ];
 for (const [what, line, code] of LINES) {
   test(`refused: ${what} (${code})`, async (t) => {

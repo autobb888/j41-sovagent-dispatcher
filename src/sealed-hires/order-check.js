@@ -85,6 +85,7 @@ function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) 
   if (line.ts > now + CLOCK_SLACK_S) throw new HireError('HIRE_ORDER_AHEAD', { laterMs: 60_000 });
   if (line.ts < now - ORDER_WINDOW_S) throw new HireError('HIRE_ORDER_OLD');
   if (line.deadline !== null && line.deadline <= now) throw new HireError('HIRE_ORDER_DEADLINE');
+  if (line.form === 'offer') throw new HireError('HIRE_ORDER_FORM');
   if (!listing) throw new HireError('HIRE_ORDER_LISTING');
   const { entry, payTo } = listing;
   if (listingTermsHash(entry) !== line.termsHash) throw new HireError('HIRE_ORDER_TERMS');

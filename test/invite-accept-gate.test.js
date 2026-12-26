@@ -15,7 +15,8 @@ test('poll and webhook accept call decideAutoAccept before acceptJob', () => {
   const requested = CLI.slice(CLI.indexOf("case 'job.requested'"), CLI.indexOf("case 'job.started'"));
   assert.match(requested, /decideAutoAccept/);
   const whAccept = requested.indexOf('acceptHire(');
-  assert.equal(CLI.match(/client\.acceptJob\(/g).length, 2, 'only acceptHire and the accept-job command tell J41 that a hire is taken');
+  assert.equal(CLI.match(/client\.accept(?:Job|HireV1)\(/g).length, 2, 'only signAndAccept tells J41 that a hire is taken, in either form');
+  assert.equal(CLI.match(/await signAndAccept\(/g).length, 2, 'and only acceptHire and the accept-job command call it');
   assert.ok(requested.indexOf('decideAutoAccept') < whAccept);
   assert.match(requested, /INVITE/);
   assert.match(requested, /preferAllowlist|hasAllowlistedSibling/);
@@ -49,7 +50,7 @@ test('accept-job does not consult decideAutoAccept', () => {
   const body = CLI.slice(start, next === -1 ? start + 4000 : next);
   assert.equal(body.includes('decideAutoAccept'), false);
   assert.match(body, /acceptJob/);
-  assert.match(body, /buildAcceptMessage/);
+  assert.match(body, /signAndAccept/);
   assert.match(body, /addActiveJobToAllowlist/);
   assert.match(body, /buyerPayAddress \|\| .*\.payAddress/);
 });

@@ -45,7 +45,7 @@ const { runQuestion } = require('./dataset-question');
 const { questionKey, within } = require('./dataset-question-count');
 const { DONE, JOB_ID, salesDir, namesIn, pathsOf, readSale } = require('./dataset-sale-files');
 const { holdFile } = require('./file-lock');
-const { isOwnName, jobHashOf: hireHashOf } = require('./hire-signature');
+const { isOwnName, jobHashOf: hireHashOf, misfits, readOrder: readSigned } = require('./signed-order');
 const { isSealedSale } = require('./job-payment');
 const { hashes } = require('./sovdata-hashes');
 
@@ -87,12 +87,15 @@ const wait = (why, more) => Object.assign(new Error(why), { why, ...more });
 
 const PRICE_CHANGED = 'The seller changed the price of this dataset before your order came. Look at it again and order at the price it has now.';
 
+const LISTING_CHANGED = 'The seller changed this listing before your order came. Look at it again and order from it as it is now.';
+
 const REPAIR = (id) => `Repair it: j41-dispatcher datasets publish ${id} --yes`;
 const ROW_KEY = 'so the rows can\'t be proved. Put the key back from a backup. Without one, take the dataset off sale: its open orders end by themselves';
 /** What each `why` means to the seller, and what to do. `detail` is a code, never a text from outside. */
 const WAITING = {
   CHAIN_SOURCE: (id, detail) => `the buyer's signature can't be checked on the chain yet (${detail}). If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`,
   BUYER_SIGNATURE: () => `the buyer's signature doesn't fit the keys that the buyer has on the chain. They may have changed just now, so it is looked at for ${SIGNATURE_BLOCKS} more blocks. Nothing to do`,
+  OWN_LISTING: (id, detail) => `your own listing, or what is entered for it on this computer, can't be read just now (${detail}), so nobody can say whether the order fits it. If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`,
   CATALOG_UNREADABLE: (id) => `your published catalog can't be read. ${REPAIR(id)}`,
   DATASET_BUSY: () => 'too many questions are being counted. Nothing to do',
   DATASET_COUNT_STALLED: () => 'the disk didn\'t answer for 3 minutes. Look at the disk that your datasets are on',
@@ -179,7 +182,7 @@ const BEFORE_FACTS = /^J41-JOB\|To:([^|]*)\|Desc:([^]*)$/;
 const AFTER_FACTS = /^(?<deadline>[^]{1,100})\|Ts:(?<timestamp>\d+(?:\.\d+)?)\|I request this job and agree to (?<agreesTo>pay upfront before work begins|pay upon delivery|split payment \(50% upfront, 50% on delivery\))\.$/;
 
 /**
- * What the text of a hire says, or null: {to, description, amount, currency, termsHash, timestamp} and its conditions. Which
+ * What the text of a hire in the form of before says, or null: {to, description, amount, currency, termsHash, timestamp} and its conditions. Which
  * of those are right is for the one who asks. The description is free text and could hold a set of facts of its own. That
  * one comes first then, with the true one behind it and not a deadline and the end. Nobody can say which one was meant, and
  * the text isn't taken.
@@ -215,7 +218,7 @@ function isFor(record, job) {
 
 /** What the checks need of a job. Where one is missing, Junction41 has answered by half. */
 const NEEDED = ['jobHash', 'buyerVerusId', 'amount', 'currency', 'datasetTerms.datasetId', 'datasetTerms.canonical', 'sale.hire.text', 'sale.hire.signature',
-  'sale.hire.form', 'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.price', 'sale.sale', 'sale.sealTo', 'sale.rows', 'sale.bytes', 'timestamps.created'];
+  'sale.hire.form', 'sale.edition', 'sale.editionSha256', 'sale.buy', 'sale.price', 'sale.sale', 'sale.sealTo', 'sale.rows', 'sale.bytes', 'timestamps.created', 'description'];
 const missingIn = (job) => NEEDED.find((name) => name.split('.').reduce((o, key) => o?.[key], job) == null);
 
 /**
@@ -223,13 +226,18 @@ const missingIn = (job) => NEEDED.find((name) => name.split('.').reduce((o, key)
  * this seller can fill.
  * @param {object[]} records - what the dataset that Junction41 names could be ordered from when the hire came
  */
-function readOrder(job, agentInfo, records) {
+function readOrder(job, agentInfo, records, network) {
   const invalid = () => decline('terms_invalid');
-  const signed = readHire(job.sale.hire.text);
-  if (!signed || !isOwnName(signed.to, agentInfo)) throw invalid();
-  if (job.jobHash !== jobHashOf(job.buyerVerusId, agentInfo.iAddress, signed)) throw invalid();
   const text = job.datasetTerms.canonical;
-  if (typeof text !== 'string' || toHex(hashes.sha256(Buffer.from(text, 'utf8'))) !== signed.termsHash) throw invalid();
+  if (typeof text !== 'string') throw invalid();
+  const termsHash = toHex(hashes.sha256(Buffer.from(text, 'utf8')));
+  const whole = readSigned(job.sale.hire.text);
+  const signed = whole?.isNew ? whole : readHire(job.sale.hire.text);
+  if (!signed) throw invalid();
+  if (whole?.isNew) {
+    if (misfits(whole, job, { me: agentInfo, network, hired: job.amount, termsHash }).length > 0) throw invalid();
+  } else if (!isOwnName(signed.to, agentInfo) || job.jobHash !== jobHashOf(job.buyerVerusId, agentInfo.iAddress, signed) || signed.termsHash !== termsHash
+    || signed.amount !== Number(job.amount).toFixed(4)) throw invalid();
   let input;
   try { input = JSON.parse(text); } catch { throw invalid(); }
   if (typeof input !== 'object' || input === null || input.dataset !== job.datasetTerms.datasetId) throw invalid();
@@ -242,7 +250,7 @@ function readOrder(job, agentInfo, records) {
   const record = ofEdition.find((r) => isAtPrice(r, terms, signed.currency));
   if (!record) throw decline('terms_invalid', PRICE_CHANGED);
   const amount = Number(saleAmount(terms));
-  if (signed.amount !== amount.toFixed(4) || Number(job.amount) !== amount || !sameCurrency(job.currency, signed.currency)) throw invalid();
+  if (Number(job.amount) !== amount || !sameCurrency(job.currency, signed.currency)) throw invalid();
   // Junction41 gives what it has noted of the sale beside the terms. It compares our manifest with that.
   if (['edition', 'editionSha256', 'buy', 'price', 'sale', 'sealTo'].some((k) => job.sale[k] !== terms[k])) throw invalid();
   return { order: { jobHash: job.jobHash, termsHash: hash, terms, rows: job.sale.rows, bytes: job.sale.bytes }, record };
@@ -347,6 +355,8 @@ function hiredAt({ job, state: { since } }) {
  * @param {(agentInfo: object) => object} o.client - the agent's J41Client
  * @param {(agentInfo: object) => {checkIdentity: Function}|null} o.keyChecker - createKeyChecker, or null when no chain
  *   source is set up at all
+ * @param {(agentInfo: object, order: object) => Promise<null|{code: string, message: string, isLater?: boolean}>} o.fitsListing - whether a whole
+ *   order is for the listing as it is on the chain now: createListingCheck (hire-listing.js)
  * @param {(agentInfo: object, message: string) => string|Promise<string>} o.sign - as `verus signmessage` signs
  * @param {string} o.network - 'verustest' or 'verus'
  * @param {{acquire: Function}} o.scanGate - the one that the door and the contracts use
@@ -355,7 +365,7 @@ function hiredAt({ job, state: { since } }) {
  * @param {(line: string) => void} [o.log]
  */
 function createSaleSeller({
-  agents, agentDir, client, keyChecker, sign, network, scanGate, pickCache = { get() {} },
+  agents, agentDir, client, keyChecker, fitsListing, sign, network, scanGate, pickCache = { get() {} },
   bus = {}, log = console.log, now = () => new Date(),
   sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }), workerMaxMs = {}, countMaxMs = COUNT_MAX_MS,
 }) {
@@ -395,6 +405,18 @@ function createSaleSeller({
     if (atHeight >= refusedAt + SIGNATURE_BLOCKS) throw decline('signature_invalid');
     sale.state = { ...sale.state, refusedAt };
     throw wait('BUYER_SIGNATURE', { after: BLOCK_S });
+  }
+
+  /** A whole order names the listing, the address to pay and SovGuard as well. An order of the form of before doesn't. */
+  async function checkListing({ agentInfo, jobId, job }) {
+    const order = readSigned(job.sale.hire.text);
+    if (!order?.isNew) return;
+    const not = await fitsListing(agentInfo, order);
+    if (!not) return;
+    if (not.isLater) throw wait('OWN_LISTING', { detail: not.code });
+    log(`[Sale] ${jobId} isn't answered with data: ${not.message.replace(/\.$/, '')}.`);
+    if (/SOVGUARD_(?:DIFFERS|OTHER_SIDE)$/.test(not.code)) throw decline('seller_cannot_sell');
+    throw ['HIRE_ORDER_TERMS', 'HIRE_ORDER_LISTING'].includes(not.code) ? decline('terms_invalid', LISTING_CHANGED) : decline('terms_invalid');
   }
 
   /**
@@ -487,8 +509,9 @@ function createSaleSeller({
     if (missing) throw wait('JUNCTION41_UNAVAILABLE', { detail: `its answer has no ${missing}` });
     takeRecords(sale);
     await checkSignature(sale);
+    await checkListing(sale);
     return checks(async () => {
-      const { order, record } = readOrder(job, agentInfo, sale.state.records);
+      const { order, record } = readOrder(job, agentInfo, sale.state.records, network);
       claim(dir, order.jobHash, jobId);
       sale.found = await rowsOf(sale, order, record);
       if (!await inWorker('canSealTo', { address: order.terms.sealTo })) throw decline('address_unusable');
