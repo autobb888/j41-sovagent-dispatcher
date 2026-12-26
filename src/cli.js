@@ -1800,7 +1800,7 @@ program
         const partial = { llm: others.length && baseUrl ? {} : { provider, base_url: baseUrl, ...(others.length ? {} : { model: model.trim() }) } };
         if (apiKey) partial.provider_keys = { [provider]: apiKey };
         saveDispatcherConfig(partial);
-        if (others.length) console.log(`\n  ⚠️  The model${baseUrl ? ' and its address weren\'t' : ' wasn\'t'} saved: ${others.slice(0, 5).join(', ')} would get the model too, and has another provider. Set ${baseUrl ? 'them' : 'it'} for the new sovagent in the dashboard, [3].`);
+        if (others.length) console.log(`\n  ⚠️  The model${baseUrl ? ' and its address weren\'t' : ' wasn\'t'} saved: ${others.slice(0, 5).join(', ')} would get ${baseUrl ? 'the model' : 'it'} too, and has another provider. Set ${baseUrl ? 'them' : 'it'} for the new sovagent in the dashboard, [3].`);
         const saved = [partial.llm.provider && 'provider', apiKey && 'API key'].filter(Boolean).join(' + ');
         if (saved) console.log(`\n  ✅ Saved ${saved} to ~/.j41/dispatcher/config.toml`);
       } catch (e) {
