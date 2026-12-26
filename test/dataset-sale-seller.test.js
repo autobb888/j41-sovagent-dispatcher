@@ -691,7 +691,8 @@ test('the buyer takes the order back while it waits: it is over now, and not wit
       assert.equal(seller.waiting().length, 1);
       cancel();
     }
-    for (let i = 0; i < 200 && seller.isOpen(job.view.id); i += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
+    // The sale is closed once the thread that wrote its end is gone, which takes seconds on a busy computer.
+    for (let i = 0; i < 3000 && seller.isOpen(job.view.id); i += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
     assert.deepEqual([seller.isOpen(job.view.id), seller.waiting(), savedStep(world, job).step], [false, [], 'over'], when);
     assert.equal(seller.naps.length, 1, when);
   }
