@@ -66,7 +66,7 @@ function assertExtendOpen(job, { gpu = isGpuRentalJob(job) } = {}) {
   };
 }
 
-/** The platform's share of an extension, as Junction41 works it out (PLATFORM_FEE_RATE in its routes/jobs.ts). */
+/** The platform's share of an extension, as Junction41 works it out: 5 % of its price. */
 const extensionFee = (amount) => Number((amount * 0.05).toFixed(8));
 
 /** Seller and fee, to the job's addresses. The job's own feeAmount is the fee of the hire. */

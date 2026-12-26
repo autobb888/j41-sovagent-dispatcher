@@ -1,7 +1,7 @@
 'use strict';
 /**
- * Listing kinds the platform mints. Keep in lockstep with
- * @junction41/sovagent-sdk hosting/kinds and junction41 src/hosting/kinds.ts.
+ * Listing kinds the platform mints. The same four, in the same words, stand in
+ * hosting/kinds of @junction41/sovagent-sdk and in Junction41 itself: one that is added goes into all three.
  *
  * Intended parents: sovagent@ / sovcompute@ / sovdata@ / sovmodel@.
  * VRSCTEST DeFi is off, so new names mint under agentplatform@ and the real

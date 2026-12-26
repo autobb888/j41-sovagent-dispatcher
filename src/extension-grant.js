@@ -96,8 +96,8 @@ function extensionReverseGrant(job, data) {
 
 /**
  * Fix round 1 (M2): the extensions a labour worker's budget was built on. The budget comes from
- * job.amount at spawn, and the backend raises job.amount in the same transaction that flips an
- * extension to 'paid' (extension-settle.ts), so the spawn amount includes exactly the extensions
+ * job.amount at spawn, and Junction41 raises job.amount in the same moment in which it marks an
+ * extension as 'paid', so the spawn amount includes exactly the extensions
  * paid when that job object was read. Read the list, then the job again: only if the job's amount
  * still equals the spawn amount are the listed paid extensions known to be in the budget. A stale
  * spawn job (a reactivation-queue copy from pause time, an extension paid since) or an unreadable

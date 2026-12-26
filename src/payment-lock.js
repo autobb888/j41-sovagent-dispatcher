@@ -3,7 +3,7 @@
  * One program at a time changes the payment list (~/.j41/financial-allowlist.json): this one, a command beside it, or the MCP
  * server, which writes there too and looks at its limits under the same lock. Whoever can't have it writes nothing.
  *
- * The lock is a file, and the MCP server (src/payment-lock.ts there) follows the same rules to the letter: its name, the mark in
+ * The lock is a file, and the MCP server's src/payment-lock.ts follows the same rules to the letter: its name, the mark in
  * it, and what the next one is called. A change here is a change there. The rules are for a program that died with it:
  * - Only what is certainly over is passed: the mark says who made it, and that program has ended, or its number belongs to one
  *   that was started at another time. How old the file is says nothing: a program may only be slow, or stopped for a while.

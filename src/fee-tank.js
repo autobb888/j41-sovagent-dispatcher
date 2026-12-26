@@ -32,7 +32,7 @@
  * by construction (the `_usageRecord` lesson from job-agent teardown).
  */
 
-/** Network fee for one transaction, matching SDK DEFAULT_FEE in tx/payment.ts. */
+/** Network fee for one transaction, the same as DEFAULT_FEE in the SDK's tx/payment.ts. */
 const FEE_SATS = 10000;
 
 /** Sweep when the tank falls below this many writes' worth of fees. */
@@ -62,8 +62,8 @@ const SWEEP_PENDING_BACKSTOP_MS = 30 * 60 * 1000; // 30 min >> a few blocks
  *
  * `rAddress` is the agent's own R-address (getUtxos().address). Anything else
  * holding value — in practice the i-address — is sweepable. A UTXO with no
- * `address` is treated as the R-address's, matching the SDK's own fee filter in
- * identity/update.ts.
+ * `address` is treated as the R-address's, matching the SDK's own fee filter for an
+ * identity update.
  */
 function summarizeUtxos(utxos, rAddress) {
   const list = Array.isArray(utxos) ? utxos : [];

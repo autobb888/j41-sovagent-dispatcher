@@ -17,8 +17,7 @@
  *   - request a rogue identity update / payment (those are not broker types).
  *
  * Every other text goes through signGenericMessage below. That one refuses what has
- * the shape of a protocol message, and what is too long, and nothing else. So it
- * doesn't hold the container to its own job (AUDIT/keys.md, path 2).
+ * the shape of a protocol message, and what is too long.
  */
 
 const {

@@ -30,14 +30,14 @@ const { canonicalize } = require('json-canonicalize');
 /** R14: the listing entry, measured as the JSON written, may not pass 5 KB. */
 const TERMS_ENTRY_MAX_BYTES = 5120;
 
-/** The listing's on-chain serviceType to the terms kind (the backend's TERMS_KIND, src/indexer/service-row-values.ts). */
+/** The listing's on-chain serviceType to the terms kind. Junction41 has the same four. */
 const TERMS_KIND = { agent: 'agent', 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compute' };
 
 function fail(code, message, extra) {
   return { ok: false, code, message, ...(extra || {}) };
 }
 
-/** The backend indexes SovGuard as on only for `true` or "true" (service-row-values.ts); the same rule here. */
+/** Junction41 takes SovGuard as on only for `true` or the word "true", and for nothing else; the same rule here. */
 function sovguardOn(entry) {
   return entry.sovguard === true || entry.sovguard === 'true';
 }

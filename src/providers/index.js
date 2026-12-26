@@ -1,7 +1,6 @@
 'use strict';
 // Compute-provider registry. A provider becomes a drop-in by registering a factory
-// here (or from its own module) — no shared switch to patch. See docs/superpowers/
-// plans/2026-08-18-s5-compute-provider-seam.md.
+// here (or from its own module) — no shared switch to patch.
 const registry = new Map();
 
 function registerProvider(type, factory) { registry.set(type, factory); }

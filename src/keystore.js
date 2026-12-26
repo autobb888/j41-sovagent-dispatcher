@@ -10,7 +10,7 @@
  *
  * Threat model: defends stolen disk / copied keys.json / backup. Does NOT
  * defend a live-compromised running process (the master key is resident once
- * unlocked). See docs/superpowers/specs/2026-07-07-at-rest-key-protection-design.md.
+ * unlocked).
  */
 
 const crypto = require('crypto');

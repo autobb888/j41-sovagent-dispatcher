@@ -24,14 +24,14 @@
  *
  * Fix round 1 (C1): the worker usually spawns BEFORE the end exists. job.started fires at the
  * in_progress transition and the dispatcher spawns at once; the backend stamps session_started_at /
- * session_ends_at at its next worker tick, up to ~30 s later (wt-j41-pi session-clock.ts). The spawn
+ * session_ends_at at its next worker tick, up to ~30 s later. The spawn
  * job then carries session { minutes, endsAt: null }. Given those minutes (pendingMinutes) the clock
  * reads the job every START_POLL_MS until the end appears, then arms at it; meanwhile it holds the
  * job clock for the whole session from now (onHold), so the job timeout never kills a hire that has
  * not started its clock yet.
  *
  * Fix round 1 (I1): the backend's close waits while an approved (non-rework) extension awaits
- * payment, up to SESSION_EXTENSION_WAIT_MIN (60) past the grace end (wt-j41-pi session-clock.ts).
+ * payment, up to SESSION_EXTENSION_WAIT_MIN (60) past the grace end.
  * The worker waits the same way before it wraps up: at the end, with the end unmoved, it reads the
  * job's extensions (readExtensions); while one is approved and not paid it checks again every
  * EXTENSION_RECHECK_MS (the job first: a paid extension moves the end, which re-arms the clock),

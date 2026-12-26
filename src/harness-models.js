@@ -8,7 +8,7 @@
  *   POST …/v1/chat/completions  a call through 1C's contractCall (bodies up to 1 MB go in frames, C5);
  *                               `stream: true` answers in OpenAI server-sent events, rebuilt whole from the frames.
  *
- * The buyer canary check (rev5 §6.11, M5) runs here, as Junction41's proxy runs it (src/api/routes/proxy.ts):
+ * The buyer canary check (rev5 §6.11, M5) runs here, as Junction41's own proxy runs it:
  * the harness puts a token in its prompt and the same token in `X-J41-Canary`. The header is never sent on (only the
  * body goes to the seller). If the token shows in the answer, the contract is paused through 1C with the reason
  * `canary`: the owner gets it in the queue, the harness an event, and further calls a 409. The answer itself is the

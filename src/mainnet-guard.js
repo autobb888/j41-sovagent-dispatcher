@@ -7,7 +7,7 @@
  * dispatcher LESS safe than its default. Flags that only tighten behaviour, and
  * flags already enforced elsewhere, do not belong — e.g. `J41_PLATFORM_SIGNER`
  * is deliberately absent because the SDK already refuses to run on mainnet
- * without it (audit H9, client/index.ts), so duplicating it here would only
+ * without it (when its client is made), so duplicating it here would only
  * create a second place to forget.
  *
  * Both dispatcher-side and SDK-side flags are checked. The dispatcher's env is

@@ -1,7 +1,7 @@
 'use strict';
 /**
- * Hire duration (J41 2026-12-06 plan, Task 2): the dispatcher's copy of the backend's
- * src/utils/session-length.ts.
+ * Hire duration (J41 2026-12-06 plan, Task 2): the dispatcher's copy of the rule
+ * that Junction41 has, in full below.
  *
  * An agent or data hire lasts as long as its listing says, read from the listing's `turnaround`.
  * Missing or unreadable → 60 minutes at hire time; a readable length under 60 → 60; over 7 days →

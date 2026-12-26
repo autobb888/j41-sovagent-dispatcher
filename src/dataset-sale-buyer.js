@@ -415,7 +415,7 @@ async function order(o) {
 
 // ── how it ends ─────────────────────────────────────────────────────────────
 
-/** Why the seller declined, and what to do now: the words of Junction41 (backend seal-sale.ts). */
+/** Why the seller declined, and what to do now: in Junction41's own words. */
 const DECLINED = {
   terms_invalid: ['The seller\'s program couldn\'t read the terms of your order.', 'Order again. If it happens again, tell support.'],
   signature_invalid: ['The seller\'s program couldn\'t confirm that you signed this order.', 'Order again. If it happens again, tell support.'],

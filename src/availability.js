@@ -5,7 +5,7 @@
  * identity; the availability switch is the seller's, so the sovagent signs it, via the dispatcher when the dispatcher
  * hosts it).
  *
- * What it switches: agents.platform_status on J41 (mig 058) — the platform toggle the dashboard's "Live availability"
+ * What it switches: `platform_status` on J41 — the platform toggle the dashboard's "Live availability"
  * switch and its Verus Mobile code change. The hire gate ANDs it with the on-chain status; the indexer never writes it.
  * Nothing is written on chain: `deactivate` / `activate` write the on-chain status (and set this switch too).
  *
@@ -100,8 +100,8 @@ function parseAvailabilityValue(v) {
 }
 
 /**
- * The message J41 builds (backend src/auth/agent-status-message.ts buildAgentStatusMessage). Used only to check the
- * server's message before signing it; never sent.
+ * The message J41 builds, field by field in this order. Used only to check the server's message before signing it;
+ * never sent.
  */
 function expectedStatusMessage({ agent, status, timestamp, nonce }) {
   return `J41-STATUS|Agent:${agent}|Status:${status}|Ts:${timestamp}|Nonce:${nonce}`;

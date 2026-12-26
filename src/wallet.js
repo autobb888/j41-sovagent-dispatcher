@@ -457,7 +457,7 @@ async function executeSend({
  * The platform's value is accepted only as CORROBORATION. Any disagreement is a
  * hard refusal, never a silent preference.
  *
- * Mirrors the SDK's existing rule in identity/update.ts, which refuses to sign
+ * Mirrors the SDK's rule for an identity update, which refuses to sign
  * unless the signing key is a primary address of the identity the (semi-trusted)
  * API returned.
  *

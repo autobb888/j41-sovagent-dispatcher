@@ -10,8 +10,7 @@
  * builder (src/identity-update.js) builds from the identity output being spent, replaces only the keys given as
  * additions, and keeps everything else (the private address included); writeIdentityUpdate then refuses to broadcast
  * a transaction that changes anything the write does not own. Never with clearContentmultimap. Inside the services entry, a write changes only what it owns (the price, or a
- * status) and carries every other field of every service as it is on chain, the way J41's on-chain editor does
- * (carryServiceFields, wt-j41-ar src/privacy/identity-update-plan.ts).
+ * status) and carries every other field of every service as it is on chain, the way J41's on-chain editor does.
  *
  * Pure planners (readOnChainServices, planReprice, planPauseWrite) plus one writer (writeIdentityUpdate) with the
  * builder and the client injected, so tests stub the RPC and J41.
@@ -31,7 +30,7 @@ function textAdditions(name, text, { network, form }) {
   return { [key]: [makeSubDD(key, text)] };
 }
 
-/** J41's price rule (wt-j41-ar src/indexer/service-pricing.ts): 0 only for these service types. */
+/** J41's price rule: 0 only for these service types. */
 const ZERO_PRICE_SERVICE_TYPES = new Set(['api-endpoint', 'dataset']);
 const SERVICE_TYPES = new Set(['agent', 'api-endpoint', 'gpu-rental', 'dataset']);
 /** The dispatcher's floor for a price above zero (kept from the shipped service-price). */
@@ -47,8 +46,7 @@ const PRICE_TEXT = /^(0|[1-9]\d*)(\.\d{1,8})?$/;
 const MAX_SERVICE_PRICE = 1000000;
 
 /**
- * J41's listing text limits, mirrored (wt-j41-ar src/indexer/service-limits.ts SERVICE_TEXT_LIMITS, the services
- * table's CHECK constraints). Counted in characters as Postgres counts them (an emoji is one). An on-chain entry
+ * J41's listing text limits, mirrored: the shortest and longest length of each text. Counted in characters as Postgres counts them (an emoji is one). An on-chain entry
  * outside them is skipped by J41's index pass, and the listing it had goes inactive; so nothing outside them is
  * written (final review B-I3).
  */
@@ -243,7 +241,7 @@ function modelPriceError(raw) {
 
 // ── reprice ────────────────────────────────────────────────────────────────
 
-// As J41 reads a pricing entry (backend src/indexer/service-pricing.ts priceOf): `price` when it is there, else
+// As J41 reads a pricing entry: `price` when it is there, else
 // `amount` (final review B-m1). The SDK and J41's editor write `amount` only.
 function priceTextOf(e) {
   const raw = e.price !== undefined ? e.price : e.amount;

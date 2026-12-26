@@ -29,7 +29,7 @@ function statedPrices(listing) {
 /**
  * What a listing (a row of Junction41's) asks in one currency: { ok: true, price }, or why it has no price there. `price` and
  * `currency` of a row are only the first entry of its list, and an amount in one currency says nothing about a price in another:
- * whoever holds an amount against a listing asks here. Junction41 has the same rule (listingPriceIn in its hire-currency.ts), and
+ * whoever holds an amount against a listing asks here. Junction41 has the same rule, and
  * both are tested with the same test/fixtures/listing-price-vectors.json.
  *
  *   not-named  the listing doesn't name this currency
@@ -208,7 +208,7 @@ function acceptPriceGate({ job, services } = {}) {
       return { ok: false, code: 'BAD_AMOUNT', message: (paid && paid.error) || '--amount must be a positive number' };
     }
     // Fix round: the floor is enforced whenever it parses, even if the listed price is
-    // unreadable or 0, with the backend's 1 sat of float slack (budget-limits.ts hireAmountError).
+    // unreadable or 0, with 1 satoshi of room for rounding, as Junction41 has it.
     if (lo.ok && paid.sats < lo.sats - FLOOR_SLACK_SATS) {
       return { ok: false, code: 'COMPUTE_PRICE', message: `This GPU period's floor is ${formatVrsc(lo.sats)}. The hire paid ${formatVrsc(paid.sats)}.` };
     }

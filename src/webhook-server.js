@@ -588,8 +588,7 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
         return;
       }
     }
-    // BACKEND-DEP: platform now sends payload.id (per-event id in signed body) to
-    // close the replay window — see docs/backend-requests-2026-06-22.md
+    // Junction41 puts payload.id, an id of its own for each event, into the signed body.
 
     // Respond immediately, process async
     res.writeHead(200, { 'Content-Type': 'application/json' });

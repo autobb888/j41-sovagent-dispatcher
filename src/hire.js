@@ -291,7 +291,7 @@ function listingRowFromService(s) {
 }
 
 /**
- * A seller's own dataset service: its one active on-chain dataset entry (one per identity, migration 079's rule), whose
+ * A seller's own dataset service: its one active on-chain dataset entry (Junction41 takes one for each identity), whose
  * price the door uses for the legacy `default` dataset. A buyer never picks with this (stage 2A Task 8): a hire names
  * its dataset, see chooseDataset.
  */

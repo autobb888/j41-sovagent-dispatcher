@@ -680,7 +680,7 @@ async function runDoctor(opts = {}) {
       ? 'Install Docker Desktop: https://docs.docker.com/desktop/setup/install/mac-install/\nopen -a Docker\n# wait until docker info works'
       : osInfo.platform === 'win32'
         ? 'Install Docker Desktop with the WSL2 backend. Start it, then retry.\nwsl.exe -e docker info'
-        : 'sudo apt install docker.io   # or the distro block from docs/plans/2026-09-04-distro-operability.md\nsudo usermod -aG docker "$USER"\n# then open a new terminal';
+        : 'sudo apt install docker.io   # Fedora, Arch and others: https://docs.docker.com/engine/install/\nsudo usermod -aG docker "$USER"\n# then open a new terminal';
     const next = osInfo.platform === 'darwin'
       ? 'open -a Docker'
       : osInfo.platform === 'win32'
@@ -954,7 +954,7 @@ async function runDoctor(opts = {}) {
       checks.push(mkCheck('gpu.storage', 'GPU storage', 'fail',
         `host docker cannot cap disk_gb (driver ${driver}; need overlay2 over XFS -o prjquota, or btrfs/zfs)`,
         'j41-dispatcher doctor',
-        'Linux NVIDIA hosts only. Do not auto-rewrite daemon.json from install.\nNeed classic overlay2 + XFS prjquota (or btrfs/zfs), and Docker 29 must set\n  "storage-driver": "overlay2"\n  "features": { "containerd-snapshotter": false }\nSee docs/plans/2026-09-04-distro-operability.md'));
+        'Linux NVIDIA hosts only. Do not auto-rewrite daemon.json from install.\nNeed classic overlay2 + XFS prjquota (or btrfs/zfs), and Docker 29 must set\n  "storage-driver": "overlay2"\n  "features": { "containerd-snapshotter": false }'));
     }
   }
 

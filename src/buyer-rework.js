@@ -19,7 +19,7 @@ const { isVerusAddr, loadSellerRecipientSet } = require('./hire');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
 const { whyNotThisPrice } = require('./rework-price');
 
-// The backend's PLATFORM_FEE_RATE (src/api/routes/jobs.ts), used only when the job does not say.
+// Junction41's share, 5 %. Used only when the job does not say.
 const DEFAULT_FEE_RATE = 0.05;
 const REWORK_PAYMENT_HOURS = 24;
 

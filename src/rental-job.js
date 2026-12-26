@@ -2,7 +2,7 @@
 // Raw-GPU rental (Cat-1): a job whose deliverable is SSH credentials. No new money
 // engine — the existing per-job flow settles it. Release safety lives in
 // compute-supply's reconcile/boot loops (S7 T3), not in the job loop, so it survives
-// timeout/crash/dispute/SIGKILL. See docs/superpowers/plans/2026-08-18-s7-raw-gpu-rental.md.
+// timeout/crash/dispute/SIGKILL.
 
 function assertRentalEligibleAgent(services = []) {
   if ((services || []).some((s) => s && s.serviceType === 'api-endpoint')) {

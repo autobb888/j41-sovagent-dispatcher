@@ -41,7 +41,7 @@ const STALE_REPORT_MS = 2 * 60 * 60 * 1000;
 /** A stop for a server that never ends its pages. 2,000 pages is 200,000 legs for one seller. */
 const MAX_PAGES = 2000;
 /**
- * Junction41's leg ids (stranded-refund.ts): a contract's settlement leg is contract:<id>, its late money
+ * Junction41's leg ids: a contract's settlement leg is contract:<id>, its late money
  * contract:<id>:late:<txid>. A second payment for a hire is hire:<job>:again:<txid>.
  */
 const LEG_ID_RE = /^(?:(?:ext|react):[A-Za-z0-9_-]{1,80}|hire:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?)$/;
@@ -67,7 +67,7 @@ const HIRE_ENDS = {
 const WHY = new Map([['cancelled', 'cancelled'], ['declined', 'declined'], ['unanswered', 'unanswered'], ['unpaid', 'unpaid'], ['bad_data', 'bad_data'], ['paid_twice', 'again']]);
 
 /**
- * Who or what ended the hire of a leg: as the leg says (`why`), or by the job as Junction41 has it (its payments/hire-end.ts).
+ * Who or what ended the hire of a leg: as the leg says (`why`), or by the job as Junction41 has it.
  * Only an order for a dataset can end by anybody but its buyer. Without either: 'unknown'.
  */
 function hireEndOf(legId, job, why) {

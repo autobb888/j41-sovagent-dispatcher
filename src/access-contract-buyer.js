@@ -79,7 +79,7 @@ const BUYABLE_KINDS = ['model', 'data'];
 const kindOf = (r) => (r && r.kind) || 'model';
 /**
  * 2B final fix wave (I3): the errors of a relayed call that do not say the seller never got it. Junction41's own coded
- * refusal comes before it forwards (relay.ts); these three come after it took the request, or may (a TIMEOUT with no
+ * refusal comes before it forwards the call; these three come after it took the request, or may (a TIMEOUT with no
  * answer yet), and so may a 5xx with no code of Junction41's (HTTP_ERROR: a proxy in front of it answered). And the
  * connection errors that mean nothing was sent at all: no connection, or a server certificate refused in the handshake
  * (2B fix wave 2, N3; node's X.509 codes), before the request is written.
@@ -99,14 +99,14 @@ function neverConnected(e) {
   return Boolean(cause) && (NEVER_CONNECTED.has(cause.code) || (cause.code === 'ECONNRESET' && String(cause.message || '').includes(CUT_IN_HANDSHAKE)));
 }
 /**
- * Wiring fix wave (audit 8): Junction41's relay says the contract is over, or not in a state for calls (relay.ts): settled or
+ * Wiring fix wave (audit 8): Junction41's relay says the contract is over, or not in a state for calls: settled or
  * dead, ended (one relay per 5 s until it settles), or suspended. The buyer's record is behind: it is read again.
  */
 const RELAY_SAYS_OVER = new Set(['CONTRACT_GONE', 'CLOSING_RATE', 'CONTRACT_NOT_ACTIVE']);
 const relaySaysOver = (e) => Boolean(e) && Number.isInteger(e.statusCode) && RELAY_SAYS_OVER.has(e.code);
 /** Fix round 3: Junction41's relay stops a call above twice the contract's own rate itself: the seller never saw it. */
 const relaySaysTooFast = (e) => Boolean(e) && e.statusCode === 429 && e.code === 'RATE_LIMITED';
-/** Junction41's relay is starting, or could not look the seller up (relay.ts): its own fault, and the seller never saw the call. */
+/** Junction41's relay is starting, or could not look the seller up: its own fault, and the seller never saw the call. */
 const RELAY_SAYS_DOWN = new Set(['RELAY_NOT_READY', 'RELAY_UNAVAILABLE']);
 const relaySaysDown = (e) => Boolean(e) && e.statusCode === 503 && RELAY_SAYS_DOWN.has(e.code);
 /**

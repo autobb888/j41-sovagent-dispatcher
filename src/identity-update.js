@@ -4,8 +4,8 @@
  *
  * Why not the vendored SDK's builder as it is (2.16.1, dist/identity/update.js): it rebuilds the identity from the
  * getidentity JSON and leaves out `privateaddress` (and sets `timelock` to 0), so every update removed the identity's
- * private Sapling address on chain (Task 3 review I-1, 2026-12-11). The SDK source is fixed (wt-sdk-ar 4c80eba) but
- * not published; the dispatcher must not depend on an unpublished SDK.
+ * private Sapling address on chain (Task 3 review I-1, 2026-12-11). The SDK has been mended since;
+ * this builder stays, because it also carries what no SDK knows yet.
  *
  * This builder starts from the identity OUTPUT it spends (identityData.prevOutput.scriptHex, the chain's bytes), so
  * every field and every contentmultimap key it does not own is carried as those bytes. It owns only the keys given as

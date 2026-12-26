@@ -12,7 +12,7 @@ function datasetDoorOrigin(listing) {
 }
 
 /**
- * The quote URL, as Junction41 builds it (backend src/marketplace/dataset-result.ts datasetQuoteUrl): today's params, then
+ * The quote URL, as Junction41 builds it: today's params, then
  * `seller=<i-address>` last (an older door ignores it).
  * @param {string} origin the seller's website origin
  * @param {string|null} seller the seller's i-address, if it has one

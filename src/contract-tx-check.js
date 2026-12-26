@@ -23,7 +23,7 @@ const looksUpNothing = (e) => Boolean(e && e.code === 'CHAIN_RPC_ERROR' && e.rpc
 const NATIVE = new Set(['VRSC', 'VRSCTEST']);
 
 /**
- * Outputs one destination alone can spend, as Junction41 counts them (its src/utils/seller-addresses.ts): an address
+ * Outputs one destination alone can spend, as Junction41 counts them (the list below): an address
  * listed on any other script may not be able to spend it, or not alone.
  */
 const SINGLE_KEY_SCRIPTS = [

@@ -135,8 +135,8 @@ function sessionRefusal(rec) {
 /**
  * Fix round 3, N-R2-1: the platform's answers about the transaction itself. Asking again with the
  * same txid, in any job or extension state, gets the same answer, so a txid refused with one of
- * these can be cleared whatever the platform's state (backend payment-combined and extension
- * payment routes, src/api/routes/jobs.ts). Every other refusal (the status races INVALID_STATE,
+ * these can be cleared whatever the platform's state (the routes that pay for a hire and for an
+ * extension). Every other refusal (the status races INVALID_STATE,
  * INVALID_STATUS, EXTENSION_NOT_PAYABLE, PAYMENT_HOLD, PAYMENT_ALREADY_RECORDED, and any code not
  * listed here) is judged by the platform's state: refused only once the platform cannot record it.
  * Final review lane C M7, two spellings, one rule each:

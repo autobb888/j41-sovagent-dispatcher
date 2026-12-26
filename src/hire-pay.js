@@ -62,10 +62,10 @@ function jobAlreadyPaid(job) {
   return false;
 }
 
-/** Statuses in which a job takes no new payment: the backend's NOT_PAYABLE_JOB_STATUSES, and the two in which money is on its way back. */
+/** Statuses in which a job takes no new payment: the ones in which Junction41 refuses it, and the two in which money is on its way back. */
 const NOT_PAYABLE = new Set(['cancelled', 'completed', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'refunded', 'disputed']);
 
-/** A hire that failed for one of these may be paid once more (the backend's payments/retry.ts). */
+/** A hire that failed for one of these may be paid once more. Junction41 allows it for these two, and no other. */
 const RETRY_REASONS = new Set(['PAYMENT_DOUBLE_SPENT', 'PAYMENT_EXPIRED']);
 
 const feeAlreadyPaid = (what) => ({ code: 'PAY_FEE_ALREADY_PAID', message: `The platform fee of this ${what} is already paid, and this command would pay it again. Pay the seller on the website.` });

@@ -9,7 +9,7 @@
  *          call count, cumulative units or cumulative price is not A's plus B's own.
  * The chain rule uses only pairs the seller linked itself: leaving receipts out cannot make a pair, and an honest
  * seller that crashed (and resynced or not) still links each receipt to the one its ledger last sent.
- * Junction41's check (backend src/contracts/proof.ts) applies the same rules; test/fixtures/contract-proof-vectors.json
+ * Junction41's check applies the same rules; test/fixtures/contract-proof-vectors.json
  * pins both.
  */
 const crypto = require('node:crypto');
@@ -25,7 +25,7 @@ const RECEIPT_KEYS = ['unitsIn', 'unitsOut', 'price', 'cumUnits', 'cumPrice', 'b
 const RESULT_HASH = 'resultHash';
 
 /**
- * A receipt plaintext, read exactly as Junction41 reads it (backend src/contracts/proof.ts): only these keys (and,
+ * A receipt plaintext, read exactly as Junction41 reads it: only these keys (and,
  * on a data receipt, `resultHash`: 64 lowercase hex), every count a safe whole number (calls from 1), prices in the
  * 8-decimal form. Anything else is null, so a receipt Junction41 would refuse never becomes a proof or a count's
  * evidence here (review I2).

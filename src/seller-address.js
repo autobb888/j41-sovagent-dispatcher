@@ -12,8 +12,8 @@
  *    Another one isn't paid: Junction41 keeps the address of the day of the order, and a seller may have changed their key
  *    since. The coins go to the identity's own address then, which it counts for every job.
  *
- * A `payaddress` that the seller has published isn't looked up: Junction41 takes one only if it is among these
- * (its src/identity/verified-payaddress.ts), so it could allow nothing more.
+ * A `payaddress` that the seller has published isn't looked up: Junction41 takes one only if it is among these,
+ * so it could allow nothing more.
  */
 const { TIP_SLACK } = require('./access-contract-keycheck');
 const { oneSpelling } = require('./job-id');

@@ -10035,7 +10035,7 @@ program
       // transactions — N deactivations at shutdown, N activations at start — that the
       // operator never asked for and pays fees for (18 per restart on a 9-agent fleet).
       //
-      // DEFAULT OFF as of backend's 2026-08-11 deploy (089bf94, migration 058), which
+      // DEFAULT OFF since Junction41 has a switch of its own for this (2026-08-11), which
       // removed the reason we turned it back on. The 2.18.0→2.19.0 revert was correct
       // AT THE TIME: their hire gate read `agents.status` and nothing else, and their
       // indexer overwrote that column from chain on every re-index, so a platform-set
@@ -13097,7 +13097,7 @@ async function backendSupportsPlatformStatus(apiUrl) {
 
 // ── Which of an agent's two status axes actually gates a hire ────────────────
 //
-// Backend shipped `agents.platform_status` on 2026-08-11 (089bf94, migration 058).
+// Junction41 has a second status, `platform_status`, since 2026-08-11.
 // There are now TWO independent axes and the hire gate is a fail-closed AND of
 // both — inactive on either blocks the hire:
 //
