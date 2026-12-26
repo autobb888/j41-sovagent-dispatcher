@@ -28,6 +28,15 @@ const PURPOSE_MAX = doorNumber('purpose');
 const OPEN_MAX = doorNumber('open');
 const PENDING_MAX = doorNumber('waiting');
 const PENDING_MS = doorTime('yes');
+const ORDER_MS = doorTime('order');
+const NEW_MAX = doorNumber('new-in-an-hour');
+const HOUR_MS = 3600_000;
+/** What doesn't get on for so long is the owner's to know, and a payment that nobody can say anything about theirs to look into. */
+const UNSURE_MS = doorTime('unsure');
+const STUCK_AGAIN_MS = 10 * 60_000;
+/** A step that waits for less isn't stuck: it waits for news that is on its way. */
+const SHORT_MS = 10_000;
+const OWED_MS = doorTime('owed-back');
 const TIDY_MS = 60_000;
 /** An offer that was read just now isn't read again before the order. */
 const FRESH_MS = 60_000;
@@ -86,8 +95,18 @@ function createDoor({
   let runner = null;
   let tidyTimer = null;
 
+  /** The sums of a day. Where they can't be read nothing is bought, and only the owner hears which file it is. */
+  const spend = Object.fromEntries(['take', 'add', 'giveBack', 'today'].map((name) => [name, (...args) => {
+    try { return ruleSpend[name](...args); } catch (e) {
+      if (e.code !== 'SPEND_UNREADABLE') throw e;
+      log(`[Door] ${e.message}`);
+      throw callError('spend_unreadable', 'What was spent today can\'t be read here. The owner has to look, and nothing is bought.');
+    }
+  }]));
+
   // ── what a purchase may cost, in the sums of a day ──────────────────────────────────────────────────────────────
-  const giveBack = (p, taken) => { for (const t of taken) ruleSpend.giveBack(p.harnessId, t.ruleId, t.amount, t.at); };
+  const NO_WORDS = { text: null, purpose: null, question: null };
+  const giveBack = (p, taken) => { for (const t of taken) spend.giveBack(p.harnessId, t.ruleId, t.amount, t.at); };
   const takeMore = {
     /** Null, or why this can't be paid without the owner. `isOwner`: they said yes to it. */
     take(p, amount, { isOwner = false } = {}) {
@@ -97,7 +116,7 @@ function createDoor({
       if (!isOwner && rulesFor(p).decision === 'deny') return { reason: 'deny_rule' };
       const rule = p.ruleId && !isOwner ? buylists.get(p.harnessId).find((r) => r.id === p.ruleId) : null;
       if (p.ruleId && !isOwner && !rule) return { reason: 'no_rule' };
-      if (rule) { if (!ruleSpend.take(p.harnessId, rule, cost, at)) return { reason: 'daily_cap' }; } else ruleSpend.add(p.harnessId, '_owner', cost, at);
+      if (rule) { if (!spend.take(p.harnessId, rule, cost, at)) return { reason: 'daily_cap' }; } else spend.add(p.harnessId, '_owner', cost, at);
       return { taken: { ruleId: rule?.id ?? '_owner', amount: cost, at, isMore: true } };
     },
     /** What was counted for a payment that isn't made any more. */
@@ -116,7 +135,7 @@ function createDoor({
     const before = book.get(id);
     const isEnd = patch.state !== undefined && isOver(patch.state) && !before.endedAt;
     const back = isEnd && before.paid.length === 0 && !patch.paid?.length ? before.taken : [];
-    const p = book.change(id, { ...patch, ...(isEnd ? { endedAt: iso(), todo: null, more: null, held: null, ...(back.length ? { taken: [] } : {}) } : {}) });
+    const p = book.change(id, { ...patch, ...(isEnd ? { endedAt: iso(), todo: null, more: null, held: null, stuck: null, ...(back.length ? { taken: [] } : {}) } : {}), ...(patch.state === 'refused' ? NO_WORDS : {}) });
     giveBack(p, back);
     if (p.state !== before.state || p.reason !== before.reason) tell(p);
     return p;
@@ -134,8 +153,10 @@ function createDoor({
     if (isNew) tell(next, 'purchase.message');
   }
 
-  const work = createWork({ tools, move, payMore, paymentOnFile, saveFiles: files.save, tellMessage, takeMore, now });
-  const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
+  /** A step of it hasn't got on for a while. */
+  const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
+  const work = createWork({ tools, move, payMore, paymentOnFile, saveFiles: files.save, tellMessage, takeMore, isStuck, now });
+  const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), isStuck, now }) ?? null;
   const kinds = { agent: work, ...(data ? { data } : {}) };
 
   // ── is it bought? ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -162,7 +183,7 @@ function createDoor({
     const { offer } = is;
     if (q.maxTotal !== null && satsOf(offer.total) > satsOf(q.maxTotal)) return { ...is, state: 'refused', reason: 'over_max_total' };
     if (harnessRevoked(harnessId)) return no('harness_revoked');
-    const m = matchRule(buylists.get(harnessId), askOf(q, offer.total), ruleSpend.today(harnessId, now()));
+    const m = matchRule(buylists.get(harnessId), askOf(q, offer.total), spend.today(harnessId, now()));
     if (m.decision === 'deny') return { ...is, state: 'refused', reason: 'deny_rule' };
     if (m.decision === 'queue') return { ...is, state: 'pending_approval', reason: m.reason };
     return { ...is, state: 'placed', reason: null, rule: m.rule };
@@ -187,7 +208,7 @@ function createDoor({
     let { state, reason } = is;
     let taken = [];
     if (is.rule) {
-      if (ruleSpend.take(p.harnessId, is.rule, plain(is.offer.total), at)) taken = [{ ruleId: is.rule.id, amount: plain(is.offer.total), at }];
+      if (spend.take(p.harnessId, is.rule, plain(is.offer.total), at)) taken = [{ ruleId: is.rule.id, amount: plain(is.offer.total), at }];
       else { state = 'pending_approval'; reason = 'daily_cap'; }
     }
     const by = is.rule ? `rule:${is.rule.id}` : 'rule:none';
@@ -195,11 +216,17 @@ function createDoor({
     return {
       state, reason, cause: is.cause, taken, ruleId: taken.length ? is.rule.id : null, isOwners: false, offer: is.offer ?? p.offer ?? null, buyerAgent: is.buyerAgent ?? p.buyerAgent ?? null,
       todo: state === 'placed' ? 'buy' : null, expiresAt: state === 'pending_approval' ? iso(at + PENDING_MS) : null, endedAt: state === 'refused' ? iso(at) : null, judgedAt: at,
+      orderBy: state === 'placed' ? p.orderBy ?? iso(at + ORDER_MS) : null,
     };
   }
 
   function room(harnessId, state) {
     const its = book.open().filter((p) => p.harnessId === harnessId);
+    const inTheHour = book.list((p) => p.harnessId === harnessId && now() - Date.parse(p.createdAt) < HOUR_MS);
+    if (inTheHour.length >= NEW_MAX) {
+      const retryAfter = Math.max(1, Math.ceil((Date.parse(inTheHour.at(-1).createdAt) + HOUR_MS - now()) / 1000));
+      throw callError('too_many_new', `At most ${NEW_MAX} new purchases are taken within an hour. This one wasn't kept.`, { retryAfter });
+    }
     if (its.length >= OPEN_MAX) throw callError('too_many_purchases', `At most ${OPEN_MAX} purchases are open at a time`);
     if (state === 'pending_approval' && its.filter((p) => p.state === state).length >= PENDING_MAX) throw callError('too_many_pending', `At most ${PENDING_MAX} purchases wait for the owner at a time`);
   }
@@ -218,11 +245,11 @@ function createDoor({
       if (known) return known;
       room(harnessId);
       const is = await judge(harnessId, q);
-      if (!isOver(is.state)) room(harnessId, is.state);
+      room(harnessId, is.state);
       const more = decided({ id, harnessId }, is);
       let made;
       try {
-        made = book.create({ id, harnessId, bodyHash, ...q, begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more });
+        made = book.create({ id, harnessId, bodyHash, ...q, begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more, ...(more.state === 'refused' ? NO_WORDS : {}) });
       } catch (e) { giveBack({ harnessId }, more.taken); throw e; }
       tell(made);
       return made;
@@ -275,11 +302,29 @@ function createDoor({
     return move(p.id, decided(p, match(p.harnessId, p, { offer: p.offer, buyerAgent: p.buyerAgent, cause: null })));
   }
   const buyOf = (steps) => async (p) => {
-    if (!p.begun) p = await stillGood(p);
+    if (!p.jobId && p.orderBy && now() >= Date.parse(p.orderBy)) p = takeBack(p, 'not_ordered');
+    else if (!p.begun) p = await stillGood(p);
     else if (!(p.jobId && await paymentOnFile(p))) p = stillAllowed(book.get(p.id)); // a payment that left goes on
     return p?.todo === 'buy' ? steps.buy(p) : {};
   };
-  const of = (name) => (p) => (name === 'buy' ? buyOf(kinds[p.kind].steps)(p) : kinds[p.kind].steps[name](p));
+  /** Notes since when a step doesn't get on, and why, for the owner's list. It is tried again all the same. */
+  function noteStuck(id, why) {
+    const { stuck, state } = book.get(id);
+    if (!why) { if (stuck) book.change(id, { stuck: null }); } else if (!isOver(state) && stuck?.why !== why) book.change(id, { stuck: { since: stuck?.since ?? iso(), why } });
+  }
+  const of = (name) => async (p) => {
+    const { steps } = kinds[p.kind];
+    let is;
+    try { is = await (name === 'buy' ? buyOf(steps)(p) : steps[name](p)); } catch (e) {
+      const why = String(e.more?.cause ?? e.code ?? 'ERROR');
+      noteStuck(p.id, why);
+      if (why !== 'IDENTITY_REVOKED') throw e;
+      move(p.id, { state: 'needs_owner', reason: 'identity_revoked', cause: why });
+      return { again: STUCK_AGAIN_MS };
+    }
+    noteStuck(p.id, is?.again >= SHORT_MS ? String(book.get(p.id).cause ?? 'WAITS') : null);
+    return is;
+  };
   const names = ['buy', 'cancel', 'follow', 'more', 'rework', 'open'];
   runner = createPurchaseRunner({ book, steps: Object.fromEntries(names.map((n) => [n, of(n)])), money: new Set(['buy', 'more', 'rework']), enter, log, now, ...ofRunner });
   const follower = createFollower({ book, runner, tools, hasNews, now, log });
@@ -295,9 +340,10 @@ function createDoor({
     runner.wake(p.id);
     return next;
   }
-  /** Each minute: yeses that never came, a check of a delivery that is almost over, and what is over for long. */
+  /** Each minute: yeses and refunds that never came, a check of a delivery that is almost over, and what is over for long. */
   function tidy() {
     for (const p of book.open()) {
+      if (p.lateSince && now() - Date.parse(p.lateSince) >= OWED_MS) { move(p.id, { state: 'ended', reason: 'refund_waits' }); continue; }
       if (p.state === 'pending_approval' && now() >= Date.parse(p.expiresAt)) expire(p);
       const left = p.state === 'delivered' && p.reviewUntil ? Date.parse(p.reviewUntil) - now() : Infinity;
       const all = Date.parse(p.reviewUntil) - Date.parse(p.updatedAt);
@@ -324,18 +370,22 @@ function createDoor({
     try { return buylists.put(p.harnessId, [rule, ...buylists.get(p.harnessId)])[0]; } catch (e) { return bad(e.message); }
   }
 
+  /** The rule that a yes can bring: this program may buy the same listing, or the same dataset, again. */
+  const ruleFor = (p) => ({ effect: 'allow', kind: p.kind, seller: p.seller, listing: p.listingId, ...(p.datasetId ? { dataset: p.datasetId } : {}), modes: [ONCE], maxTotal: plain(p.maxTotal), dailyCap: plain(p.maxTotal) });
+
   const owner = {
-    /** Yes, to this price and these terms. `withRule`: the same seller may sell so again without asking. */
+    ruleFor,
+    /** Yes, to this price and these terms. `withRule`: from now on with the rule that `ruleFor` gives, which is shown before the yes. */
     approve: (id, { withRule = false, by = 'owner' } = {}) => runner.inTurn(String(id), async () => {
       const p = pending(id);
       if (harnessRevoked(p.harnessId)) throw callError('wrong_state', 'The program that asked is revoked: say no to it', { cause: 'harness_revoked' });
       if (rulesFor(p).decision === 'deny') throw callError('wrong_state', 'A rule of yours forbids it now. Take that rule out of the buy list first, or say no to it.', { cause: 'deny_rule' });
-      const rule = withRule ? addRule(p, { effect: 'allow', kind: p.kind, seller: p.seller, modes: [ONCE], maxTotal: plain(p.maxTotal), dailyCap: plain(p.maxTotal) }) : null;
+      const rule = withRule ? addRule(p, ruleFor(p)) : null;
       const t = { ruleId: rule?.id ?? '_owner', amount: plain(p.offer.total), at: now() };
-      ruleSpend.add(p.harnessId, t.ruleId, t.amount, t.at);
+      spend.add(p.harnessId, t.ruleId, t.amount, t.at);
       audit({ action: 'approve', by, requestId: p.id, harnessId: p.harnessId, decision: 'allow' });
       if (rule) audit({ action: 'rule_added', by, requestId: p.id, harnessId: p.harnessId, decision: 'allow', ruleId: rule.id });
-      const next = move(p.id, { state: 'placed', reason: null, cause: null, todo: 'buy', ruleId: rule?.id ?? null, isOwners: true, taken: [t], expiresAt: null });
+      const next = move(p.id, { state: 'placed', reason: null, cause: null, todo: 'buy', ruleId: rule?.id ?? null, isOwners: true, taken: [t], expiresAt: null, orderBy: iso(now() + ORDER_MS) });
       runner.wake(p.id);
       return next;
     }),
@@ -467,7 +517,7 @@ function createDoor({
   };
 
   return {
-    door: DOOR, book, files, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
+    door: DOOR, book, files, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
     /** One of this program's, or a 404 that says no more than for one that isn't there. */
     ofProgram(harnessId, id) {
       const p = book.get(String(id));

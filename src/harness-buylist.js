@@ -213,7 +213,13 @@ function createBuyLists({ dir = DEFAULT_DIR() } = {}) {
 /** Spend per rule per local day, kept 40 days: what the daily cap counts. */
 function createRuleSpend({ dir = DEFAULT_DIR() } = {}) {
   const FILE = path.join(dir, 'buylist-spend.json');
-  const read = () => { try { return JSON.parse(fs.readFileSync(FILE, 'utf8')).days || {}; } catch { return {}; } };
+  /** Only a file that isn't there says that nothing was spent. One that can't be read stops whatever counts by it. */
+  const read = () => {
+    try { return JSON.parse(fs.readFileSync(FILE, 'utf8')).days || {}; } catch (e) {
+      if (e.code === 'ENOENT') return {};
+      throw Object.assign(new Error(`${FILE} can't be read, so nobody knows what was spent today (${e.code ?? 'it isn\'t JSON'}). Nothing is bought until you put it back from a copy, or take it away: then today counts from 0.`), { code: 'SPEND_UNREADABLE' });
+    }
+  };
   return {
     /** Counts it if there is room for it today. It looks and counts in one step, so two purchases can't both have the last of the day. */
     take(harnessId, rule, amount, at = Date.now()) {

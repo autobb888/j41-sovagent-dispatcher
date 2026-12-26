@@ -17268,10 +17268,10 @@ function agentContractWallet(state, agentInfo) {
 }
 
 /** What needs the owner, sales and refunds, for `attention`, `sales`, `refunds list --json` and the menu (src/lists). */
-function listRoutesOf(state) {
+function listRoutesOf(state, frontDoor) {
   const { createLists } = require('./lists');
   const { listRoutes } = require('./lists/routes');
-  const running = require('./lists/running').createRunning({ state, sessionOf: (agentInfo) => getAgentSession(state, agentInfo) });
+  const running = require('./lists/running').createRunning({ state, sessionOf: (agentInfo) => getAgentSession(state, agentInfo), book: () => frontDoor.door?.book ?? null });
   return listRoutes(createLists({ dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, running }));
 }
 
@@ -17355,7 +17355,7 @@ function createHarnessFrontDoor(state, busEmit) {
     buying: doorPartsOf(state),
     log: (line) => console.log(line),
   });
-  frontDoor.routes.push(...listRoutesOf(state));
+  frontDoor.routes.push(...listRoutesOf(state, frontDoor));
   return frontDoor;
 }
 
@@ -23097,6 +23097,7 @@ program
   .description('What your programs bought through this dispatcher — actions: list (default) | show <purchase> | cancel <purchase>, before it is paid | raise <purchase> --max-total <coins>: it may cost more. '
     + 'Talks to the running dispatcher on loopback. What waits for your yes: approvals.')
   .option('--all', 'list: those that are over too')
+  .option('--next <purchase>', 'list: go on after this one, as the list before says')
   .option('--max-total <coins>', 'raise: the most that all of it may cost now, with Junction41\'s fee')
   .option('--json', 'The purchases as data')
   .action(async (action, args = [], options) => {

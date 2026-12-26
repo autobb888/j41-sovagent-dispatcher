@@ -845,7 +845,7 @@ function createApprovals({
       id: p.id, type: 'purchase', state: p.state, harness: { id: p.harnessId, name: harnessName(p.harnessId) },
       asked: { kind: p.kind, ...(p.datasetId ? { datasetId: p.datasetId } : {}), seller: p.seller, listingId: p.listingId, listingName: escapeText(listingName ?? ''), mode: ONCE, term: null, budget: p.maxTotal },
       purpose: escapeText(p.purpose), text: escapeText(p.text ?? (p.whole ? '' : JSON.stringify(p.question))), sellerName: escapeText(sellerName ?? ''),
-      price: { firstPayment: total, unitPrice: null, currency, price, fee, total }, maxTotal: p.maxTotal, rows, sealed, readers: readersOfPurchase(p), terms: terms?.lines ?? [], sellerSays: escapeText(terms?.sellerSays ?? ''), seller: seller_,
+      price: { firstPayment: total, unitPrice: null, currency, price, fee, total }, maxTotal: p.maxTotal, rows, sealed, readers: readersOfPurchase(p), rule: purchases().ruleFor(p), terms: terms?.lines ?? [], sellerSays: escapeText(terms?.sellerSays ?? ''), seller: seller_,
       spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
       warning, queueReason: p.reason, termsChanged: null, ...(p.before ? { before: { total: p.before.total } } : {}), createdAt: p.createdAt, expiresAt: p.expiresAt,
     };
@@ -917,6 +917,9 @@ function approvalRoutes(ap) {
   ];
 }
 
+/** What `approve --add-rule` would allow from then on, before anybody says yes to it. */
+const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.dataset ? `this dataset, ${u(rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${u(rule.maxTotal)} ${u(currency)} each and ${u(rule.dailyCap)} a day`;
+
 /** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. */
 function purchaseLines(e, u) {
   const { currency } = e.price;
@@ -931,6 +934,7 @@ function purchaseLines(e, u) {
     ...(e.sellerSays ? [`    the seller wrote about money back: «${u(e.sellerSays, 500)}»`] : []),
     `    the program wrote: ${e.text ? `«${u(e.text, 2000)}»` : '(nothing)'}${e.purpose ? `  why: «${u(e.purpose, 1000)}»` : ''}`,
     `    today ${u(e.spend.today)} → ${u(e.spend.after)}  expires ${u(e.expiresAt)}`,
+    `    ${ruleWords(e.rule, currency, u)}`,
   ];
 }
 

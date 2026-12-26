@@ -9,6 +9,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { unopened, listPurchases } = require('../data-purchases');
 const { createBook } = require('../door/book');
+const { feeOn, fixed, satsOf } = require('../door/money');
+const { createRuleSpend } = require('../harness-buylist');
+const { doorTime } = require('../junction41-rules');
 const { untrusted } = require('../untrusted');
 const refunds = require('./refunds');
 
@@ -27,30 +30,45 @@ const item = (about, id, more) => ({ key: `${about}:${id}`, about, agentId: null
 
 const WHY_OWNER = {
   not_enough_money: 'the wallet has too little', gate_refused: 'your spend limits refuse it', wrong_address: 'the address to pay isn\'t the seller\'s', payment_unknown: 'nobody can say whether a payment left',
-  identity_revoked: 'the identity that pays is revoked', files_missing: 'files of the delivery are missing', held_back: 'a check that you turned on holds the delivery back',
+  identity_revoked: 'the identity that pays is revoked', files_missing: 'files of the delivery are missing', files_dont_fit: 'the disk is full, or the files are too large', held_back: 'a check that you turned on holds the delivery back',
+  over_max_total: 'that is more than the program said it may cost', daily_cap: 'the rule\'s sum for today is used up', no_rule: 'the rule that allowed the purchase is gone', deny_rule: 'a rule of yours forbids it now',
+  limit_of_the_hour: 'your limit of payments in an hour is reached',
 };
+const why = (p) => WHY_OWNER[p.reason] ?? said(p.reason ?? p.cause ?? 'the reason isn\'t known', 60);
 
 const whatOf = (p) => `${p.kind === 'data' ? 'data' : 'work'} from ${said(p.offer?.sellerName ?? p.seller, 60)}`;
 /** Over, paid, and neither completed nor refunded. What the program took back out of a dispute was its own choice. */
 const isOwedBack = (p) => p.state === 'ended' && p.paid.length > 0 && !['refunded', 'dispute_withdrawn'].includes(p.reason);
 
-function purchases({ dir, now }) {
-  const book = createBook({ dir, now });
-  const items = book.list((p) => ['pending_approval', 'needs_owner'].includes(p.state)).map((p) => {
-    const what = whatOf(p);
-    const isAsked = p.state === 'pending_approval';
-    return item('purchase', p.id, {
-      agentId: p.buyerAgent ?? null, since: p.updatedAt, until: isAsked ? p.expiresAt ?? null : null, amount: p.offer?.total ?? null, currency: p.offer?.currency ?? null, isMoney: !isAsked,
-      text: isAsked ? `A program of yours wants to buy ${what}.` : `A purchase of ${what} can't go on: ${WHY_OWNER[p.reason] ?? said(p.reason ?? p.cause, 60)}.`,
-      do: isAsked ? `j41-dispatcher approvals approve ${p.id}` : `j41-dispatcher purchases show ${p.id}`,
-    });
-  });
-  for (const p of book.list((x) => isOwedBack(x))) {
-    items.push(item('purchase', p.id, {
-      agentId: p.buyerAgent ?? null, since: p.endedAt, amount: p.spent, currency: p.offer?.currency ?? null, isMoney: true,
-      text: `A purchase of ${whatOf(p)} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.`, do: `j41-dispatcher purchases show ${p.id}`,
-    }));
+/** What of a purchase the owner has to know: {text, do, …}, or null. */
+function aboutPurchase(p, now) {
+  const what = whatOf(p);
+  const show = `j41-dispatcher purchases show ${p.id}`;
+  const paid = { amount: p.spent, isMoney: true, do: show };
+  const ask = p.held ? p.asks.find((a) => a.id === p.held.askId) : null;
+  const isLong = (since, name) => Boolean(since) && now() - Date.parse(since) >= doorTime(name);
+  if (p.state === 'pending_approval') return { until: p.expiresAt ?? null, text: `A program of yours wants to buy ${what}.`, do: `j41-dispatcher approvals approve ${p.id}` };
+  if (p.state === 'needs_owner' && ask) {
+    const needed = satsOf(p.spent) + satsOf(feeOn(ask.amount));
+    const most = fixed(needed > satsOf(p.maxTotal) ? needed : satsOf(p.maxTotal));
+    return { amount: feeOn(ask.amount), isMoney: true, text: `The seller of ${what} asks for more, and the program said yes. It needs your yes too: ${why(p)}.`, do: `j41-dispatcher purchases raise ${p.id} --max-total ${most}` };
   }
+  if (p.state === 'needs_owner') return { isMoney: true, text: `A purchase of ${what} can't go on: ${why(p)}.`, do: show };
+  if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };
+  if (p.lateSince && p.state === 'disputed') return { ...paid, since: p.lateSince, text: `The seller of ${what} owes you the money, and hasn't paid it back in time.` };
+  if (p.state === 'delivered' && p.reason === 'data_wrong') return { ...paid, until: p.reviewUntil ?? null, text: `The data that a program of yours bought isn't what was ordered, and it hasn't disputed it yet. After this time it counts as accepted.` };
+  if (p.stuck && isLong(p.stuck.since, 'unsure') && !p.endedAt) return { ...(p.paid.length ? paid : { isMoney: true, do: show }), since: p.stuck.since, text: `A purchase of ${what} doesn't get on: ${WHY_OWNER[p.reason] ?? said(p.stuck.why, 60)}. It is tried again.` };
+  return null;
+}
+
+/** @param {{book: () => object}|null} o.running - the running dispatcher has them all in memory; without it their files are read */
+function purchases({ dir, now, running }) {
+  const book = running?.book?.() ?? createBook({ dir, now });
+  const items = book.list().flatMap((p) => {
+    const is = aboutPurchase(p, now);
+    return is ? [item('purchase', p.id, { agentId: p.buyerAgent ?? null, since: p.updatedAt, amount: p.offer?.total ?? null, currency: p.offer?.currency ?? null, ...is })] : [];
+  });
+  try { createRuleSpend({ dir }).today(''); } catch (e) { items.push(item('purchase', 'buylist-spend.json', { isMoney: true, text: e.message, do: null })); }
   for (const file of book.damaged()) {
     items.push(item('purchase', path.basename(file, '.json'), { isMoney: true, text: `The file of this purchase can't be read: ${file}. It stands still until you put it back from a copy.`, do: null }));
   }
@@ -119,14 +137,14 @@ const order = (a, b) => (b.isMoney - a.isMoney) || byDate(a.until, b.until) || b
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder
  * @param {string} [o.agentsDir]
- * @param {{held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
+ * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
  * @param {string} [o.whyNot] - why `running` is null
  * @returns {Promise<{items: object[], next: null, notAsked: {what: string, why: string}[]}>}
  */
 async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = null, whyNot = 'the dispatcher isn\'t running', now = Date.now }) {
   const items = [];
   const notAsked = [];
-  const o = { dir, agentsDir, now };
+  const o = { dir, agentsDir, now, running };
   const sources = [
     ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes()) : null)],

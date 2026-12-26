@@ -15,8 +15,9 @@ const AT_ONCE = 5;
  * @param {object} o
  * @param {object} o.state - the dispatcher's
  * @param {(agentInfo: object) => Promise<{client: object}>} o.sessionOf
+ * @param {() => object|null} [o.book] - the purchases of the local door (door/book.js)
  */
-function createRunning({ state, sessionOf, now = Date.now }) {
+function createRunning({ state, sessionOf, book = () => null, now = Date.now }) {
   const agents = () => (state.agents || []).filter((a) => a?.id);
   const clientOf = async (id) => (await sessionOf(agents().find((a) => a.id === id))).client;
   const jobsOf = async (id, { limit, offset, status }) => (await (await clientOf(id)).getMyJobs({ role: 'seller', limit, offset, ...(status && { status }) }))?.data ?? [];
@@ -47,6 +48,7 @@ function createRunning({ state, sessionOf, now = Date.now }) {
   }
 
   return {
+    book,
     agentIds: () => agents().map((a) => a.id),
     jobsOf,
     /** Paid ones say so. Those that Junction41 can't read are among them. */

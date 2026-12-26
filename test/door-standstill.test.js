@@ -1,0 +1,161 @@
+'use strict';
+/** Nothing of a purchase stands still without a word: what doesn't get on ends or is told to the owner, and what holds money stands in their list. */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { runPurchasesCommand } = require('../src/door/command');
+const { createWork } = require('../src/door/work');
+const { createRuleSpend } = require('../src/harness-buylist');
+const attention = require('../src/lists/attention');
+const { createDataScene } = require('./helpers/door-data-scene');
+const { createDoorScene } = require('./helpers/door-scene');
+
+const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+const folder = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'still-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+const listed = async (x, id) => (await x.owner('GET /v1/owner/attention')).data.items.filter((i) => i.id === id);
+/** What a purchase's file says is another thing by now: the dispatcher is off in the meantime. */
+async function wasLongAgo(x, id, more) {
+  await x.shut();
+  const file = path.join(x.dir, 'purchases', `${id}.json`);
+  const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...p, ...more(p) }));
+  await x.open();
+}
+
+test('the owner\'s list has whatever holds money or waits for them, from the running door, and nothing that goes well', async (t) => {
+  const offer = { sellerName: 'shop@', total: '1.05000000', currency: 'VRSCTEST' };
+  const paid = { paid: [{ what: 'price', amount: '1.05000000', txid: 'ab' }], spent: '1.05000000' };
+  const of = (id, more) => ({ id, kind: 'agent', seller: 'iSeller', offer, buyerAgent: 'one', maxTotal: '2.00000000', spent: '0.00000000', paid: [], asks: [], updatedAt: ago(1), ...more });
+  const all = [
+    of('asks', { state: 'pending_approval', reason: 'no_rule', expiresAt: ago(-60) }),
+    of('more', { ...paid, state: 'needs_owner', reason: 'over_max_total', held: { askId: 'a' }, asks: [{ id: 'a', amount: '2.00000000', currency: 'VRSCTEST' }] }),
+    of('wrong', { ...paid, kind: 'data', state: 'delivered', reason: 'data_wrong', reviewUntil: ago(-600) }),
+    of('late', { ...paid, state: 'disputed', reason: 'refund_waits', lateSince: ago(5) }),
+    of('stuck', { state: 'paying', stuck: { since: ago(31), why: 'NODE_DOWN' } }),
+    of('owed', { ...paid, state: 'ended', reason: 'expired_unpaid', endedAt: ago(29 * 24 * 60) }),
+    // These go well, or are over for long.
+    of('soon', { state: 'paying', stuck: { since: ago(29), why: 'NODE_DOWN' } }), of('works', { ...paid, state: 'working' }), of('promised', { ...paid, state: 'disputed', reason: 'refund_waits', lateSince: null }),
+    of('old', { ...paid, state: 'ended', reason: 'expired_unpaid', endedAt: ago(31 * 24 * 60) }), of('back', { ...paid, state: 'ended', reason: 'refunded', endedAt: ago(5) }), of('done', { ...paid, state: 'completed', endedAt: ago(5) }),
+  ];
+  const dir = folder(t);
+  const book = { list: () => all, damaged: () => [] };
+  const { items } = await attention.collect({ dir, running: { book: () => book, held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
+  assert.deepEqual(items.map((i) => i.id).sort(), ['asks', 'late', 'more', 'owed', 'stuck', 'wrong']);
+  const by = Object.fromEntries(items.map((i) => [i.id, i]));
+  assert.deepEqual([by.more.amount, by.more.do, by.wrong.until], ['2.10000000', 'j41-dispatcher purchases raise more --max-total 3.15000000', all[2].reviewUntil]);
+  assert.match(by.more.text, /more than the program said it may cost/);
+  assert.match(by.stuck.text, /NODE_DOWN/);
+
+  fs.writeFileSync(path.join(dir, 'buylist-spend.json'), '{"v":1,');
+  const again = await attention.collect({ dir, running: { book: () => book, held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
+  assert.match(again.items.find((i) => i.id === 'buylist-spend.json').text, /buylist-spend\.json can't be read/);
+});
+
+test('what was spent today can\'t be read: nothing is bought, and it isn\'t taken for nothing', async (t) => {
+  const dir = folder(t);
+  assert.deepEqual(createRuleSpend({ dir }).today('h1'), {}, 'no file: nothing was spent');
+  fs.writeFileSync(path.join(dir, 'buylist-spend.json'), '');
+  const spend = createRuleSpend({ dir });
+  for (const call of [() => spend.today('h1'), () => spend.take('h1', { id: 'r1', dailyCap: '5' }, '1'), () => spend.add('h1', 'r1', '1'), () => spend.giveBack('h1', 'r1', '1')]) assert.throws(call, { code: 'SPEND_UNREADABLE' });
+  assert.equal(fs.readFileSync(path.join(dir, 'buylist-spend.json'), 'utf8'), '', 'and it isn\'t written over');
+
+  const x = await createDoorScene(t);
+  await x.open();
+  fs.writeFileSync(path.join(x.dir, 'buylist-spend.json'), '{"v":1,');
+  const no = await x.buy('a');
+  assert.deepEqual([no.status, no.code, no.body.error.includes(x.dir), x.j41.jobs.size], [500, 'spend_unreadable', false, 0]);
+});
+
+test('a purchase that couldn\'t be ordered for a day ends, says what was in the way, and gives its part of the day back', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open({ kill: 'write 2 before', files: '/purchases/pur_[0-9a-f]+\\.json$|/buylist-spend\\.json$' });
+  await x.buy('a').catch(() => null);
+  await x.until(() => x.dead, () => 'it was ordered');
+  const [file] = fs.readdirSync(path.join(x.dir, 'purchases')).filter((f) => f.endsWith('.json'));
+  const id = file.slice(0, -5);
+  await wasLongAgo(x, id, () => ({ orderBy: ago(1), cause: 'SELLER_KEY_WRONG' }));
+  const p = await x.goesTo(id, 'ended', 'refused', 'working');
+  assert.deepEqual([p.state, p.reason, p.cause, p.spent, x.j41.jobs.size, x.broadcasts.length], ['ended', 'not_ordered', 'SELLER_KEY_WRONG', '0.00000000', 0, 0]);
+  const { days } = JSON.parse(fs.readFileSync(path.join(x.dir, 'buylist-spend.json'), 'utf8'));
+  assert.deepEqual(Object.values(days).flatMap((d) => Object.values(d)).filter((n) => n !== '0'), []);
+});
+
+test('a payment that nobody can say anything about for half an hour is the owner\'s to look into, and goes on once it is known', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  x.front = ({ at }) => (at.endsWith('/payment-combined') ? { status: 503, code: 'DOWN' } : undefined);
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  await x.until(async () => x.broadcasts.length === 1 && (await x.get(id)).state === 'paying', () => 'it was never paid');
+  assert.deepEqual(await listed(x, id), [], 'it may still be told');
+  await wasLongAgo(x, id, (p) => ({ stuck: { since: ago(31), why: p.cause } }));
+  const p = await x.goesTo(id, 'needs_owner', 'ended', 'refused', 'working');
+  assert.deepEqual([p.state, p.reason], ['needs_owner', 'payment_unknown']);
+  assert.match((await listed(x, id))[0].text, /whether a payment left/);
+  x.front = null;
+  await x.shut();
+  await x.open();
+  await x.goesTo(id, 'delivered');
+  assert.deepEqual([x.broadcasts.length, await listed(x, id)], [1, []]);
+});
+
+test('data whose price changes at every order is judged anew after a longer wait each time', async (t) => {
+  const x = await createDataScene(t);
+  await x.open();
+  let asked = 0;
+  x.j41.before = async (what) => {
+    if (what !== 'number') return undefined;
+    asked += 1;
+    return { status: 409, code: 'DATASET_PRICE_CHANGED' };
+  };
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  await x.until(() => asked > 0, () => 'it was never ordered');
+  await new Promise((go) => { setTimeout(go, 6500); });
+  assert.ok(asked <= 3, `${asked} times in 6.5 seconds`);
+  assert.deepEqual([(await x.get(id)).state, x.sent()], ['placed', 0]);
+});
+
+test('the seller asks for another amount than the program said yes to: that isn\'t agreed to', async () => {
+  const done = [];
+  const p = { id: 'p1', kind: 'agent', buyerAgent: 'one', jobId: 'job-1', offer: { sealed: false }, more: { askId: 'e1', what: 'more_time', amount: '1.00000000' }, paid: [], spent: '1.05000000' };
+  let amount = 5;
+  const client = {
+    getJob: async () => ({ id: 'job-1', status: 'in_progress', sellerVerusId: 'iS', currency: 'VRSCTEST' }), getExtensions: async () => [{ id: 'e1', requester: 'iS', amount, status: 'pending' }],
+    request: async () => ({ data: [] }), approveExtension: async (jobId, id) => { done.push(`yes to ${id}`); },
+  };
+  const work = createWork({
+    tools: { openBuyer: async () => ({ keys: {}, agent: { client } }), sealedBuy: async () => null }, takeMore: { back: () => done.push('counted back') },
+    move: (id, patch) => { done.push(patch.todo ?? 'more'); return { ...p, ...patch }; }, payMore: async (o) => { if (!o.isOnlyAsked) done.push(`paid ${o.amount}`); return { ok: true, txid: 'ab' }; },
+  });
+  await work.steps.more({ ...p, more: { ...p.more, before: ['e1'] } });
+  assert.deepEqual(done, ['counted back', 'follow']);
+  done.length = 0;
+  amount = 1;
+  await work.steps.more({ ...p, more: { ...p.more, before: ['e1'] } });
+  assert.deepEqual(done.filter((d) => /yes|paid/.test(d)), ['yes to e1', 'paid 1.00000000']);
+});
+
+test('`purchases list` says that there are more, and which file can\'t be read', async (t) => {
+  const x = await createDoorScene(t, { rules: [] });
+  await x.open();
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  await x.shut();
+  const at = path.join(x.dir, 'purchases');
+  const p = JSON.parse(fs.readFileSync(path.join(at, `${id}.json`), 'utf8'));
+  for (let n = 10; n < 61; n += 1) fs.writeFileSync(path.join(at, `pur_${String(n).repeat(16)}.json`), JSON.stringify({ ...p, id: `pur_${String(n).repeat(16)}` }));
+  fs.writeFileSync(path.join(at, `pur_${'f'.repeat(32)}.json`), '{');
+  await x.open();
+  const run = async (o) => { const out = []; const is = await runPurchasesCommand('list', [], o, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token }); return { is, text: out.join('\n') }; };
+  const first = await run({});
+  assert.deepEqual([first.is.items.length, first.is.unreadable.length], [50, 1]);
+  assert.match(first.text, /There are more: j41-dispatcher purchases list --next pur_/);
+  assert.match(first.text, /can't be read.*ffff\.json/);
+  const rest = await run({ next: first.is.next, json: true });
+  assert.deepEqual([JSON.parse(rest.text).items.length, JSON.parse(rest.text).next], [2, null]);
+});

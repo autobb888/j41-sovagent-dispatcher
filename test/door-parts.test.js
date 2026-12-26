@@ -51,7 +51,8 @@ test('a file\'s name leads nowhere, a file that was changed isn\'t handed out, a
   let time = Date.parse('2026-12-26T10:00:00Z');
   const book = createBook({ dir, now: () => time });
   const files = createFiles({ book, now: () => time });
-  const p = book.create(purchase('a', { text: 'words', purpose: 'mine' }));
+  const p = book.create(purchase('a', { text: 'words', purpose: 'mine', begun: true }));
+  const never = book.create(purchase('b', { state: 'expired', endedAt: new Date(time).toISOString(), text: 'words' }));
   const hire = (at, name = '../../../control.token') => ({
     fetch: async (into) => {
       fs.mkdirSync(into, { recursive: true });
@@ -89,10 +90,11 @@ test('a file\'s name leads nowhere, a file that was changed isn\'t handed out, a
   book.change(p.id, { state: 'completed', endedAt: new Date(time).toISOString() });
   time += KEEP_MS - 1;
   files.sweep();
-  assert.equal(now().text, 'words');
+  assert.deepEqual([now().text, book.get(never.id).text], ['words', 'words']);
   time += 1;
   files.sweep();
-  assert.deepEqual([now().text, now().purpose, now().files, now().state, fs.existsSync(book.filesOf(p.id))], [null, null, [], 'completed', false]);
+  assert.deepEqual([now().text, now().purpose, now().files, now().state, fs.existsSync(book.filesOf(p.id))], [null, null, [], 'completed', false], 'an order stays known, so that its key never buys twice');
+  assert.deepEqual([book.get(never.id), createBook({ dir }).get(never.id)], [null, null], 'what was never ordered is gone');
 });
 
 /** Junction41's list of jobs, and what it was asked. */

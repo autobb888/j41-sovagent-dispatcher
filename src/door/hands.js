@@ -7,7 +7,8 @@
  *   fetch(into)          the delivery's files and words, saved below `into`
  *   messages(after)      what was written, and say(text, key)
  *   accept, sendBack, dispute, withdraw, cancel
- *   agree(askId)         yes to what the seller asks for: what is paid for it; decline(askId)
+ *   costOf(askId)        what the seller asks for now, or null
+ *   agree(askId)         yes to it: what is paid for it; decline(askId)
  *   reworkCost()         the price of the rework that the seller offers; acceptRework()
  *   client               Junction41, with the look before money goes in it
  */
@@ -26,12 +27,16 @@ const { partsOf } = require('../sealed-hires/junction41');
 const { heldError } = require('../sealed-hires/look-at');
 const { saveFiles, saveText } = require('../sealed-hires/save-files');
 const { dataOf, entriesOf } = require('../sealed-hires/show-hire');
+const { text: amountText } = require('./money');
 
 /** A readable hire with Junction41's SovGuard on is read on both sides. */
 const bothRead = (isOn) => ({ toBuyer: isOn ? 'j41' : null, toSeller: isOn ? 'j41' : null, mine: null, theirs: null });
 const isoOf = (seconds) => (Number.isInteger(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : null);
 /** A step that is written down and goes out by itself counts as done: the dispatcher sends it as soon as it can. */
 const kept = async (work) => { try { return await work(); } catch (e) { if (e.code !== 'HIRE_STEP_LATER') throw e; return null; } };
+
+/** An amount as a purchase notes it, or null. */
+const sumOf = (amount) => (amount === undefined ? null : amountText(String(amount)));
 
 /** The entries of a chat that are for reading. */
 const lineOf = (e) => ({
@@ -77,6 +82,7 @@ function sealedHands({ buyer, commands, hire, job }) {
     dispute: (text) => kept(() => commands.dispute(hire, text)),
     withdraw: () => kept(() => commands.withdraw(hire)),
     cancel: () => kept(() => commands.cancel(hire)),
+    costOf: async (id) => sumOf((await buyer.state(hire, await buyer.view(hire))).asks.find((a) => a.rowId === id)?.amount),
     agree: (id) => buyer.agree(hire, id),
     decline: (id) => buyer.decline(hire, id),
     reworkCost: async () => (await buyer.reworkOffer(hire)).cost,
@@ -157,6 +163,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       await client.withdrawDispute(job.id, { timestamp, signature: await key.signMessage(buildDisputeWithdrawMessage(job.jobHash, timestamp)) });
     },
     cancel: async () => { must(await cancelBuyerJob({ client, keys, jobId: job.id })); },
+    costOf: async (id) => sumOf((await asked(id)).row.amount),
     async agree(id, { before = null } = {}) {
       const { row, all } = await asked(id);
       const known = before ?? all.map((r) => r.id);

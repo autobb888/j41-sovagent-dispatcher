@@ -8,7 +8,7 @@
   "working": { "isOver": false, "what": "The seller works on it, or the data is being fetched." },
   "needs_answer": { "isOver": false, "what": "The seller asks for something: see `asks`." },
   "delivered": { "isOver": false, "what": "The work is here. Accept it, send it back, or dispute it before `reviewUntil`; after that it counts as accepted." },
-  "disputed": { "isOver": false, "what": "The seller has to answer." },
+  "disputed": { "isOver": false, "what": "The seller has to answer, or to pay back: see `reason`." },
   "needs_owner": { "isOver": false, "what": "Only the owner can go on: see `reason`." },
   "completed": { "isOver": true, "what": "Done." },
   "refused": { "isOver": true, "what": "It wasn't bought, and nothing was paid." },
@@ -51,7 +51,7 @@
   "cancelled": "The program took it back before it was paid.",
   "owner_cancelled": "The owner took it back before it was paid.",
   "cancelled_elsewhere": "The order was cancelled outside of these calls.",
-  "refund_waits": "The seller owes the money back, or some of it, and hasn't sent it yet.",
+  "refund_waits": "The seller owes the money back, or some of it, and hasn't sent it yet. If it never comes, the purchase ends with this reason.",
   "refunded": "The money came back, or some of it.",
   "dispute_rejected": "The seller refused the dispute.",
   "dispute_withdrawn": "The program took its dispute back.",
@@ -75,6 +75,7 @@
   "too_many_new": { "status": 429, "what": "You asked for 60 new purchases within an hour. Ask again after `retryAfter` seconds." },
   "internal": { "status": 500, "what": "Something went wrong here. The owner finds it in the dispatcher's log." },
   "purchase_unreadable": { "status": 500, "what": "The record of this purchase is damaged. Its owner has to look, and nothing is bought." },
+  "spend_unreadable": { "status": 500, "what": "What was spent today can't be read here. The owner has to look, and nothing is bought." },
   "junction41_away": { "status": 503, "what": "Junction41, or the Verus node, doesn't answer. Nothing was kept: send the same again after `retryAfter` seconds." },
   "seller_busy": { "status": 503, "what": "The seller has to say the price and doesn't now. Nothing was kept: send the same again after `retryAfter` seconds." },
   "stopping": { "status": 503, "what": "The dispatcher is stopping. Send the same again once it runs." }
@@ -90,7 +91,7 @@
   "new-in-an-hour": { "value": 60, "unit": "purchases", "what": "So many new ones of one program are taken within an hour, also when they are refused." },
   "yes": { "value": 24, "unit": "hours", "what": "So long a purchase waits for the owner's yes." },
   "order": { "value": 24, "unit": "hours", "what": "So long it is tried to order a purchase. Then it ends." },
-  "unsure": { "value": 30, "unit": "minutes", "what": "What couldn't be done for so long is told to the owner. It is still tried again." },
+  "unsure": { "value": 30, "unit": "minutes", "what": "What couldn't be done for so long stands in the owner's list. It is still tried again." },
   "wait": { "value": 25, "unit": "seconds", "what": "So long `wait` holds a call open at most." },
   "page": { "value": 50, "unit": "entries", "what": "So many stand on a page of a list." },
   "rows": { "value": 100, "unit": "rows", "what": "So many rows of data come at a time, where `limit` doesn't say." },
@@ -100,7 +101,7 @@
   "message-key": { "value": 100, "unit": "characters", "what": "The length of a `messageKey` at most." },
   "closing-least": { "value": 15, "unit": "minutes", "what": "`purchase.review_closing` comes when a quarter of the time to accept or dispute is left, and at least so long before its end." },
   "closing-most": { "value": 2, "unit": "hours", "what": "And at most so long before its end." },
-  "owed-back": { "value": 30, "unit": "days", "what": "So long the owner's list names a purchase that was paid, and ended without the work or the money." }
+  "owed-back": { "value": 30, "unit": "days", "what": "So long the owner's list names a purchase that was paid, and ended without the work or the money. And so long after its time a refund is still waited for." }
  },
  "lengths": {
   "text": "order-text",

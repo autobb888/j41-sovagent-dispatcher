@@ -3,6 +3,8 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { runApprovalsCommand } = require('../src/harness-approvals');
+const { createBuyLists } = require('../src/harness-buylist');
 const { createDoorScene, once } = require('./helpers/door-scene');
 
 const allow = (more) => [{ ...once, ...more }];
@@ -22,6 +24,13 @@ test('without a rule the owner is asked, with the seller\'s words, the warning a
   const [e] = (await x.owner('GET /v1/owner/approvals')).data;
   assert.deepEqual([e.id, e.type, e.price.total, e.maxTotal, e.sealed, e.readers, e.warning, e.purpose, e.text], [asked.id, 'purchase', '1.05000000', '2.00000000', true, ['No server of Junction41 can read this hire'], warning, 'for &lt;b&gt;Marta&lt;/b&gt;', x.wish('a').text]);
 
+  // What a yes with a rule would allow from then on stands there before it: this listing, and no other of the same seller.
+  const only = { effect: 'allow', kind: 'agent', seller: x.SELLER, listing: 'svc-1', modes: ['once'], maxTotal: '2', dailyCap: '2' };
+  assert.deepEqual(e.rule, only);
+  const said = [];
+  await runApprovalsCommand('list', [], {}, { log: (l) => said.push(l) }, { port: x.at.port, token: x.at.token });
+  assert.match(said.join('\n'), /yes with --add-rule: this listing can be bought again without asking, for at most 2 VRSCTEST each and 2 a day/);
+
   assert.equal((await x.call(`POST /v1/owner/approvals/${asked.id}/approve`)).status, 403, 'a program can\'t say yes to itself');
   assert.equal((await x.owner(`POST /v1/owner/approvals/${asked.id}/approve`, { addRule: true })).status, 200);
   assert.equal((await x.owner(`POST /v1/owner/approvals/${asked.id}/approve`)).status, 409);
@@ -29,6 +38,8 @@ test('without a rule the owner is asked, with the seller\'s words, the warning a
   assert.deepEqual(spent(x), [1, 1]);
   const { allowed } = await x.does('GET /v1/harness/about');
   assert.deepEqual([allowed.length, allowed[0].seller, allowed[0].maxTotal, allowed[0].leftToday], [1, x.SELLER, '2.00000000', '0.95000000']);
+  const [{ id: _, ...rule }] = createBuyLists({ dir: x.dir }).get(x.harness.id);
+  assert.deepEqual(rule, { ...only, dataset: null });
 
   // The rule's sum for the day is used up by the first: the second waits, and a no ends it.
   const second = await x.does('POST /v1/harness/purchases', x.wish('b'));
@@ -92,8 +103,8 @@ test('a new token between two equal requests: one purchase, one hire, one paymen
   const waits = await x.does('POST /v1/harness/purchases', x.wish('b'));
   x.registry.revoke(x.harness.id);
   assert.equal((await x.call('GET /v1/harness/about')).status, 401);
-  const { status, code } = await x.owner(`POST /v1/owner/approvals/${waits.id}/approve`);
-  assert.deepEqual([status, code], [409, 'harness_revoked']);
+  const { status, code, body } = await x.owner(`POST /v1/owner/approvals/${waits.id}/approve`);
+  assert.deepEqual([status, code, body.cause], [409, 'wrong_state', 'harness_revoked']);
   assert.deepEqual(spent(x), [1, 1]);
 });
 
@@ -132,7 +143,6 @@ test('taken back before it is paid, it is over, and the rule has its sum for the
 
 test('the owner\'s command, the terminal and the web page show what is bought, and raise what it may cost', async (t) => {
   const { runPurchasesCommand } = require('../src/door/command');
-  const { runApprovalsCommand } = require('../src/harness-approvals');
   const x = await createDoorScene(t, { rules: [], takesOrders: false });
   x.listing = { warning: [{ kind: 'refund_open', text: 'This seller owes a refund.' }] };
   await x.open();
@@ -156,7 +166,7 @@ test('the owner\'s command, the terminal and the web page show what is bought, a
   await assert.rejects(run(runPurchasesCommand, 'raise', [id], { maxTotal: '3' }), /already/);
   await assert.rejects(run(runPurchasesCommand, 'show', ['pur_1']), /Name the purchase/);
   await x.until(async () => (await x.get(id)).jobId, () => 'it was never ordered');
-  assert.match((await run(runPurchasesCommand, 'cancel', [id])).text, /over, cancelled/);
+  assert.match((await run(runPurchasesCommand, 'cancel', [id])).text, /over, owner_cancelled/);
   assert.match((await run(runPurchasesCommand, 'list')).text, /No purchase is open/);
 });
 

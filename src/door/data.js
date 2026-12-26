@@ -43,7 +43,7 @@ const ORDER_LATER = ['ORDER_OPEN_ALREADY', 'TOO_MANY_UNPAID_SALES'];
 const PAY_OVER = ['PAY_TOO_LATE', 'PAY_DECLINED'];
 
 /** @param {object} o - as createWork's; also `files` (files.js), `wake(id)` (run.js), and in `tools` `openInTurn`: one after the other, because each may take half a gigabyte of memory */
-function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.now }) {
+function createData({ tools, book, move, files, paymentOnFile, wake, isStuck = () => false, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const throws = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -120,7 +120,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const known = Boolean(is.jobId ?? p.jobId);
     switch (is.code) {
       case 'ORDER_WAITS': return waits(p, { ...at, state: 'placed', reason: null, cause: null }, at.jobId ? SOON_MS : undefined); // their answer is news
-      case 'DATA_READY': case 'PAYMENT_BEGUN': return pay(move(p.id, { ...at, state: 'paying', reason: null, cause: null }));
+      case 'DATA_READY': case 'PAYMENT_BEGUN': return pay(move(p.id, { ...at, ...(p.reason === 'payment_unknown' ? {} : { state: 'paying', reason: null, cause: null }) }));
       case 'ALREADY_PAID': move(p.id, { ...at, ...paidNow(p) }); return {};
       case 'PAYMENT_MISSING': return waits(p, { ...at, state: 'needs_owner', reason: 'payment_unknown', cause: is.code }, OWNER_AGAIN_MS);
       case 'SELLER_DECLINED': case 'SELLER_DIDNT_ANSWER': move(p.id, { ...at, ...over('refused', reasonOf(is), orderOf(p)?.over?.reason) }); return {};
@@ -131,8 +131,8 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (is.retryable || (!known && is.step === 'keyed')) return waits(p, { ...at, cause: is.code }, AGAIN_MS);
     if (ORDER_LATER.includes(is.code)) return waits(p, { cause: is.code }, OWNER_AGAIN_MS);
     if (known || is.code === 'PURCHASE_FILE_DAMAGED') return waits(p, { ...at, state: 'needs_owner', reason, cause: is.code }, OWNER_AGAIN_MS);
-    // Nothing is ordered, and it isn't any more what somebody said yes to: it is judged anew.
-    if (reason === 'price_changed' || is.code === 'DATASET_EDITION_CHANGED') return waits(p, { begun: false, judgedAt: 0 }, 1000);
+    // Nothing is ordered, and it isn't any more what somebody said yes to: it is judged anew, each time after a longer wait.
+    if (reason === 'price_changed' || is.code === 'DATASET_EDITION_CHANGED') return waits(p, { begun: false, judgedAt: 0, rounds: (p.rounds ?? 0) + 1 }, Math.min(1000 * 2 ** (p.rounds ?? 0), OWNER_AGAIN_MS));
     move(p.id, over('refused', reason, is.code));
     return {};
   }
@@ -142,8 +142,8 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const is = await runPay({ tools, buyerAgentId: p.buyerAgent, jobId: p.jobId, options: { yes: true }, isOnce: true, ...quiet });
     if (is.ok) { move(p.id, paidNow(p, is.txid)); return {}; }
     const reason = reasonOf(is);
-    if (reason === 'limit_of_the_hour') return waits(p, { reason, cause: is.code }, HOUR_AGAIN_MS);
-    if (is.retryable) return waits(p, { reason: null, cause: is.code }, AGAIN_MS);
+    if (reason === 'limit_of_the_hour') return waits(p, { state: 'paying', reason, cause: is.code }, HOUR_AGAIN_MS);
+    if (is.retryable) return waits(p, { ...((is.txid || reason === 'payment_unknown') && isStuck(p) ? { state: 'needs_owner', reason: 'payment_unknown' } : { state: 'paying', reason: null }), cause: is.code }, AGAIN_MS);
     if (PAY_OVER.includes(is.code)) {
       const { txid } = is; // it came too late, and is owed back
       move(p.id, { ...over('ended', reason === 'error' ? 'expired_unpaid' : reason, is.code), ...(txid ? { paid: paidNow(p, txid).paid, spent: p.offer.total } : {}) });
@@ -153,7 +153,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
   }
 
   async function cancel(p) {
-    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(sent?.txid ? { paid: paidNow(p, sent.txid).paid, spent: p.offer.total } : {}) }); return {}; };
+    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled, p.cancelled === 'not_ordered' ? p.cause : null), ...(sent?.txid ? { paid: paidNow(p, sent.txid).paid, spent: p.offer.total } : {}) }); return {}; };
     if (!p.begun) return end();
     const state = orderOf(p);
     if (!state || state.step === 'priced') return end();
@@ -199,7 +199,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const cause = is.code;
     if (cause === 'DATA_WRONG') { move(p.id, { ...at, files: [], delivery: { key: `delivery-${round}`, round }, comesAgain: false, state: 'delivered', reason: 'data_wrong', cause: state?.wrong?.[0] ?? cause, todo: 'follow' }); return {}; }
     if (cause === 'NOTHING_NEW') return waits(p, { comesAgain: false, todo: 'follow' }, AGAIN_MS);
-    if (cause === 'DATA_NOT_PAID') return { again: AGAIN_MS }; // Junction41 doesn't have the confirmation yet
+    if (cause === 'DATA_NOT_PAID') return waits(p, { cause }, AGAIN_MS); // Junction41 doesn't have the confirmation yet
     if (is.retryable) throw Object.assign(new Error(is.message), { code: cause }); // tried again, later each time
     return waits(p, { ...at, state: 'needs_owner', reason: reasonOf(is), cause }, OWNER_AGAIN_MS);
   }
@@ -220,8 +220,8 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
       case 'completed': move(p.id, over('completed', null)); break;
       case 'resolved': move(p.id, over('ended', 'refunded')); break;
       case 'resolved_rejected': move(p.id, over('ended', p.withdrawn ? 'dispute_withdrawn' : 'dispute_rejected')); break;
-      case 'defaulted': move(p.id, { state: 'disputed', reason: 'refund_waits', wrong: isWrong }); break; // the right data didn't come: they owe it back
-      case 'disputed': case 'rework': move(p.id, { state: 'disputed', reason: sale?.disputeAnswer?.action === 'refund' ? 'refund_waits' : null, wrong: isWrong }); break;
+      case 'defaulted': case 'attach_failed': move(p.id, { state: 'disputed', reason: 'refund_waits', wrong: isWrong, lateSince: p.lateSince ?? new Date(now()).toISOString() }); break; // the right data didn't come: they owe it back
+      case 'disputed': case 'rework': move(p.id, { state: 'disputed', reason: sale?.disputeAnswer?.action === 'refund' ? 'refund_waits' : null, wrong: isWrong, lateSince: null }); break;
       case 'failed': return waits(p, { state: 'needs_owner', reason: 'payment_unknown', cause: 'PAYMENT_MISSING' }, OWNER_AGAIN_MS);
       case 'cancelled': move(p.id, over('ended', 'expired_unpaid')); break;
       default: move(p.id, { state: 'delivered', reason: isWrong ? 'data_wrong' : null, ...(isWrong ? {} : { cause: null }), reviewUntil: sale?.partsExpireAt ?? p.reviewUntil }); break;

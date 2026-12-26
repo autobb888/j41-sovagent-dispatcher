@@ -19,7 +19,7 @@ const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
 const { fateOf } = require('../sealed-hires/junction41');
-const { HIRE_OVER, callError, reasonOf } = require('./codes');
+const { callError, reasonOf } = require('./codes');
 const { bothRead, handsOn } = require('./hands');
 const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
 const { termsOf } = require('./terms');
@@ -44,8 +44,9 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {(purchase: object, delivery: object, hire: object) => Promise<object|null>} o.saveFiles
  * @param {(purchase: object, hire: object) => Promise<void>} o.tellMessage
  * @param {{back: (purchase: object) => void}} o.takeMore - the day's sum of the rule that a further payment was counted in
+ * @param {(purchase: object) => boolean} o.isStuck - its step hasn't got on for a while
  */
-function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessage, takeMore, now = Date.now }) {
+function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: p.kind === 'agent' && p.offer.sealed } });
@@ -102,7 +103,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     if (code === 'PAY_PENDING') { move(p.id, { ...at, state: 'paying', reason: null, cause: code }); return { again: WALLET_AGAIN_MS }; }
     // Whether there is a hire isn't known: the same number finds it.
     if (out.retryable || (!has && out.ordered === 'unknown') || reason === 'payment_unknown' || out.txid) {
-      move(p.id, { ...at, ...(has ? { state: out.txid ? 'paying' : p.state } : {}), cause: code });
+      move(p.id, { ...at, ...(has ? unsure(p, out, reason) ?? { state: out.txid ? 'paying' : p.state } : {}), cause: code });
       return { again: out.retryable || has ? WALLET_AGAIN_MS : OWNER_AGAIN_MS };
     }
     if (!has) {
@@ -114,6 +115,9 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     move(p.id, { ...at, state: 'needs_owner', reason, cause: code });
     return { again: OWNER_AGAIN_MS };
   }
+
+  /** Nobody could say for a while whether a payment left, or Junction41 doesn't take it: that is the owner's to look into. */
+  const unsure = (p, out, reason) => ((out.txid || reason === 'payment_unknown') && isStuck(p) ? { state: 'needs_owner', reason: 'payment_unknown' } : null);
 
   const numberOf = (p) => `door-${p.id}`;
   /** It is written down before an order leaves (hire-requests.js). */
@@ -142,7 +146,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
 
   /** The program or the owner takes it back. Money that went out before that isn't taken back: then it goes on as bought. */
   async function cancel(p) {
-    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(sent?.txid ? asPaid(p, sent.txid) : {}) }); return {}; };
+    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(p.cancelled === 'not_ordered' ? { cause: p.cause } : {}), ...(sent?.txid ? asPaid(p, sent.txid) : {}) }); return {}; };
     if (!p.jobId) {
       if (!mayBeOut(p)) return end();
       const { jobId, ordered, retryable } = await order(p, false); // finds the hire that was ordered
@@ -189,7 +193,8 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       case 'cancelled': return p.cancelled ? over('ended', p.cancelled) : is.isTaken || p.paid.length ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
       case 'resolved': return over('ended', 'refunded');
       case 'resolved_rejected': return over('ended', p.withdrawn ? 'dispute_withdrawn' : 'dispute_rejected');
-      case 'failed': case 'attach_failed': case 'defaulted': return over('ended', 'failed');
+      case 'failed': return over('ended', 'failed');
+      case 'attach_failed': case 'defaulted': return { state: 'disputed', reason: 'refund_waits', cause: null, asks: [], lateSince: p.lateSince ?? new Date(now()).toISOString() }; // they owe it back
       case 'disputed': {
         const { action, cost, code } = is.dispute ?? {};
         if (action !== 'rework' || code || p.declined?.includes('rework')) return { state: 'disputed', reason: action === 'refund' && !code ? 'refund_waits' : null, cause: code ?? null, asks: [] };
@@ -207,7 +212,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     const hire = await hands(p);
     const is = await hire.look();
     if (is.status === 'requested') return {};
-    let next = { ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard };
+    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard };
     let again;
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
       if (is.delivery.code) {
@@ -241,6 +246,8 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     if (!extensionId) {
       const may = await payMore({ what: 'extension', isOnlyAsked: true, hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount });
       if (!may.ok) return paidMore(p, may, 'more');
+      const asked = await hire.costOf(askId);
+      if (asked !== null && asked !== amount) return leftOut(p); // they changed it since
       if (hire.known && !before) { move(p.id, { more: { ...p.more, before: await hire.known() } }); return { again: 0 }; }
       let agreed;
       try { agreed = await hire.agree(askId, { before }); } catch (e) { if (isAway(e) || !e.code) throw e; return leftOut(p); }
@@ -280,7 +287,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     const reason = reasonOf(out);
     if (out.code === 'EXTEND_REJECTED' || out.code === 'EXTEND_NOT_OPEN') return leftOut(p);
     if (reason === 'limit_of_the_hour') { move(p.id, { state: 'paying', reason, cause: out.code }); return { again: HOUR_AGAIN_MS }; }
-    if (out.retryable || out.txid || out.code === 'PAY_PENDING') { move(p.id, { state: 'paying', reason: null, cause: out.code }); return { again: WALLET_AGAIN_MS }; }
+    if (out.retryable || out.txid || out.code === 'PAY_PENDING') { move(p.id, { ...(unsure(p, out, reason) ?? { state: 'paying', reason: null }), cause: out.code }); return { again: WALLET_AGAIN_MS }; }
     move(p.id, { state: 'needs_owner', reason, cause: out.code });
     return { again: OWNER_AGAIN_MS };
   }

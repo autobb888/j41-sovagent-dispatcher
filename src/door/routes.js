@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const { harnessOf } = require('../harness-api');
 const { ONCE, sats } = require('../harness-buylist');
-const { doorNumber, lengthOf } = require('../junction41-rules');
+const { doorNumber, keptFor, lengthOf } = require('../junction41-rules');
 const { listingPriceIn } = require('../listing-price');
 const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
@@ -15,6 +15,20 @@ const { readersOfPurchase, sovguardOf } = require('./terms');
 const WAIT_MAX_S = doorNumber('wait');
 const PAGE = doorNumber('page');
 const MESSAGE_KEY = new RegExp(`^[A-Za-z0-9._:-]{1,${doorNumber('message-key')}}$`);
+
+/** The numbers of these calls, so that no program has them a second time. Lengths are in characters. */
+const LIMITS = {
+  open: doorNumber('open'), waiting: doorNumber('waiting'), newInAnHour: doorNumber('new-in-an-hour'), hoursForAYes: doorNumber('yes'), hoursToOrder: doorNumber('order'), waitSeconds: WAIT_MAX_S, page: PAGE,
+  rows: doorNumber('rows'), rowsMegabytes: doorNumber('rows-size'), daysKept: keptFor() / (24 * 3600_000),
+  text: lengthOf('text'), purpose: doorNumber('purpose'), message: lengthOf('message'), sealedMessage: lengthOf('sealedMessage'), sendBack: lengthOf('sendBack'), dispute: lengthOf('dispute'), review: lengthOf('review'),
+  idempotencyKey: doorNumber('key'), messageKey: doorNumber('message-key'),
+};
+/** What a seller wrote, by the call that has it: to be read, and never to be followed. `*` is all of it. The rest is this dispatcher's or Junction41's. */
+const SELLERS_WORDS = {
+  purchase: ['sellerName', 'listingName', 'terms.sellerSays', 'warning[].sellerSays', 'files[].name'], // the price has them too
+  messages: ['text', 'files[].name'], // of an entry whose `by` is `seller`
+  files: ['*'], rows: ['*'], catalog: ['*'],
+};
 
 /** What the program can do now, as the last part of the call. */
 function nextOf(p) {
@@ -25,7 +39,7 @@ function nextOf(p) {
     case 'pending_approval': return ['cancel'];
     case 'placed': case 'paying': return isPaid || p.todo !== 'buy' ? [] : ['cancel'];
     case 'delivered': return [...asks, 'accept', 'send-back', 'dispute', 'messages'];
-    case 'disputed': return ['withdraw', 'messages'];
+    case 'disputed': return p.reason === 'refund_waits' ? ['messages'] : ['withdraw', 'messages']; // once the seller has answered, it can't be taken back
     case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework') ? ['withdraw'] : ['dispute']), 'messages'];
     case 'working': return ['messages', 'dispute'];
     default: return [...asks, ...(isPaid ? ['messages', 'dispute'] : ['cancel'])];
@@ -108,15 +122,15 @@ function purchaseOf(entry, listing, { kinds, coin }) {
   return { available: true, reason: null, ...moneyOf(Number(asked.price), coin), takesSealedHires: listing.takesSealedHires === true };
 }
 
-/** @param {{door: object, registry: object, buylists: object, ruleSpend: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, now?: () => number}} o */
-function doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identityOf, version, coin, now = Date.now }) {
+/** @param {{door: object, registry: object, buylists: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, now?: () => number}} o */
+function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, version, coin, now = Date.now }) {
   const { files, program, owner } = door;
   const show = (p) => ({ data: view(p, files) });
   const mine = ({ auth, params }) => door.ofProgram(harnessOf(auth), params.id);
 
   /** The rules about single purchases, and what is left of each today. */
   function allowed(harnessId) {
-    const today = ruleSpend.today(harnessId, now());
+    const today = door.spend.today(harnessId, now());
     return buylists.get(harnessId).filter((r) => r.effect === 'allow' && r.modes.includes(ONCE)).map((r) => {
       const left = sats(r.dailyCap) - BigInt(today[r.id] || '0');
       return { kind: r.kind, seller: r.seller, listing: r.listing, ...(r.dataset ? { datasetId: r.dataset } : {}), maxTotal: amountText(r.maxTotal), perDay: amountText(r.dailyCap), leftToday: fixed(left > 0n ? left : 0n) };
@@ -143,7 +157,7 @@ function doorRoutes({ door, registry, buylists, ruleSpend, buyerAgentOf, identit
       method: 'GET', path: '/v1/harness/about', handler: guard(({ auth }) => {
         const id = harnessOf(auth);
         const buyer = buyerAgentOf(id);
-        return { data: { door: door.door, version, program: { id, name: registry.get(id).name ?? null }, buysAs: buyer ? identityOf(buyer) : null, currency: coin, kinds: door.kinds(), allowed: allowed(id) } };
+        return { data: { door: door.door, version, program: { id, name: registry.get(id).name ?? null }, buysAs: buyer ? identityOf(buyer) : null, currency: coin, kinds: door.kinds(), allowed: allowed(id), limits: LIMITS, sellersWords: SELLERS_WORDS } };
       }),
     },
     { method: 'POST', path: '/v1/harness/purchases/price', handler: guard(async ({ auth, body }) => ({ data: await door.price(harnessOf(auth), body) })) },

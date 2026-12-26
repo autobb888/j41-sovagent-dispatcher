@@ -52,11 +52,15 @@ function createFiles({ book, now = Date.now }) {
       fs.closeSync(fd);
       throw callError('not_found', 'This file isn\'t as it came any more');
     },
-    /** What is over for 90 days: files and texts go, the rest stays. `forget` takes away what lies elsewhere. */
+    /**
+     * What is over for 90 days: its files and texts go, and all of it where it was never ordered. Of an order the rest stays, so that its
+     * key never buys a second time. `forget` takes away what lies elsewhere.
+     */
     sweep(forget = () => {}) {
       for (const p of book.list((x) => isOver(x.state) && !x.textsRemovedAt && now() - Date.parse(x.endedAt) >= KEEP_MS)) {
         forget(p);
         fs.rmSync(book.filesOf(p.id), { recursive: true, force: true });
+        if (!p.begun) { book.remove(p.id); continue; }
         book.change(p.id, { text: null, purpose: null, question: null, files: [], textsRemovedAt: new Date(now()).toISOString() });
       }
     },

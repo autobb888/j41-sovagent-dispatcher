@@ -38,12 +38,14 @@ async function runPurchasesCommand(action = 'list', args = [], o = {}, io = cons
   };
   switch (action) {
     case 'list': {
-      const all = await (o.all ? controlCall('GET', '/v1/owner/purchases', null, opts) : controlCall('GET', '/v1/owner/purchases?state=open', null, opts));
-      if (o.json) io.log(JSON.stringify(all, null, 2));
+      const at = o.next === undefined ? '' : `cursor=${encodeURIComponent(o.next)}`;
+      const { data: all, next, unreadable } = await (o.all ? controlCall('GET', `/v1/owner/purchases?${at}`, null, { ...opts, whole: true }) : controlCall('GET', `/v1/owner/purchases?state=open&${at}`, null, { ...opts, whole: true }));
+      if (o.json) io.log(JSON.stringify({ items: all, next, unreadable }, null, 2));
       if (!all.length) say(o.all ? 'No program has bought anything.' : 'No purchase is open. `j41-dispatcher purchases list --all` shows those that are over.');
       for (const p of all) say(lineOf(p));
-      if (all.length === 50) say('These are the newest 50, and there may be more.');
-      return all;
+      if (next) say(`There are more: j41-dispatcher purchases list${o.all ? ' --all' : ''} --next ${next}`);
+      for (const file of unreadable) say(`The file of a purchase can't be read, and it stands still until you put it back from a copy: ${u(file, 300)}`);
+      return { items: all, next, unreadable };
     }
     case 'show': return one(await controlCall('GET', `/v1/owner/purchases/${named()}`, null, opts));
     case 'cancel': return one(await controlCall('POST', `/v1/owner/purchases/${named()}/cancel`, {}, opts));

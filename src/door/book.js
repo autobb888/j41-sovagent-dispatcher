@@ -77,6 +77,13 @@ function createBook({ dir, now = Date.now, log = () => {} }) {
       keep(next);
       return next;
     },
+    /** One that is over for long, and bought nothing: its number can be used again. */
+    remove(id) {
+      fs.rmSync(fileOf(id), { force: true });
+      flushFolder(folder);
+      all.delete(id);
+      for (const tell of waiting.get(id) ?? []) tell();
+    },
     /** Resolves once the purchase has a later version than `since`, or after `ms`. */
     whenLater: (id, since, ms) => new Promise((resolve) => {
       if (!(all.get(id)?.version <= since) || !(ms > 0)) { resolve(); return; }

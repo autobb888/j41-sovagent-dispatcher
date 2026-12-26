@@ -455,7 +455,8 @@ function ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpen
         // The owner's own top-up counts on the harness's day under `_owner`, never against a rule's cap.
         const c = fleet.listContracts().find((x) => x.nonce === params.id || x.id === params.id);
         const req = c && approvals.forContract(c.nonce);
-        if (req && r && r.amount) ruleSpend.add(req.harnessId, '_owner', amount(sats(String(r.amount)) + sats(String(r.fee || feeOf(r.amount)))), now());
+        // It is paid already, and `_owner` limits nothing: a file that can't be read is said, and doesn't undo the answer.
+        try { if (req && r && r.amount) ruleSpend.add(req.harnessId, '_owner', amount(sats(String(r.amount)) + sats(String(r.fee || feeOf(r.amount)))), now()); } catch (e) { console.error(`[harness] ${e.message}`); }
         return { status: 200, body: { data: r } };
       }),
     },

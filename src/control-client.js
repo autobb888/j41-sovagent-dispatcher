@@ -52,10 +52,10 @@ function assertControlListenerOurs(port, host, { procNetTcp = defaultProcNetTcp,
 }
 
 /**
- * One call. Resolves the answer's `data`; rejects with `<status>: <error>` on a 4xx/5xx, or with a "not running"
+ * One call. Resolves the answer's `data`, or all of the answer with `whole` (a list that has more than its entries); rejects with `<status>: <error>` on a 4xx/5xx, or with a "not running"
  * message when nothing answers on the port.
  */
-function controlCall(method, p, body = null, { port = 9843, token = null, host = '127.0.0.1', procNetTcp, uid, platform } = {}) {
+function controlCall(method, p, body = null, { port = 9843, token = null, host = '127.0.0.1', whole = false, procNetTcp, uid, platform } = {}) {
   try { assertControlListenerOurs(port, host, { ...(procNetTcp ? { procNetTcp } : {}), ...(uid !== undefined ? { uid } : {}), ...(platform ? { platform } : {}) }); } catch (e) { return Promise.reject(e); }
   const tok = token || fs.readFileSync(TOKEN_FILE(), 'utf8').trim();
   return new Promise((resolve, reject) => {
@@ -71,7 +71,7 @@ function controlCall(method, p, body = null, { port = 9843, token = null, host =
         let j = null;
         try { j = s ? JSON.parse(s) : null; } catch { /* below */ }
         if (rs.statusCode >= 400) reject(Object.assign(new Error(`${rs.statusCode}: ${(j && j.error) || s}`), { status: rs.statusCode, code: j && j.code }));
-        else resolve(j && j.data !== undefined ? j.data : j);
+        else resolve(j && j.data !== undefined && !whole ? j.data : j);
       });
     });
     rq.on('error', (e) => reject(new Error(`The dispatcher is not answering on ${host}:${port} (${e.code || e.message}): is it running?`)));
