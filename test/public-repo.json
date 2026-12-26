@@ -1,0 +1,35 @@
+{
+  "packagesFromGithub": [
+    "https://codeload.github.com/VerusCoin/BitGoJS/tar.gz/5e82f4fda2975ca1af7f2b01590093b4a1439dc9",
+    "git+https://github.com/VerusCoin/bitcoin-ops#a5f8f56e658301bc39881d41740b3a0010530efd",
+    "https://github.com/VerusCoin/blake2b#578dc12b7b68a3ce76d1e1add1402b28a5890a6b",
+    "git+https://github.com/VerusCoin/verus-typescript-primitives.git#30c951804228a285546a45457be57ead39d90888",
+    "https://codeload.github.com/VerusCoin/verus-typescript-primitives/tar.gz/27e6c076def4416c20a568e31e4c406b10612807"
+  ],
+  "unknownNamesInTests": {
+    "test/auth-backoff.test.js": 1,
+    "test/dataset-filter.test.js": 1,
+    "test/effective-agent-status.test.js": 2,
+    "test/fixtures/backend-wire.js": 21,
+    "test/fixtures/make-ed25519-vectors.js": 1,
+    "test/fixtures/make-sale-hire-vectors.js": 1,
+    "test/helpers/buyer-world.js": 2,
+    "test/helpers/j41-rules.js": 3,
+    "test/helpers/onboarding-j41.js": 2,
+    "test/helpers/sale-world.js": 10,
+    "test/helpers/sealed-j41-buyer.js": 2,
+    "test/helpers/sealed-j41-shown.js": 1,
+    "test/helpers/sealed-j41-steps.js": 2,
+    "test/helpers/sealed-j41.js": 4,
+    "test/inbox-batch-dispatch.test.js": 1,
+    "test/inbox-recovery.test.js": 4,
+    "test/mainnet-guard.test.js": 1,
+    "test/payment-list-lock.test.js": 1,
+    "test/payment-minors-4b.test.js": 5,
+    "test/payment-signal.test.js": 5,
+    "test/rework-payment.test.js": 1,
+    "test/session-length.test.js": 1,
+    "test/whole/phone.js": 2,
+    "test/wiring/lib/fj41.js": 4
+  }
+}

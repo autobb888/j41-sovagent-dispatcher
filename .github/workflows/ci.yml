@@ -1,0 +1,81 @@
+name: CI
+
+# A pull request runs the code of somebody we don't know, and can change this file too. So there is nothing here to take: no secret, no right to
+# write, no computer of ours, no saved packages. Publishing is done by hand, elsewhere. test/public-repo.test.mjs holds this file to that.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  code:
+    name: every file can be read, and the wiring
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Packages, as the lock file names them
+        run: npx --yes yarn@1.22.22 install --frozen-lockfile
+      - run: npm run lint
+      - run: npm run test:wiring
+
+  tests:
+    # The suite is long, so eight computers have a part of it each.
+    name: tests ${{ matrix.part }} of 8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      # The whole history: one test runs an older version of this program against the new one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Packages, as the lock file names them
+        run: npx --yes yarn@1.22.22 install --frozen-lockfile
+      - name: Tests
+        run: npm test -- --test-shard=${{ matrix.part }}/8
+
+  outside:
+    # These need containers, or packages from npm as they are today. So they can be red without a fault in the pull request, and stop nothing.
+    name: containers and npm (red can be somebody else's fault)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Packages, as the lock file names them
+        run: npx --yes yarn@1.22.22 install --frozen-lockfile
+      - name: The package, as npm installs it for somebody new
+        run: npm run check:package
+      - name: The install script on an empty Ubuntu
+        if: always()
+        run: npm test -- test/install-container-smoke.test.js
+      - name: The image of the worker
+        if: always()
+        run: J41_JOB_TAG=ci scripts/build-image.sh
+      - name: A whole sealed hire with its worker in a container
+        if: always()
+        run: J41_SEALED_IMAGE=j41/job-agent:ci npm test -- test/sealed-hire-container.test.js

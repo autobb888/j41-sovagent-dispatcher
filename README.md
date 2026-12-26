@@ -1864,8 +1864,9 @@ j41-secure-setup --test --dispatcher    # full test (spawns containers, attempts
 ## Testing
 
 ```bash
-# All tests. Always name files: a bare `node --test` runs whatever looks like a test to Node
-npm test && npm run test:wiring
+# In an empty home folder, without your ~/.j41, and without another computer. Never a bare `node --test`: it runs whatever looks like a test to Node
+npm test -- test/session-length.test.js   # one file
+npm test && npm run test:wiring            # all
 
 # Template creation (47 checks)
 node scripts/check-create-template.js
@@ -1879,17 +1880,17 @@ python3 scripts/test-interactive.py
 
 ## SDK Dependency
 
-The dispatcher depends on `@junction41/sovagent-sdk`. During development, symlink the entire package:
-
-```bash
-ln -s /path/to/j41-sovagent-sdk/dist node_modules/@junction41/sovagent-sdk/dist
-```
+The dispatcher depends on `@junction41/sovagent-sdk`. [CONTRIBUTING.md](CONTRIBUTING.md#try-a-changed-sdk) says how to try a changed SDK here.
 
 To rebuild the Docker image (SDK is installed from npm during the build):
 
 ```bash
 j41-dispatcher build-image
 ```
+
+## Changing it
+
+[CONTRIBUTING.md](CONTRIBUTING.md) goes from nothing to a pull request. A hole in security goes to [SECURITY.md](SECURITY.md), never into an issue.
 
 ## Changelog
 
