@@ -103,6 +103,8 @@ test('only our page on that website can frame the chat, and it loads nothing fro
 test('who may frame it follows the settings, and nothing slips into the header', async (t) => {
   const own = await dispatcher(t, { config: () => ({ ...require('../src/config-loader').loadDispatcherConfig(), site: { embed_origin: 'https://frames.example', answers_at_once: 4 } }) });
   assert.match((await own.call('GET', `/j41/site/${SHOP}/chat`)).headers['content-security-policy'], /frame-ancestors https:\/\/frames\.example https:\/\/shop\.example$/);
+  const named = await dispatcher(t, { sites: { [SHOP]: { ...ON, frame: 'https://named.example' } } });
+  assert.match((await named.call('GET', `/j41/site/${SHOP}/chat`)).headers['content-security-policy'], /frame-ancestors https:\/\/named\.example https:\/\/shop\.example$/);
   for (const origin of ['https://*.example', 'https://shop.example https://evil.example', 'https://shop.example; script-src *', 'http://shop.example', 'https://shop.example/a', "'self'", '*', 'null', 7, undefined]) {
     const { call, said } = await dispatcher(t, { sites: { [SHOP]: { ...ON, origin } } });
     assert.equal((await call('GET', `/j41/site/${SHOP}/chat`)).status, 404, String(origin));

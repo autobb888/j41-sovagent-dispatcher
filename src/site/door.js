@@ -155,7 +155,7 @@ function createSiteDoor({
     const lacks = lacksModel(settings, cfg);
     if (lacks) return off(`${agent.id} has ${lacks}`);
     if (!llm) return off(`${agent.id} answers with a program of its own, and this chat needs a model`);
-    const embed = originOf(cfg.site.embed_origin || new URL(cfg.platform.api_url).origin);
+    const embed = originOf(cfg.site.embed_origin || site.frame || new URL(cfg.platform.api_url).origin);
     if (!embed) return off('embed_origin under [site] in config.toml isn\'t an address like https://api.junction41.io');
     said.delete(`off ${placement}`);
     const packs = listings.length === 1 && readPacks(listings[0], coin).ok ? listings[0].packs ?? [] : [];

@@ -14,7 +14,7 @@ test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 const DIR = path.join(HOME, '.j41', 'dispatcher');
 fs.mkdirSync(path.join(DIR, 'agents', 'agent-1'), { recursive: true });
 
-const { handleWebhookEvent, packOrdersOf } = require('../src/cli.js');
+const { handleWebhookEvent, loadAgentCapabilities, packOrdersOf, rereadListings } = require('../src/cli.js');
 const { textAdditions } = require('../src/onchain-listing');
 const { READS } = require('../src/app-id');
 const { keyOf } = require('./helpers/key-of');
@@ -83,4 +83,26 @@ test('a server that doesn\'t say that it sells packs is asked for none, and each
   await hear('order.signature_needed', code);
   assert.deepEqual([w.calls, w.j41.orders.get(code).state], [[], 'unsigned']);
   assert.ok(READS.includes('orders-1'));
+});
+
+test('the chat knows the packs of a listing from its VerusID, reads them again while it runs, and keeps what it knew where that fails', async (t) => {
+  for (const offer of [null, OFFER]) {
+    const { state, agentInfo } = await dispatcher(t, { offer });
+    const { client } = state._testAgentSession;
+    client.getAgentServices = async () => ({ data: [{ id: 'row-1', name: LISTING, serviceType: 'agent' }, { id: 'row-2', name: 'Pears', serviceType: 'agent' }] });
+    const packs = () => state.capabilities.get('agent-1').services.map((s) => s.packs);
+    await loadAgentCapabilities(state, agentInfo);
+    assert.deepEqual(packs(), [[PACK], undefined]);
+    const raw = client.getIdentityRaw;
+    client.getIdentityRaw = async () => { throw new Error('away'); };
+    await rereadListings(state, agentInfo);
+    assert.deepEqual(packs(), [[PACK], undefined]);
+    client.getIdentityRaw = raw;
+    client.getAgentServices = async () => { throw new Error('away'); };
+    await rereadListings(state, agentInfo);
+    assert.deepEqual(packs(), [[PACK], undefined]);
+    client.getAgentServices = async () => ({ data: [{ id: 'row-1', name: LISTING, serviceType: 'agent', sovguard: true }] });
+    await rereadListings(state, agentInfo);
+    assert.deepEqual(state.capabilities.get('agent-1').services.map((s) => s.sovguard), [true]);
+  }
 });
