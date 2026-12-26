@@ -179,7 +179,7 @@ const {
 } = require('./job-lifetime.js');
 const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
-const { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys } = require('./keys-migrate.js');
+const { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, removeLeftKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
 const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
@@ -1541,6 +1541,7 @@ program
   .description('Ephemeral job container orchestrator for J41')
   .version(require('../package.json').version)
   .hook('preAction', (_program, command) => {
+    removeLeftKeys(AGENTS_DIR);
     const isJob = command.registeredArguments.map((a) => /^(?:job-?id|txid)$/i.test(a.name()));
     command.processedArgs = command.processedArgs.map((typed, i) => (isJob[i] ? oneSpelling(typed) : typed));
   });

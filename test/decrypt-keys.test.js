@@ -294,6 +294,62 @@ test('killed around every write, the next run goes on', async (t) => {
   }));
 });
 
+test('killed while it writes a readable key: the next command takes that file away, whatever it is, and none where it may be the only one', async (t) => {
+  const kill = `--require=${path.join(__dirname, 'fixtures', 'buyer-kill.js')}`;
+  const w = await locked(t);
+  const ref = 'c'.repeat(64);
+  keystore.unlock(PASS, w.master);
+  w.hire(ref);
+  keystore.lock();
+  const lying = () => fs.readdirSync(w.dir).filter((f) => f.startsWith('plain-master-key.json.tmp.'));
+  const dies = async () => {
+    const r = await w.run({ NODE_OPTIONS: kill, KILL_AT: 'write 1 before', KILL_FILES: 'plain-master-key\\.json$' });
+    assert.deepEqual([r.signal, lying().length, fs.existsSync(w.plainKey)], ['SIGKILL', 1, false], r.text);
+  };
+  await dies();
+  const [name] = lying();
+  const next = await w.run({}, ['providers']);
+  assert.deepEqual([next.code, lying()], [0, []], next.text);
+  assert.ok(next.text.includes(name) && /A stopped command had left the key of this computer readable/.test(next.text), next.text);
+  assert.doesNotMatch((await w.run({}, ['providers'])).text, /had left/);
+  keystore.unlock(PASS, w.master);
+  w.opens();
+  w.opensHire(ref);
+  keystore.lock();
+
+  // Another program works on the key just now: what lies there may be its own.
+  await dies();
+  const lock = path.join(w.dir, 'master-key.lock');
+  const token = require('../src/file-lock').acquireFileLockSync(lock);
+  const busy = await w.run({}, ['providers']);
+  assert.deepEqual([busy.code, lying().length], [0, 1], busy.text);
+  require('../src/file-lock').releaseFileLock(lock, token);
+  // No other file of the key is here: this one may be what opens the hires.
+  fs.renameSync(w.master, `${w.master}.away`);
+  await w.run({}, ['providers']);
+  assert.equal(lying().length, 1);
+  fs.writeFileSync(w.plainKey, '{');
+  await w.run({}, ['providers']);
+  assert.equal(lying().length, 1, 'beside one that can\'t be read neither');
+  fs.rmSync(w.plainKey);
+  fs.renameSync(`${w.master}.away`, w.master);
+  assert.equal((await w.run()).code, 0, 'and decrypt-keys itself goes on as before');
+  assert.deepEqual(lying(), []);
+  w.isPlain();
+  w.opensHire(ref);
+});
+
+test('killed while it writes one secret as plain text: encrypt-keys leaves no readable half of it', async (t) => {
+  const w = await locked(t);
+  const r = await w.run({ NODE_OPTIONS: `--require=${path.join(__dirname, 'fixtures', 'buyer-kill.js')}`, KILL_AT: 'write 2 before', KILL_FILES: '\\.json$' });
+  const halves = () => Object.keys(w.read()).filter((f) => f.endsWith('.json.tmp'));
+  assert.deepEqual([r.signal, halves().length], ['SIGKILL', 1], r.text);
+  assert.equal((await w.encrypt()).code, 0);
+  assert.deepEqual([halves(), w.lockedFiles().length], [[], w.files.length + 1]);
+  keystore.unlock(PASS, w.master);
+  w.opens();
+});
+
 /** encrypt-keys at a terminal, for a folder that was never locked. `asked`: how often it wanted the new passphrase. */
 function atTerminal(w, { env = {}, typed = PASS } = {}) {
   const { J41_NETWORK: _n, J41_KEYS_PASSPHRASE: _p, NODE_OPTIONS: _o, ...rest } = process.env;

@@ -73,6 +73,26 @@ function plainKeyFiles(agentsDir) {
   const names = ifThere(() => fs.readdirSync(path.dirname(file))) || [];
   return names.map((name) => path.join(path.dirname(file), name)).filter((at) => at === file || at.startsWith(`${file}.tmp.`));
 }
+/** What killed programs left of it, where the key itself is here too. Without that, one of them may be the only one. */
+function leftKeyFiles(agentsDir) {
+  const file = plainKeyFile(agentsDir);
+  const left = plainKeyFiles(agentsDir).filter((at) => at !== file);
+  return left.length && (fs.existsSync(path.join(path.dirname(file), 'master-key.json')) || keystore.readPlainKey(file)) ? left : []; // throws where that one can't be read
+}
+/** Each command does this first: a file with the key that a killed one left protects nothing and is needed by nobody. */
+function removeLeftKeys(agentsDir, say = console.error) {
+  try {
+    if (!leftKeyFiles(agentsDir).length) return;
+    const folder = path.dirname(plainKeyFile(agentsDir));
+    const gone = keystore.withKeyLock(folder, () => { // a program that writes one just now has this lock
+      const left = leftKeyFiles(agentsDir);
+      for (const at of left) fs.rmSync(at, { force: true });
+      if (left.length) flushFolder(folder);
+      return left;
+    });
+    for (const at of gone) say(`⚠️  A stopped command had left the key of this computer readable in ${at}. That file is deleted now. If you made a backup since, delete it there too.`);
+  } catch { /* the next command tries again, and doctor names it */ }
+}
 const isKeyIn = (file, key) => {
   try { return keystore.readPlainKey(file)?.equals(key) === true; } catch { return false; }
 };
@@ -120,6 +140,7 @@ function encryptAllKeys(agentsDir) {
   for (const at of secretFiles(agentsDir, (e) => skipped.push(e.message))) {
     try {
       const doc = plainDoc(at, lock);
+      if (fs.existsSync(at.file)) fs.rmSync(`${at.file}.tmp`, { force: true }); // a killed decrypt-keys may have left its plain text there
       if (!doc) continue;
       if (at.name) replace(at.file, JSON.stringify(doc, null, 2));
       else writeKeysFile(at.file, doc); // keystore unlocked → writes v2
@@ -214,4 +235,4 @@ function hasLocked(agentsDir, { isHireKeyHere = false, isSure = false } = {}) {
   });
 }
 
-module.exports = { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys };
+module.exports = { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, removeLeftKeys };

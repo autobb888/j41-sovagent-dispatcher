@@ -104,15 +104,18 @@ function backupCheck(identities, agentsDir, fileSystem) {
   const isPlainThere = fileSystem.existsSync(plain);
   const readable = isPlainThere && !locked && `${plain}: without it your sealed hires can't be opened, and whoever has it and this folder can read them.`;
   const keyFile = locked || readable;
-  const isGone = !locked && !hasHireKey(agentsDir, plain) && `${require('./sealed-hires/errors').SENTENCES.KEYSTORE_KEY_GONE}.`;
+  let left = []; // each command deletes these first: one is still here where it couldn't, or where it may be the only one
+  try { left = fileSystem.readdirSync(path.dirname(plain)).filter((name) => name.startsWith(`${path.basename(plain)}.tmp.`)).map((name) => path.join(path.dirname(plain), name)); } catch { /* another line says it */ }
+  const isGone = !locked && !hasHireKey(agentsDir, plain) && `${require('./sealed-hires/errors').SENTENCES.KEYSTORE_KEY_GONE}.${left.length ? ` A stopped command left one in ${left.join(', ')}: it may be that one.` : ''}`;
+  const isLying = left.length > 0 && !isGone && `a stopped command left the key of this computer readable in ${left.join(', ')}. Delete ${left.length > 1 ? 'those files' : 'that file'}.`;
   const isHalf = locked && isPlainThere && `the passphrase protects nothing of your sealed hires yet, because ${plain} is still there. Stop the dispatcher and run j41-dispatcher encrypt-keys again.`;
   const lost = idsWhere((id) => !has(id, 'seal-seed.json') && needsSecret(id));
   const missing = lost.length > 0 && `seal-seed.json is missing for ${shown(lost)}, and the data that was bought only opens with it. Put it back from a backup.`;
-  const wrong = [missing, isGone, isHalf].filter(Boolean).join(' ');
+  const wrong = [missing, isGone, isHalf, isLying].filter(Boolean).join(' ');
   if (!save && !wrong && !keyFile) return mkCheck('backup', 'Backup', 'skip', 'no files that cannot be made again');
   // Longer than mkCheck lets a line be: it cuts the messages of others, and these are ours.
   return {
-    ...mkCheck('backup', 'Backup', missing || isGone ? 'fail' : isHalf ? 'warn' : 'pass', '', isHalf ? 'j41-dispatcher encrypt-keys' : undefined),
+    ...mkCheck('backup', 'Backup', missing || isGone ? 'fail' : isHalf || isLying ? 'warn' : 'pass', '', isHalf ? 'j41-dispatcher encrypt-keys' : undefined),
     detail: [wrong, save ? save + (keyFile ? ` And ${keyFile}` : '') : keyFile && `beside keys.json, also save ${keyFile}`].filter(Boolean).join(' Then, '),
   };
 }

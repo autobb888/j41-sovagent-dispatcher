@@ -224,6 +224,19 @@ test('the key of the sealed hires: it belongs into a backup, its loss is a failu
   assert.match(both.detail, /^the passphrase protects nothing of your sealed hires yet.*encrypt-keys again\. Then, beside keys\.json/);
   fs.rmSync(plain);
   assert.equal((await backup()).status, 'pass');
+
+  // What a killed command left, where no command could take it away since.
+  const left = `${plain}.tmp.4711.0123456789ab`;
+  fs.writeFileSync(left, doc);
+  const lies = await backup();
+  assert.equal(lies.status, 'warn');
+  assert.ok(lies.detail.startsWith(`a stopped command left the key of this computer readable in ${left}. Delete that file. Then, beside keys.json`), lies.detail);
+  fs.writeFileSync(plain, doc);
+  fs.rmSync(master);
+  assert.equal((await backup()).status, 'warn', 'also beside the key that is readable anyway: it is one more to forget');
+  fs.rmSync(plain);
+  const only = await backup();
+  assert.deepEqual([only.status, /Delete that file/.test(only.detail), only.detail.includes(left)], ['fail', false, true], 'it may be the only one');
 });
 
 test('a secret that is gone while data was bought with it is a failure, and says what to do', async () => {
