@@ -25,8 +25,10 @@ const { TIP_SLACK } = require('./access-contract-keycheck');
 const { DEPTH, NODE_AWAY, coins, paidFrom } = require('./contract-refund-check');
 const { satsTo, looksUpNothing } = require('./contract-tx-check');
 const { isMissing, makeFolder, replace, ownTmp } = require('./disk-files');
+const { offerOrdered } = require('./hire-terms');
 const { partyOf, keepParty, isIAddress, lineHashOf } = require('./job-parties');
 const { payableAddresses } = require('./seller-address');
+const { orderTextOf } = require('./signed-order');
 const { amountSats } = require('./stranded-refunds');
 
 const SIDE = 'taken';
@@ -38,9 +40,9 @@ const onDay = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' 
 class Held extends Error {}
 const hold = (why) => { throw new Held(why); };
 
-/** Notes whose order this seller takes, and which one. Throws if this job was taken from somebody else, or if it can't be written: then it isn't taken. */
+/** Notes whose order this seller takes, which one, and the offer that it names (`job.terms.text`: what Junction41 shows of that). Throws if this job was taken from somebody else, or if it can't be written: then it isn't taken. */
 function keepBuyer(dir, job) {
-  if (keepParty(dir, SIDE, job.id, { who: job.buyerVerusId, amount: Number(job.amount), asked: lineHashOf(job) })) return;
+  if (keepParty(dir, SIDE, job.id, { who: job.buyerVerusId, amount: Number(job.amount), asked: lineHashOf(job), offer: offerOrdered(orderTextOf(job), job.terms?.text) })) return;
   throw new Error(`Junction41 names another buyer or another order for job ${job.id} than before, so it wasn't accepted. Tell support.`);
 }
 

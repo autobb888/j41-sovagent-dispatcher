@@ -1,0 +1,174 @@
+'use strict';
+/** What a seller owes for one hire, by the words that its buyer ordered: the share after a breakdown, and what a worker is told. */
+process.env.NODE_ENV = 'test';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hire-terms-home-')); // cli.js keeps its files under it
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { silent } = require('../src/junction41-rules');
+const { keepPolicyBefore, policyOf, shareToGive, termsOfHire } = require('../src/hire-terms');
+const { keepBuyer } = require('../src/refund-payee');
+const { partyOf } = require('../src/job-parties');
+const { textAdditions } = require('../src/onchain-listing');
+const { movedData, REVIEW } = require('./helpers/offers');
+const { newBuyer, newJob, offerFacts, NETWORK } = require('./helpers/signed-hire');
+
+const folder = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hire-terms-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
+const buyer = newBuyer();
+const OLD = { systemCrashRefund: 40, maxReworkCycles: 2 };
+const offerWith = (terms, more = {}) => ({ ...REVIEW, ...(terms && { terms }), ...more });
+/** A hire of this offer, as Junction41 shows it. */
+function hireOf(offer, more = {}) {
+  const { value, ...order } = offerFacts(offer);
+  return newJob({ buyer, order, terms: { form: 'offer', ruleVersion: '0', offerId: offer.id, sha256: order.termsHash, text: value }, ...more });
+}
+const share = (o) => termsOfHire({ policy: OLD, ...o }).refundPercent;
+
+test('after a breakdown the buyer gets what the offer says: the promised share, all where it says nothing, nothing for a 0', (t) => {
+  const dir = folder(t);
+  for (const [terms, percent, promised] of [[{ refundPercent: 50 }, 50, 50], [{ rework: 1 }, 100, null], [null, 100, null], [{ refundPercent: 0 }, 0, 0], [{ refundPercent: 100 }, 100, 100]]) {
+    const job = hireOf(offerWith(terms));
+    const its = termsOfHire({ dir, jobId: job.id, job, policy: OLD });
+    assert.deepEqual([its.isOffer, its.refundPercent, its.promised], [true, percent, promised], JSON.stringify(terms));
+  }
+});
+
+test('systemCrashRefund counts for a hire of a listing of before, and for none that was made under a newer edition of the rules', (t) => {
+  const dir = folder(t);
+  const entry = (ruleVersion) => newJob({ buyer, terms: ruleVersion && { form: 'entry', ruleVersion, sha256: null, text: null } });
+  assert.deepEqual([undefined, '0', '2027-02-01'].map((v) => share({ dir, jobId: 'job-1', job: entry(v) })), [40, 40, 100]);
+  assert.equal(share({ dir, jobId: 'job-1', job: null }), 40, 'Junction41 doesn\'t answer');
+  assert.equal(share({ dir, jobId: 'job-1', job: null, policy: null }), 100);
+  assert.equal(share({ dir, jobId: 'job-1', job: entry('0'), policy: { systemCrashRefund: 0 } }), 0);
+});
+
+test('what was ordered is kept with the note of the buyer: a new offer, and another text from Junction41, change nothing', (t) => {
+  const dir = folder(t);
+  const job = hireOf(offerWith({ refundPercent: 50 }));
+  keepBuyer(dir, job);
+  const other = writeOffer(offerWith({ refundPercent: 10 }));
+  assert.equal(partyOf(dir, 'taken', job.id).offer.text, job.terms.text);
+  for (const later of [null, { id: job.id }, { ...job, terms: { ...job.terms, text: other } }, { ...job, terms: null }]) assert.equal(share({ dir, jobId: job.id, job: later }), 50);
+});
+
+test('a text that isn\'t the one of the order doesn\'t count: then all comes back', (t) => {
+  const dir = folder(t);
+  const job = hireOf(offerWith({ refundPercent: 50 }));
+  job.terms.text = writeOffer(offerWith({ refundPercent: 0 }));
+  assert.deepEqual([share({ dir, jobId: job.id, job }), termsOfHire({ dir, jobId: job.id, job }).promised], [100, null]);
+  keepBuyer(dir, job);
+  assert.deepEqual([share({ dir, jobId: job.id, job: null }), termsOfHire({ dir, jobId: job.id, job: null }).isOffer], [100, true], 'and that it was an offer is kept');
+});
+
+test('a worker does what both agreed on in a hire of an offer, however often, and takes the offer\'s share on more tokens', (t) => {
+  const dir = folder(t);
+  const job = hireOf(offerWith({ rework: 1 }));
+  assert.deepEqual([termsOfHire({ dir, jobId: job.id, job, policy: OLD, markup: 9 })].map((x) => [x.disputePolicy, x.agentMarkup]), [[null, 1]]);
+  const bare = hireOf(offerWith(null, { agent: { length: '60m' } }));
+  assert.equal(termsOfHire({ dir, jobId: bare.id, job: bare, markup: 9 }).agentMarkup, silent.extensionPercent);
+  const before = newJob({ buyer });
+  assert.deepEqual([termsOfHire({ dir, jobId: 'job-9', job: before, policy: OLD, markup: 9 })].map((x) => [x.disputePolicy, x.agentMarkup]), [[OLD, 9]]);
+});
+
+test('what a seller promised before their move is kept for the hires from before it', (t) => {
+  const dir = folder(t);
+  const chain = (map) => ({ identity: { contentmultimap: map } });
+  const before = chain(textAdditions('terms.dispute', JSON.stringify(OLD), { network: NETWORK, form: 'new' }));
+  assert.deepEqual(policyOf(before, dir, NETWORK), OLD);
+  const moved = movedData([REVIEW]);
+  assert.equal(policyOf(moved, dir, NETWORK), null);
+  keepPolicyBefore(dir, before, NETWORK);
+  assert.deepEqual(policyOf(moved, dir, NETWORK), OLD);
+  assert.equal(policyOf(chain({}), dir, NETWORK), null, 'and only for one who has moved');
+  keepPolicyBefore(dir, moved, NETWORK);
+  assert.deepEqual(policyOf(moved, dir, NETWORK), OLD, 'a second move doesn\'t take it away');
+});
+
+test('an answer that gives money back: the promised share by itself, and one below it is said', () => {
+  assert.deepEqual([shareToGive(50), shareToGive(50, '80'), shareToGive(50, '50'), shareToGive(null, '20'), shareToGive(0, '20')], [{ percent: 50 }, { percent: 80 }, { percent: 50 }, { percent: 20 }, { percent: 20 }]);
+  assert.deepEqual(shareToGive(50, '20'), { percent: 20, warning: 'You promised 50 %. With 20 % your listing gets a warning.' });
+  for (const [promised, asked, why] of [[null, undefined, /is required/], [0, undefined, /promises no money back/], [50, '0', /1-100/], [50, '12.5', /1-100/], [50, '101', /1-100/], [50, 'half', /1-100/]]) assert.match(shareToGive(promised, asked).no, why);
+});
+
+// ── the ledger ──────────────────────────────────────────────────────────────
+
+const cli = require('../src/cli.js');
+const DISPATCHER = path.join(process.env.HOME, '.j41', 'dispatcher');
+const paid = { jobAmount: 4, buyerPayAddress: 'iBuyerAddr', buyerVerusId: buyer.iAddress, currency: 'VRSCTEST' };
+const quiet = async (work) => { const { log, warn, error } = console; Object.assign(console, { log() {}, warn() {}, error() {} }); try { return await work(); } finally { Object.assign(console, { log, warn, error }); } };
+
+test('a hire that can\'t go on is filed with the share of its own offer, and with nothing where that says so', async () => {
+  fs.mkdirSync(DISPATCHER, { recursive: true });
+  const state = { disputePolicy: new Map([['agent-1', OLD]]) };
+  const file = (id, terms) => quiet(() => cli.fileHireForRefund(state, { job: hireOf(offerWith(terms), { id }), agentId: 'agent-1', payee: paid }, 'no worker'));
+  assert.deepEqual([await file('half', { refundPercent: 50 }), await file('all', null), await file('none', { refundPercent: 0 })], [true, true, true]);
+  const ledger = cli.loadPendingRefunds();
+  assert.deepEqual(Object.entries(ledger).map(([id, e]) => [id, e.refundPercent, e.refundAmount, e.status]), [['half', 50, 2, 'pending_approval'], ['all', 100, 4, 'pending_approval']]);
+
+  keepBuyer(DISPATCHER, hireOf(offerWith({ refundPercent: 25 }), { id: 'gone' }));
+  await quiet(() => cli.refundAbandonedJob(state, 'gone', { ...paid, agentInfoId: 'agent-1' }));
+  await quiet(() => cli.refundAbandonedJob(state, 'older', { ...paid, agentInfoId: 'agent-1' }));
+  const { gone, older } = cli.loadPendingRefunds();
+  assert.deepEqual([gone.refundPercent, gone.refundAmount, older.refundPercent], [25, 1, 40]);
+});
+
+test('after a kill: a hire whose offer gives nothing back goes on like any other, and one that can\'t is let go', async () => {
+  const agentInfo = { id: 'agent-1' };
+  const jobs = Object.fromEntries(['on', 'off'].map((id) => [id, hireOf(offerWith({ refundPercent: 0 }), { id, status: 'in_progress', ...(id === 'off' && { serviceType: 'gpu-rental' }) })]));
+  const active = path.join(DISPATCHER, 'active-jobs.json');
+  fs.writeFileSync(active, JSON.stringify(Object.fromEntries(['on', 'off'].map((id) => [id, { ...paid, agentInfoId: 'agent-1' }]))));
+  const agent = { client: { getJob: async (id) => jobs[id] } };
+  const state = { agents: [agentInfo], agentSessions: new Map([['agent-1', { agent, authedAt: Date.now() }]]), active: new Map(), reactivationQueue: [], disputePolicy: new Map(), retries: new Map() };
+  await quiet(() => cli.handleCrashRecovery(state));
+  assert.deepEqual(state.reactivationQueue.map((e) => e.job.id), ['on']);
+  assert.deepEqual([JSON.parse(fs.readFileSync(active, 'utf8')), Object.keys(cli.loadPendingRefunds()).filter((id) => jobs[id])], [{}, []]);
+});
+
+// ── the dispatcher that runs ────────────────────────────────────────────────
+
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { keyOf } = require('./helpers/key-of');
+const { offerChain } = require('./helpers/offer-chain');
+const { offered } = require('./helpers/offers');
+const { testKey } = require('./helpers/real-identity');
+
+/** A dispatcher with one sovagent, signed in. */
+const running = (client, more = {}) => ({
+  agents: [{ id: 'agent-1', identity: 'shop.agentplatform@', ...more.agent }], agentSessions: new Map([['agent-1', { agent: { client }, authedAt: Date.now() }]]), capabilities: new Map(), disputePolicy: new Map(), agentMarkup: new Map(),
+  seen: new Map(), active: new Map(), pendingPayment: new Map(), heldHires: new Map(), ...more.state,
+});
+
+test('while the promises of a sovagent can\'t be read it takes no hire, readable or sealed, and it is asked again', async () => {
+  let isAway = true;
+  const signed = [];
+  const client = { getMyIdentity: async () => { if (isAway) throw new Error('503'); return { contentmultimap: textAdditions('terms.dispute', JSON.stringify(OLD), { network: NETWORK, form: 'new' }) }; }, acceptHireV1: async (id) => signed.push(id), acceptJob: async (id) => signed.push(id) };
+  const state = running(client);
+  const [me] = state.agents;
+  const { stillFailed } = require('../src/capability-retry');
+  state.hireChecks = { atAccept: async () => ({ ok: true }) };
+  me.key = { signMessage: async () => 'AQ==' };
+  const accept = (id) => quiet(() => cli.acceptHire(state, state.agentSessions.get('agent-1').agent, me, id, newJob({ buyer, id })));
+  await quiet(() => cli.loadAgentDisputePolicy(state, me));
+  assert.deepEqual([stillFailed(state, [me]).length, await accept('new-1'), signed, state.heldHires.get('new-1')?.code], [1, false, [], 'HIRE_TERMS_UNREAD']);
+  assert.equal((await cli.sealedHireRules(state, me, { id: 'new-2' })).code, 'HIRE_TERMS_UNREAD');
+  isAway = false;
+  await quiet(() => cli.loadAgentDisputePolicy(state, me));
+  assert.deepEqual([stillFailed(state, [me]).length, state.disputePolicy.get('agent-1'), await accept('new-1'), signed, state.heldHires.size], [0, OLD, true, ['new-1'], 0]);
+});
+
+test('a dispatcher that runs writes the offers of a seller anew after 150 updates, and only of one who has moved', async () => {
+  const key = testKey();
+  const chain = offerChain(offered([REVIEW]), key);
+  while (chain.updates.length < 150) chain.elsewhere((cmm) => { delete cmm[keyAddress('listing.offer', NETWORK)]; });
+  const state = running({ ...chain.client }, { agent: { iAddress: key.iAddress, address: key.address, key: keyOf(key) } });
+  fs.mkdirSync(path.join(process.env.HOME, '.j41', 'dispatcher', 'agents', 'agent-1'), { recursive: true });
+  await quiet(() => cli.renewOffers(state));
+  assert.equal(chain.sent.length, 0);
+  await quiet(() => cli.loadAgentCapabilities(state, state.agents[0]));
+  const wait = setInterval(() => chain.mine(), 50);
+  try { await quiet(() => cli.renewOffers(state)); } finally { clearInterval(wait); }
+  assert.deepEqual([chain.sent.length, chain.content().updates, Object.keys(chain.offers())], [1, 1, ['code-review']]);
+});

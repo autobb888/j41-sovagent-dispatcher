@@ -18,6 +18,7 @@ const { isRepeated, newPlaceOf } = require('../src/key-names');
 const { RENEW_AT, isRenewalDue, nextUpdate, renew, runKeysMove } = require('../src/keys-move');
 const { valueText } = require('../src/onchain-listing');
 const { keyOf } = require('./helpers/key-of');
+const { policyOf } = require('../src/hire-terms');
 const { offerChain, shown } = require('./helpers/offer-chain');
 const { REVIEW, TRANSLATE, hexOf } = require('./helpers/offers');
 const { randomZAddress, realIdentityData, testKey, utxosFor, PARENT } = require('./helpers/real-identity');
@@ -219,6 +220,7 @@ test('it shows what changes, asks, sends one transaction, waits for its block an
   assert.match(m.text(), /✅ maple: moved, and read back from the chain\.$/);
   assert.equal(chain.blocks.length, 1);
   isMoved(chain);
+  assert.deepEqual(policyOf((await chain.client.getIdentityRaw()).data, m.dir, 'verustest'), { refund: { percent: 100 } }, 'and for the hires of before, what held for them');
   assert.deepEqual([m.held, m.stamps, fs.existsSync(m.note)], [0, chain.blocks, false], 'the wallet knows of the coin that is spent');
 
   assert.equal(await m.run(), true);

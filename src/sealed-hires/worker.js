@@ -17,7 +17,7 @@ const FINISH_MS = 18_000;
  * @param {object} o
  * @param {{launch: (o: {hire: object, work: string, way: string}) => Promise<{ended: Promise<object>, end: () => Promise<void>}>, box: string}} o.launcher -
  *   launch.js. `ended` resolves when it has ended, whatever the reason; `end` ends it
- * @param {(agentId: string) => object} o.termsOf - { soul, disputePolicy, agentMarkup } of that sovagent: the text that says who it is, and its rules
+ * @param {(agentId: string, jobId: string) => object} o.termsOf - { soul, disputePolicy, agentMarkup } of that sovagent for this hire: the text that says who it is, and its rules
  */
 function createStartWork({ launcher, termsOf = () => ({}), log = (line) => console.log(line), now = Date.now, ...times }) {
   async function startWork(hire, sealed) {
@@ -28,7 +28,7 @@ function createStartWork({ launcher, termsOf = () => ({}), log = (line) => conso
     let why = null;
     const way = createWay({ dir, sealed, say, now, ...times, onStuck: () => { why = 'WORKER_STUCK'; box?.end().catch(() => {}); } });
 
-    const { soul = '', disputePolicy = null, agentMarkup = null } = termsOf(agentId);
+    const { soul = '', disputePolicy = null, agentMarkup = null } = termsOf(agentId, jobId);
     const at = way.start({
       v: 1, ref, jobId, service, text, amount: String(amount), currency, buyer, deadline, session, lifecycle, round, by, reworks, isAgain, flagged, check,
       disputePolicy, agentMarkup, soul,
