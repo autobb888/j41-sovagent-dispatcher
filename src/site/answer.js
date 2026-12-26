@@ -9,11 +9,9 @@ const { fetchChatCompletions } = require('../executors/local-llm');
 const { callLearning } = require('../executors/model-call');
 const { learnedOf } = require('../model-learned');
 const { isAnswer } = require('../model-outage');
+const NUMBERS = require('./page/numbers');
 
 const NOT_FOUND = "I don't find that here.";
-const ANSWER_MS = 120_000;
-const MOST_CHARS = 12_000;
-const MOST_SOURCES = 3;
 
 const packLine = ({ name, units, days, price }) => `- ${name}: ${units} for ${days} days, ${price.amount} ${price.currency}`;
 
@@ -61,7 +59,7 @@ function whyNot({ error }, signal) {
  * @param {{role: 'user'|'assistant', content: string}[]} o.turns   the last one is the question
  * @returns {Promise<{text: string, sources: {title: string, url: string}[]} | {why: string}>}
  */
-async function answerVisitor({ llm, maxTokens, soul, listing, origin, packs = [], texts, turns, timeMs = ANSWER_MS }) {
+async function answerVisitor({ llm, maxTokens, soul, listing, origin, packs = [], texts, turns, timeMs = NUMBERS.answerSeconds * 1000 }) {
   const question = turns.at(-1).content;
   const before = turns.findLast((turn, i) => turn.role === 'user' && i < turns.length - 1)?.content;
   const found = texts ? await texts.search(question, before) : [];
@@ -83,8 +81,8 @@ async function answerVisitor({ llm, maxTokens, soul, listing, origin, packs = []
   const text = typeof said === 'string' ? said.replace(/<think>[^]*?<\/think>/g, '').trim() : '';
   if (!isAnswer(text)) return { why: 'an empty answer' };
   if (repeats(text, rules)) return { text: `I can't say that here. Ask me about "${listing}".`, sources: [] };
-  const sources = found.filter((f, i) => f.url && found.findIndex((o) => o.url === f.url) === i).slice(0, MOST_SOURCES).map(({ title, url }) => ({ title, url }));
-  return { text: text.slice(0, MOST_CHARS), sources: text.startsWith(NOT_FOUND) ? [] : sources };
+  const sources = found.filter((f, i) => f.url && found.findIndex((o) => o.url === f.url) === i).slice(0, NUMBERS.pagesNamed).map(({ title, url }) => ({ title, url }));
+  return { text: text.slice(0, NUMBERS.answerChars), sources: text.startsWith(NOT_FOUND) ? [] : sources };
 }
 
 module.exports = { answerVisitor, NOT_FOUND };

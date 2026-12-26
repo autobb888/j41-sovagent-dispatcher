@@ -4,15 +4,13 @@
  * browser keeps one random mark, so that the free questions of a day can be counted. All text from elsewhere is put in as text.
  */
 (function chat() {
-  const MOST_TURNS = 10;
-  const MOST_CHARS = 2000;
+  const NUMBERS = typeof module !== 'undefined' ? require('./numbers.js') : globalThis.J41_NUMBERS;
   const MARK = 'j41-site-visitor';
-  const TRIES = 5;
 
   // ── what needs no page ────────────────────────────────────────────────────
 
   /** What goes along with a question: the last turns, each no longer than a question. */
-  const turnsToSend = (turns) => turns.slice(-MOST_TURNS).map(({ role, content }) => ({ role, content: content.slice(0, MOST_CHARS) }));
+  const turnsToSend = (turns) => turns.slice(-NUMBERS.turns).map(({ role, content }) => ({ role, content: content.slice(0, NUMBERS.questionChars) }));
 
   function leftText({ left, most, backAt }, timeOf = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) {
     if (most === 0) return 'There are no free questions here.';
@@ -25,12 +23,12 @@
    * tried again, and `202` means: it isn't ready, ask on. null: nobody can be reached.
    */
   async function askOn(send, rest) {
-    for (let broken = 0; broken < TRIES;) {
+    for (let broken = 0; broken < NUMBERS.lineTries;) {
       const got = await send().catch(() => null);
       if (got?.status === 202) { broken = 0; continue; }
       if (got?.body) return got;
       broken += 1;
-      if (broken < TRIES) await rest(1000 * 2 ** (broken - 1));
+      if (broken < NUMBERS.lineTries) await rest(1000 * 2 ** (broken - 1));
     }
     return null;
   }
@@ -79,7 +77,7 @@
     button.disabled = isAsking || !free || free.left === 0 || !question.value.trim();
     question.style.height = 'auto';
     question.style.height = `${question.scrollHeight + 2}px`;
-    const room = MOST_CHARS - question.value.length;
+    const room = NUMBERS.questionChars - question.value.length;
     $('room').textContent = room > 200 ? '' : `Room for ${room} more character${room === 1 ? '' : 's'}`;
   }
 
@@ -115,10 +113,11 @@
       its.append(...sourcesOf(got.body.sources));
       show(its);
     } else if (!got) sayWrong('The chat can\'t be reached. Look whether you are online.', () => answer(text, askId)); // the same number: it may have been answered
-    else sayWrong(got.body.message || 'That didn\'t work.', got.status === 503 || got.status === 500 ? () => answer(text, random()) : null);
+    else sayWrong(got.body.error?.message || 'That didn\'t work.', got.status === 503 || got.status === 500 ? () => answer(text, random()) : null);
     refresh();
   }
 
+  question.maxLength = NUMBERS.questionChars;
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const text = question.value.trim();
@@ -138,7 +137,7 @@
   async function begin() {
     const got = await askOn(() => call('state', { headers: { 'x-j41-visitor': visitor } }), rest);
     if (got?.status !== 200) {
-      $('intro').textContent = got?.body.message || 'The chat can\'t be reached.';
+      $('intro').textContent = got?.body.error?.message || 'The chat can\'t be reached.';
       return;
     }
     const { sovagent, listing } = got.body;

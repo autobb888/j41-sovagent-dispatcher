@@ -16,30 +16,16 @@ const { isPrivateIp } = require('../proxy-handler');
 const { answerVisitor } = require('./answer');
 const { createKnowledge } = require('./knowledge');
 const { networkOf, createCounts, createQueue } = require('./limits');
+const NUMBERS = require('./page/numbers');
 const { readSites, originOf } = require('./sites');
 
-const QUESTION_CHARS = 2000;
-const TURNS = 10;
-/** Ten turns of 2,000 characters fit, in every script. */
-const MOST_BODY = 64 * 1024;
-const BODY_MS = 15_000;
-const KEEP_MS = 10 * 60_000;
-/** A page asks again after this time, for the same answer: a line without a word is cut by what stands in between. */
-const WAIT_MS = 25_000;
-const MOST_WAITING = 30;
-const WAIT_FOR_TURN_MS = 60_000;
-/** So many lines can be sending a question. The one that is at it the longest makes room for the next: most of the public server's connections are for hires. */
-const SENDING_AT_ONCE = 100;
-/** So many questions of one address can be under way, from their first byte to their answer. */
-const OF_ONE_ADDRESS = 8;
 /** How long sites.json counts as it was read. */
 const LOOK_AGAIN_MS = 1000;
-const MOST_SOUL = 50_000;
 
 const VISITOR = /^[A-Za-z0-9_-]{16,64}$/;
 const ASK_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
-const PAGE = Object.fromEntries([['chat', 'chat.html', 'text/html'], ['chat.js', 'chat.js', 'text/javascript'], ['chat.css', 'chat.css', 'text/css']]
+const PAGE = Object.fromEntries([['chat', 'chat.html', 'text/html'], ['numbers.js', 'numbers.js', 'text/javascript'], ['chat.js', 'chat.js', 'text/javascript'], ['chat.css', 'chat.css', 'text/css']]
   .map(([name, file, type]) => [name, { type: `${type}; charset=utf-8`, body: fs.readFileSync(path.join(__dirname, 'page', file)) }]));
 const OFF_PAGE = '<!doctype html><html lang="en"><meta charset="utf-8"><title>No chat here</title><p>This chat isn\'t on.</p></html>';
 
@@ -53,13 +39,19 @@ function send(res, status, body, headers = {}) {
   res.writeHead(status, { ...ALWAYS, 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8', ...headers });
   res.end(isPage ? body : JSON.stringify(body));
 }
-const refusal = (status, error, message, more = {}) => ({ status, body: { error, message, ...more } });
+/** Every no has this form. */
+const refusal = (status, code, message, more = {}) => ({ status, body: { error: { code, message }, ...more } });
 const OFF = refusal(404, 'SITE_OFF', "This chat isn't on.");
+const NOTHING = refusal(404, 'NOT_FOUND', 'Nothing is here.');
+const FAILED = refusal(500, 'SITE_FAILED', 'Something went wrong here. Try again in a moment.');
 const PACKS_OFF = refusal(503, 'PACKS_OFF', "Packs aren't on yet.");
 const BUSY = refusal(503, 'SITE_BUSY', 'Many people are asking right now. Try again in a moment.');
 const NO_ANSWER = refusal(503, 'NO_ANSWER', 'No answer came. Your question wasn\'t counted. Try again in a moment.');
-const NOT_RIGHT = refusal(400, 'QUESTION_NOT_RIGHT', `A question has 1 to ${QUESTION_CHARS} characters.`);
+const NONE_FREE = refusal(403, 'NO_FREE_QUESTIONS', 'There are no free questions here.');
+const NOT_RIGHT = refusal(400, 'QUESTION_NOT_RIGHT', `A question has 1 to ${NUMBERS.questionChars} characters.`);
 const NOT_OURS = refusal(403, 'NOT_THIS_PAGE', 'Only the page of this chat asks here.');
+
+const LATER = { 'retry-after': NUMBERS.againSeconds };
 
 /** What a page sent, as a question: { askId, visitor, turns, isPaid }, or null where it isn't one. The turns take it in turn, and the last is the visitor's. */
 function questionOf(raw) {
@@ -67,12 +59,12 @@ function questionOf(raw) {
   try { asked = JSON.parse(raw); } catch { return null; }
   const { askId, visitor, turns, code } = asked ?? {};
   if (typeof askId !== 'string' || !ASK_ID.test(askId) || typeof visitor !== 'string' || !VISITOR.test(visitor) || !Array.isArray(turns)) return null;
-  const last = turns.slice(-TURNS);
+  const last = turns.slice(-NUMBERS.turns);
   if (last[0]?.role === 'assistant') last.shift();
   if (!last.length || last.length % 2 === 0) return null;
   if (last.some((t, i) => !t || t.role !== (i % 2 ? 'assistant' : 'user') || typeof t.content !== 'string' || !t.content.trim())) return null;
-  if (last.at(-1).content.length > QUESTION_CHARS) return null;
-  return { askId, visitor, turns: last.map(({ role, content }) => ({ role, content: content.slice(0, QUESTION_CHARS).toWellFormed() })), isPaid: code !== undefined };
+  if (last.at(-1).content.length > NUMBERS.questionChars) return null;
+  return { askId, visitor, turns: last.map(({ role, content }) => ({ role, content: content.slice(0, NUMBERS.questionChars).toWellFormed() })), isPaid: code !== undefined };
 }
 
 /**
@@ -83,10 +75,10 @@ function questionOf(raw) {
  * @param {(agentId: string) => object[]} o.servicesOf        its listings, as they stand on chain
  */
 function createSiteDoor({
-  agents, agentsDir, settingsOf, servicesOf, config = loadDispatcherConfig, now = Date.now, log = console.log, waitMs = WAIT_MS, sendingAtOnce = SENDING_AT_ONCE,
+  agents, agentsDir, settingsOf, servicesOf, config = loadDispatcherConfig, now = Date.now, log = console.log, waitMs = NUMBERS.lineSeconds * 1000, sendingAtOnce = NUMBERS.sending,
 }) {
   const atOnce = config().site.answers_at_once;
-  const queue = createQueue({ atOnce: Number.isInteger(atOnce) && atOnce > 0 ? atOnce : 4, most: MOST_WAITING, waitMs: WAIT_FOR_TURN_MS });
+  const queue = createQueue({ atOnce: Number.isInteger(atOnce) && atOnce > 0 ? atOnce : NUMBERS.answersAtOnce, most: NUMBERS.waiting, waitMs: NUMBERS.waitingSeconds * 1000 });
   const counts = createCounts({ now });
   const answers = new Map(); // one question of one visitor → { coming, until, letGo }
   const folders = new Map(); // folder and address → its texts
@@ -146,12 +138,13 @@ function createSiteDoor({
 
   async function soulOf({ agent, sovagent }) {
     const own = await fs.promises.readFile(path.join(agentsDir, agent, 'SOUL.md'), 'utf8').catch(() => '');
-    return own.trim().slice(0, MOST_SOUL) || `You are ${sovagent}, a helpful sovagent.`;
+    return own.trim().slice(0, NUMBERS.soulChars) || `You are ${sovagent}, a helpful sovagent.`;
   }
 
   const freeOf = (site, visitor, address) => {
     const { left, backAt } = counts.left(site, visitor, address);
-    return { left, most: site.free, backAt };
+    const most = Math.min(site.free, site.freeAll);
+    return { left, most, backAt: most ? backAt : null };
   };
 
   // ── one question ──────────────────────────────────────────────────────────
@@ -160,13 +153,13 @@ function createSiteDoor({
   function takeLine(res, address) {
     const whose = networkOf(address);
     const its = underWay.get(whose) ?? 0;
-    if (its >= OF_ONE_ADDRESS) return false;
+    if (its >= NUMBERS.ofOneAddress) return false;
     underWay.set(whose, its + 1);
     res.once('close', () => { const rest = underWay.get(whose) - 1; if (rest) underWay.set(whose, rest); else underWay.delete(whose); });
     return true;
   }
 
-  /** What a page sent, or null: nothing came, and there is nobody to answer. */
+  /** What a page sent, or null: nothing came, and there is nobody to answer. Where too many are at it, the one that takes the longest makes room. */
   async function bodyOf(req, res, readBody) {
     if (sending.size >= sendingAtOnce) {
       const [longest] = sending;
@@ -174,8 +167,8 @@ function createSiteDoor({
       longest.destroy();
     }
     sending.add(req);
-    const late = setTimeout(() => req.destroy(), BODY_MS);
-    return readBody(req, res, MOST_BODY).finally(() => { clearTimeout(late); sending.delete(req); });
+    const late = setTimeout(() => req.destroy(), NUMBERS.sendingSeconds * 1000);
+    return readBody(req, res, NUMBERS.questionBytes).finally(() => { clearTimeout(late); sending.delete(req); });
   }
 
   const sayShared = ({ placement }, address) => {
@@ -206,7 +199,7 @@ function createSiteDoor({
   function begin(key, site, turns, held) {
     const one = { until: Infinity, letGo: null };
     one.coming = answerFor(site, turns, held).then((got) => {
-      if (got === BUSY) answers.delete(key); else one.until = now() + KEEP_MS;
+      if (got === BUSY) answers.delete(key); else one.until = now() + NUMBERS.keptMinutes * 60_000;
       return got;
     });
     answers.set(key, one);
@@ -222,7 +215,7 @@ function createSiteDoor({
     if (!isOurs) return NOT_OURS;
     if (!takeLine(res, address)) {
       sayShared(site, address);
-      return { ...BUSY, headers: { 'retry-after': 10, connection: 'close' } };
+      return { ...BUSY, headers: { ...LATER, connection: 'close' } };
     }
     const raw = await bodyOf(req, res, readBody);
     if (raw === null) return null; // readBody has answered
@@ -231,6 +224,7 @@ function createSiteDoor({
     if (asked.isPaid) return PACKS_OFF;
     const { visitor, turns } = asked;
     const free = () => freeOf(site, visitor, address);
+    if (free().most === 0) return { status: NONE_FREE.status, body: { ...NONE_FREE.body, free: free() } };
     const key = crypto.createHash('sha256').update(JSON.stringify([site.placement, visitor, asked.askId, turns])).digest('base64');
     let one = answers.get(key);
     if (one && now() >= one.until) one = null;
@@ -238,8 +232,8 @@ function createSiteDoor({
       const held = counts.hold(site, visitor, address);
       if (held.why) {
         if (held.why === 'address') sayShared(site, address);
-        const text = site.free === 0 ? 'There are no free questions here.' : held.why === 'site' ? 'The free questions of this page are used up for today.' : 'Your free questions are used up for today.';
-        return { ...refusal(429, 'FREE_USED_UP', text, { free: free() }), headers: { 'retry-after': Math.ceil((Date.parse(held.backAt) - now()) / 1000) } };
+        const text = held.isTried ? 'Too many questions stayed without an answer today. Come back tomorrow.' : held.why === 'site' ? 'The free questions of this page are used up for today.' : 'Your free questions are used up for today.';
+        return { ...refusal(429, 'QUESTIONS_TODAY', text, { free: free() }), headers: { 'retry-after': Math.ceil((Date.parse(held.backAt) - now()) / 1000) } };
       }
       one = begin(key, site, turns, held);
     }
@@ -249,7 +243,7 @@ function createSiteDoor({
     const got = await Promise.race([one.coming, new Promise((go) => { one.letGo = () => go(null); timer = setTimeout(go, waitMs, null); })]);
     clearTimeout(timer);
     if (!got) return { status: 202, body: { waiting: true } };
-    return { status: got.status, body: { ...got.body, free: free() }, headers: got === BUSY || got === NO_ANSWER ? { 'retry-after': 10 } : {} };
+    return { status: got.status, body: { ...got.body, free: free() }, headers: got === BUSY || got === NO_ANSWER ? LATER : {} };
   }
 
   function state({ req, site, address }) {
@@ -272,6 +266,7 @@ function createSiteDoor({
   const ROUTES = [
     { method: 'GET', path: '/j41/site/:placement/chat', handler: chat },
     { method: 'GET', path: '/j41/site/:placement/chat.js', handler: file('chat.js') },
+    { method: 'GET', path: '/j41/site/:placement/numbers.js', handler: file('numbers.js') },
     { method: 'GET', path: '/j41/site/:placement/chat.css', handler: file('chat.css') },
     { method: 'GET', path: '/j41/site/:placement/state', handler: state },
     { method: 'POST', path: '/j41/site/:placement/ask', handler: ask },
@@ -285,7 +280,7 @@ function createSiteDoor({
   async function handle(req, res, { address, readBody }) {
     const parts = req.url.split('?')[0].split('/');
     const route = ROUTES.find((r) => r.method === req.method && r.parts.length === parts.length && r.parts.every((p, i) => p.startsWith(':') || p === parts[i]));
-    if (!route) { send(res, 404, { error: 'NOT_FOUND', message: 'Nothing is here.' }); return; }
+    if (!route) { send(res, NOTHING.status, NOTHING.body); return; }
     try {
       const site = siteOf(parts[3]);
       if (!site) {
@@ -297,7 +292,7 @@ function createSiteDoor({
       if (got) send(res, got.status, got.body, got.headers);
     } catch (e) {
       say(parts[3], `a request failed (${e.code ?? e.name}).`);
-      send(res, 500, { error: 'SITE_FAILED', message: 'Something went wrong here. Try again in a moment.' });
+      send(res, FAILED.status, FAILED.body);
     }
   }
 

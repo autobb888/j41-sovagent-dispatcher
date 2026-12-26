@@ -14,11 +14,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { ifThere, isMissing } = require('../disk-files');
+const NUMBERS = require('./page/numbers');
 
 const HOME = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const fileOf = () => path.join(HOME(), 'sites.json');
 const PLACEMENT = /^[A-Za-z0-9-]{8,64}$/;
-const FREE = { free: { usual: 5, most: 100 }, freeAll: { usual: 200, most: 100_000 } };
+const FREE = { free: { usual: NUMBERS.freeADay, most: NUMBERS.freeADayMost }, freeAll: { usual: NUMBERS.siteADay, most: NUMBERS.siteADayMost } };
 
 const isThisComputer = ({ hostname }) => /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(hostname);
 

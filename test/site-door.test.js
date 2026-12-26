@@ -77,7 +77,7 @@ test('without a seller who turned it on there is no chat', async (t) => {
     assert.equal(page.status, 404, JSON.stringify(sites));
     assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
     assert.deepEqual([(await ask('Hello')).status, model.prompts.length], [404, 0]);
-    assert.equal((await call('GET', `/j41/site/${SHOP}/state`)).json.error, 'SITE_OFF');
+    assert.equal((await call('GET', `/j41/site/${SHOP}/state`)).json.error.code, 'SITE_OFF');
   }
 });
 
@@ -91,7 +91,7 @@ test('only our page on that website can frame the chat, and it loads nothing fro
   assert.equal(headers['access-control-allow-origin'], undefined);
   assert.equal(headers['set-cookie'], undefined);
   assert.doesNotMatch(text, /(?:src|href)="(?:https?:)?\/\//);
-  for (const file of ['chat.js', 'chat.css']) {
+  for (const file of ['numbers.js', 'chat.js', 'chat.css']) {
     const got = await call('GET', `/j41/site/${SHOP}/${file}`);
     assert.equal(got.status, 200);
     assert.equal(got.headers['x-content-type-options'], 'nosniff');
@@ -209,7 +209,7 @@ test('the free questions run out for a visitor, for an address and for the site;
   const none = await ask('one more');
   assert.equal(none.status, 429);
   assert.equal(none.headers['retry-after'], '43200');
-  assert.deepEqual([none.json.error, none.json.free], ['FREE_USED_UP', { left: 0, most: 2, backAt: '2026-12-27T00:00:00.000Z' }]);
+  assert.deepEqual([none.json.error.code, none.json.free], ['QUESTIONS_TODAY', { left: 0, most: 2, backAt: '2026-12-27T00:00:00.000Z' }]);
   for (let i = 0; i < 6; i++) assert.equal((await ask('q', { visitor: `new-${i}` })).status, 200);
   assert.equal((await ask('q', { visitor: 'new-7' })).status, 429, 'a new mark doesn\'t help');
   for (let i = 0; i < 4; i++) assert.equal((await ask('q', { visitor: `far-${i}`, ip: `198.51.100.${i}` })).status, 200);
@@ -217,6 +217,32 @@ test('the free questions run out for a visitor, for an address and for the site;
   assert.equal(model.prompts.length, 12);
   at.now += 12 * 3600_000;
   assert.equal((await ask('good morning')).status, 200);
+});
+
+test('a site that gives no free questions says so in a code of its own, and names no time to come back', async (t) => {
+  for (const none of [{ free: 0 }, { freeAll: 0 }]) {
+    const { ask, state, model } = await dispatcher(t, { sites: { [SHOP]: { ...ON, ...none } } });
+    const { status, headers, json } = await ask('Hello');
+    assert.deepEqual([status, json, headers['retry-after']], [403, { error: { code: 'NO_FREE_QUESTIONS', message: 'There are no free questions here.' }, free: { left: 0, most: 0, backAt: null } }, undefined]);
+    assert.deepEqual((await state()).free, { left: 0, most: 0, backAt: null });
+    assert.equal(model.prompts.length, 0);
+  }
+});
+
+test('where the model failed too often for one day, that is what is said', async (t) => {
+  const { ask, model } = await dispatcher(t, { sites: { [SHOP]: { ...ON, free: 1, freeAll: 2 } } });
+  model.isAway = true;
+  for (let i = 0; i < 6; i++) assert.equal((await ask('Hello', { visitor: `v${i}`, ip: `198.51.100.${i}` })).json.error.code, 'NO_ANSWER');
+  const { status, headers, json } = await ask('Hello', { visitor: 'v7', ip: '198.51.100.7' });
+  assert.deepEqual([status, json.error, headers['retry-after']], [429, { code: 'QUESTIONS_TODAY', message: 'Too many questions stayed without an answer today. Come back tomorrow.' }, '43200']);
+});
+
+test('every refusal has one form: a code and a sentence', async (t) => {
+  const { ask, call, model } = await dispatcher(t);
+  model.isAway = true;
+  const all = [await ask('x'), await ask(''), await call('GET', '/j41/site/shop-0002/state'), await call('GET', `/j41/site/${SHOP}/nothing`), await call('POST', `/j41/site/${SHOP}/order`, { body: {} }), await call('POST', `/j41/site/${SHOP}/ask`, { body: '{}', headers: { 'content-type': 'text/plain' } })];
+  assert.deepEqual(all.map(({ json }) => json.error.code), ['NO_ANSWER', 'QUESTION_NOT_RIGHT', 'SITE_OFF', 'NOT_FOUND', 'PACKS_OFF', 'NOT_THIS_PAGE']);
+  for (const { json } of all) assert.deepEqual([Object.keys(json.error), /^[A-Z][^]+\.$/.test(json.error.message)], [['code', 'message'], true]);
 });
 
 test('where all visitors share one address of this computer or its network, the seller reads why, once', async (t) => {
@@ -238,7 +264,7 @@ test('a model that fails takes no question away, and the log says only what it w
   model.isAway = true;
   for (let i = 0; i < 3; i++) {
     const { status, json } = await ask('my card is 4000-1234');
-    assert.deepEqual([status, json.error, json.free.left], [503, 'NO_ANSWER', 5]);
+    assert.deepEqual([status, json.error.code, json.free.left], [503, 'NO_ANSWER', 5]);
   }
   assert.deepEqual(said, ['[Site] shop-0001: its sovagent agent-1 gave no answer (HTTP 503).'], 'once');
   model.isAway = false;
@@ -283,7 +309,7 @@ test('packs aren\'t on yet: every route about an order says so', async (t) => {
   const { ask, call, model } = await dispatcher(t);
   const all = [await ask('x', { more: { code: 'J41-7K2M9QXR', unlockSecret: 's' } }), await call('GET', `/j41/site/${SHOP}/orders/J41-7K2M9QXR`)];
   for (const what of ['order', 'paid', 'unlock']) all.push(await call('POST', `/j41/site/${SHOP}/${what}`, { body: { code: 'J41-7K2M9QXR' } }));
-  for (const { status, json } of all) assert.deepEqual([status, json.error, json.message], [503, 'PACKS_OFF', "Packs aren't on yet."]);
+  for (const { status, json } of all) assert.deepEqual([status, json.error.code, json.error.message], [503, 'PACKS_OFF', "Packs aren't on yet."]);
   assert.equal(model.prompts.length, 0);
 });
 
@@ -300,7 +326,7 @@ test('40 questions at once: four are answered at a time, thirty wait, the rest i
   model.hold = 'crowd';
   const asked = Array.from({ length: 40 }, (_, i) => ask(`crowd ${i}`, { visitor: `v${i}`, ip: `198.51.100.${i}` }));
   const busy = [];
-  asked.forEach((one, i) => one.then((r) => { if (r.status === 503) busy.push([r.json.error, i]); }));
+  asked.forEach((one, i) => one.then((r) => { if (r.status === 503) busy.push([r.json.error.code, i]); }));
   await eventually(() => busy.length === 6 && model.prompts.length === 4, 'the first four, and six that are too many');
   assert.ok(busy.every(([error]) => error === 'SITE_BUSY'));
   assert.equal((await state(`v${busy[0][1]}`, { ip: `198.51.100.${busy[0][1]}` })).free.left, 5, 'who is told so keeps the question');
@@ -329,7 +355,7 @@ test('one address has at most eight questions under way, and shuts nobody else o
   const count = slowLines(t, port, Array(100).fill('203.0.113.77'));
   await eventually(() => count(503) === 92, 'the no to all but eight');
   assert.equal(count('open'), 8);
-  assert.equal((await ask('Hello', { ip: '203.0.113.77' })).json.error, 'SITE_BUSY');
+  assert.equal((await ask('Hello', { ip: '203.0.113.77' })).json.error.code, 'SITE_BUSY');
   assert.equal((await ask('Hello', { ip: '198.51.100.7' })).status, 200);
   assert.equal((await call('POST', '/webhook/agent-1', event('job-beside-one-address'))).status, 200);
   assert.equal(events.length, 1);

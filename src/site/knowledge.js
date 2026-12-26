@@ -7,18 +7,12 @@
  */
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const NUMBERS = require('./page/numbers');
 const { isApart } = require('./sites');
 
 const IS_TEXT = /\.(?:md|markdown|txt)$/i;
-const MOST_BYTES = 20 * 1024 * 1024;
-const MOST_FILES = 10_000;
-/** How often a question looks whether the files are still the same. */
-const LOOK_AGAIN_MS = 10 * 60_000;
 const SLICE_MS = 5;
 
-const MOST_PARTS = 6;
-const MOST_TOKENS = 6000;
-const PART_CHARS = 4000;
 /** A long question is searched with its rarest words: they say the most, and are the quickest. */
 const MOST_WORDS = 40;
 const tokensOf = (text) => Math.ceil(Buffer.byteLength(text) / 4);
@@ -43,7 +37,7 @@ const asTitle = (heading) => heading.replace(/\s*\{#[^}]*\}$/, '').replace(/\[([
 
 /** The parts of one text, one after the other: { title, text }. `name`: what it is called where it has no heading. */
 function* partsOf(whole, name, isMarkdown) {
-  const text = isMarkdown ? whole.replace(/^---\r?\n[\s\S]{0,4000}?\r?\n---\r?\n/, '') : whole; // what a site's program reads, and no visitor
+  const text = isMarkdown ? whole.replace(/^---\r?\n[\s\S]{0,5000}?\r?\n---\r?\n/, '') : whole; // what a site's program reads, and no visitor
   const heads = [];
   let isCode = false;
   let from = 0;
@@ -55,8 +49,8 @@ function* partsOf(whole, name, isMarkdown) {
   }
   for (let at = 0; at < text.length;) {
     let next = text.indexOf('\n', at) + 1 || text.length;
-    if (next - from > PART_CHARS && at > from) yield* until(at);
-    next = Math.min(next, at + PART_CHARS); // a line without an end
+    if (next - from > NUMBERS.partChars && at > from) yield* until(at);
+    next = Math.min(next, at + NUMBERS.partChars); // a line without an end
     const line = text.slice(at, next);
     if (isMarkdown && FENCE.test(line)) isCode = !isCode;
     const heading = isMarkdown && !isCode ? HEADING.exec(line.trimEnd()) : null;
@@ -78,7 +72,7 @@ async function textsIn(folder) {
   const look = async (at) => {
     const entries = await fs.readdir(path.join(folder, at), { withFileTypes: true });
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (e.name.startsWith('.') || e.name === 'node_modules' || found.length >= MOST_FILES) continue;
+      if (e.name.startsWith('.') || e.name === 'node_modules' || found.length >= NUMBERS.folderFiles) continue;
       const name = path.join(at, e.name);
       if (e.isDirectory()) await look(name);
       else if (e.isFile() && IS_TEXT.test(e.name)) {
@@ -143,7 +137,7 @@ async function readTexts(folder, texts, pages) {
  * @param {string} [o.pages]                the address where the folder's texts can be read as pages
  * @param {(line: string) => void} [o.log]  what the seller has to know, once
  */
-function createKnowledge(folder, { pages, now = Date.now, log = console.log, mostBytes = MOST_BYTES } = {}) {
+function createKnowledge(folder, { pages, now = Date.now, log = console.log, mostBytes = NUMBERS.folderBytes } = {}) {
   const nothing = () => ({ parts: [], places: new Map(), usual: 1 });
   let known = nothing();
   let is = null; // the files that `known` was made of
@@ -176,7 +170,7 @@ function createKnowledge(folder, { pages, now = Date.now, log = console.log, mos
   }
   /** Looks at the folder, if it is time again. */
   function refresh() {
-    if (now() - lookedAt >= LOOK_AGAIN_MS) looking ??= look().finally(() => { looking = null; });
+    if (now() - lookedAt >= NUMBERS.folderMinutes * 60_000) looking ??= look().finally(() => { looking = null; });
     return looking ?? Promise.resolve();
   }
 
@@ -199,9 +193,9 @@ function createKnowledge(folder, { pages, now = Date.now, log = console.log, mos
     const found = [];
     let tokens = 0;
     for (const i of best) {
-      if (found.length === MOST_PARTS) break;
+      if (found.length === NUMBERS.parts) break;
       const { title, url, text } = parts[i];
-      if (tokens + tokensOf(text) > MOST_TOKENS) continue;
+      if (tokens + tokensOf(text) > NUMBERS.partsTokens) continue;
       tokens += tokensOf(text);
       found.push({ title, url, text });
     }
@@ -211,4 +205,4 @@ function createKnowledge(folder, { pages, now = Date.now, log = console.log, mos
   return { search, refresh };
 }
 
-module.exports = { createKnowledge, partsOf, tokensOf, MOST_TOKENS };
+module.exports = { createKnowledge, partsOf, tokensOf };

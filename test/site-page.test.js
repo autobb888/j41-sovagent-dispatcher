@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { turnsToSend, leftText, askOn } = require('../src/site/page/chat.js');
+const NUMBERS = require('../src/site/page/numbers.js');
 
 const PAGE = path.join(__dirname, '..', 'src', 'site', 'page');
 
@@ -40,5 +41,17 @@ test('a line that breaks is tried again, and an answer that isn\'t ready is wait
 test('what others wrote is put in as text, never as markup', () => {
   const code = fs.readFileSync(path.join(PAGE, 'chat.js'), 'utf8');
   assert.doesNotMatch(code, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|srcdoc|DOMParser/);
-  assert.doesNotMatch(fs.readFileSync(path.join(PAGE, 'chat.html'), 'utf8'), /\son\w+=|\sstyle=|<style|<script(?! src="chat\.js")/, 'its own rules would not let that run');
+  assert.doesNotMatch(fs.readFileSync(path.join(PAGE, 'chat.html'), 'utf8'), /\son\w+=|\sstyle=|<style|<script(?! src="(?:chat|numbers)\.js")/, 'its own rules would not let that run');
+});
+
+test('the numbers of the chat stand in one file, which the page and the server read', () => {
+  const site = path.join(PAGE, '..');
+  const files = [...fs.readdirSync(site), ...fs.readdirSync(PAGE).map((name) => path.join('page', name))].filter((name) => /\.\w+$/.test(name) && !name.endsWith('numbers.js'));
+  assert.ok(files.length >= 8);
+  const large = new Set(Object.values(NUMBERS).filter((n) => n >= 1000)); // a smaller one can be anything: a status, a share
+  for (const name of files) {
+    for (const [n] of fs.readFileSync(path.join(site, name), 'utf8').matchAll(/(?<![\w.#-])\d[\d_]*(?!\w)/g)) assert.ok(!large.has(Number(n.replaceAll('_', ''))), `${n} in ${name}`);
+  }
+  const example = fs.readFileSync(path.join(__dirname, '..', 'docs', 'config.toml.example'), 'utf8');
+  assert.match(example, new RegExp(`answers_at_once = ${NUMBERS.answersAtOnce} .*\\b${NUMBERS.waiting} more questions wait`));
 });

@@ -10,7 +10,8 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'site-knowledge-'));
 os.homedir = () => HOME;
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
-const { createKnowledge, MOST_TOKENS, tokensOf } = require('../src/site/knowledge');
+const { createKnowledge, tokensOf } = require('../src/site/knowledge');
+const NUMBERS = require('../src/site/page/numbers');
 
 const HOUR = 3600_000;
 
@@ -68,7 +69,7 @@ test('at most six parts and 6,000 tokens go along, however much fits', async (t)
   const { texts: japanese } = folderOf(t, { 'ja.txt': '返金には五日かかります。'.repeat(3000) }); // more bytes, and tokens, for each letter
   const found = await japanese.search('返金');
   assert.equal(found.length, 2);
-  assert.ok(found.reduce((n, f) => n + tokensOf(f.text), 0) <= MOST_TOKENS);
+  assert.ok(found.reduce((n, f) => n + tokensOf(f.text), 0) <= NUMBERS.partsTokens);
 });
 
 test('a line in a block of code is no heading', async (t) => {

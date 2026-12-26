@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Chat</title>
 <link rel="stylesheet" href="chat.css">
+<script src="numbers.js" defer></script>
 <script src="chat.js" defer></script>
 </head>
 <body>
@@ -21,7 +22,7 @@
   <p id="left" role="status"></p>
   <label for="question">Your question</label>
   <div class="row">
-    <textarea id="question" rows="1" maxlength="2000" enterkeyhint="send" aria-describedby="room note"></textarea>
+    <textarea id="question" rows="1" enterkeyhint="send" aria-describedby="room note"></textarea>
     <button id="ask" type="submit" disabled>Ask</button>
   </div>
   <p id="room" role="status"></p>

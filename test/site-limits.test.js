@@ -22,7 +22,7 @@ test('a visitor has so many free questions a day, and new ones at midnight', () 
   const c = counts(at);
   assert.equal(c.left(SITE, 'ann', '203.0.113.9').left, 5);
   assert.equal(ask(c, 5, 'ann'), null);
-  assert.deepEqual(ask(c, 1, 'ann'), { why: 'visitor', backAt: '2026-12-27T00:00:00.000Z' });
+  assert.deepEqual(ask(c, 1, 'ann'), { why: 'visitor', isTried: false, backAt: '2026-12-27T00:00:00.000Z' });
   assert.equal(c.left(SITE, 'ann', '203.0.113.9').left, 0);
   assert.equal(c.left(SITE, 'bob', '203.0.113.9').left, 5, 'somebody else has their own');
   assert.equal(ask(c, 5, 'ann', '203.0.113.9', { ...SITE, placement: 'shop-0002' }), null, 'and so has another site');

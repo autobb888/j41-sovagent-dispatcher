@@ -4,12 +4,9 @@
  * answers are made at once. Only numbers are kept, and only in memory: after a restart the day begins anew.
  */
 const net = require('node:net');
+const NUMBERS = require('./page/numbers');
 
 const DAY_MS = 24 * 3600 * 1000;
-/** A browser gets a new mark for the asking, an address doesn't. Several people can share one. */
-const PER_ADDRESS = 4;
-/** A question without an answer is given back, yet it may have cost the seller. So the model is asked at most so many times as often. */
-const TRIES = 3;
 
 /** Whose limit an address counts against: IPv4 its own, IPv6 its /56, for a line at home has all of those. */
 function networkOf(address) {
@@ -28,12 +25,13 @@ function createCounts({ now = Date.now } = {}) {
   let counts = new Map(); // whose → { used, tried }
 
   function limitsOf({ placement, free, freeAll }, visitor, address) {
+    const { addressTimes, triesTimes } = NUMBERS; // a browser gets a new mark for the asking, an address doesn't
     const today = Math.floor(now() / DAY_MS);
     if (today !== day) { day = today; counts = new Map(); }
     return [
       { why: 'visitor', whose: `${placement} v ${visitor}`, most: free, tries: Infinity },
-      { why: 'address', whose: `${placement} a ${networkOf(address)}`, most: free * PER_ADDRESS, tries: free * PER_ADDRESS * TRIES },
-      { why: 'site', whose: `${placement} s`, most: freeAll, tries: freeAll * TRIES },
+      { why: 'address', whose: `${placement} a ${networkOf(address)}`, most: free * addressTimes, tries: free * addressTimes * triesTimes },
+      { why: 'site', whose: `${placement} s`, most: freeAll, tries: freeAll * triesTimes },
     ].map((l) => ({ ...l, count: counts.get(l.whose) ?? { used: 0, tried: 0 } }));
   }
   const backAt = () => new Date((day + 1) * DAY_MS).toISOString();
@@ -46,13 +44,14 @@ function createCounts({ now = Date.now } = {}) {
   }
 
   /**
-   * Takes one question from all three, before the model is asked. { why, backAt } where one has none left, else { done }:
+   * Takes one question from all three, before the model is asked. { why, isTried, backAt } where one has none left (isTried: it has,
+   * but too many stayed without an answer), else { done }:
    * 'answered' keeps it taken, 'nothing' (the model was asked, no answer came) and 'not asked' give it back.
    */
   function hold(site, visitor, address) {
     const limits = limitsOf(site, visitor, address);
     const full = limits.find((l) => leftOf(l) <= 0);
-    if (full) return { why: full.why, backAt: backAt() };
+    if (full) return { why: full.why, isTried: full.count.used < full.most, backAt: backAt() };
     for (const { whose, count } of limits) {
       count.used += 1;
       count.tried += 1;
