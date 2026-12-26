@@ -45,7 +45,7 @@ test('job-chat --json: every answer says whether the message was sent, and one t
   const again = await run(say);
   assert.deepEqual([again.status, again.out.code, again.out.sent, again.out.alreadySent, chat.posts], [0, 'JOB_CHAT', true, true, 2], JSON.stringify(again.out));
   const more = await run(say);
-  assert.deepEqual([more.out.sent, more.out.alreadySent, chat.lines.length], [true, undefined, 2]);
+  assert.deepEqual([more.out.sent, more.out.alreadySent, chat.lines.length, more.out.readers], [true, undefined, 2, ['Junction41 can read this hire']]);
 });
 
 test('job-chat without --message shows the chat, and nothing in it can move the cursor', async (t) => {

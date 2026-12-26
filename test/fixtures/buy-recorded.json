@@ -1544,6 +1544,7 @@
     ],
     "noticeFile": "notice.txt",
     "summary": "sha256 matched delivery.hash.",
+    "deliverySignedAt": null,
     "contractVersion": 1
    },
    "stderr": [

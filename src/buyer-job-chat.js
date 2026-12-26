@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const { buyerOwnsJob } = require('./hire-pay');
 const { mayHaveArrived } = require('./post-outcome');
 const { reviewUntil } = require('./review-window');
+const { ofJob, readersOf } = require('./who-can-read');
 
 const JOB_CHAT_TERMINAL = ['completed', 'cancelled', 'failed', 'refunded', 'resolved', 'resolved_rejected'];
 const DEFAULT_WAIT_MS = 180000;
@@ -148,7 +149,7 @@ async function readBuyerJobChat({ client, keys, jobId }) {
     id: m.id, from: isSellerChatLine(m, keys) ? 'seller' : actorOf(m) === 'system' ? 'system' : 'buyer', text: m.content ?? '', createdAt: m.createdAt,
   }));
   const until = reviewUntil(job);
-  return { ok: true, jobId: job.id, status: job.status, ...(until && { reviewUntil: until }), total: chat.total, lines };
+  return { ok: true, jobId: job.id, status: job.status, readers: readersOf(ofJob(job)), ...(until && { reviewUntil: until }), total: chat.total, lines };
 }
 
 /**
@@ -274,6 +275,7 @@ async function send({
     sent: true,
     ...(messageId && { messageId }),
     ...(isArrived && { alreadySent: true }),
+    readers: readersOf(ofJob(job)),
     sellerReply: null,
     timedOut: false,
   };

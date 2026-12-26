@@ -11,7 +11,8 @@ const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
-const { marked, plain, SHOWN_IN_DISPUTE, whoReads } = require('./show');
+const { readersLine, whoReads } = require('../who-can-read');
+const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { listedLine, waitingLine } = require('./sovguard-command');
 
@@ -20,7 +21,7 @@ const EVERY_MS = 3000;
 
 /** What a buyer hears before they order. */
 const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByListing, isYesWaiting }) => [
-  `  Who reads it: ${whoReads({ isSealed, sovguard })}.`,
+  `  ${readersLine({ isSealed, sovguard })}`,
   ...(isSealed ? [`  ${SHOWN_IN_DISPUTE}`] : []),
   ...(isSovguardOther ? ['  The seller\'s listing says something else about SovGuard than the key that they signed. The key counts.'] : []),
   ...(isFirstByListing ? [`  ${listedLine('buying')}`] : []),
@@ -128,7 +129,7 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
       const bad = files.find((f) => f.code);
       if (bad) throw new HireError(bad.code, { sentence: bad.sentence });
       return result(hire, 'ARTIFACTS_WRITTEN', {
-        isOpen: true, status: job.status, out: path.resolve(out), deliveryHash: d.hash, files: [...files, ...(notice ? [notice] : [])], noticeFile: notice && path.basename(notice.path), text: d.text, ...(d.flagged ? { flagged: true } : {}), ...(d.check ? { check: d.check } : {}),
+        isOpen: true, status: job.status, out: path.resolve(out), deliveryHash: d.hash, deliverySignedAt: d.signedAt, files: [...files, ...(notice ? [notice] : [])], noticeFile: notice && path.basename(notice.path), text: d.text, ...(d.flagged ? { flagged: true } : {}), ...(d.check ? { check: d.check } : {}),
       });
     },
 

@@ -25,6 +25,9 @@ const doorTime = (name) => doorNumber(name) * MS[of(door.numbers, name).unit];
 const lengthOf = (name) => of(defaults.junction41, door.lengths[name]).value;
 /** The longest time that a seller can take for a refund, in hours. */
 const lastRefundHours = of(defaults.junction41, 'refund-longest').value;
+/** What Junction41 asks of a payment: its fee in percent, and by all that a buyer pays how many blocks it waits for. */
+const paymentRules = Object.fromEntries([['fee', 'fee'], ['atOnceBelow', 'at-once-below'], ['oneBlockUpTo', 'one-block-up-to'], ['blocksAbove', 'blocks-above'], ['blocksData', 'blocks-data']]
+  .map(([name, rule]) => [name, of(defaults.junction41, rule).value]));
 /** How long texts are kept after the end, in milliseconds. */
 const keptFor = () => { const { value, unit } = of(defaults.junction41, door.kept); return value * MS[unit]; };
 
@@ -32,4 +35,4 @@ const keptFor = () => { const { value, unit } = of(defaults.junction41, door.kep
 const hoursInWords = (hours) => (hours > 72 && hours % 24 === 0 ? `${hours / 24} days` : `${hours} hour${hours === 1 ? '' : 's'}`);
 const timesInWords = (n) => (n === 1 ? 'once' : `${n} times`);
 
-module.exports = { door, editionId: edition.id, silent, doorNumber, doorTime, lengthOf, keptFor, lastRefundHours, hoursInWords, timesInWords };
+module.exports = { door, editionId: edition.id, silent, doorNumber, doorTime, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords };

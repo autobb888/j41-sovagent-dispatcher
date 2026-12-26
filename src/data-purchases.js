@@ -9,6 +9,7 @@ const { purchasesDir, deliveryDir, readPurchase, readPurchases } = require('./da
 const { DAY_MS, factsOf, minute } = require('./dataset-sale-buyer');
 const { deliveryNo, isOpen, isInQuestion, disputeCommand, disputeSoFar } = require('./dataset-sale-dispute');
 const { printableText } = require('./hire');
+const { readersLine } = require('./who-can-read');
 const { purchaseKey } = require('./sale-key');
 
 /** How an order ended that brought no data. */
@@ -64,6 +65,7 @@ function purchaseLines({ purchases, damaged }) {
       `  ${p.how}`, ...p.files.map((file) => `  It is in ${file}`), ...(p.next ? [`  ${p.next}`] : []),
     ]),
     ...damaged.map((file) => `${file} can't be read. Put it back from a backup.`),
+    '', readersLine({ kind: 'data' }),
   ];
 }
 

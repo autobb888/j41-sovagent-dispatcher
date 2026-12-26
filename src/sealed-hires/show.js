@@ -24,22 +24,6 @@ function readBy(sovguard) {
   return `${what.length ? `Junction41's SovGuard reads ${what.join(' and ')}` : 'no server of Junction41 reads it'}${mine === 'own' ? ', and your own SovGuard reads what the buyer sends' : ''}`;
 }
 
-/**
- * Who can read what is bought, as lines for either side: these are all the words that this program has for it. A hire has one of three, about
- * Junction41. Whoever has a SovGuard of their own sees that too, `mine`, and before an order also that the seller has one, `theirs`.
- */
-function readersOf({ kind = 'agent', isSealed, sovguard }) {
-  if (kind === 'data') return ['Junction41 can read which data you order, and which rows you ask for', 'No server of Junction41 can read the data'];
-  if (!isSealed) return ['Junction41 can read this hire'];
-  const { toBuyer, toSeller, mine, theirs } = sovguard ?? {};
-  const who = [toBuyer && toSeller && 'both sides', toBuyer && 'the buyer', toSeller && 'the seller'].find(Boolean);
-  return [
-    who ? `Junction41's SovGuard reads what comes in to ${who}` : 'No server of Junction41 can read this hire',
-    mine === 'own' && 'Your own SovGuard reads what comes in to you', theirs === 'own' && 'The seller\'s own SovGuard reads what you send',
-  ].filter(Boolean);
-}
-const whoReads = (hire) => readersOf(hire).join('. ');
-
 /** Both sides read this before a hire. */
 const SHOWN_IN_DISPUTE = 'In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.';
 
@@ -82,4 +66,4 @@ const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untruste
 /** For a job in a list that Junction41 gives: what stands in the place of its description. */
 const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${readBy(job.sealed.sovguard)}` : ''}` : null);
 
-module.exports = { announcedLines, BOTH_KINDS, heldLines, hireLines, marked, plain: untrustedLines, readBy, readersOf, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt, whoReads };
+module.exports = { announcedLines, BOTH_KINDS, heldLines, hireLines, marked, plain: untrustedLines, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt };

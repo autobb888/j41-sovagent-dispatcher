@@ -357,6 +357,7 @@ function listingRowFromDataset(d) {
     datasetId: d.datasetId,
     datasetKind: d.kind || 'rows',
     edition: (d.edition && d.edition.number) ?? null,
+    editionDate: (d.edition && d.edition.date) ?? null,
     title: d.title || null,
     rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [],
@@ -368,11 +369,19 @@ function listingRowFromDataset(d) {
   };
 }
 
+/** getDatasets, and with `since` only those with an edition of that day or later, also where Junction41 leaves `since` out of account. */
+async function datasetsSince(client, wish, since) {
+  if (since == null) return client.getDatasets(wish);
+  const answer = await client.getDatasets({ ...wish, since });
+  const data = answer && Array.isArray(answer.data) ? answer.data : [];
+  return { ...answer, data: data.filter((d) => typeof d?.edition?.date === 'string' && d.edition.date >= since) };
+}
+
 /** The datasets for sale through the SDK's getDatasets (GET /v1/datasets): one row per dataset. */
-async function fetchDatasetRows({ client, q, lim }) {
+async function fetchDatasetRows({ client, q, lim, since }) {
   // GET /v1/datasets takes a q of at most 100 characters (a longer one is a 400).
   const dq = q ? String(q).slice(0, 100) : '';
-  const body = await client.getDatasets({ ...(dq ? { q: dq } : {}), limit: lim });
+  const body = await datasetsSince(client, { ...(dq ? { q: dq } : {}), limit: lim }, since);
   const data = body && Array.isArray(body.data) ? body.data : [];
   return { rows: data.map(listingRowFromDataset), nextCursor: (body && body.nextCursor) || null };
 }
@@ -383,7 +392,7 @@ function publicDatasetsClient(base) {
 }
 
 async function fetchMarketplaceListings({
-  apiUrl, kind, serviceType, q, limit = 100, fetchImpl, client,
+  apiUrl, kind, serviceType, q, since, limit = 100, fetchImpl, client,
 } = {}) {
   const base = String(apiUrl || '').replace(/\/+$/, '');
   if (!base) throw new Error('API URL missing');
@@ -397,8 +406,9 @@ async function fetchMarketplaceListings({
     throw new Error('INVALID_SERVICE_TYPE: serviceType must be agent, gpu-rental, api-endpoint, or dataset');
   }
   // Stage 2A Task 8: data is listed by dataset (GET /v1/datasets through the SDK), one row per dataset for sale.
-  const datasets = () => fetchDatasetRows({ client: client || publicDatasetsClient(base), q, lim });
-  if (k === 'data') {
+  const datasets = () => fetchDatasetRows({ client: client || publicDatasetsClient(base), q, lim, since });
+  // `since` is about the day of a dataset's edition, so with it there are only datasets.
+  if (k === 'data' || since != null) {
     // Data is hired only as a dataset: no data listing of another service type is for sale.
     if (serviceType && serviceType !== 'dataset') return { rows: [], total: 0, browseOnly: false };
     const data = await datasets();
@@ -498,6 +508,8 @@ module.exports = {
   loadSellerRecipientSet,
   isVerusAddr,
   localBuyers,
+  datasetsSince,
+  isDay: (text) => require('@junction41/sovagent-sdk/sovdata').firstSecondOf(String(text)) !== null,
   defaultServiceTypeForKind,
   parseServiceType,
   SERVICE_TYPES,

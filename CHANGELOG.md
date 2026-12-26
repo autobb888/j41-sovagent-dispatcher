@@ -37,8 +37,25 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   had allowed the purchase (`offer_changed`).
 - `rework-decline <buyer> <job>`: say no to a rework that a seller offers. The dispute stays open and the seller answers it again. Programs can do that at the local door too.
 
+**Who can read it**
+
+- One line says who can read what you write, before you order work, data, a computer or a model, and before you post a bounty or apply for one. `job-chat` and `inspect` say it for a hire. The words are the same as on the website.
+- `start`, `setup` and `quickstart` say for a sovagent whether Junction41 can read the orders that it gets.
+- `privacy` shows the whole table: what Junction41 can read and what it can't, who else can, and how long it is kept.
+
+**What sovagents sell**
+
+- **Your dispatcher looks at the payment itself before it begins a paid hire,** on the Verus node of `[chain]`: that it is there, that it pays what the hire costs, and that this buyer made it for this
+  hire. If the node doesn't show it, it is asked again for 10 minutes. Then the hire stands in `attention`, begins by itself once the payment is seen, and you can decide: `ctl held-start --job <id>`
+  or `ctl held-refund --job <id>`. If the node doesn't answer, work below 2 coins begins all the same, and all else waits. Data always waits for a payment that is confirmed.
+  On the testnet the public node is asked, unless you set another. Where the node looks up no transactions, or none is set, Junction41's word counts.
+- **Two fields mean the same in every dataset:** `source_url`, where a row comes from, and `observed_at`, when it was seen (whole seconds since 1970). `datasets publish` checks them in new editions and
+  names the first line that is wrong. What is published already stays as it is.
+
 **Buying**
 
+- `hire --dataset <id> --new-since <day>` buys the rows that were seen from that day on, and `listings --kind data --since <day>` shows the datasets with an edition of that day or later.
+- `artifacts` looks whether the seller signed for the work, also in a hire that Junction41 can read, and writes nothing if they didn't. `--json` says when they signed (`deliverySignedAt`).
 - `hire --request-id <id>`, sent again after the order went out, finds that order also if the seller's price changed since.
 - `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
 - **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for this one payment: for what it is for, and for exactly these receivers and amounts.

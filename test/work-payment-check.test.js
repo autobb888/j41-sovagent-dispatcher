@@ -1,0 +1,205 @@
+'use strict';
+/**
+ * Is a hire paid, before anything begins for it (src/work-payment-check.js)? Junction41 says so; the Verus node and the clock decide what
+ * comes of it. That every way to begin asks here is tested in work-payment-wired.test.js.
+ */
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-work-payment-'));
+process.env.HOME = HOME;
+process.env.NODE_ENV = 'test';
+const { test, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { blocksFor, createPaymentLook, isPaymentHold, lookAtPayment } = require('../src/work-payment-check');
+
+after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+
+const SELLER = 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D';
+const BUYER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
+const KEY_OF = { [SELLER]: 'RSellersKey', [BUYER]: 'RBuyersKey' };
+const T1 = '11'.repeat(32);
+const T2 = '22'.repeat(32);
+const ORDERED = 1_765_929_600;
+const pays = (to, sats) => ({ valueSat: sats, scriptPubKey: { addresses: [to], hex: `76a914${'0'.repeat(40)}88ac` } });
+const payment = (over = {}) => ({ txid: T1, confirmations: 1, blockhash: 'ab', blocktime: ORDERED + 300, vin: [{ addresses: [KEY_OF[BUYER]] }], vout: [pays(SELLER, 5e8)], ...over });
+/** One in the mempool has no block, and so no time. */
+const fresh = (over = {}) => { const { blockhash, blocktime, ...tx } = payment({ confirmations: undefined, ...over }); return tx; };
+
+let made = 0;
+/** A hire of 5 coins that is paid, unless `over` says otherwise. `w.tx` is what the node has of it. */
+function scene({ price = 5, tx = payment(), job = {}, source = {}, seller = {}, ...hire } = {}) {
+  const w = {
+    tx, asked: 0, lines: [], at: ORDERED * 1000 + 400_000, refund: null, other: null, contract: null,
+    job: { id: `job-pay-${made += 1}`, payment: { txid: T1, verified: true, kind: 'transparent' }, ...job },
+    seller: { id: 'agent-1', address: KEY_OF[SELLER], iAddress: SELLER, ...seller },
+    hire: { buyer: BUYER, price, orderedAt: ORDERED, isData: false, ...hire },
+  };
+  const identity = (who) => ({ primaryaddresses: [KEY_OF[who]], minimumsignatures: 1, revoked: false });
+  w.source = {
+    describe: () => ({ state: 'configured' }), getHeight: async () => 5000, getIdentityAt: async (who) => identity(who), getIdentityNow: async (who) => ({ iAddress: who, state: identity(who) }),
+    getTransaction: async () => { w.asked += 1; if (w.tx instanceof Error) throw w.tx; return w.tx; }, ...source,
+  };
+  const records = () => ({ jobPaying: () => w.other, contractPaying: () => w.contract });
+  w.look = () => lookAtPayment({ job: w.job, seller: w.seller, source: w.source, ...records(), ...w.hire });
+  w.dir = path.join(HOME, w.job.id);
+  w.again = () => { w.gate = createPaymentLook({ dir: w.dir, chain: () => w.source, records, refundOf: () => w.refund, log: (line) => w.lines.push(line), now: () => w.at }); };
+  w.again();
+  w.start = () => w.gate.atStart(w.seller, w.job, w.hire);
+  w.pass = (minutes) => { w.at += minutes * 60_000; };
+  return w;
+}
+
+test('a payment that fits: from the buyer, to this sovagent, enough of it, for this hire', async () => {
+  assert.deepEqual(await scene().look(), { is: 'fits' });
+  assert.deepEqual(await scene({ tx: payment({ vin: [{ addresses: [BUYER] }], vout: [pays(KEY_OF[SELLER], 2e8), pays('RSomebody', 9e8), pays(SELLER, 3e8)] }) }).look(), { is: 'fits' }, 'in two parts, and by the i-address');
+  assert.deepEqual(await scene({ price: 0, job: { payment: null } }).look(), { is: 'fits' }, 'a free one');
+  const moved = scene({ seller: { address: 'RKeyFromBefore' }, tx: payment({ vout: [pays(KEY_OF[SELLER], 5e8)] }) });
+  assert.deepEqual(await moved.look(), { is: 'fits' }, 'at the key that its identity has now');
+});
+
+test('one that doesn\'t fit says what is wrong with it', async () => {
+  const wrong = [
+    [{ job: { payment: { verified: true } } }, /names no payment/],
+    [{ tx: null }, /doesn't show the payment 1111/],
+    [{ tx: payment({ txid: T2 }) }, /doesn't show the payment/],
+    [{ tx: payment({ confirmations: -1 }) }, /doesn't show the payment/],
+    [{ price: 1, tx: payment({ confirmations: 0 }) }, /doesn't show the payment/], // its block was replaced
+    [{ tx: payment({ vout: [pays(SELLER, 499999999)] }) }, /pays this sovagent 4\.99999999, and the hire costs 5/],
+    [{ tx: payment({ vout: [pays('RSomebody', 5e8)] }) }, /pays this sovagent 0, and/],
+    [{ tx: payment({ vin: [{ addresses: ['RSomebody'] }] }) }, /wasn't made by the buyer/],
+    [{ tx: payment({ vin: [] }) }, /doesn't say who made it/],
+    [{ tx: payment({ blocktime: ORDERED - 901 }) }, /was made on .* and the hire was only ordered on/],
+  ];
+  for (const [over, why] of wrong) {
+    const is = await scene(over).look();
+    assert.equal(is.is, 'doesnt', String(why));
+    assert.match(is.why, why);
+  }
+  const used = scene();
+  used.other = 'job-of-before';
+  assert.match((await used.look()).why, /was made for job job-of-before/);
+  used.other = used.job.id;
+  assert.equal((await used.look()).is, 'fits', 'noted for this very job');
+  used.contract = 'contract-1';
+  assert.match((await used.look()).why, /was made for the access contract contract-1/);
+});
+
+test('it is as deep as Junction41 waits for one of its size, the fee counted in', async () => {
+  assert.deepEqual([1.9, 1.91, 9.52, 9.53].map((price) => blocksFor(price, {})), [0, 1, 1, 6]);
+  assert.equal(blocksFor(0.1, { isData: true }), 1, 'data is the buyer\'s for good');
+  assert.deepEqual(await scene({ price: 1, tx: fresh() }).look(), { is: 'fits' });
+  for (const [over, why] of [[{ price: 5, tx: fresh() }, /0 confirmations, and it needs 1/], [{ price: 1, tx: fresh(), isData: true }, /0 confirmations, and it needs 1/], [{ price: 20, tx: payment({ confirmations: 5, vout: [pays(SELLER, 20e8)] }) }, /5 confirmations, and it needs 6/]]) {
+    assert.match((await scene(over).look()).why, why);
+  }
+});
+
+test('from a private address nobody sees who paid: the buyer signed that, and the rest still has to fit', async () => {
+  const shielded = { job: { id: 'job-private', payment: { txid: T1, verified: true, kind: 'shielded' } } };
+  assert.deepEqual(await scene({ ...shielded, tx: payment({ vin: [] }) }).look(), { is: 'fits' });
+  assert.match((await scene({ ...shielded, tx: payment({ vin: [], vout: [pays(SELLER, 1e8)] }) }).look()).why, /pays this sovagent 1,/);
+  assert.match((await scene({ ...shielded, tx: payment({ vin: [{ addresses: ['RSomebody'] }] }) }).look()).why, /wasn't made by the buyer/, 'and one that does say who made it is held against that');
+});
+
+test('a node that can\'t say who made it gives no answer, and that is no yes', async () => {
+  const tx = payment({ vin: [{ txid: T2, vout: 0 }] });
+  const unnamed = (before) => scene({ source: { getTransaction: async (id) => (id === T1 ? tx : before) } });
+  assert.deepEqual([(await unnamed(null).look()).is, (await unnamed(null).start()).code], ['no_answer', 'HIRE_PAYMENT_UNCHECKED']);
+  const before = (who) => ({ txid: T2, vout: [{ scriptPubKey: { addresses: [who] } }] });
+  assert.deepEqual([(await unnamed(before(KEY_OF[BUYER])).look()).is, (await unnamed(before('RSomebody')).look()).is], ['fits', 'doesnt']);
+});
+
+test('a node some seconds behind: nothing is shown to the owner, and the hire begins once it has the payment', async () => {
+  const w = scene({ tx: null });
+  const first = await w.start();
+  assert.deepEqual([first.ok, first.isQuiet], [false, true]);
+  w.pass(1);
+  w.tx = payment();
+  assert.deepEqual(await w.start(), { ok: true });
+  assert.equal(w.lines.filter((l) => /hasn't begun yet/.test(l)).length, 1);
+});
+
+test('after 10 minutes without it the hire is held, whatever it costs, and begins by itself if it comes after all', async () => {
+  for (const price of [0.5, 5]) {
+    const w = scene({ price, tx: null });
+    assert.equal((await w.start()).isQuiet, true);
+    w.pass(9);
+    assert.equal((await w.start()).isQuiet, true);
+    w.pass(1);
+    const held = await w.start();
+    assert.deepEqual([held.ok, held.code, held.isQuiet], [false, 'HIRE_PAYMENT_NOT_THERE', undefined]);
+    assert.equal(isPaymentHold(held), true);
+    assert.match(held.message, /^Junction41 says that it is paid, and that can't be seen: .* begins by itself once it can$/);
+    w.tx = payment();
+    assert.deepEqual(await w.start(), { ok: true });
+  }
+});
+
+test('no answer: work below 2 coins begins, from 2 on it waits, and data waits whatever it costs', async () => {
+  const away = new Error('ECONNREFUSED');
+  const small = scene({ price: 1.99, tx: away });
+  assert.deepEqual(await small.start(), { ok: true });
+  assert.match(small.lines.join('\n'), /did not answer .*It costs less than 2, so it begins on Junction41's word/);
+  for (const over of [{ price: 2 }, { price: 1.99, isData: true }, { price: 0.0001, isData: true }]) {
+    const w = scene({ ...over, tx: away });
+    const held = await w.start();
+    assert.deepEqual([held.ok, held.code, held.isQuiet], [false, 'HIRE_PAYMENT_UNCHECKED', undefined], JSON.stringify(over));
+    w.tx = payment();
+    assert.equal((await w.start()).ok, false, 'one that is away isn\'t asked about each hire');
+    assert.equal(w.asked, 1);
+    w.pass(1);
+    assert.deepEqual(await w.start(), { ok: true });
+  }
+});
+
+test('a node that said no and is away then: that is no yes', async () => {
+  const w = scene({ price: 1, tx: null });
+  await w.start();
+  w.tx = new Error('ECONNREFUSED');
+  w.pass(1);
+  assert.equal((await w.start()).ok, false);
+  w.pass(10);
+  assert.equal((await w.start()).code, 'HIRE_PAYMENT_NOT_THERE');
+});
+
+test('what fits is settled for good, also after a restart, and only for this payment', async () => {
+  const w = scene();
+  await w.start();
+  w.tx = null;
+  w.again();
+  assert.deepEqual(await w.start(), { ok: true });
+  assert.equal(w.asked, 1);
+  w.job.payment.txid = T2;
+  assert.equal((await w.start()).ok, false, 'another payment is another question');
+});
+
+test('where no node looks up payments Junction41\'s word counts, and that is said once', async () => {
+  for (const source of [{ getTransaction: undefined }, { getTransaction: async () => { throw Object.assign(new Error('Method not found'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }]) {
+    const w = scene({ source, price: 50, isData: true });
+    assert.deepEqual([await w.start(), await w.start()], [{ ok: true }, { ok: true }]);
+    assert.equal(w.lines.filter((l) => /No Verus node here looks up payments/.test(l)).length, 1);
+    w.source.getTransaction = async () => null;
+    assert.equal((await w.start()).ok, false, 'that isn\'t kept: a node that is set later is asked');
+  }
+});
+
+test('the owner\'s two ways out: it begins without the payment, or its refund waits in their list', async () => {
+  const w = scene({ tx: null });
+  assert.equal(w.gate.allow(w.job.id), false, 'nothing is held');
+  await w.start();
+  assert.equal(w.gate.allow(w.job.id), true);
+  w.again();
+  assert.deepEqual(await w.start(), { ok: true });
+
+  const back = scene();
+  back.refund = 'waits';
+  assert.deepEqual([(await back.start()).code, (await back.start()).isQuiet], ['HIRE_REFUND_WAITS', true]);
+  back.refund = 'rejected';
+  back.tx = null;
+  assert.deepEqual(await back.start(), { ok: true });
+
+  const data = scene({ tx: null, isData: true });
+  await data.start();
+  assert.equal(data.gate.allow(data.job.id), false, 'data can\'t be taken back');
+  assert.equal((await data.start()).ok, false);
+});

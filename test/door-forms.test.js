@@ -64,7 +64,7 @@ test('a hire that Junction41 can read says so, and data says what of it Junction
   const d = await createDataScene(t, { rules: [] });
   await d.open();
   const data = await saidOf(d, d.wish('a'));
-  assert.deepEqual(data.price.readers, ['Junction41 can read which data you order, and which rows you ask for', 'No server of Junction41 can read the data']);
+  assert.deepEqual(data.price.readers, ['Junction41 can read this order, but not its data', 'Junction41 reads the question and the messages, and in a dispute the data too: the buyer then hands over its key']);
   assert.deepEqual(data.p.readers, data.price.readers);
   for (const text of data.texts) for (const line of data.price.readers) assert.ok(text.includes(line), text);
 });

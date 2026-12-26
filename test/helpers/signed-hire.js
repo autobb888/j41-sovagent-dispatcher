@@ -106,5 +106,7 @@ function chainOf(...identities) {
 
 /** For tests that are about something else (`state.hireChecks`): every hire is what its buyer signed. */
 const AS_SIGNED = { atAccept: async () => ({ ok: true }), atStart: async () => ({ ok: true }) };
+/** The same for its payment (`state.paymentLook`): that is tested in work-payment-check.test.js and hire-signature-wired.test.js. */
+const AS_PAID = { atStart: async () => ({ ok: true }) };
 
-module.exports = { AS_SIGNED, offerFacts, LISTING, PAY_TO, newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };
+module.exports = { AS_PAID, AS_SIGNED, offerFacts, LISTING, PAY_TO, newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };

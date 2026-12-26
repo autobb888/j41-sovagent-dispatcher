@@ -125,6 +125,8 @@ test('F1.6: on a host that is not Linux, a pid file naming pid 1 still refuses, 
 
 const { runStart } = require('./helpers/dispatcher-harness');
 const AGENTS = [{ id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1', chainStatus: 'active', platformStatus: 'active' }];
+/** Without Docker `start` is refused only where a sovagent sells something. */
+const SELLS = [{ ...AGENTS[0], files: { 'profile.json': { profile: { name: 'x' }, services: [{ name: 'Translate' }] } } }];
 
 test('(d) `start` refuses while another dispatcher answers on control.sock; it writes neither the pid file nor a boot', async () => {
   let server = null;
@@ -276,7 +278,7 @@ test('F1: a started daemon serves its control socket (handlers attached), and te
 test('F1: a `start` that exits after binding (a refusal later in startup) leaves no listener behind in the harness', async () => {
   // runtime "local" without --dev-unsafe is refused right after the bind and the pid write.
   const r = await runStart({
-    agents: AGENTS,
+    agents: SELLS,
     beforeStart: (home) => fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'config.json'), JSON.stringify({ runtime: 'local' })),
   });
   const sock = path.join(r.home, '.j41', 'dispatcher', 'control.sock');
@@ -349,7 +351,7 @@ test('M7 (final review): `start` never signals a pid-file pid that is not a disp
 
 test('M5 (final review): a cheap refusal (local mode) exits before the bind, the pid file and the boot record', async () => {
   const r = await runStart({
-    agents: AGENTS,
+    agents: SELLS,
     beforeStart: (home) => {
       fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'config.json'), JSON.stringify({ runtime: 'local' }));
     },

@@ -39,6 +39,9 @@ function offerOrdered(text, hex) {
 }
 const isItsText = (hex, hash) => typeof hex === 'string' && /^(?:[0-9a-f]{2})+$/.test(hex) && offerHash(hex) === hash && readOffer(hex).ok;
 
+/** What is noted of the offer, if anything is: a job with an id that no note can have has none. */
+const notedOffer = (dir, jobId) => { try { return partyOf(dir, 'taken', jobId)?.offer; } catch { return undefined; } };
+
 /**
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder, with the notes
@@ -51,7 +54,7 @@ const isItsText = (hex, hash) => typeof hex === 'string' && /^(?:[0-9a-f]{2})+$/
  *   hire of an offer Junction41 counts how often the work can be sent back, and beyond that both agreed on it, so its worker has no limit
  */
 function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
-  const noted = partyOf(dir, 'taken', jobId)?.offer;
+  const noted = notedOffer(dir, jobId);
   const ordered = noted?.text ? noted : offerOrdered(orderTextOf(job), job?.terms?.text) ?? noted ?? (job?.terms?.form === 'offer' ? {} : null); // a list shows no order
   if (ordered) {
     const its = ordered.text ? termsOf(readOffer(ordered.text).offer, silent) : null;
