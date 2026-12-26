@@ -98,7 +98,8 @@ test('one\'s own on both sides: what each answer does to a text, for the worker 
   await x.goes(async () => (await h.theirs().status()).waits?.hash === late);
   assert.deepEqual([(await h.theirs().status()).waits.why, h.prompt('MARKER-6')], ['model_failed', null]);
   gs.isWell = true;
-  await x.goes(async () => { x.pass(60_000); return h.prompt('MARKER-6'); });
+  x.pass(60_000); // once, and not with each look: on a busy machine the clock here ran away from that of the commands
+  await x.goes(() => h.prompt('MARKER-6'));
   await x.goes(async () => { h.chat = (await h.run('job-chat')).out; return h.chat.state.code; });
   assert.deepEqual([h.chat.state.code, h.chat.messages.some((m) => m.by === 'seller' && m.text?.includes('MARKER-6'))], ['SOVGUARD_NOT_CHECKED', false]);
   gb.isWell = true;
@@ -150,7 +151,8 @@ test('one\'s own on both sides: what each answer does to a file', { timeout: 600
   await h.answer('up to 25 MB');
   const before = gs.asked.length;
   for (const { hash } of (await h.theirs().status()).held) await h.theirs().allow(hash);
-  await x.goes(() => { x.pass(60_000); return h.prompt('MARKER-LONG'); });
+  x.pass(60_000);
+  await x.goes(() => h.prompt('MARKER-LONG'));
   for (const word of ['MARKER-FLAG', 'MARKER-STOP']) assert.ok(h.prompt('MARKER-LONG').includes(word));
   assert.equal(gs.asked.filter((q) => q.file).length, before - gs.asked.slice(0, before).filter((q) => !q.file).length, 'what a person let through isn\'t asked about again');
 
@@ -218,14 +220,16 @@ test('Junction41\'s on both sides, by a yes in each one\'s listing: it is said o
   assert.deepEqual([why.code, why.why, h.prompt('MARKER-2')], ['SOVGUARD_NOT_CHECKED', 'no_answer', null]);
   x.j41.event(h.id, 'junction41', 'sovguard_away', 'SovGuard was away from 2026-12-23 10:05 UTC to 2026-12-23 10:06 UTC. Your times in this hire moved by 55 s.');
   g.isDown = false;
-  await x.goes(() => { x.pass(60_000); return h.prompt('MARKER-2'); });
+  x.pass(60_000);
+  await x.goes(() => h.prompt('MARKER-2'));
   await h.answer('MARKER-2');
   g.lie = async ({ at, pass }) => (at === 'POST /sealed/check' ? { status: 200, body: { result: 'passed', code: 'checked' } } : pass());
   const unsure = await h.says('MARKER-3');
   await x.goes(async () => (await h.theirs().status()).waits?.hash === unsure);
   assert.deepEqual([(await h.theirs().status()).waits.code, h.prompt('MARKER-3')], ['SOVGUARD_NOT_CHECKED', null], 'an answer that isn\'t provably its own is none');
   g.lie = null;
-  await x.goes(() => { x.pass(60_000); return h.prompt('MARKER-3'); });
+  x.pass(60_000);
+  await x.goes(() => h.prompt('MARKER-3'));
   await h.answer('MARKER-3');
   assert.ok((await h.sealed('show')).out.entries.some((e) => /was away from/.test(e.away ?? '')));
   const all = [...x.lines, ...h.said, ordered.stdout].join('\n');
