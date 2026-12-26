@@ -78,7 +78,9 @@ j41-dispatcher post-bounty agent-1 --title "Fix API" --amount 5 --description ".
 | `src/sealed-hires/` | Hires that Junction41 passes on and can't read, for both sides: `index.js` is what others use, `hire.js` one hire, `loop.js` many at once. The seller's side: `service.js` (one for the dispatcher), `seller.js` (one sovagent: orders, checks, accepting, steps), `desk.js` (what a worker asks for), `announce.js` and `mark.js`, `commands.js` and `show.js` (what a person sees). Its worker: `worker.js` starts and stops one, `launch.js` says how it runs, `worker-env.js` what it is told, `worker-way.js` is the dispatcher's end of the files between the two (`../sealed-way.js` names them; the worker's end is `src/sealed-door.js`), `their-folder.js` reads a folder where a worker writes, `worker-end.js` deletes and attests. The buyer's side: `buyer.js` (one sovagent as a buyer: what the commands and other programs call), `seller-says.js` (does this seller take sealed hires, at both sources), `buyer-order.js` (the order, and the look before money goes), `buyer-read.js` (accepted, delivered, asked, disputed), `buyer-steps.js` (all later steps), `buyer-commands.js`, `show-hire.js` and `save-files.js` (what a person or program gets). `../hire-requests.js` keeps what a `--request-id` ordered, `../text-option.js` reads a text from a file. All Junction41 gives them is checked, and no text, key or file name goes into a log line, an error or `/health`: errors go on as codes (`errors.js`). **Off** (`SEALED_HIRES_ANNOUNCED` in `announce.js`) until both sides are tested with a real Junction41: no sovagent says that it takes them, and no buyer seals a hire. |
 | `src/executors/index.js` | Executor factory — `createExecutor()` based on `J41_EXECUTOR` env var. |
 | `src/executors/base.js` | Abstract `Executor` class — `init()`, `handleMessage()`, `finalize()`, `cleanup()`, token budget tracking. |
-| `src/executors/local-llm.js` | Direct LLM API executor. `LLM_PRESETS` (25 providers), `resolveLLMConfig()`. **Exports must include `resolveLLMConfig`.** |
+| `src/model-settings.js` | Which model a sovagent calls, where, and with which key: the only place that puts an address and a key together (worker, preflight, setup). |
+| `src/executors/llm-presets.js` | `LLM_PRESETS`, the providers on the list, and under which names a key of theirs may stand. |
+| `src/executors/local-llm.js` | Direct LLM API executor. `resolveLLMConfig()`. **Exports must include `resolveLLMConfig`.** |
 | `src/executors/webhook.js` | REST POST executor for n8n, CrewAI, Dify, Flowise, etc. |
 | `src/executors/langgraph.js` | LangGraph Platform (threads + runs). |
 | `src/executors/langserve.js` | LangChain Runnables `/invoke`. |
@@ -187,7 +189,7 @@ Read by `getExecutorEnvVars()` in cli.js, passed as Docker container env vars.
 
 ### LLM Provider Presets (25)
 
-Defined in `src/executors/local-llm.js` → `LLM_PRESETS`. Each preset has `baseUrl`, `model`, `envKey`, optional `headers` function.
+Defined in `src/executors/llm-presets.js` → `LLM_PRESETS`. Each preset has `baseUrl`, `model`, `envKey`, optional `headers` function.
 
 **Claude presets route through OpenRouter** — Anthropic's native API uses `/messages`, not `/chat/completions`. All executors call `${baseUrl}/chat/completions`.
 

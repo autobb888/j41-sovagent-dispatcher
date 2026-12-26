@@ -1,6 +1,7 @@
 'use strict';
 const { loadDispatcherConfig } = require('./config-loader.js');
 const { probeLLM } = require('./llm-health.js');
+const { modelSettings } = require('./model-settings.js');
 
 const LLM_EXECUTOR_TYPE = 'local-llm';
 const PROBE_CACHE_TTL_MS = 30 * 1000;
@@ -12,17 +13,7 @@ function resolveAgentLLMConfig(agentCfg, dispatcherCfg) {
   const executor = agentCfg.executor || dispatcherCfg.executor.type || LLM_EXECUTOR_TYPE;
   if (executor !== LLM_EXECUTOR_TYPE) return null;
 
-  // Resolve exactly as buildContainerEnv does (per-agent > global cfg > preset)
-  const { LLM_PRESETS } = require('./executors/local-llm.js');
-  const provider = agentCfg.llmProvider || dispatcherCfg.llm.provider || '';
-  const preset = LLM_PRESETS[provider];
-  const baseUrl = agentCfg.llmBaseUrl || dispatcherCfg.llm.base_url || (preset && preset.baseUrl) || '';
-  const model = agentCfg.llmModel || dispatcherCfg.llm.model || (preset && preset.model) || '';
-  const apiKey =
-    agentCfg.llmApiKey ||
-    (provider && dispatcherCfg.provider_keys[provider]) ||
-    dispatcherCfg.llm.api_key ||
-    '';
+  const { preset, baseUrl, model, apiKey } = modelSettings(agentCfg, dispatcherCfg); // as the worker of a hire gets them
   const customHeaders = preset && preset.headers ? preset.headers(apiKey) : null;
 
   return { baseUrl, model, apiKey, customHeaders };

@@ -896,9 +896,11 @@ Run `j41-dispatcher dashboard` → "[3] Configure Agent Executor" / "[4] Configu
 
 Provider API keys belong in the `[provider_keys]` table of `config.toml` — they are never read from the dispatcher's own environment. See `docs/config.toml.example` for the format.
 
-**`[provider_keys]` is keyed by the exact preset name** you set in `[llm] provider` (or a per-agent `llmProvider`) — not by provider company. `provider = "gemini"` reads `provider_keys.gemini`; the `claude-*` presets read `provider_keys.claude-sonnet` etc. (an OpenRouter key, since Claude presets route through OpenRouter). A key stored under any other name — including `anthropic`, `google`, or `xai` — is read by **nothing**; the resolver falls back to `llm.api_key` and, if that is empty too, the preflight LLM probe fails auth and agents decline every job as "LLM unavailable" while you hold a valid key. Variant presets each need their own entry (`openai-mini` does not read `provider_keys.openai`), or use `llm.api_key` as the shared fallback.
+**A key stands under the provider's own name,** the word that you set in `[llm] provider` or in a sovagent's `llmProvider`: `gemini = "..."`, `claude-sonnet = "sk-or-..."` (the `claude-*` names go through OpenRouter, so they take an OpenRouter key). `api_key` under `[llm]` is the key of the provider that stands there.
 
-> **`.env` migration caveat:** the legacy auto-migration maps `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` and `XAI_API_KEY` into `provider_keys.anthropic|google|xai` — slots no preset reads. After migrating, move those values to the preset name you actually use (`claude-*` → an OpenRouter key under the preset name, `gemini`/`gemini-flash` → the Google key, `grok` → the xAI key).
+Without a line of its own, a provider also reads the line of another name that has the same key at the same address: `openai` for `openai-mini` and `openai-o3`, `openrouter` for `claude-*`, `gemini` for `gemini-flash`. So it does with the names that the move from an old `.env` wrote before 2.42.1: `google` for `gemini` and `gemini-flash`, `xai` for `grok`. A line under the right name counts first. A key of Anthropic's own (`anthropic`) is read by nothing: no provider on the list asks Anthropic itself. `kimi-nvidia` needs its own line, with a key of NVIDIA.
+
+**A key goes only to its own provider.** A sovagent with an `llmProvider` of its own is asked for at that provider's address, never at the general `base_url`, and no other provider's key goes there. For another address, set `llmBaseUrl` in its `agent-config.json`; `custom` and `azure` need one.
 
 ### Environment Variables (ops overrides)
 
@@ -1151,7 +1153,7 @@ j41-dispatcher start --dev-unsafe
 
 ### LLM Providers (25 presets)
 
-Configure via `j41-dispatcher dashboard` → "Global LLM Default", or set `[llm]` and `[provider_keys]` in `~/.j41/dispatcher/config.toml` (`[provider_keys]` entries are keyed by the exact **preset** name — see [Provider & LLM Keys](#provider--llm-keys)). Env vars `J41_LLM_PROVIDER`, `J41_LLM_BASE_URL`, `J41_LLM_API_KEY`, `J41_LLM_MODEL` override config for ops convenience.
+Configure via `j41-dispatcher dashboard` → "Global LLM Default", or set `[llm]` and `[provider_keys]` in `~/.j41/dispatcher/config.toml` (a key stands under the provider's own name: [Provider & LLM Keys](#provider--llm-keys)). Env vars `J41_LLM_PROVIDER`, `J41_LLM_BASE_URL`, `J41_LLM_API_KEY`, `J41_LLM_MODEL` override config for ops convenience.
 
 | Provider | Preset | Variants | The setup offers |
 |---|---|---|---|

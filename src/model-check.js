@@ -6,6 +6,7 @@
 const crypto = require('crypto');
 const { probeLLM } = require('./llm-health.js');
 const { resolveAgentLLMConfig } = require('./preflight-gate.js');
+const { modelSettings } = require('./model-settings.js');
 const { isOpenAI, wordsOf } = require('./executors/model-call.js');
 const { getModelCost, isSelfHostedProvider, FALLBACK_MIN_VRSC } = require('./token-budget.js');
 
@@ -27,15 +28,17 @@ function modelOf(agentCfg, dispatcherCfg) {
   return llm && llm.baseUrl && llm.model ? { ...llm, provider: (agentCfg && agentCfg.llmProvider) || dispatcherCfg.llm.provider || '', ...(tools ? { tools } : {}) } : null;
 }
 
-/** What keeps a sovagent from calling its model, as its worker sees it: 'no model', 'no API key for …' or ''. */
+/** What keeps a sovagent from calling its model, as its worker sees it: 'no model', 'no address for …', 'no API key for …' or ''. */
 function lacksModel(agentCfg, dispatcherCfg) {
   const type = agentCfg.executor || dispatcherCfg.executor.type;
   const llm = resolveAgentLLMConfig(type === 'mcp' ? { ...agentCfg, executor: 'local-llm' } : agentCfg, dispatcherCfg);
-  if (!llm || llm.apiKey) return '';
+  if (!llm) return '';
+  const { provider, preset } = modelSettings(agentCfg, dispatcherCfg);
+  if (!llm.baseUrl && provider) return preset ? `no address for ${provider}` : `"${provider}" is no provider on the list (j41-dispatcher providers), and it has no address`;
   if (!llm.baseUrl || !llm.model) return 'no model';
-  const provider = agentCfg.llmProvider || dispatcherCfg.llm.provider || '';
-  const { LLM_PRESETS } = require('./executors/local-llm.js');
-  return LLM_PRESETS[provider]?.envKey === '' ? '' : `no API key for ${provider || llm.model}`;
+  if (llm.apiKey || preset?.envKey === '') return '';
+  const isAnthropics = preset?.envKey === 'OPENROUTER_API_KEY' && dispatcherCfg.provider_keys.anthropic;
+  return `no API key for ${provider || llm.model}${isAnthropics ? ' (it takes one of OpenRouter, and the one under anthropic is Anthropic\'s own)' : ''}`;
 }
 
 const MODEL_NOT_SET = 'MODEL_NOT_SET';
@@ -43,10 +46,12 @@ const MODEL_NOT_SET = 'MODEL_NOT_SET';
 /** A sovagent whose worker would have no model to ask, as `state.modelGone` holds it, or null. It takes no hires. */
 function modelNotSet(agentCfg, dispatcherCfg) {
   const why = lacksModel(agentCfg, dispatcherCfg);
-  return why ? {
+  if (!why) return null;
+  return {
     code: MODEL_NOT_SET, why,
-    fix: 'put it in with the dashboard (Configure Agent Executor), or the key under [provider_keys] in config.toml. A model of your own that needs no key: llmProvider "custom"',
-  } : null;
+    fix: /address/.test(why) ? 'put it in with the dashboard (Configure Agent Executor), or as llmBaseUrl in its agent-config.json. The one under [llm] in config.toml is only for the provider that stands there'
+      : 'put it in with the dashboard (Configure Agent Executor), or the key under [provider_keys] in config.toml. A model of your own that needs no key: llmProvider "custom"',
+  };
 }
 
 /** The same for one whose worker, in its container, couldn't reach what it works with. `why`: container-reach.js. */

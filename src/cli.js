@@ -1794,12 +1794,12 @@ program
     if (kind === 'agent' && provider) {
       try {
         const { saveDispatcherConfig } = require('./config-loader.js');
-        const others = require('./setup-models').hitByGeneralModel(provider, listRegisteredAgents().map((id) => [id, loadAgentConfig(id)]), { hasAddress: Boolean(baseUrl) });
-        // An address without its model, or left from another provider, would send a key to the wrong place.
+        const others = require('./setup-models').hitByGeneralModel(provider, listRegisteredAgents().map((id) => [id, loadAgentConfig(id)]));
+        // An address without its model is of no use, and one left from another provider would get this one's key.
         const partial = { llm: others.length && baseUrl ? {} : { provider, base_url: baseUrl, ...(others.length ? {} : { model: model.trim() }) } };
         if (apiKey) partial.provider_keys = { [provider]: apiKey };
         saveDispatcherConfig(partial);
-        if (others.length) console.log(`\n  ⚠️  The model${baseUrl ? ' and its address weren\'t' : ' wasn\'t'} saved: ${others.slice(0, 5).join(', ')} would get ${baseUrl ? 'them' : 'it'} too, and has another provider. Set ${baseUrl ? 'them' : 'it'} for the new sovagent in the dashboard, [3].`);
+        if (others.length) console.log(`\n  ⚠️  The model${baseUrl ? ' and its address weren\'t' : ' wasn\'t'} saved: ${others.slice(0, 5).join(', ')} would get the model too, and has another provider. Set ${baseUrl ? 'them' : 'it'} for the new sovagent in the dashboard, [3].`);
         const saved = [partial.llm.provider && 'provider', apiKey && 'API key'].filter(Boolean).join(' + ');
         if (saved) console.log(`\n  ✅ Saved ${saved} to ~/.j41/dispatcher/config.toml`);
       } catch (e) {
@@ -19802,17 +19802,8 @@ function loadAgentConfig(agentId) {
 // cfg.provider_keys (NOT process.env), so the dispatcher process can run
 // without provider keys in its own environment.
 function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPath) {
-  const { LLM_PRESETS, labourMaxTokens } = require('./executors/local-llm.js');
-  // Per-agent override > global cfg
-  const provider = (agentCfg && agentCfg.llmProvider) || cfg.llm.provider || '';
-  const preset = LLM_PRESETS[provider];
-  const baseUrl = (agentCfg && agentCfg.llmBaseUrl) || cfg.llm.base_url || (preset && preset.baseUrl) || '';
-  const model = (agentCfg && agentCfg.llmModel) || cfg.llm.model || (preset && preset.model) || '';
-  const apiKey =
-    (agentCfg && agentCfg.llmApiKey) ||
-    (provider && cfg.provider_keys[provider]) ||
-    cfg.llm.api_key ||
-    '';
+  const { labourMaxTokens } = require('./executors/local-llm.js');
+  const { provider, preset, baseUrl, model, apiKey } = require('./model-settings.js').modelSettings(agentCfg, cfg);
 
   const env = {
     J41_API_URL: cfg.platform.api_url,

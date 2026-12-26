@@ -11,24 +11,29 @@ const { NO_WORK } = require('../src/model-outage');
 
 const A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const B = 'bbbbbbbb-1111-4111-8111-111111111111';
+const C = 'cccccccc-1111-4111-8111-111111111111';
 const refunds = (s) => JSON.stringify(s.read('pending-refunds.json') || {});
 
 test('no key: not ready, no hire taken, and a hire from before ends without work', async (t) => {
-  const s = await createStandin({ agents: [{ id: 'agent-1' }, { id: 'agent-2', config: { llmApiKey: '' } }] });
+  // The third has a key, and a provider without an address.
+  const s = await createStandin({ agents: [{ id: 'agent-1' }, { id: 'agent-2', config: { llmApiKey: '' } }, { id: 'agent-3', config: { llmProvider: 'azure', llmBaseUrl: undefined } }] });
   t.after(() => s.close());
   const seller = { sellerVerusId: s.recs[1].iAddress };
   s.addJob(A, seller); // taken and paid before
   s.addJob(B, { ...seller, status: 'requested', payment: null });
+  s.addJob(C, { sellerVerusId: s.recs[2].iAddress, status: 'requested', payment: null });
   const d = await s.start();
   const list = d.out.slice(d.out.indexOf('Ready agents: '), d.out.indexOf('Starting job listener'));
   assert.match(list, /^Ready agents: 1\n[^]*agent-1/);
-  assert.doesNotMatch(list, /agent-2/);
+  assert.doesNotMatch(list, /agent-[23]/);
+  assert.match(d.out, /agent-3: no address for azure, so it can't answer a hire \(MODEL_NOT_SET\)\. To do: .*llmBaseUrl/);
   assert.equal(d.out.match(/agent-2: no API key for stand-in, so it can't answer a hire \(MODEL_NOT_SET\)\. To do: .*llmProvider "custom"/g)?.length, 1, d.out.slice(0, 4000));
   await until('the refund to be filed', () => refunds(s).includes(A), 80000);
   assert.deepEqual(s.seller(A), [NO_WORK], 'one line in three tries, and no greeting');
   assert.deepEqual([s.calls('deliverJob'), s.calls('submitAttestation', A)], [[], []]);
   assert.equal(s.st.jobs.get(A).status, 'in_progress', 'so the buyer can open a dispute');
-  assert.deepEqual([s.calls('acceptJob'), s.st.jobs.get(B).status], [[], 'requested']);
+  assert.deepEqual([s.calls('acceptJob'), s.st.jobs.get(B).status, s.st.jobs.get(C).status], [[], 'requested', 'requested']);
+  assert.match(d.out, /agent-3 doesn't accept job cccccccc: no address for azure/);
   assert.match(d.out, /agent-2 doesn't accept job bbbbbbbb: no API key .*MODEL_NOT_SET.*llmProvider "custom"/);
   const { out } = await s.cli('ctl', 'agents');
   assert.match(out, /agent-2.*model_not_set/, out);

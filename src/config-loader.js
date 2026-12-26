@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const TOML = require('@iarna/toml');
+const { keyNameFor } = require('./executors/llm-presets.js');
 
 const CONFIG_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const CONFIG_FILE = () => path.join(CONFIG_DIR(), 'config.toml');
@@ -29,11 +30,7 @@ const DEFAULTS = Object.freeze({
     mcp_command: '', mcp_url: '', max_tool_rounds: 10,
   },
   llm: { provider: '', model: '', base_url: '', api_key: '' },
-  provider_keys: {
-    openai: '', anthropic: '', google: '', xai: '', groq: '',
-    deepseek: '', mistral: '', together: '', fireworks: '', nvidia: '',
-    cohere: '', perplexity: '', openrouter: '', kimi: '',
-  },
+  provider_keys: {}, // by the provider's name: executors/llm-presets.js
   proxy: {
     // Kimi-K3 TTFB on integrate.api.nvidia.com is 68–91s. 90s aborted the Mac
     // pong at ~92s. trycloudflare origin is ~100s.
@@ -347,7 +344,12 @@ function putConfig(file, doc) {
 function saveDispatcherConfig(partial) {
   const file = CONFIG_FILE();
   return withConfigLock(() => {
-    const next = deepMerge(deepMerge(DEFAULTS, readForChange(file)), partial);
+    const now = deepMerge(DEFAULTS, readForChange(file));
+    // [llm] api_key is the general provider's. Another one doesn't get it: it goes on as the line of the one before.
+    const { provider, api_key: key } = now.llm;
+    const isLeft = partial.llm?.provider && provider && partial.llm.provider !== provider && key && !now.provider_keys[provider];
+    if (isLeft) { now.provider_keys[provider] = key; now.llm.api_key = ''; }
+    const next = deepMerge(now, partial);
     // Strip default-equal keys to keep file readable:
     return putConfig(file, stripDefaults(next, DEFAULTS));
   });
@@ -366,23 +368,6 @@ function editDispatcherConfig(work) {
 // --- Migration helpers ---
 
 const ENV_TO_TOML = Object.fromEntries(ENV_OVERRIDES.map(([env, dotted, kind]) => [env, { dotted, kind }]));
-
-const PROVIDER_KEY_ENV_MAP = {
-  OPENAI_API_KEY: 'openai',
-  ANTHROPIC_API_KEY: 'anthropic',
-  GOOGLE_API_KEY: 'google',
-  XAI_API_KEY: 'xai',
-  GROQ_API_KEY: 'groq',
-  DEEPSEEK_API_KEY: 'deepseek',
-  MISTRAL_API_KEY: 'mistral',
-  TOGETHER_API_KEY: 'together',
-  FIREWORKS_API_KEY: 'fireworks',
-  NVIDIA_API_KEY: 'nvidia',
-  COHERE_API_KEY: 'cohere',
-  PERPLEXITY_API_KEY: 'perplexity',
-  OPENROUTER_API_KEY: 'openrouter',
-  KIMI_API_KEY: 'kimi',
-};
 
 const MIGRATION_BANNER = [
   '# MIGRATED — values from this file have been moved to:',
@@ -446,17 +431,21 @@ function migrateLegacyEnv(opts = {}) {
 
   // Build the partial from .env contents
   const parsed = parseDotEnv(text);
+  let existing = {};
+  try { existing = TOML.parse(fs.readFileSync(CONFIG_FILE(), 'utf8')); } catch {}
+  const provider = existing.llm?.provider || parsed.J41_LLM_PROVIDER;
   const partial = {};
   for (const [envName, val] of Object.entries(parsed)) {
     if (!val) continue;
     const map = ENV_TO_TOML[envName];
+    const keyName = keyNameFor(envName, provider);
     if (map) {
       let v = val;
       if (map.kind === 'int') v = parseInt(val);
       else if (map.kind === 'bool1') v = val === '1' || val === 'true';
       setPath(partial, map.dotted, v);
-    } else if (PROVIDER_KEY_ENV_MAP[envName]) {
-      setPath(partial, `provider_keys.${PROVIDER_KEY_ENV_MAP[envName]}`, val);
+    } else if (keyName) {
+      setPath(partial, `provider_keys.${keyName}`, val);
     }
   }
   if (Object.keys(partial).length === 0) {
@@ -466,8 +455,6 @@ function migrateLegacyEnv(opts = {}) {
 
   // If config.toml already exists, merge — but only fill gaps; don't overwrite
   // values the operator has already set in the new file.
-  let existing = {};
-  try { existing = TOML.parse(fs.readFileSync(CONFIG_FILE(), 'utf8')); } catch {}
   const merged = mergeMissingOnly(existing, partial);
   saveDispatcherConfig(merged);
   fs.writeFileSync(envFile, MIGRATION_BANNER + '\n' + text);

@@ -3016,9 +3016,6 @@ async function configureLLMProvider(inquirer, config, now = {}) {
       validate: (typed) => (String(typed || '').trim() ? addressOf(typed).no ?? true : true) }]);
     if (String(baseOverride || '').trim()) config.llmBaseUrl = addressOf(baseOverride).url;
   }
-  const general = loadCfg();
-  // The general address is that of another provider: without one of its own, this sovagent would send its key there.
-  if (!config.llmBaseUrl && general.llm.base_url && general.llm.provider !== provider && ['custom', 'azure'].includes(general.llm.provider)) config.llmBaseUrl = preset.baseUrl;
 
   // Prompt for API key using the provider's specific key name
   const keyName = preset.envKey || 'API Key';
@@ -3030,10 +3027,10 @@ async function configureLLMProvider(inquirer, config, now = {}) {
 
   config.llmModel = await askModel(inquirer, provider, isSame ? now.llmModel : '', config.llmBaseUrl || preset.baseUrl);
 
-  const asked = config.llmApiKey || general.provider_keys[provider] || general.llm.api_key || '';
+  const { baseUrl: askedAt, apiKey: asked } = require('./model-settings').modelSettings(config, loadCfg()); // as its hires will
   if (isLocal || (preset.envKey && !asked)) return; // nothing to try it with
   const settled = await require('./model-try').settleModel({
-    baseUrl: config.llmBaseUrl || general.llm.base_url || preset.baseUrl, model: config.llmModel, apiKey: asked, headers: preset.headers, isTyped: Boolean(config.llmBaseUrl) && config.llmBaseUrl !== preset.baseUrl, tools: config.executor === 'mcp',
+    baseUrl: askedAt, model: config.llmModel, apiKey: asked, headers: preset.headers, isTyped: Boolean(config.llmBaseUrl), tools: config.executor === 'mcp',
   }, {
     ask: {
       key: () => askKey(`${keyName} again (Enter keeps what you typed):`),
@@ -3289,7 +3286,8 @@ async function llmScreen(inquirer) {
 
   const cfg = loadCfg();
   const currentProvider = cfg.llm.provider || '';
-  const currentKey = (currentProvider && cfg.provider_keys[currentProvider]) || cfg.llm.api_key || '';
+  const { modelSettings } = require('./model-settings');
+  const currentKey = modelSettings({}, cfg).apiKey;
   console.log(`  Current: ${currentProvider || '(not set)'}`);
   console.log(`  API Key: ${currentKey ? '****' + currentKey.slice(-8) : '(not set)'}\n`);
 
@@ -3318,12 +3316,12 @@ async function llmScreen(inquirer) {
     const isLocal = ['ollama', 'lmstudio', 'vllm'].includes(provider);
     const needsAddress = provider === 'custom' || provider === 'azure';
 
-    // This name counts for every sovagent without one of its own, whatever provider its own settings have. So does an address.
+    // This name counts for every sovagent without one of its own, whatever provider its own settings have.
     const others = require('./setup-models').hitByGeneralModel(provider, getAgents().map(({ id }) => {
       try { return [id, readAgentConfig(path.join(AGENTS_DIR, id))]; } catch { return [id, null]; }
-    }), { hasAddress: needsAddress });
+    }));
     if (others.length) {
-      console.log(`\n  Nothing was changed. ${others.slice(0, 5).join(', ')}: a provider of its own, but no model${needsAddress ? ' or no address' : ''}. It would get this one too, and its provider doesn't have it.`);
+      console.log(`\n  Nothing was changed. ${others.slice(0, 5).join(', ')}: a provider of its own, but no model. It would get this one too, and its provider doesn't have it.`);
       console.log('  Give it a model first, with [3] Configure Agent Executor.\n');
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
       return;
@@ -3342,7 +3340,7 @@ async function llmScreen(inquirer) {
       return String(key || '').trim();
     };
     const keyName = `API key for ${provider}${preset.envKey ? ` (${preset.envKey})` : ''}`;
-    const stored = isLocal ? '' : cfg.provider_keys[provider] || cfg.llm.api_key || '';
+    const stored = isLocal ? '' : modelSettings({ llmProvider: provider }, cfg).apiKey;
     let apiKey = stored;
     if (stored) {
       const { keyIs } = await promptWithEsc(inquirer, [{ type: 'list', name: 'keyIs', message: `${keyName}:`, choices: [

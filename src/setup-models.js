@@ -61,11 +61,10 @@ function modelHint(provider) {
 const modelInUse = (cfg) => cfg.llm.model || require('./executors/local-llm.js').LLM_PRESETS[cfg.llm.provider]?.model || '';
 
 /**
- * The sovagents that a general model, or the general address of a provider that isn't on our list, would hit by mistake: their settings name
- * another provider and no model, or no address, so they would ask theirs for this one, or this one with their key. `configs`: [id, settings] of each.
+ * The sovagents that a general model would hit by mistake: their settings name another provider and no model, so they would ask theirs for
+ * this one. `configs`: [id, settings] of each.
  */
-const hitByGeneralModel = (provider, configs, { hasAddress = false } = {}) => configs
-  .filter(([, c]) => c?.llmProvider && c.llmProvider !== provider && (!c.llmModel || (hasAddress && !c.llmBaseUrl))).map(([id]) => id);
+const hitByGeneralModel = (provider, configs) => configs.filter(([, c]) => c?.llmProvider && c.llmProvider !== provider && !c.llmModel).map(([id]) => id);
 
 /** What to know of a model that somebody typed, or null. */
 const modelNote = (baseUrl, model) => (isOpenAI(baseUrl) && !/^gpt-(6-luna|4)/.test(model) ? OPENAI_THINKS : null);

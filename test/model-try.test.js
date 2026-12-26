@@ -114,15 +114,38 @@ test('the settings of one sovagent: tried with its own key, with tools where it 
   fs.writeFileSync(path.join(dirOf(home), 'config.toml'), `[llm]\nprovider = "custom"\nbase_url = "${AT}"\nmodel = "their-model"\n`);
   await screen('executorConfigScreen', { provider: ['groq'], key: ['a-wrong-key'], model: ['a-model', ''] });
   assert.deepEqual(asked().map((a) => a.url), ['https://api.groq.com/openai/v1/chat/completions']);
-  assert.equal(settingsOf(home).llmBaseUrl, 'https://api.groq.com/openai/v1');
+  assert.equal(settingsOf(home).llmBaseUrl, undefined, 'the program goes to its own provider without that');
+  // The key of the general provider isn't tried at another one's address.
+  asked();
+  fs.writeFileSync(path.join(dirOf(home), 'config.toml'), '[llm]\nprovider = "openai"\napi_key = "the-right-key"\nmodel = "m"\n');
+  await screen('executorConfigScreen', { provider: ['together'], key: [''], model: ['a-model'] });
+  assert.deepEqual(asked(), []);
 });
 
-test('an address is never saved for all where a sovagent with a provider of its own would send its key there', async (t) => {
+test('an address for all is saved beside a sovagent with a provider of its own, whose key stays with that one; a name of a model isn\'t, where it has none', async (t) => {
   const { home, screen, quickstart } = withProvider(t);
-  fs.writeFileSync(path.join(dirOf(home), 'agents', 'a', 'agent-config.json'), JSON.stringify({ llmProvider: 'mistral', llmModel: 'theirs', llmApiKey: 'k' }));
-  assert.match(await screen('llmScreen', { provider: ['custom'], baseUrl: [AT], key: ['the-right-key'], model: ['their-model'] }), /Nothing was changed\. a: a provider of its own, but no model or no address/);
-  assert.match(await quickstart([AT, 'their-model', 'the-right-key']), /The model and its address weren't saved: a would get them too[^]*Saved API key/);
+  const own = (settings) => fs.writeFileSync(path.join(dirOf(home), 'agents', 'a', 'agent-config.json'), JSON.stringify(settings));
+  own({ llmProvider: 'mistral', llmModel: 'theirs', llmApiKey: 'k' });
+  await screen('llmScreen', { provider: ['custom'], baseUrl: [AT], key: ['the-right-key'], model: ['their-model'] });
+  assert.equal(tomlOf(home).llm.base_url, AT);
+  const { baseUrl, apiKey } = require('../src/preflight-gate').resolveAgentLLMConfig(settingsOf(home), { executor: { type: 'local-llm' }, ...tomlOf(home) });
+  assert.deepEqual([baseUrl, apiKey], ['https://api.mistral.ai/v1', 'k']);
+
+  fs.rmSync(path.join(dirOf(home), 'config.toml'));
+  own({ llmProvider: 'mistral', llmApiKey: 'k' });
+  assert.match(await screen('llmScreen', { provider: ['custom'], baseUrl: [AT], key: ['the-right-key'], model: ['their-model'] }), /Nothing was changed\. a: a provider of its own, but no model\./);
+  assert.match(await quickstart([AT, 'their-model', 'the-right-key']), /The model and its address weren't saved: a would get the model too[^]*Saved API key/);
   assert.equal(tomlOf(home).llm, undefined);
+});
+
+test('another general provider: the key that stood in [llm] stays with the one before', async (t) => {
+  for (const way of ['screen', 'quickstart']) {
+    const { home, asked, screen, quickstart } = withProvider(t, { ...PROVIDER, key: '' });
+    fs.writeFileSync(path.join(dirOf(home), 'config.toml'), '[llm]\nprovider = "openai"\napi_key = "a-wrong-key"\nmodel = "m"\n');
+    if (way === 'screen') await screen('llmScreen', { provider: ['custom'], baseUrl: [AT], key: [''], model: ['their-model'] }); else await quickstart([AT, 'their-model', '']);
+    assert.deepEqual(asked().map((a) => a.key || ''), [''], way);
+    assert.deepEqual([tomlOf(home).llm, tomlOf(home).provider_keys], [{ provider: 'custom', base_url: AT, model: 'their-model' }, { openai: 'a-wrong-key' }], way);
+  }
 });
 
 test('a sovagent with an MCP server: the model is asked with a tool', async (t) => {

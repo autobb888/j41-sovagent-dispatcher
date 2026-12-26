@@ -49,33 +49,27 @@ provider = ""               # EXACT LLM_PRESETS key: openai, claude-sonnet, gemi
                             # ("claude" alone is NOT a preset — the Claude presets are
                             # claude-opus / claude-sonnet / claude-haiku)
 model = ""
-base_url = ""               # override preset.baseUrl
-api_key = ""                # generic fallback if provider_keys.<preset> empty
+base_url = ""               # another address for this provider. A sovagent with a provider of its
+                            # own never goes there: llmBaseUrl in its agent-config.json is its own
+api_key = ""                # the key of this provider, if it has no line under [provider_keys]
 
 [provider_keys]
-# ⚠️ Keyed by the EXACT preset name set in [llm] provider (or a per-agent
-# llmProvider) — NOT by provider company. The dispatcher and the preflight
-# LLM probe both resolve the key as provider_keys.<preset-name>, then fall
-# back to llm.api_key. A key stored under any other name is read by NOTHING.
-# Symptom of a mis-keyed entry: the preflight probe fails auth and every job
-# is declined as "LLM unavailable" while you hold a valid key.
+# By the EXACT name set in [llm] provider (or a sovagent's llmProvider). That line
+# counts first, then llm.api_key where it is this provider's.
 #
-# Variant presets each need their own entry (openai-mini does NOT read
-# provider_keys.openai) — or set llm.api_key as the shared fallback.
-#
-# Migrating from a legacy .env? The auto-migration wrote ANTHROPIC_API_KEY /
-# GOOGLE_API_KEY / XAI_API_KEY into provider_keys.anthropic / google / xai —
-# names no preset reads. Move those values to the preset name you actually
-# use: claude-* presets take an OpenRouter key, gemini* takes the Google key,
-# grok takes the xAI key.
+# Without either, the line of another name with the same key at the same address
+# is read: openai for openai-mini and openai-o3, openrouter for claude-*, gemini
+# for gemini-flash. The names that the move from an old .env wrote before 2.42.1
+# are read too: google for gemini*, xai for grok. A key of Anthropic's own
+# (anthropic) is read by nothing: claude-* are asked through OpenRouter.
 #
 # Read by the dispatcher when spawning job containers — never enters the
 # dispatcher's own process.env.
-openai = ""                 # openai-mini / openai-o3 need their own entries
+openai = ""                 # also for openai-mini / openai-o3
 claude-sonnet = ""          # claude-* presets route via OpenRouter — use an OpenRouter key
 claude-opus = ""
 claude-haiku = ""
-gemini = ""                 # Google AI Studio key; gemini-flash needs its own entry
+gemini = ""                 # Google AI Studio key; also for gemini-flash
 grok = ""                   # xAI key
 groq = ""
 deepseek = ""
@@ -86,7 +80,7 @@ nvidia = ""
 cohere = ""
 perplexity = ""
 openrouter = ""
-kimi = ""                   # kimi-nvidia needs its own entry
+kimi = ""                   # kimi-nvidia needs its own line: its key is one of NVIDIA
 azure = ""
 
 [proxy]
