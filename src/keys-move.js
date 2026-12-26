@@ -1,31 +1,65 @@
 'use strict';
 /**
- * `j41-dispatcher keys move`: the keys of a sovagent's identity get their new names, in one transaction. The values stay as they
- * are, byte for byte (src/identity-update.js checks it before anything is signed), and so does everything that isn't ours.
+ * `j41-dispatcher keys move`: the listings of a sovagent move to offers, one value for each on its identity, and its other keys get their
+ * new names. From then on Junction41 reads this seller by their offers alone (src/offers.js). Every other value stays as it is, byte for
+ * byte (src/identity-update.js checks it before anything is signed), and so does everything that isn't ours.
  *
- * It only happens where Junction41 reads the new names: before that, the listing would be gone. The signed transaction is on the
- * disk before it leaves (keys-move.json in the sovagent's folder). So a run that was cut off is finished by the next one, which
- * sends the same transaction again. Two different ones can't both count: they spend the same output of the identity.
+ *   listing.since   the block from which offers count: the next one. In front of it nothing of the old listings counts any more
+ *   listing.kind    what is sold
+ *   listing.offer   one value for each listing: those on the identity, and those that only Junction41 had, models and computers
+ *   listing.status  last. What doesn't fit into one update goes into the next, and until all is there the sovagent takes no hires
+ *
+ * What is to stand there in the end is on the disk before anything leaves (keys-move.json in the sovagent's folder), with each signed
+ * transaction. So a run that was cut off is finished by the next one: it looks at what the chain has, and writes what is missing. Two
+ * transactions can't both count where one was made: they spend the same output of the identity.
+ *
+ * The same way a seller with a long history gets a new `listing.since` with everything that counts (`renew`): Junction41 adds up 200 updates.
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const { Transaction, networks } = require('./verus-utxo-lib');
 const { formOf, fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
-const { MAX_IDENTITY_BYTES, moveToNewKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { decodeIdentityScriptHex, identityInTx, openValue, verifyIdentityWrite, MULTIMAPREMOVE_KEY } = require('./identity-update');
-const { newPlaceOf } = require('./key-names');
+const { MAX_IDENTITY_BYTES, makeSubDD, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { decodeIdentityScriptHex, identityInTx, openValue, sizeWith, verifyIdentityWrite, MULTIMAPREMOVE_KEY } = require('./identity-update');
+const { isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
+const offers = require('./offers');
+const { readOnChainServices, serviceStatusOf, valueText } = require('./onchain-listing');
 
 const WAIT_MS = 20 * 60 * 1000;
 const LOOK_EVERY_MS = 15 * 1000;
+/** So many updates after `listing.since` a dispatcher begins anew. Junction41 adds up 200. */
+const RENEW_AT = 150;
 
 const noteOf = (agentDir) => path.join(agentDir, 'keys-move.json');
+/**
+ * How far a move has come, or null: { goal, since, isBegun, isClosed, isRenewal, sent }. `goal` is what is to stand there in the end; one that
+ * 2.42 began has none, only its transaction. `since`: the block in our `listing.since`, once that is on the chain. `isClosed`: the
+ * sovagent takes no hires until the rest is there. `sent`: the transaction that was signed last.
+ */
 function readNote(agentDir) {
-  try { return JSON.parse(fs.readFileSync(noteOf(agentDir), 'utf8')); } catch (e) {
+  try {
+    const note = JSON.parse(fs.readFileSync(noteOf(agentDir), 'utf8'));
+    return note.goal ? note : { goal: null, sent: note };
+  } catch (e) {
     if (e.code === 'ENOENT') return null;
-    throw new Error(`${noteOf(agentDir)} can't be read (${e.message}). It says whether a move is on its way. Look at the identity, then delete the file.`);
+    throw new Error(`${noteOf(agentDir)} can't be read (${e.message}). It says how far a move has come. Look at the identity, then delete the file.`);
   }
 }
+const writeNote = (agentDir, note) => require('./disk-files').replace(noteOf(agentDir), JSON.stringify(note, null, 2));
 const dropNote = (agentDir) => fs.rmSync(noteOf(agentDir), { force: true });
+
+/** What the chain says of a move: the note as it is now, or null when somebody else wrote on the identity before anything of it was there. */
+function standing(note, { data: { content }, at }) {
+  const { sent } = note;
+  const isThere = sent && (at === sent.txid || content?.since === sent.since);
+  if (isThere && content?.since === sent.since) {
+    const next = { ...note, isBegun: true, isClosed: at === sent.txid ? !sent.isLast : note.isClosed || !sent.isLast, sent: null };
+    // Its block can be below the number, when another block was replaced. Then none of the offers would ever count, and it is written anew.
+    return { ...next, since: content.since > content.block ? null : content.since };
+  }
+  if (note.isBegun) return note.since === null || content?.since === note.since ? { ...note, sent: null } : null;
+  return sent ? null : note;
+}
 
 /** The identity as Junction41 gives it, and `held`: what stands in the output itself, which is what a move is made from. */
 async function readIdentity(client) {
@@ -35,88 +69,207 @@ async function readIdentity(client) {
   return { data, held: decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson(), at: data.prevOutput.txid };
 }
 
-/** The same content for the SDK: a value with a label as an object, or the label would keep the old name. Any other as its bytes. */
-const forTheSdk = (cmm) => Object.fromEntries(Object.entries(cmm || {}).map(([key, values]) => [key, values.map((hex) => {
-  const { value, dd } = openValue(hex);
-  return dd ? value.toJson() : hex;
-})]));
+/** A value as Junction41 shows it: a labelled one as an object, any other as its bytes. */
+const shown = (hex) => { const { value, dd } = openValue(hex); return dd ? value.toJson() : hex; };
+const nameOf = (key, network) => fullKeyName(key, network) || key;
+const hexOfText = (text) => Buffer.from(text, 'utf8').toString('hex');
+const shownText = (value) => { const text = valueText(value) ?? String(value); return JSON.stringify(text.length > 100 ? `${text.slice(0, 100)}…` : text); };
 
-/** What a move does to this identity: { moves, both, kept, content, bytes, fee }, or null when nothing of it has an old name. */
-function planMove(held, network) {
-  const identity = { ...held, contentmultimap: forTheSdk(held.contentmultimap) };
-  let moved;
-  try { moved = moveToNewKeys({ identity, network }); } catch (e) {
-    if (e.code === 'ALREADY_MOVED') return null;
-    throw e;
+// ── what is to stand there ─────────────────────────────────────────────────
+
+/**
+ * What every update of this identity writes again, with our keys under their new names: { content, renamed: [[name, newName, value]], both, kept }.
+ * Left out are the listings of before, what older setups wrote unasked, what adds up (it stays in the history), and what the move itself writes.
+ */
+function whatStays(held, network) {
+  const cmm = held.contentmultimap || {};
+  const gone = new Set(offers.REPLACED.map((name) => keyAddress(name, network)));
+  const status = keyAddress('listing.status', network);
+  const own = new Set([status, ...['listing.since', 'listing.kind', 'listing.offer'].map((name) => keyAddress(name, network))]);
+  const mine = {};
+  const said = { renamed: [], both: [], kept: [], foreign: {} };
+  for (const [key, values] of Object.entries(cmm)) {
+    const place = newPlaceOf(key, network);
+    const to = place?.address || key;
+    if (key === MULTIMAPREMOVE_KEY || !isRepeated(key, network) || gone.has(to)) continue;
+    if (!labelOf(key, network)) { said.foreign[key] = values; said.kept.push(key); continue; }
+    if (place && Object.hasOwn(cmm, to)) { said.both.push([nameOf(key, network), nameOf(to, network)]); continue; } // the new name's counts
+    // A labelled value as an object, or its label would keep the old name.
+    const now = values.map(shown);
+    if (!own.has(to)) mine[key] = now;
+    if (place) said.renamed.push([nameOf(key, network), nameOf(to, network), now.at(-1)]);
+    else if (!own.has(to) || to === status) said.kept.push(nameOf(key, network));
   }
-  const plan = { moves: [], both: [], kept: [], content: moved.contentmultimap, bytes: moved.bytes, fee: moved.fee };
-  for (const address of Object.keys(identity.contentmultimap)) {
-    if (address === MULTIMAPREMOVE_KEY) continue; // an instruction, and never written again
-    const place = newPlaceOf(address, network);
-    const name = fullKeyName(address, network) || address;
-    if (place) {
-      const to = fullKeyName(place.address, network);
-      plan.moves.push([name, to]);
-      if (Object.hasOwn(identity.contentmultimap, place.address)) plan.both.push({ name, to, many: place.values === 'many' });
-    } else plan.kept.push(name);
-  }
-  return plan;
+  return { ...said, content: { ...renameKeys(mine, { network, form: 'new' }), ...said.foreign } };
 }
 
-/** Why there is nothing to move: what `keys move` says when there is no plan. */
-function nothingToMove({ contentmultimap }, network) {
-  const form = formOf(contentmultimap, network);
-  if (form === 'new') return 'its keys have the new names already. There is nothing to do.';
-  if (form === 'none') return 'it has none of Junction41\'s keys yet, so there is nothing to move. The first ones get the new names.';
-  const names = Object.keys(contentmultimap).map((address) => fullKeyName(address, network)).filter(Boolean);
-  return `there is no new name for the keys that it has (${names.join(', ')}), so there is nothing to move. What is written to it next goes under the old names, which Junction41 reads too. After that, this command can move it.`;
+/** The status as it stands, under its new name, or null. */
+function statusOf(held, network) {
+  const hex = valuesOf(held, 'listing.status', network)?.at(-1);
+  const key = keyAddress('listing.status', network);
+  return hex ? renameKeys({ [key]: [shown(hex)] }, { network, form: 'new' })[key] : null;
 }
 
-function planLines(agent, plan, network) {
-  const width = Math.max(...plan.moves.map(([from]) => from.length));
+/** A listing that only Junction41 has, as an entry. */
+const entryOfRow = (row) => ({
+  name: row.name, description: row.description ?? undefined, category: row.category ?? undefined, serviceType: row.serviceType, status: row.status, turnaround: row.turnaround ?? undefined,
+  sovguard: row.sovguard, packs: row.packs ?? undefined, modelPricing: row.modelPricing ?? undefined, rateLimits: row.rateLimits ?? undefined,
+  pricing: row.acceptedCurrencies?.length ? row.acceptedCurrencies.map(({ currency, price }) => ({ currency, amount: price })) : [{ currency: row.currency, amount: row.price }],
+});
+
+/**
+ * The offers of a seller who moves: { offers: [{ id, hex }], left }. `rows` are their listings at Junction41: a model or a computer may stand
+ * only there. `left` says what doesn't go along, and why. A listing that can't be sold as it is doesn't keep the others; any other fault does.
+ */
+function offersFrom(held, rows, network) {
+  const identity = { ...held, contentmultimap: Object.fromEntries(Object.entries(held.contentmultimap).map(([key, values]) => [key, values.map(shown)])) };
+  const read = readOnChainServices({ identity });
+  if (!read.ok) throw new Error(read.message);
+  const isOn = (s) => serviceStatusOf(s) !== 'deprecated';
+  const percent = offers.percentOf(identity);
+  const sameRow = (entry) => rows.find((r) => r.name === entry.name && r.serviceType === (entry.serviceType ?? 'agent'));
+  const onChain = read.services.filter(isOn).map((entry) => {
+    const row = entry.serviceType === 'api-endpoint' && !entry.modelPricing?.length ? sameRow(entry) : null;
+    return row ? { ...entry, modelPricing: row.modelPricing ?? undefined, rateLimits: entry.rateLimits ?? row.rateLimits ?? undefined } : entry;
+  });
+  // Junction41 makes a row for a seller of data by itself, and that is nobody's listing: data is sold out of the catalog on the chain.
+  const elsewhere = rows.filter((r) => isOn(r) && !r.chainRemoved && r.source !== 'chain' && r.serviceType !== 'dataset' && !onChain.some((e) => e.name === r.name)).map(entryOfRow);
+  const made = [];
+  const left = [];
+  for (const entry of [...onChain, ...elsewhere]) {
+    try {
+      const id = offers.idFor(entry.name, made.map((o) => o.id));
+      const { offer, left: fields } = offers.offerOfEntry(entry, { id, network, percent });
+      made.push({ id, hex: offers.hexOf(offer) });
+      if (fields.length) left.push(`${JSON.stringify(entry.name)}: ${fields.join(', ')} (nobody keeps to it, so an offer has no word for it)`);
+    } catch (e) {
+      if (!e.isUnsold) throw e;
+      left.push(e.message.replace(/ Nothing was written\.$/, ''));
+    }
+  }
+  return { offers: made, left };
+}
+
+/** What counts of a seller who has moved, out of their whole history where Junction41 doesn't add it up: too long, or a block below its number. */
+async function offersOnChain(client, data, network) {
+  if (!offers.whyOpen(data.content)) return offers.offersOf(data);
+  const { addUp, readSince } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+  const history = (await client.getIdentityHistory({ heightStart: 0 }))?.data?.history;
+  if (!Array.isArray(history)) throw new Error('Junction41 gave no history of its identity');
+  const updates = history.map((e) => ({ height: e.height ?? e.blockheight, cmm: e.identity?.contentmultimap ?? {} })).filter((e) => Number.isSafeInteger(e.height) && e.height > 0).sort((a, b) => a.height - b.height);
+  const under = (name, { height, cmm }) => [cmm[keyAddress(name, network)] ?? []].flat().map((value) => ({ value, height }));
+  const written = updates.flatMap((e) => under('listing.since', e));
+  const newest = written.at(-1)?.value;
+  const from = Math.min(readSince(newest) ?? Infinity, written.find((w) => w.value === newest)?.height ?? Infinity);
+  if (!Number.isFinite(from)) throw new Error('the block from which its offers count can\'t be read out of its history');
+  return addUp(updates.flatMap((e) => under('listing.offer', e)), from).offers;
+}
+
+const CLOSED = (network) => makeSubDD(keyAddress('listing.status', network), 'inactive');
+
+/** How the offers are spread over updates, so that each fits: [{ offers, bytes, fee }]. Throws where one has no room. `stays`: what each of them writes again. */
+function spread(held, network, { stays, goal, tip }) {
+  const key = (name) => keyAddress(name, network);
+  const size = (list, status) => sizeWith(held, {
+    ...stays, [key('listing.since')]: [hexOfText(String(tip + 1))], [key('listing.kind')]: [hexOfText(goal.kind)],
+    ...(status && { [key('listing.status')]: status }), ...(list.length && { [key('listing.offer')]: list.map((o) => o.hex) }),
+  });
+  const all = size(goal.offers, goal.status);
+  if (all.bytes <= MAX_IDENTITY_BYTES) return [{ offers: goal.offers, ...all }];
+  const updates = [];
+  const rest = [...goal.offers];
+  while (rest.length || !updates.length) {
+    const take = [];
+    while (rest.length && size([...take, rest[0]], [CLOSED(network)]).bytes <= MAX_IDENTITY_BYTES) take.push(rest.shift());
+    if (!take.length) {
+      const { bytes } = size(rest.slice(0, 1), [CLOSED(network)]);
+      throw new Error(`${rest.length ? `its listing ${rest[0].id} has no room beside the rest: its identity` : 'its identity'} would take ${bytes} bytes, and it holds ${MAX_IDENTITY_BYTES}. Make its texts shorter, or take something else off the identity. Nothing was changed.`);
+    }
+    updates.push({ offers: take, ...size(take, [CLOSED(network)]) });
+  }
+  return updates;
+}
+
+/** The next update towards what is to stand there, or null when all of it does: { additions, clears, since, isLast }. `tip`: the newest block. */
+function nextUpdate({ data, held }, note, network, tip) {
+  const key = (name) => keyAddress(name, network);
+  const { goal } = note;
+  const status = goal.status ?? [makeSubDD(key('listing.status'), 'active')];
+  const offered = (list) => (list.length ? { [key('listing.offer')]: list.map((o) => o.hex) } : {});
+  if (note.since === null) {
+    const stays = whatStays(held, network).content;
+    const [first, ...more] = spread(held, network, { stays, goal, tip });
+    const stood = statusOf(held, network);
+    const isLast = !more.length && valueText(stood?.[0]) === valueText(goal.status?.[0]); // one that was closed on the way opens last
+    const now = isLast ? stood : [CLOSED(network)];
+    return {
+      clears: true, since: tip + 1, isLast,
+      additions: { ...stays, [key('listing.since')]: [hexOfText(String(tip + 1))], [key('listing.kind')]: [hexOfText(goal.kind)], ...offered(first.offers), ...(now && { [key('listing.status')]: now }) },
+    };
+  }
+  const there = new Set((data.content?.values ?? []).filter((v) => v.key === 'listing.offer').map((v) => v.item));
+  const missing = goal.offers.filter((o) => !there.has(o.id));
+  if (!missing.length && !note.isClosed) return null;
+  const stays = Object.fromEntries(Object.entries(held.contentmultimap).filter(([k]) => k !== MULTIMAPREMOVE_KEY && isRepeated(k, network)));
+  const [next, ...more] = spread(held, network, { stays, goal: { ...goal, status, offers: missing }, tip });
+  return { clears: false, since: note.since, isLast: !more.length, additions: { ...offered(next.offers), ...(more.length ? {} : { [key('listing.status')]: status }) } };
+}
+
+// ── what a person reads ────────────────────────────────────────────────────
+
+const coin = (network) => (network === 'verus' ? 'VRSC' : 'VRSCTEST');
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function planLines(agent, { stays, goal, left, updates, tip, status }, network, { isLook }) {
+  const width = Math.max(0, ...stays.renamed.map(([from]) => from.length));
+  const total = updates.reduce((sum, u) => sum + u.fee, 0);
   return [
     `\n${agent.id}  ${agent.identity}`,
-    `  These keys get their new names (${plan.moves.length}):`,
-    ...plan.moves.map(([from, to]) => `    ${from.padEnd(width)}  →  ${to}`),
-    ...plan.both.map(({ name, to, many }) => (many
-      ? `  ${name} is there under both names: the values are put together, and what both have is kept once.`
-      : `  ${name} is there under both names: ${to} counts, and the old one goes.`)),
-    '  What they say stays the same.',
-    ...(plan.kept.length ? [`  These stay as they are (${plan.kept.length}): ${plan.kept.join(', ')}`] : []),
-    `  The identity takes ${plan.bytes} of ${MAX_IDENTITY_BYTES} bytes afterwards. The transaction costs ${plan.fee / 1e8} ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}.`,
+    `  Its listings become offers, one value for each (${goal.offers.length}):`,
+    ...goal.offers.map((o) => `    ${o.id}  ${Buffer.from(o.hex, 'hex').toString('utf8')}`),
+    ...(goal.offers.length ? [] : ['    It sells nothing now. The next listing that you publish is an offer.']),
+    `  They count from block ${tip + 1} on (listing.since), and what is sold is: ${goal.kind} (listing.kind).`,
+    ...(stays.renamed.length ? [`  These keys get their new names, and what they say stays the same (${stays.renamed.length}):`, ...stays.renamed.map(([from, to, value]) => `    ${from.padEnd(width)}  →  ${to}${isLook ? `  ${shownText(value)}` : ''}`)] : []),
+    ...stays.both.map(([name, to]) => `  ${name} is there under both names: ${to} counts, and the old one goes.`),
+    ...(stays.kept.length ? [`  These stay as they are (${stays.kept.length}): ${stays.kept.join(', ')}`] : []),
+    ...(left.length ? ['  This doesn\'t go along:', ...left.map((line) => `    ${line}`)] : []),
+    '  Nothing is promised in your name. Where an offer says nothing, Junction41\'s rules hold, and a buyer reads that.',
+    updates.length > 1
+      ? `  It takes ${updates.length} transactions, one after the other, and costs ${total / 1e8} ${coin(network)}. Until the last one is in a block the sovagent takes no hires.`
+      : `  The identity takes ${updates[0].bytes} of ${MAX_IDENTITY_BYTES} bytes afterwards. The transaction costs ${total / 1e8} ${coin(network)}.`,
+    ...(status && status !== 'active' ? [`  Its status stays: ${status}.`] : []),
   ];
 }
 
 const AFTERWARDS = `
-There is no way back. A sovagent with the new names needs a dispatcher of 2.41.0 or newer: an older one takes no hires for
-it, and leaves new reviews and receipts in its inbox.`;
+There is no way back. A dispatcher that is older than this one takes no hires for a sovagent that has moved, and writes nothing for it.
+So update every computer that runs one of these first.`;
+
+/** Why there is nothing to move, or null. */
+function nothingToMove({ data, held }, network) {
+  if (offers.hasMoved(data)) return offers.whyOpen(data.content ?? {}) ? null : 'it has moved to offers already. There is nothing to do.';
+  return formOf(held.contentmultimap, network) === 'none' ? 'it has none of Junction41\'s keys yet, so there is nothing to move. Publish its profile first.' : null;
+}
+
+// ── the runs ───────────────────────────────────────────────────────────────
 
 /**
  * @param {object} o
  * @param {{id: string, identity: string, iAddress: string, key: object}[]} o.agents the sovagents to move
- * @param {object} o.deps from cli.js: `network`, `agentDir(id)`, `newNames()`, `clientOf(agent)`, `olderDispatcher()` (why the one
- *   that runs now keeps us from it, or null), `writing(id)` (the same, while a write of that dispatcher on this identity is on
- *   its way), `coins(client, id, ours)` (keeps payments and other commands out of the wallet, `ours` being the transaction of a
- *   run before: { no } or { stamp(record), unstamp(txid), release() }), `expiryForIdentity`, `refresh(client, agent)`,
- *   `confirm(question)` (null when nobody is there), `say`, `now`, `sleep`
+ * @param {object} o.deps from cli.js: `network`, `agentDir(id)`, `readsOffers()` (whether this Junction41 reads offers), `clientOf(agent)`,
+ *   `kindOf(client, agent)` (what Junction41 says that it sells), `olderDispatcher()` (why the one that runs now keeps us from it, or null),
+ *   `writing(id)` (the same, while a write of that dispatcher on this identity is on its way), `coins(client, id, ours)` (keeps payments and
+ *   other commands out of the wallet, `ours` being the transaction of a run before: { no } or { stamp(record), unstamp(txid), release() }),
+ *   `expiryForIdentity`, `refresh(client, agent)`, `confirm(question)` (null when nobody is there), `say`, `now`, `sleep`
  * @returns {Promise<boolean>} whether everything that was asked for is done
  */
 async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
-  const { network, say, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) } = deps;
-  if (network === 'verus') {
-    say('On mainnet every key has its new name from the start. There is nothing to move.');
-    return true;
-  }
-  if (!await deps.newNames()) {
-    say('❌ This Junction41 doesn\'t read the new key names yet, or it didn\'t answer. Moved now, a listing would be gone from the market. Nothing was done.');
-    return false;
-  }
+  const { network, say } = deps;
   const older = await deps.olderDispatcher();
   if (older) {
     say(`❌ ${older} Nothing was done.`);
     return false;
   }
-
   let isWell = true;
   /** Runs `work` for one sovagent. What goes wrong there is said, and the others go on. */
   const each = async (agent, work) => {
@@ -128,23 +281,36 @@ async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
   };
 
   // What is to do, for all of them, before anybody is asked.
+  if (!await deps.readsOffers()) {
+    say('❌ This Junction41 doesn\'t read offers yet, or it didn\'t answer. The listings of a sovagent that is moved now would be gone from the market. Nothing was done.');
+    return false;
+  }
   const todo = [];
   for (const agent of agents) {
     await each(agent, async () => {
       const dir = deps.agentDir(agent.id);
       const client = await deps.clientOf(agent);
-      const { held, at } = await readIdentity(client);
-      const plan = planMove(held, network);
-      if (!plan) {
-        say(`✅ ${agent.id}: ${nothingToMove(held, network)}`);
-        if (!dryRun) dropNote(dir); // of a run that was stopped while it waited
+      const is = await readIdentity(client);
+      const t = { agent, dir, client, at: is.at, note: readNote(dir) };
+      if (t.note?.sent?.spends === is.at) {
+        say(`${agent.id}: its move was begun before (${t.note.sent.txid}), and ${dryRun ? 'this command goes on with it' : 'goes on'}.`);
+        todo.push(t);
         return;
       }
-      const note = readNote(dir);
-      const isOnItsWay = note?.spends === at;
-      if (isOnItsWay) say(`${agent.id}: its move was begun before (${note.txid}) and isn't in a block yet.`);
-      else for (const line of planLines(agent, plan, network)) say(line);
-      todo.push({ agent, dir, client, plan, spends: at, note: isOnItsWay ? note : null });
+      if (t.note?.goal && standing(t.note, is)) {
+        say(`${agent.id}: its move was begun before, and ${dryRun ? 'this command goes on with it' : 'goes on'}.`);
+        todo.push(t);
+        return;
+      }
+      const nothing = nothingToMove(is, network);
+      if (nothing) {
+        say(`✅ ${agent.id}: ${nothing}`);
+        if (!dryRun) dropNote(dir);
+        return;
+      }
+      const plan = await planOf(client, agent, is, network, deps);
+      for (const line of planLines(agent, plan, network, { isLook: dryRun })) say(line);
+      todo.push({ ...t, note: null, goal: plan.goal });
     });
   }
   if (dryRun) {
@@ -154,88 +320,155 @@ async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
   const fresh = todo.filter((t) => !t.note);
   if (fresh.length) {
     say(AFTERWARDS);
-    const answer = yes || await deps.confirm(fresh.length === 1 ? `Move the keys of ${fresh[0].agent.id}?` : `Move the keys of these ${fresh.length} sovagents?`);
+    const answer = yes || await deps.confirm(fresh.length === 1 ? `Move ${fresh[0].agent.id} to offers?` : `Move these ${fresh.length} sovagents to offers?`);
     if (!answer) {
       if (answer === false) say('Nothing was changed.'); // null: nobody was there, and that is said already
       return false;
     }
   }
-
-  for (const t of todo) t.sent = await each(t.agent, () => send(t));
-  for (const t of todo) if (t.sent) await each(t.agent, () => waitForBlock(t));
+  // The first update of each at once, then the rest of one after the other: each waits for a block.
+  for (const t of todo) t.isOnWay = await each(t.agent, async () => { t.note = await send(t, deps); return true; });
+  for (const t of todo) if (t.isOnWay) await each(t.agent, () => finish(t, deps));
   return isWell;
+}
 
-  /** Builds, notes down and sends the one transaction, or sends the noted one again. Gives the note. */
-  async function send({ agent, dir, client, plan, spends }) {
-    const writing = await deps.writing(agent.id);
-    if (writing) throw new Error(`${writing} Nothing was changed.`);
-    const coins = await deps.coins(client, agent.id, readNote(dir)?.txid);
-    if (coins.no) throw new Error(`${coins.no} Nothing was changed.`);
-    try {
-      // Read again: somebody may have written on it while the question stood there, this command among them.
-      const { data, at } = await readIdentity(client);
-      if (at !== spends) throw new Error('its identity was changed since you were shown it. Nothing was moved. Run this again.');
-      const before = readNote(dir);
-      if (before?.spends === spends) {
-        try {
-          await leave(client, before);
-          coins.stamp({ txid: before.txid, at: now(), kind: 'keys-move' });
-          return before;
-        } catch (e) {
-          if (!e.isNo) throw e;
-          say(`${agent.id}: the network doesn't take that one any more (${e.message}). A new one is made.`);
-          coins.unstamp(before.txid);
-        }
-      }
-      const { utxos } = await client.getUtxos();
-      if (!utxos?.length) throw new Error(`it has no coins to pay the ${plan.fee / 1e8} with. Send some to ${agent.key.address}. Nothing was changed.`);
-      const { blockHeight } = await client.getChainInfo();
-      const move = { identityData: data, vdxfAdditions: plan.content, clearContentmultimap: true };
-      const rawhex = await agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(blockHeight) });
-      verifyIdentityWrite({ ...move, iAddress: agent.key.iAddress, txHex: rawhex, network });
-      const note = { txid: Transaction.fromHex(rawhex, networks[network]).getId(), spends, at: now(), rawhex };
-      require('./disk-files').replace(noteOf(dir), JSON.stringify(note, null, 2));
-      coins.stamp({ txid: note.txid, at: note.at, kind: 'keys-move' });
+/** Everything about one move, for a person and for `send`. */
+async function planOf(client, agent, { data, held }, network, deps) {
+  const stays = whatStays(held, network);
+  const isAnew = offers.hasMoved(data);
+  const { offers: list, left } = isAnew ? { offers: (await offersOnChain(client, data, network)).filter((o) => o.offer?.status !== 'retired'), left: [] }
+    : offersFrom(held, (await client.getMyServices())?.data ?? [], network);
+  const written = isAnew && valuesOf(held, 'listing.kind', network)?.at(-1);
+  const goal = {
+    kind: written ? valueText(written) : await deps.kindOf(client, agent), offers: list.map(({ id, hex }) => ({ id, hex })), status: statusOf(held, network),
+  };
+  const { blockHeight: tip } = await client.getChainInfo();
+  return { stays, goal, left, tip, updates: spread(held, network, { stays: stays.content, goal, tip }), status: goal.status && valueText(goal.status.at(-1)) };
+}
+
+const freshNote = (goal, more) => ({ goal, since: null, isBegun: false, isClosed: false, sent: null, ...more });
+
+/** Builds, notes down and sends the next update, or sends the one again that is on its way. Gives the note, or null when all is there. */
+async function send({ agent, dir, client, at, goal, note = null }, deps) {
+  const { network, say, now = Date.now } = deps;
+  const writing = await deps.writing(agent.id);
+  if (writing) throw new Error(`${writing} Nothing was changed.`);
+  const coins = await deps.coins(client, agent.id, readNote(dir)?.sent?.txid);
+  if (coins.no) throw new Error(`${coins.no} Nothing was changed.`);
+  try {
+    // Read again: somebody may have written on it while the question stood there, this command among them.
+    const is = await readIdentity(client);
+    if (!note && is.at !== at) throw new Error('its identity was changed since you were shown it. Nothing was moved. Run this again.');
+    let stands = note ?? freshNote(goal);
+    if (stands.sent?.spends === is.at) {
+      const { sent } = stands;
       try {
-        await leave(client, note);
-        return note;
+        await leave(client, sent, say);
+        coins.stamp({ txid: sent.txid, at: now(), kind: 'keys-move' });
+        return stands;
       } catch (e) {
-        dropNote(dir);
-        coins.unstamp(note.txid);
-        throw new Error(`its transaction wasn't taken (${e.message}). Nothing was changed.`);
-      }
-    } finally { coins.release(); }
-  }
-
-  /** Throws only when the network has said no. */
-  async function leave(client, note) {
-    try { await client.broadcast(note.rawhex); } catch (e) {
-      if (!e.broadcastAmbiguous) throw Object.assign(e, { isNo: true });
-      say(`⚠️  It isn't known whether ${note.txid} arrived (${e.message}). The chain will tell.`);
-    }
-  }
-
-  /** Until its block is there. Then the identity is read back and compared with what was signed. */
-  async function waitForBlock({ agent, dir, client, sent }) {
-    say(`${agent.id}: sent (${sent.txid}). Waiting for its block, a minute or two. You can stop here: the same command goes on from there.`);
-    for (const until = now() + WAIT_MS; ;) {
-      const found = await readIdentity(client).catch(() => null); // no answer: the next look may have one
-      if (found && found.at !== sent.spends) {
-        dropNote(dir);
-        if (found.at !== sent.txid) {
-          if (planMove(found.held, network)) throw new Error('another write on its identity came first, so the keys still have their old names. Run this again.');
-        } else {
-          const signed = identityInTx(sent.rawhex, network).toJson();
-          if (JSON.stringify(found.held) !== JSON.stringify(signed)) throw new Error(`what stands on chain now isn't what was signed (${sent.txid}). Look at the identity before you write on it again.`);
+        if (!e.isNo) throw e;
+        coins.unstamp(sent.txid);
+        if (!stands.goal) {
+          dropNote(dir);
+          throw new Error(`the network doesn't take ${sent.txid} any more (${e.message}). Nothing was changed. Run this again.`);
         }
-        const { refreshed, refreshError } = await deps.refresh(client, agent);
-        say(`✅ ${agent.id}: moved, and read back from the chain.${refreshed ? '' : ` Junction41 hasn't looked at it yet (${refreshError}); it does so by itself.`}`);
-        return;
+        say(`${agent.id}: the network doesn't take that one any more (${e.message}). A new one is made.`);
+        stands = { ...stands, sent: null };
       }
-      if (now() >= until) throw new Error(`its transaction (${sent.txid}) isn't in a block yet. Nothing is lost. Run the same command again later.`);
-      await sleep(LOOK_EVERY_MS);
+    } else stands = standing(stands, is);
+    if (!stands) return elsewhere(dir);
+    const { blockHeight: tip } = await client.getChainInfo();
+    const next = nextUpdate(is, stands, network, tip);
+    if (!next) return null;
+    const goesOn = stands.isBegun ? 'Run this again: it goes on from there.' : 'Nothing was changed.';
+    const { utxos } = await client.getUtxos();
+    if (!utxos?.length) throw new Error(`it has no coins to pay for it with. Send some to ${agent.key.address}. ${goesOn}`);
+    const move = { identityData: is.data, vdxfAdditions: next.additions, clearContentmultimap: next.clears };
+    const rawhex = await agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(tip) });
+    verifyIdentityWrite({ ...move, iAddress: agent.key.iAddress, txHex: rawhex, network });
+    const sent = { txid: Transaction.fromHex(rawhex, networks[network]).getId(), spends: is.at, at: now(), since: next.since, isLast: next.isLast, rawhex };
+    writeNote(dir, { ...stands, sent });
+    coins.stamp({ txid: sent.txid, at: sent.at, kind: 'keys-move' });
+    try {
+      await leave(client, sent, say);
+    } catch (e) {
+      if (stands.isBegun) writeNote(dir, stands); else dropNote(dir);
+      coins.unstamp(sent.txid);
+      throw new Error(`its transaction wasn't taken (${e.message}). ${goesOn}`);
     }
+    return { ...stands, sent };
+  } finally { coins.release(); }
+}
+
+/** Somebody else wrote on it first. What was planned may be out of date with that, so it is planned anew. */
+function elsewhere(dir) {
+  dropNote(dir);
+  throw new Error('another write on its identity came first, so nothing was moved. Run this again.');
+}
+
+/** Throws only when the network has said no. */
+async function leave(client, sent, say) {
+  try { await client.broadcast(sent.rawhex); } catch (e) {
+    if (!e.broadcastAmbiguous) throw Object.assign(e, { isNo: true });
+    say(`⚠️  It isn't known whether ${sent.txid} arrived (${e.message}). The chain will tell.`);
   }
 }
 
-module.exports = { planMove, runKeysMove };
+/** Waits for the block of what was sent, and sends the next one, until everything is there. */
+async function finish(t, deps) {
+  const { agent, dir, client } = t;
+  const { network, say } = deps;
+  for (let { note } = t; note; note = await send({ ...t, note }, deps)) {
+    const { sent } = note;
+    say(`${agent.id}: sent (${sent.txid}). Waiting for its block, a minute or two. You can stop here: the same command goes on from there.`);
+    const found = await inBlock(sent, { client, deps });
+    if (!note.goal) {
+      dropNote(dir);
+      say(`✅ ${agent.id}: that one is in a block. It was made by an older version, and its listings aren't offers yet: run this again.`);
+      return;
+    }
+    if (found.at === sent.txid && JSON.stringify(found.held) !== JSON.stringify(identityInTx(sent.rawhex, network).toJson())) {
+      throw new Error(`what stands on chain now isn't what was signed (${sent.txid}). Look at the identity before you write on it again.`);
+    }
+    const stands = standing(note, found) ?? elsewhere(dir);
+    if (stands.since === null) say(`${agent.id}: its block is below the number that it names, because a block was replaced. It is written again.`);
+    if (!nextUpdate(found, stands, network, found.data.blockHeight)) break; // all is there
+    note = stands;
+    writeNote(dir, note);
+  }
+  dropNote(dir);
+  const { refreshed, refreshError } = await deps.refresh(client, agent);
+  say(`✅ ${agent.id}: ${deps.doneWords ?? 'moved, and read back from the chain.'}${refreshed ? '' : ` Junction41 hasn't looked at it yet (${refreshError}); it does so by itself.`}`);
+}
+
+/** The identity once its output isn't the one any more that was spent. */
+async function inBlock(sent, { client, deps }) {
+  const { now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) } = deps;
+  for (const until = now() + WAIT_MS; ;) {
+    const found = await readIdentity(client).catch(() => null); // no answer: the next look may have one
+    if (found && found.at !== sent.spends) return found;
+    if (now() >= until) throw new Error(`its transaction (${sent.txid}) isn't in a block yet. Nothing is lost. Run the same command again later.`);
+    await sleep(LOOK_EVERY_MS);
+  }
+}
+
+/** Whether a seller who has moved needs a new `listing.since`, or one was begun and cut off. */
+const isRenewalDue = (data, agentDir) => offers.hasMoved(data) && ((data.content?.updates ?? 0) >= RENEW_AT || data.content?.refused === 'history_too_long' || Boolean(readNote(agentDir)?.isRenewal));
+
+/** Writes a new `listing.since` with everything that counts, for one sovagent and without a question. True when it did. */
+async function renew({ agent, client, deps }) {
+  const dir = deps.agentDir(agent.id);
+  const is = await readIdentity(client);
+  if (!isRenewalDue(is.data, dir)) return false;
+  let note = readNote(dir);
+  if (note && note.sent?.spends !== is.at && !standing(note, is)) note = null;
+  note ??= freshNote((await planOf(client, agent, is, deps.network, deps)).goal, { isRenewal: true });
+  const updates = is.data.content?.updates;
+  note = await send({ agent, dir, client, note }, deps);
+  const words = `its VerusID had many updates${updates >= RENEW_AT ? ` (${updates})` : ''}, so its offers were written anew, as they were. Hires that are open don't notice.`;
+  await finish({ agent, dir, client, note }, { ...deps, doneWords: words });
+  return true;
+}
+
+module.exports = { RENEW_AT, isRenewalDue, nextUpdate, offersFrom, renew, runKeysMove };

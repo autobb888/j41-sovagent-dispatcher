@@ -23,6 +23,7 @@ const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { DATA_DESCRIPTOR_KEY, makeSubDD, assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
 const { verifyIdentityWrite } = require('./identity-update');
 const { keyAddress, namesOf, valuesOf } = require('./key-names');
+const offers = require('./offers');
 
 /** Additions of one text under one of our keys, by its name, for an identity with these names (key-names.js: namesOf). */
 function textAdditions(name, text, { network, form }) {
@@ -137,6 +138,15 @@ function readOnChainServices(identityData) {
   if (!identityData || !identityData.identity) {
     return fail('IDENTITY_UNREADABLE', 'The identity could not be read, so nothing is written.');
   }
+  if (offers.hasMoved(identityData)) {
+    try {
+      const services = offers.entriesOf(identityData);
+      return { ok: true, present: true, all: services, services };
+    } catch (e) {
+      if (!['OFFERS_UNREAD', 'MOVE_OPEN'].includes(e.code)) throw e;
+      return fail(e.code, e.message);
+    }
+  }
   const values = valuesOf(identityData.identity, 'agent.services');
   if (!values || values.length === 0) return { ok: true, present: false, services: [] };
   const text = valueText(values[values.length - 1]);
@@ -172,8 +182,9 @@ function findOne(all, name) {
   return { ok: true, index: at.length === 1 ? at[0] : -1 };
 }
 
-/** The services value for this identity, under the name that it has. */
-const servicesAdditions = (services, identityData) => textAdditions('agent.services', JSON.stringify(services), namesOf(identityData.identity));
+/** The services value for this identity, under the name that it has. Of a seller who has moved to offers, only those that changed (offers.js). */
+const servicesAdditions = (services, identityData) => (offers.hasMoved(identityData) ? offers.offerAdditions(services, identityData)
+  : textAdditions('agent.services', JSON.stringify(services), namesOf(identityData.identity)));
 
 // ── the price rule ─────────────────────────────────────────────────────────
 
@@ -509,6 +520,7 @@ function planPublishWrite(identityData, { additions, unasked = {}, baseline = nu
     if (!Array.isArray(profileServices)) return fail('PLAN_FAILED', 'The services built from profile.json could not be read back.');
   }
   result.profileServices = profileServices;
+  if (offers.hasMoved(identityData)) for (const name of offers.REPLACED) delete out[keyAddress(name, names.network, names.form)];
   const fileNames = new Set();
   for (const P of profileServices) {
     if (!isServiceObject(P) || typeof P.name !== 'string' || !P.name.trim()) {

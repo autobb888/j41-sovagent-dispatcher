@@ -512,7 +512,7 @@ test('no dispatcher identity write clears the contentmultimap, but `keys move`, 
   const fs = require('node:fs');
   const path = require('node:path');
   const dir = path.join(__dirname, '..', 'src');
-  const clears = fs.readdirSync(dir, { recursive: true }).filter((n) => n.endsWith('.js') && /clearContentmultimap\s*:\s*true/.test(fs.readFileSync(path.join(dir, n), 'utf8')));
+  const clears = fs.readdirSync(dir, { recursive: true }).filter((n) => n.endsWith('.js') && /clearContentmultimap\s*:\s*\w/.test(fs.readFileSync(path.join(dir, n), 'utf8')));
   assert.deepEqual(clears, ['keys-move.js']);
 });
 

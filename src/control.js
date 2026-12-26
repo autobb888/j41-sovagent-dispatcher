@@ -811,8 +811,8 @@ async function handleCommand(cmd, state, handlers, startedAt) {
       return buildUpstreamHealth(state);
 
     case 'inbox':
-      // `keys move` asks for it here: a dispatcher from before 2.41.0 doesn't find the new names, and doesn't answer with this.
-      return { ...buildInboxSurface(state), knowsNewKeyNames: true };
+      // `keys move` asks for it here, that of 2.41 and 2.42 for the first: a dispatcher that can't read what it moves doesn't answer with this.
+      return { ...buildInboxSurface(state), knowsNewKeyNames: true, readsOffers: true };
 
     case 'leases': {
       // S5 — compute-supply leases. Empty when [compute] is disabled.

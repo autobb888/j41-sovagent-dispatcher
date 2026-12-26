@@ -23292,19 +23292,26 @@ program
     process.exit(1);
   });
 
+const { OFFER_KINDS } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 /** What `keys move` (src/keys-move.js) needs from this machine. */
 function keysMoveParts(state) {
   return {
     network: J41_NETWORK,
     agentDir: (id) => path.join(AGENTS_DIR, id),
-    newNames,
+    // Offers came to Junction41 in one release with the new orders.
+    readsOffers: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'jobs.hire-v1'),
     clientOf: async (agent) => (await getAgentSession(state, agent)).client,
+    async kindOf(client, agent) {
+      const { kind } = await client.getAgent(agent.iAddress) ?? {};
+      if (!OFFER_KINDS.includes(kind)) throw new Error(`Junction41 says that it sells ${JSON.stringify(kind)}, which is no kind of listing. Nothing was changed.`);
+      return kind;
+    },
     async olderDispatcher() {
       const { SOCKET_PATH, sendCommand } = require('./control');
       if (!(await require('./daemon-guard').probeControlSocket(SOCKET_PATH)).live) return null;
       const said = await sendCommand({ action: 'inbox' }).catch((e) => ({ error: e.message }));
-      if (said.error) return `The dispatcher that runs now can't say whether it knows the new names (${said.error}). Try again in a minute.`;
-      return said.knowsNewKeyNames ? null : 'The dispatcher that runs now is older than 2.41.0 and wouldn\'t find the new names. Restart it first.';
+      if (said.error) return `The dispatcher that runs now can't say whether it reads offers (${said.error}). Try again in a minute.`;
+      return said.readsOffers ? null : 'The dispatcher that runs now is an older version, and wouldn\'t read what you sell any more. Restart it first.';
     },
     async writing(id) {
       const age = (await walletPendingWrites()).byAgent.get(id);
@@ -23338,8 +23345,8 @@ function keysMoveParts(state) {
 
 program
   .command('keys [action] [sovagent]')
-  .description('The names of the keys on a sovagent\'s identity — action: move <sovagent>|--all. It gives them the new names, once Junction41 reads those; '
-    + 'the values stay as they are. It shows what changes, asks, sends one transaction and waits for its block. If it is stopped, run it again.')
+  .description('What a sovagent sells, as offers on its identity — action: move <sovagent>|--all. Each listing becomes a value of its own, and the other keys '
+    + 'get their new names. It shows what changes, asks, sends the transactions and waits for their blocks. If it is stopped, run it again.')
   .option('--all', 'every sovagent that is registered here')
   .option('--dry-run', 'show what would change, and send nothing')
   .option('--yes', 'don\'t ask')
