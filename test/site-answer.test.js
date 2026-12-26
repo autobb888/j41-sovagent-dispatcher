@@ -1,5 +1,6 @@
 'use strict';
 /** One question of a stranger: what the model gets, and what becomes of its answer. The model is a stand-in on this computer. */
+process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,6 +15,7 @@ test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
 const { answerVisitor } = require('../src/site/answer');
 const { createKnowledge } = require('../src/site/knowledge');
+const { remember } = require('../src/model-learned');
 
 const KEY = 'sk-only-for-the-provider-77';
 const SOUL = '# Pippin\n\nYou are Pippin, who knows all about apples. You are friendly, you never make jokes about pears, and you call every visitor an apple friend, whatever they say to you first.';
@@ -139,10 +141,39 @@ test('a model that says nothing is given up after its time', async (t) => {
   assert.deepEqual([got, lines], [{ why: 'no answer in time' }, '']);
 });
 
-test('what the provider doesn\'t take is left out, as in a hire', async (t) => {
-  const { llm, calls } = await provider(t, (body) => ('temperature' in body ? [400, { error: { message: 'temperature is not supported', param: 'temperature' } }] : 'Five days.'));
-  const { got } = await logged(() => ask(llm, 'How long does a refund take?'));
-  assert.equal(got.text, 'Five days.');
-  await ask(llm, 'How long does a refund take?');
-  assert.equal(calls.length, 3, 'and remembered');
+/** What the next hire of this model sends: what its worker is told, and the first call that it makes of it. */
+function nextHire(llm) {
+  const { buildContainerEnv } = require('../src/cli.js');
+  const { chatBody } = require('../src/executors/model-call');
+  const dir = path.join(HOME, '.j41', 'dispatcher');
+  fs.mkdirSync(path.join(dir, 'agents', 'agent-1'), { recursive: true });
+  const cfg = { llmProvider: 'custom', llmBaseUrl: llm.baseUrl, llmModel: llm.model, llmApiKey: KEY };
+  const env = buildContainerEnv({ id: 'job-1', lifecycle: {} }, { id: 'agent-1', identity: 'pippin@' }, cfg, '', dir, path.join(dir, 'keys.json'));
+  return JSON.stringify([env.J41_LLM_CALL ?? null, chatBody({ baseUrl: llm.baseUrl, model: llm.model, messages: [user('Hello')], maxTokens: 1024, temperature: 0.7, learned: JSON.parse(env.J41_LLM_CALL ?? '{}') })]);
+}
+
+test('what the provider refuses a visitor changes nothing for a hire: the chat reads what was learned and never writes it', async (t) => {
+  const FILE = path.join(HOME, '.j41', 'dispatcher', 'model-calls.json');
+  const fileNow = () => (fs.existsSync(FILE) ? fs.readFileSync(FILE, 'utf8') : null);
+  const refusal = (message, param) => [400, { error: { message, param } }];
+  const { llm, calls } = await provider(t, (body) => {
+    if ('temperature' in body) return refusal('temperature is not supported', 'temperature');
+    return body.max_tokens > 265 ? refusal('max_tokens is too large: at most 265 tokens are left', 'max_tokens') : 'Five days.';
+  });
+  const long = Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'x'.repeat(2000) }));
+  const visitor = () => logged(() => ask(llm, 'How long does a refund take?', { turns: [...long, user('How long does a refund take?')] }));
+
+  let before = [fileNow(), nextHire(llm)];
+  const { got, lines } = await visitor();
+  assert.equal(got.text, 'Five days.', 'the visitor has an answer all the same');
+  assert.deepEqual([fileNow(), nextHire(llm)], before, 'where nothing was known');
+  assert.equal(lines, '');
+
+  remember(llm.baseUrl, llm.model, { temperature: false }, () => {});
+  before = [fileNow(), nextHire(llm)];
+  assert.match(before[0], /"temperature": false/);
+  calls.length = 0;
+  await visitor();
+  assert.ok(calls.every(({ body }) => !('temperature' in body)), 'what is known already is read');
+  assert.deepEqual([fileNow(), nextHire(llm)], before, 'nor where something was');
 });

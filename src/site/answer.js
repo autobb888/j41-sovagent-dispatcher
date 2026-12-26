@@ -7,7 +7,7 @@
 const crypto = require('node:crypto');
 const { fetchChatCompletions } = require('../executors/local-llm');
 const { callLearning } = require('../executors/model-call');
-const { learnedOf, remember } = require('../model-learned');
+const { learnedOf } = require('../model-learned');
 const { isAnswer } = require('../model-outage');
 
 const NOT_FOUND = "I don't find that here.";
@@ -73,12 +73,12 @@ async function answerVisitor({ llm, maxTokens, soul, listing, origin, packs = []
     { role: 'user', content: questionWith(question, found, mark, Boolean(texts)) },
   ];
 
+  // What the provider refuses here holds for this one answer. A stranger's talk never decides what a hire sends, so nothing is remembered.
   const signal = AbortSignal.timeout(timeMs);
   const answer = await callLearning((body) => fetchChatCompletions(body, { llm, attempts: 1, signal, isQuiet: true }), {
     baseUrl: llm.baseUrl, model: llm.model, messages, maxTokens, temperature: 0.3, learned: learnedOf(llm.baseUrl, llm.model),
   });
   if (!answer.ok) return { why: whyNot(answer, signal) };
-  if (answer.learned) remember(llm.baseUrl, llm.model, answer.learned);
   const said = answer.data?.choices?.[0]?.message?.content;
   const text = typeof said === 'string' ? said.replace(/<think>[^]*?<\/think>/g, '').trim() : '';
   if (!isAnswer(text)) return { why: 'an empty answer' };
