@@ -171,7 +171,7 @@ function payNow(o, job) {
           const gate = o.gate?.({ jobId: job.id, toAddress: address, amount, jobPrice: amount * (1 + attemptsOf(parts.dir, job.id)), kind: 'payment', expectedRecipients: found.recipients });
           if (gate && !gate.allowed) throw no('SPEND_DENIED', gate.reason, 'Nothing was paid.');
           // First the payment's own note, so that there is one for every purchase that says `paying`.
-          const takeBack = o.permit({ by: gate ? 'gate' : 'typed', outputs: found.outputs });
+          const takeBack = o.permit({ by: gate ? 'gate' : 'typed', purpose: 'order', outputs: found.outputs });
           try {
             return await o.send(found.outputs, (...built) => { onBuilt(...built); save(o, { ...o.state, step: 'paying', signedFor: o.signedFor }); }, more);
           } finally { takeBack(); }

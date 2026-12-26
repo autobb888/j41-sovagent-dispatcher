@@ -263,7 +263,7 @@ async function runBuyerPayRework({
     by = 'gate';
   }
   try {
-    const takeBack = permitFor(agent, { by, outputs: plan.outputs });
+    const takeBack = permitFor(agent, { by, purpose: 'hire', outputs: plan.outputs });
     const sent = await payJobOnce({ ...partsOf(id, { ...plan, legs }), again: payAgain, mayPayTwice, send: (onBuilt, more) => send(plan.outputs, onBuilt, more) }).finally(takeBack);
     return sent.ok ? paid(id, { ...plan, legs }, sent) : refuse(sent, id);
   } catch (e) { return thrown(e, id, 'Nothing was sent: '); }

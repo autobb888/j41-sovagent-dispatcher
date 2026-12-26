@@ -10548,7 +10548,7 @@ program
       if (!g.allowed) finish({ ok: false, code: 'SPEND_DENIED', message: g.reason, retryable: g.retryable });
       const { transparentOutputs: [labour, fee] } = prepared.plan;
       const outputs = [{ address: sellerAddress, amount: Number(labour.valueSats) / 1e8 }, { address: qr.feePayment.address, amount: Number(fee.valueSats) / 1e8 }];
-      const takeBack = keys.key.permit({ by: 'gate', outputs });
+      const takeBack = keys.key.permit({ by: 'gate', purpose: 'hire', outputs });
       let built;
       try {
         built = await buildPreparedHire({
@@ -13587,7 +13587,7 @@ async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
 
 /** Sends a refund that the owner approved and the spend gate let through. */
 async function sendRefund(agent, to, amount) {
-  const takeBack = permitFor(agent, { by: 'gate', outputs: [{ address: to, amount }] });
+  const takeBack = permitFor(agent, { by: 'gate', purpose: 'refund', outputs: [{ address: to, amount }] });
   try { return await agent.sendCurrency(to, amount); } finally { takeBack(); }
 }
 
@@ -17254,7 +17254,7 @@ function agentContractWallet(state, agentInfo) {
   async function send(outputs) {
     const agent = await getAgentSession(state, agentInfo);
     assertContractOutputs(outputs);
-    const takeBack = permitFor(agent, { by: 'gate', outputs }); // access-contract-buyer.js has just asked it
+    const takeBack = permitFor(agent, { by: 'gate', purpose: 'contract', outputs }); // access-contract-buyer.js has just asked it
     let txid;
     try { txid = await agent.sendMultiPayment(outputs); } finally { takeBack(); }
     // Review I1: the money went out; a failed note of pending change must not turn this into a throw.

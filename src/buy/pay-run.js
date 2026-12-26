@@ -149,7 +149,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
     fail('PAY_ADDRESS_MISMATCH', e.message || String(e), { jobId: job.id });
   }
   let takeBack = () => {};
-  if (!autonomous) takeBack = permitFor(agent, { by: 'typed', outputs });
+  if (!autonomous) takeBack = permitFor(agent, { by: 'typed', purpose: 'hire', outputs });
   else {
     const sellerId = job.sellerVerusId || job.seller;
     let payInfo = null;
@@ -165,7 +165,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
       kind: 'payment', expectedRecipients: expected,
     });
     if (!g.allowed) fail('SPEND_DENIED', g.reason, { jobId: job.id, retryable: !!g.retryable });
-    takeBack = permitFor(agent, { by: 'gate', outputs });
+    takeBack = permitFor(agent, { by: 'gate', purpose: 'hire', outputs });
   }
   let sent;
   try {

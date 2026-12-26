@@ -363,7 +363,7 @@ async function runBuyerExtend({
       if (denied) return refuse(denied.code, `${sentence(denied.message)} Extension ${ext.id} is approved, but not paid. The same command later pays it, and asks for no second one.`, ext, { retryable: denied.retryable });
       by = 'gate';
     }
-    const takeBack = permitFor(agent, { by, outputs });
+    const takeBack = permitFor(agent, { by, purpose: 'hire', outputs });
     const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, mayPayTwice, send: (onBuilt, more) => send(outputs, onBuilt, more) }).finally(takeBack);
     if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable, ...(sent.recorded === undefined ? {} : { recorded: sent.recorded }) });
     const done = paidResult(ext, outputs, sent.txid, sent.resumed ? { resumed: true } : {});

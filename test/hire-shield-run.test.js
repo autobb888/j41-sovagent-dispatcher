@@ -124,7 +124,7 @@ test('a payment from the private address needs a permit too, and is the payment 
     buildSpend: async () => { proved += 1; throw new Error('the proof failed'); }, ...over,
   });
   await assert.rejects(build(), { code: 'NO_PERMIT' });
-  permits.note({ by: 'gate', outputs });
+  permits.note({ by: 'gate', purpose: 'hire', outputs });
   const [seller, fee, mark] = plan.transparentOutputs;
   for (const [why, over] of [
     ['another amount', { plan: { ...plan, transparentOutputs: [{ ...seller, valueSats: seller.valueSats + 1n }, fee, mark] } }],

@@ -20,7 +20,7 @@ async function assertHandleGives(keyFor) {
     const datahashHex = crypto.createHash('sha256').update(text, 'utf8').digest('hex');
     assert.equal(await key.signDatahash({ signerIAddress: args.seller, datahashHex, blockHeight: args.blockHeight }), signature, kind);
   }
-  const permit = (k, p) => k.permit({ by: 'typed', outputs: p.outputs ?? [{ address: p.toAddress, amount: p.amount }] });
+  const permit = (k, p) => k.permit({ by: 'typed', purpose: p.outputs ? 'hire' : 'refund', outputs: p.outputs ?? [{ address: p.toAddress, amount: p.amount }] });
   for (const { kind, params: { network, ...params }, rawhex, txid } of sdk.transactions) {
     const paying = keyFor(network);
     permit(paying, params);

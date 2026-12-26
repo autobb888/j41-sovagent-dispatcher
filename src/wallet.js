@@ -412,7 +412,7 @@ async function executeSend({
 
   let hex;
   // It goes to another sovagent of the same owner: planFleetSend says to which.
-  const takeBack = key.permit?.({ by: 'own', outputs: [{ address: toAddress, amount: amountSats / 1e8 }] });
+  const takeBack = key.permit?.({ by: 'own', purpose: 'own', outputs: [{ address: toAddress, amount: amountSats / 1e8 }] });
   try {
     ({ rawhex: hex } = await key.buildPayment({
       toAddress,

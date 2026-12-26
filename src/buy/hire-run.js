@@ -407,7 +407,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       const autonomous = isUnwatched(options);
       assertPaysJobAddress(outputs, job);
       let takeBack = () => {};
-      if (!autonomous) takeBack = permitFor(agent, { by: 'typed', outputs });
+      if (!autonomous) takeBack = permitFor(agent, { by: 'typed', purpose: 'hire', outputs });
       else {
         // expectedRecipients comes from Junction41's lookups of the seller, and from what the Verus node said, never from job.payment.address.
         // Deriving the expected set from the value under test is what makes the existing
@@ -441,7 +441,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         if (!g.allowed) {
           fail('SPEND_DENIED', `Job ${job.id} is created, but not paid. ${g.reason.replace(/\.?$/, '.')} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id, retryable: !!g.retryable });
         }
-        takeBack = permitFor(agent, { by: 'gate', outputs });
+        takeBack = permitFor(agent, { by: 'gate', purpose: 'hire', outputs });
       }
 
       let paid;

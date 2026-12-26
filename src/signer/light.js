@@ -32,19 +32,19 @@ const addressOfName = (identity, network) => (identity ? toIAddress(identity, ne
 function lightKey({ id, wif, network, iAddress, identity, newNames = async () => false }) {
   const holder = localKeyHolder(wif, network);
   const permits = createPermits(() => [holder.address, iAddress]);
-  const permitted = (outputs, build) => async (p) => {
-    const giveBack = permits.use(outputs(p), p.changeAddress);
+  const permitted = (outputs, build, isToOne = false) => async (p) => {
+    const giveBack = permits.use(outputs(p), { changeAddress: p.changeAddress, isToOne });
     try { return await build(p); } catch (e) { giveBack(); throw e; }
   };
   const handle = Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(holder)), {
     id,
     iAddress,
     identity,
-    /** Notes that this one payment may be built: {by, outputs: [{address, amount}]}. The answer takes it back if it wasn't used. */
+    /** Notes that this one payment may be built: {by, purpose, outputs: [{address, amount}]}. The answer takes it back if it wasn't used. */
     permit: (p) => permits.note(p),
     /** Uses up a permit for a payment that another key signs: one from a private address of this sovagent. */
     usePermit: (outputs) => permits.use(outputs),
-    buildPayment: permitted((p) => [{ address: p.toAddress, amount: p.amount }], holder.buildPayment),
+    buildPayment: permitted((p) => [{ address: p.toAddress, amount: p.amount }], holder.buildPayment, true),
     buildMultiPayment: permitted((p) => p.outputs, holder.buildMultiPayment),
     /** The guarded builder: it refuses an update that would change what the write doesn't own, or another identity of this key. */
     buildIdentityUpdate: async (p) => identityUpdate.buildIdentityUpdateTx({
