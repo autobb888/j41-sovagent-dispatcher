@@ -52,7 +52,7 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`. A list has
 | `GET purchases/:id/rows?offset&limit` | Data: its rows. |
 | `GET purchases/:id/messages?after` | What you and the seller wrote. |
 | `POST purchases/:id/messages` | `{messageKey, text}`: writes to the seller. The same key is one message. |
-| `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. |
+| `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. |
 | `POST purchases/:id/accept` | The work is good. |
 | `POST purchases/:id/send-back` | `{text}`: the work isn't there yet, and this is missing. |
 | `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. For data also `sendKey`: see [Data](#data). |
