@@ -9,6 +9,7 @@ const { ONCE, sats } = require('../harness-buylist');
 const { listingPriceIn } = require('../listing-price');
 const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
+const { readersOfPurchase } = require('./terms');
 
 const WAIT_MAX_S = 25;
 const PAGE = 50;
@@ -46,7 +47,7 @@ function view(p, files) {
     id: p.id, kind: p.kind, seller: p.seller, sellerName: o.sellerName ?? null, listingId: p.listingId, listingName: o.listingName ?? null,
     ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
     state: p.state, reason: p.reason ?? null, cause: p.cause ?? null, version: p.version, jobId: p.jobId, next: isData ? nextOfData(p) : nextOf(p),
-    price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: p.sovguard ?? o.sovguard ?? null,
+    price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: p.sovguard ?? o.sovguard ?? null, readers: readersOfPurchase(p),
     terms: o.terms ?? null, warning: o.warning ?? null,
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
     files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),

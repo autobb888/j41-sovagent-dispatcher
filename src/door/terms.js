@@ -4,6 +4,7 @@
  * said. Once Junction41 gives the lines of the rulebook with a listing (`termsLines`), those stand here instead.
  */
 const { printableText } = require('../hire');
+const { readersOf } = require('../sealed-hires/show');
 
 /** Data can be complained about for seven days after it was handed over, whatever a listing says. */
 const DATA_MINUTES = 7 * 24 * 60;
@@ -30,4 +31,7 @@ function termsOf(listing, { data = null } = {}) {
   return { complainMinutes, refund, rework: null, judge: data ? 'junction41' : 'nobody', feeComesBack: data ? 'data_wrong' : 'never', lines };
 }
 
-module.exports = { termsOf };
+/** Who can read a purchase, as lines, by what it would be ordered as and by how its hire stands. Null where nothing is known of it. */
+const readersOfPurchase = ({ kind, offer, sovguard }) => (offer ? readersOf({ kind, isSealed: offer.sealed, sovguard: { ...offer.sovguard, ...sovguard } }) : null);
+
+module.exports = { termsOf, readersOfPurchase };

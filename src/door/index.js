@@ -16,6 +16,7 @@ const { createFiles } = require('./files');
 const { createFollower } = require('./follower');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createPurchaseRunner } = require('./run');
+const { readersOfPurchase } = require('./terms');
 const { away, createWork, isAway } = require('./work');
 
 const KEY = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -30,8 +31,8 @@ const TIDY_MS = 60_000;
 /** An offer that was read just now isn't read again before the order. */
 const FRESH_MS = 60_000;
 const REVIEW_NOTICE = { least: 15 * 60_000, most: 2 * 3600_000 };
-/** Terms of a sale that a yes was given to: another one needs another yes. */
-const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'terms', 'edition'];
+/** What of a sale a yes was given to, with who can read it: another one needs another yes. */
+const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'terms', 'edition'];
 
 const isText = (v, most) => typeof v === 'string' && v.trim() !== '' && v.length <= most;
 const bad = (message) => { throw callError('bad_request', message); };
@@ -223,7 +224,7 @@ function createDoor({
   async function price(harnessId, body) {
     const { idempotencyKey: _, ...rest } = body && typeof body === 'object' ? body : {};
     const { offer, state, reason, cause } = await judge(harnessId, readRequest(rest, { isPrice: true }));
-    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, sovguard: null, terms: null, warning: null, ...offer, state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
+    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, sovguard: null, terms: null, warning: null, ...offer, readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
   }
 
   // ── the steps ───────────────────────────────────────────────────────────────────────────────────────────────────

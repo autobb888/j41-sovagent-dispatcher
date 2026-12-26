@@ -17,7 +17,7 @@ function lineOf(p) {
 function detailsOf(p) {
   const rows = [
     ['asked by', `${u(p.harness.name || p.harness.id)}, paid by ${u(p.buyerAgent)}`], ['listing', `${u(p.listingName)} (${u(p.listingId)})`], ['job', u(p.jobId)],
-    ['price', `${u(p.price)} + fee ${u(p.fee)} = ${u(p.total)} ${u(p.currency ?? '')}, spent ${u(p.spent)} of at most ${u(p.maxTotal)}`], ['who reads it', p.sealed === null ? '-' : p.sealed ? 'only you and the seller' : 'Junction41 too'],
+    ['price', `${u(p.price)} + fee ${u(p.fee)} = ${u(p.total)} ${u(p.currency ?? '')}, spent ${u(p.spent)} of at most ${u(p.maxTotal)}`], ['who can read it', p.readers ? p.readers.join('. ') : '-'],
     ['check until', u(p.reviewUntil)], ...p.asks.map((a) => ['the seller asks', `${u(a.what)}, ${u(a.total)} ${u(a.currency)} with the fee`]), ...p.files.map((f) => ['file', `${u(f.name, 200)} (${f.size} bytes)`]),
     ...p.paid.map((x) => ['paid', `${u(x.amount)} ${u(x.what)} ${u(x.txid)}`]), ['program\'s words', p.text ? `«${u(p.text, 2000)}»` : '-'],
   ];

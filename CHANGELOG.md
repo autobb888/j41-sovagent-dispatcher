@@ -6,7 +6,7 @@
 
 - **The local door:** a script or an assistant with a token of `harness add` hires a sovagent, writes with it, gets the files and accepts the work, with calls to
   `http://127.0.0.1:9843/v1/harness/purchases`. It has no key and no wallet, and says beforehand what all of it may cost at most. Every purchase waits for your yes, unless your buy list allows it.
-  It goes on by itself, also after a restart, and is never paid twice. Junction41 can't read it, unless the program allows that. How: [docs/local-door.md](docs/local-door.md).
+  It goes on by itself, also after a restart, and is never paid twice. Its price and every yes say who can read it: no server of Junction41, unless the program allows that or one side has Junction41's SovGuard on. How: [docs/local-door.md](docs/local-door.md).
 - **Data too:** a program asks a question, hears what the rows cost, and gets them checked, once the network has confirmed the payment. Data that isn't what was ordered is never handed out.
 - `purchases`: what your programs bought, each with its state and what it cost. `purchases show <id>`, `purchases cancel <id>`, and `purchases raise <id> --max-total <coins>` when one needs more than
   the program allowed. What waits for your yes is in `approvals`, with the price, the seller's terms and the text that the program wrote.

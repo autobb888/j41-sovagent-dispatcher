@@ -33,7 +33,8 @@ function openDoorFor(t, x) {
     const me = spawn(process.execPath, [path.join(FIXTURES, 'door.js')], {
       env: {
         ...parent, HOME: x.home, J41_API_URL: x.url, J41_CHAIN_RPC_URL: x.chainUrl, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', DOOR_AGENTS: x.agents, ...(x.passphrase ? { J41_KEYS_PASSPHRASE: x.passphrase } : {}), J41_REFUND_COOLDOWN_MS: '0',
-        SEALED_HIRES: 'on', NODE_OPTIONS: `--require ${path.join(FIXTURES, 'sealed-hires-on.js')} --require ${path.join(FIXTURES, 'buyer-kill.js')}`, KILL_AT: kill, KILL_FILES: files, ...env,
+        SEALED_HIRES: 'on', NODE_OPTIONS: ['sealed-hires-on', ...(x.ours ? ['sovguard-ours'] : []), 'buyer-kill'].map((name) => `--require ${path.join(FIXTURES, `${name}.js`)}`).join(' '),
+        ...(x.ours && { SOVGUARD_OURS: JSON.stringify(x.ours.known) }), KILL_AT: kill, KILL_FILES: files, ...env,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

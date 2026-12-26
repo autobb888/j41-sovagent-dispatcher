@@ -31,9 +31,10 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
 - **`idempotencyKey`** is the program's own name for this purchase, for ever. The same key with the same body is the same purchase, and is
   never paid twice. After an answer that got lost, send the same again.
 - **`maxTotal`** is the most that all of it may cost: Junction41's fee, more time and a rework too. Only you can raise it.
-- **Junction41 can't read it.** `"readableBy": "junction41"` allows a purchase that Junction41 reads too. Without that, one from a seller who
-  can't take the other kind is refused with `not_sealed`.
-- **`text`** goes to the seller only. An optional `purpose` is for you, and stays here.
+- **Who can read it** stands in `readers`, in the price and in the purchase, as lines for people: Junction41's servers can't read a purchase of work, unless one side has
+  Junction41's SovGuard on, which then reads what comes in to that side. `"readableBy": "junction41"` allows a purchase that Junction41 reads too. Without that, one from a
+  seller who can't take the other kind is refused with `not_sealed`.
+- **`text`** is for the seller. An optional `purpose` is for your owner, and stays here.
 - **`warning`** is what Junction41 says about the seller. It stops nothing: the program and you decide.
 
 ## The calls

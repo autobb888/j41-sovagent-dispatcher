@@ -143,7 +143,7 @@ test('the owner\'s command, the terminal and the web page show what is bought, a
     return { is, text: out.join('\n') };
   };
   const { text } = await run(runApprovalsCommand, 'list');
-  for (const words of ['1.00000000 + fee 0.05000000 = 1.05000000 VRSCTEST, at most 2.00000000', 'ABOUT THIS SELLER: This seller owes a refund.', 'Only you and the seller can read it.', 'Translate this']) assert.ok(text.includes(words), `${words}\n${text}`);
+  for (const words of ['1.00000000 + fee 0.05000000 = 1.05000000 VRSCTEST, at most 2.00000000', 'ABOUT THIS SELLER: This seller owes a refund.', 'who can read it: No server of Junction41 can read this hire.', 'Translate this']) assert.ok(text.includes(words), `${words}\n${text}`);
   const { data: approvals } = await x.owner('GET /v1/owner/approvals');
   assert.match(require('../src/tui/owner-screens').renderApprovals({ approvals }), /brain wants to buy work from/);
   const web = require('../src/web/app.js').renderApprovals(approvals);
