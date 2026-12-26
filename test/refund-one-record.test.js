@@ -24,6 +24,7 @@ fs.mkdirSync(dispDir, { recursive: true });
 const cli = require('../src/cli.js');
 const { DISPUTE_REPORTS_PATH } = cli;
 const { queueDisputeReport, loadDisputeReports } = require('../src/dispute-refund-reports.js');
+const { ownerToken } = require('../src/steal-gate.js');
 
 const LEDGER = path.join(dispDir, 'pending-refunds.json');
 const REFUNDED = path.join(dispDir, 'refunded-jobs.json');
@@ -36,14 +37,18 @@ const entry = (over = {}) => ({
   orphan: { currency: 'VRSC', jobAmount: 1 }, refundAmount: 1, refundPercent: 100, ...over,
 });
 
-function setup(entries, client = {}) {
-  cli._resetDispatcherRateLimit(false);
+function clean(entries) {
   fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
   fs.rmSync(path.join(dispDir, 'paid-back'), { recursive: true, force: true });
   fs.rmSync(DISPUTE_REPORTS_PATH, { force: true });
   fs.writeFileSync(path.join(TEST_HOME, '.j41', 'financial-allowlist.json'), JSON.stringify({ permanent: [{ address: BUYER, added: '2026-01-01T00:00:00.000Z' }], operator: [], active_jobs: [] }));
   fs.writeFileSync(REFUNDED, '[]');
   fs.writeFileSync(LEDGER, JSON.stringify(entries));
+}
+/** `isRestart`: over the files that are there. */
+function setup(entries, client = {}, { isRestart = false } = {}) {
+  cli._resetDispatcherRateLimit(false);
+  if (!isRestart) clean(entries);
   const sends = [];
   const responses = [];
   const state = fits({
@@ -152,12 +157,29 @@ test('the dispute sweep files nothing for a refund already sent or reported, nor
   assert.deepEqual(ledger(), {});
 });
 
+test('another process holds the queue longer than the lock waits: the refund that was sent keeps its marker, and is reported by the drain after a restart', async () => {
+  const { state, sends } = setup({ [JOB]: entry() });
+  const lock = `${DISPUTE_REPORTS_PATH}.lock`;
+  const realSend = state._testAgentSession.sendCurrency;
+  state._testAgentSession.sendCurrency = async (...a) => { fs.writeFileSync(lock, ownerToken()); return realSend(...a); };
+  const r = await quiet(() => cli.drainPendingRefunds(state));
+  assert.match(r.text(), /dispute-refund-reports\.json could not be written/);
+  assert.deepEqual([sends.length, cli.readRefundInflight(JOB).txid, ledger()[JOB].refundTxid, fs.existsSync(DISPUTE_REPORTS_PATH)], [1, TX, TX, false]);
+  fs.rmSync(lock);
+  const after = setup(null, {}, { isRestart: true });
+  after.state._testAgentSession.client.getTxStatus = async (txid) => ({ txid, confirmations: 0 });
+  await quiet(() => cli.drainPendingRefunds(after.state));
+  assert.deepEqual([after.sends.length, cli.readRefundInflight(JOB), loadDisputeReports(DISPUTE_REPORTS_PATH)[JOB].txid], [0, null, TX]);
+});
+
 test('two processes queueing reports at once lose none (the file\'s own lock)', async () => {
   fs.rmSync(DISPUTE_REPORTS_PATH, { force: true });
   const script = `
     const { queueDisputeReport } = require(${JSON.stringify(path.join(__dirname, '../src/dispute-refund-reports.js'))});
     while (Date.now() < Number(process.argv[2])) { /* start together */ }
-    for (let i = 0; i < 40; i++) queueDisputeReport(${JSON.stringify(DISPUTE_REPORTS_PATH)}, process.argv[1] + '-' + i, { txid: 'ab'.repeat(32), agentInfoId: 'a' });
+    // On a slow disk one of them waits longer than the lock allows (5 s), and is told so. The next drain queues it again (the test before this one), as here.
+    const queue = (i) => { try { queueDisputeReport(${JSON.stringify(DISPUTE_REPORTS_PATH)}, process.argv[1] + '-' + i, { txid: 'ab'.repeat(32), agentInfoId: 'a' }); } catch (e) { if (!/is busy/.test(e.message)) throw e; queue(i); } };
+    for (let i = 0; i < 40; i++) queue(i);
   `;
   const at = String(Date.now() + 700);
   const codes = await Promise.all(['p', 'q', 'r'].map((n) => new Promise((resolve) => {
