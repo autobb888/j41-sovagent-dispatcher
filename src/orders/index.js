@@ -48,7 +48,7 @@ const viewOf = ({ code, unit, units, used, endsAt, state }) => ({ code, unit, un
  * @param {(agent) => Promise<object>} o.signer            { signOffer, signUsed, isOwn(text, signature) }
  * @param {(agent) => object} o.published                  its listings, by the node and by Junction41 (sealed-hires/published.js)
  * @param {(agentId: string, listing: string) => boolean} o.isSoldHere   is a website on for this listing?
- * @param {(agentId: string) => string|null} o.whyNoAnswer               why its model can't answer now
+ * @param {(agentId: string) => Promise<string|null>} o.whyNoAnswer      why its model can't answer now
  * @param {() => (txid: string, since: number) => string|null} o.jobPaying   the hire that a transaction paid for (job-payment-notes.js)
  * @param {() => Promise<boolean>} o.areSold                does Junction41 sell packs?
  */
@@ -146,7 +146,7 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
     if (order.isReady || order.startedAt) return;
     const j41 = await client(agent);
     await seeOwnPart(agent, order, await j41.getOrder(code), 0);
-    const why = whyNoAnswer(agent.id);
+    const why = await whyNoAnswer(agent.id);
     if (why) throw new OrderNo('SELLER_NOT_READY', `it is paid, and your sovagent can't answer: ${why}. If that stays so, the money has to go back`);
     if (!isSoldHere(agent.id, order.listing) || !await isStillSold(readPackOffer(order.text), readTerms(agent))) throw new OrderNo('ORDER_NOT_TAKEN', 'it is paid, but you don\'t sell this pack any more, so the money has to go back');
     await j41.readyOrder(code);
@@ -249,10 +249,10 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
   }
 
   /** The buyer says that nobody answers. A note with the present number answers that, if somebody would. */
-  function claimed(agent, code) {
+  async function claimed(agent, code) {
     const order = own(agent, code);
     if (order?.state !== 'open') return;
-    const why = whyNoAnswer(agent.id) ?? (isSoldHere(agent.id, order.listing) ? null : 'its website is off here') ?? (order.isPaused ? 'its payment can\'t be seen' : null);
+    const why = await whyNoAnswer(agent.id) ?? (isSoldHere(agent.id, order.listing) ? null : 'its website is off here') ?? (order.isPaused ? 'its payment can\'t be seen' : null);
     if (why) {
       say(code, `its buyer says that nobody answers, and your sovagent can't: ${why}. Mend that within ${ANSWER_DAYS} days, or end the pack: j41-dispatcher packs stop ${code}. Else buyers see a warning about you.`);
       return;
@@ -270,7 +270,7 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
       else if (event === 'order.part_paid') await ready(agent, code);
       else if (event === 'order.paid') say(code, 'paid. It begins when its buyer comes back to the chat.');
       else if (event === 'order.payment_lost') lost(agent, code);
-      else if (event === 'order.claimed') claimed(agent, code);
+      else if (event === 'order.claimed') await claimed(agent, code);
     } catch (e) { if (!(e instanceof OrderNo)) throw e; } // the seller has read why
   }
 
@@ -291,7 +291,7 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
     const active = new Set();
     for await (const order of ordersIn(j41, 'active')) {
       active.add(order.code);
-      if (order.claimedAt && !(Date.parse(order.used?.at) > Date.parse(order.claimedAt))) claimed(agent, order.code);
+      if (order.claimedAt && !(Date.parse(order.used?.at) > Date.parse(order.claimedAt))) await claimed(agent, order.code);
     }
     for (const order of store.all()) if (order.agent === agent.id && order.state === 'open' && !order.isPaused && order.endsAt > now() && !active.has(order.code)) lost(agent, order.code);
     for (const [state, step] of [['unsigned', sign], ['part_paid', ready]]) {

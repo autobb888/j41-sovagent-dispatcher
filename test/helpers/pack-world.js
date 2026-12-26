@@ -176,7 +176,7 @@ function packWorld(t, { entry = ENTRY, offer = null, refundHours = 72, stopped =
     w.orders?.stop();
     w.orders = createOrders({
       dir, network: 'verustest', node: () => w.node, agents: () => [agent], client: async () => counted, signer: async () => signer, published: () => published,
-      isSoldHere: (_id, listing) => w.isSold && (listing === undefined || listing === LISTING), whyNoAnswer: () => w.whyNoAnswer, jobPaying: () => (txid) => w.jobs.get(txid) ?? null,
+      isSoldHere: (_id, listing) => w.isSold && (listing === undefined || listing === LISTING), whyNoAnswer: async () => w.whyNoAnswer, jobPaying: () => (txid) => w.jobs.get(txid) ?? null,
       areSold: async () => w.isOn, feeProblem: (address) => (address === TESTNET_FEE_ADDRESS ? null : 'Junction41 names another address for its fee than this computer knows.'),
       now: () => at.now, log: (line) => w.said.push(line), ...over,
     });
