@@ -149,6 +149,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   also after a crash. Where a payment is gone from the chain again, the pack waits until it is back.
 - When the dispatcher starts, it says which of your packs are gone from the chain although nobody took them off with `packs remove`, and the command that sells them again.
 - `packs stop <order>` ends one that runs, after it has shown what is left and what goes back by your listing's words.
+- A buyer who pays for a pack more than once gets back what was too much, also where one transaction pays it several times: each of these payments stands in `refunds list` by itself, and waits for your yes like any other.
 - **A pack goes on when its listing ends.** The chat then answers whoever bought one, until it is used up or its days are over, and nobody else. `offer retire` and `service-remove` name the packs that run.
 - **Money that goes back** comes to `refunds list` with the number of its order: an order that never began, one that was paid twice, or the unused share if your listing promises that. It leaves with your yes only, and to nobody but the address
   that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.

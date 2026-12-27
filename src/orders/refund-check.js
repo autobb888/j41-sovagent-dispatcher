@@ -8,7 +8,8 @@
  *  - it goes to the one address that paid. One that somebody entered by hand is held, as where the money came from an exchange or from a
  *    private address: nobody can see whose it is;
  *  - a pack that had begun was ended by the seller, by a note signed with that key, its listing gives the unused share back, and it is that share;
- *  - none of it went back before (refund-payee.js, `paid-back`).
+ *  - none of it went back before (refund-payee.js, `paid-back`). Where one transaction pays the price more than once, each output that is too
+ *    much goes back by itself, and the price of the pack stays.
  *
  * Money that fits no order (`unmatched:`) has no order to look at, and all else of this holds too. What doesn't fit holds the refund with the
  * reason, and only the seller's word for that one refund sends it, as for hires.
@@ -17,7 +18,7 @@ const { readPackOffer } = require('@junction41/sovagent-sdk/dist/packs/index.js'
 const { DEPTH, NODE_AWAY, coins, payersOf } = require('../contract-refund-check');
 const { looksUpNothing, outputsTo, satsTo } = require('../contract-tx-check');
 const { wentBack } = require('../refund-payee');
-const { orderOfLeg } = require('../stranded-refunds');
+const { orderOfLeg, strandedKey } = require('../stranded-refunds');
 const { OrderNo } = require('./errors');
 const { CLOCKS_MS } = require('./pack-offer');
 const { shareOf } = require('./share');
@@ -89,15 +90,20 @@ async function orderRefundHold({ dir, source, orders, agent, key, entry, jobPayi
     if (other) hold(`the payment ${txid} was made for something else (${other})`);
     const whose = orders.store.whosePayment(txid, Number(its.part));
     if (whose && whose !== leg.code) hold(`the payment ${txid} was made for the order ${whose}`);
-    if (whose && leg.isAgain) hold(`the payment ${txid} is the one that the pack began with, and Junction41 calls it a second one`);
+    if (whose && leg.isAgain && leg.vout === undefined) hold(`the payment ${txid} is the one that the pack began with, and Junction41 calls it a second one`);
 
     const payers = await payersOf({ source, ask, tx });
     if (!payers) hold(`${NODE} doesn't say who made the payment ${txid}. It may have come from a private address, and ${entry.buyerAddress} was entered by hand`);
     if (!payers.has(entry.buyerAddress)) hold(`by ${NODE}, the payment ${txid} was not made by ${entry.buyerAddress}`);
     if (payers.size > 1) hold(`the payment ${txid} came from ${payers.size} addresses, as from an exchange, and ${entry.buyerAddress} is only one of them`);
 
-    seen.got = satsTo(tx, agent.iAddress);
     const before = wentBack(dir, [txid], key);
+    // What stays here of one of these outputs: the price of the pack, without what went back of it. Nothing, where the pack began with another payment.
+    const isPrice = leg.isAgain && leg.vout !== undefined && (Boolean(whose) || [null, undefined, txid].includes(orders.store.read(leg.code)?.txid));
+    const ofPrice = before.find((o) => o.key === strandedKey(leg.ofPart))?.sats ?? 0n;
+    const stays = isPrice && ofPrice < its.part ? its.part - ofPrice : 0n;
+    seen.got = satsTo(tx, agent.iAddress) - stays; // so that of two that are sent at the same moment both see it (notePaidBack)
+    if (stays && before.reduce((sum, o) => sum + o.sats, sats) > seen.got) hold(`${txid} paid you ${coins(seen.got + stays)}, and ${coins(stays)} of that is the price of the pack`);
     if (before.reduce((sum, o) => sum + o.sats, sats) > seen.got) hold(`the same payment goes back with another refund already (${before[0]?.key})`);
     return null;
   }

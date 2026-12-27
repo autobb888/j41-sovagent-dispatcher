@@ -169,6 +169,82 @@ test('the payment that a pack began with is no second one, whatever Junction41 c
   assert.match((await may(w, { ...rowOf(w, code), legId: `order:part-1:again:${txid}`, txid, why: 'paid_twice' })).why, /is the one that the pack began with/);
 });
 
+/**
+ * One transaction that pays the seller's part `times` times, ours after the first, as in the backend's test/orders/returns.pg.test.ts. `begins`: the pack
+ * began with it; else with another one before. `row(n)` is Junction41's line for output n; `has` the numbers of those that pay the part.
+ */
+async function paidMoreThanOnce(t, times, { begins = true, world, offer } = {}) {
+  const w = packWorld(t, { ...world, ...(offer && { offer }) });
+  const { code, secret } = w.j41.order();
+  await w.orders.sign(w.agent, code);
+  const { address, amountSats } = w.j41.orders.get(code).facts.pay[0];
+  const vout = [outputTo(address, amountSats), outputTo(OTHER, 777), ...Array.from({ length: times - 1 }, () => outputTo(address, amountSats))];
+  if (!begins) w.pay(code, 'seller', { more: buried(w) });
+  const txid = w.pay(code, 'seller', { more: { ...buried(w), vout }, isSeen: begins });
+  w.pay(code, 'platform', { more: buried(w) });
+  await w.orders.unlock(w.agent, code, secret);
+  const has = [0, ...Array.from({ length: times - 1 }, (_, i) => i + 2)];
+  return { w, code, secret, txid, has, sats: amountSats, row: (n, more = {}) => ({ ...rowOf(w, code), legId: `order:${PART}:again:${txid}:${n}`, txid, why: 'paid_twice', ...more }) };
+}
+const PART = '7f74d5d3-13c2-49c0-9024-a405ad7319b4';
+/** It may go, and it goes. */
+async function goes(w, row) {
+  const { why, seen, entry } = await may(w, row);
+  assert.equal(why, null, row.legId);
+  assert.equal(notePaidBack(w.dir, strandedKey(row.legId), seen, row.amount), null, row.legId);
+  return entry;
+}
+
+test('the part three times in the transaction that the pack began with: two of them go back, each by itself, and what the pack costs never does', async (t) => {
+  const { w, row, code, sats } = await paidMoreThanOnce(t, 3);
+  for (const n of [2, 3]) {
+    const entry = await goes(w, row(n));
+    assert.deepEqual([entry.refundAmountSats, entry.buyerAddress], [sats, PAYER]);
+    assert.match(entry.reason, new RegExp(`paid twice.*order ${code}`));
+  }
+  assert.match((await may(w, row(0))).why, /the price of the pack/, 'whichever number it has: one of the three stays');
+  assert.match((await may(w, row(1))).why, /didn't pay you/, 'the output of somebody else');
+  assert.match((await may(w, row(9))).why, /didn't pay you/, 'one that isn\'t there');
+  assert.match((await may(w, { ...row(3), amount: (2 * sats) / 1e8 })).why, /can only be/);
+  assert.match((await may(w, { ...row(3), legId: `order:${PART}:again:${row(3).txid}` })).why, /is the one that the pack began with/, 'without a number it is the whole transaction');
+});
+
+test('paid already, and then twice in one other transaction: both go back, and a third time there is nothing', async (t) => {
+  const { w, row } = await paidMoreThanOnce(t, 2, { begins: false });
+  for (const n of [0, 2]) await goes(w, row(n));
+  assert.match((await may(w, { ...row(2), legId: `order:another:again:${row(2).txid}:2` })).why, /goes back with another refund already/);
+});
+
+test('where it isn\'t sure which payment the pack began with, its price stays too', async (t) => {
+  for (const change of [
+    (w, code, paid) => { fs.rmSync(path.join(w.dir, `${code}.json`)); fs.rmSync(path.join(w.dir, 'payments', paid)); }, // another computer of the same seller
+    (w, code) => w.orders.store.change(code, (is) => ({ ...is, txid: 'dd'.repeat(32) })), // a block was replaced, and another payment took its place
+  ]) {
+    const { w, row, code, txid, sats } = await paidMoreThanOnce(t, 2);
+    change(w, code, `${txid}-${sats}`);
+    await goes(w, row(2));
+    assert.match((await may(w, row(0))).why, /the price of the pack/);
+  }
+});
+
+test('what was paid too much and the unused share of the same transaction both go back, whichever comes first', async (t) => {
+  for (const isShareFirst of [true, false]) {
+    const { w, row, code } = await paidMoreThanOnce(t, 2, { offer: GIVES_BACK, world: { stopped: 'unused' } });
+    const { comesBack } = await w.orders.atStop(w.agent, code);
+    await w.orders.end(code);
+    const share = { ...rowOf(w, code), legId: `order:${PART}`, why: 'stopped', amount: Number(comesBack) / 1e8 };
+    for (const one of isShareFirst ? [share, row(2)] : [row(2), share]) await goes(w, one);
+    assert.notEqual((await may(w, row(0))).why, null);
+  }
+});
+
+test('a line for one output is read only as Junction41 writes it', async (t) => {
+  const { row } = await paidMoreThanOnce(t, 2);
+  assert.deepEqual([parseLeg(row(2)).legId, parseLeg(row(2)).orderCode, parseLeg(row(12)).kind], [row(2).legId, row(2).orderCode, 'order']);
+  for (const wrong of [{ orderCode: undefined }, { orderCode: '../x' }, { txid: 'cd'.repeat(32) }, { txid: null }, { jobId: 'job-1' }, { kind: 'unmatched' }]) assert.equal(parseLeg({ ...row(2), ...wrong }), null, JSON.stringify(wrong));
+  for (const end of ['', '02', '-1', '1234567', '2:3', 'x']) assert.equal(parseLeg(row(end)), null, end);
+});
+
 test('money that fits nothing goes back only to who paid it, and never when an order here counts it', async (t) => {
   const w = packWorld(t);
   const txid = 'ef'.repeat(32);
@@ -290,4 +366,38 @@ test('money that fits nothing never leaves with `--all`', async (t) => {
   assert.deepEqual(d.sends, []);
   await d.approve(strandedKey(row.legId));
   assert.deepEqual(d.sends, [[PAYER, 3]]);
+});
+
+test('the part more than once in one transaction, through the list: two rounds at once pay each output once, and never the one that the pack costs', async (t) => {
+  const { w, row, sats } = await paidMoreThanOnce(t, 3);
+  const rows = [row(2), row(3)];
+  const d = dispatcher(w, rows);
+  let n = 0;
+  d.state._testAgentSession.sendCurrency = async (to, amount) => { d.sends.push([to, amount]); return String(++n).padStart(64, '0'); };
+  await Promise.all([d.sweep(), d.sweep()]);
+  const keys = rows.map((r) => strandedKey(r.legId));
+  assert.deepEqual([Object.keys(ledger()).sort(), d.sends], [keys, []]);
+  await Promise.all([...keys, ...keys].map((key) => d.approve(key)));
+  for (const key of keys) await d.approve(key);
+  await d.sweep();
+  assert.deepEqual(d.sends, [[PAYER, sats / 1e8], [PAYER, sats / 1e8]]);
+  assert.deepEqual(d.reported.map((r) => r.legId).sort(), rows.map((r) => r.legId));
+  assert.equal(new Set(d.reported.map((r) => r.txid)).size, 2, 'each with a transaction of its own');
+});
+
+test('Junction41 lists the paid output too: of two that are sent at the same moment at most one leaves', async (t) => {
+  const { w, row, sats } = await paidMoreThanOnce(t, 2);
+  const both = [await may(w, row(0)), await may(w, row(2))]; // two programs looked before either of them noted anything
+  assert.deepEqual(both.map((is) => is.why), [null, null]);
+  const notes = [row(0), row(2)].map((r, i) => notePaidBack(w.dir, strandedKey(r.legId), both[i].seen, r.amount));
+  assert.deepEqual([notes[0], typeof notes[1]], [null, 'string'], 'and the second one that is noted stays');
+  const d = dispatcher(w, [row(0), row(2)]);
+  let n = 0;
+  d.state._testAgentSession.sendCurrency = async (to, amount) => { d.sends.push([to, amount]); return String(++n).padStart(64, '0'); };
+  await d.sweep();
+  const keys = [row(0), row(2)].map((r) => strandedKey(r.legId));
+  await Promise.all(keys.map((key) => d.approve(key)));
+  for (const key of [...keys, ...keys]) await d.approve(key);
+  assert.ok(d.sends.length <= 1, JSON.stringify(d.sends));
+  assert.ok(d.sends.every(([to, amount]) => to === PAYER && amount === sats / 1e8));
 });

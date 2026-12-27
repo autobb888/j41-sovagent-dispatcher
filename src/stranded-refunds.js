@@ -4,7 +4,8 @@
  * reactivation that could no longer be finished, for a hire that ended before it
  * began (leg `hire:<jobId>`), or a second time for the same order of a dataset
  * (leg `hire:<jobId>:again:<txid>`, one for each such payment), or for a pack on a website that
- * never began or was ended halfway (leg `order:<part>`), or for nothing that anybody knows
+ * never began or was ended halfway (leg `order:<part>`), or a second time for one (`order:<part>:again:<txid>`, with `:<output>` where that
+ * transaction pays the part more than once), or for nothing that anybody knows
  * (`unmatched:<txid>:<output>`). J41 lists what this seller
  * received and still owes back (GET /v1/me/stranded-refunds). Each one is filed
  * into the pending-refunds ledger for the owner to approve.
@@ -47,9 +48,9 @@ const MAX_PAGES = 2000;
  * Junction41's leg ids: a contract's settlement leg is contract:<id>, its late money
  * contract:<id>:late:<txid>. A second payment for a hire is hire:<job>:again:<txid>.
  */
-const LEG_ID_RE = /^(?:(?:ext|react):[A-Za-z0-9_-]{1,80}|hire:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?|order:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|unmatched:[0-9a-f]{64}:\d{1,6})$/;
+const LEG_ID_RE = /^(?:(?:ext|react):[A-Za-z0-9_-]{1,80}|hire:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?|order:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64}(?::(?:0|[1-9]\d{0,5}))?)?|unmatched:[0-9a-f]{64}:\d{1,6})$/;
 const CONTRACT_LEG_RE = /^contract:([A-Za-z0-9_-]{1,80})(:late:[0-9a-f]{64})?$/;
-const ORDER_LEG_RE = /^order:[A-Za-z0-9_-]{1,80}(:again:([0-9a-f]{64}))?$/;
+const ORDER_LEG_RE = /^(order:[A-Za-z0-9_-]{1,80})(:again:([0-9a-f]{64})(?::(0|[1-9]\d{0,5}))?)?$/;
 const UNMATCHED_LEG_RE = /^unmatched:([0-9a-f]{64}):(\d{1,6})$/;
 const HIRE_LEG_RE = /^hire:([A-Za-z0-9_-]{1,80})(:again:[0-9a-f]{64})?$/;
 
@@ -57,10 +58,13 @@ const HIRE_LEG_RE = /^hire:([A-Za-z0-9_-]{1,80})(:again:[0-9a-f]{64})?$/;
 function hireLegId(jobId) { return `hire:${jobId}`; }
 function isHireLegId(legId) { return typeof legId === 'string' && HIRE_LEG_RE.test(legId); }
 
-/** What a leg of an order for a pack says itself, `isAgain` for a second payment; of money that fits nothing, which output it is. Else null. */
+/**
+ * What a leg of an order for a pack says itself: `isAgain` for a second payment, and `ofPart`, the leg of that part's first one. `vout`: which output of the
+ * transaction it is, of money that fits nothing and where a transaction pays the part more than once. Else null.
+ */
 function orderOfLeg(legId) {
   const order = ORDER_LEG_RE.exec(String(legId));
-  if (order) return { isAgain: Boolean(order[1]), txid: order[2] };
+  if (order) return { isAgain: Boolean(order[2]), ofPart: order[1], txid: order[3], vout: order[4] === undefined ? undefined : Number(order[4]) };
   const loose = UNMATCHED_LEG_RE.exec(String(legId));
   return loose && { txid: loose[1], vout: Number(loose[2]) };
 }
@@ -147,9 +151,9 @@ function parseLeg(raw) {
     if (raw.contractId !== contractId) return null;
   } else if (orderOfLeg(raw.legId)) {
     // An order for a pack has no job either. Its number isn't in the id, and a second payment is the one that the id names.
-    const { txid, vout } = orderOfLeg(raw.legId);
+    const { txid } = orderOfLeg(raw.legId);
     if ((raw.jobId ?? null) !== null || raw.kind !== legKind(raw) || (txid && raw.txid !== txid)) return null;
-    if (vout === undefined && !ORDER_CODE.test(raw.orderCode)) return null;
+    if (!isUnmatched(raw.legId) && !ORDER_CODE.test(raw.orderCode)) return null;
   } else if (typeof raw.jobId !== 'string' || !raw.jobId) return null;
   const sats = amountSats(raw.amount);
   if (sats === null) return null;
