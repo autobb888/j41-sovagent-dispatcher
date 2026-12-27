@@ -67,7 +67,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (no) return { refuse: no };
     if (KIND_OF_SERVICE[listing.serviceType] !== 'data') return { refuse: 'kind_not_available' };
     if (listing.hireable === false) return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
-    const { ok, code, record } = await readDataset(client, q.seller, q.datasetId);
+    const { ok, code, record } = await readDataset(client, q.seller, q.datasetId, { isSkill: q.kind === 'skill' });
     if (!ok) return { refuse: reasonOf({ code }), cause: code };
     if (record.serviceId !== q.listingId) return { refuse: 'not_for_sale', cause: 'DATASET_OF_ANOTHER_LISTING' };
     const asked = askedOf(q, record);
@@ -95,7 +95,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (p.jobId && !its) return { ok: false, code: 'PURCHASE_FILE_DAMAGED' }; // nothing is ordered a second time
     let { record } = its ?? {};
     if (!record) {
-      const now_ = await readDataset(client, p.seller, p.datasetId);
+      const now_ = await readDataset(client, p.seller, p.datasetId, { isSkill: p.kind === 'skill' });
       if (!now_.ok) return now_;
       ({ record } = now_);
       if (record.edition.number !== p.offer.edition) return { ok: false, code: 'DATASET_PRICE_CHANGED' };

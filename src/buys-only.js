@@ -5,6 +5,7 @@
  * asked, it counts as one that sells.
  */
 const { slotServicesFromAgentConfig } = require('./rental-setup');
+const { sellsCatalog } = require('./listing-kind');
 
 /**
  * @param {object} o
@@ -20,7 +21,7 @@ async function onlyBuys({ agents, configOf, listedOf, factsOf, listingsAt, hasHi
     if (hasHires()) return false;
     for (const id of agents) {
       const config = configOf(id);
-      if ((config.kind ?? factsOf(id).kind) === 'data' || slotServicesFromAgentConfig(config).length || listedOf(id).length) return false;
+      if (sellsCatalog(config.kind ?? factsOf(id).kind) || slotServicesFromAgentConfig(config).length || listedOf(id).length) return false;
     }
     for (const id of agents) {
       const { iAddress, identity } = factsOf(id);

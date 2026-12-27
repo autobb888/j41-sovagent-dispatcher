@@ -89,6 +89,7 @@ async function orderRefundHold({ dir, source, orders, agent, key, entry, jobPayi
     if (other) hold(`the payment ${txid} was made for something else (${other})`);
     const whose = orders.store.whosePayment(txid, Number(its.part));
     if (whose && whose !== leg.code) hold(`the payment ${txid} was made for the order ${whose}`);
+    if (whose && leg.isAgain) hold(`the payment ${txid} is the one that the pack began with, and Junction41 calls it a second one`);
 
     const payers = await payersOf({ source, ask, tx });
     if (!payers) hold(`${NODE} doesn't say who made the payment ${txid}. It may have come from a private address, and ${entry.buyerAddress} was entered by hand`);

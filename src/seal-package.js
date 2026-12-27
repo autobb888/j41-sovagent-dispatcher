@@ -106,7 +106,7 @@ function shouldSealDelivery(job) {
     || (job.service && (job.service.serviceType || job.service.service_type));
   if (type === 'dataset' || type === 'gpu-rental') return false;
   const kind = job.listingKind || job.kind || job.sellerKind;
-  if (kind === 'compute' || kind === 'data') return false;
+  if (['compute', 'data', 'skill'].includes(kind)) return false;
   return true;
 }
 

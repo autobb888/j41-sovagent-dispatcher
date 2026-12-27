@@ -6,7 +6,7 @@
  * assertJobHireAllowed so we fail locally on data listings instead of after
  * a signed POST /v1/jobs.
  */
-const { parseListingKind } = require('./listing-kind');
+const { parseListingKind, sellsCatalog, KINDS_IN_WORDS } = require('./listing-kind');
 const { DEFAULT_DATASET_ID } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
 const { APP } = require('./app-id');
@@ -41,14 +41,16 @@ function assertHireAllowed({ sellerKind, serviceType, serviceId, price }) {
       message: 'A model hire needs kind=model, service type api-endpoint, and a service id. Access grants a key. Payment is the job.',
     };
   }
-  if (kind === 'data') {
+  if (sellsCatalog(kind)) {
     if (serviceType === 'dataset' && serviceId) {
       return { ok: true };
     }
     return {
       ok: false,
       code: 'DATA_NOT_HIREABLE',
-      message: 'Data is hired only as a dataset service with a positive amount. A public GET does not return rows.',
+      message: kind === 'skill'
+        ? 'A skill is fetched or bought with: j41-dispatcher skill get <seller> <id>'
+        : 'Data is hired only as a dataset service with a positive amount. A public GET does not return rows.',
     };
   }
   if (kind === 'compute') {
@@ -374,6 +376,12 @@ function listingRowFromDataset(d) {
   };
 }
 
+/** A skill as a listings row. It isn't hired: `skill get` buys or fetches it. */
+const listingRowFromSkill = (d) => ({
+  hireable: false, refuseCode: null, next: 'skill get', kind: 'skill', seller: d.seller, qualifiedName: d.sellerName || null, serviceId: d.serviceId, serviceType: 'dataset',
+  skillId: d.datasetId, edition: d.edition.number, title: d.title, free: d.free, price: d.free ? '0' : d.wholePrice?.amount ?? null, currency: d.free ? null : datasetCurrency(d), format: d.format, found: d.found,
+});
+
 /** getDatasets, and with `since` only those with an edition of that day or later, also where Junction41 leaves `since` out of account. */
 async function datasetsSince(client, wish, since) {
   if (since == null) return client.getDatasets(wish);
@@ -406,7 +414,7 @@ async function fetchMarketplaceListings({
   if (typeof doFetch !== 'function') throw new Error('fetch is not available');
 
   const k = kind ? parseListingKind(kind) : null;
-  if (kind && !k) throw new Error('INVALID_KIND: kind must be agent, compute, data, or model');
+  if (kind && !k) throw new Error(`INVALID_KIND: kind must be ${KINDS_IN_WORDS}`);
   if (serviceType && !parseServiceType(serviceType)) {
     throw new Error('INVALID_SERVICE_TYPE: serviceType must be agent, gpu-rental, api-endpoint, or dataset');
   }
@@ -419,6 +427,11 @@ async function fetchMarketplaceListings({
     const data = await datasets();
     // More datasets than this page (nextCursor): how many in all is not known.
     return { rows: data.rows, total: data.nextCursor ? null : data.rows.length, nextCursor: data.nextCursor, browseOnly: false };
+  }
+
+  if (k === 'skill') {
+    const { data, nextCursor } = await (client || publicDatasetsClient(base)).getSkills({ ...(q ? { q: String(q).slice(0, 100) } : {}), limit: lim });
+    return { rows: data.map(listingRowFromSkill), total: nextCursor ? null : data.length, nextCursor, browseOnly: false };
   }
 
   const u = new URL(`${base}/v1/services`);
@@ -546,4 +559,5 @@ module.exports = {
   pickDatasetService,
   listingRowFromService,
   fetchMarketplaceListings,
+  publicDatasetsClient,
 };

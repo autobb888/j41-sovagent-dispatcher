@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { parseListingKind, kindFromIdentityName } = require('./listing-kind');
+const { parseListingKind, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
 const { DEFAULT_FLOOR_WRITES } = require('./fee-tank');
 
 const PKG = require('../package.json');
@@ -395,7 +395,7 @@ function listingAdvertiseRefusal({
       return { code: 'model.webhook', message: 'model.webhook: api-endpoint listed but webhook bind is not active — set runtime.webhook_url or start --webhook-url' };
     }
   }
-  const data = row.kind === 'data' || require('./listing-description').isDataListing(row.kind, keys && keys.identity);
+  const data = require('./listing-description').isDataListing(row.kind, keys && keys.identity);
   if (data) {
     const { dataEndpointRefusal, webhookAllowHosts } = require('./data-setup');
     const refuse = dataEndpointRefusal(agentCfg, { allowHosts: webhookAllowHosts(cfg, webhookUrl) });
@@ -417,10 +417,10 @@ function identityNext(identities) {
   const row = identities[0];
   const id = row.id;
   const kind = row.kind || 'agent';
-  if (kind === 'data') {
+  if (sellsCatalog(kind)) {
     return {
-      nextCommand: `j41-dispatcher setup ${id} <name> --kind data`,
-      copyPasteBlock: `j41-dispatcher setup ${id} mydata --kind data`,
+      nextCommand: `j41-dispatcher setup ${id} <name> --kind ${kind}`,
+      copyPasteBlock: `j41-dispatcher setup ${id} my${kind} --kind ${kind}`,
     };
   }
   if (kind === 'compute') {
@@ -1025,11 +1025,11 @@ async function runDoctor(opts = {}) {
     }
   }
 
-  const dataRows = identities.filter((r) => r.kind === 'data' && r.onChain);
+  const dataRows = identities.filter((r) => sellsCatalog(r.kind) && r.onChain);
   if (dataRows.length === 0) {
-    const anyData = identities.some((r) => r.kind === 'data');
+    const anyData = identities.some((r) => sellsCatalog(r.kind));
     checks.push(mkCheck('data.endpoint', 'Data endpoint', 'skip',
-      anyData ? 'data listing not on-chain yet' : 'no kind=data identity'));
+      anyData ? 'data listing not on-chain yet' : 'no kind=data or kind=skill identity'));
   } else {
     const { dataEndpointRefusal, webhookAllowHosts } = require('./data-setup');
     const allowHosts = webhookAllowHosts(cfg, deps.webhookUrl);

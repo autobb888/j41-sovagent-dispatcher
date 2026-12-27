@@ -34,7 +34,7 @@ const iso = (ms) => (ms === null ? null : new Date(ms).toISOString());
 /** An output that one VerusID alone can spend. */
 const outputTo = (address, sats) => ({ value: sats / 1e8, valueSat: sats, scriptPubKey: { addresses: [address], hex: `050403000000cc1b04030001011504${'ab'.repeat(20)}75` } });
 
-function packWorld(t, { entry = ENTRY, offer = null, refundHours = 72, stopped = 'nothing', over = {}, signer: signerOver, client: clientOver } = {}) {
+function packWorld(t, { more = [], entry = ENTRY, offer = null, refundHours = 72, stopped = 'nothing', over = {}, signer: signerOver, client: clientOver } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packs-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const key = testKey();
@@ -175,7 +175,7 @@ function packWorld(t, { entry = ENTRY, offer = null, refundHours = 72, stopped =
   w.boot = () => {
     w.orders?.stop();
     w.orders = createOrders({
-      dir, network: 'verustest', node: () => w.node, agents: () => [agent], client: async () => counted, signer: async () => signer, published: () => published,
+      dir, network: 'verustest', node: () => w.node, agents: () => [agent, ...more], client: async () => counted, signer: async () => signer, published: () => published,
       isSoldHere: (_id, listing) => w.isSold && (listing === undefined || listing === LISTING), whyNoAnswer: async () => w.whyNoAnswer, jobPaying: () => (txid) => w.jobs.get(txid) ?? null,
       areSold: async () => w.isOn, feeProblem: (address) => (address === TESTNET_FEE_ADDRESS ? null : 'Junction41 names another address for its fee than this computer knows.'),
       now: () => at.now, log: (line) => w.said.push(line), ...over,

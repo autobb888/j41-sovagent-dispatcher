@@ -12,7 +12,7 @@ const WORDS = {
 
 function lineOf(p) {
   const why = p.reason ? `, ${u(p.reason)}${p.cause ? ` (${u(p.cause)})` : ''}` : '';
-  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.kind === 'data' ? `data ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${WORDS[p.state] ?? u(p.state)}${why}`, p.warning)}`;
+  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.datasetId ? `${u(p.kind)} ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${WORDS[p.state] ?? u(p.state)}${why}`, p.warning)}`;
 }
 
 function detailsOf(p) {

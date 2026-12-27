@@ -920,7 +920,7 @@ function approvalRoutes(ap) {
 }
 
 /** What `approve --add-rule` would allow from then on, before anybody says yes to it. */
-const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.dataset ? `this dataset, ${u(rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${u(rule.maxTotal)} ${u(currency)} each and ${u(rule.dailyCap)} a day${rule.readable ? ', where Junction41 can read it' : ''}`;
+const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.dataset ? `this ${rule.kind === 'skill' ? 'skill' : 'dataset'}, ${u(rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${u(rule.maxTotal)} ${u(currency)} each and ${u(rule.dailyCap)} a day${rule.readable ? ', where Junction41 can read it' : ''}`;
 
 /** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. */
 function purchaseLines(e, u) {
@@ -928,7 +928,7 @@ function purchaseLines(e, u) {
   const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', readable: 'Junction41 can read it, and no rule of yours allows that', price_changed: `its price, or who can read it, changed${e.before ? `, it was ${u(e.before.total)}` : ''}`, offer_changed: 'the listing says something else than when it was asked for' };
   const mark = markOf(e.warning);
   return [
-    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
+    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'skill' ? `a skill (${u(e.asked.datasetId)})` : e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
     `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
     ...(mark ? [`    ${mark}`] : []),
     ...(e.changes ?? []).map((line) => `    CHANGED: ${u(line, 500)}`),

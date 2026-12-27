@@ -18,12 +18,13 @@ const { createFiles } = require('./files');
 const { createFollower } = require('./follower');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createPurchaseRunner } = require('./run');
+const { isLikeData } = require('./skills');
 const { readersOfPurchase, sovguardOf } = require('./terms');
 const { away, createWork, isAway } = require('./work');
 
 const KEY = new RegExp(`^[A-Za-z0-9._:-]{1,${doorNumber('key')}}$`);
 const SELLER = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
-const KINDS = ['agent', 'data'];
+const KINDS = ['agent', 'data', 'skill'];
 const TEXT_MAX = lengthOf('text');
 const PURPOSE_MAX = doorNumber('purpose');
 const OPEN_MAX = doorNumber('open');
@@ -51,7 +52,7 @@ const bad = (message) => { throw callError('bad_request', message); };
 /** What a program asks for, checked: the body without its key. */
 function readRequest(body, { isPrice = false } = {}) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  if (!KINDS.includes(b.kind)) bad(`kind is ${KINDS.join(' or ')}`);
+  if (!KINDS.includes(b.kind)) bad(`kind is one of ${KINDS.join(', ')}`);
   if (!SELLER.test(String(b.seller))) bad('seller is an i-address');
   if (!isText(b.listingId, 128)) bad('listingId is needed');
   if (b.purpose !== undefined && !(typeof b.purpose === 'string' && b.purpose.length <= PURPOSE_MAX)) bad(`purpose is a text with at most ${PURPOSE_MAX} characters`);
@@ -68,6 +69,10 @@ function readRequest(body, { isPrice = false } = {}) {
   }
   if (!isText(b.datasetId, 48)) bad('datasetId is needed');
   const { question } = b;
+  if (b.kind === 'skill') {
+    if (question !== undefined || b.text !== undefined) bad('A skill is bought whole: no question, and no text');
+    return { ...q, datasetId: b.datasetId, whole: true, question: null };
+  }
   if ((b.whole === true) === (question !== undefined)) bad('Either whole is true, or question says which rows');
   if (question !== undefined && (question === null || typeof question !== 'object' || Array.isArray(question))) bad('question is {where, q, sort, limit}');
   if (b.text !== undefined) bad('Data has a question, and no text');
@@ -158,7 +163,7 @@ function createDoor({
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
   const work = createWork({ tools, move, payMore, paymentOnFile, saveFiles: files.save, tellMessage, takeMore, isStuck, now });
   const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
-  const kinds = { agent: work, ...(data ? { data } : {}) };
+  const kinds = { agent: work, ...(data ? { data, skill: data } : {}) };
 
   // ── is it bought? ───────────────────────────────────────────────────────────────────────────────────────────────
   const no = (reason, cause = null) => ({ state: 'refused', reason, cause });
@@ -355,7 +360,7 @@ function createDoor({
       const all = Date.parse(p.reviewUntil) - Date.parse(p.updatedAt);
       if (left > 0 && left <= Math.min(Math.max(all / 4, REVIEW_NOTICE.least), REVIEW_NOTICE.most) && p.closingTold !== p.reviewUntil) tellClosing(p);
     }
-    files.sweep((p) => { if (p.kind === 'data') data?.forget(p); });
+    files.sweep((p) => { if (isLikeData(p.kind)) data?.forget(p); });
   }
   function tellClosing(p) { tell(book.change(p.id, { closingTold: p.reviewUntil }), 'purchase.review_closing'); }
 
@@ -475,10 +480,10 @@ function createDoor({
   const program = {
     accept: step(at('delivered'), 'accepted', (hire) => hire.accept()),
     sendBack: step(at('delivered'), 'sent back', (hire, text, p) => {
-      if (p.kind === 'data') throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
+      if (isLikeData(p.kind)) throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
       return hire.sendBack(text);
     }),
-    dispute: step((p) => isTheirs(p) || at('working', 'needs_answer', 'delivered', 'needs_owner')(p), 'disputed', (hire, text, body, p) => (p.kind === 'data' ? data.dispute(p, text, body) : hire.dispute(text))),
+    dispute: step((p) => isTheirs(p) || at('working', 'needs_answer', 'delivered', 'needs_owner')(p), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, body) : hire.dispute(text))),
     withdraw: (p) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       if (p.state !== 'disputed' || isTheirs(p)) throw wrong(p, 'taken out of a dispute');

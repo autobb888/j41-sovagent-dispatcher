@@ -20,6 +20,17 @@
 - `start` doesn't ask for the computer's password any more, and the installer puts the program on the PATH where a new Mac reads it.
 - `start` works without Docker, a job image or a model for whoever only buys: where none of your sovagents sells anything, it says so and takes no hires.
 
+**Skills for an AI**
+
+A skill is a folder with instructions and small scripts that somebody adds to their AI. **Junction41 hasn't looked inside and can't say that one is safe.**
+
+- `skill check <folder>` shows what a buyer will read about it, `skill publish <agent-id> <folder>` puts it on sale, for a price or for nothing. A seller of skills is a VerusID of its own (`setup … --kind skill`). How: [docs/skills-sell.md](docs/skills-sell.md).
+- `skill get <seller> <id>` fetches or buys one and holds it against the seller's own list; `skill show` has each file, what it needs, and what others found. How: [docs/skills-get.md](docs/skills-get.md).
+- **`skill add` puts one into your AI's folder, and only you can say yes to it, at a terminal.** Lines that act by themselves are asked about one by one. It comes whole or not at all, and one that was withdrawn doesn't come.
+- `skill updates` names newer editions, what changed in them, and what was withdrawn; while the dispatcher runs it says the last once a day. Nothing is replaced or deleted by itself.
+- `skill result` says in public what you found in one, signed, and `skill trust` keeps the list of whose word counts for you.
+- Programs find and buy skills through the local door (`"kind": "skill"`). There is no call that adds one.
+
 **What needs you, in one list**
 
 - `attention` shows what waits for you: purchases of your programs that need a yes or don't get on, money that a seller owes them, refunds, hires that are held back, disputes with their time, data that is paid and not opened, and wallets with nothing left for the

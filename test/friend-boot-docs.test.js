@@ -129,7 +129,7 @@ test('compute signup TUI routes to provider config then rental-setup, not straig
 test('API Endpoint Setup and Configure Services refuse compute listings', () => {
   const apiBody = dashScreenBody('apiEndpointSetupScreen');
   assert.match(apiBody, /k !== 'compute'|kind !== 'compute'|kind === 'compute'/);
-  assert.match(apiBody, /k !== 'data'|kind === 'data'|kind !== 'data'/);
+  assert.match(apiBody, /!sellsCatalog\(k\)/, 'data and skills');
   assert.match(apiBody, /rental-setup/);
   assert.match(apiBody, /data-setup/);
   const svcBody = dashScreenBody('configureServicesScreen');

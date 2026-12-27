@@ -99,6 +99,31 @@ test('between the price and the order the seller stops taking hires that Junctio
   assert.equal((await x.does(`POST /v1/harness/purchases/${p.id}/cancel`)).state, 'ended');
 });
 
+for (const [memory, ends] of [['is there', ['placed', null, 'SELLER_KEY_HIDDEN']], ['is lost', ['refused', 'not_sealed', 'NOT_SEALED']]]) {
+  test(`priced as one that Junction41 can't read, it is never ordered as one that it can, whatever the program allows; what is known of the seller ${memory}`, async (t) => {
+    const x = await createDoorScene(t);
+    await x.open();
+    let looks = 0;
+    x.front = ({ at }) => {
+      if (at !== 'GET /v1/services/svc-1' || (looks += 1) !== 2) return undefined;
+      const bare = identityOf([LISTING], { isMarked: false });
+      x.s.chain[x.SELLER] = bare;
+      x.j41.identities.set(x.SELLER, bare);
+      x.j41.bindings.delete(x.SELLER);
+      const notes = fs.readdirSync(x.s.root, { recursive: true }).filter((f) => path.basename(f) === 'sealed-sellers.json');
+      assert.equal(notes.length, 1);
+      if (memory === 'is lost') fs.rmSync(path.join(x.s.root, notes[0]));
+      return undefined;
+    };
+    const p = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
+    assert.deepEqual([p.state, p.sealed], ['placed', true]);
+    let is = null;
+    await x.until(async () => { is = await x.get(p.id); return is.state !== 'placed' || is.cause !== null; }, () => JSON.stringify(is));
+    assert.deepEqual([is.state, is.reason, is.cause], ends);
+    assert.deepEqual([x.ordered.length, x.j41.jobs.size, x.broadcasts.length], [0, 0, 0]);
+  });
+}
+
 test('completed, it can be reviewed once; the disk being full holds a delivery back, and it comes once there is room', async (t) => {
   const x = await createDoorScene(t);
   await x.open();
