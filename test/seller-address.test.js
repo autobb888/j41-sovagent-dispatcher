@@ -89,11 +89,14 @@ test('the seller\'s own address costs no question, one of their keys costs one; 
   const key = await payee();
   assert.deepEqual([key.ok, key.address, key.note, asked], [true, KEY, null, ['getinfo', `getidentity ${SELLER}`]], 'which chain it is, a program asks once');
   assert.equal((await payee({ job: job(SECOND) })).address, SECOND);
-  for (const payTo of [OTHER, THIEF, '', null, undefined]) {
+  for (const payTo of [OTHER, '', null, undefined]) {
     const r = await payee({ job: { ...job(), payment: { address: payTo } } });
     assert.deepEqual([r.ok, r.address, r.job.payment.address], [true, SELLER, SELLER], String(payTo));
     assert.equal(r.note, `The address that Junction41 names isn't the seller's, or not any more. The payment goes to their identity's own address instead: ${SELLER}.`);
   }
+  // Another identity is no key that was changed.
+  const other = await payee({ job: job(THIEF) });
+  assert.deepEqual([other.ok, other.code], [false, 'PAY_ADDRESS_MISMATCH']);
 });
 
 test('Junction41 names another seller, for the job or with it: nothing is paid', async (t) => {

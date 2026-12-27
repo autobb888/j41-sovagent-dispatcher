@@ -27,6 +27,7 @@ const { whyNotPayable } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, othersOf } = require('./hire-payment');
 const { mustOpen } = require('./sale-key');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
+const { isIAddress } = require('./job-parties');
 const { payableAddresses } = require('./seller-address');
 const { hashes } = require('./sovdata-hashes');
 const { networkCurrency } = require('./wallet');
@@ -113,7 +114,9 @@ async function checkInvoice(o, job, identity) {
   if (badFee) throw no('PAY_FEE_ADDRESS', badFee, 'Nothing was paid. Don\'t pay it in another way either, and tell support.');
   const dontPay = (why) => no('PAY_ADDRESS_MISMATCH', why, 'Nothing was paid. Don\'t pay there in another way either, and ask support.');
   if (toSeller.address !== job.payment.address || fee.address !== job.payment.platformFeeAddress) throw dontPay('Junction41 names two addresses for the same payment.');
-  // The address of the day of the order may be that of a key which the seller has changed since. Their identity's own is always theirs.
+  // The address of the day of the order may be that of a key which the seller has changed since. Their identity's own is always theirs. Another identity is no such key.
+  if (job.runBy) throw no('PAY_NOT_CHECKED', 'Junction41 says that somebody runs this seller for its owner, and the Verus node doesn\'t say so, so whom to pay isn\'t sure.', `Nothing was paid. Run this again in a few minutes: ${payAgainWith(o)}`);
+  if (isIAddress(toSeller.address) && toSeller.address !== seller) throw dontPay('Junction41 names another identity to pay than the seller.');
   const recipients = payableAddresses(seller, identity);
   const address = recipients.includes(toSeller.address) ? toSeller.address : seller;
   if (address !== toSeller.address) o.say(`  The address that Junction41 names isn't the seller's, or not any more. The payment goes to their identity's own address instead: ${seller}.`);

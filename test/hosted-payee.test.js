@@ -127,6 +127,27 @@ test('a job of a hosted one whose owner can\'t be told: nobody is paid, whoever 
   }
 });
 
+test('the node says that nobody runs it, and Junction41 names somebody else to pay: that isn\'t put right to its own address', async (t) => {
+  const node = hostedChain({ [HELPER]: hosted({ contentmultimap: {} }) });
+  const runBy = { host: HOST, owner: OWNER };
+  for (const [what, noted, more] of [['a person, and no note', undefined, { mayAsk: true }], ['--seller', undefined, { named: HELPER, most: '2' }], ['ordered here, not looked at', { isUnseen: true }, {}], ['ordered here', {}, {}]]) {
+    const pay = asks(t, node, noted);
+    for (const payTo of [OWNER, HOST, OTHER]) {
+      const is = await pay(payTo, more);
+      assert.deepEqual([is.ok, is.code, is.address], [false, 'PAY_ADDRESS_MISMATCH', undefined], `${what}, ${payTo}`);
+      assert.match(is.message, /another identity.*Nothing was paid\./);
+    }
+    for (const payTo of [OWNER, HELPER, HELPER_KEY, OTHER, 'RSomebodysKey', undefined]) {
+      const is = await pay(payTo, { ...more, job: { runBy } });
+      assert.deepEqual([is.ok, is.code, is.retryable, is.address], [false, 'PAY_NOT_CHECKED', true, undefined], `${what}, somebody runs it, ${payTo}`);
+      assert.match(is.message, /somebody runs .* for its owner.*Nothing was paid\./);
+    }
+    // A key that was changed since is put right, as ever.
+    const right = await pay('RAnEarlierKeyOfTheirs', more);
+    assert.deepEqual([right.ok, right.address], [true, HELPER], what);
+  }
+});
+
 test('an owner isn\'t paid from a private address', async (t) => {
   for (const noted of [{ payTo: OWNER }, { isUnseen: true }]) {
     const r = await asks(t, hostedChain(), noted)(OWNER, { onlyKeys: true });
@@ -156,5 +177,5 @@ test('a seller that nobody hosts: the same note, the same questions and the same
   const pay = (payTo) => payeeOf({ dir, jobId: JOB, job: job(payTo, { sellerVerusId: SHOP }), chain: node.chain, height, isWhole: true });
   const own = await pay(SHOP);
   assert.deepEqual([own.address, own.note, own.isOwner, node.asked.length], [SHOP, null, undefined, 1], 'its own address costs no question');
-  assert.deepEqual([(await pay(SHOP_KEY)).address, (await pay(OWNER)).address], [SHOP_KEY, SHOP]);
+  assert.deepEqual([(await pay(SHOP_KEY)).address, (await pay(OWNER_KEY)).address], [SHOP_KEY, SHOP]);
 });

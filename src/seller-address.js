@@ -12,7 +12,8 @@
  *    Another one isn't paid: Junction41 keeps the address of the day of the order, and a seller may have changed their key
  *    since. The coins go to the identity's own address then, which it counts for every job;
  *  - somebody may run the seller for its owner. Then only the owner's i-address is paid (hosting/runner.js), and nothing is put right: a job that
- *    names another address isn't paid. Who the owner was when it was ordered is noted, and stays so for this job.
+ *    names another address isn't paid. Who the owner was when it was ordered is noted, and stays so for this job. Where the node says that
+ *    nobody runs the seller, and Junction41 says somebody does or names another identity to pay, whom to pay isn't sure, and nobody is.
  *
  * A `payaddress` that the seller has published isn't looked up: Junction41 takes one only if it is among these,
  * so it could allow nothing more.
@@ -119,6 +120,15 @@ async function askOwner(chain, owner, seller, height) {
 }
 
 const DIFFERS = 'Don\'t pay for it in another way either, and tell support.';
+/**
+ * Why a seller whom nobody runs, by the node, isn't paid all the same, or null: Junction41 says that somebody runs them, or names another identity to pay. Only
+ * a key that was changed is put right to the seller's own address.
+ */
+function notSure(is, job) {
+  if (job.runBy) return no('PAY_NOT_CHECKED', `Junction41 says that somebody runs ${shown(is)} for its owner, and the Verus node doesn't say so, so whom to pay isn't sure. ${NOTHING} Try again in a few minutes. If it stays like this, ask support.`, { retryable: true });
+  const to = job.payment?.address;
+  return isIAddress(to) && to !== is.who ? no('PAY_ADDRESS_MISMATCH', `Junction41 names another identity to pay for ${shown(is)}: ${to}. ${NOTHING} ${DIFFERS}`) : null;
+}
 
 /**
  * Who is paid for a job, and where. Asks the node one question at most, and none if the seller is known and their identity's own
@@ -193,6 +203,8 @@ async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false
       if (onlyKeys) return no('PAY_OWNER_OPENLY', `Somebody runs ${shown(is)} for its owner, who is paid at their own identity ${to}. A payment from a private address can't reach it. ${NOTHING} Pay it with: j41-dispatcher pay`);
       if (payTo !== to) return no('PAY_ADDRESS_MISMATCH', `Somebody runs ${shown(is)} for its owner, and only the owner is paid for it, at ${to}. Junction41 names another address. ${NOTHING} ${DIFFERS}`);
     } else {
+      const unsure = notSure(is, job);
+      if (unsure) return unsure;
       const mine = is.pay.filter((a) => !onlyKeys || a !== is.who);
       if (!mine.includes(payTo)) {
         [address] = mine;

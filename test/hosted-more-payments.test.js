@@ -16,6 +16,7 @@ const { createKeyChecker } = require('../src/access-contract-keycheck');
 const { createContractContexts } = require('../src/access-contract-runtime');
 const { HELPER, OWNER, SHOP, HELPER_KEY, HOST_AT, OTHER, hosted, identityOf, hostedChain } = require('./helpers/hosted-chain');
 const { buyerWorld, ask } = require('./helpers/buyer-world');
+const { scene, pays, iAddress, JOB, BUYER, SELLER } = require('./helpers/pay-scene');
 
 const job = (address) => ({ id: 'job-1', sellerVerusId: HELPER, amount: 5, currency: 'VRSCTEST', payment: { address, platformFeeAddress: TESTNET_FEE_ADDRESS, feeRate: 0.05 } });
 const client = { getAgentPaymentAddress: async () => ({ address: HELPER_KEY, iAddress: HELPER }), getIdentityKeys: async () => ({ iaddress: HELPER, primaryAddresses: [HELPER_KEY] }) };
@@ -84,4 +85,38 @@ test('a contract with one that somebody runs: nothing is signed, and nothing is 
   const { localId } = ask(w, { binding: undefined });
   assert.equal(await w.engine.whenDone(localId), 'wrong_address');
   assert.deepEqual([w.signed.length, w.posts.length, w.sends.length], [0, 0, 0]);
+});
+
+test('pay, extend and pay-rework: Junction41 names somebody else to pay than the seller, whom nobody runs by the node: no money goes, not to the seller either', async (t) => {
+  const them = iAddress(32);
+  const each = [
+    [['pay', 'agent-1', JOB], ['--amount', '2'], () => {}],
+    [['extend', 'agent-1', JOB, '--amount', '1'], [], (s) => { s.job.status = 'in_progress'; }],
+    [['pay-rework', 'agent-1', JOB], [], (s) => {
+      Object.assign(s.job, { status: 'rework', reworkInvoice: { extensionId: 'rw-1', amount: 1, fee: 0.05 } });
+      s.extensions.push({ id: 'rw-1', kind: 'rework', amount: 1, status: 'approved', requester: BUYER, agentTxid: null, feeTxid: null });
+    }],
+  ];
+  for (const [command, more, prepare] of each) {
+    const [what] = command;
+    // Ordered on the website, so nothing is noted here of who owns it.
+    const { s, run } = await scene(t, { noted: null });
+    prepare(s);
+    s.job.payment.address = them;
+    assert.equal((await run([...command, ...more, '--seller', SELLER])).out.code, 'PAY_ADDRESS_MISMATCH', what);
+    const asked = await run(command, { typed: 'y\n' });
+    assert.deepEqual([asked.status, asked.stdout.includes('(y/N)')], [1, false], `${what}: ${asked.stdout}`);
+    s.job.runBy = { host: iAddress(31), owner: them };
+    for (const address of [them, SELLER, s.payTo]) {
+      s.job.payment.address = address;
+      const { out } = await run([...command, ...more, '--seller', SELLER]);
+      assert.deepEqual([out.code, out.retryable], ['PAY_NOT_CHECKED', true], `${what}: ${JSON.stringify(out)}`);
+    }
+    assert.deepEqual([s.broadcasts, s.extensions.filter((e) => e.kind === 'extension')], [[], []], `${what}: nothing is asked for that can't be paid`);
+    // Nobody runs it, and Junction41 names a key that they had once: as ever.
+    delete s.job.runBy;
+    s.job.payment.address = require('@junction41/sovagent-sdk/dist/identity/keypair.js').generateKeypair('verustest').address;
+    const { out } = await run([...command, ...more, '--seller', SELLER]);
+    assert.deepEqual([out.ok, s.broadcasts.length, pays(s.broadcasts[0], SELLER)], [true, 1, true], `${what}: ${JSON.stringify(out)}`);
+  }
 });

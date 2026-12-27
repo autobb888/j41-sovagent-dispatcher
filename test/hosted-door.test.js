@@ -1,10 +1,12 @@
 'use strict';
 /** The local door and a seller that somebody runs for its owner: a program and its owner are told who runs it, the owner is paid, and one that begins to be run by somebody is asked about again. */
 process.env.NODE_ENV = 'test';
+process.env.J41_ALLOW_INSECURE = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createDoorScene, once } = require('./helpers/door-scene');
 const { hostedIn, OWNER, OTHER, RUN_BY, SAYS } = require('./helpers/hosted-scene');
+const { READABLE, readableIn } = require('./helpers/order-scene');
 const { pays } = require('./helpers/pay-scene');
 
 test('a program hears who runs it before it buys, and the owner is paid', async (t) => {
@@ -54,4 +56,19 @@ test('somebody runs it between the look at its price and the order: nothing is o
   const p = await x.get(id);
   assert.deepEqual([p.runBy, x.hits.filter((at) => at === 'POST /v1/jobs').length <= 1], [RUN_BY, true]);
   assert.equal(x.broadcasts.some((raw) => pays(raw, x.SELLER)), false);
+});
+
+test('nobody runs it by the node, and Junction41 names somebody else to pay for the hire: the owner of the program is asked to look, and no money goes', async (t) => {
+  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }] });
+  const { j } = await readableIn(x);
+  const { answer } = j;
+  j.answer = async (call) => {
+    const is = await answer(call);
+    if (call.at === 'POST /v1/jobs') for (const job of j.jobs.values()) job.payment.address = OWNER;
+    return is;
+  };
+  await x.open();
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
+  const is = await x.goesTo(id, 'needs_owner');
+  assert.deepEqual([is.reason, is.cause, x.broadcasts.length], ['wrong_address', 'PAY_ADDRESS_MISMATCH', 0], JSON.stringify(is));
 });

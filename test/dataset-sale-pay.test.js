@@ -234,7 +234,17 @@ test('who is paid is the seller by the Verus node that this computer asks, whate
     payment.address = address;
     world.j41.before = async (what) => lies[what];
     const said = [];
-    await pay(world, id, { say: (line) => said.push(line) });
+    const { result } = await pay(world, id, { say: (line) => said.push(line) });
+    if (address === thief.iAddress) { // another identity is no key that was changed: whom to pay isn't sure
+      assert.deepEqual([result.ok, result.code], [false, 'PAY_ADDRESS_MISMATCH']);
+      nothingSent(world);
+      const hosted = await ordered(t);
+      hosted.view.runBy = { host: thief.iAddress, owner: thief.iAddress };
+      const is = await pay(hosted.world, hosted.id);
+      assert.deepEqual([is.result.ok, is.result.code], [false, 'PAY_NOT_CHECKED'], 'Junction41 says that somebody runs it');
+      nothingSent(hosted.world);
+      continue;
+    }
     // The key's address of the day of the order may be one that the seller has changed since: their identity's own is theirs for ever.
     const [raw, ...more] = world.j41.network.broadcasts;
     const isPaid = (to) => raw.includes(bs58check.decode(to).subarray(1).toString('hex'));
