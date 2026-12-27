@@ -8,15 +8,22 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { parseHireFrame, parseHireLine, parsePacket } = require('@junction41/sovagent-sdk/dist/sealed-hire/format/index.js');
 const { contentIn, entriesOf, offerAdditions, offersOf } = require('../src/offers');
 const { payeesOf } = require('../src/hosting/runner');
+const { chainPriceIn } = require('../src/listing-price');
+const { sessionMinutesFromTurnaround } = require('../src/session-length');
 const { checkNeeds, lookAt, openPackage } = require('../src/skills/package');
 
 const ODD = path.join(path.dirname(require.resolve('@junction41/sovagent-sdk')), '..', 'rules', 'odd');
 const NETWORK = 'verustest';
+/** Those of the skills aren't in the SDK's package, so they stand here. */
+const SKILLS = require('./fixtures/odd-skills.json').examples;
+const read = (folder) => (folder === 'skills' ? SKILLS
+  : Object.fromEntries(fs.readdirSync(path.join(ODD, folder)).sort().map((name) => [name, JSON.parse(fs.readFileSync(path.join(ODD, folder, name), 'utf8'))])));
 /** The examples of one folder that have this field, with their file's name. There are at least `least`, so an empty folder isn't a pass. */
 function examples(folder, field, least) {
-  const all = fs.readdirSync(path.join(ODD, folder)).sort().map((name) => ({ name: `${folder}/${name}`, ...JSON.parse(fs.readFileSync(path.join(ODD, folder, name), 'utf8')) })).filter((o) => field in o);
+  const all = Object.entries(read(folder)).map(([name, one]) => ({ name: `${folder}/${name}`, ...one })).filter((o) => field in o);
   assert.ok(all.length >= least, `${folder}: ${all.length} with ${field}`);
   return all;
 }
@@ -24,7 +31,28 @@ const hex = (text) => Buffer.from(text, 'utf8').toString('hex');
 const key = (name) => keyAddress(name, NETWORK);
 
 test('every kind of odd data that the rules know is run here', () => {
-  assert.deepEqual(fs.readdirSync(ODD).sort(), ['hosting', 'offers', 'skills']);
+  assert.deepEqual(fs.readdirSync(ODD).filter((folder) => folder !== 'skills').sort(), ['hires', 'hosting', 'listings', 'offers']);
+  if (fs.existsSync(path.join(ODD, 'skills'))) for (const [name, one] of Object.entries(SKILLS)) assert.deepEqual(one, JSON.parse(fs.readFileSync(path.join(ODD, 'skills', name), 'utf8')), name);
+});
+
+test('a listing in the old form: what it costs, and how long a hire lasts', () => {
+  for (const { name, what, serviceType, pricing, prices } of examples('listings', 'pricing', 19)) {
+    const is = chainPriceIn({ name: 'it', serviceType, pricing }, 'VRSCTEST');
+    const own = prices.find((p) => p.currency === 'VRSCTEST');
+    if (own) assert.deepEqual(is, { ok: true, price: own.price }, `${name}: ${what}`);
+    else assert.ok(!is.ok || is.price === 0, `${name}: ${what}`); // it takes no hire, whether it says 0 or nothing that can be read
+  }
+  for (const { name, what, turnaround, minutes } of examples('listings', 'turnaround', 12)) assert.equal(sessionMinutesFromTurnaround(turnaround), minutes, `${name}: ${what}`);
+});
+
+test('a message, an order and a signed line of a sealed hire: the one way to write it, or refused', () => {
+  for (const [field, parse, least] of [['message', parseHireFrame, 13], ['order', parsePacket, 6], ['line', parseHireLine, 11]]) {
+    for (const one of examples('hires', field, least)) {
+      let is = { ok: true };
+      try { parse(one[field]); } catch (e) { is = { refused: e.code }; }
+      assert.deepEqual(is, one.read, `${one.name}: ${one.what}`);
+    }
+  }
 });
 
 test('one offer: taken as it is, or closed with the field that is wrong; and what is taken is never written again as something else', () => {
