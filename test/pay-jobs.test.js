@@ -69,6 +69,7 @@ function payOneHarness({ send = async () => PJ_TX, record = [], history = { ok: 
   const outcomes = [];
   const gate = [];
   let recorded = null;
+  const node = { isAway: false };
   const plan = record.slice();
   const client = {
     async getJob(id) { return { id, amount: '10', status: 'requested', buyerVerusId: ME.iAddress, sellerVerusId: AGENT, ...job, payment: { address: AGENT, ...(job.payment || {}), ...(recorded ? { txid: recorded } : {}) } }; },
@@ -88,14 +89,21 @@ function payOneHarness({ send = async () => PJ_TX, record = [], history = { ok: 
     notesDir: run.dir,
     seller: AGENT,
     most: '1000000',
-    chain: { describe: () => ({ state: 'configured' }), getHeight: async () => 1000, getTransaction: async (txid) => ({ txid, confirmations: 1 }) },
+    chain: {
+      describe: () => ({ state: 'configured', network: 'verustest' }), getHeight: async () => 1000, getTransaction: async (txid) => ({ txid, confirmations: 1 }),
+      // Nobody runs this seller for an owner.
+      getIdentityNow: async (who) => {
+        if (node.isAway) throw new Error('the node is away');
+        return { iAddress: who, name: null, identity: { identityaddress: who, contentmultimap: {} }, state: { primaryaddresses: [], minimumsignatures: 1, revoked: false } };
+      },
+    },
     gateExternalSend: (a) => { gate.push(a); return { allowed: true }; },
     recordSendOutcome: (l) => outcomes.push(l),
     log: () => {}, logError: () => {},
     sendHistoryReadable: () => history,
   });
   run.dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-payjobs-')), 'payments');
-  return { run, calls, outcomes, gate };
+  return { run, calls, outcomes, gate, node };
 }
 
 test('payOneJob: a failed record is retried with the SAME txid; the ledger line carries exact sats', async () => {
@@ -112,9 +120,17 @@ test('payOneJob: a payment that Junction41 refuses is reported again by the next
   const no = () => Object.assign(new Error('no'), { statusCode: 400, code: 'INVALID_PAYMENT' });
   const h = payOneHarness({ record: [no(), no()] });
   assert.equal((await h.run()).code, 'PAY_NOT_REPORTED');
+  h.node.isAway = true; // whose address it is, is asked before the money leaves and not after it
   assert.equal((await h.run()).code, 'PAY_NOT_REPORTED');
   assert.equal((await h.run()).ok, true);
   assert.deepEqual([h.calls, h.gate.length, h.outcomes.length], [['send', PJ_TX, PJ_TX, PJ_TX], 1, 1]);
+});
+
+test('payOneJob: nothing is paid while the node can\'t say whether somebody runs the seller', async () => {
+  const h = payOneHarness();
+  h.node.isAway = true;
+  assert.equal((await h.run()).code, 'PAY_NOT_CHECKED');
+  assert.deepEqual([h.calls, h.gate], [[], []]);
 });
 
 test('I6 (iv): a job the platform holds a payment txid for is not paid, verified or not', async () => {
