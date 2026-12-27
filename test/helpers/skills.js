@@ -77,7 +77,7 @@ function skillSeller(t, { kind = 'skill' } = {}) {
   };
   const catalog = () => fs.readFileSync(catalogPathFor(dir));
   return {
-    dir, options, sent, checked,
+    dir, options, sent, checked, identity: () => chain.identity,
     publish: (folder, given, over = {}) => runSkillPublish({ ...options, folder, given, ...over }),
     onSale: (id) => ({ v: JSON.parse(catalog()).v, record: validateCatalog(catalog()).datasets.find((d) => d.datasetId === id) }),
     retire: (id) => {

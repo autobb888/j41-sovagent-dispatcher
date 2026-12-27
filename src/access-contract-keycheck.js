@@ -89,7 +89,7 @@ function j41Source(client) {
  * throws, and checks answer chainvue_unreachable. `getIdentityAt(iaddr, height)` may be passed in directly, and
  * `getIdentityNow(iaddr)`, which a contract's payment needs: without it checkOwnPay says that it can't be told.
  */
-function chainvueSource({ getIdentityAt, getHeight, getIdentityNow } = {}) {
+function chainvueSource({ getIdentityAt, getHeight, getIdentityNow, getTime } = {}) {
   const unconfigured = () => {
     const e = new Error('chainvue is not configured');
     e.code = 'CHAINVUE_UNCONFIGURED';
@@ -105,6 +105,7 @@ function chainvueSource({ getIdentityAt, getHeight, getIdentityNow } = {}) {
       return getIdentityAt(iaddr, height);
     },
     ...(typeof getIdentityNow === 'function' && { getIdentityNow }),
+    ...(typeof getTime === 'function' && { getTime }),
   };
 }
 
@@ -146,6 +147,11 @@ function rpcChainSource(opts) {
       const h = await rpc.call('getblockcount', []);
       if (!Number.isInteger(h) || h <= 0) throw bad('no chain height');
       return h;
+    },
+    /** When the newest block was made, in seconds; null where the node doesn't say. */
+    async getTime() {
+      const { tiptime } = await rpc.call('getinfo', []);
+      return Number.isInteger(tiptime) && tiptime > 0 ? tiptime : null;
     },
     async getIdentityAt(iaddr, height) {
       if (!Number.isInteger(height) || height <= 0) throw bad('no height to read at');
@@ -386,7 +392,10 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     }
   }
 
-  return { checkIdentity, checkOwnPay, stateBefore, checkSellerIntake };
+  /** The time of the newest block, by that node, in seconds. Null where it doesn't say. */
+  const chainTime = async () => await chainvue.getTime?.() ?? null;
+
+  return { checkIdentity, checkOwnPay, stateBefore, checkSellerIntake, chainTime };
 }
 
 module.exports = {

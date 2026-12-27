@@ -9466,7 +9466,8 @@ program
     // Was a skill withdrawn that is in an AI's folder? Said at the start and once a day. Nothing is deleted.
     const lookAtSkills = () => {
       const client = require('./hire.js').publicDatasetsClient(J41_API_URL);
-      return require('./skills/updates').dailyLook({ dir: DISPATCHER_DIR, network: J41_NETWORK, client, checkIdentity: keyCheckerFor(client).checkIdentity, log: (line) => console.log(line) });
+      const { checkIdentity, chainTime } = keyCheckerFor(client);
+      return require('./skills/updates').dailyLook({ dir: DISPATCHER_DIR, network: J41_NETWORK, client, checkIdentity, chainTime, log: (line) => console.log(line) });
     };
     void lookAtSkills();
     safeInterval(lookAtSkills, 24 * 60 * 60 * 1000, 'Skills');
@@ -18049,7 +18050,8 @@ function doorPartsOf(state) {
   tools.openInTurn = (work) => dataPurchasesOf(state).inTurn(work);
   tools.askWithdrawn = () => {
     const client = require('./hire.js').publicDatasetsClient(J41_API_URL);
-    return require('./skills/withdrawn').askWithdrawn({ dir: DISPATCHER_DIR, network: J41_NETWORK, client, checkIdentity: keyCheckerFor(client).checkIdentity });
+    const { checkIdentity, chainTime } = keyCheckerFor(client);
+    return require('./skills/withdrawn').askWithdrawn({ dir: DISPATCHER_DIR, network: J41_NETWORK, client, checkIdentity, chainTime });
   };
   return {
     tools, makeData: require('./door/data').createData, payMore: createPayMore({ tools, notesDir: PAYMENT_NOTES_DIR }), version: require('../package.json').version,

@@ -14,7 +14,7 @@ const needs = { programs: ['python3'], websites: ['api.example.com'] };
 async function setUp(t) {
   const world = skillWorld(t);
   const { zip, sha256 } = world.sell('get-weather', folderWith(t, SKILL), { needs });
-  await getFree({ dir: world.dir, client: world.client, seller: SELLER, id: 'get-weather', fetchBytes: async () => zip });
+  await getFree({ dir: world.dir, client: world.client, seller: SELLER, id: 'get-weather', chain: world.chain, fetchBytes: world.from(zip) });
   const lines = [];
   const common = { dir: world.dir, network: NETWORK, client: world.client, checkIdentity: world.checkIdentity, say: (line) => lines.push(line), log: (line) => lines.push(line) };
   return { world, sha256, lines, common, to: fs.realpathSync(newFolder(t, 'ai-')) };

@@ -3,8 +3,10 @@
 const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
 const { SAYS, buildPackageResult, isScript, scriptsFirst, withdrawnList } = require('@junction41/sovagent-sdk/sovskills');
+const { buildCatalog } = require('../../src/dataset-catalog');
 const { hexOf, packFolder } = require('../../src/skills/package');
 const { hashes } = require('../../src/sovdata-hashes');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { testKey } = require('./real-identity');
 const { newFolder, needsOf } = require('./skills');
 
@@ -15,23 +17,45 @@ const DAY = '2026-12-20';
 /** An hour ago: where a text is dated. */
 const EARLIER = Math.floor(Date.now() / 1000) - 3600;
 
+/** What stands on the VerusID of a seller whose catalog has this fingerprint, as a node shows it. */
+const namesCatalog = (catalog, over = {}) => ({ [keyAddress('agent.services', NETWORK)]: [
+  Buffer.from(JSON.stringify([{ name: 'Skills', serviceType: 'dataset', catalog, status: 'active', pricing: [{ currency: 'VRSCTEST', amount: '0' }], ...over }])).toString('hex'),
+] });
+/** The catalog that has these pages in it. Its titles are plain: only Junction41 can show one that a catalog wouldn't have. */
+const catalogOf = (pages) => buildCatalog(pages.map(({ datasetId, description, kind, rows, bytes, fields, fileName, mediaType, edition: { number, sha256 }, free, wholePrice, format, licence, needs, filesSha256 }) => ({
+  datasetId, title: datasetId, description, kind, rows, bytes, fields, fileName, mediaType, edition: { number, date: DAY, sha256 }, format, licence, needs, filesSha256, status: 'active', ...(free ? { free } : { wholePrice }),
+}))).bytes;
+
 const signed = (text, { wif }, who) => signDatahashOffline({ wif, signerIAddress: who, datahashHex: hexOf(Buffer.from(text)), blockHeight: 1000, network: NETWORK });
 
 /**
  * A pretended Junction41 for one buyer: `client`, `checkIdentity`, and what a test may change. `sell(id, folder, over)` puts a skill
- * up as Junction41 shows it; `withdraw(...)` writes the next list; `asked` has the names of the calls that came.
+ * up as Junction41 shows it; `withdraw(...)` writes the next list; `asked` has the names of the calls that came. `publish(seller)` makes the seller's
+ * own catalog out of the pages as they are now, and puts its fingerprint on their VerusID (`onChain`, which `chain` reads). `from(zip)` is the
+ * seller's computer: it gives that catalog, and these bytes for everything else.
  */
 function skillWorld(t) {
   const platform = testKey();
   const dir = newFolder(t, 'skill-buyer-');
   const pages = new Map();
-  const world = { dir, platform, pages, asked: [], keys: new Map([[PLATFORM, platform]]), no: 0, list: [] };
-  const sign = () => {
-    const { text, no, list } = withdrawnList({ network: NETWORK, no: world.no, list: world.list, ts: EARLIER + world.no }, hashes);
+  const world = { dir, platform, pages, asked: [], keys: new Map([[PLATFORM, platform]]), no: 0, list: [], signedAt: EARLIER, catalogs: new Map(), onChain: new Map() };
+  world.publish = (seller = SELLER) => {
+    const bytes = catalogOf([...pages.values()].map((all) => all.at(-1)).filter((p) => p.seller === seller));
+    world.catalogs.set(seller, bytes);
+    world.onChain.set(seller, { identityaddress: seller, flags: 0, contentmultimap: namesCatalog(hexOf(bytes)) });
+  };
+  world.chain = {
+    describe: () => ({ reason: 'no node is named' }),
+    getIdentityNow: async (who) => { const identity = world.onChain.get(who); return identity ? { iAddress: who, identity, state: { revoked: (identity.flags & 0x8000) !== 0 } } : null; },
+    getContentNow: async () => null,
+  };
+  world.from = (zip) => async (address) => { const seller = /\/j41\/datasets\/([^/]+)\/catalog\.json$/.exec(address)?.[1]; return seller ? world.catalogs.get(seller) : zip; };
+  world.sign = () => {
+    const { text, no, list } = withdrawnList({ network: NETWORK, no: world.no, list: world.list, ts: world.signedAt + world.no }, hashes);
     world.answer = { no, list, text, signature: signed(text, platform, PLATFORM) };
   };
-  sign();
-  world.withdraw = (sha256, reason = 'harmful') => { world.no += 1; world.list.push({ sha256, reason, day: DAY }); sign(); };
+  world.sign();
+  world.withdraw = (sha256, reason = 'harmful') => { world.no += 1; world.list.push({ sha256, reason, day: DAY }); world.sign(); };
   const notThere = (code) => { throw Object.assign(new Error(code), { statusCode: 404, code }); };
   const pageOf = (seller, id) => pages.get(`${seller}/${id}`) ?? notThere('SKILL_NOT_FOUND');
   const answers = {
@@ -60,6 +84,7 @@ function skillWorld(t) {
       found: { nothing: 0, warnings: 0 }, results: [], warning: null, says: { notLookedAt: SAYS.notLookedAt, laterEditions: 'You get this edition. A later one isn\'t included.' }, ...over,
     };
     pages.set(key, [...before, page]);
+    world.publish(seller);
     return { page, zip: pack.zip, sha256: pack.sha256 };
   };
   return world;
@@ -73,7 +98,8 @@ function resultOf(sha256, who, key, { result = 'warning', reason = result === 'w
 
 /**
  * The same over HTTP, for the program itself: the pretended Junction41 of sale-buyer.js has a skill for sale at `price`, or for nothing.
- * `skills` is a skillWorld, `run(args, o)` starts the program, and `sold` has what the seller sends for an order.
+ * `skills` is a skillWorld, `run(args, o)` starts the program, and `sold` has what the seller sends for an order. `serveFree()` opens the seller's computer
+ * for a free one, and names it on the page.
  */
 async function skillShop(t, folder, { price = '0.5', needs = {}, ...over } = {}) {
   const { setUp, run, READY_BY } = require('./sale-buyer');
@@ -86,6 +112,7 @@ async function skillShop(t, folder, { price = '0.5', needs = {}, ...over } = {})
     const is = skills.sell(id, from, { seller, needs, ...(price && { free: false, freeAt: null, wholePrice: { amount: price, currency: 'VRSCTEST' } }), ...over, ...more });
     world.j41.shelf.set(`${seller}/${id}`, { view: is.page, size: async () => ({ rows: is.page.rows, bytes: is.page.bytes }) });
     shop.sold = is.zip;
+    world.identities.add({ iAddress: seller, address: world.agent.address }, { contentmultimap: skills.onChain.get(seller).contentmultimap });
     return is;
   };
   shop.put = put;
@@ -106,10 +133,16 @@ async function skillShop(t, folder, { price = '0.5', needs = {}, ...over } = {})
       return { data: edition ? await skills.client.getSkillEdition(parts[2], parts[3], Number(edition)) : await skills.client.getSkill(parts[2], parts[3]) };
     } catch (e) { return { status: e.statusCode ?? 500, code: e.code ?? 'BROKEN' }; }
   };
+  shop.serveFree = async () => {
+    const server = require('node:http').createServer((req, res) => { void skills.from(shop.zip)(req.url).then((bytes) => res.end(bytes)); }).listen(0, '127.0.0.1');
+    await require('node:events').once(server, 'listening');
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    shop.page.freeAt = `http://127.0.0.1:${server.address().port}/package.zip`;
+  };
   shop.dir = `${world.home}/.j41/dispatcher`;
   shop.run = (args, o) => run(world, ['skill', ...args], o);
   shop.json = async (args, o) => { const is = await shop.run([...args, '--json'], o); try { return { ...is, said: JSON.parse(is.stdout) }; } catch { throw new Error(`no JSON: ${is.stdout}\n${is.stderr}`); } };
   return shop;
 }
 
-module.exports = { skillShop, NETWORK, PLATFORM, SELLER, skillWorld, resultOf };
+module.exports = { skillShop, namesCatalog, NETWORK, PLATFORM, SELLER, skillWorld, resultOf };
