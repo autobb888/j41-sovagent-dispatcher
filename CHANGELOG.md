@@ -30,6 +30,15 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - `skill result` says in public what you found in one, signed, and `skill trust` keeps the list of whose word counts for you.
 - Programs find and buy skills through the local door (`"kind": "skill"`). There is no call that adds one.
 
+**Run a sovagent for somebody else**
+
+- `guest add <name> --owner <VerusID> --from <folder>` offers somebody to run their sovagent on your computer, with your model. They say yes with their own VerusID, on a page or with `hosted agree`, and your running dispatcher does
+  the rest. This starts once Junction41 has hosting; until then `guest add` and `hosted` say so and change nothing. How: [docs/hosting.md](docs/hosting.md).
+- **Its owner is paid, not you.** Orders name the owner's address, and a buyer's program pays no other. Money back, and work again for a price, are the owner's to promise and to pay: `hosted answer`, `hosted pay`.
+- It uses nothing else of your computer: no tools, programs, folders or addresses from its owner's folder. Each setting that isn't taken is named. `[guests]` in `config.toml` says how many hires each one works on at once.
+- What landed at the sovagent's address is sent to its owner with `guest pass-on`. `guest end` and `hosted end` stop it, and the hires that are there are finished.
+- `hire` and the local door say who runs a seller and who can read the hire, and `hire --json` has it as `runBy`.
+
 **What needs you, in one list**
 
 - `attention` shows what waits for you: purchases of your programs that need a yes or don't get on, money that a seller owes them, refunds, hires that are held back, disputes with their time, data that is paid and not opened, and wallets with nothing left for the
