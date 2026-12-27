@@ -39,4 +39,13 @@ const keptFor = () => { const { value, unit } = of(defaults.junction41, door.kep
 const hoursInWords = (hours) => (hours > 72 && hours % 24 === 0 ? `${hours / 24} days` : `${hours} hour${hours === 1 ? '' : 's'}`);
 const timesInWords = (n) => (n === 1 ? 'once' : `${n} times`);
 
-module.exports = { door, editionId: edition.id, silent, junction41Number, doorNumber, doorTime, doorSetting, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords };
+let sentences;
+/** What Junction41 says to people for one of its codes, or null. The list is the SDK's own (rules/api.json, `codes`): read when it is first needed. An older SDK doesn't have it. */
+function sentenceOfCode(code) {
+  if (!sentences) try { sentences = require('@junction41/sovagent-sdk/rules/api.json').codes ?? {}; } catch { sentences = {}; }
+  return Object.hasOwn(sentences, String(code)) ? sentences[code] : null;
+}
+/** The same with the code after it, `… or try again later (OWNER_STOPPED)`, or only the code where there is no sentence. */
+const codeInWords = (code) => { const said = sentenceOfCode(code); return said ? `${said.replace(/\.$/, '')} (${code})` : code; };
+
+module.exports = { door, editionId: edition.id, silent, junction41Number, doorNumber, doorTime, doorSetting, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords, sentenceOfCode, codeInWords };
