@@ -944,8 +944,9 @@ const namedIn = (e) => [e.asked?.seller ?? e.seller?.id ?? e.seller, ...(e.runBy
 /** A purchase of the local door as it is shown now. `noted`: account → its warning, or undefined where Junction41 didn't say. */
 const withWarnings = (e, noted) => ({ ...e, warning: nowOr(e.warning, noted, e.asked.seller), ...(e.runBy && { runBy: runByWith(e.runBy, noted) }) });
 const thingOf = ({ kind, datasetId }, rows, u) => (kind === 'skill' ? `a skill (${u(datasetId)})` : kind === 'data' ? `data (${u(datasetId)}${rows == null ? '' : `, ${u(rows)} rows`})` : 'work');
-/** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. */
-function purchaseLines(e, u) {
+/** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. The entry is escaped for a page, and a terminal shows text as it was written. */
+function purchaseLines(e, shown) {
+  const u = (v, max) => shown(v == null ? v : unescapeText(v), max);
   const { currency } = e.price;
   const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', readable: 'Junction41 can read it, and no rule of yours allows that', price_changed: `its price, or who can read it, changed${e.before ? `, it was ${u(e.before.total)}` : ''}`, offer_changed: 'the listing says something else than when it was asked for' };
   const mark = markOrNotSaid(e.warning);
@@ -964,7 +965,8 @@ function purchaseLines(e, u) {
 }
 
 /** A review that waits: whom it is about, and every line of it as somebody else's words. */
-function reviewLines(e, u) {
+function reviewLines(e, shown) {
+  const u = (v, max) => shown(v == null ? v : unescapeText(v), max);
   const mark = markOrNotSaid(e.warning);
   return [
     `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wrote a review of ${thingOf(e.asked, null, u)} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,

@@ -31,6 +31,7 @@ test('without a rule the owner is asked, with the seller\'s words, the warning a
   const said = [];
   await runApprovalsCommand('list', [], {}, { log: (l) => said.push(l) }, { port: x.at.port, token: x.at.token });
   assert.match(said.join('\n'), /yes with --add-rule: this listing can be bought again without asking, for at most 2 VRSCTEST each and 2 a day/);
+  assert.match(said.join('\n'), /why: «for <b>Marta<\/b>»/, 'a terminal shows text as it was written, and a page gets it escaped');
 
   assert.equal((await x.call(`POST /v1/owner/approvals/${asked.id}/approve`)).status, 403, 'a program can\'t say yes to itself');
   assert.equal((await x.owner(`POST /v1/owner/approvals/${asked.id}/approve`, { addRule: true })).status, 200);
