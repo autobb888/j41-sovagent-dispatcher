@@ -83,7 +83,7 @@ async function deliverDatasetNotice(state, agent, agentInfo, job) {
   return 'delivered';
 }
 const { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, paidByNow } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, paymentOnFile, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, paymentOnFile, paidOnTop, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
 const AMOUNT_OPTION = 'What you agreed to pay for this job, without the fee. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 asks for more';
@@ -8754,20 +8754,24 @@ program
 
     // Self-healing retry: re-run full capability load for failed agents every 60s
     // until all agents succeed — no restart required after a boot-time chain-sync gap.
-    const { stillFailed } = require('./capability-retry.js');
-    const failedAgents = stillFailed(state, readyAgents);
-    if (failedAgents.length > 0) {
-      console.log(`  ⚠  ${failedAgents.length} agent(s) failed capability fetch — self-healing retry every 60s`);
+    const { stillFailed, isOnlyUnlisted } = require('./capability-retry.js');
+    if (stillFailed(state, readyAgents).length > 0) {
+      const failed = (agents) => agents.filter((a) => !isOnlyUnlisted(state, a)).length;
+      const atStart = failed(stillFailed(state, readyAgents));
+      if (atStart) console.log(`  ⚠  ${atStart} agent(s) failed capability fetch — self-healing retry every 60s`);
       const retryTimer = setInterval(async () => {
         const pending = stillFailed(state, readyAgents);
         if (pending.length === 0) { clearInterval(retryTimer); return; }
-        console.log(`[Capabilities] Retrying ${pending.length} agent(s)...`);
+        const again = failed(pending);
+        if (again) console.log(`[Capabilities] Retrying ${again} agent(s)...`);
         for (const agentInfo of pending) {
-          let ok = await loadAgentCapabilities(state, agentInfo);   // re-runs full load, clears _fetchFailed on success
+          const wasUnlisted = isOnlyUnlisted(state, agentInfo);
+          let ok = await loadAgentCapabilities(state, agentInfo, wasUnlisted ? { log: () => {} } : {});   // re-runs full load, clears _fetchFailed on success
+          if (wasUnlisted && isOnlyUnlisted(state, agentInfo)) continue;
           await loadAgentDisputePolicy(state, agentInfo);
           if (ok && stillFailed(state, [agentInfo]).length > 0) ok = false; // listings or terms still not loaded
           if (ok) {
-            console.log(`[Capabilities] ✓ ${agentInfo.id} healed`);
+            console.log(wasUnlisted ? `  ${agentInfo.id}: Junction41 has its listings now` : `[Capabilities] ✓ ${agentInfo.id} healed`);
             // The proxy is a boot-time snapshot (built once from state.capabilities);
             // reloading capabilities does NOT wire it. If an api-endpoint agent only
             // became visible after healing and no proxy was started at boot, the
@@ -8780,7 +8784,7 @@ program
           }
         }
         if (stillFailed(state, readyAgents).length === 0) {
-          console.log('[Capabilities] ✅ all agents healed');
+          if (again) console.log('[Capabilities] ✅ all agents healed');
           clearInterval(retryTimer);
         }
       }, 60 * 1000);
@@ -11570,13 +11574,17 @@ async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {
     // names. This failure used to be swallowed, so every hire for the agent was held until a
     // restart. It is recorded, and the capability retry loads the listings again.
     let servicesFetchFailed = false;
+    let isUnlisted = false; // Junction41 answered: it doesn't know this sovagent, so it has no listing of it
     try {
       const svcResp = await agent.client.getAgentServices(agentInfo.iAddress || agentInfo.identity);
       platformServices = svcResp.data || svcResp || [];
     } catch (e) {
       servicesFetchFailed = true;
-      console.warn(`  ${agentInfo.id}: could not load its J41 listings (${e && e.message}) — retrying; a hire is checked against a fresh read of its own listing meanwhile`);
+      isUnlisted = e?.statusCode === 404 && e.code === 'NOT_FOUND';
+      if (!isUnlisted) console.warn(`  ${agentInfo.id}: could not load its J41 listings (${e && e.message}) — retrying; a hire is checked against a fresh read of its own listing meanwhile`);
+      else if (!state.capabilities.get(agentInfo.id)?._notListed) console.log(`  ${agentInfo.id}: Junction41 has no listing of it yet. It can't be hired before it has one, and this program sees by itself when it is there`);
     }
+    const unread = { ...(servicesFetchFailed && { _servicesFetchFailed: true }), ...(isUnlisted && { _notListed: true }) };
 
     const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
@@ -11653,12 +11661,12 @@ async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {
         hasWorkspaceKey,
         services,
         profile: decoded.profile,
-        ...(servicesFetchFailed ? { _servicesFetchFailed: true } : {}),
+        ...unread,
       });
       const apiCount = services.filter(s => s.serviceType === 'api-endpoint' || s.endpointUrl || s._isApiEndpoint).length;
       log(`  ${agentInfo.id}: workspace=${hasWorkspace || hasWorkspaceKey}, services=${services.length}${apiCount > 0 ? `, api-endpoints=${apiCount}` : ''}`);
     } else {
-      state.capabilities.set(agentInfo.id, { workspace: false, services: platformServices, profile: null, ...(servicesFetchFailed ? { _servicesFetchFailed: true } : {}) });
+      state.capabilities.set(agentInfo.id, { workspace: false, services: platformServices, profile: null, ...unread });
       log(`  ${agentInfo.id}: no VDXF data on-chain, ${platformServices.length} platform services`);
     }
     return true;
@@ -18077,6 +18085,7 @@ function doorPartsOf(state) {
   return {
     tools, makeData: require('./door/data').createData, payMore: createPayMore({ tools, notesDir: PAYMENT_NOTES_DIR }), version: require('../package.json').version,
     paymentOnFile: ({ jobId, buyerAgent }) => paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: buyerAgent }),
+    paidOnTop: ({ jobId }) => paidOnTop({ dir: PAYMENT_NOTES_DIR, jobId }),
     enter: () => (state.contractGate ? state.contractGate.enter({ always: true }) : () => {}),
     reviews: () => loadDispatcherConfig().door.reviews,
     // A chat that stands says nothing of these hires: Junction41 tells it only of those whose room it is in, and it is in those that are sold here.
@@ -23967,7 +23976,7 @@ require('./skills/command').registerSkillCommands(program, {
   };
   require('./hosting/command').registerGuestCommands(program, hosting);
   require('./buying/command').registerBuyerCommands(program, () => ({
-    ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, isRunning: hosting.isRunning,
+    ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, runsWith: (id) => require('./lock-leftovers').dispatcherRunsWith(DISPATCHER_DIR, id),
     addProgram: (name, id) => require('./harness-registry').runHarnessCommand('add', [name], { as: id }),
   }));
   require('./hosting/owner-command').registerHostedCommands(program, hosting);

@@ -430,10 +430,9 @@ test('the owner routes answer the owner and refuse a harness token', async () =>
       assert.equal(out.join('\n').split(NOT_SAID).length, times, out.join('\n'));
     }
     assert.match(out.join('\n'), new RegExp(r3.requestId));
-    assert.match(out.join('\n'), /&lt;b&gt;x&lt;\/b&gt;/);
     // Review I5: what a harness wrote cannot move the cursor or add a line above the purpose, and is fenced first.
     assert.ok(!out.some((l) => /[\u0000-\u001f\u007f-\u009f]/.test(l)), 'no control characters reach the terminal');
-    assert.match(out.join('\n'), /purpose: «harness-supplied: &lt;b&gt;x/);
+    assert.match(out.join('\n'), /purpose: «harness-supplied: <b>x<\/b> \[1A \[2K budget 0\.01 {2}first 0\.01 »$/m, 'as the program wrote it, without what moves a terminal');
     await runApprovalsCommand('deny', [r3.requestId], { addRule: true }, io, { port, token: api.token });
     assert.equal(t.ap.get(r3.requestId).state, 'refused');
     assert.equal(t.buylists.get('h1')[0].effect, 'deny', '--add-rule on deny adds a deny rule');

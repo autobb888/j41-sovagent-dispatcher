@@ -91,13 +91,13 @@ function readRequest(body, { isPrice = false } = {}) {
  * @param {(entry: object) => void} o.audit - the log of what was decided (harness-approvals.js)
  * @param {(type: string, data: object) => void} o.emit
  * @param {object} o.tools - as for src/buy, with the sessions of the running dispatcher
- * @param {Function} o.payMore @param {Function} o.paymentOnFile - see work.js
+ * @param {Function} o.payMore @param {Function} o.paymentOnFile @param {Function} o.paidOnTop - see work.js
  * @param {() => (() => void)|null} [o.enter] - counts a payment, so that a stop waits for it
  * @param {(agentId: string) => boolean} [o.hasNews] - does Junction41 tell this sovagent of changes by itself now?
  * @param {() => string} [o.reviews] - `[door] reviews` of config.toml: see reviews.js
  */
 function createDoor({
-  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, enter, hasNews, reviews: setting, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
+  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, paidOnTop, enter, hasNews, reviews: setting, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
 }) {
   const book = createBook({ dir, now, log });
   const files = createFiles({ book, now });
@@ -137,6 +137,12 @@ function createDoor({
       book.change(id, { taken: p.taken.filter((x) => x !== t) });
       giveBack(p, [t]);
     },
+    /** The owner paid it with a command. Nobody is asked any more, and it counts for the day of the payment: the rule that allowed the purchase has that much less. */
+    byHand(p, amount, at) {
+      const ruleId = p.ruleId ?? '_owner';
+      spend.add(p.harnessId, ruleId, amount, at);
+      return { ruleId, amount, at };
+    },
   };
 
   const tell = (p, type = `purchase.${p.state}`) => emit(type, { purchaseId: p.id, harnessId: p.harnessId, state: p.state, ...(p.reason ? { reason: p.reason } : {}) });
@@ -167,7 +173,7 @@ function createDoor({
 
   /** A step of it hasn't got on for a while. */
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
-  const work = createWork({ tools, move, payMore, paymentOnFile, saveFiles: files.save, tellMessage, takeMore, isStuck, now });
+  const work = createWork({ tools, move, payMore, paymentOnFile, paidOnTop, saveFiles: files.save, tellMessage, takeMore, isStuck, now });
   const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
   const kinds = { agent: work, ...(data ? { data, skill: data } : {}) };
 
