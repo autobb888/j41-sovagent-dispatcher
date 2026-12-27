@@ -17,11 +17,11 @@ const { dispatcher, until, BUYER, LISTING } = require('./helpers/sealed-dispatch
 
 const GUARDED = { ...LISTING, sovguard: true };
 /** The commands of another program over the same folders. `isRunning`: the dispatcher answers on its control socket. */
-function person(d, { isRunning = true, yes = true } = {}) {
+function person(d, { isRunning = true, yes = true, warnings = null } = {}) {
   const own = d.make();
   const p = { lines: [], asked: [] };
   const run = createSealedCommands({
-    sendCommand: async (cmd) => { if (!isRunning) throw new Error('Dispatcher is not running'); return handleCommand(cmd, { sealedHires: d.service, active: new Map(), queue: [] }, {}, 0); },
+    warnings, sendCommand: async (cmd) => { if (!isRunning) throw new Error('Dispatcher is not running'); return handleCommand(cmd, { sealedHires: d.service, active: new Map(), queue: [] }, {}, 0); },
     agentIds: () => d.sovagents.map((a) => a.id), partsOf: (id) => own.of(d.sovagents.find((a) => a.id === id)),
     askYes: async (q) => { p.asked.push(q); return yes; }, out: (line) => p.lines.push(line),
   });
@@ -44,6 +44,18 @@ async function taken(d, text, { line = {}, isPaid = true } = {}) {
   await until(() => rowOf(d, job).stage === 'working');
   return { mine, job };
 }
+
+test('the mark of the buyer stands in the list and in the head of `sealed show`, also before the order is taken', async (t) => {
+  const d = await dispatcher(t);
+  const warning = [{ kind: 'stopped', text: 'Stopped by Junction41' }];
+  const { createWarnings } = require('../src/warning-mark');
+  const p = person(d, { warnings: createWarnings({ client: () => ({ getWarnings: async (all) => all.filter((a) => a === BUYER).map((account) => ({ account, warning })) }) }) });
+  const { job } = await taken(d, 'A secret order.', { isPaid: false });
+  assert.match(await p.do('list'), /The buyer: \[!\] Warning: Stopped by Junction41/);
+  assert.deepEqual(JSON.parse(await p.do('list', { json: true })).hires[0].warning, warning);
+  assert.match(await p.do('show', { id: job.id }), /^Sealed hire [^\n]*\n {2}\[!\] Warning: Stopped by Junction41\n/);
+  assert.deepEqual(JSON.parse(await p.do('show', { id: job.id, json: true })).warning, warning);
+});
 
 test('the list says where each stands, and no text; without a running dispatcher it says what lies here', async (t) => {
   const d = await dispatcher(t);

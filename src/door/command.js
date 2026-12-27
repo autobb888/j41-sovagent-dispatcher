@@ -2,6 +2,7 @@
 /** `j41-dispatcher purchases list|show|cancel|raise`: what the owner's programs bought through the local door, from the running dispatcher. */
 const { controlCall } = require('../control-client');
 const { untrusted } = require('../untrusted');
+const { marked } = require('../warning-mark');
 
 const u = (v, max = 80) => untrusted(v == null ? '-' : String(v), max);
 const WORDS = {
@@ -11,7 +12,7 @@ const WORDS = {
 
 function lineOf(p) {
   const why = p.reason ? `, ${u(p.reason)}${p.cause ? ` (${u(p.cause)})` : ''}` : '';
-  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.kind === 'data' ? `data ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${WORDS[p.state] ?? u(p.state)}${why}`;
+  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.kind === 'data' ? `data ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${WORDS[p.state] ?? u(p.state)}${why}`, p.warning)}`;
 }
 
 function detailsOf(p) {

@@ -46,6 +46,7 @@ const { readersOfPurchase } = require('./door/terms');
 const { doorNumber, doorTime } = require('./junction41-rules');
 const { changeLines } = require('./order-facts');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
+const { markOf, nowOr } = require('./warning-mark');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const EXPIRE_MS = doorTime('yes'); // the same for a contract as for a single purchase
@@ -925,11 +926,11 @@ const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.d
 function purchaseLines(e, u) {
   const { currency } = e.price;
   const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', readable: 'Junction41 can read it, and no rule of yours allows that', price_changed: `its price, or who can read it, changed${e.before ? `, it was ${u(e.before.total)}` : ''}`, offer_changed: 'the listing says something else than when it was asked for' };
-  const warned = Array.isArray(e.warning) ? e.warning.map((w) => w?.text).filter(Boolean) : [];
+  const mark = markOf(e.warning);
   return [
     `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
     `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
-    ...warned.map((text) => `    ABOUT THIS SELLER: ${u(text, 500)}`),
+    ...(mark ? [`    ${mark}`] : []),
     ...(e.changes ?? []).map((line) => `    CHANGED: ${u(line, 500)}`),
     `    who can read it: ${e.readers.join('. ')}.`,
     ...e.terms.map((line) => `    ${u(line, 500)}`),
@@ -941,7 +942,7 @@ function purchaseLines(e, u) {
 }
 
 /** `j41-dispatcher approvals list|approve|deny <id> [--add-rule]`: a client of the running dispatcher's owner routes. */
-async function runApprovalsCommand(action, args = [], o = {}, io = console, opts = {}) {
+async function runApprovalsCommand(action, args = [], o = {}, io = console, { warnings = null, ...opts } = {}) {
   const { controlCall } = require('./control-client');
   const { untrusted } = require('./untrusted.js');
   // Review I5: text a harness or a seller wrote cannot repaint the lines the owner approves from.
@@ -951,6 +952,8 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
     case 'list': {
       const q = await controlCall('GET', '/v1/owner/approvals', null, opts);
       if (!q.length) io.log('Nothing waits for approval.');
+      const sellerOf = (e) => e.asked?.seller ?? e.seller?.id ?? e.seller;
+      const noted = await warnings?.of(q.map(sellerOf));
       for (const e of q) {
         if (e.type === 'payment') {
           const what = e.kind === 'topup' ? `top-up #${u(e.topup)}` : 'first payment';
@@ -971,13 +974,15 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, opts
             io.log(`    ${u(c)}: ${u(label, 200)}${c === 'resume_checkpoint' ? ' — resolve with --accept-seller-count' : ''} (ending never co-signs the disputed totals)`);
           }
         } else if (e.asked.mode === ONCE) {
-          for (const line of purchaseLines(e, u)) io.log(line);
+          for (const line of purchaseLines({ ...e, warning: nowOr(e.warning, noted, sellerOf(e)) }, u)) io.log(line);
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)}${e.asked.datasetId ? ` dataset ${u(e.asked.datasetId)}` : ''} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           if (e.warning) io.log(`    BEFORE YOU APPROVE: ${u(e.warning, 4000)}`);
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
           io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }
+        const mark = e.asked?.mode !== ONCE && markOf(noted?.get(sellerOf(e))); // a purchase has it under its name
+        if (mark) io.log(`    ${mark}`);
       }
       return q;
     }

@@ -27,10 +27,11 @@ const { doorRoutes, purchaseOf } = require('./door/routes');
  * @param {() => Map} o.sellerRuntimes - the seller contract runtimes, by agent
  * @param {object} [o.buying] - what single purchases need (src/door): {tools, payMore, paymentOnFile, enter, hasNews, identityOf, version}.
  *   Without it there are none
+ * @param {object} [o.warnings] - what Junction41 notes about accounts (warning-mark.js)
  * @param {(agentId: string) => boolean} [o.mayBuyAs] - whether a program may buy with this key. The one place where a key is kept out of it
  */
 function createFrontDoor({
-  dir, agentIds, makeEngine, publicClient, sellerRuntimes = () => new Map(), emit = () => {}, now = Date.now, log = (m) => console.log(m), buying = null, mayBuyAs = () => true,
+  dir, agentIds, makeEngine, publicClient, sellerRuntimes = () => new Map(), emit = () => {}, now = Date.now, log = (m) => console.log(m), buying = null, mayBuyAs = () => true, warnings = null,
 }) {
   const opts = dir ? { dir } : {};
   const registry = createHarnessRegistry({ ...opts, now });
@@ -87,7 +88,7 @@ function createFrontDoor({
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
     ...harnessRoutes({ approvals, fleet, publicClient, idempotency, log, now, ...(door ? { purchaseOf: (entry, listing) => purchaseOf(entry, listing, { kinds: door.kinds(), coin }) } : {}) }),
-    ...(door ? doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, now }) : []),
+    ...(door ? doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, warnings, now }) : []),
     events.streamRoute({ harnessOf }),
     ...modelRoutes({ approvals, fleet, now, log }),
   ];

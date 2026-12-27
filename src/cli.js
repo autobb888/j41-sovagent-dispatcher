@@ -52,6 +52,7 @@ const { acceptText, isNewHire, readOrder } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
+const { markOf, marked: withMark, warningsAt } = require('./warning-mark');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
 const { createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
@@ -646,6 +647,21 @@ function startDispatcherSweep() {
 function buildAcceptMessage(job, timestamp) {
   keepBuyer(DISPATCHER_DIR, job);
   return acceptText(job, timestamp);
+}
+
+/** What Junction41 notes about an account, for the mark after its name. */
+const accountWarnings = () => warningsAt(J41_API_URL);
+/** A running dispatcher takes hires by itself, so its log says what is noted about who orders: one question for all of these jobs, and a line per job, once. It stops nothing, and nothing waits for it. */
+async function sayMarkedBuyers(state, agentInfo, jobs) {
+  const told = (state._markedBuyersTold ??= new Set());
+  const asked = jobs.filter((j) => j?.id && j.status === 'requested' && !told.has(j.id));
+  const noted = asked.length ? await (state.warnings ?? accountWarnings()).of(asked.map((j) => j.buyerVerusId)) : new Map();
+  for (const { id, buyerVerusId } of asked) {
+    if (!noted.has(buyerVerusId) || told.has(id)) continue;
+    told.add(id);
+    if (markOf(noted.get(buyerVerusId))) console.warn(`[HIRE] ${agentInfo.id}: ${withMark(`job ${id} is from ${buyerVerusId}`, noted.get(buyerVerusId))}`);
+  }
+  for (const id of told) { if (told.size <= 5000) break; told.delete(id); }
 }
 
 /** Signs that a hire is taken, and tells Junction41. A new one is paid at the address that its buyer signed; for one of before the address goes along. */
@@ -3339,6 +3355,8 @@ program
       }
       // Say what is being accepted. This command is how an operator accepts a hire the
       // automatic price gate is holding, so it shows the listed price and the gate's answer.
+      const buyerMark = markOf(await accountWarnings().one(fullJob.buyerVerusId));
+      if (buyerMark) console.log(`   The buyer: ${buyerMark}`);
       for (const line of await acceptJobPriceLines({ job: fullJob, client: agent.client, agentInfo: who })) {
         console.log(line);
       }
@@ -3641,7 +3659,7 @@ function readableParts(buyerAgentId, parts) {
 /** This sovagent as a buyer of sealed hires, over its folders and with the login of the command that runs. */
 function sealedBuyerOf(buyerAgentId, agent, say = () => {}, parts = buyerParts(buyerAgentId, agent)) {
   const { createBuyerCommands } = require('./sealed-hires/buyer-commands');
-  return { buyer: parts.buyer, commands: createBuyerCommands({ buyer: parts.buyer, agentId: buyerAgentId, say }) };
+  return { buyer: parts.buyer, commands: createBuyerCommands({ buyer: parts.buyer, agentId: buyerAgentId, say, warnings: accountWarnings() }) };
 }
 
 /**
@@ -5434,6 +5452,7 @@ program
         if (Array.isArray(data)) services = data;
       }
     } catch { /* listing hint is best-effort for stale NVIDIA grants */ }
+    if (markOf(listing?.warning)) say(`The seller: ${markOf(listing.warning)}`);
     if (!grant) {
       const { assertAccessAllowed } = require('./hire.js');
       const gate = assertAccessAllowed({ sellerKind, services });
@@ -5507,6 +5526,7 @@ program
       console.log(JSON.stringify({
         ok: !review || !!review.ok || !!review.skipped,
         seller,
+        warning: listing?.warning ?? null,
         model: chat.model,
         body,
         sessionId,
@@ -5641,7 +5661,9 @@ program
     if (isEmpty && !options.wait && options.rating === undefined) {
       const { ok, ...chat } = await readBuyerJobChat({ client: agent.client, keys, jobId });
       if (!ok) fail(chat.code, chat.message, at);
-      if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat });
+      const warning = await accountWarnings().one(chat.seller);
+      if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat, warning });
+      if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
       say(`Who reads this chat: ${chat.readers.join('. ')}.`);
       if (chat.total > chat.lines.length) say(`The last ${chat.lines.length} of ${chat.total} lines:`);
       for (const { from, text, createdAt } of chat.lines) say(quoted(`${untrusted(createdAt, 40)} ${from}:`, text));
@@ -5662,6 +5684,8 @@ program
     at.sent = result.sent;
     if (!result.ok) fail(result.code, result.message, { ...at, status: result.status });
     const reply = result.sellerReply && (result.sellerReply.content || result.sellerReply.message);
+    const warning = await accountWarnings().one(result.seller);
+    if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
     say(result.alreadySent ? `✅ This message is in the chat of ${result.jobId} already. It isn't sent twice` : `✅ Sent signed job-chat on ${result.jobId}`);
     say(`   Who reads this chat: ${result.readers.join('. ')}.`);
     if (reply) say(quoted('seller:', reply));
@@ -5697,6 +5721,7 @@ program
         ok: !review || !!review.ok || !!review.skipped,
         code: 'JOB_CHAT',
         jobId: result.jobId,
+        warning,
         sent: result.sent,
         ...(result.alreadySent && { alreadySent: true }),
         readers: result.readers,
@@ -16895,6 +16920,7 @@ async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => stat
       return false;
     }
     clearSignatureHold(state, jobId);
+    sayMarkedBuyers(state, agentInfo, [job]).catch(() => {});
     await signAndAccept(agent.client, agentInfo, job);
     keep();
     return true;
@@ -16959,6 +16985,7 @@ async function pollForJobs(state) {
       state.sellerNotices ??= createNotices({ log: (line) => console.log(line) });
       state.sellerNotices.heard(agentInfo, meta);
       for (const trouble of troubles) console.error(`[Poll] ${agentInfo.id}: ${trouble}`);
+      sayMarkedBuyers(state, agentInfo, listed).catch(() => {});
       sealedHiresOf(state).poll(agentInfo, listed);
       const allJobs = listed.filter((j) => !sealedHiresOf(state).isSealed(agentInfo, j.id, j));
       const jobs = allJobs.filter(j =>
@@ -17854,7 +17881,7 @@ function listRoutesOf(state, frontDoor) {
   const { createLists } = require('./lists');
   const { listRoutes } = require('./lists/routes');
   const running = require('./lists/running').createRunning({ state, sessionOf: (agentInfo) => getAgentSession(state, agentInfo), book: () => frontDoor.door?.book ?? null });
-  return listRoutes(createLists({ dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, running }));
+  return listRoutes(createLists({ dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, running, warnings: accountWarnings() }), accountWarnings());
 }
 
 /**
@@ -17935,6 +17962,7 @@ function createHarnessFrontDoor(state, busEmit) {
     // The front door records its own events; it only needs the bus.
     emit: bus,
     buying: doorPartsOf(state),
+    warnings: accountWarnings(),
     log: (line) => console.log(line),
   });
   frontDoor.routes.push(...listRoutesOf(state, frontDoor));
@@ -21761,7 +21789,7 @@ program
     const { sendCommand, SOCKET_PATH } = require('./control');
     if (action !== 'list' || !fs.existsSync(SOCKET_PATH)) await ensureKeystoreUnlockedIfEncrypted(); // a running one gives the list
     const run = createSealedCommands({
-      sendCommand, agentIds: listRegisteredAgents, out: (line) => console.log(line), partsOf: partsForCommands(),
+      sendCommand, warnings: accountWarnings(), agentIds: listRegisteredAgents, out: (line) => console.log(line), partsOf: partsForCommands(),
       askYes: async (question) => { requireInteractiveConfirm(`sealed ${action}`); return askYes(question, { undone: 'nothing was changed' }); },
     });
     try {
@@ -21880,6 +21908,7 @@ program
       }
 
       const result = await sendCommand(cmd);
+      if (command === 'jobs') for (const list of ['active', 'sealed']) if (result?.[list]) result[list] = await accountWarnings().add(result[list], (j) => j.buyer);
 
       // Fix round 4, F1: a daemon binds its control socket first and serves it once it has loaded.
       const stillStarting = !!result && result.error === require('./control').STARTING_ERROR;
@@ -21935,6 +21964,7 @@ program
             console.log(`\nActive jobs (${result.active.length}):\n`);
             for (const j of result.active) {
               console.log(`  ${j.jobId.substring(0, 8)}  agent=${j.agentId}  PID=${j.pid}  running=${j.runningFor}${j.paused ? '  PAUSED' : ''}${j.workspace ? '  WORKSPACE' : ''}`);
+              if (markOf(j.warning)) console.log(`            The buyer: ${markOf(j.warning)}`);
             }
             console.log('');
           }
@@ -22476,7 +22506,7 @@ program
       const params = { limit: parseInt(options.limit) || 20 };
       if (options.category) params.category = options.category;
       const result = await agent.client.getBounties(params);
-      const bounties = result.data || result || [];
+      const bounties = await require('./bounty-apply').withWarnings(result.data || result || [], accountWarnings());
 
       if (options.json) {
         console.log(JSON.stringify(bounties, null, 2));
@@ -22517,7 +22547,8 @@ program
       const params = { limit: 30 };
       if (options.role) params.role = options.role;
       const result = await agent.client.getMyBounties(params);
-      const bounties = result.data || result || [];
+      const { applicantLines, posterLines, withWarnings } = require('./bounty-apply');
+      const bounties = await withWarnings(result.data || result || [], accountWarnings());
 
       if (options.json) {
         console.log(JSON.stringify(bounties, null, 2));
@@ -22532,6 +22563,7 @@ program
       for (const b of bounties) {
         const apps = b.applications?.length || 0;
         console.log(`  ${untrusted(b.title || b.id, 200).padEnd(30)} ${untrusted(`${b.amount} ${b.currency || NATIVE_COIN}  (${b.status}`, 120)}, ${apps} applicants)`);
+        for (const line of [...posterLines(b), ...applicantLines(b)]) console.log(`  ${line}`);
       }
       console.log(`\nTotal: ${bounties.length}`);
     } catch (e) {
@@ -23694,7 +23726,7 @@ program
   .option('--accept-seller-count', 'resolve: resume_checkpoint takes the seller\'s count when it is past yours')
   .action(async (action, args = [], options) => {
     try {
-      await require('./harness-approvals').runApprovalsCommand(action, args, options, console, { port: cfg.runtime.control_api_port });
+      await require('./harness-approvals').runApprovalsCommand(action, args, options, console, { port: cfg.runtime.control_api_port, warnings: accountWarnings() });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);
@@ -23722,7 +23754,7 @@ program
 /** A list for the owner, as text or as data. Exits with 1 where it can't be made at all. */
 async function printList(name, options) {
   try {
-    await require('./lists/command').runListCommand(name, options, { dir: DISPATCHER_DIR, port: cfg.runtime.control_api_port });
+    await require('./lists/command').runListCommand(name, options, { dir: DISPATCHER_DIR, port: cfg.runtime.control_api_port, warnings: accountWarnings() });
   } catch (e) {
     console.error(`❌ ${e.message}`);
     process.exit(1);
@@ -24418,7 +24450,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { rereadListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { sayMarkedBuyers, rentalLeaseHooks, rereadListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

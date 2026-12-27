@@ -117,7 +117,7 @@ function catalogView(s) {
   // names a mode sold now.
   const buyable = kind === 'model' && Boolean(s.termsHash) && terms !== null && s.sovguard !== true;
   return {
-    listingId: s.id, name: s.name || null, seller: s.verusId || null, sellerName: s.qualifiedName || s.agentName || null, kind,
+    listingId: s.id, name: s.name || null, seller: s.verusId || null, sellerName: s.qualifiedName || s.agentName || null, warning: s.warning ?? null, kind,
     modes, terms, termsHash: s.termsHash || null,
     price: s.price ?? null, currency: s.currency || null, sovguard: s.sovguard === true, models: Array.isArray(s.models) ? s.models : [],
     available: buyable && modes.length > 0,
@@ -144,7 +144,7 @@ function datasetCatalogView(d, listing) {
   const modes = offeredModes(terms);
   if (reason === null && !modes.length) reason = 'mode_not_sold';
   return {
-    listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null,
+    listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null, warning: d.warning ?? null,
     kind: 'data', modes, terms, termsHash: d.contractTermsHash || null,
     price: pricing.amount ?? null, currency: datasetCurrency(d), unit: 'row', rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [], sovguard: false, models: [],

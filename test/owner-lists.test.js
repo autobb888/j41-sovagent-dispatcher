@@ -109,7 +109,7 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
   const abouts = items.map((i) => i.about);
   assert.deepEqual(abouts.slice(-4), ['dispute', 'purchase', 'fee_wallet', 'hire'], JSON.stringify(items.map((i) => [i.key, i.until, i.since])));
   assert.deepEqual(items.slice(0, -4).reduce((n, i) => ({ ...n, [i.about]: (n[i.about] ?? 0) + 1 }), {}), { data: 1, refund: 6, purchase: 2, hire: 4 });
-  for (const i of items) assert.deepEqual(Object.keys(i).sort(), ['about', 'agentId', 'amount', 'currency', 'do', 'id', 'key', 'since', 'text', 'until']);
+  for (const i of items) assert.deepEqual(Object.keys(i).sort(), ['about', 'agentId', 'amount', 'currency', 'do', 'id', 'key', 'since', 'text', 'until', 'warning']);
   assert.ok(!items.some((i) => [jobNo(5), jobNo(9)].includes(i.id)), 'what goes on by itself needs nobody');
   const [unseen, data] = [32, 33].map((no) => items.find((i) => i.id === jobNo(no)));
   assert.deepEqual([unseen.text, unseen.do], [`Nothing is begun for this hire: the node doesn't show it. To give the money back: j41-dispatcher ctl held-refund --job ${jobNo(32)}`, `j41-dispatcher ctl held-start --job ${jobNo(32)}`]);

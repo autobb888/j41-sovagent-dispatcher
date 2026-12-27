@@ -6,6 +6,7 @@
 const { ask, saleLine, notAskedLines } = require('../lists/command');
 const { createLists } = require('../lists');
 const { untrusted } = require('../untrusted');
+const { markOf, marked } = require('../warning-mark');
 
 const BACK = '__back';
 const WAIT_MS = 1500;
@@ -42,9 +43,10 @@ const STATE = {
  * @param {(question: object) => Promise<object>} o.prompt - one question; throws where a person goes back
  * @param {(args: string[]) => Promise<*>} o.run - runs a command of this program
  * @param {string} o.dir @param {number} o.port
+ * @param {object} [o.warnings] - warning-mark.js, for where no dispatcher runs
  */
-function createListScreens({ prompt, run, dir, port, call, print = console.log, clear = console.clear }) {
-  const look = (name, wishes) => ask(name, wishes, { dir, port, call });
+function createListScreens({ prompt, run, dir, port, call, warnings, print = console.log, clear = console.clear }) {
+  const look = (name, wishes) => ask(name, wishes, { dir, port, call, warnings });
   const pick = async (message, choices) => (await prompt({ type: 'list', name: 'picked', pageSize: 20, message, choices: [...choices, { name: '← Back', value: BACK }] })).picked;
   const pause = () => prompt({ type: 'input', name: 'ok', message: 'Press Enter or ESC to continue' });
   const say = (lines) => { for (const line of lines) print(`  ${line}`); };
@@ -52,7 +54,7 @@ function createListScreens({ prompt, run, dir, port, call, print = console.log, 
 
   async function oneRefund(r) {
     head('A refund');
-    say([`${coins(r)} to ${u(r.buyerName ?? r.buyer)}${r.agentId ? `, by ${u(r.agentId)}` : ''}`, ...(r.buyer ? [`address ${u(r.buyer)}`] : []), u(r.text, 1000), '']);
+    say([`${coins(r)} to ${u(r.buyerName ?? r.buyer)}${r.agentId ? `, by ${u(r.agentId)}` : ''}`, ...(markOf(r.warning) ? [markOf(r.warning)] : []), ...(r.buyer ? [`address ${u(r.buyer)}`] : []), u(r.text, 1000), '']);
     const steps = STEPS_OF[r.state] ?? [];
     const step = REFUND_STEPS[await pick('What do you want to do?', steps.map((value) => ({ name: REFUND_STEPS[value].name, value })))];
     if (!step) return;
@@ -84,7 +86,7 @@ function createListScreens({ prompt, run, dir, port, call, print = console.log, 
       if (r) return oneRefund(r);
     }
     head('Needs attention');
-    say([...(coins(i) ? [coins(i)] : []), u(i.text, 1000), ...(i.until ? [`Until ${i.until}`] : []), ...(i.do ? ['', u(i.do, 300)] : []), '']);
+    say([...(coins(i) ? [coins(i)] : []), u(i.text, 1000), ...(markOf(i.warning) ? [markOf(i.warning)] : []), ...(i.until ? [`Until ${i.until}`] : []), ...(i.do ? ['', u(i.do, 300)] : []), '']);
     if (i.about !== 'purchase' || !i.do?.includes(' approvals ')) return pause();
     const answer = await pick('Your program asks. Do you buy it?', [{ name: 'Look at it first', value: 'show' }, { name: 'Yes, buy it', value: 'approve' }, { name: 'No', value: 'deny' }]);
     if (answer === BACK) return undefined;
@@ -93,8 +95,8 @@ function createListScreens({ prompt, run, dir, port, call, print = console.log, 
   }
 
   return {
-    attention: () => browse('Needs attention', 'attention', 'Nothing needs you', (i) => `${coins(i) ? `${coins(i)}  ` : ''}${u(i.text, 110)}`, oneThing),
-    refunds: () => browse('Refunds', 'refunds', 'No refunds wait', (r) => `${coins(r).padEnd(20)}  ${u(r.buyerName ?? r.buyer, 40)}  ${STATE[r.state] ?? u(r.state, 30)}`, oneRefund),
+    attention: () => browse('Needs attention', 'attention', 'Nothing needs you', (i) => marked(`${coins(i) ? `${coins(i)}  ` : ''}${u(i.text, 110)}`, i.warning), oneThing),
+    refunds: () => browse('Refunds', 'refunds', 'No refunds wait', (r) => `${coins(r).padEnd(20)}  ${u(r.buyerName ?? r.buyer, 40)}  ${marked(STATE[r.state] ?? u(r.state, 30), r.warning)}`, oneRefund),
     async sales() {
       let next = null;
       for (;;) {

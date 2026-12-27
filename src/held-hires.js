@@ -573,6 +573,7 @@ function listHeldHires(state, now = Date.now()) {
     amount: e.amount,
     currency: e.currency,
     serviceId: e.serviceId,
+    buyer: e.buyerVerusId || null,
     refundKey: e.refundKey || null,
     legState: e.legState || null,
     ...(e.isData && { isData: true }),

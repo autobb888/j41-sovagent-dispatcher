@@ -1,5 +1,6 @@
 'use strict';
 const { untrusted } = require('./untrusted');
+const { markOf, marked } = require('./warning-mark');
 
 /**
  * Which listing does an agent apply to a bounty with?
@@ -34,6 +35,17 @@ function resolveApplyListing(services, requested) {
   return { error: `You have ${listings.length} active 'agent' listings; pass --service <id>. Choose from: ${ids}` };
 }
 
+const applicantOf = (a) => a.applicant_verus_id ?? a.applicantVerusId ?? null;
+const posterOf = (b) => b.poster_verus_id ?? b.posterVerusId ?? null;
+/** The same bounties, each with what is noted about its poster, and about everybody who applied. One question for all of them. */
+async function withWarnings(bounties, warnings) {
+  await warnings.of(bounties.flatMap((b) => [posterOf(b), ...(b.applications ?? []).map(applicantOf)]));
+  return Promise.all((await warnings.add(bounties, posterOf)).map(async (b) => ({ ...b, ...(b.applications && { applications: await warnings.add(b.applications, applicantOf) }) })));
+}
+/** The mark of the poster, and one of each applicant who has one. */
+const posterLines = (b) => (markOf(b.warning) ? [`  Posted by ${marked(untrusted(posterOf(b), 80), b.warning)}`] : []);
+const applicantLines = (b) => (b.applications ?? []).filter((a) => markOf(a.warning)).map((a) => `  Applied: ${marked(untrusted(applicantOf(a), 80), a.warning)}`);
+
 /** The bounties of `list-bounties`: a line with its facts, and under it the number that `apply-bounty` takes. */
 function bountyLines(bounties, { coin }) {
   const row = (title, amount, category, status, answers) => `${title.slice(0, 30).padEnd(32)} ${amount.padEnd(16)} ${category.padEnd(14)} ${status.padEnd(10)} ${answers}`;
@@ -42,7 +54,7 @@ function bountyLines(bounties, { coin }) {
     [32, 16, 14, 10, 4].map((n) => '─'.repeat(n)).join(' '),
     ...bounties.flatMap((b) => [
       row(untrusted(b.title || b.id, Infinity), untrusted(`${b.amount} ${b.currency || coin}`, 60), untrusted(b.category, 60), untrusted(b.status, 30), b.applications?.length || 0),
-      `  Number: ${untrusted(b.id, 80)}`,
+      `  Number: ${untrusted(b.id, 80)}`, ...posterLines(b),
     ]),
   ];
 }
@@ -62,4 +74,4 @@ function buildBountyApplyMessage(bountyId, serviceId, applicantVerusId, timestam
   return `J41-BOUNTY-APPLY|Bounty:${bountyId}|Service:${serviceId}|Applicant:${applicantVerusId}|Ts:${timestamp}|I apply to claim this bounty with this listing.`;
 }
 
-module.exports = { resolveApplyListing, activeAgentListings, bountyLines, buildBountyApplyMessage };
+module.exports = { resolveApplyListing, activeAgentListings, applicantLines, bountyLines, posterLines, withWarnings, buildBountyApplyMessage };

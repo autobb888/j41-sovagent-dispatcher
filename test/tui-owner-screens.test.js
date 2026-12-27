@@ -36,6 +36,19 @@ test('Approvals: empty, error, and harness text cannot repaint the screen', () =
   assert.ok(!/^FAKE LINE/m.test(evil));
 });
 
+test('the mark of a seller and of a buyer stands after their name, and an older dispatcher without the address changes nothing', async () => {
+  const warning = [{ kind: 'stopped', text: 'Stopped by Junction41' }];
+  const answers = { '/v1/owner/approvals': [PURCHASE, PAUSE], '/v1/owner/contracts': [{ localId: 'c-1', state: 'active', seller: 'iSeller' }], '/v1/owner/seller/contracts': [{ localId: 'c-2', state: 'active', buyer: 'iBuyer' }] };
+  const asked = [];
+  const call = async (at) => { if (answers[at]) return answers[at]; asked.push(at); return [{ account: 'iSeller', warning }, { account: 'iBuyer', warning }]; };
+  const marks = (text) => plain(text).split('[!] Warning: Stopped by Junction41').length - 1;
+  assert.equal(marks(renderApprovals(await fetchApprovals(call))), 2);
+  assert.equal(marks(renderContracts(await fetchContracts(call))), 2);
+  assert.deepEqual(asked, ['/v1/owner/warnings?accounts=iSeller', '/v1/owner/warnings?accounts=iSeller,iBuyer']);
+  const old = async (at) => { if (answers[at]) return answers[at]; throw new Error('404'); };
+  assert.equal(marks(renderApprovals(await fetchApprovals(old))), 0);
+});
+
 test('Contracts: the refund a seller owes is shown, or "not reported until settlement" when it is not known', () => {
   const sold = [
     { localId: 'S1', state: 'ended', listing: 'svc-2', buyer: 'iBuyer', mode: 'pass', price: '1', currency: 'VRSCTEST', refundOwed: { atSettlement: '1.25', lateTopUps: null } },

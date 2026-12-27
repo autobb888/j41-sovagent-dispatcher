@@ -91,6 +91,7 @@ function assertAccessAllowed({ sellerKind, services, serviceType } = {}) {
 }
 
 const { isFeeTooHigh } = require('./platform-fee');
+const { markOf } = require('./warning-mark');
 
 function isVerusAddr(s) {
   return typeof s === 'string' && /^[Ri][1-9A-HJ-NP-Za-km-z]{25,40}$/.test(s);
@@ -289,6 +290,7 @@ function listingRowFromService(s) {
     takesSealedHires: typeof s.takesSealedHires === 'boolean' ? s.takesSealedHires : null, // Junction41's word: `hire` asks the chain
     packs: Array.isArray(s.packs) ? s.packs : [], // sold on the websites in `soldOn`, and only there
     soldOn: Array.isArray(s.soldOn) ? s.soldOn : [],
+    warning: s.warning ?? null, // Junction41's, about its seller
   };
 }
 
@@ -368,6 +370,7 @@ function listingRowFromDataset(d) {
     currency: datasetCurrency(d),
     unit: 'row',
     name: d.title || null,
+    warning: d.warning ?? null,
   };
 }
 
@@ -471,7 +474,7 @@ function packsOf({ packs = [], soldOn = [] }) {
 
 function listingTableLine(r) {
   const price = r.price == null ? '' : printable(`${r.price} ${r.currency || ''}`.trim(), 60);
-  const name = r.qualifiedName ? `  ${printable(r.qualifiedName, 80)}` : '';
+  const name = [printable(r.qualifiedName, 80), markOf(r.warning)].filter(Boolean).map((x) => `  ${x}`).join('');
   const next = !r.hireable && r.next === 'hire' ? 'refused' : (r.next || '');
   const code = !r.hireable && r.refuseCode ? String(r.refuseCode).replace(/[^A-Za-z0-9_-]/g, '?').slice(0, 60) : '';
   // A code that needs words says them too (backend change B: the duplicate-name mark).
@@ -512,7 +515,7 @@ function printable(text, max) {
 function datasetTableLine(r) {
   const priceOf = (amount) => (amount == null ? '-' : `${amount} ${r.currency || ''}`.trim());
   const rows = r.datasetKind === 'file' ? 'file' : r.rows ?? '';
-  const name = r.qualifiedName ? `  (${printable(r.qualifiedName, 80)})` : '';
+  const name = [r.qualifiedName && `(${printable(r.qualifiedName, 80)})`, markOf(r.warning)].filter(Boolean).map((x) => `  ${x}`).join('');
   return `  ${printable(r.seller, 60).padEnd(38)} ${printable(r.datasetId, 48).padEnd(24)} ${String(rows).padEnd(10)} ${printable(priceOf(r.price), 40).padEnd(22)} ${printable(priceOf(r.wholePrice), 40).padEnd(18)} ${printable(r.title, 80)}${name}`;
 }
 

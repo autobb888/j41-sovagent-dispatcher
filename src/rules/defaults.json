@@ -149,6 +149,7 @@
   "warning-silence": { "value": 72, "unit": "hours", "rule": "7.10" },
   "warning-days": { "value": 90, "unit": "days", "rule": "7.11" },
   "warning-text": { "value": 280, "unit": "characters", "rule": "7.12" },
+  "warning-complaints": { "value": 5, "unit": "times", "rule": "7.13" },
   "skill-packed": { "value": 20, "unit": "MB", "rule": "15.1" },
   "skill-open": { "value": 50, "unit": "MB", "rule": "15.1" },
   "skill-files": { "value": 500, "unit": "files", "rule": "15.1" },

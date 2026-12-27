@@ -354,7 +354,7 @@ test('the event stream holds at most four streams per server: a fifth closes the
 const read = (f) => fs.readFileSync(path.join(WEB, f), 'utf8');
 
 test('the dashboard\'s files call only /v1/owner/*, GET /v1/jobs and GET /v1/status, through controlCall', () => {
-  const ALLOWED = [/^\/v1\/owner(?:\/[A-Za-z0-9_\-/:{}.$()]*)?$/, /^\/v1\/jobs$/, /^\/v1\/status$/];
+  const ALLOWED = [/^\/v1\/owner(?:\/[A-Za-z0-9_\-/:{}.$()]*)?$/, /^\/v1\/owner\/warnings\?accounts=[^/]*$/, /^\/v1\/jobs$/, /^\/v1\/status$/];
   const app = read('app.js').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   // every control call site: controlCall('METHOD', '<literal path or template>'
   const sites = [...app.matchAll(/controlCall\(\s*'([A-Z]+)'\s*,\s*([`'])([^`']*)\2/g)].map((m) => ({ method: m[1], path: m[3] }));
@@ -507,6 +507,40 @@ test('the simple panels (spend, capacity, harness buy list) render from fixtures
   const bl = app.toDom(fakeDoc(), app.renderBuylist('h1', many((i) => ({ id: `r${i}`, effect: 'allow', note: EVIL }), 500)));
   assert.ok(!tagsOf(bl).includes('img'));
   assert.ok(tagsOf(bl).includes('textarea'));
+});
+
+test('the mark of an account stands beside its name on the page: the accounts of a panel are asked about a hundred at a time, and no answer is no mark', async () => {
+  const warning = [{ kind: 'made_up', text: 'Something <b>new</b>' }];
+  const BAD = 'iBad';
+  const asked = [];
+  let isThere = true;
+  const contracts = Array.from({ length: 150 }, (_, i) => ({ ...FIXTURES.buyer(i), seller: i ? `iSeller${i}` : BAD }));
+  const data = {
+    '/v1/owner/approvals': [{ id: 'p', type: 'pause', reason: 'x', seller: { id: BAD }, choices: [] }, { id: 'q', type: 'purchase', asked: { mode: 'once', seller: BAD }, price: {}, warning }, { ...FIXTURES.approvals(1), asked: { seller: 'iGood' } }],
+    '/v1/owner/contracts': contracts, '/v1/owner/seller/contracts': [{ ...FIXTURES.seller(1), buyer: BAD }],
+    '/v1/jobs': { active: [{ ...FIXTURES.jobs(1), buyer: BAD }], sealed: [{ jobId: 's', stage: 'working', buyer: BAD }], queue: 0 },
+  };
+  const pg = fakePage({
+    stored: 'a'.repeat(64), fetch: async (p) => {
+      if (!p.startsWith('/v1/owner/warnings?accounts=')) return jsonRes(200, p === '/v1/jobs' ? data[p] : { data: data[p] ?? [] });
+      asked.push(p.split('=')[1].split(','));
+      return isThere ? jsonRes(200, { data: asked.at(-1).map((account) => ({ account, warning: account === BAD ? warning : null })) }) : jsonRes(404, { error: { message: 'no such route' } });
+    },
+  });
+  const c = app.boot(pg.doc, pg.win);
+  await c.ready;
+  const marks = async (panel) => { asked.length = 0; c.state.panel = panel; await c.load(false); return pg.els.root.textContent.split('[!] Warning: Something <b>new</b>').length - 1; };
+  assert.equal(await marks('approvals'), 2);
+  assert.deepEqual(asked, [[BAD, 'iGood']]);
+  assert.equal(await marks('contracts'), 2);
+  assert.deepEqual(asked.map((a) => a.length), [100, 50]);
+  assert.equal(await marks('jobs'), 2);
+  assert.match(pg.els.root.textContent, /The buyer: \[!\] Warning/);
+  isThere = false;
+  c.state.warnings = {};
+  assert.equal(await marks('contracts'), 0);
+  assert.match(pg.els.root.textContent, /iSeller1/);
+  c.stopEvents();
 });
 
 test('the live event buffer is bounded', () => {

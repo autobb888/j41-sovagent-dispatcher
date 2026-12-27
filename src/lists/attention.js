@@ -29,7 +29,8 @@ function agentIds(agentsDir) {
   }
 }
 
-const item = (about, id, more) => ({ key: `${about}:${id}`, about, agentId: null, id, since: null, until: null, amount: null, currency: null, isMoney: false, ...more });
+/** `who`: the other side, whose warning goes with the item. */
+const item = (about, id, more) => ({ key: `${about}:${id}`, about, agentId: null, id, since: null, until: null, amount: null, currency: null, isMoney: false, who: null, ...more });
 
 const WHY_OWNER = {
   not_enough_money: 'the wallet has too little', gate_refused: 'your spend limits refuse it', wrong_address: 'the address to pay isn\'t the seller\'s', payment_unknown: 'nobody can say whether a payment left',
@@ -69,7 +70,7 @@ function purchases({ dir, now, running }) {
   const book = running?.book?.() ?? createBook({ dir, now });
   const items = book.list().flatMap((p) => {
     const is = aboutPurchase(p, now);
-    return is ? [item('purchase', p.id, { agentId: p.buyerAgent ?? null, since: p.updatedAt, amount: p.offer?.total ?? null, currency: p.offer?.currency ?? null, ...is })] : [];
+    return is ? [item('purchase', p.id, { agentId: p.buyerAgent ?? null, since: p.updatedAt, amount: p.offer?.total ?? null, currency: p.offer?.currency ?? null, who: p.seller, ...is })] : [];
   });
   try { createRuleSpend({ dir }).today(''); } catch (e) { items.push(item('purchase', 'buylist-spend.json', { isMoney: true, text: e.message, do: null })); }
   for (const file of book.damaged()) {
@@ -81,7 +82,7 @@ function purchases({ dir, now, running }) {
 function refundsWaiting({ dir }) {
   const { items, notAsked } = refunds.collect({ dir });
   return {
-    items: items.filter((r) => r.isYours).map((r) => item('refund', r.key, { agentId: r.agentId, since: r.since, amount: r.amount, currency: r.currency, isMoney: true, text: `A refund${r.buyer ? ` to ${r.buyer}` : ''}. ${r.text}`, do: r.do })),
+    items: items.filter((r) => r.isYours).map((r) => item('refund', r.key, { agentId: r.agentId, since: r.since, amount: r.amount, currency: r.currency, who: r.who, isMoney: true, text: `A refund${r.buyer ? ` to ${r.buyer}` : ''}. ${r.text}`, do: r.do })),
     notAsked: notAsked.map(({ what, why }) => ({ what, why })),
   };
 }
@@ -96,7 +97,7 @@ function data({ agentsDir, now }) {
       const { damaged } = listPurchases(at);
       if (damaged.length) notAsked.push({ what: `data that ${id} bought`, why: `${damaged.length} file(s) can't be read: ${damaged[0]}` });
       for (const row of unopened(at)) {
-        items.push(item('data', row.jobId, { agentId: id, until: Number.isNaN(Date.parse(row.openBy)) ? null : row.openBy, amount: row.total ?? row.amount ?? null, currency: row.currency ?? null, isMoney: true, text: `The dataset ${said(row.datasetId, 60)}. ${row.how}`, do: row.next ?? null }));
+        items.push(item('data', row.jobId, { agentId: id, until: Number.isNaN(Date.parse(row.openBy)) ? null : row.openBy, amount: row.total ?? row.amount ?? null, currency: row.currency ?? null, who: row.seller ?? null, isMoney: true, text: `The dataset ${said(row.datasetId, 60)}. ${row.how}`, do: row.next ?? null }));
       }
     } catch (e) { notAsked.push({ what: `data that ${id} bought`, why: said(e.message) }); }
   }
@@ -137,7 +138,7 @@ function heldHires(list) {
   });
   return {
     items: list.map((h) => item('hire', h.jobId, {
-      agentId: h.agentId, since: h.since ?? h.heldSince ?? null, amount: (h.part?.price ?? h.amount) == null ? null : String(h.part?.price ?? h.amount), currency: h.currency ?? null, isMoney: h.paid === true, until: h.until ?? null,
+      who: h.buyer ?? null, agentId: h.agentId, since: h.since ?? h.heldSince ?? null, amount: (h.part?.price ?? h.amount) == null ? null : String(h.part?.price ?? h.amount), currency: h.currency ?? null, isMoney: h.paid === true, until: h.until ?? null,
       text: `This hire is held back${h.paid ? ', and it is paid' : ''}: ${said(h.reason ?? h.code, 300)}.`,
       do: h.sealed ? `j41-dispatcher sealed show ${h.jobId} --agent ${h.agentId}` : h.refundKey ? `j41-dispatcher refunds approve ${h.refundKey}` : `j41-dispatcher ctl held-dismiss --job ${h.jobId}`,
       ...(isPaymentHold(h) && payment(h)),
@@ -147,7 +148,7 @@ function heldHires(list) {
 
 const disputes = ({ items, notAsked }) => ({
   items: items.map((d) => item('dispute', d.jobId, {
-    agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, text: 'The buyer disputes this hire, and it waits for your answer.', do: `j41-dispatcher respond-dispute ${d.jobId} --agent ${d.agentId} --action refund|rework|rejected --message <text>`,
+    who: d.buyer ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, text: 'The buyer disputes this hire, and it waits for your answer.', do: `j41-dispatcher respond-dispute ${d.jobId} --agent ${d.agentId} --action refund|rework|rejected --message <text>`,
   })),
   notAsked,
 });
@@ -161,9 +162,10 @@ const order = (a, b) => (b.isMoney - a.isMoney) || byDate(a.until, b.until) || b
  * @param {string} [o.agentsDir]
  * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
  * @param {string} [o.whyNot] - why `running` is null
+ * @param {(rows: object[], whoOf: (row: object) => string|null) => Promise<object[]>} o.addWarnings - what is noted about the other side of each (warning-mark.js)
  * @returns {Promise<{items: object[], next: null, notAsked: {what: string, why: string}[]}>}
  */
-async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = null, whyNot = 'the dispatcher isn\'t running', now = Date.now }) {
+async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = null, whyNot = 'the dispatcher isn\'t running', addWarnings = async (rows) => rows, now = Date.now }) {
   const items = [];
   const notAsked = [];
   const o = { dir, agentsDir, now, running };
@@ -179,7 +181,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
       notAsked.push(...(is?.notAsked ?? []));
     } catch (e) { notAsked.push({ what, why: said(e.message, 300) }); }
   }
-  return { items: items.sort(order).map(({ isMoney, ...rest }) => rest), next: null, notAsked };
+  return { items: (await addWarnings(items.sort(order), (i) => i.who)).map(({ isMoney, who, ...rest }) => rest), next: null, notAsked };
 }
 
 module.exports = { collect, agentIds };

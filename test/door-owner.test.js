@@ -153,7 +153,7 @@ test('the owner\'s command, the terminal and the web page show what is bought, a
     return { is, text: out.join('\n') };
   };
   const { text } = await run(runApprovalsCommand, 'list');
-  for (const words of ['1.00000000 + fee 0.05000000 = 1.05000000 VRSCTEST, at most 2.00000000', 'ABOUT THIS SELLER: This seller owes a refund.', 'who can read it: No server of Junction41 can read this hire.', 'Translate this']) assert.ok(text.includes(words), `${words}\n${text}`);
+  for (const words of ['1.00000000 + fee 0.05000000 = 1.05000000 VRSCTEST, at most 2.00000000', '[!] Warning: This seller owes a refund.', 'who can read it: No server of Junction41 can read this hire.', 'Translate this']) assert.ok(text.includes(words), `${words}\n${text}`);
   const { data: approvals } = await x.owner('GET /v1/owner/approvals');
   assert.match(require('../src/tui/owner-screens').renderApprovals({ approvals }), /brain wants to buy work from/);
   const web = require('../src/web/app.js').renderApprovals(approvals);
@@ -168,6 +168,29 @@ test('the owner\'s command, the terminal and the web page show what is bought, a
   await x.until(async () => (await x.get(id)).jobId, () => 'it was never ordered');
   assert.match((await run(runPurchasesCommand, 'cancel', [id])).text, /over, owner_cancelled/);
   assert.match((await run(runPurchasesCommand, 'list')).text, /No purchase is open/);
+});
+
+test('what is noted about a seller stands in every answer as it is now, for the program and for the owner', async (t) => {
+  const { runPurchasesCommand } = require('../src/door/command');
+  const x = await createDoorScene(t, { rules: [], takesOrders: false });
+  x.listing = { warning: [{ kind: 'refund_open', text: 'It owes a refund.' }] };
+  const now = [{ kind: 'made_up', text: 'Junction41 stopped this account.' }];
+  const asked = [];
+  x.front = ({ at, url }) => { if (at !== 'GET /v1/warnings') return undefined; asked.push(url.searchParams.get('accounts')); return { status: 200, data: [{ account: x.SELLER, warning: now }] }; };
+  await x.open();
+  const p = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  assert.equal(p.state, 'pending_approval', 'it stops nothing');
+  const { data: list } = await x.call('GET /v1/harness/purchases');
+  const { data: [mine] } = await x.owner('GET /v1/owner/purchases');
+  assert.deepEqual([p.warning, list[0].warning, mine.warning, (await x.get(p.id)).warning], [now, now, now, now]);
+  const out = [];
+  await runPurchasesCommand('list', [], {}, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token });
+  await runApprovalsCommand('list', [], {}, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token, warnings: { of: async (all) => new Map(all.map((a) => [a, now])) } });
+  assert.equal(out.join('\n').split('[!] Warning: Junction41 stopped this account.').length, 3, out.join('\n'));
+  const at = `/v1/owner/warnings?accounts=${x.SELLER}`;
+  assert.deepEqual((await x.owner(`GET ${at}`)).data, [{ account: x.SELLER, warning: now }]);
+  assert.deepEqual((await x.call(`GET ${at}`)).status, 403);
+  assert.deepEqual(asked, [x.SELLER], 'one question for all of it');
 });
 
 test('once the order may be out, another price at Junction41 changes nothing: the hire that was ordered is the one that is paid', async (t) => {

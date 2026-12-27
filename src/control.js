@@ -346,6 +346,7 @@ function buildJobs(state) {
     jobs.push({
       jobId,
       agentId: active.agentId,
+      buyer: active.buyerVerusId ?? active.job?.buyerVerusId ?? null,
       pid: active.pid || null,
       startedAt: active.startedAt,
       runningFor: `${Math.floor((Date.now() - active.startedAt) / 60000)}m`,

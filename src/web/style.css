@@ -27,3 +27,4 @@ textarea { width: 100%; min-height: 220px; font-family: ui-monospace, monospace;
 .token { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .secret:empty { display: none; }
 .secret-box { margin: 8px 20px; padding: 10px 14px; border: 2px solid var(--accent); background: var(--card); border-radius: 6px; }
+.warn { color: var(--bad); }

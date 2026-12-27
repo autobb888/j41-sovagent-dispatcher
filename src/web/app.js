@@ -108,6 +108,21 @@
   const btn = (label, cls, data) => h('button', { type: 'button', class: cls, ...data }, label);
   const note = (t) => h('p', { class: 'note' }, t);
   const cell = (v) => h('td', null, fmt(v));
+  /** `[!] Warning: …`, as src/warning-mark.js says it, or null. */
+  const mark = (warning, before = '') => {
+    const texts = list(warning).map((w) => obj(w).text).filter((t) => typeof t === 'string' && t.trim());
+    return texts.length ? h('strong', { class: 'warn' }, `${before}[!] Warning: ${texts.map((t) => fmt(t, 500)).join('; ')}`) : null;
+  };
+  /** An account in a table, with its mark. `warnings`: account → what is noted about it. */
+  const accountCell = (account, warnings) => h('td', null, lines(fmt(account), mark(obj(warnings)[account])));
+  /** The accounts whose names a panel shows, and what is noted about them: at most a hundred in one question. */
+  const sellerOf = (e) => obj(e.asked).seller || obj(e.seller).id || e.seller;
+  const noted = (accounts, o) => { const asked = accounts.map(enc).join(); return controlCall('GET', `/v1/owner/warnings?accounts=${asked}`, undefined, o); };
+  const accountsOf = {
+    approvals: (d) => list(d.approvals).map(sellerOf),
+    contracts: (d) => [...list(d.contracts).map((c) => c.seller), ...list(d.sellerContracts).map((c) => c.buyer)],
+    jobs: (d) => Object.values(obj(d.jobs)).flatMap(list).map((x) => obj(x).buyer),
+  };
 
   /** A table of at most `limit` rows, newest-first order as given, with a show-more control when rows are hidden. */
   function table(panel, heads, rows, limit, empty) {
@@ -162,6 +177,7 @@
     btn('Deny', 'stop', { 'data-do': 'deny', 'data-id': id }),
     btn('Deny and add rule', 'stop', { 'data-do': 'deny-rule', 'data-id': id })));
   function renderApprovals(items, o = {}) {
+    const warned = obj(o.warnings);
     const rows = list(items).map((e) => {
       const id = e.id;
       if (e.type === 'payment') {
@@ -175,13 +191,13 @@
             }))));
       }
       if (e.type === 'notice') {
-        return h('tr', null, cell('not bought'), cell(e.id), h('td', null, lines(`${fmt(obj(e.harness).name || obj(e.harness).id)}: ${fmt(e.reason)}; seller ${fmt(e.seller)}`, fmt(e.text, 4000))), cell('nothing to decide'));
+        return h('tr', null, cell('not bought'), cell(e.id), h('td', null, lines(`${fmt(obj(e.harness).name || obj(e.harness).id)}: ${fmt(e.reason)}; seller ${fmt(e.seller)}`, mark(warned[e.seller]), fmt(e.text, 4000))), cell('nothing to decide'));
       }
       if (e.type === 'pause') {
         const sl = obj(e.seller);
         const d = e.dispute ? obj(e.dispute) : null;
         return h('tr', null, cell('paused'), cell(e.contractId || e.localId), h('td', null, lines(
-          `paused: ${fmt(e.reason)}; seller ${fmt(sl.id)}`,
+          `paused: ${fmt(e.reason)}; seller ${fmt(sl.id)}`, mark(warned[sl.id]),
           sellerLine(sl),
           e.buyerUnits !== undefined ? `your count ${fmt(e.buyerUnits)}, the seller's count ${fmt(e.sellerUnits)}` : null,
           d ? `dispute ${fmt(d.id)}: ${fmt(d.state)}${d.how ? ` (${fmt(d.how)})` : ''}` : null)),
@@ -194,7 +210,7 @@
       if (a.mode === 'once') { // through the local door: one purchase, and not a contract
         return h('tr', null, cell('purchase'), cell(id), h('td', null, lines(
           `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
-          ...list(e.warning).map((w) => `about this seller: ${fmt(obj(w).text, 500)}`),
+          mark(warned[a.seller] === undefined ? e.warning : warned[a.seller]),
           `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
           ...list(e.changes).map((line) => `changed since it was asked for: ${fmt(line, 500)}`),
           `spend today ${fmt(sp.today)}; after this ${fmt(sp.after)}; queued: ${fmt(e.queueReason)}`,
@@ -204,7 +220,7 @@
           `“Approve and add rule”: ${obj(e.rule).dataset ? `this dataset, ${fmt(e.rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${fmt(obj(e.rule).maxTotal)} ${fmt(p.currency, 20)} each and ${fmt(obj(e.rule).dailyCap)} a day${obj(e.rule).readable ? ', where Junction41 can read it' : ''}`)), decide(id));
       }
       return h('tr', null, cell('request'), cell(id), h('td', null, lines(
-        `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`,
+        `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`, mark(warned[a.seller]),
         e.warning ? `before you approve: ${fmt(e.warning, 4000)}` : null,
         `budget ${fmt(a.budget)} ${fmt(p.currency, 20)}; first payment ${fmt(p.firstPayment)} ${fmt(p.currency, 20)}`,
         `spend today ${fmt(sp.today)}; this request ${fmt(sp.thisRequest)}; after ${fmt(sp.after)}`,
@@ -284,7 +300,7 @@
     const brows = list(buyer).map((c) => {
       const id = c.localId || c.id;
       const credit = c.balance === null || c.balance === undefined ? '-' : `${fmt(c.balance)} ${c.currency || ''}${c.low ? ' (low)' : ''}`;
-      return h('tr', null, cell(id), cell(c.agentId), cell(c.seller), cell(listingOf(c)), h('td', null, fmt(`${c.paused ? `paused: ${fmt(c.paused.reason)}` : fmt(c.state)}${c.dispute ? `; dispute ${fmt(c.dispute.id)}: ${fmt(c.dispute.state)}` : ''}`), unconfirmedOf(c)), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
+      return h('tr', null, cell(id), cell(c.agentId), accountCell(c.seller, o.warnings), cell(listingOf(c)), h('td', null, fmt(`${c.paused ? `paused: ${fmt(c.paused.reason)}` : fmt(c.state)}${c.dispute ? `; dispute ${fmt(c.dispute.id)}: ${fmt(c.dispute.state)}` : ''}`), unconfirmedOf(c)), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`),
         cell(`credit ${credit}; paid in ${fmt(c.deposits)}${unreportedOf(c)}`), cell(show.uptime(c.uptime)), cell(show.sovguard(c.sovguard)), cell(`${show.settlement(c.settlement)}${c.outcome ? `; outcome ${fmt(c.outcome)}${c.outcomeReason ? ` (${fmt(c.outcomeReason)})` : ''}` : ''}`), cell(show.refundOwed(c.refundOwed)),
         h('td', null, h('div', { class: 'actions' },
           btn('End', 'stop', { 'data-do': 'end', 'data-id': id }),
@@ -293,7 +309,7 @@
           c.paused ? (pauses[id] || pauses[c.id] ? resolveButtons(id, pauses[id] || pauses[c.id], labels[id] || labels[c.id]) : h('span', { class: 'note' }, 'resolve this pause in Approvals')) : null,
           c.dispute && c.dispute.state === 'open' ? btn('Withdraw dispute', '', { 'data-do': 'withdraw-dispute', 'data-id': id }) : null)));
     });
-    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), cell(c.buyer), cell(listingOf(c)), h('td', null, fmt(c.state), unconfirmedOf(c)), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement)), cell(show.refundOwed(c.refundOwed))));
+    const srows = list(seller).map((c) => h('tr', null, cell(c.localId || c.id), cell(c.agentId), accountCell(c.buyer, o.warnings), cell(listingOf(c)), h('td', null, fmt(c.state), unconfirmedOf(c)), cell(`${fmt(c.mode)} ${c.term === null || c.term === undefined ? '' : `x${fmt(c.term)}`}`), cell(c.price ? `${fmt(c.price)} ${c.currency || ''}` : '-'), cell(c.credited), cell(show.sovguard(c.sovguard)), cell(show.settlement(c.settlement)), cell(show.refundOwed(c.refundOwed))));
     const drows = list(disputes).map((d) => h('tr', null, cell(d.disputeId), cell(d.agentId), cell(d.contractId),
       cell(`buyer counts ${fmt(d.buyerUnits)}, you count ${fmt(d.sellerUnits)}`), cell(d.deadlineAt ? `${fmt(d.deadlineAt)}; ${timeLeft(d.deadlineAt, now)}` : timeLeft(null, now)),
       h('td', null, h('div', { class: 'actions' }, btn('Accept', 'go', { 'data-do': 'answer-accept', 'data-id': d.contractId }), btn('Reject', 'stop', { 'data-do': 'answer-reject', 'data-id': d.contractId })))));
@@ -351,9 +367,10 @@
 
   function renderJobs(jobsResp, status, o = {}) {
     const j = obj(jobsResp);
-    const rows = list(j.active).map((x) => h('tr', null, cell(x.jobId), cell(x.agentId), cell(x.runningFor), cell(x.paused ? 'paused' : 'running'), cell(x.tokens)));
+    const jobCell = (x) => h('td', null, lines(fmt(x.jobId), mark(obj(o.warnings)[x.buyer], 'The buyer: ')));
+    const rows = list(j.active).map((x) => h('tr', null, jobCell(x), cell(x.agentId), cell(x.runningFor), cell(x.paused ? 'paused' : 'running'), cell(x.tokens)));
     const st = statusLines(status).map(([label, v]) => h('tr', null, h('th', null, label), cell(v)));
-    const sealed = list(j.sealed).filter((x) => x.stage !== 'over').map((x) => h('tr', null, cell(x.jobId), cell(x.agentId), cell(x.stands), cell(`${fmt(x.amount)} ${fmt(x.currency)}`), cell(x.orderedAt), cell(x.readBy), cell(x.sentence || '-')));
+    const sealed = list(j.sealed).filter((x) => x.stage !== 'over').map((x) => h('tr', null, jobCell(x), cell(x.agentId), cell(x.stands), cell(`${fmt(x.amount)} ${fmt(x.currency)}`), cell(x.orderedAt), cell(x.readBy), cell(x.sentence || '-')));
     return h('section', null, h('h2', null, 'Jobs'),
       h('p', null, `Queued: ${fmt(j.queue)}`),
       table('jobs', ['Job', 'Sovagent', 'Running for', 'State', 'Tokens'], rows, o.limit, 'No job is running.'),
@@ -422,7 +439,7 @@
     const notice = $('notice');
     const secretEl = $('secret');
     const nav = $('nav');
-    const S = { panel: 'approvals', data: {}, limits: {}, events: [], buylist: null, stream: null, lastEventId: null };
+    const S = { panel: 'approvals', data: {}, warnings: {}, limits: {}, events: [], buylist: null, stream: null, lastEventId: null };
     const say = (text, bad) => { notice.textContent = text || ''; notice.className = bad ? 'notice err' : 'notice'; };
     const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); };
     const store = win.sessionStorage;
@@ -461,11 +478,11 @@
     function view() {
       const d = S.data;
       switch (S.panel) {
-        case 'approvals': return renderApprovals(d.approvals, { limit: lim('approvals') });
+        case 'approvals': return renderApprovals(d.approvals, { limit: lim('approvals'), warnings: S.warnings });
         case 'harnesses': return h('div', null, renderHarnesses(d.harnesses, { limit: lim('harnesses') }), S.buylist ? renderBuylist(S.buylist.id, S.buylist.rules) : null);
-        case 'contracts': return renderContracts(d.contracts, d.sellerContracts, d.sellerDisputes, { pauses: pauseChoices(d.approvals), pauseLabels: pauseLabels(d.approvals), limits: { buyer: lim('buyer'), seller: lim('seller'), disputes: lim('disputes') } });
+        case 'contracts': return renderContracts(d.contracts, d.sellerContracts, d.sellerDisputes, { pauses: pauseChoices(d.approvals), pauseLabels: pauseLabels(d.approvals), warnings: S.warnings, limits: { buyer: lim('buyer'), seller: lim('seller'), disputes: lim('disputes') } });
         case 'spend': return renderSpend(d.spend, { limits: { daily: lim('daily'), spend: lim('spend') } });
-        case 'jobs': return renderJobs(d.jobs, d.status, { limit: lim('jobs') });
+        case 'jobs': return renderJobs(d.jobs, d.status, { limit: lim('jobs'), warnings: S.warnings });
         case 'capacity': return renderCapacity(d.capacity, { limits: { pools: lim('pools'), slots: lim('slots') } });
         default: return renderEvents(S.events, { limit: lim('events') });
       }
@@ -489,6 +506,13 @@
     const WANT = {
       approvals: ['approvals'], harnesses: ['harnesses'], contracts: ['contracts', 'sellerContracts', 'sellerDisputes', 'approvals'], spend: ['spend'], jobs: ['jobs', 'status'], capacity: ['capacity'], events: [],
     };
+    /** What is noted about the accounts on the open panel. Without an answer there is no mark. */
+    async function loadWarnings(background) {
+      const accounts = [...new Set((accountsOf[S.panel] || (() => []))(S.data).filter((a) => typeof a === 'string' && a))];
+      for (let i = 0; i < accounts.length; i += 100) {
+        try { for (const { account, warning } of list(await noted(accounts.slice(i, i + 100), { background }))) S.warnings[account] = warning; } catch (e) { if (e.signedOut) throw e; return; }
+      }
+    }
     /**
      * Read the open panel. A background refresh never writes to the notice or the secret, and never repaints a panel
      * whose form holds typed values (or an open buy list): the data is kept and shows at the next repaint.
@@ -496,6 +520,7 @@
     async function load(background = false) {
       try {
         await Promise.all(WANT[S.panel].map(async (k) => { S.data[k] = await loaders[k]({ background }); }));
+        await loadWarnings(background);
       } catch (e) {
         if (e.signedOut) { stopEvents(); say(signedOutText, true); } else if (!background) say(e.message, true);
       }
@@ -616,7 +641,7 @@
       try { await actions.signOut(); } catch { /* already gone */ }
       try { store.removeItem(TOKEN_KEY); } catch { /* none */ }
       stopEvents();
-      S.data = {}; S.events = []; S.lastEventId = null; S.buylist = null;
+      S.data = {}; S.warnings = {}; S.events = []; S.lastEventId = null; S.buylist = null;
       showSecret(null);
       clear(rootEl);
       paintNav();

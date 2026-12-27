@@ -33,7 +33,7 @@ async function warningsOf(client) {
     throw e;
   }
   if (!Array.isArray(rows)) throw refuse('WARNINGS_UNREAD', 'Junction41\'s answer about the warnings can\'t be read. Try again in a moment.');
-  return rows.filter((w) => w && typeof w.id === 'string');
+  return rows.filter((w) => w && (typeof w.id === 'string' || w.id === null)); // one about the account as a whole has no number
 }
 
 const dayOf = (at) => (Number.isNaN(Date.parse(at)) ? 'on a day that Junction41 doesn\'t say' : new Date(at).toISOString().slice(0, 10));
@@ -45,6 +45,7 @@ function warningLines(sovagent, rows, coin) {
     `${rows.length === 1 ? '1 warning' : `${rows.length} warnings`} about ${sovagent}. Beside its listings buyers read how many buyers each happened to, never which hire it was.`,
   ];
   for (const w of rows) {
+    if (w.id === null) { lines.push('', `${dayOf(w.notedAt)}  ${untrusted(w.what, 200)}`, `  ${untrusted(w.goesWhen, 500)}`); continue; }
     lines.push('', `${untrusted(w.id, 60)}  ${dayOf(w.notedAt)}  ${untrusted(w.what, 200)}`);
     if (w.jobId) lines.push(`  Hire:  ${untrusted(w.jobId, 60)}`);
     if (w.orderCode) lines.push(`  Order: ${untrusted(w.orderCode, 60)}`);

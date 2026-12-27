@@ -1,6 +1,7 @@
 'use strict';
 
 const { sealedLines } = require('../sealed-hires/show');
+const { markOf } = require('../warning-mark');
 
 const DIM = '\x1b[2m', GREEN = '\x1b[32m', YELLOW = '\x1b[33m', RED = '\x1b[31m', RESET = '\x1b[0m';
 
@@ -45,6 +46,7 @@ function renderActiveJobs(data) {
       const ws = j.workspace ? ' [WS]' : '';
       const mem = memByJob[short] != null ? `  ${memByJob[short]}MB` : '';
       lines.push(`  ${DIM}[${i + 1}]${RESET} ${pad(short, 8)}  ${pad(j.agentId, 11)}  ${pad(j.runningFor, 6)}  ${pad(tok, 8)}  ${state}${ws}${mem}`);
+      if (markOf(j.warning)) lines.push(`       The buyer: ${markOf(j.warning)}`);
     });
   }
 

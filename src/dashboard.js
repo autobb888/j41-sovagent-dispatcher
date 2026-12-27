@@ -32,6 +32,7 @@ const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { hasNewNames, holdsOne, labelOf, namesOf } = require('./key-names');
 const { marked, untrusted, untrustedField } = require('./untrusted.js');
+const { markOf, warningsAt } = require('./warning-mark');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 const { SOVGUARD_QUESTION } = require('./profile-services');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
@@ -50,6 +51,7 @@ const {
   identitiesEqual,
   KIND_BLURB,
 } = require('./listing-kind.js');
+const { withWarnings } = require('./bounty-apply');
 const { descriptionHasEphemeralUrl, isDataListing } = require('./listing-description.js');
 const {
   providerBoundToAgent,
@@ -69,6 +71,10 @@ const {
   formatDoctorTable,
 } = require('./doctor.js');
 function loadCfg() { return loadDispatcherConfig(); }
+/** What is noted about an account, for the mark after its name. */
+const accountWarnings = () => warningsAt(loadCfg().platform.api_url);
+/** The mark as an end of a line, or nothing. */
+const markEnd = (warning) => (markOf(warning) ? `  ${markOf(warning)}` : '');
 // Signing and keys.json in one place (src/signer): public facts come from it, and it alone writes the file.
 const door = (() => {
   const config = loadCfg();
@@ -826,7 +832,7 @@ async function jobsScreen(inquirer, keys, agentId) {
     try { result = await agent.client.getMyJobs({ role: 'seller' }); } finally { agent.stop(); }
     require('./seller-notices').createNotices({ log: (line) => console.log(`  ${line}\n`) }).heard({ id: agentId }, result.meta);
 
-    const jobs = (result.data || []).slice(0, 15);
+    const jobs = await accountWarnings().add((result.data || []).slice(0, 15), (j) => j.buyerVerusId);
     if (jobs.length === 0) {
       console.log('  (no jobs)\n');
     } else {
@@ -835,6 +841,7 @@ async function jobsScreen(inquirer, keys, agentId) {
       for (const j of jobs) {
         const created = j.timestamps?.created ? new Date(j.timestamps.created).toISOString().substring(0, 16) : '?';
         console.log(`  ${j.id.substring(0, 8).padEnd(10)} ${untrusted(j.status || '?', 20).padEnd(12)} ${untrusted(`${j.amount} ${j.currency || ''}`, 40).padEnd(12)} ${created.padEnd(22)} ${sealedNote(j) || untrusted(j.description, 40)}`);
+        if (markOf(j.warning)) console.log(`  ${''.padEnd(10)} The buyer: ${markOf(j.warning)}`);
       }
       console.log(`\n  Total: ${result.data?.length || jobs.length} jobs`);
       if (jobs.some((j) => j.sealed)) console.log(`  A sealed job is read only here: j41-dispatcher sealed show <job> --agent ${agentId}`);
@@ -2398,7 +2405,7 @@ async function hireScreen(inquirer) {
       console.log('  Print-argv only — no ECDH in TUI.\n');
       for (const r of result.rows) {
         const seller = untrusted(r.qualifiedName || r.seller, 80);
-        console.log(`    ${seller}  ${untrusted(r.serviceId, 60)}`);
+        console.log(`    ${seller}${markEnd(r.warning)}  ${untrusted(r.serviceId, 60)}`);
         console.log(`    Access:  j41-dispatcher access ${buyerId} ${seller}`);
         console.log(`    Chat:    j41-dispatcher chat ${buyerId} ${seller} --job <job-id> --message "..."`);
       }
@@ -2417,7 +2424,7 @@ async function hireScreen(inquirer) {
       message: 'Hire:',
       choices: [
         ...hireRows.map((r, i) => ({
-          name: `  ${untrusted(r.qualifiedName || r.seller, 28).padEnd(28)} ${untrusted(r.serviceType, 20).padEnd(12)} ${untrusted(`${r.price} ${r.currency || ''}`, 40)}`,
+          name: `  ${untrusted(r.qualifiedName || r.seller, 28).padEnd(28)} ${untrusted(r.serviceType, 20).padEnd(12)} ${untrusted(`${r.price} ${r.currency || ''}`, 40)}${markEnd(r.warning)}`,
           value: String(i),
         })),
         new inquirer.Separator(),
@@ -2465,7 +2472,7 @@ async function hireScreen(inquirer) {
 
   const kind = listing.kind || listing.listingKind || 'agent';
   const sellerName = listing.qualifiedName || listing.name || sellerId;
-  console.log(`\n  Seller kind: ${untrusted(kind, 20)}  ${untrusted(sellerName, 80)}`);
+  console.log(`\n  Seller kind: ${untrusted(kind, 20)}  ${untrusted(sellerName, 80)}${markEnd(listing.warning)}`);
   if (kind === 'data') {
     console.log('  Data isn\'t bought on this screen. What this seller has on sale: j41-dispatcher listings --kind data');
     console.log(`  ${buyData(sellerId)}`);
@@ -2723,7 +2730,7 @@ async function walletScreen(inquirer) {
 function listScreens(inquirer) {
   const { createListScreens } = require('./tui/list-screens');
   return createListScreens({
-    prompt: (question) => promptWithEsc(inquirer, [question]), run: runDispatcherCli, dir: DISPATCHER_DIR, port: loadCfg().runtime.control_api_port,
+    prompt: (question) => promptWithEsc(inquirer, [question]), run: runDispatcherCli, dir: DISPATCHER_DIR, port: loadCfg().runtime.control_api_port, warnings: accountWarnings(),
   });
 }
 
@@ -3506,7 +3513,7 @@ async function browseBountiesScreen(inquirer) {
     const agent = await createAgent(agents[0]);
     try {
       const result = await agent.client.getBounties({ limit: 20 });
-      bounties = result.data || result || [];
+      bounties = await withWarnings(result.data || result || [], accountWarnings());
     } finally { agent.stop(); }
   } catch (e) {
     console.log(`  Error fetching bounties: ${e.message}\n`);
@@ -3524,7 +3531,7 @@ async function browseBountiesScreen(inquirer) {
     const apps = b.applications?.length || 0;
     const amt = untrusted(`${b.amount} ${b.currency || 'VRSC'}`, 40);
     return {
-      name: `  ${(untrusted(b.title, 200) || untrusted(b.description, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${untrusted(b.category, 40).padEnd(14)} ${apps} applicants`,
+      name: `  ${(untrusted(b.title, 200) || untrusted(b.description, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${untrusted(b.category, 40).padEnd(14)} ${apps} applicants${markEnd(b.warning)}`,
       value: b.id,
     };
   });
@@ -3629,7 +3636,7 @@ async function myBountiesScreen(inquirer) {
         agent.client.getMyBounties({ role: 'applicant', limit: 20 }).catch(() => ({ data: [] })),
       ]);
       posted = postedRes.data || postedRes || [];
-      applied = appliedRes.data || appliedRes || [];
+      applied = await withWarnings(appliedRes.data || appliedRes || [], accountWarnings());
     } finally { agent.stop(); }
   } catch (e) {
     console.log(`  Error: ${e.message}\n`);
@@ -3655,7 +3662,7 @@ async function myBountiesScreen(inquirer) {
   if (applied.length > 0) {
     choices.push(new inquirer.Separator('  ── Applied to ──'));
     for (const b of applied) {
-      choices.push({ name: `  ${ofBounty(b)}  (${b.status})`, value: b.id });
+      choices.push({ name: `  ${ofBounty(b)}  (${b.status})${markEnd(b.warning)}`, value: b.id });
     }
   }
   choices.push(new inquirer.Separator());
@@ -3677,6 +3684,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     try {
       bounty = await agent.client.getBounty(bountyId);
       if (bounty.data) bounty = bounty.data;
+      [bounty] = await withWarnings([bounty], accountWarnings());
     } finally { agent.stop(); }
   } catch (e) {
     console.log(`  Error: ${e.message}\n`);
@@ -3688,7 +3696,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   console.log(`  Amount:      ${untrusted(`${bounty.amount} ${bounty.currency || NATIVE_COIN}`, 60)}`);
   console.log(`  Status:      ${bounty.status}`);
   console.log(`  Category:    ${untrusted(bounty.category, 60) || '(none)'}`);
-  console.log(`  Posted by:   ${untrusted(bounty.poster_verus_id || bounty.posterVerusId || '?', 80)}`);
+  console.log(`  Posted by:   ${untrusted(bounty.poster_verus_id || bounty.posterVerusId || '?', 80)}${markEnd(bounty.warning)}`);
   console.log(`  Max winners: ${bounty.max_claimants || bounty.maxClaimants || 1}`);
   if (bounty.application_deadline || bounty.applicationDeadline) {
     console.log(`  Deadline:    ${untrusted(bounty.application_deadline || bounty.applicationDeadline, 40)}`);
@@ -3703,7 +3711,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     console.log(`\n  ── Applicants (${applications.length}) ──`);
     for (const app of applications) {
       const selected = app.selected ? ' ✅' : '';
-      console.log(`  • ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)}${selected}`);
+      console.log(`  • ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)}${selected}${markEnd(app.warning)}`);
       if (app.message) console.log(`    "${untrusted(app.message, 60)}"`);
     }
   }
@@ -3731,7 +3739,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     // Carry BOTH ids: the row id goes in the request body, the applicant's VerusID
     // is what the award signature must bind (see src/bounty-award.js).
     const appChoices = applications.map(app => ({
-      name: `  ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)} — ${untrusted(app.message, 50)}`,
+      name: `  ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)}${markEnd(app.warning)} — ${untrusted(app.message, 50)}`,
       value: { id: app.id, verusId: app.applicant_verus_id || app.applicantVerusId },
     }));
 
@@ -4325,7 +4333,8 @@ async function main() {
               sendCommand({ action: 'jobs' }),
               sendCommand({ action: 'resources' }).catch(() => null),
             ]);
-            return { jobs, resources };
+            const [active, sealed] = [await accountWarnings().add(jobs?.active ?? [], (j) => j.buyer), await accountWarnings().add(jobs?.sealed ?? [], (h) => h.buyer)];
+            return { jobs: jobs && { ...jobs, active, sealed }, resources };
           },
         });
         break;

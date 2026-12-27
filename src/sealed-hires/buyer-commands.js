@@ -12,6 +12,7 @@ const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
 const { readersLine, whoReads } = require('../who-can-read');
+const { markOf } = require('../warning-mark');
 const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { listedLine, waitingLine } = require('./sovguard-command');
@@ -33,8 +34,9 @@ const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByListing, isY
  * @param {object} o.buyer - buyer.js
  * @param {string} o.agentId - as the commands name this sovagent
  * @param {(line: string) => void} o.say - silent for a program
+ * @param {object} [o.warnings] - what is noted about the seller (warning-mark.js)
  */
-function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
+function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
   const { showEntry } = createEntries('buyer', say);
   /** A step that is written down and hasn't got there: the same command again goes on with it, and so does a running dispatcher. */
   function done(is) {
@@ -93,13 +95,15 @@ function createBuyerCommands({ buyer, agentId, say, now = Date.now, sleep = (ms)
         if (reply || now() >= until) break;
         await sleep(EVERY_MS);
       }
+      const warning = warnings ? await warnings.one(hire.facts().to) : null;
+      if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
       sayState(state);
       messages.forEach(showEntry);
       const theirs = messages.filter((e) => e.by === 'seller').flatMap((e) => e.files ?? []);
       const saved = out === undefined ? null : await saveFiles(hire, theirs, out);
       for (const f of saved ?? []) savedLines(f, hire.jobId).forEach(say);
       return result(hire, 'JOB_CHAT', {
-        status: state.status, sent: last && { no: from, hash: last.hash }, ...(unpaid ? { filesWait: 'HIRE_NOT_PAID' } : {}), messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state,
+        status: state.status, sent: last && { no: from, hash: last.hash }, ...(unpaid ? { filesWait: 'HIRE_NOT_PAID' } : {}), messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state, warning,
         ...(saved ? { saved } : {}), ...(wait ? { sellerReply: reply && { no: reply.no, content: reply.text ?? null }, timedOut: !reply } : {}),
       });
     },

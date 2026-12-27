@@ -70,7 +70,7 @@ const isoOf = (at) => (Number.isFinite(new Date(at ?? NaN).getTime()) ? new Date
 function itemOf(key, state, more, about) {
   return {
     key, jobId: more.jobId ?? null, agentId: more.agentId ?? null, state, amount: more.amount == null ? null : String(more.amount), currency: more.currency ?? null,
-    buyer: more.buyer ? said(more.buyer, 60) : null, buyerName: more.buyerName ? said(more.buyerName, 40) : null, since: isoOf(more.since), txid: TXID.test(more.txid ?? '') ? more.txid : null, ...stepOf(state, key, about),
+    buyer: more.buyer ? said(more.buyer, 60) : null, buyerName: more.buyerName ? said(more.buyerName, 40) : null, who: more.who ?? more.buyer ?? null, since: isoOf(more.since), txid: TXID.test(more.txid ?? '') ? more.txid : null, ...stepOf(state, key, about),
   };
 }
 
@@ -95,7 +95,7 @@ function collect({ dir, all = false }) {
   for (const e of visible) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
     items.push(itemOf(e.jobId, marker ? 'blocked' : e.held ? 'held' : e.status ?? 'unknown', {
-      jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, since: e.enqueuedAt, txid: marker?.txid ?? e.refundTxid,
+      jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: marker?.txid ?? e.refundTxid,
     }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: marker?.txid }));
   }
   for (const key of markersWithout(dir, isBlocked)) {

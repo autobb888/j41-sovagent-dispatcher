@@ -5,6 +5,7 @@
  */
 const { marked, untrusted, untrustedLines } = require('../untrusted');
 const { SENTENCES } = require('./errors');
+const { markOf } = require('../warning-mark');
 
 const STAGES = {
   taken: 'taken, not paid yet', queued: 'paid, waits for a free place', working: 'in work', over: 'over', failed: 'failed: no worker brought the work', lost: 'its keys are lost',
@@ -39,6 +40,7 @@ function hireLines(h) {
   const isHeld = h.stage === null && h.code;
   return [
     `  ${untrusted(h.jobId, 60)}  agent=${untrusted(h.agentId, 60)}  sealed  ${standsAt(h)}  ${money}${times.length ? `  ${times.join(', ')}` : ''}  (${readBy(h.sovguard)})`,
+    ...(markOf(h.warning) ? [`      The buyer: ${markOf(h.warning)}`] : []),
     ...(h.code ? [`      ${h.code}: ${h.sentence}`] : []),
     ...(isHeld ? [`      Read it: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --agent ${untrusted(h.agentId, 60)}`] : []),
     ...heldLines(h),

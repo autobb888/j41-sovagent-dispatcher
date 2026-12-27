@@ -81,6 +81,15 @@ test('the list says what happened, what makes it go, and the command for each th
   assert.match(W.warningLines('agent-1', [], 'VRSCTEST')[0], /Nothing is noted about agent-1/);
 });
 
+test('one about the account as a whole has no number: it says what it is and when it goes, and no command that needs a number', async () => {
+  const whole = warning({ id: null, kind: 'stopped', jobId: null, what: 'Junction41 stopped this account', goesWhen: 'It goes when Junction41 lets it go on.', payBack: null });
+  const rows = await W.warningsOf({ request: async () => ({ data: [whole, warning(), { what: 'no id' }] }) });
+  assert.deepEqual(rows, [whole, warning()]);
+  const said = W.warningLines('agent-1', [whole], 'VRSCTEST').join('\n');
+  assert.match(said, /2026-12-20 {2}Junction41 stopped this account\n {2}It goes when Junction41 lets it go on\.$/);
+  assert.doesNotMatch(said, /null|warnings (?:pay|answer)/);
+});
+
 test('a Junction41 that has no warnings yet is named, and nothing is made up', async () => {
   const old = { request: async () => { throw Object.assign(new Error('Route GET:/v1/me/warnings not found'), { statusCode: 404, code: 'NOT_FOUND' }); } };
   await assert.rejects(W.warningsOf(old), { code: 'WARNINGS_NOT_THERE' });

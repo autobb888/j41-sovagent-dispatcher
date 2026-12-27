@@ -129,6 +129,16 @@ test('what Junction41 says of a listing is another seller\'s, or its text isn\'t
   }
 });
 
+test('accept-job: what is noted about the buyer is said before their hire is taken, and stops nothing', async (t) => {
+  const { x, j, said, does } = await scene(t);
+  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, ...HIRE);
+  j.front = async ({ at, url }) => (at === 'GET /v1/warnings' ? { status: 200, data: [{ account: url.searchParams.get('accounts'), warning: [{ kind: 'stopped', text: 'Stopped by Junction41' }] }] } : undefined);
+  const { stdout } = await said('accept-job', 'shop', jobId);
+  assert.match(stdout, /The buyer: \[!\] Warning: Stopped by Junction41\n[^]*accepted/);
+  assert.equal(j.jobs.get(jobId).status, 'accepted');
+  assert.ok(x.hits.includes('GET /v1/warnings'));
+});
+
 test('rework-accept signs for no more than it showed', async (t) => {
   const { x, j, said, does } = await scene(t);
   const { jobId } = await does('HIRED', 'hire', 'one', SELLER, ...HIRE);
@@ -154,7 +164,7 @@ test('a seller who has moved: the buyer reads the warning and the terms before t
   moves(s, OFFER);
   j.warning = WARNING;
   const no = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['no'] });
-  assert.match(no.stdout, /⚠️ {2}2 buyers paid and got nothing, the last on 1 December\.\n +The seller says: My server was away\.\n +What holds for this hire:\n +Money back: at least 50% if you are right[^\n]*\n[\s\S]*send the work back 2 times without paying more\.\n/);
+  assert.match(no.stdout, /\[!\] Warning: 2 buyers paid and got nothing, the last on 1 December\.\n +The seller says: My server was away\.\n +What holds for this hire:\n +Money back: at least 50% if you are right[^\n]*\n[\s\S]*send the work back 2 times without paying more\.\n/);
   assert.ok(no.stdout.indexOf('What holds') < no.stdout.indexOf('Amount:'), no.stdout);
   assert.equal(j.jobs.size, 0);
   const job = await wholeHire(s);

@@ -11,6 +11,7 @@ const { listingPriceIn } = require('../listing-price');
 const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
 const { readersOfPurchase, sovguardOf } = require('./terms');
+const { nowOr } = require('../warning-mark');
 
 const WAIT_MAX_S = doorNumber('wait');
 const PAGE = doorNumber('page');
@@ -53,8 +54,8 @@ function nextOfData(p) {
   return p.files.length && p.offer.rows !== null && !p.isFile ? [...all, 'rows'] : all;
 }
 
-/** A purchase for its program. */
-function view(p, files) {
+/** A purchase for its program. `warning`: what is noted about its seller. */
+function view(p, files, warning) {
   const o = p.offer ?? {};
   const isData = p.kind === 'data';
   return {
@@ -62,7 +63,7 @@ function view(p, files) {
     ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
     state: p.state, reason: p.reason ?? null, cause: p.cause ?? null, version: p.version, jobId: p.jobId, next: isData ? nextOfData(p) : nextOf(p),
     price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
-    terms: o.terms ?? null, warning: o.warning ?? null, ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
+    terms: o.terms ?? null, warning: warning ?? null, ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
     files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
   };
@@ -122,10 +123,18 @@ function purchaseOf(entry, listing, { kinds, coin }) {
   return { available: true, reason: null, ...moneyOf(Number(asked.price), coin), takesSealedHires: listing.takesSealedHires === true };
 }
 
-/** @param {{door: object, registry: object, buylists: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, now?: () => number}} o */
-function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, version, coin, now = Date.now }) {
+/**
+ * @param {{door: object, registry: object, buylists: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, warnings?: object, now?: () => number}} o
+ *   `warnings`: createWarnings of warning-mark.js
+ */
+function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, version, coin, warnings = null, now = Date.now }) {
   const { files, program, owner } = door;
-  const show = (p) => ({ data: view(p, files) });
+  /** `viewOf` of each purchase, with what is noted about its seller now. */
+  const all = async (list, viewOf = view) => {
+    const noted = await warnings?.of(list.map((p) => p.seller));
+    return list.map((p) => viewOf(p, files, nowOr(p.offer?.warning, noted, p.seller)));
+  };
+  const show = async (p, viewOf) => ({ data: (await all([p], viewOf))[0] });
   const mine = ({ auth, params }) => door.ofProgram(harnessOf(auth), params.id);
 
   /** The rules about single purchases, and what is left of each today. */
@@ -163,11 +172,11 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
     { method: 'POST', path: '/v1/harness/purchases/price', handler: guard(async ({ auth, body }) => ({ data: await door.price(harnessOf(auth), body) })) },
     { method: 'POST', path: '/v1/harness/purchases', handler: guard(async ({ auth, body }) => show(await door.place(harnessOf(auth), body))) },
     {
-      method: 'GET', path: '/v1/harness/purchases', handler: guard(({ auth, url }) => {
+      method: 'GET', path: '/v1/harness/purchases', handler: guard(async ({ auth, url }) => {
         const id = harnessOf(auth);
         const wanted = wantedOf(url);
         const { page, next } = pageOf(door.book.list((p) => p.harnessId === id && wanted(p)), url.searchParams.get('cursor'));
-        return { data: page.map((p) => view(p, files)), next };
+        return { data: await all(page), next };
       }),
     },
     {
@@ -219,18 +228,18 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
     }] : []),
   ];
 
-  const ofOwner = (p) => ({ ...view(p, files), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, readableBy: p.readableBy, ruleId: p.ruleId, paid: p.paid });
+  const ofOwner = (p, ...more) => ({ ...view(p, ...more), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, readableBy: p.readableBy, ruleId: p.ruleId, paid: p.paid });
   const nameOf = (id) => { try { return registry.get(id).name; } catch { return null; } };
   routes.push(
     {
-      method: 'GET', path: '/v1/owner/purchases', handler: guard(({ url }) => {
+      method: 'GET', path: '/v1/owner/purchases', handler: guard(async ({ url }) => {
         const { page, next } = pageOf(owner.list(wantedOf(url)), url.searchParams.get('cursor'));
-        return { data: page.map(ofOwner), next, unreadable: door.book.damaged() };
+        return { data: await all(page, ofOwner), next, unreadable: door.book.damaged() };
       }),
     },
-    { method: 'GET', path: '/v1/owner/purchases/:id', handler: guard(({ params }) => ({ data: ofOwner(owner.get(params.id)) })) },
-    { method: 'POST', path: '/v1/owner/purchases/:id/cancel', handler: guard(async ({ params }) => ({ data: ofOwner(await owner.cancel(params.id)) })) },
-    { method: 'POST', path: '/v1/owner/purchases/:id/raise', handler: guard(async ({ params, body }) => ({ data: ofOwner(await owner.raise(params.id, body?.maxTotal)) })) },
+    { method: 'GET', path: '/v1/owner/purchases/:id', handler: guard(({ params }) => show(owner.get(params.id), ofOwner)) },
+    { method: 'POST', path: '/v1/owner/purchases/:id/cancel', handler: guard(async ({ params }) => show(await owner.cancel(params.id), ofOwner)) },
+    { method: 'POST', path: '/v1/owner/purchases/:id/raise', handler: guard(async ({ params, body }) => show(await owner.raise(params.id, body?.maxTotal), ofOwner)) },
   );
   return routes;
 }

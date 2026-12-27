@@ -8,6 +8,7 @@
 const { untrusted } = require('../untrusted.js');
 const { pad } = require('./live-screen.js');
 const { refundOwedText } = require('../owner-cli.js');
+const { markOf, marked, nowOr } = require('../warning-mark');
 
 const DIM = '\x1b[2m', GREEN = '\x1b[32m', YELLOW = '\x1b[33m', RED = '\x1b[31m', RESET = '\x1b[0m';
 const u = (v, max = 40) => untrusted(v == null || v === '' ? '-' : String(v), max);
@@ -42,6 +43,7 @@ function errorScreen(title, data) {
 function renderApprovals(data) {
   if (data && data.error) return errorScreen('Approvals', data);
   const q = (data && data.approvals) || [];
+  const seller = (id) => marked(`seller ${u(id)}`, data.warnings?.[id]);
   const head = ['  ═══ Approvals ═══', `  ${q.filter((e) => e.type !== 'notice').length} waiting`, ''];
   const blocks = [];
   if (!q.length) blocks.push([`  ${DIM}Nothing waits for approval.${RESET}`]);
@@ -52,18 +54,18 @@ function renderApprovals(data) {
       lines.push(`  ${RED}PAYMENT ${e.txid ? 'NOT CREDITED' : 'UNKNOWN'}${RESET}  contract ${u(e.contractId || e.localId)}  ${what}  ${u(e.amount)} to ${u(e.to)}${e.txid ? `  sent as ${u(e.txid, 64)}: ${u(e.refused)}` : ''}`);
       lines.push(`    ${DIM}check the wallet, then: j41-dispatcher approvals payment ${u(e.contractId || e.localId)} <txid>${(e.choices || ['not_sent']).includes('not_sent') ? '|not-sent' : ''}${e.kind === 'topup' ? ` --topup ${u(e.topup)}` : ''}${RESET}`);
     } else if (e.type === 'notice') {
-      lines.push(`  ${RED}NOT BOUGHT${RESET}  ${u(e.harness && (e.harness.name || e.harness.id), 20)}  ${u(e.reason)}  seller ${u(e.seller)}`);
+      lines.push(`  ${RED}NOT BOUGHT${RESET}  ${u(e.harness && (e.harness.name || e.harness.id), 20)}  ${u(e.reason)}  ${seller(e.seller)}`);
       lines.push(`    ${u(e.text, 4000)}`);
     } else if (e.type === 'pause') {
-      lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  seller ${u(e.seller && e.seller.id)}`);
+      lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  ${seller(e.seller && e.seller.id)}`);
       lines.push(`    ${DIM}resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${(e.choices || []).map((c) => u(c)).join('|')}${RESET}`);
     } else if (e.asked?.mode === 'once') {
-      lines.push(...require('../harness-approvals').purchaseLines(e, u).map((line) => `  ${line}`), `    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
+      lines.push(...require('../harness-approvals').purchaseLines({ ...e, warning: nowOr(e.warning, data.warnings, e.asked.seller) }, u).map((line) => `  ${line}`), `    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
     } else {
       const h = e.harness || {};
       const a = e.asked || {};
       const p = e.price || {};
-      lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)}${dataset(a)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  seller ${u(a.seller)}`);
+      lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)}${dataset(a)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  ${seller(a.seller)}`);
       if (e.warning) lines.push(`    ${RED}BEFORE YOU APPROVE${RESET}: ${u(e.warning, 4000)}`);
       lines.push(`    ${DIM}${u(e.id)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})  purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 200)}»` : '(none)'}${RESET}`);
       lines.push(`    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
@@ -90,19 +92,20 @@ function renderContracts(data) {
   const take = (list, n) => list.slice(0, n);
   const boughtShown = take(bought, sold.length ? Math.max(1, room - Math.min(sold.length, half)) : room);
   const soldShown = take(sold, Math.max(1, room - boughtShown.length));
+  const noted = (account) => (markOf(data?.warnings?.[account]) ? `  ${markOf(data.warnings[account])}` : '');
   const lines = ['  ═══ Contracts ═══', `  ${bought.length} bought, ${sold.length} sold`, '', '  Contracts you buy', ''];
   if (!bought.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          SELLER           MODE          BALANCE / DEPOSITS${RESET}`);
   for (const c of boughtShown) {
     const flags = `${c.paused ? `  ${YELLOW}PAUSED${RESET}` : ''}${c.low ? `  ${YELLOW}LOW${RESET}` : ''}${c.paymentUnknown && c.paymentUnknown.length ? `  ${RED}PAYMENT UNKNOWN${RESET}` : c.paymentUnreported && c.paymentUnreported.length ? `  ${YELLOW}PAYMENT NOT CREDITED YET${RESET}` : c.unconfirmed ? `  ${YELLOW}PAYMENT NOT SEEN BY THE SELLER'S NODE${RESET}` : ''}`;
-    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.seller, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.balance)} / ${u(c.deposits)} ${u(c.currency || '')}${dataset(c) ? ` ${dataset(c)}` : ''}${flags}`);
+    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.seller, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.balance)} / ${u(c.deposits)} ${u(c.currency || '')}${dataset(c) ? ` ${dataset(c)}` : ''}${flags}${noted(c.seller)}`);
   }
   if (bought.length > boughtShown.length) lines.push(`  … ${bought.length - boughtShown.length} more contracts you buy — j41-dispatcher contracts list`);
   lines.push('', '  Contracts you sell', '');
   if (!sold.length) lines.push(`  ${DIM}None.${RESET}`);
   else lines.push(`  ${DIM}ID                                    STATE      LISTING          BUYER            MODE          PRICE / REFUND YOU OWE${RESET}`);
   for (const c of soldShown) {
-    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.buyer, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.price)} ${u(c.currency || '')}  ${u(refundOwedText(c.refundOwed))}${dataset(c) ? ` ${dataset(c)}` : ''}${c.unconfirmed ? `  ${RED}PAYMENT NOT SEEN BY YOUR NODE${c.unconfirmed.closed === 'all' ? ', NO NEW CONTRACTS' : ''}${RESET}` : ''}`);
+    lines.push(`  ${pad(u(c.localId, 40), 36)}  ${stateColour(c.state)}${pad(u(c.state, 9), 9)}${RESET}  ${pad(u(c.listing, 15), 15)}  ${pad(u(c.buyer, 15), 15)}  ${pad(u(c.mode, 12), 12)}  ${u(c.price)} ${u(c.currency || '')}  ${u(refundOwedText(c.refundOwed))}${dataset(c) ? ` ${dataset(c)}` : ''}${c.unconfirmed ? `  ${RED}PAYMENT NOT SEEN BY YOUR NODE${c.unconfirmed.closed === 'all' ? ', NO NEW CONTRACTS' : ''}${RESET}` : ''}${noted(c.buyer)}`);
   }
   if (sold.length > soldShown.length) lines.push(`  … ${sold.length - soldShown.length} more contracts you sell — j41-dispatcher contracts sold`);
   lines.push('', `  ${DIM}j41-dispatcher contracts end|topup|withdraw <id> • auto-refresh • q back • r refresh${RESET}`);
@@ -112,10 +115,19 @@ function renderContracts(data) {
 const ownerCall = async (p) => require('../control-client').controlCall('GET', p, null, { port: require('../config-loader.js').loadDispatcherConfig().runtime.control_api_port });
 
 /** Fetchers for runLiveScreen: the same routes the web dashboard reads. */
-const fetchApprovals = async (call = ownerCall) => ({ approvals: await call('/v1/owner/approvals') });
+/** What is noted about these accounts, as account → warning. A dispatcher that doesn't know the address leaves the marks out. */
+async function notedOf(accounts, call) {
+  const asked = [...new Set(accounts.filter(Boolean))].slice(0, 100);
+  if (!asked.length) return {};
+  try { return Object.fromEntries((await call(`/v1/owner/warnings?accounts=${asked.map(encodeURIComponent).join(',')}`)).map((r) => [r.account, r.warning])); } catch { return {}; }
+}
+const fetchApprovals = async (call = ownerCall) => {
+  const approvals = await call('/v1/owner/approvals');
+  return { approvals, warnings: await notedOf(approvals.map((e) => e.asked?.seller ?? e.seller?.id ?? e.seller), call) };
+};
 const fetchContracts = async (call = ownerCall) => {
   const [contracts, sold] = await Promise.all([call('/v1/owner/contracts'), call('/v1/owner/seller/contracts')]);
-  return { contracts, sold };
+  return { contracts, sold, warnings: await notedOf([...contracts.map((c) => c.seller), ...sold.map((c) => c.buyer)], call) };
 };
 
 module.exports = { renderApprovals, renderContracts, fetchApprovals, fetchContracts };

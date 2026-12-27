@@ -149,7 +149,7 @@ async function readBuyerJobChat({ client, keys, jobId }) {
     id: m.id, from: isSellerChatLine(m, keys) ? 'seller' : actorOf(m) === 'system' ? 'system' : 'buyer', text: m.content ?? '', createdAt: m.createdAt,
   }));
   const until = reviewUntil(job);
-  return { ok: true, jobId: job.id, status: job.status, readers: readersOf(ofJob(job)), ...(until && { reviewUntil: until }), total: chat.total, lines };
+  return { ok: true, jobId: job.id, seller: job.sellerVerusId ?? null, status: job.status, readers: readersOf(ofJob(job)), ...(until && { reviewUntil: until }), total: chat.total, lines };
 }
 
 /**
@@ -272,6 +272,7 @@ async function send({
   const result = {
     ok: true,
     jobId: job.id,
+    seller: job.sellerVerusId ?? null,
     sent: true,
     ...(messageId && { messageId }),
     ...(isArrived && { alreadySent: true }),

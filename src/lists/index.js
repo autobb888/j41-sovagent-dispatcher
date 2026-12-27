@@ -8,12 +8,19 @@ const attention = require('./attention');
 const refunds = require('./refunds');
 const sales = require('./sales');
 
-/** @param {{dir: string, agentsDir?: string, running?: object|null, whyNot?: string, now?: () => number}} o - `running`: see running.js */
-function createLists({ dir, agentsDir = path.join(dir, 'agents'), running = null, whyNot, now }) {
-  const more = { dir, ...(whyNot && { whyNot }), ...(now && { now }) };
+/** Without anybody to ask nothing is noted about anybody. */
+const none = { add: async (rows) => rows.map((row) => ({ ...row, warning: null })) };
+
+/** @param {{dir: string, agentsDir?: string, running?: object|null, whyNot?: string, warnings?: object, now?: () => number}} o - `running`: see running.js; `warnings`: warning-mark.js */
+function createLists({ dir, agentsDir = path.join(dir, 'agents'), running = null, whyNot, warnings, now }) {
+  const addWarnings = (warnings ?? none).add;
+  const more = { dir, addWarnings, ...(whyNot && { whyNot }), ...(now && { now }) };
   return {
     attention: () => attention.collect({ ...more, agentsDir, running }),
-    refunds: async ({ all } = {}) => refunds.collect({ dir, all: Boolean(all) }),
+    refunds: async ({ all } = {}) => {
+      const is = refunds.collect({ dir, all: Boolean(all) });
+      return { ...is, items: (await addWarnings(is.items, (r) => r.who)).map(({ who, ...rest }) => rest) };
+    },
     sales: ({ since, next, limit } = {}) => sales.collect({ ...more, agentIds: running?.agentIds() ?? null, jobsOf: running?.jobsOf, since, next, limit }),
   };
 }

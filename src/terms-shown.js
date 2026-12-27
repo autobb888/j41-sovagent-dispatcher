@@ -8,6 +8,7 @@ const { termsOf } = require('./door/terms');
 const { printableText } = require('./hire');
 const { silent } = require('./junction41-rules');
 const { serviceTypeOf } = require('./onchain-listing');
+const { markOf } = require('./warning-mark');
 
 const LONGEST = 500;
 const textOf = (v) => (typeof v === 'string' && v.trim() ? printableText(v, LONGEST) : null);
@@ -28,7 +29,7 @@ function readBefore({ service, facts, warning = facts?.warning ?? service?.warni
   const [first, ...rest] = lines;
   return {
     lines: [
-      ...warnings.flatMap((w) => [`  ⚠️  ${w.text}`, ...(w.sellerSays ? [`      The seller says: ${w.sellerSays}`] : [])]),
+      ...warnings.flatMap((w) => [`  ${markOf([w])}`, ...(w.sellerSays ? [`      The seller says: ${w.sellerSays}`] : [])]),
       '  What holds for this hire:',
       `    ${numbers.givesNothingBack ? '⚠️  ' : ''}${first}`, ...rest.map((line) => `    ${line}`),
       ...(numbers.sellerSays ? [`    The seller about money back, in their own words: ${numbers.sellerSays}`] : []),

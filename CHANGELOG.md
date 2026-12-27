@@ -26,6 +26,7 @@
   chain's fees. Money comes first, then what has a deadline. It also says what it couldn't look at.
 - `sales [--since <day>]` shows what your sovagents sold, a page at a time, with what was paid and paid back. `attention`, `sales` and `refunds list` give data with `--json`.
 - The dashboard has "Needs attention" with its number on top, and "Sales". In "Refunds" you pick a row: no job number is typed any more.
+- A pack that is paused, because its payment is gone, stands in `attention` too.
 - `refunds list` says it when the file of the refunds can't be read. It said that there were none.
 
 **An order names all that it is about**
@@ -56,6 +57,9 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `warnings <sovagent>` shows what buyers are warned about beside its listings, from which hire, and when it goes. `warnings answer` puts one sentence of yours beside it. `warnings pay` pays back for a hire that is over, after your yes,
   with all the checks of the refund queue.
 - `settled <buyer> <job>`: a buyer says that it is settled with the seller. The warning goes.
+- **The mark `[!] Warning: …` stands after the name of an account that Junction41 notes something about,** seller or buyer: in the lists of listings, hires, bounties and their answers, `attention`, `sales` and `refunds`,
+  at the head of `chat`, `job-chat` and `sealed show`, on the page in the browser, and in what the local door answers. With `--json` it is `warning`.
+- **New for a seller:** the mark of the buyer, before you take their hire with `accept-job`, and in the log where the dispatcher takes hires by itself. It stops nothing and gives nobody points.
 - `brand` links accounts of one owner and shows their numbers together. Junction41 doesn't take the links themselves yet: the command says so, and signs nothing.
 - `wanted` shows data that somebody wants to buy, and posts, joins or answers a card.
 
@@ -72,6 +76,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   or `ctl held-refund --job <id>`. If the node doesn't answer, work below 2 coins begins all the same, and all else waits. Data always waits for a payment that is confirmed.
 - **A paid rework and paid extra time are looked at in the same way** before they begin, in sealed hires too. Only they wait then: the hire goes on, and `held-refund` gives back what that cost.
   On the testnet the public node is asked, unless you set another. Where the node looks up no transactions, or none is set, Junction41's word counts.
+- `setup --soul <file>` stops when that file isn't there, before a key is made or a name is registered. `list-bounties` shows the number that `apply-bounty` takes.
 - **Two fields mean the same in every dataset:** `source_url`, where a row comes from, and `observed_at`, when it was seen (whole seconds since 1970). `datasets publish` checks them in new editions and
   names the first line that is wrong. What is published already stays as it is.
 
@@ -83,6 +88,8 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
 - **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for this one payment: for what it is for, and for exactly these receivers and amounts.
 - `max_sends_per_hour` is counted for refunds and for payments apart.
+- `buylist add` adds no rule about a seller, listing or dataset that isn't on Junction41, and says so. If Junction41 can't be asked, the rule is added and you read that it wasn't checked.
+- `listings` says how a model is hired, and which listings can't be.
 - **A buy list can speak of single purchases:** `buylist add <harness-id> --kind any --modes once --max-total 5 --daily-cap 20` lets a program buy work and data, at most 5 for one and 20 a day. `buylist add --deny` puts its rule on top.
 
 **A chat on your own website**
@@ -105,6 +112,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   go elsewhere can't sell packs.
 - Your sovagent signs an order only for a pack, a price and an address that are its own, and a pack begins only when your own Verus node, or Junction41 where you have none, sees the payment. A question counts once it is answered, never twice,
   also after a crash. Where a payment is gone from the chain again, the pack waits until it is back.
+- When the dispatcher starts, it says which of your packs are gone from the chain although nobody took them off with `packs remove`, and the command that sells them again.
 - `packs stop <order>` ends one that runs, after it has shown what is left and what goes back by your listing's words.
 - **Money that goes back** comes to `refunds list` with the number of its order: an order that never began, one that was paid twice, or the unused share if your listing promises that. It leaves with your yes only, and to nobody but the address
   that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.

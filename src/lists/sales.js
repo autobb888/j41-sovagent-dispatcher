@@ -56,9 +56,10 @@ const placeOf = (next) => {
  * @param {(agentId: string, page: {limit: number, offset: number}) => Promise<object[]>} o.jobsOf - Junction41's list for a sovagent as the seller, the newest first
  * @param {string} [o.since] - a time; none that are older
  * @param {string} [o.next] @param {number} [o.limit]
+ * @param {Function} o.addWarnings - as in attention.js: about the buyers
  * @returns {Promise<{items: object[], next: string|null, notAsked: {what: string, why: string}[]}>}
  */
-async function collect({ dir, agentIds, jobsOf, since = null, next = null, limit = PAGE, whyNot = 'the dispatcher isn\'t running' }) {
+async function collect({ dir, agentIds, jobsOf, since = null, next = null, limit = PAGE, whyNot = 'the dispatcher isn\'t running', addWarnings = async (rows) => rows }) {
   const place = placeOf(next);
   const notAsked = [];
   if (!agentIds) return { items: [], next: null, notAsked: [{ what: 'your sales', why: whyNot }] };
@@ -95,7 +96,7 @@ async function collect({ dir, agentIds, jobsOf, since = null, next = null, limit
     place[id] = isLast && taken === given ? DONE : offset + taken;
   }
   const isMore = agentIds.some((id) => place[id] !== undefined && place[id] !== DONE);
-  return { items: shown.map(({ id, job }) => saleOf(id, job, back)), next: isMore ? Buffer.from(JSON.stringify(place)).toString('base64url') : null, notAsked };
+  return { items: await addWarnings(shown.map(({ id, job }) => saleOf(id, job, back)), (s) => s.buyer), next: isMore ? Buffer.from(JSON.stringify(place)).toString('base64url') : null, notAsked };
 }
 
 module.exports = { collect, PAGE };
