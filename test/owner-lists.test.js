@@ -208,7 +208,7 @@ test('disputes: those that wait for this seller, asked once a minute, and one so
   // As the SDK's getDispute gives them: Junction41 says "pending" until somebody has answered.
   const answers = { 1: { action: 'pending', deadline_at: '2026-12-27T00:00:00Z', deadline_owner: 'seller' }, 2: { action: 'refund', deadline_owner: 'seller' }, 3: { action: 'pending', deadline_owner: 'buyer' } };
   const client = (id) => ({
-    getMyJobs: async (q) => { asked.push([id, q.status, q.role]); if (id === 'agent-2') throw new Error('away'); return { data: [1, 2, 3].map((n) => ({ id: n, amount: 1, currency: 'VRSCTEST' })) }; },
+    getMyJobs: async (q) => { asked.push([id, q.status, q.role]); if (id === 'agent-2') throw new Error('away'); return { data: q.role === 'buyer' ? [] : [1, 2, 3].map((n) => ({ id: n, status: 'disputed', amount: 1, currency: 'VRSCTEST' })) }; },
     getDispute: async (n) => answers[n],
   });
   const running = createRunning({ state: { agents: [{ id: 'agent-1' }, { id: 'agent-2' }] }, sessionOf: async (a) => ({ client: client(a.id) }), now: () => now });
@@ -216,10 +216,51 @@ test('disputes: those that wait for this seller, asked once a minute, and one so
   assert.deepEqual(is.items.map((d) => [d.jobId, d.until]), [[1, '2026-12-27T00:00:00Z']]);
   assert.deepEqual(is.notAsked, [{ what: 'the disputes of agent-2', why: 'away' }]);
   await running.disputes();
-  assert.equal(asked.length, 2);
+  assert.equal(asked.length, 3);
   now += 61_000;
   await running.disputes();
-  assert.equal(asked.length, 4);
+  assert.equal(asked.length, 6);
+});
+
+test('work that was promised after a complaint and is late: the seller is told what is noted, and whoever hired them can complain anew', async (t) => {
+  const f = folder(t);
+  const [LATE, SOON] = ['2026-12-26T09:00:00.000Z', '2026-12-26T19:00:00.000Z'];
+  assert.ok(Date.parse(LATE) < NOW && Date.parse(SOON) > NOW);
+  const job = (no, more) => ({ id: jobNo(no), status: 'rework', amount: 2, currency: 'VRSCTEST', buyerVerusId: 'iBuyer', sellerVerusId: 'iSeller', ...more });
+  const theirs = (at, more) => ({ action: 'rework', rework_accepted: true, deadline_owner: 'seller', deadline_at: at, created_at: '2026-12-22T10:00:00.000Z', ...more });
+  const lists = {
+    seller: [job(1), job(2), job(3), job(4, { sale: { stage: 'released' } }), job(5, { sealed: { v: 1 } })],
+    buyer: [job(11), job(12), job(13), job(14, { sale: { stage: 'released' } })],
+  };
+  const answers = {
+    [jobNo(1)]: theirs(LATE), [jobNo(2)]: theirs(SOON), [jobNo(3)]: theirs(LATE, { deadline_owner: 'buyer' }), [jobNo(4)]: theirs(LATE), [jobNo(5)]: theirs(LATE),
+    [jobNo(11)]: theirs(LATE), [jobNo(12)]: theirs(SOON), [jobNo(13)]: theirs(LATE), [jobNo(14)]: theirs(LATE),
+  };
+  const asked = [];
+  const client = { getMyJobs: async ({ role, status }) => { asked.push([role, status]); return { data: lists[role] }; }, getDispute: async (id) => answers[id] };
+  // Number 13 was bought by a program: it stands there as its purchase.
+  f.put(`purchases/pur_${'e'.repeat(32)}.json`, { v: 1, version: 1, id: `pur_${'e'.repeat(32)}`, kind: 'agent', seller: 'iSeller', buyerAgent: 'agent-1', jobId: jobNo(13), createdAt: '2026-12-22T10:00:00.000Z', updatedAt: '2026-12-26T09:00:01.000Z', state: 'working', reason: 'work_late', redo: { from: LATE, isOver: true }, asks: [], paid: [{ what: 'price', amount: '2.1' }], spent: '2.10000000', maxTotal: '3.00000000', offer: { price: '2.00000000', total: '2.10000000', currency: 'VRSCTEST', sellerName: 'shop@' } });
+  const { createBook } = require('../src/door/book');
+  const book = createBook({ dir: f.dir, now: () => NOW });
+  const running = createRunning({ state: { agents: [{ id: 'agent-1' }] }, sessionOf: async () => ({ client }), book: () => book, now: () => NOW });
+  const whom = [];
+  const { items, notAsked } = await createLists({ dir: f.dir, running, warnings: { add: async (rows, whoOf) => rows.map((r) => { whom.push([r.id, whoOf(r)]); return { ...r, warning: null }; }) }, now: () => NOW }).attention();
+  assert.deepEqual(notAsked, []);
+  assert.deepEqual(asked, [['seller', 'disputed,rework'], ['buyer', 'rework']], 'one question of a side, however many hires there are');
+  const at = (id) => items.filter((i) => i.id === id);
+  assert.deepEqual(items.map((i) => i.id).sort(), [jobNo(1), jobNo(5), jobNo(11), `pur_${'e'.repeat(32)}`].sort());
+  const [seller] = at(jobNo(1));
+  assert.deepEqual([seller.about, seller.since, seller.until, seller.amount, seller.do], ['dispute', LATE, null, '2', `j41-dispatcher logs ${jobNo(1)}`]);
+  assert.match(seller.text, /promised after the complaint is late.*can complain anew.*warns of you: somebody paid and didn't get the work.*until you deliver it or pay it back/);
+  assert.equal(at(jobNo(5))[0].do, `j41-dispatcher sealed show ${jobNo(5)} --agent agent-1`);
+  const [buyer] = at(jobNo(11));
+  assert.deepEqual([buyer.about, buyer.since, buyer.until, buyer.amount, buyer.do], ['dispute', LATE, null, '2', `j41-dispatcher dispute agent-1 ${jobNo(11)} --reason "..."`]);
+  assert.match(buyer.text, /The seller promised to do this work again.*isn't there/);
+  const [bought] = at(`pur_${'e'.repeat(32)}`);
+  assert.deepEqual([bought.about, bought.since, bought.until, bought.amount, bought.do], ['purchase', LATE, null, '2.10000000', `j41-dispatcher purchases show pur_${'e'.repeat(32)}`]);
+  assert.match(bought.text, /promised to do work from shop@ again|work from shop@.*again/);
+  assert.deepEqual(new Map(whom).get(jobNo(1)), 'iBuyer');
+  assert.deepEqual(new Map(whom).get(jobNo(11)), 'iSeller');
 });
 
 test('the menu: a refund is picked and not typed, and nothing is sent by looking', async (t) => {

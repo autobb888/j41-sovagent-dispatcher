@@ -5,6 +5,7 @@
  */
 const { unwrapDispute } = require('../dispute-sweep');
 const { readPages } = require('../job-pages');
+const { isLate, promisedIn } = require('../promised-work');
 const { listHeldHires } = require('../held-hires');
 const { untrusted } = require('../untrusted');
 
@@ -20,16 +21,36 @@ const AT_ONCE = 5;
 function createRunning({ state, sessionOf, book = () => null, now = Date.now }) {
   const agents = () => (state.agents || []).filter((a) => a?.id);
   const clientOf = async (id) => (await sessionOf(agents().find((a) => a.id === id))).client;
-  const jobsOf = async (id, { limit, offset, status }) => (await (await clientOf(id)).getMyJobs({ role: 'seller', limit, offset, ...(status && { status }) }))?.data ?? [];
+  const jobsOf = async (id, { limit, offset, status, role = 'seller' }) => (await (await clientOf(id)).getMyJobs({ role, limit, offset, ...(status && { status }) }))?.data ?? [];
+  const allOf = async (id, asked) => (await readPages((page) => jobsOf(id, { ...asked, ...page }), { pageSize: 100, maxPages: 3 })).jobs;
 
+  /**
+   * What waits for this sovagent's owner. `is`: 'answer', the buyer disputes a hire and waits for an answer; 'late', this seller promised the work again
+   * and its time for that is over; 'missing', another one did for a hire of this sovagent's own. What the owner's programs bought stands in their purchases.
+   */
   async function disputesOf(id) {
-    const { jobs } = await readPages((page) => jobsOf(id, { status: 'disputed', ...page }), { pageSize: 100, maxPages: 3 });
+    const client = await clientOf(id);
     const found = [];
-    for (const job of jobs) {
-      const answer = await (await clientOf(id)).getDispute(job.id);
+    const add = (is, job, who, at) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, ...at, amount: job.amount, currency: job.currency, who: who ?? null, isSealed: Boolean(job.sealed) });
+    const lateSince = (job, d) => {
+      const { disputeFrom = null } = promisedIn(job, d);
+      return isLate(disputeFrom, now()) ? disputeFrom : null;
+    };
+    for (const job of await allOf(id, { status: 'disputed,rework' })) {
+      const answer = await client.getDispute(job.id);
       const d = unwrapDispute(answer);
-      if (!d || (d.action ?? 'pending') !== 'pending' || (answer.deadline_owner ?? d.deadline_owner) === 'buyer') continue; // it was answered, or the buyer is to answer
-      found.push({ jobId: job.id, agentId: id, until: answer.deadline_at ?? d.deadline_at ?? null, since: d.created_at ?? null, amount: job.amount, currency: job.currency, buyer: job.buyerVerusId ?? null });
+      const [owner, until] = [answer?.deadline_owner ?? d?.deadline_owner, answer?.deadline_at ?? d?.deadline_at ?? null];
+      if (job.status === 'rework') {
+        const late = lateSince(job, { deadline_owner: owner, deadline_at: until });
+        if (late) add('late', job, job.buyerVerusId, { since: late });
+      } else if (d && (d.action ?? 'pending') === 'pending' && owner !== 'buyer') add('answer', job, job.buyerVerusId, { until, since: d.created_at ?? null }); // else it was answered, or the buyer is to answer
+    }
+    const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
+    for (const job of await allOf(id, { role: 'buyer', status: 'rework' })) {
+      if (programs.has(job.id)) continue;
+      const d = await client.getDispute(job.id);
+      const late = lateSince(job, d);
+      if (late) add('missing', job, job.sellerVerusId, { since: late });
     }
     return found;
   }

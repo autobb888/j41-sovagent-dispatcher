@@ -15,6 +15,7 @@ const { idOf: reviewIdOf } = require('../door/reviews');
 const { createRuleSpend } = require('../harness-buylist');
 const { doorTime } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
+const { complainWith } = require('../promised-work');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
@@ -68,6 +69,7 @@ function aboutPurchase(p, now) {
   if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };
   if (p.lateSince && p.state === 'disputed') return { ...paid, since: p.lateSince, text: `The seller of ${what} owes you the money, and hasn't paid it back in time.` };
   if (p.state === 'delivered' && p.reason === 'data_wrong') return { ...paid, until: p.reviewUntil ?? null, text: `The data that a program of yours bought isn't what was ordered, and it hasn't disputed it yet. After this time it counts as accepted.` };
+  if (p.reason === 'work_late') return { ...paid, since: p.redo?.from ?? p.updatedAt, text: `The seller promised to do ${what} again after a complaint, and in the time for it it isn't there. A program of yours bought it, and hasn't complained anew yet.` };
   if (p.stuck && isLong(p.stuck.since, 'unsure') && !p.endedAt) return { ...(p.paid.length ? paid : { isMoney: true, do: show }), since: p.stuck.since, text: `A purchase of ${what} doesn't get on: ${WHY_OWNER[p.reason] ?? said(p.stuck.why, 60)}. It is tried again.` };
   return null;
 }
@@ -161,9 +163,21 @@ function heldHires(list) {
   };
 }
 
+/** What a dispute asks of this sovagent's owner: see running.js for `is`. */
+function ofDispute({ is, jobId, agentId, isSealed }) {
+  if (is === 'late') {
+    return {
+      text: 'The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn\'t get the work. That stands until you deliver it or pay it back.',
+      do: isSealed ? `j41-dispatcher sealed show ${jobId} --agent ${agentId}` : `j41-dispatcher logs ${jobId}`,
+    };
+  }
+  if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and in the time for it it isn\'t there. You can complain anew.', do: complainWith(agentId, jobId) };
+  return { text: 'The buyer disputes this hire, and it waits for your answer.', do: `j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action refund|rework|rejected --message <text>` };
+}
+
 const disputes = ({ items, notAsked }) => ({
   items: items.map((d) => item('dispute', d.jobId, {
-    who: d.buyer ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, text: 'The buyer disputes this hire, and it waits for your answer.', do: `j41-dispatcher respond-dispute ${d.jobId} --agent ${d.agentId} --action refund|rework|rejected --message <text>`,
+    ...(d.is === 'missing' && { key: `dispute:${d.jobId}:buyer` }), who: d.who, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d),
   })),
   notAsked,
 });
