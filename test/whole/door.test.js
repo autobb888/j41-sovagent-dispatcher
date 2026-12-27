@@ -147,6 +147,7 @@ test('an AI buys work and data through its person\'s dispatcher', { skip, timeou
     await refused('accepting the work', 'disputed', ai.tool('gateway_purchase_accept', { id: third.id }));
     has(await goes(third.id, 'disputed', 120_000), { next: ['messages'] });
     await refused('taking it back', 'not_yours', ai.tool('gateway_purchase_complain', { id: third.id, how: 'withdraw' }));
+    await rig.sql('UPDATE job_terms SET rework_max = 0 WHERE job_id = $1', [third.jobId]); // as if her offer promised no work again for nothing: with the rule she couldn't ask a price yet
     await types(sue, `j41-dispatcher respond-dispute ${third.jobId} --agent sue --action rework --rework-cost 0.2 --message "I do it again, with page two."`, /Dispute response submitted/, [YES]);
     const { asks } = has(await goes(third.id, 'needs_owner', 120_000), { reason: 'owners_complaint', next: ['messages'] });
     assert.deepEqual(asks, [{ askId: 'rework', what: 'rework', amount: '0.20000000', total: '0.21000000', currency: 'VRSCTEST' }]);
