@@ -300,10 +300,74 @@ test('--dry-run shows it and sends nothing; --yes doesn\'t ask', async (t) => {
   const chain = chainOf();
   const m = machine(t, chain);
   assert.equal(await m.run({ dryRun: true }), true);
-  assert.match(m.text(), /"hosting":\{"open":true,"cut":10,"approval":"manual"\}[^]*→ {2}agentplatform\.vrsctest::listing\.description {2}"made up"[^]*This was a look only\. Nothing was sent\.$/);
+  assert.match(m.text(), /"hosting":\{"open":true,"cut":10,"approval":"manual"\}[^]*→ {2}agentplatform\.vrsctest::listing\.description {2}"made up"[^]*This was a look only\. Nothing was sent\./);
+  assert.match(m.said.at(-1), /What it didn't look at: whether another command or the dispatcher is writing on its VerusID or paying from its wallet right now\.[^]*the next block then/);
   assert.deepEqual([chain.sent, m.asked, m.held], [[], [], 0]);
   assert.equal(await m.run({ yes: true }), true);
   assert.deepEqual([chain.blocks.length, m.asked], [1, []]);
+});
+
+test('--dry-run looks at the coins too: with none, with too few, and with those of another address', async (t) => {
+  const { utxos: [utxo] } = utxosFor(mine);
+  const cases = [
+    [[], /⚠️ {2}maple: it has no coins to pay for it with\. Send at least 0\.\d+ VRSCTEST to R\w+ first/],
+    [[{ ...utxo, satoshis: 1000 }], /⚠️ {2}maple: it has 0\.00001 VRSCTEST, and that doesn't pay for it\. Send at least 0\.\d+9 VRSCTEST to R\w+ first/],
+    [[{ ...utxo, address: 'RVV1RZzGPEuZHkVKbdjfYhWwnkFMWcXCWJ' }], /it has no coins/],
+  ];
+  for (const content of [BEFORE, LONG]) {
+    for (const [utxos, why] of cases) {
+      const chain = chainOf(content, { coins: { utxos } });
+      const m = machine(t, chain);
+      assert.equal(await m.run({ dryRun: true }), false, 'the real run would end there too');
+      assert.match(m.text(), why);
+      assert.match(m.said.at(-1), /This was a look only/);
+      assert.equal(await machine(t, chain).run({ yes: true }), false);
+      assert.deepEqual(chain.sent, []);
+    }
+    const chain = chainOf(content);
+    const m = machine(t, chain);
+    assert.equal(await m.run({ dryRun: true }), true);
+    assert.doesNotMatch(m.text(), /coins|doesn't pay/);
+  }
+  // Enough for the first of two updates and not for both: that is said before one leaves.
+  const whole = machine(t, chainOf(LONG, { rows: [ROW] }));
+  await whole.run({ dryRun: true });
+  const cost = Math.round(Number(/It takes 2 transactions[^]*costs (0\.\d+)/.exec(whole.text())[1]) * 1e8);
+  const short = machine(t, chainOf(LONG, { rows: [ROW], coins: { utxos: [{ ...utxo, satoshis: cost - 1 }] } }));
+  assert.equal(await short.run({ dryRun: true }), false);
+  assert.match(short.text(), /Send at least 0\.00000001 VRSCTEST/);
+});
+
+test('what a seller had promised for disputes goes with the move, and they read how to promise it anew', async (t) => {
+  const chain = chainOf({ ...BEFORE, ...text('terms.dispute', { systemCrashRefund: 40 }) });
+  const m = machine(t, chain);
+  assert.equal(await m.run({ dryRun: true }), true);
+  assert.match(m.text(), /These terms go \(1\):\n {4}agentplatform::\S+ {2}\{"systemCrashRefund":40\}\n {2}What they say of money back holds on for the hires of before\. To promise it for the next ones: j41-dispatcher offer set maple <offer> --refund-percent <percent>/);
+  const none = machine(t, chainOf({ ...text('listing.status', 'active'), ...text('agent.services', [CODE]) }));
+  await none.run({ dryRun: true });
+  assert.doesNotMatch(none.text(), /refund-percent|terms/);
+});
+
+test('of a seller with more than 100 listings at Junction41, those that have ended among them, all of them go along', async (t) => {
+  const ended = Array.from({ length: 230 }, (_, i) => ({ ...ROW, id: `s-${i}`, name: `Old ${i}`, status: 'deprecated' }));
+  const rows = [...ended, ROW];
+  const chain = chainOf(BEFORE, { rows });
+  const asked = [];
+  const page = (from) => ({ data: structuredClone(rows.slice(from, from + 100)), meta: { total: rows.length, limit: 100, offset: from, hasMore: from + 100 < rows.length } });
+  chain.client.getMyServices = async () => page(0);
+  chain.client.request = async (method, url) => { asked.push(`${method} ${url}`); return page(Number(new URL(url, 'http://x').searchParams.get('offset'))); };
+  const m = machine(t, chain);
+  assert.equal(await m.run(), true, m.text());
+  assert.deepEqual(asked, ['GET /v1/me/services?limit=100&offset=100', 'GET /v1/me/services?limit=100&offset=200']);
+  isMoved(chain);
+  // A page that doesn't come: nothing is moved, or one of them would be gone from the market without a word.
+  const short = chainOf(BEFORE, { rows });
+  short.client.getMyServices = async () => page(0);
+  short.client.request = async () => ({ data: [] });
+  const n = machine(t, short);
+  assert.equal(await n.run(), false);
+  assert.match(n.text(), /has more listings of it, and gave none/);
+  assert.deepEqual(short.sent, []);
 });
 
 test('a key under both names: the new one counts, and a person is told', async (t) => {

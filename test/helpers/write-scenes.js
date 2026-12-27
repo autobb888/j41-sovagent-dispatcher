@@ -51,6 +51,7 @@ function junction41(sent, content = HELD, { mines = false } = {}) {
   if (counts) data.content = counts;
   return {
     getIdentityRaw: async () => ({ data: structuredClone(data) }),
+    getIdentityHistory: async () => ({ data: { history: [{ height: data.blockHeight, identity: structuredClone(data.identity) }] } }),
     getUtxos: async () => utxosFor(keys),
     getChainInfo: async () => ({ blockHeight: TIP }),
     broadcast: async (hex) => {
