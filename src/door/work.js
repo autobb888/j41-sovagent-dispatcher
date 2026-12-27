@@ -218,12 +218,18 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     }
   }
 
+  /** What a second go at the work costs that the owner said yes to with a command, as long as no payment for it is known. The program's own yes is paid from here. */
+  function toPay(p, { job }, { status }) {
+    const bill = status === 'rework' && !p.more ? job.reworkInvoice : null;
+    return bill && bill.status !== 'paid' && !bill.awaitingConfirmation ? text(Number(bill.amount)) : null;
+  }
+
   async function follow(p) {
     const hire = await hands(p);
     const is = await hire.look();
     if (is.status === 'requested') return {};
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
-    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard };
+    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is) };
     let again;
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
       if (is.delivery.code) {
