@@ -7,7 +7,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { fetchFree, getFree } = require('../src/skills/get');
 const { allSkills, findSkill } = require('../src/skills/store');
-const { hexOf } = require('../src/skills/package');
+const { hexOf, openPackage } = require('../src/skills/package');
 const { SELLER, skillWorld } = require('./helpers/skill-buyer');
 const { SKILL, folderWith } = require('./helpers/skills');
 
@@ -60,6 +60,11 @@ test('what isn\'t the package that its page names is thrown away', async (t) => 
     assert.deepEqual(allSkills(world.dir).skills, []);
   };
   await refused(other, 'PACKAGE_DIFFERS');
+  // The same files in another zip, with another day on them: the seller signed for the bytes, and these aren't they.
+  const day = Buffer.from([0, 0, 0x21, 0]); // midnight, and 1 January 1980
+  const sameFiles = Buffer.from(zip.toString('latin1').replaceAll(day.toString('latin1'), Buffer.from([0, 0, 0x22, 0]).toString('latin1')), 'latin1');
+  assert.equal(openPackage(sameFiles).list.sha256, page.filesSha256);
+  await refused(sameFiles, 'PACKAGE_DIFFERS');
   page.filesSha256 = 'cd'.repeat(32); // the seller's list says something else than the package
   await refused(zip, 'PACKAGE_DIFFERS');
 });

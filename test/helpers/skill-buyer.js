@@ -98,6 +98,7 @@ async function skillShop(t, folder, { price = '0.5', needs = {}, ...over } = {})
     const parts = pathname.split('/').slice(1).map(decodeURIComponent);
     if (parts[0] !== 'v1' || parts[1] !== 'skills') return undefined;
     try {
+      if (parts.length === 2) return { data: [...skills.pages.values()].map((all) => { const { files: _, says: __, ...card } = all.at(-1); return card; }), nextCursor: null };
       if (parts[2] === 'withdrawn') return { data: await skills.client.getWithdrawnSkills() };
       if (parts[2] === 'results') return { data: await skills.client.postSkillResult(JSON.parse(body.toString())) };
       const edition = searchParams.get('edition');

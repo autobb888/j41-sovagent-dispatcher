@@ -10,6 +10,7 @@ const { doorNumber, keptFor, lengthOf } = require('../junction41-rules');
 const { listingPriceIn } = require('../listing-price');
 const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
+const { isLikeData, saleOf } = require('./skills');
 const { readersOfPurchase, sovguardOf } = require('./terms');
 
 const WAIT_MAX_S = doorNumber('wait');
@@ -56,7 +57,7 @@ function nextOfData(p) {
 /** A purchase for its program. */
 function view(p, files) {
   const o = p.offer ?? {};
-  const isData = p.kind === 'data';
+  const isData = isLikeData(p.kind);
   return {
     id: p.id, kind: p.kind, seller: p.seller, sellerName: o.sellerName ?? null, listingId: p.listingId, listingName: o.listingName ?? null,
     ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
@@ -116,6 +117,7 @@ function purchaseOf(entry, listing, { kinds, coin }) {
     const price = entry.price === null || entry.currency !== coin ? null : { price: amountText(Number(entry.price)), fee: null, total: null, currency: coin };
     return { ...no(null), available: price !== null, reason: price === null ? 'currency_not_taken' : null, ...price, per: 'row' };
   }
+  if (entry.kind === 'skill') return { ...no(null), ...saleOf(entry, coin) };
   if (listing.hireable === false) return no('seller_unavailable');
   const asked = listingPriceIn(listing, coin);
   if (!asked.ok || !(Number(asked.price) > 0)) return no('currency_not_taken');
@@ -185,7 +187,7 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
     {
       method: 'GET', path: '/v1/harness/purchases/:id/messages', handler: guard(async (ctx) => {
         const p = mine(ctx);
-        if (p.kind === 'data') throw callError('wrong_state', 'Data has no chat');
+        if (isLikeData(p.kind)) throw callError('wrong_state', 'Data has no chat');
         return { data: await program.messages(p, numberOf(ctx.url, 'after', { or: 0 })) };
       }),
     },
@@ -193,7 +195,7 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
       method: 'POST', path: '/v1/harness/purchases/:id/messages', handler: guard(async (ctx) => {
         const p = mine(ctx);
         if (!MESSAGE_KEY.test(String(ctx.body?.messageKey ?? ''))) throw callError('bad_request', 'messageKey is 1 to 100 letters, digits, dots, colons, dashes or underscores');
-        if (p.kind === 'data') throw callError('wrong_state', 'Data has no chat');
+        if (isLikeData(p.kind)) throw callError('wrong_state', 'Data has no chat');
         return { data: await program.say(p, ctx.body.messageKey, wordsOf(ctx.body, p.offer?.sealed ? 'sealedMessage' : 'message')) };
       }),
     },

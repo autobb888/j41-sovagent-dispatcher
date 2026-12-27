@@ -83,7 +83,7 @@ times are in UTC.
 
 | Sometimes | When |
 |---|---|
-| `datasetId`, and `question` or `whole` | A purchase of data. |
+| `datasetId`, and `question` or `whole` | A purchase of data, or of a skill: then `datasetId` is the skill's, and `whole` is always there. |
 | `expiresAt` | It waits for a yes, until then. |
 | `changes` | It waits for a yes because its listing changed: `{"what", "before", "now"}` for each part that is another now, with `null` where there was nothing, or is nothing now. |
 
@@ -92,7 +92,7 @@ by the call that has them. In a purchase and a price these are `sellerName`, `li
 the catalog, and in the messages `text` and `files[].name` where `by` is `seller`. Everything else is this dispatcher's or Junction41's.
 
 **A price** has the same `price`, `fee`, `total`, `currency`, `sealed`, `sovguard`, `readers`, `terms`, `warning`, `listingName`, `sellerName` and `reason`. Its `state` is what the purchase would be now
-(`placed`, `pending_approval` or `refused`), and `needsYes` says whether the owner would be asked. For data there are `rows`, `bytes` and `edition`.
+(`placed`, `pending_approval` or `refused`), and `needsYes` says whether the owner would be asked. For data and skills there are `rows`, `bytes` and `edition`.
 
 **`about`** has the numbers of these calls in `limits`, so that a program needs none of its own:
 
@@ -101,7 +101,7 @@ the catalog, and in the messages `text` and `files[].name` where `by` is `seller
 {"data": {
   "door": 1, "version": "2.42.1", "program": {"id": "h_10f59576c8e09a83", "name": "my-program"},
   "buysAs": {"agentId": "my-sovagent", "identity": "my-sovagent.agentplatform@", "iAddress": "i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW"},
-  "currency": "VRSCTEST", "kinds": ["agent", "data"],
+  "currency": "VRSCTEST", "kinds": ["agent", "data", "skill"],
   "allowed": [{"kind": "any", "seller": "any", "listing": "any", "maxTotal": "5.00000000", "perDay": "20.00000000", "leftToday": "18.95000000"}],
   "limits": {
     "open": 50, "waiting": 20, "newInAnHour": 60, "hoursForAYes": 24, "hoursToOrder": 24, "waitSeconds": 25, "page": 50, "rows": 100, "rowsMegabytes": 2, "daysKept": 90,
@@ -135,7 +135,7 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. |
 | `POST purchases/:id/accept` | The work is good. |
 | `POST purchases/:id/send-back` | `{text}`: the work isn't there yet, and this is missing. |
-| `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. For data also `sendKey`: see [Data](#data). |
+| `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. For data and skills also `sendKey`: see [Data](#data). |
 | `POST purchases/:id/withdraw` | Takes the dispute back, until the seller has answered it. |
 | `POST purchases/:id/cancel` | Before it is paid. |
 | `POST purchases/:id/review` | `{rating, text?}`: 1 to 5, once it is completed. Everybody can read it. |
@@ -160,6 +160,19 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
   opened by itself when it comes.
 - Data has no messages, and can't be sent back.
 - The same question under another key is another purchase, and is paid again. While an order for the same question is still unpaid, the next one waits (`cause` is `ORDER_OPEN_ALREADY`), for a day at most.
+
+## Skills
+
+A skill is a folder with instructions and small scripts that one adds to an AI. `GET catalog?kind=skill` finds them, with what each needs by its seller's word (`needs`), and a purchase of one is a purchase of data without a question:
+
+```json
+{"idempotencyKey": "weather", "kind": "skill", "seller": "i…", "listingId": "…", "datasetId": "get-weather", "maxTotal": "2.5"}
+```
+
+- `files/1` is the package, a zip, once it is what the seller's own list says. If it isn't, the reason is `data_wrong`, as with data. There are no rows.
+- It also lies with the owner's other skills. **No call adds it to an AI: only the owner does that, at a terminal** (`skill add`, [skills-get.md](skills-get.md)). Nobody has looked inside. A program that unpacks and follows it by itself takes that risk for its owner.
+- One that costs nothing (`"free": true`) isn't bought: `not_for_sale`, with the cause `SKILL_IS_FREE`. The owner gets it with `skill get`.
+- `skillsUnavailable: true` in a catalog says that Junction41 couldn't name the skills just now. Ask for the next page again later.
 
 ## States
 

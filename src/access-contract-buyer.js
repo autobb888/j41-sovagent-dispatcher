@@ -72,7 +72,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 
 const I_ADDR = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 /** The contract kind of each listing type, as Junction41 maps it (map §3.1). */
-const KIND_OF_SERVICE = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compute', agent: 'agent' };
+const KIND_OF_SERVICE = { 'api-endpoint': 'model', dataset: 'data', 'gpu-rental': 'compute', skill: 'skill', agent: 'agent' };
 /** 2B Task 4: the kinds a buyer contracts for (compute and agent wait). */
 const BUYABLE_KINDS = ['model', 'data'];
 /** A record's kind; one written before 2B is a model contract. */

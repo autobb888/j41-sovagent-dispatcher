@@ -34,7 +34,7 @@ const { DATASET_ID_RE } = require('./dataset-filter');
 const { soldModes, modeSold, unsoldModes, soldText, modeNotSold } = require('./contract-modes');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
-const KINDS = ['model', 'data', 'compute', 'agent'];
+const KINDS = ['model', 'data', 'compute', 'agent', 'skill'];
 const MODES = ['metered_term', 'pass', 'per_request'];
 const ONCE = 'once';
 /** What only a rule for contracts can say. */
@@ -76,7 +76,7 @@ function validateRule(r, n) {
   const id = r.id || `r_${crypto.randomBytes(4).toString('hex')}`;
   let dataset = null;
   if (r.dataset !== undefined && r.dataset !== null) {
-    if (r.kind !== 'data') bad('only a data rule names a dataset');
+    if (r.kind !== 'data' && r.kind !== 'skill') bad('only a data rule names a dataset, and a skill rule a skill');
     if (typeof r.dataset !== 'string' || !DATASET_ID_RE.test(r.dataset) || r.dataset === '-') bad('dataset is a dataset id: 1–48 lowercase letters, digits or dashes');
     if (seller === 'any') bad('a rule naming a dataset names its seller (dataset ids are the seller\'s own)');
     dataset = r.dataset;

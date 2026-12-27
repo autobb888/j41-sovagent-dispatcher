@@ -36,7 +36,7 @@ const WHY_OWNER = {
 };
 const why = (p) => WHY_OWNER[p.reason] ?? said(p.reason ?? p.cause ?? 'the reason isn\'t known', 60);
 
-const whatOf = (p) => `${p.kind === 'data' ? 'data' : 'work'} from ${said(p.offer?.sellerName ?? p.seller, 60)}`;
+const whatOf = (p) => `${{ data: 'data', skill: 'a skill' }[p.kind] ?? 'work'} from ${said(p.offer?.sellerName ?? p.seller, 60)}`;
 /** Over, paid, and neither completed nor refunded. What the program took back out of a dispute was its own choice. */
 const isOwedBack = (p) => p.state === 'ended' && p.paid.length > 0 && !['refunded', 'dispute_withdrawn'].includes(p.reason);
 

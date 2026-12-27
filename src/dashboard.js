@@ -2464,6 +2464,12 @@ async function hireScreen(inquirer) {
   const kind = listing.kind || listing.listingKind || 'agent';
   const sellerName = listing.qualifiedName || listing.name || sellerId;
   console.log(`\n  Seller kind: ${untrusted(kind, 20)}  ${untrusted(sellerName, 80)}`);
+  if (kind === 'skill') {
+    console.log('  A skill isn\'t bought on this screen. What there is: j41-dispatcher listings --kind skill');
+    console.log(`  j41-dispatcher skill get ${sellerId} <skill>\n`);
+    await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
+    return;
+  }
   if (kind === 'data') {
     console.log('  Data isn\'t bought on this screen. What this seller has on sale: j41-dispatcher listings --kind data');
     console.log(`  ${buyData(sellerId)}`);

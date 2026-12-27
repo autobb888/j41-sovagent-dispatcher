@@ -12,9 +12,9 @@ const { askAgain, deliverData } = require('./sale-world');
 
 const RED = { where: [{ field: 'color', op: 'eq', value: 'red' }] }; // 13 of the 26 rows
 
-async function createDataScene(t, { rules = [once], datasets } = {}) {
-  const ends = doorGoesFirst(t);
-  const world = await setUp(t, datasets);
+/** @param {{world?: object}} [o] - one that is set up already, after `doorGoesFirst(t)` */
+async function createDataScene(t, { rules = [once], datasets, world, ends = doorGoesFirst(t) } = {}) {
+  world ??= await setUp(t, datasets);
   const { j41, agent } = world;
   const dir = path.join(world.home, '.j41', 'dispatcher');
   const registry = createHarnessRegistry({ dir });
