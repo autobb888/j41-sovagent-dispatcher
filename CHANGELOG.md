@@ -72,6 +72,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   had allowed the purchase (`offer_changed`).
 - `rework-decline <buyer> <job>`: say no to a rework that a seller offers. The dispute stays open and the seller answers it again. Programs can do that at the local door too.
 - **Who signed is asked in one way everywhere:** the right VerusID, with as many of its keys as it asks for, and not one that was revoked. A buyer whose VerusID has several keys opens the data of
+- **An answer names the model that gave it:** `X-J41-Model` and the answer say which model answered, also where a seller lets another one answer than the one asked for, and also in a stream. The price stays that of the one asked for.
   a `default` dataset with the signature of the whole VerusID, made by a Verus node or with a phone.
 
 **You write your own terms**

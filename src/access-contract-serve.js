@@ -212,7 +212,7 @@ function contractUpstream({ config, cfg = () => require('./config-loader.js').lo
       // The upstream was made to stream (NIM); the buyer asked for one answer.
       let raw = '';
       for await (const chunk of stream()) raw += chunk.toString('utf8');
-      const whole = res.status < 400 ? JSON.stringify(ph.assembleSseChatCompletion(raw)) : raw;
+      const whole = res.status < 400 ? JSON.stringify(ph.assembleSseChatCompletion(raw, parsed.model)) : raw;
       return { status: res.status, headers: { 'content-type': 'application/json' }, body: Buffer.from(whole, 'utf8') };
     }
     return { status: res.status, headers, body: stream() };
