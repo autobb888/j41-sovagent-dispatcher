@@ -10,6 +10,7 @@
  */
 
 const { untrusted } = require('./untrusted.js');
+const { marked, NOBODY_ASKED } = require('./warning-mark.js');
 
 const u = (v, max = 80) => untrusted(v == null ? '?' : String(v), max);
 
@@ -25,7 +26,7 @@ const listingOf = (c) => `${u(c.listing)}${c.kind === 'data' && c.datasetId ? ` 
 
 function printContract(io, c) {
   const paused = c.paused ? `  PAUSED (${u(c.paused.reason)})` : '';
-  io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  seller ${u(c.seller)}  ${u(c.mode)}  balance ${u(c.balance ?? '-')} of ${u(c.deposits ?? '-')} ${u(c.currency || '')}${c.low ? '  LOW' : ''}${paused}`);
+  io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  seller ${marked(u(c.seller), c.warning)}  ${u(c.mode)}  balance ${u(c.balance ?? '-')} of ${u(c.deposits ?? '-')} ${u(c.currency || '')}${c.low ? '  LOW' : ''}${paused}`);
   // Wiring fix wave (audit 5): money that went out and is not credited is always said, with what to do.
   const what = (p) => (p.kind === 'topup' ? `top-up #${u(p.topup)}` : 'first payment');
   for (const p of c.paymentUnreported || []) io.log(`    PAYMENT NOT CREDITED YET: ${what(p)} of ${u(p.amount)}, sent as ${u(p.txid)}; reported ${u(p.attempts)} time(s), Junction41's last answer: ${u(p.answer || 'none')}; it is reported again`);
@@ -35,24 +36,24 @@ function printContract(io, c) {
 }
 
 /** `j41-dispatcher contracts list|sold|end|topup|withdraw|capacity`. Seller disputes and answers live in access-contract-seller.js. */
-async function runOwnerContractsAction(action, args = [], o = {}, io = console, opts = {}) {
+async function runOwnerContractsAction(action, args = [], o = {}, io = console, { warnings = NOBODY_ASKED, ...opts } = {}) {
   const { controlCall } = require('./control-client');
   const show = (data) => { if (o.json) { io.log(JSON.stringify(data)); return true; } return false; };
   const id = args[0];
   switch (action) {
     case 'list': {
-      const list = await controlCall('GET', '/v1/owner/contracts', null, opts);
+      const list = await warnings.add(await controlCall('GET', '/v1/owner/contracts', null, opts), (c) => c.seller);
       if (show(list)) return list;
       if (!list.length) io.log('No contracts bought through this dispatcher.');
       for (const c of list) printContract(io, c);
       return list;
     }
     case 'sold': {
-      const list = await controlCall('GET', '/v1/owner/seller/contracts', null, opts);
+      const list = await warnings.add(await controlCall('GET', '/v1/owner/seller/contracts', null, opts), (c) => c.buyer);
       if (show(list)) return list;
       if (!list.length) io.log('No contracts sold through this dispatcher.');
       for (const c of list) {
-        io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  buyer ${u(c.buyer)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})  refund you owe: ${u(refundOwedText(c.refundOwed))}`);
+        io.log(`${u(c.localId)}  ${u(c.state)}  ${listingOf(c)}  buyer ${marked(u(c.buyer), c.warning)}  ${u(c.mode)}  ${u(c.price ?? '-')} ${u(c.currency || '')}  (${u(c.agentId)})  refund you owe: ${u(refundOwedText(c.refundOwed))}`);
         if (c.unconfirmed) io.log(`    PAYMENT NOT SEEN BY YOUR NODE: ${u(c.unconfirmed.text, 4000)}`);
       }
       return list;

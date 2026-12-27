@@ -661,11 +661,14 @@ function buildAcceptMessage(job, timestamp) {
 
 /** What Junction41 notes about an account, for the mark after its name. */
 const accountWarnings = () => warningsAt(J41_API_URL);
+const warningsOf = (state) => state?.warnings ?? accountWarnings();
+/** A line of the log that somebody acts on: `line` gets what is noted about `account`. It comes once Junction41 has said that, and nothing else waits for it. */
+const logMarked = (state, account, line) => warningsOf(state).one(account).then((warning) => console.log(line(warning)));
 /** A running dispatcher takes hires by itself, so its log says what is noted about who orders: one question for all of these jobs, and a line per job, once. It stops nothing, and nothing waits for it. */
 async function sayMarkedBuyers(state, agentInfo, jobs) {
   const told = (state._markedBuyersTold ??= new Set());
   const asked = jobs.filter((j) => j?.id && j.status === 'requested' && !told.has(j.id));
-  const noted = asked.length ? await (state.warnings ?? accountWarnings()).of(asked.map((j) => j.buyerVerusId)) : new Map();
+  const noted = asked.length ? await warningsOf(state).of(asked.map((j) => j.buyerVerusId)) : new Map();
   for (const { id, buyerVerusId } of asked) {
     if (!noted.has(buyerVerusId) || told.has(id)) continue;
     told.add(id);
@@ -6015,9 +6018,9 @@ program
 
     if (options.orders) {
       const { agent } = await loadBuyerSession(agentId, options);
-      const orders = await require('./order-outcome').newestOrders(agent.client);
+      const orders = await accountWarnings().add(await require('./order-outcome').newestOrders(agent.client), (o) => o.seller);
       if (options.json) emitBuyerJson({ ok: true, code: 'ORDERS', orders });
-      else console.log(orders.map((o) => `  ${o.jobId}  ${o.createdAt ?? '?'}  ${o.status}  ${o.amount} ${o.currency}  ${o.seller}`).map((line) => untrusted(line, 200)).join('\n') || '  No orders.');
+      else console.log(orders.map((o) => withMark(untrusted(`  ${o.jobId}  ${o.createdAt ?? '?'}  ${o.status}  ${o.amount} ${o.currency}  ${o.seller}`, 200), o.warning)).join('\n') || '  No orders.');
       return;
     }
 
@@ -9038,6 +9041,7 @@ program
             const isV2 = wireBody && typeof wireBody.envelope === 'object' && Array.isArray(wireBody.signatures);
 
             let accessRequest; // normalized to v1-like shape for downstream use
+            const whoAsks = () => withMark(untrusted(accessRequest.buyerVerusId, 60), warningsOf(state).known(accessRequest.buyerVerusId)); // anybody can send this, so Junction41 is asked about them only once there is a key
             let canonicalMessage = null; // bytes that were signed (v2 only)
             let signaturesV2 = null;
 
@@ -9072,10 +9076,10 @@ program
                 timestamp: Math.floor(Date.parse(envelope.issuedAt) / 1000),
                 signature: signatures[0], // kept for compatibility; verify path uses signaturesV2 below
               };
-              console.log(`[Discovery] Received v2 canonical envelope from ${untrusted(accessRequest.buyerVerusId, 60)}`);
+              console.log(`[Discovery] Received v2 canonical envelope from ${whoAsks()}`);
             } else {
               accessRequest = wireBody;
-              console.log(`[Discovery] Received v1 pipe-format envelope from ${untrusted(accessRequest.buyerVerusId, 60)}`);
+              console.log(`[Discovery] Received v1 pipe-format envelope from ${whoAsks()}`);
             }
 
             // Find which agent the request is for
@@ -9109,7 +9113,7 @@ program
             if (isV2) {
               const verified = await verifyCanonicalSignatures(wireBody.envelope, signaturesV2, client, J41_NETWORK);
               if (!verified) throw new Error('Buyer signature verification failed (v2)');
-              console.log(`[Discovery] Buyer signature verified (v2): ${untrusted(accessRequest.buyerVerusId, 60)}`);
+              console.log(`[Discovery] Buyer signature verified (v2): ${whoAsks()}`);
 
               // Replay protection (2.1.13): reject any nonce we've already accepted
               // within its expiry window. Recorded ONLY now that the signature has
@@ -9130,7 +9134,7 @@ program
                 isReplay: (nonce) => hasSeenNonce(String(nonce)),
               });
               if (!verified) throw new Error('Buyer signature verification failed, stale, or replayed (v1)');
-              console.log(`[Discovery] Buyer signature verified (v1): ${untrusted(accessRequest.buyerVerusId, 60)}`);
+              console.log(`[Discovery] Buyer signature verified (v1): ${whoAsks()}`);
 
               const expiresMs = Date.now() + 10 * 60 * 1000;
               const replayCheck = checkNonceAfterVerify(true, String(accessRequest.nonce), expiresMs);
@@ -9160,7 +9164,7 @@ program
             };
 
             const envelope = await sellerAgent.key.mintAccess({ request: accessRequest, payload });
-            console.log(`[Discovery] Minted key for ${untrusted(accessRequest.buyerVerusId, 60)} → ${sellerAgent.id}`);
+            logMarked(state, mintBuyerId, (warning) => `[Discovery] Minted key for ${withMark(untrusted(accessRequest.buyerVerusId, 60), warning)} → ${sellerAgent.id}`);
             return envelope;
           },
           onApiAccessRevoke: async ({ sellerVerusId, buyerVerusId, apiKey }) => {
@@ -11110,14 +11114,16 @@ program
 
       if (liveFiles.length) {
         console.log(`\n── Active Job Logs (${liveFiles.length}) ──\n`);
-        for (const f of liveFiles.slice(-20)) {
-          const p = path.join(liveDir, f);
+        const rows = liveFiles.slice(-20).map((f) => {
           const jobLogId = f.slice(0, -4);
-          const stat = fs.statSync(p);
           const bf = path.join(JOBS_DIR, jobLogId, 'buyer.txt');
           // NOFOLLOW guard: refuse symlinks atomically (no TOCTOU vs lstat+read).
-          const buyerRaw = fs.existsSync(bf) ? readJobFileNoFollow(bf) : null;
-          const buyer = buyerRaw !== null ? untrusted(buyerRaw.trim(), 60) : '?';
+          return { jobLogId, p: path.join(liveDir, f), by: fs.existsSync(bf) ? readJobFileNoFollow(bf)?.trim() ?? null : null };
+        });
+        const noted = await accountWarnings().of(rows.map((r) => r.by));
+        for (const { jobLogId, p, by } of rows) {
+          const stat = fs.statSync(p);
+          const buyer = by !== null ? withMark(untrusted(by, 60), noted.get(by)) : '?';
           const size = (stat.size / 1024).toFixed(1);
           console.log(`  ${jobLogId.substring(0, 8)}  ${stat.mtime.toISOString().substring(0, 19)}  ${size}KB  buyer: ${buyer}  [active]`);
         }
@@ -19040,7 +19046,7 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'wanted.answered': {
       const card = untrusted(data?.cardId, 60);
-      console.log(`[Wanted] ${agentId}: a seller (${untrusted(data?.seller, 60)}) answered your card "${untrusted(data?.topic, 80)}". Look at it: j41-dispatcher wanted show ${card}`);
+      logMarked(state, data?.seller, (warning) => `[Wanted] ${agentId}: a seller (${withMark(untrusted(data?.seller, 60), warning)}) answered your card "${untrusted(data?.topic, 80)}". Look at it: j41-dispatcher wanted show ${card}`);
       state.emitEvent?.('wanted.answered', { agentId, cardId: data?.cardId, seller: data?.seller, answers: data?.answers });
       break;
     }
@@ -19176,7 +19182,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           sellerVerusId: agentInfo.iAddress || agentInfo.identity,
           buyerVerusId,
         });
-        console.log(`[Webhook] API access revoked for buyer ${untrusted(buyerVerusId, 60)} on ${agentInfo.id}: ${result?.revoked ?? 0} key(s)`);
+        console.log(`[Webhook] API access revoked for buyer ${withMark(untrusted(buyerVerusId, 60), warningsOf(state).known(buyerVerusId))} on ${agentInfo.id}: ${result?.revoked ?? 0} key(s)`);
       } catch (e) {
         console.error(`[Webhook] API access revoke failed: ${e.message}`);
       }
@@ -23957,7 +23963,7 @@ program
   .option('--sold', 'end: end the contract you sold, also when this dispatcher bought the same one')
   .action(async (action, args = [], options = {}) => {
     try {
-      await require('./access-contract-seller').runContractsCommand(action, args, { json: options.json === true, force: options.force === true, sold: options.sold === true }, console, { port: cfg.runtime.control_api_port });
+      await require('./access-contract-seller').runContractsCommand(action, args, { json: options.json === true, force: options.force === true, sold: options.sold === true }, console, { port: cfg.runtime.control_api_port, warnings: accountWarnings() });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);

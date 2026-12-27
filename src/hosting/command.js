@@ -1,7 +1,7 @@
 'use strict';
 /** `j41-dispatcher guest add|list|end|pass-on`: sovagents that this computer runs for their owners. What happens between is host.js. */
 const { untrusted } = require('../untrusted');
-const { marked, markOrNotSaid, warningFields, warningsAt } = require('../warning-mark');
+const { marked, markOf, markOrNotSaid, warningFields, warningsAt } = require('../warning-mark');
 const { guestCalled } = require('./commands');
 const { addGuest, endGuest, guestsIn, hostOf } = require('./host');
 const { atItsKey, coins, landed, passOn } = require('./pass-on');
@@ -59,7 +59,12 @@ function registerGuestCommands(program, d) {
     .option('--from <folder>', 'The folder that you got from them')
     .action(run(async (name, options) => {
       const deps = await d.parts();
-      const { id, note, notTaken, isNew } = await addGuest({ name, owner: options.owner, from: options.from }, deps);
+      const about = async (owner) => {
+        const warning = await warningsAt(d.apiUrl).one(owner.id);
+        if (warning === undefined) say(`  ${markOrNotSaid(warning, 'owner')}`);
+        else if (markOf(warning)) say(`  ${marked(`The owner, ${owner.name}`, warning)}`);
+      };
+      const { id, note, notTaken, isNew } = await addGuest({ name, owner: options.owner, from: options.from, before: about }, deps);
       const owner = untrusted(note.ownerName, 100);
       const host = hostOf(deps).identity;
       const offer = JSON.parse(Buffer.from(note.listing, 'hex').toString('utf8'));

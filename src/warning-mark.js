@@ -68,6 +68,9 @@ const NOBODY_ASKED = { add: async (rows, accountOf) => withFields(rows, accountO
 function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
   const kept = new Map(); // account → { at, warning }
   let askedInVain = -Infinity;
+  const isFresh = (account) => now() - (kept.get(account)?.at ?? -Infinity) < KEPT_MS;
+  /** What is known of an account without asking: for a line of the log that isn't worth a question. */
+  const known = (account) => (isFresh(account) ? kept.get(account).warning : undefined);
 
   async function ask(accounts) {
     const rows = await client().getWarnings(accounts);
@@ -83,7 +86,6 @@ function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
   /** What is noted about these accounts: Map(account → warning, null for none, or undefined where Junction41 didn't say). Nothing fails. */
   async function of(accounts) {
     const all = [...new Set(accounts)].filter((account) => I_ADDRESS.test(account ?? ''));
-    const isFresh = (account) => now() - (kept.get(account)?.at ?? -Infinity) < KEPT_MS;
     const due = all.filter((account) => !isFresh(account));
     if (due.length && now() - askedInVain >= KEPT_MS) {
       const parts = Array.from({ length: Math.ceil(due.length / AT_ONCE) }, (_, i) => due.slice(i * AT_ONCE, (i + 1) * AT_ONCE));
@@ -91,7 +93,7 @@ function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
       const tooLong = new Promise((_, no) => { timer = setTimeout(() => no(new Error('too long')), waitMs); });
       await Promise.race([Promise.all(parts.map(ask)), tooLong]).catch(() => { askedInVain = now(); }).finally(() => clearTimeout(timer)); // WARNINGS_NOT_THERE: this Junction41 can't be asked
     }
-    return new Map(all.map((account) => [account, isFresh(account) ? kept.get(account).warning : undefined]));
+    return new Map(all.map((account) => [account, known(account)]));
   }
 
   /** The same rows with `warning`, and `warningUnknown` where it isn't known. A row that brings a warning, or null, keeps it. */
@@ -116,7 +118,7 @@ function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
     return { tell, fields: () => ({ ...told }) };
   }
 
-  return { of, add, aboutSeller, one: async (account) => (await of([account])).get(account) };
+  return { of, add, known, aboutSeller, one: async (account) => (await of([account])).get(account) };
 }
 
 /** The one of this program: it signs nobody in, and what one command or one look asked, the next knows. */

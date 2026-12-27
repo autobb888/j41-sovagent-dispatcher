@@ -116,6 +116,16 @@ test('guest add: the host signs one text about the key, the owner and the very l
   assert.deepEqual(guestsIn(s.agentsDir).map((g) => g.id), [NAME]);
 });
 
+test('whoever makes the offer is told of the owner before anything is made or sent', async (t) => {
+  const s = await scene(t);
+  const told = [];
+  const before = (owner) => { told.push([owner, s.offered.length, fs.existsSync(path.join(s.agentsDir, NAME))]); };
+  await s.add({ before });
+  assert.deepEqual(told, [[{ id: OWNER, name: 'ann@' }, 0, false]]);
+  await assert.rejects(s.add({ owner: 'bob@', before: async () => { throw new Error('stopped'); } }), /stopped/);
+  assert.equal(s.offered.length, 1);
+});
+
 test('the same command again is the same offer; another owner or listing is a new one, about the same key', async (t) => {
   const s = await scene(t);
   await s.add();

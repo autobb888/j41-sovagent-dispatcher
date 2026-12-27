@@ -74,6 +74,8 @@ async function junction41(t, s) {
       if (at === 'GET /v1/version') return send(200, { version: '1', commit: 'c', features: s.isOld ? [] : ['guests.v1'] });
       s.calls.push([at, body]);
       if (at === 'GET /v1/me/guests') return ok(s.views);
+      if (at === 'GET /v1/warnings' && s.warned) return ok(url.searchParams.get('accounts').split(',').filter((a) => s.warned[a]).map((account) => ({ account, warning: s.warned[account] })));
+      if (at === 'POST /v1/guests' && s.refusesOffers) return send(400, { error: { code: 'RESERVED_NAME', message: 'This name is reserved. Choose another.' } });
       if (at === `GET /v1/jobs/${JOB}`) return ok({ id: JOB, buyerVerusId: s.buyer });
       if (at === `GET /v1/agents/${HELPER}`) return ok({ id: HELPER, hireable: !s.blocked, hireBlockedReason: s.blocked ?? null });
       if (at === 'GET /v1/tx/utxos' && !s.pays) return ok({ address: 'R', iAddress: HELPER, utxos: [] });
@@ -136,6 +138,21 @@ test('a host offers, the owner reads who that is and says yes, and both have sig
   assert.equal(ownerSignature, await ann.door.load('ann').key.signMessage(text));
   const ended = await ann.run(['hosted', 'end', 'tester', '--yes']);
   assert.match(ended.out, /cloud\.agentplatform@ runs tester\.agentplatform@ no more/);
+});
+
+test('guest add: what is noted about the owner stands there before the offer goes out, and where that isn\'t known it says so', async (t) => {
+  const MARK = '[!] Warning: Kept money of a host';
+  const { s, host, from } = await two(t, { warned: { [ANN]: [{ kind: 'x', times: 1, last: '2026-12-20', text: 'Kept money of a host' }] }, refusesOffers: true });
+  const add = async () => (await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from])).out;
+  const refused = await add();
+  assert.match(refused, /This name is reserved/);
+  assert.ok(refused.includes(`The owner, ann.agentplatform@  ${MARK}\n`), refused);
+  s.refusesOffers = false;
+  s.warned = null;
+  const unknown = await add();
+  assert.ok(unknown.indexOf('Junction41 didn\'t say whether anything is noted about this owner.') < unknown.indexOf('You offer to run') && /didn't say/.test(unknown), unknown);
+  s.warned = {};
+  assert.doesNotMatch(await add(), /didn't say|\[!\]/, 'and nothing where nothing is noted');
 });
 
 test('what the listing promises stands in the owner\'s folder: both read it, the owner is told that they pay it, and their signature covers it', async (t) => {

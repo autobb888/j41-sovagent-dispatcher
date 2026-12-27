@@ -90,9 +90,10 @@ function layOut(dir, read) {
 
 /**
  * `guest add`. The same command again asks for the same thing: an offer that waits is shown, one that didn't arrive is sent as it was signed.
+ * `before({ id, name })`: what whoever offers has to know of the owner first. Nothing is made or sent until it is through.
  * @returns {Promise<{id: string, note: object, view: object|null, notTaken: string[], isNew: boolean}>}
  */
-async function addGuest({ name, owner: typed, from }, deps) {
+async function addGuest({ name, owner: typed, from, before }, deps) {
   const { network, agentsDir, door, now = Date.now } = deps;
   const id = String(name ?? '').trim().toLowerCase().replace(/@$/, '');
   if (!LEAF.test(id)) throw refuse('GUEST_NAME', 'A name has 3 to 62 small letters, digits and hyphens, as letters-one. Nothing was made.');
@@ -110,6 +111,7 @@ async function addGuest({ name, owner: typed, from }, deps) {
 
   const owner = await ownerOf(typed ?? note?.owner, host, deps);
   const read = readOwnersFolder(from ?? note?.from ?? '', network);
+  await before?.(owner);
   const isStuck = note?.step === 'stuck' && note.agreement && note.owner === owner.id && note.listing === read.listing;
   if (isStuck) {
     note = writeNote(dir, { step: note.onStep ?? 'asked', why: null, onStep: null });
