@@ -25,12 +25,18 @@ function promiseLines(offer, { host, owner, forOwner = false }) {
 }
 
 /**
- * The question of a command with `--yes`: `yesOf(options, undone)(question, { mustAsk })`. `mustAsk`: why a yes from beforehand isn't enough here, or null.
+ * The question of a command with `--yes`: `yesOf(options, undone)(question, { mustAsk, byHand })`. `mustAsk`: why a yes from beforehand isn't enough here, or null.
+ * `byHand`: only somebody at a terminal can say it, and no program with `echo y`.
  * @param {object} d - { ask(question, o) }
  */
-const yesOf = (d, say) => (options, undone) => async (question, { mustAsk = null } = {}) => {
+const yesOf = (d, say) => (options, undone) => async (question, { mustAsk = null, byHand = false } = {}) => {
   if (options.yes && !mustAsk) return true;
   if (mustAsk) say(options.yes ? `  --yes isn't enough here: ${mustAsk}.` : `\n  ${mustAsk[0].toUpperCase()}${mustAsk.slice(1)}.`);
+  if (byHand && !process.stdin.isTTY) {
+    console.error(`❌ That takes a yes that somebody types at a terminal, so ${undone}.`);
+    process.exitCode = 1;
+    return null;
+  }
   return d.ask(`\n  ${question} (y/N) `, { undone, ...(mustAsk && { flag: null }) });
 };
 

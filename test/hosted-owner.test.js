@@ -245,6 +245,43 @@ test('a refund that couldn\'t be built leaves no permit for one, and no note', a
   assert.deepEqual([permits, sent(s), fs.existsSync(path.join(s.dir, 'hosted-refunds.json'))], [0, [], false]);
 });
 
+test('with a payment that may be this refund already, a yes from beforehand is none, and which payment it is is said', async (t) => {
+  for (const said of [{ paymentAmbiguities: [{ txid: T1, legs: [`refund:${JOB}`, 'ext:1'] }] }, { paymentsSeen: [{ txid: T1, leg: `refund:${JOB}`, confirmations: 0, required: 1 }] }]) {
+    const s = scene(t);
+    Object.assign(s.chain, payment(T2, BUYERS_KEY, { [ME]: 2 }));
+    const r = refund({ paidWith: [T2], ...said });
+    s.yes = false;
+    assert.equal(await O.payRefund(r, s.o), null);
+    assert.deepEqual([sent(s), s.must], [[], [true]]);
+    assert.match(s.why[0], new RegExp(`${T1}.*hosted pay ${JOB} --was ${T1}`));
+    s.yes = true;
+    await O.payRefund(r, s.o);
+    assert.equal(sent(s).length, 1);
+    // The one that left here is seen on the chain: that one is told, and nobody is asked.
+    const { txid } = JSON.parse(fs.readFileSync(path.join(s.dir, 'hosted-refunds.json'), 'utf8'))[`dispute:${JOB}:125000000`];
+    await O.payRefund(refund({ paymentsSeen: [{ txid }] }), s.o);
+    assert.deepEqual([s.asked.length, s.calls.at(-1)], [2, ['refund-txid', JOB, txid]]);
+    // Nor beside another one, where the network has it.
+    s.client.getTxStatus = async () => ({ txid, confirmations: 0 });
+    await O.payRefund(refund({ paymentsSeen: [{ txid }], paymentAmbiguities: [{ txid: T1, legs: [] }] }), s.o);
+    assert.deepEqual([s.asked.length, s.calls.at(-1), new Set(sent(s)).size], [2, ['refund-txid', JOB, txid], 1]);
+  }
+});
+
+test('one that was signed here and never left isn\'t sent beside another that may be this refund', async (t) => {
+  const s = scene(t);
+  s.refuse = Object.assign(new Error('no answer'), { statusCode: 503 });
+  await assert.rejects(O.payRefund(refund(), s.o), { code: 'REFUND_NOT_SENT' });
+  s.refuse = null;
+  const before = sent(s).length;
+  s.yes = false;
+  assert.equal(await O.payRefund(refund({ paymentAmbiguities: [{ txid: T1, legs: [] }] }), s.o), null);
+  assert.deepEqual([sent(s).length, s.must.at(-1)], [before, true]);
+  s.yes = true;
+  await O.payRefund(refund({ paymentAmbiguities: [{ txid: T1, legs: [] }] }), s.o);
+  assert.equal(new Set(sent(s)).size, 1);
+});
+
 test('stopped after the payment left: the same command tells Junction41, and pays nothing', async (t) => {
   const s = scene(t);
   s.client.submitRefundTxid = async () => { throw new Error('the power went'); };

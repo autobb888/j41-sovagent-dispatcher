@@ -181,6 +181,9 @@ function parseLeg(raw) {
     why: WHY.has(raw.why) || Object.hasOwn(ORDER_ENDS, String(raw.why)) ? raw.why : null,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : null,
     claimId: typeof raw.claimId === 'string' && raw.claimId ? raw.claimId : null,
+    // Of a sovagent that a host runs: what its owner may have paid it with already (refund-seen.js).
+    paymentAmbiguities: raw.paymentAmbiguities,
+    paymentsSeen: raw.paymentsSeen,
   };
 }
 

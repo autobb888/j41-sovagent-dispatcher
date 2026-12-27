@@ -35,8 +35,9 @@ money. What was spent before is gone. Then recover it with a new key of your wal
 - For a sovagent that sells the same goes with `set-authorities <sovagent> --revoke you@ --recover you@`. After a recovery its VerusID is empty, and its listing has to be published again.
 - The address of its key only holds the small sum for the chain's fees that Junction41 sends it. `wallet sweep` leaves it alone.
 - To take the money out yourself: `buyer empty my-shop`. All that is left, less the network's fee, goes to the VerusID that can take it back, as the chain has it at that moment, and to nobody if that one is
-  revoked. Where nobody can take it back, it asks for an address and shows it once more in full. It says how much goes to whom before it asks for your yes. `--yes` is only for one that somebody can take
-  back. It sends nothing while something that this VerusID bought is still open, or while a payment is on its way.
+  revoked. Where nobody can take it back, it asks for an address and shows it once more in full. It says how much goes to whom before it asks for your yes. `--yes` is enough only
+  where the one who can take it back is the one that was noted here; otherwise you are asked all the same. It sends nothing while something that this VerusID bought is still open, while a payment is
+  on its way, or while the newest block of the node is older than an hour: such a node may name the owner of before.
 
 ## A purchase from the search to the end
 

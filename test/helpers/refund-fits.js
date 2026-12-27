@@ -23,12 +23,16 @@ const nodeOf = ({ own, addresses = [] }) => ({
   }),
 });
 
+/** What Junction41 says of a hire that nobody complained about. */
+const noDispute = async () => { throw Object.assign(new Error('No dispute found for this job'), { statusCode: 404 }); };
+
 /** `state`, with its session's client. `addresses`: what the buyer has besides the identity that Junction41 names, in the words of the test. */
 function fits(state, { addresses = [], client = state._testAgentSession?.client } = {}) {
   state.chainSource ??= nodeOf({ own: state.agents[0]?.iAddress, addresses });
   if (client) {
     const { getJob } = client;
     client.getChainInfo ??= async () => ({ blockHeight: HEIGHT });
+    client.getDispute ??= noDispute;
     client.getJob = async (id) => {
       const job = getJob ? await getJob(id) : { id };
       if (!job) return job;
@@ -38,4 +42,4 @@ function fits(state, { addresses = [], client = state._testAgentSession?.client 
   return state;
 }
 
-module.exports = { fits, nodeOf, paidBy, BUYER, HEIGHT };
+module.exports = { fits, noDispute, nodeOf, paidBy, BUYER, HEIGHT };

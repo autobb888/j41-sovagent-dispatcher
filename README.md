@@ -306,7 +306,7 @@ from an ordinary failure.
 | `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets, a VerusID that buys and that nobody can take back. It names what it couldn't look at. `--json` |
 | `sales` | What your sovagents sold, the newest first, from the running dispatcher. `--since <day>`, `--next <place>` for the page after, `--json` |
 | `buyer add <name>` | Make a VerusID that only buys, for your programs: a key, a name, an address for pocket money, and a token for a program. `--owner <VerusID>` names the one that can [take it back](docs/local-door.md#a-verusid-that-only-buys) |
-| `buyer empty <name>` | Send all the money that is left on it to the VerusID that can take it back; where nobody can, it asks for an address |
+| `buyer empty <name>` | Send all the money that is left on it to the VerusID that can take it back; where nobody can, it asks for an address. `--yes` is enough only for the VerusID that was noted here |
 | `purchases [action]` | What your programs bought through the [local door](docs/local-door.md): `list` (default), `show`, `cancel`, `raise`. `--json` |
 | `logs [job-id]` | View job logs; use `-f` for follow/tail mode |
 | `config` | View/change dispatcher settings (max-concurrent, timeouts, extension thresholds) |
@@ -1434,6 +1434,13 @@ node doesn't answer, your word sends it to the address that you were shown. A no
 payments: then J41's word stands for the payment, but only for an order that the dispatcher took, and once for each payment. Set
 `rpc_url` on mainnet: there is no default there.
 
+**A refund that may have been paid already isn't sent.** You may have paid it from a wallet on your phone, or from another
+computer. Junction41 looks on the chain for it. While it sees a payment that waits for its confirmation, or one that could be this
+refund and something else as well, the refund is held, and `refunds list` and `attention` show the transaction. If it paid the
+refund, name it: `refunds report <id> <txid>`. If it didn't, run `refunds approve <id>` at a terminal and type `yes` when you are
+asked about it. No flag answers that question: not `--yes`, not `--all` and not `--pay-unconfirmed`. Your answer counts for the
+transactions that you were shown. A refund that Junction41 has noted meanwhile goes out of the queue by itself.
+
 **Every outbound send that nobody is asked about passes one spend-policy gate**, also a buyer's
 payment with `--yes` or `--json`, `pay-shielded` as well (`src/spend-policy.js`):
 counterparty authorization (the allowlist for refunds; the job record for
@@ -1780,7 +1787,7 @@ Event types emitted in **both modes** (poll and webhook):
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)
-- `refund.held` — a refund that doesn't fit what the Verus node that this computer asks shows: no payment, or not the buyer's address
+- `refund.held` — a refund that doesn't fit what the Verus node that this computer asks shows: no payment, or not the buyer's address; or one that may have been paid already
 - `contract.payment_unconfirmed` — a contract payment the Verus node that the seller's computer asks has not confirmed after 4 minutes:
   `side` is `seller` (you sold it) or `buyer` (your seller answers no calls for it; do not pay again)
 - `inbox.dead_lettered|pending_write_expired|batch_escalated`

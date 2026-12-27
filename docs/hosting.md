@@ -85,12 +85,14 @@ You can do all of this on the website. At a computer with your own VerusID in th
 | `hosted agree <name>` | Say yes to an offer, after you have seen the listing, who can read what, and what you promise to buyers with it |
 | `hosted stop <name>`, `hosted start <name>` | No new hires, and hires again. Whoever runs it can't lift a stop |
 | `hosted answer <job>` | Answer a complaint: `--action refund` with what the listing promises or with `--percent 50`, `--action rework --cost 0.5`, or `--action rejected` |
-| `hosted pay <job>` | Give the money back, from your wallet to the buyer. It is paid once, however often you run it. `--yes` is enough only where your Verus node shows that this buyer paid you at least that for the hire. Otherwise you are asked all the same, and read what your node shows, for example that the buyer paid less |
+| `hosted pay <job>` | Give the money back, from your wallet to the buyer. It is paid once, however often you run it. `--yes` is enough only where your Verus node shows that this buyer paid you at least that for the hire. Otherwise you are asked all the same, and read what your node shows, for example that the buyer paid less. `--was <txid>` says that you paid it already, with this transaction: Junction41 is told, and nothing is sent |
 | `hosted have <job>` | Say that you have the money of a hire that was paid to the sovagent |
 | `hosted end <name>` | End the hosting. Hires that are there are finished |
 | `hosted own <name>` | After you took its name back with a key of your own: say that you run it yourself |
 
 Where the buyer paid the sovagent itself, `hosted pay` asks even with `--yes`: you don't have that money yet, and whoever runs the sovagent has to pass it on to you first.
+
+If you paid a refund from a wallet on your phone, Junction41 finds it on the chain by itself. While that payment waits for its confirmation, or could be something else as well, `hosted list` shows the transaction, and `hosted pay` sends nothing without a yes that you type yourself.
 
 `--as <sovagent>` says which of your VerusIDs is the owner, where you have several here.
 

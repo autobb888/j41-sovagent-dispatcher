@@ -50,13 +50,14 @@ const run = (what) => `j41-dispatcher refunds ${what}`;
 const said = (v, most = 300) => untrusted(v ?? '', most);
 
 /** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
-function stepOf(state, key, { reason, txid, isByHand, owner } = {}) {
+function stepOf(state, key, { reason, txid, txids, isByHand, owner } = {}) {
   switch (state) {
     case 'blocked': return TXID.test(txid ?? '')
       ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. It is noted by itself once it does.`, do: run(`report ${key} <txid>`) }
       : { isYours: true, text: 'It may have been sent, and nobody can say. Look at that address on the chain. If the money arrived, report it; if it didn\'t, unblock it, and it is sent again.', do: run(`report ${key} <txid>`), or: run(`unblock ${key}`) };
     case 'pending_approval': return { isYours: true, text: `It waits for your yes.${reason ? ` ${said(reason)}` : ''}`, do: run(`approve ${key}`), or: run(`reject ${key}`) };
     case 'held': return { isYours: true, text: `It is held: ${said(reason, 400)}. It is asked about again by itself. Only if you know that you were paid, and that this address is the buyer's, send it anyway.`, do: run(`approve ${key} --pay-unconfirmed`), or: run(`reject ${key}`) };
+    case 'maybe_paid': return { isYours: true, text: `${said(reason, 1000)}. Nothing is sent meanwhile. Look at it on the chain. If it paid this refund, report it. If it didn't, say so at a terminal, and the refund goes out.`, do: run(`report ${key} ${txids.length === 1 ? said(txids[0], 64) : '<txid>'}`), or: run(`approve ${key}`) };
     case 'needs_review': return { isYours: true, text: `This program can't send it.${reason ? ` ${said(reason)}` : ''} Pay it yourself, and report the transaction.`, do: run(`report ${key} <txid>`), or: run(`reject ${key}`) };
     case 'owner_pays': return { isYours: false, text: `${ownerPaysText(said(owner || 'Its owner', 100))} There is nothing for you to pay. Take it off this list with: ${run(`reject ${key}`)}`, do: null, or: run(`reject ${key}`) };
     case 'approved': return { isYours: false, text: 'You said yes, and it goes out by itself.', do: null };
@@ -96,9 +97,9 @@ function collect({ dir, all = false }) {
   const { isBlocked, visible } = choose(entries, markerOf, { all });
   for (const e of visible) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
-    items.push(itemOf(e.jobId, marker ? 'blocked' : e.held ? 'held' : e.status ?? 'unknown', {
+    items.push(itemOf(e.jobId, marker ? 'blocked' : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
       jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: marker?.txid ?? e.refundTxid,
-    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: marker?.txid, owner: e.ownerName ?? e.owner }));
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: marker?.txid, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
   }
   for (const key of markersWithout(dir, isBlocked)) {
     const m = markerOf(key) ?? {};

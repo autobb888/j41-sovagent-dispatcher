@@ -107,8 +107,9 @@ function session({ send = async () => TX, submit = [], txStatus = null, dispute 
       getJob: async (jid) => ({ id: jid, buyerVerusId: 'iBuyerTest', amount: 1, currency: 'VRSC' }),
       getDispute: async () => {
         calls.getDispute += 1;
-        if (dispute instanceof Error) throw dispute;
-        return { id: 'disp-1', raised_by: 'iBuyerTest', action: 'pending', ...dispute };
+        const isTold = calls.submit.length > 0; // before that nobody has paid it, or it wouldn't be sent
+        if (isTold && dispute instanceof Error) throw dispute;
+        return { id: 'disp-1', raised_by: 'iBuyerTest', action: 'pending', ...(isTold && dispute) };
       },
       resolveNames: async () => [],
       request: async () => ({ data: [] }), // the dispute sweep's own list: no disputed jobs

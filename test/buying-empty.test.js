@@ -2,7 +2,13 @@
 /** `buyer empty` as somebody runs it: how much goes out of the wallet, to whom, and what is said before. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
+const { rpcChainSource } = require('../src/access-contract-keycheck');
+const { emptyBuyer } = require('../src/buying/empty');
+const { TESTNET_DEFAULT_RPC_URL } = require('../src/chain-rpc');
 const { BOB, EVE, I } = require('./helpers/buying-world');
 const { shop, refused, at, FEE, R } = require('./helpers/empty-buyer');
 
@@ -28,6 +34,54 @@ test('--yes asks nothing where somebody can take it back', async (t) => {
   assert.equal(code, 0, out);
   assert.deepEqual(w.sent[0].to, [['bob', 500_000_000 - FEE]]);
   assert.doesNotMatch(out, /y\/N/);
+});
+
+test('--yes is no yes to another one than was noted here, or where nothing is noted: a person says it', async (t) => {
+  for (const [noted, why] of [[EVE, new RegExp(`noted .*${EVE}.*bob\\.VRSCTEST@`, 's')], [undefined, /nothing is noted here/i]]) {
+    const w = await shop(t);
+    w.keep({ takenBackBy: noted && { revoker: BOB, recoverer: noted } });
+    const out = await refused(w, why, '--yes');
+    assert.doesNotMatch(out, /pass --yes/);
+    const asked = await shop(t, { typed: ['n', 'y'] });
+    asked.keep({ takenBackBy: noted && { revoker: BOB, recoverer: noted } });
+    await refused(asked, why, '--yes');
+    const { code, out: said } = await asked.run('buyer', 'empty', 'newbie', '--yes');
+    assert.equal(code, 0, said);
+    assert.deepEqual(asked.sent.map((s) => s.to), [[['bob', 500_000_000 - FEE]]]);
+    assert.equal(asked.questions.length, 2);
+  }
+});
+
+test('a node that is behind, or doesn\'t say how far it is, names nobody who gets the money', async (t) => {
+  const w = await shop(t, { typed: ['y'] });
+  for (const [age, why] of [[3700, /newest block of your Verus node is from .* more than an hour/], [-3700, /this computer's clock/], [null, /doesn't say/]]) {
+    w.tipAge = age;
+    await refused(w, why, '--yes');
+    await refused(w, why);
+  }
+  assert.equal(w.questions.length, 0);
+  w.tipAge = 3500;
+  assert.equal((await w.run('buyer', 'empty', 'newbie', '--yes')).code, 0);
+  const later = await shop(t, { typed: [() => { later.tipAge = 7200; return 'y'; }] });
+  await refused(later, /more than an hour/);
+});
+
+test('the node that this program asks by itself is called by its address, not yours', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'empty-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { describe } = rpcChainSource({ url: TESTNET_DEFAULT_RPC_URL, network: 'verustest', fetchImpl: () => { throw new Error('nothing is called'); } });
+  const client = { getMyJobs: async () => ({ data: [] }), getUtxos: async () => ({ utxos: at(I, 500_000_000) }) };
+  const d = {
+    dir, network: 'verustest', coin: 'VRSCTEST', say() {}, unlock() {}, hold: async () => ({ release() {} }),
+    door: { list: () => ['newbie'], facts: () => ({ role: 'buyer' }), load: () => ({ iAddress: I, address: R }) },
+    sessionOf: () => ({ client, authenticate() {}, stop() {} }),
+    chain: { describe, getTime: async () => Date.now() / 1000, getIdentityNow: async () => null },
+  };
+  await assert.rejects(emptyBuyer('newbie', { yes: true }, d), /^Error: The node https:\/\/api\.verustest\.net doesn't show/);
+  d.chain.getTime = async () => 1000;
+  await assert.rejects(emptyBuyer('newbie', { yes: true }, d), /The newest block of the node https:\/\/api\.verustest\.net is from/);
+  d.chain.getTime = async () => { throw new Error('away'); };
+  await assert.rejects(emptyBuyer('newbie', { yes: true }, d), /couldn't be asked of the node https:\/\/api\.verustest\.net \(away\)/);
 });
 
 test('no answer, or a no, sends nothing', async (t) => {
@@ -74,6 +128,7 @@ test('the one who recovers it gets the money, and one of the two rights alone ta
     await refused(w, /Nobody can take newbie back/, '--yes');
   }
   w.onChain[I] = { revocationauthority: EVE, recoveryauthority: BOB };
+  w.keep({ takenBackBy: { revoker: BOB, recoverer: BOB } });
   assert.equal((await w.run('buyer', 'empty', 'newbie', '--yes')).code, 0);
   assert.deepEqual(w.sent[0].to, [['bob', 500_000_000 - FEE]]);
 });

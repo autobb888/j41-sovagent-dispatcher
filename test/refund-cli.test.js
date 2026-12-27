@@ -27,7 +27,7 @@ const j41Dir = path.join(TEST_HOME, '.j41');
 const dispDir = path.join(j41Dir, 'dispatcher');
 fs.mkdirSync(dispDir, { recursive: true });
 
-const { refundsList, refundsApprove, refundsReject, refundsApproveAll, acquireSendLock, releaseSendLock } = require('../src/cli.js');
+const { refundsList, refundsApprove, refundsReject, refundsApproveAll, acquireSendLock, releaseSendLock, sweepDisputesForRefund, refundsReport, _resetDispatcherRateLimit } = require('../src/cli.js');
 
 // Valid Verus i-addresses (from refund-target.test.js)
 const BUYER_I = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
@@ -710,4 +710,119 @@ test('an id that no refund has: a sentence, not the insides of the program', asy
     assert.deepEqual([code, said.includes('No pending refund entry for job 6fbb51e7')], [1, true], said);
     assert.match(said, /j41-dispatcher refunds/);
   }
+});
+
+// ── What Junction41 saw on the chain may be the refund already: the seller may have paid it with a phone ──
+
+const SEEN = hexTx('paid by phone');
+/** A refund of a job, filed as each of the ways files it. `said`: what Junction41 says of the job. */
+function maybePaid(name, entry, said, dispute = {}) {
+  resetAllowlist();
+  _resetDispatcherRateLimit(false);
+  const sends = [];
+  const state = makeState({
+    sendCurrency: async (addr, amt) => { sends.push(amt); return hexTx(`TXID-${name}`); },
+    getJob: async (id) => ({ id, buyerVerusId: BUYER_I, amount: 1.0, currency: 'VRSCTEST', ...said }),
+    getDispute: async () => ({ id: 'dispute-1', raised_by: BUYER_I, action: 'refund', ...dispute }),
+  });
+  const ledgerPath = makeLedgerPath(name);
+  const key = entry.part ? `job-${name}:ext` : `job-${name}`;
+  fs.writeFileSync(ledgerPath, JSON.stringify({ [key]: entry }));
+  return { state, sends, ledgerPath, key, now: () => JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))[key] };
+}
+const extraTime = (name) => makeCrashEntry(BUYER_R, { part: { jobId: `job-${name}`, txid: hexTx('part'), kind: 'extension' }, orphan: { currency: 'VRSCTEST', buyerVerusId: BUYER_I } });
+const ways = () => [
+  ['a dispute', makeDisputeEntry()], ['a crash', makeCrashEntry(BUYER_R)],
+];
+
+test('a refund that may have been paid already leaves by no way and at no flag, and goes once somebody says that it isn\'t it', async () => {
+  for (const [i, field] of ['refundsSeen', 'paymentAmbiguities'].entries()) {
+    for (const n of [0, 1]) {
+      const name = `seen-${i}-${n}`;
+      const [way, entry] = ways()[n];
+      const m = maybePaid(name, entry, { [field]: [{ txid: SEEN, leg: `refund:job-${name}`, legs: ['ext:1', `refund:job-${name}`] }] });
+      for (const opts of [{ yes: true }, { yes: true, payUnconfirmed: true }, { yes: true, confirmNotThese: async () => true }, { confirmNotThese: async () => false }]) await refundsApprove(m.state, m.key, opts, m.ledgerPath);
+      await refundsApproveAll(m.state, { yes: true }, m.ledgerPath);
+      assert.deepEqual([m.sends, m.now().status, m.now().held.txids], [[], 'pending_approval', [SEEN]], way);
+      for (const more of [{}, { payUnconfirmed: { at: 'x', reason: 'y' } }]) { // approved before Junction41 saw it
+        fs.writeFileSync(m.ledgerPath, JSON.stringify({ [m.key]: { ...entry, ...more, status: 'approved' } }));
+        await drainPendingRefunds(m.state, { ledgerPath: m.ledgerPath });
+        assert.deepEqual([m.sends, m.now().held.txids], [[], [SEEN]], way);
+      }
+      await refundsApprove(m.state, m.key, { confirmNotThese: async ({ txids }) => txids[0] === SEEN }, m.ledgerPath);
+      assert.deepEqual([m.sends.length, m.now().status], [1, 'refunded'], way);
+    }
+  }
+});
+
+test('what the buyer pays, a payment that fits other things of the job, and the refund of the hire for extra time alone, hold no refund', async () => {
+  for (const [name, entry, said] of [
+    ['not-it', makeDisputeEntry(), { paymentsSeen: [{ txid: SEEN, leg: 'hire:job-not-it' }], paymentAmbiguities: [{ txid: SEEN, legs: ['hire:job-not-it', 'ext:1'] }] }],
+    ['extra', extraTime('extra'), { refundsSeen: [{ txid: SEEN, leg: 'refund:job-extra' }] }],
+  ]) {
+    const m = maybePaid(name, entry, said, name === 'extra' ? { refund_txid: SEEN } : {});
+    await refundsApprove(m.state, m.key, { yes: true }, m.ledgerPath);
+    assert.equal(m.sends.length, 1, name);
+  }
+});
+
+test('a refund that a crash left is named like that of a dispute, where Junction41 saw a payment for it', async () => {
+  const m = maybePaid('named', makeCrashEntry(BUYER_R), { refundsSeen: [{ txid: SEEN, leg: 'refund:job-named' }] });
+  await assert.rejects(refundsReport(m.state, m.key, SEEN, m.ledgerPath), /no dispute to report a refund to/);
+  await refundsApprove(m.state, m.key, { yes: true }, m.ledgerPath);
+  const told = [];
+  m.state._testAgentSession.client.submitRefundTxid = async (...a) => { told.push(a); return { ok: true }; };
+  await refundsReport(m.state, m.key, SEEN, m.ledgerPath);
+  assert.deepEqual([told, m.sends, m.now()?.status ?? 'gone'], [[['job-named', SEEN]], [], 'refunded']);
+});
+
+test('Junction41 has noted another payment as the refund of the dispute: this one goes out of the queue, unsent', async () => {
+  for (const status of ['pending_approval', 'approved']) {
+    const m = maybePaid(`noted-${status}`, makeDisputeEntry({ status }), {}, { refund_txid: SEEN });
+    if (status === 'approved') await drainPendingRefunds(m.state, { ledgerPath: m.ledgerPath }); else await refundsApprove(m.state, m.key, { yes: true }, m.ledgerPath);
+    assert.deepEqual([m.sends, m.now().status], [[], 'rejected']);
+    assert.match(m.now().rejectedReason, new RegExp(SEEN));
+  }
+});
+
+test('a refund that a crash left, and Junction41 has noted another payment for its hire: out of the queue, unsent', async () => {
+  for (const status of ['pending_approval', 'approved']) {
+    const m = maybePaid(`crash-${status}`, makeCrashEntry(BUYER_R, { status, payUnconfirmed: { at: 'x', reason: 'y' } }), {}, { refund_txid: SEEN });
+    if (status === 'approved') await drainPendingRefunds(m.state, { ledgerPath: m.ledgerPath }); else await refundsApprove(m.state, m.key, { yes: true }, m.ledgerPath);
+    assert.deepEqual([m.sends, m.now().status], [[], 'rejected']);
+  }
+});
+
+test('where Junction41 doesn\'t say whether it was paid, nothing leaves, at your word neither; a hire without a dispute is no doubt', async () => {
+  const no = (statusCode) => async () => { throw Object.assign(new Error('no'), { statusCode }); };
+  for (const [name, entry, how, sent] of [
+    ['down-1', makeCrashEntry(BUYER_R), { getJob: no(503) }, 0], ['down-2', makeCrashEntry(BUYER_R), { getDispute: no(503) }, 0], ['down-3', makeCrashEntry(BUYER_R), { getDispute: no(404) }, 1],
+  ]) {
+    const m = maybePaid(name, entry, {});
+    Object.assign(m.state._testAgentSession.client, how);
+    await refundsApprove(m.state, m.key, { yes: true, payUnconfirmed: true }, m.ledgerPath);
+    assert.equal(m.sends.length, sent, name);
+    if (sent) continue;
+    // Said before, and it waits here: it goes with the first round that gets an answer.
+    fs.writeFileSync(path.join(j41Dir, 'financial-allowlist.json'), JSON.stringify({ permanent: [], operator: [{ address: BUYER_R }], active_jobs: [] }));
+    fs.writeFileSync(m.ledgerPath, JSON.stringify({ [m.key]: { ...entry, status: 'approved', payUnconfirmed: { at: 'x', reason: 'y' } } }));
+    await drainPendingRefunds(m.state, { ledgerPath: m.ledgerPath });
+    assert.equal(m.sends.length, 0, name);
+    Object.assign(m.state._testAgentSession.client, { getJob: async (id) => ({ id, buyerVerusId: BUYER_I, amount: 1.0, currency: 'VRSCTEST' }), getDispute: no(404) });
+    await drainPendingRefunds(m.state, { ledgerPath: m.ledgerPath });
+    assert.equal(m.sends.length, 1, name);
+  }
+});
+
+test('the round over the disputes says it of those that are filed', async () => {
+  const file = path.join(dispDir, 'pending-refunds.json');
+  const jobs = [{ id: 'job-round-1', refundsSeen: [{ txid: SEEN }] }, { id: 'job-round-2' }];
+  const state = makeState({ getDispute: async (id) => ({ id: 'd', raised_by: BUYER_I, action: 'refund', ...(id === 'job-round-3' && { refund_txid: SEEN }) }) });
+  Object.assign(state._testAgentSession.client, { getMyJobs: async ({ status }) => ({ data: status === 'disputed' ? jobs : [] }) });
+  fs.writeFileSync(file, JSON.stringify(Object.fromEntries([1, 2, 3].map((n) => [`job-round-${n}`, makeDisputeEntry()]))));
+  try {
+    await sweepDisputesForRefund(state);
+    const now = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual([1, 2, 3].map((n) => [now[`job-round-${n}`].status, now[`job-round-${n}`].held?.txids]), [['pending_approval', [SEEN]], ['pending_approval', undefined], ['rejected', undefined]]);
+  } finally { fs.rmSync(file, { force: true }); }
 });

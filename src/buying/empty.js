@@ -6,6 +6,7 @@
  */
 const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
 const { askYes } = require('../ask');
+const { nodeCalled } = require('../chain-rpc');
 const { createBook } = require('../door/book');
 const { FEE_SATS } = require('../fee-tank');
 const { junction41Number } = require('../junction41-rules');
@@ -37,17 +38,35 @@ async function whileNothingIsOpen(id, { client, dir }) {
   if (open.length) throw refuse('BUYER_BUSY', `${id} still has something open, and may have to pay for it: ${open.slice(0, 10).join(', ')}${open.length > 10 ? ` and ${open.length - 10} more` : ''}. Run this again when it is over.`);
 }
 
+const atStart = (text) => text[0].toUpperCase() + text.slice(1);
+/** A node that is further behind names the owner of before. */
+const MOST_BEHIND_S = 3600;
+/** Refuses where the node isn't at the end of the chain. */
+async function whileNodeIsNew({ chain }) {
+  const node = nodeCalled(chain);
+  let at;
+  try {
+    if (typeof chain.getTime !== 'function') throw new Error(chain.describe().reason);
+    at = await chain.getTime();
+  } catch (e) { throw notAsked(chain, e); }
+  if (at === null) throw refuse('NODE_BEHIND', `${atStart(node)} doesn't say how old its newest block is, so who gets the money isn't sure.`);
+  const age = Date.now() / 1000 - at;
+  if (Math.abs(age) > MOST_BEHIND_S) {
+    throw refuse('NODE_BEHIND', `The newest block of ${node} is from ${new Date(at * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${age > 0 ? 'more than an hour ago. It is behind' : 'more than an hour from now'}, or this computer's clock is wrong. So who gets the money isn't sure. Try again once it has caught up, or name another node: rpc_url under [chain] in config.toml.`);
+  }
+}
+
+const notAsked = (chain, e) => refuse('OWNER_NOT_CHECKED', `Who gets the money couldn't be asked of ${nodeCalled(chain)} (${untrusted(e.message, 200)}). Try again in a while, or look at rpc_url under [chain] in config.toml.`);
+
 /** A VerusID as the Verus node has it now, or null. */
 async function look(who, { chain }) {
   try {
     if (typeof chain.getIdentityNow !== 'function') throw new Error(chain.describe().reason);
     return await chain.getIdentityNow(who);
-  } catch (e) {
-    throw refuse('OWNER_NOT_CHECKED', `Who gets the money couldn't be asked of your Verus node (${untrusted(e.message, 200)}). Try again in a while, or look at rpc_url under [chain] in config.toml.`);
-  }
+  } catch (e) { throw notAsked(chain, e); }
 }
-const receiver = (found, shown) => {
-  if (!found) throw refuse('OWNER_NOT_FOUND', `Your Verus node doesn't show ${shown}, so no money goes there.`);
+const receiver = (found, shown, { chain }) => {
+  if (!found) throw refuse('OWNER_NOT_FOUND', `${atStart(nodeCalled(chain))} doesn't show ${shown}, so no money goes there.`);
   const name = untrusted(found.name ?? shown, 100);
   if (found.state.revoked) throw refuse('OWNER_REVOKED', `${name} is revoked, so no money goes there.`);
   return { address: found.iAddress, shown: `${name} (${found.iAddress})` };
@@ -55,12 +74,13 @@ const receiver = (found, shown) => {
 
 /** Who can take it back, by the chain: { address, shown }, or null where nobody can. That needs both rights: the one who recovers it has the money then. */
 async function ownerNow({ id, iAddress }, d) {
+  await whileNodeIsNew(d);
   const found = await look(iAddress, d);
-  if (!found) throw refuse('BUYER_NOT_SHOWN', `Your Verus node doesn't show the VerusID of ${id}.`);
+  if (!found) throw refuse('BUYER_NOT_SHOWN', `${atStart(nodeCalled(d.chain))} doesn't show the VerusID of ${id}.`);
   if (found.state.revoked) throw refuse('BUYER_REVOKED', `${id} is revoked: whoever recovers it has its money.`);
   const { revocationauthority: revoker, recoveryauthority: recoverer } = found.identity;
   if ([revoker, recoverer].some((by) => !by || by === iAddress || by === platformIAddressOf(d.network))) return null;
-  return receiver(await look(recoverer, d), recoverer);
+  return receiver(await look(recoverer, d), recoverer, d);
 }
 
 /** An address that somebody types, or a VerusID: { address, shown }. */
@@ -70,7 +90,7 @@ async function typedAddress(typed, { id, iAddress, address }, d) {
   if (!to) {
     const found = await look(spelled(typed), d);
     if (!found) throw refuse('ADDRESS_WRONG', `There is no address and no VerusID ${JSON.stringify(untrusted(typed, 100))}. Is it written right?`);
-    to = receiver(found, typed);
+    to = receiver(found, typed, d);
   }
   if ([iAddress, address].includes(to.address)) throw refuse('ADDRESS_WRONG', `${to.shown} is its own: whoever has the key of ${id} would have the money too.`);
   return to;
@@ -146,8 +166,11 @@ async function emptyBuyer(name, { yes = false }, d) {
     say(`\n  ${coins(pieces.reduce((sum, p) => sum + p.sats, 0))} ${coin} go from ${id} to ${to.shown}${owner ? ', who can take it back' : ''}. The network keeps ${coins(FEE_SATS * pieces.length)}.`);
     if (pieces.length > 1) say(`  It takes ${pieces.length} transactions: ${pieces.map((p) => coins(p.sats)).join(', ')}.`);
     say(`  Its programs can't buy anything with it until new money comes to ${keys.iAddress}.\n`);
-    if (!yes) {
-      const isYes = await askYes(`  Send it to ${to.shown}? (y/N) `, { undone: 'nothing was sent', flag: owner && '--yes', end: () => {} });
+    const noted = door.facts(id).takenBackBy?.recoverer;
+    const isNoted = noted === owner?.address;
+    if (owner && !isNoted) say(`  Look twice: ${noted ? `who could take it back was noted here as ${noted}, and now it is ${to.shown}` : `who can take it back is by the chain ${to.shown}, and nothing is noted here about that`}.\n`);
+    if (!yes || !isNoted) {
+      const isYes = await askYes(`  Send it to ${to.shown}? (y/N) `, { undone: 'nothing was sent', flag: owner && isNoted && '--yes', end: () => {} });
       if (!isYes) throw refuse('EMPTY_NO', 'It stays where it is.');
       // The question may have stood for long.
       await whileNothingIsOpen(id, { client, dir: d.dir });

@@ -18,6 +18,7 @@ const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { shareToGive } = require('../hire-terms');
 const { isIAddress } = require('../job-parties');
 const { dropPaidBack, notePaidBack } = require('../refund-payee');
+const { seenFor, whyNot } = require('../refund-seen');
 const { untrusted } = require('../untrusted');
 const { Transaction, networks } = require('../verus-utxo-lib');
 const { refundShown } = require('./refund-shown');
@@ -126,6 +127,12 @@ const WHY = {
   agreed: 'you promised it in your answer to a complaint', judged: 'Junction41 decided it', returned: 'its payment came for nothing', warning: 'the hire ended without its work. Nobody has to pay it, and the warning beside your sovagent goes when it is paid',
 };
 
+/** Tells Junction41 which transaction paid a refund. Sends no money. */
+async function nameRefund(r, txid, { client, say }) {
+  if (r.legId) await client.request('POST', '/v1/me/stranded-refunds/refund-txid', { legId: r.legId, txid }); else await client.submitRefundTxid(r.jobId, txid);
+  say(`✅ Junction41 knows it: ${txid}`);
+}
+
 /**
  * Pays one refund out of the owner's wallet after a yes, and tells Junction41. The payment is written down before it leaves: the same command again sends
  * that very payment, and never a second one. Whether the hire was paid like that says a node of the owner's (refund-shown.js).
@@ -135,13 +142,13 @@ const WHY = {
  */
 async function payRefund(r, { client, key, me, id, dir, source, network, coin, confirm, say, hold }) {
   const name = keyOfRefund(r);
-  const tell = async (txid) => {
-    if (r.legId) await client.request('POST', '/v1/me/stranded-refunds/refund-txid', { legId: r.legId, txid }); else await client.submitRefundTxid(r.jobId, txid);
-    say(`✅ Junction41 knows it: ${txid}`);
-  };
+  const tell = (txid) => nameRefund(r, txid, { client, say });
   const paid = readPaid(dir);
   const left = paid[name];
+  const others = seenFor(r).filter((p) => p.txid !== left?.txid);
+  const maybe = others.length ? `${whyNot(others)}. If it paid this refund, nothing more goes out: j41-dispatcher hosted pay ${r.jobId} --was ${others.length === 1 ? others[0].txid : '<txid>'}` : null;
   if (left) {
+    if (maybe && !await isSeen(client, left.txid) && !await confirm(`Send the payment ${left.txid} of ${left.amount} ${coin} all the same, which was signed here before?`, { mustAsk: maybe, byHand: true })) return null;
     const no = await client.broadcast(left.rawhex).then(() => null, (e) => e); // it is refused too where the chain has it already
     if (no && !await isSeen(client, left.txid)) {
       throw refuse('REFUND_STUCK', `This refund was signed as ${left.txid}, and the network doesn't show it or take it now (${untrusted(no.message, 200)}). Try again later. No second payment is made for it: `
@@ -165,7 +172,7 @@ async function payRefund(r, { client, key, me, id, dir, source, network, coin, c
     const has = summarizeUtxos(utxos ?? [], null).sweepableSats;
     if (has < sats + FEE_SATS) throw refuse('REFUND_COINS', `There are ${(has / 1e8).toFixed(8)} ${coin} in the wallet of ${id}, and this refund needs ${((sats + FEE_SATS) / 1e8).toFixed(8)}. Nothing was sent.`);
     const whose = shown.why ? `By what Junction41 says it goes to the buyer at ${r.to}` : `It goes to ${r.to}, who paid you for it by your Verus node`;
-    if (!await confirm(`${before}Give back ${r.amount} ${coin} for hire ${r.jobId}, because ${WHY[r.why] ?? 'it is owed'}? ${whose}, and it leaves the wallet of ${id}`, { mustAsk: shown.why })) return null;
+    if (!await confirm(`${before}Give back ${r.amount} ${coin} for hire ${r.jobId}, because ${WHY[r.why] ?? 'it is owed'}? ${whose}, and it leaves the wallet of ${id}`, { mustAsk: [maybe, shown.why].filter(Boolean).join('. And ') || null, byHand: Boolean(maybe) })) return null;
     const outputs = [{ address: r.to, amount: sats / 1e8 }];
     const takeBack = key.permit?.({ by: 'typed', purpose: 'refund', outputs });
     let rawhex;
@@ -197,4 +204,4 @@ async function ownIt(view, { client, key, me, chain, network }) {
   return client.runItMyself(view.id, { text, signature: await key.signMessage(text) });
 }
 
-module.exports = { WHY, agree, answer, answerFor, complaintsOf, keyOfRefund, ownIt, payRefund, readAgreement, refundsOf, takeHires, theOne };
+module.exports = { WHY, agree, answer, answerFor, complaintsOf, keyOfRefund, nameRefund, ownIt, payRefund, readAgreement, refundsOf, takeHires, theOne };

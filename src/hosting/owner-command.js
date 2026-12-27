@@ -1,6 +1,7 @@
 'use strict';
 /** `j41-dispatcher hosted …`: for the owner of sovagents that somebody else runs. What each of them does is owner.js. */
 const { untrusted } = require('../untrusted');
+const { seenFor, whyNot } = require('../refund-seen');
 const { day, promiseLines, readersLines, runs, warnings, yesOf } = require('./words');
 const O = require('./owner');
 
@@ -64,7 +65,11 @@ function registerHostedCommands(program, d) {
         for (const c of v.hires?.complaints ?? []) {
           say(`    ${c.raisedBy === 'sovagent' ? 'It couldn\'t do' : 'The buyer complains about'} hire ${c.jobId} (${c.amount} ${said(c.currency, 40)})${c.answerBy ? `. Answer until ${day(c.answerBy)}` : ''}: j41-dispatcher hosted answer ${c.jobId}`);
         }
-        for (const r of v.hires?.refunds ?? []) say(`    ${r.amount} ${d.coin} to give back for hire ${r.jobId}: ${O.WHY[r.why] ?? 'it is owed'}${r.by ? `, until ${day(r.by)}` : ''}: j41-dispatcher hosted pay ${r.jobId}`);
+        for (const r of v.hires?.refunds ?? []) {
+          say(`    ${r.amount} ${d.coin} to give back for hire ${r.jobId}: ${O.WHY[r.why] ?? 'it is owed'}${r.by ? `, until ${day(r.by)}` : ''}: j41-dispatcher hosted pay ${r.jobId}`);
+          const seen = seenFor(r);
+          if (seen.length) say(`      ${whyNot(seen)}. If it paid this refund: j41-dispatcher hosted pay ${r.jobId} --was ${seen.length === 1 ? seen[0].txid : '<txid>'}`);
+        }
         for (const w of v.waits ?? []) say(`    ${w.amount} ${d.coin} for hire ${w.jobId} went to the sovagent on ${day(w.paidAt)}. Its host sends it on. Once you have it: j41-dispatcher hosted have ${w.jobId}`);
       }
       say();
@@ -116,11 +121,20 @@ function registerHostedCommands(program, d) {
     }));
 
   command('pay <job>', 'Give money back for a hire, from your wallet to its buyer. It is paid once, however often you run this')
-    .option('--yes', 'don\'t ask, where your Verus node shows that the buyer paid you for this hire at least that much')
+    .option('--yes', 'don\'t ask, where your Verus node shows that the buyer paid you for this hire at least that much, and Junction41 saw no payment that may be this refund')
+    .option('--was <txid>', 'It was paid already, with this transaction: Junction41 is told, and nothing is sent')
     .action(run(async (job, options) => {
       const o = await asOwner(options);
       const owed = O.refundsOf(o.views).filter((r) => r.jobId === job);
       if (!owed.length) throw new Error(`Nothing is to be given back for a hire ${JSON.stringify(said(job, 60))}. What there is: j41-dispatcher hosted list`);
+      if (options.was !== undefined) {
+        const txid = String(options.was).trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error('--was is the id of a transaction: 64 characters');
+        const r = owed.find((one) => seenFor(one).some((p) => p.txid === txid)) ?? (owed.length === 1 ? owed[0] : null);
+        if (!r) throw new Error(`${owed.length} refunds are open for this hire, and Junction41 doesn't say that this transaction is one of them. Name it on the website of Junction41, beside the refund that it paid.`);
+        await O.nameRefund(r, txid, o);
+        return;
+      }
       for (const r of owed) await O.payRefund(r, { ...o, confirm: yes(options, 'nothing was sent') });
     }));
 
