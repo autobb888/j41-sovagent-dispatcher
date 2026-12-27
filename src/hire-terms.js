@@ -69,16 +69,31 @@ function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
  * The share for an answer to a dispute that gives money back: { percent, warning? } or { no }, why it can't be said.
  * @param {number|null} promised - termsOfHire
  * @param {string} [asked] - as it was typed; without it the promised one
+ * @param {number|null} [least] - leastForOwn
  */
-function shareToGive(promised, asked) {
+function shareToGive(promised, asked, least = null) {
+  const tooLittle = { no: `this complaint is your own, so the least that you can pay back is ${least} %. Give at least that with --refund-percent, or offer the work again with --action rework` };
   if (asked === undefined) {
+    if (least !== null && (promised ?? 0) < least) return tooLittle;
     if (promised === null) return { no: '--refund-percent is required: this hire promises no share of its own' };
     if (promised === 0) return { no: 'this hire promises no money back. Name a share with --refund-percent if you give one all the same, or answer with --action rejected' };
     return { percent: promised };
   }
   const percent = /^\d{1,3}$/.test(asked) ? Number(asked) : 0;
   if (percent < 1 || percent > 100) return { no: `--refund-percent must be a whole number 1-100 (got "${asked}")` };
+  if (least !== null && percent < least) return tooLittle;
   return { percent, ...(percent < (promised ?? 0) && { warning: `You promised ${promised} %. With ${percent} % your listing gets a warning.` }) };
+}
+
+/**
+ * The least that a seller pays back who answers a complaint of their own, in percent: what they promised, or all of it. Null where somebody else
+ * complained, or this Junction41 has no such rule. The buyer hasn't asked for anything there yet, and an answer would end the hire for them.
+ * @param {object|null} answer - GET /v1/jobs/:id/dispute
+ */
+function leastForOwn(answer, { seller, buyer }) {
+  const { dispute, promisedRefundPercent } = answer ?? {};
+  if (promisedRefundPercent === undefined || dispute?.action !== 'pending' || dispute.raised_by !== seller || seller === buyer) return null;
+  return promisedRefundPercent || 100;
 }
 
 // ── the policy of before ───────────────────────────────────────────────────
@@ -100,4 +115,4 @@ function policyOf(identityData, agentDir, network) {
   return kept ? JSON.parse(kept).disputePolicy : null;
 }
 
-module.exports = { keepPolicyBefore, offerOrdered, policyOf, shareToGive, termsOfHire };
+module.exports = { keepPolicyBefore, leastForOwn, offerOrdered, policyOf, shareToGive, termsOfHire };

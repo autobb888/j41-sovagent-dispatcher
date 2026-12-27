@@ -214,5 +214,17 @@ test('the seller answers a dispute: without a number it is the share of the offe
   const own = await answer('--yes');
   assert.match(own.stdout, /Action: refund \(50% refund\)/);
   assert.doesNotMatch(own.stdout, /warning/);
+  // A complaint of their own: Junction41 takes no no to it, nor less than was promised, and that is said before anything is signed.
+  const done = j.jobs.get(jobId).dispute;
+  const steps = j.took.length;
+  j.jobs.get(jobId).promised = 50;
+  j.jobs.get(jobId).dispute = { ...done, action: 'pending', raised_by: SELLER, resolved_at: null };
+  for (const [args, why] of [[['--refund-percent', '49'], /this complaint is your own, so the least that you can pay back is 50 %/], [['--action', 'rejected'], /This complaint is your own, so there is nothing to say no to/]]) {
+    const no = await answer(...args, '--yes');
+    assert.match(no.stderr, why);
+    assert.match(no.stderr, /Nothing was answered/);
+  }
+  assert.deepEqual([j.took.length, j.jobs.get(jobId).dispute.action], [steps, 'pending']);
+  j.jobs.get(jobId).dispute = done;
   assert.deepEqual([j.jobs.get(jobId).dispute.action, readDisputeAnswerV1(j.took.findLast(([at]) => at === 'dispute/respond')[1].text).percent], ['refund', 50], own.stdout + own.stderr);
 });

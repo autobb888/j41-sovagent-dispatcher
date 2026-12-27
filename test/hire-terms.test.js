@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { silent } = require('../src/junction41-rules');
-const { keepPolicyBefore, policyOf, shareToGive, termsOfHire } = require('../src/hire-terms');
+const { keepPolicyBefore, leastForOwn, policyOf, shareToGive, termsOfHire } = require('../src/hire-terms');
 const { keepBuyer } = require('../src/refund-payee');
 const { partyOf } = require('../src/job-parties');
 const { textAdditions } = require('../src/onchain-listing');
@@ -91,6 +91,20 @@ test('an answer that gives money back: the promised share by itself, and one bel
   assert.deepEqual([shareToGive(50), shareToGive(50, '80'), shareToGive(50, '50'), shareToGive(null, '20'), shareToGive(0, '20')], [{ percent: 50 }, { percent: 80 }, { percent: 50 }, { percent: 20 }, { percent: 20 }]);
   assert.deepEqual(shareToGive(50, '20'), { percent: 20, warning: 'You promised 50 %. With 20 % your listing gets a warning.' });
   for (const [promised, asked, why] of [[null, undefined, /is required/], [0, undefined, /promises no money back/], [50, '0', /1-100/], [50, '12.5', /1-100/], [50, '101', /1-100/], [50, 'half', /1-100/]]) assert.match(shareToGive(promised, asked).no, why);
+});
+
+test('an answer to a complaint of their own: a seller pays back what they promised at least, and all of it where that is nothing', () => {
+  const [seller, other] = ['iSeller', 'iBuyer'];
+  const complaint = (promisedRefundPercent, dispute) => ({ dispute: { action: 'pending', raised_by: seller, ...dispute }, promisedRefundPercent });
+  const least = (answer, sides = { seller, buyer: other }) => leastForOwn(answer, sides);
+  assert.deepEqual([50, 0, null].map((p) => least(complaint(p))), [50, 100, 100]);
+  // The buyer's complaint, one with an answer, a hire of oneself, and a Junction41 that doesn't have the rule.
+  assert.deepEqual([least(complaint(50, { raised_by: other })), least(complaint(50, { action: 'refund' })), least(complaint(50), { seller, buyer: seller }), least(complaint(undefined)), least(null)], [null, null, null, null, null]);
+
+  assert.deepEqual([shareToGive(50, undefined, 50), shareToGive(50, '50', 50), shareToGive(null, '100', 100)], [{ percent: 50 }, { percent: 50 }, { percent: 100 }]);
+  for (const [promised, asked, of] of [[50, '49', 50], [null, '99', 100], [0, '1', 100], [null, undefined, 100], [0, undefined, 100]]) {
+    assert.deepEqual(shareToGive(promised, asked, of), { no: `this complaint is your own, so the least that you can pay back is ${of} %. Give at least that with --refund-percent, or offer the work again with --action rework` });
+  }
 });
 
 // ── the ledger ──────────────────────────────────────────────────────────────

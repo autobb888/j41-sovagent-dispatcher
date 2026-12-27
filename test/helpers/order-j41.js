@@ -240,7 +240,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       if (rest === 'extensions') return job.extensions.map(shown);
       if (rest === 'budget-requests') return job.budgets.filter((r) => r.status === 'pending').map(shown);
       if (rest === 'extension-invoice') { const amount = Number(url.searchParams.get('amount')); return { amount, fee: Number(texts.hireFee(amount)), minutes: minutesOf(amount), address: job.payment.address, feeAddress }; }
-      if (rest === 'dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); const { yes: _yes, ...dispute } = job.dispute; return { dispute }; }
+      if (rest === 'dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); const { yes: _yes, ...dispute } = job.dispute; return { dispute, promisedRefundPercent: job.promised ?? null }; }
       return undefined;
     }
     const b = raw ? JSON.parse(raw) : {};

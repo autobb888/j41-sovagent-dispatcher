@@ -14515,7 +14515,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
-const { policyOf, shareToGive, termsOfHire } = require('./hire-terms');
+const { leastForOwn, policyOf, shareToGive, termsOfHire } = require('./hire-terms');
 const { hasMoved } = require('./key-names');
 const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 /** Filed refunds one sweep asks the node about, per sovagent: the oldest look first, the rest on the next sweep. */
@@ -21346,7 +21346,13 @@ program
       const isSealed = sealed.service.isSealed(sealed.agentInfo, jobId, job);
       if (isSealed && !job?.jobHash) throw new Error('Junction41 doesn\'t show this sealed hire now, so nothing was answered. Try again in a moment');
       const terms = termsOfHire({ dir: DISPATCHER_DIR, jobId, job });
-      const share = isRefund ? shareToGive(terms.promised, options.refundPercent) : {};
+      const open = action === 'rework' ? null : await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/dispute`).catch(() => null); // without it Junction41 refuses it too
+      const least = leastForOwn(open, { seller: keys.iAddress, buyer: job.buyerVerusId });
+      if (action === 'rejected' && least !== null) {
+        console.error(`❌ This complaint is your own, so there is nothing to say no to. Pay at least ${least} % back with --action refund, or offer the work again with --action rework. Nothing was answered.`);
+        process.exit(1);
+      }
+      const share = isRefund ? shareToGive(terms.promised, options.refundPercent, least) : {};
       if (share.no) {
         console.error(`❌ ${share.no}. Nothing was answered.`);
         process.exit(1);
