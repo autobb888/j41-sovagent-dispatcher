@@ -13,6 +13,7 @@ const { createBook } = require('../door/book');
 const { feeOn, fixed, satsOf } = require('../door/money');
 const { idOf: reviewIdOf } = require('../door/reviews');
 const { createRuleSpend } = require('../harness-buylist');
+const { guestIn } = require('../hosting/guest');
 const { doorTime } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
 const { untrusted } = require('../untrusted');
@@ -161,12 +162,19 @@ function heldHires(list) {
   };
 }
 
-const disputes = ({ items, notAsked }) => ({
-  items: items.map((d) => item('dispute', d.jobId, {
-    who: d.buyer ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, text: 'The buyer disputes this hire, and it waits for your answer.', do: `j41-dispatcher respond-dispute ${d.jobId} --agent ${d.agentId} --action refund|rework|rejected --message <text>`,
-  })),
-  notAsked,
-});
+function disputes({ items, notAsked }, agentsDir) {
+  return {
+    items: items.map((d) => {
+      const isGuest = Boolean(guestIn(path.join(agentsDir, d.agentId))); // promising money is its owner's alone (hosting/commands.js)
+      return item('dispute', d.jobId, {
+        who: d.buyer ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null,
+        text: `The buyer disputes this hire, and it waits for ${isGuest ? 'an answer. Only its owner can give money back, and sees this at Junction41.' : 'your answer.'}`,
+        do: `j41-dispatcher respond-dispute ${d.jobId} --agent ${d.agentId} --action ${isGuest ? '' : 'refund|'}rework|rejected --message <text>`,
+      });
+    }),
+    notAsked,
+  };
+}
 
 const byDate = (a, b) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
 const order = (a, b) => (b.isMoney - a.isMoney) || byDate(a.until, b.until) || byDate(a.since, b.since) || (a.key < b.key ? -1 : 1);
@@ -186,7 +194,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const o = { dir, agentsDir, now, running };
   const sources = [
     ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['packs that were bought', () => packs(o)],
-    ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes()) : null)],
+    ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
   ];
   for (const [what, look] of sources) {
     try {
