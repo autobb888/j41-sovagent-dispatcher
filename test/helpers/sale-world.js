@@ -295,7 +295,7 @@ const OPEN = ['hired', 'sealed'];
 function orderRoutes(j41, identities, { refusal, viewOf }) {
   const numbers = new Map(); // "<buyer> <seller>" → the last one that was given out
   const counted = new Map(); // questions that have a price
-  Object.assign(j41, { shelf: new Map(), buyer: null, ordered: () => {}, reads: [], listing: DATA_LISTING });
+  Object.assign(j41, { shelf: new Map(), buyer: null, ordered: () => {}, reads: [], listing: DATA_LISTING, blocked: 'SOLD_BY_DATASET' }); // `blocked`: a listing of datasets can't be hired as such; each of them can
   const lastNumber = (seller) => numbers.get(`${j41.buyer.iAddress} ${seller}`) || 0;
   const mine = (test) => [...j41.jobs.values()].filter(({ view }) => view.buyerVerusId === j41.buyer.iAddress && test(view));
 
@@ -391,7 +391,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
     ['GET', /^\/v1\/services\/([^/?]+)$/, 'listing', (id) => {
       const its = [...j41.shelf.values()].filter((on) => on.view.serviceId === id);
-      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', sovguard: its.some((on) => on.hasSovguard), ...(j41.reads.length ? { reads: j41.reads } : {}) } };
+      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', hireable: false, hireBlockedReason: j41.blocked, sovguard: its.some((on) => on.hasSovguard), ...(j41.reads.length ? { reads: j41.reads } : {}) } };
     }],
     ['GET', /^\/v1\/services\/([^/?]+)\/order$/, 'facts', (id) => ({ data: listingFacts([...j41.shelf.values()].find((on) => on.view.serviceId === id).view.seller) })],
     ['POST', /^\/v1\/jobs$/, 'order', order],
