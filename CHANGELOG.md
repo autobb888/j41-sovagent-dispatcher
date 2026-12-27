@@ -136,6 +136,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 
 **What sovagents sell**
 
+- **Hires that Junction41 can read, at a sovagent that takes sealed ones too:** they are taken and begun like every other. The look at the sealed hires, once a minute, took them for sealed, and from then on nothing was done for them.
 - **Your dispatcher looks at the payment itself before it begins a paid hire,** on the Verus node of `[chain]`: that it is there, that it pays what the hire costs, and that this buyer made it for this
   hire. If the node doesn't show it, it is asked again for 10 minutes. Then the hire stands in `attention`, begins by itself once the payment is seen, and you can decide: `ctl held-start --job <id>`
   or `ctl held-refund --job <id>`. If the node doesn't answer, work below 2 coins begins all the same, and all else waits. Data always waits for a payment that is confirmed.

@@ -165,7 +165,11 @@ function createSealedService({
   const loop = createLoop({
     sovagents: () => (isStopped ? [] : all().map((p) => p.sealed)),
     handlers: (hire, sealed) => partsOf(sealed)?.[hire.role].handlers(hire) ?? null,
-    listed: (sealed, jobs) => { follow(partsOf(sealed), jobs, { isAll: true }); for (const job of jobs) { look(partsOf(sealed), job); partsOf(sealed)?.buyer.goOn(job); } },
+    listed: (sealed, jobs) => { // the open hires of both kinds: one that Junction41 can read is the poll's
+      const p = partsOf(sealed);
+      follow(p, jobs, { isAll: true });
+      for (const job of jobs.filter(isSealed)) { look(p, job); p?.buyer.goOn(job); }
+    },
     log, now,
   });
 
