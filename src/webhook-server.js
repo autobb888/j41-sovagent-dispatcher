@@ -8,6 +8,7 @@
 
 const http = require('http');
 const { publicOrchardCard } = require('./orchard-dataset');
+const { serveSkill } = require('./skills/serve');
 
 let orchardDoor = null;
 function setOrchardDoor(door) {
@@ -326,6 +327,8 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
       await serveDatasetAgentRoute(req, res, datasetAgentRoute[1], datasetAgentRoute[2]);
       return;
     }
+
+    if (serveSkill(req, res, datasetPath, { door: orchardDoor, caller: () => callerAddress(req) })) return;
 
     const pricePath = req.method === 'POST' && /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/([^/]+)\/price$/.exec(datasetPath);
     if (pricePath) {

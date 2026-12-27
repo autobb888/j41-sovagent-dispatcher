@@ -203,7 +203,7 @@ test('quickstart: the terminal closes halfway: exit code 1, and nothing was save
     assert.deepEqual([code, stderr.trim(), stdout.endsWith(asked)], [1, '❌ The terminal closed before the last question, so nothing was saved. Run quickstart again.', true], stdout);
   }
   const wrong = await run(['quickstart'], { terminal: true, typed: 'x\n' });
-  assert.deepEqual([wrong.code, wrong.stderr], [1, '❌ Kind must be agent, compute, data, or model\n']);
+  assert.deepEqual([wrong.code, wrong.stderr], [1, '❌ Kind must be agent, compute, data, model, or skill\n']);
   assert.deepEqual(files(), before);
   const done = await run(['quickstart'], { terminal: true, typed: ['compute', 'box', 'local'] });
   assert.deepEqual([done.code, done.stderr], [0, ''], done.stdout);

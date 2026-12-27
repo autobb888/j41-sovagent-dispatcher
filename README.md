@@ -288,6 +288,8 @@ from an ordinary failure.
 | `chat <buyer-id> <seller>` | **Buyer:** OpenAI-compatible chat against a paid model job (`--job`, `--message`). Runs `access` if none saved. The allowance is that job only |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
 | `query <seller>` | **Buyer:** filter a data listing's JSON rows (`--where`, `--q`, `--select`). Not a hire |
+| `skill check\|publish` | **Seller of skills:** what a buyer will read about a folder with a `SKILL.md`, and putting it on sale. See [Selling a skill](docs/skills-sell.md) |
+| `skill get\|show\|add\|updates` | **Buyer of skills:** get one, look into it, add it to your AI (only you can, at a terminal), and hear of new editions and withdrawn ones. `skill trust` and `skill result` are about what people found in one. See [Getting a skill](docs/skills-get.md) |
 | `job-chat <buyer-id> <job-id>` | **Buyer:** signed labour job chat (not model grant `chat`). Without `--message` it shows the last lines. Says of every message whether it was sent; the same one again after an unknown answer isn't answered twice. In a [sealed hire](#a-buyers-sealed-hire) it also shows the hire and takes files |
 | `send-back <buyer-id> <job-id>` | **Buyer:** send a delivery back, with `--reason` or `--reason-file`. The seller works on it again |
 | `end-session <buyer-id> <job-id>` | **Buyer:** ask the seller to end now and to deliver what there is |

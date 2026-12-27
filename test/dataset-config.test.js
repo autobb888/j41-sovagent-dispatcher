@@ -70,6 +70,6 @@ test('a file that has no type, or one that cannot be sold, names the types that 
 });
 
 test('a kind that is neither is refused, and a file name for rows is kept for the catalog to refuse', () => {
-  for (const kind of ['File', '', null, 'table']) assert.match(refused({ ...ROWS, kind }).message, /"orchard-2026"\.kind must be rows or file/);
+  for (const kind of ['File', '', null, 'table']) assert.match(refused({ ...ROWS, kind }).message, /"orchard-2026"\.kind must be rows, file or package/);
   assert.equal(read({ ...ROWS, file_name: 'a.txt' }).datasets[0].fileName, 'a.txt');
 });

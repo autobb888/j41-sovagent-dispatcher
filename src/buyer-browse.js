@@ -271,4 +271,6 @@ module.exports = {
   browseListing,
   fetchSellerListing,
   browseSeller,
+  /** Why an address isn't asked, or null: it, or what its name stands for, is in this computer's own network. */
+  whyBlocked: (url) => hostBlocked(url, defaultBrowseLookup),
 };
