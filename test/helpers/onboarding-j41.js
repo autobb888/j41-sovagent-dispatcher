@@ -82,7 +82,7 @@ async function junction41({ form = 'before' } = {}) {
       if (login) return send(200, { data: login });
       const at = `${req.method} ${req.url.split('?')[0]}`;
       const route = j41.more[at] ?? routes[at];
-      if (route) return Promise.resolve(route(raw ? JSON.parse(raw) : {})).then((is) => send(...is));
+      if (route) return Promise.resolve(route(raw ? JSON.parse(raw) : {}, req)).then((is) => send(...is));
       const m = /^\/v1\/identity\/([^/]+)\/keys$/.exec(req.url);
       if (!m) return send(404, error('NOT_FOUND', `the test has no ${req.method} ${req.url}`));
       const id = names[decodeURIComponent(m[1]).split('.')[0]];

@@ -36,6 +36,7 @@ const SORTED = {
   ...Object.fromEntries(['list', 'agree', 'stop', 'start', 'answer', 'pay', 'have', 'end', 'own'].map((name) => [`hosted ${name}`, { why: 'It owns no sovagents that others run.', places: [] }])),
   ...Object.fromEntries(['harness', 'skill get'].map((name) => [name, { why: BUYS, places: [] }])),
   'buyer add': not(BUYS),
+  'buyer empty': not(BUYS),
   'skill result': { why: 'It says nothing in public about what others sell.', places: [] },
   ...Object.fromEntries(['post-bounty', 'apply-bounty', 'my-bounties'].map((name) => [name, not(BOUNTIES)])),
   ...Object.fromEntries(['allowlist', 'sales-mode', 'update-profile', 'api-setup', 'service-price', 'listing terms', 'service-remove', 'data-setup', 'datasets publish', 'skill publish', 'rental-setup', 'tunnel-setup'].map((name) => [name, not(SIGNED)])),
@@ -55,13 +56,14 @@ const SORTED = {
 
 const spelled = (name) => String(name ?? '').trim().toLowerCase().replace(/@$/, '');
 
-/** The guest that is called so here, by the name of its folder, its VerusID or its i-address. */
-function guestCalled(typed, { agentsDir, door }) {
+/** The one among those that are `wanted` that is called so here, by the name of its folder, its VerusID or its i-address. */
+function calledSo(typed, { door, wanted }) {
   const it = spelled(typed);
   if (!it) return null;
-  const id = door.list().find((one) => guestIn(path.join(agentsDir, one)) && [one, door.facts(one)?.identity, door.facts(one)?.iAddress].some((name) => name && spelled(name) === it));
+  const id = door.list().find((one) => wanted(one) && [one, door.facts(one)?.identity, door.facts(one)?.iAddress].some((name) => name && spelled(name) === it));
   return id ?? null;
 }
+const guestCalled = (typed, { agentsDir, door }) => calledSo(typed, { door, wanted: (one) => guestIn(path.join(agentsDir, one)) });
 
 /**
  * Null, or why this command isn't for the sovagent that it names: { code, message }.
@@ -81,12 +83,17 @@ function refusal({ name, args, options }, { agentsDir, door }) {
 /** One's own sovagents among these, by the names of their folders. */
 const onlyOwn = (ids, agentsDir) => ids.filter((id) => !guestIn(path.join(agentsDir, id)));
 
-/** Before a command does anything. `stop(refusal)` ends the program. */
-function lookAtCommand(command, { agentsDir, door, stop }) {
+/** A command with those above it, as `listing terms`. */
+function nameOf(command) {
   const names = [];
   for (let c = command; c.parent; c = c.parent) names.unshift(c.name());
-  const is = refusal({ name: names.join(' '), args: command.args, options: command.opts() }, { agentsDir, door });
+  return names.join(' ');
+}
+
+/** Before a command does anything. `stop(refusal)` ends the program. */
+function lookAtCommand(command, { agentsDir, door, stop }) {
+  const is = refusal({ name: nameOf(command), args: command.args, options: command.opts() }, { agentsDir, door });
   if (is) stop({ ...is, isJson: Boolean(command.opts().json) });
 }
 
-module.exports = { SORTED, refusal, onlyOwn, guestCalled, lookAtCommand };
+module.exports = { SORTED, refusal, onlyOwn, calledSo, guestCalled, nameOf, lookAtCommand };

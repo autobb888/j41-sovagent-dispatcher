@@ -17,6 +17,8 @@ const of = (table, name) => {
   return table[name];
 };
 
+/** One of Junction41's own numbers. */
+const junction41Number = (name) => of(defaults.junction41, name).value;
 /** One number of the local door. */
 const doorNumber = (name) => of(door.numbers, name).value;
 /** The same as milliseconds, for a time. */
@@ -37,4 +39,4 @@ const keptFor = () => { const { value, unit } = of(defaults.junction41, door.kep
 const hoursInWords = (hours) => (hours > 72 && hours % 24 === 0 ? `${hours / 24} days` : `${hours} hour${hours === 1 ? '' : 's'}`);
 const timesInWords = (n) => (n === 1 ? 'once' : `${n} times`);
 
-module.exports = { door, editionId: edition.id, silent, doorNumber, doorTime, doorSetting, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords };
+module.exports = { door, editionId: edition.id, silent, junction41Number, doorNumber, doorTime, doorSetting, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords };

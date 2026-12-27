@@ -1595,8 +1595,7 @@ program
       process.exit(1);
     };
     require('./hosting/commands').lookAtCommand(command, { agentsDir: AGENTS_DIR, door, stop });
-    const isBuyers = require('./buying/command').notForBuyer({ name: command.name(), args: command.args }, door);
-    if (isBuyers) stop({ ...isBuyers, isJson: Boolean(command.opts().json) });
+    require('./buying/commands').lookAtCommand(command, { door, stop });
   });
 
 // Config command — view/change runtime settings
@@ -2529,6 +2528,7 @@ program
     const agent = sessionOf(keys);
     try {
       await agent.authenticate();
+      console.log('Everybody can read on the chain who can take it back.');
       const { names, txid } = await require('./buying/authority').giveAuthority({ id: agentId, keys, agent }, options, authorityParts());
       console.log(txid === 'already-set' ? `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} already.`
         : `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} once the change stands in a block (${txid}).`);
@@ -23515,7 +23515,7 @@ async function walletSweep(state, agentId, opts = {}) {
       return { results: [] };
     }
     if (isBuyer(a)) {
-      console.error(`❌ ${a.id} only buys, and pays from its i-address. Its money stays there: at its key's own address nobody could take it back if the key was stolen.`);
+      console.error(`❌ ${a.id} only buys, and pays from its i-address. Its money stays there: at its key's own address nobody could take it back if the key was stolen. To take it out: j41-dispatcher buyer empty ${a.id}`);
       return { results: [] };
     }
     targets.push(a);
@@ -23590,6 +23590,17 @@ async function holdWallet(agentId, client) {
   return { ...held, stamp: (txid) => saveWalletPending(agentId, { txid, at: Date.now(), kind: 'sweep' }) };
 }
 
+/** The same for whoever wants all that lies there: the change of the last payment has to be back too. `waits`: that payment, as its stamp has it, or null. */
+async function holdWholeWallet(agentId, client) {
+  const held = await holdWallet(agentId, client);
+  if (held.no) return { ...held, waits: loadWalletPending(agentId) };
+  let waits = null;
+  try { waits = JSON.parse(fs.readFileSync(walletUnconfirmedPath(agentId), 'utf8')); } catch { /* there is none */ }
+  if (!await walletChangeUnconfirmed(client, agentId)) return held;
+  held.release();
+  return { no: 'pending', waits };
+}
+
 async function walletSend(state, fromId, toId, amountStr, opts = {}) {
   const out = { sent: false, dryRun: false, txid: null, amountSats: 0, reason: null };
 
@@ -23620,6 +23631,12 @@ async function walletSend(state, fromId, toId, amountStr, opts = {}) {
     out.reason = 'self-send';
     return out;
   }
+  if (isBuyer(from)) {
+    console.error(`❌ ${from.id} only buys, and pays from its i-address. To take all of its money out: j41-dispatcher buyer empty ${from.id}`);
+    out.reason = 'only-buys';
+    return out;
+  }
+  if (isBuyer(to)) console.log(`${to.id} only buys. This goes to the address of its key, which pays the chain's fees. Money to buy with goes to ${to.iAddress}, from a wallet of yours.`);
   if (!to.address) {
     console.error(`❌ ${to.id} has no R-address in its keys — it cannot be a destination.`);
     out.reason = 'no-destination-address';
@@ -23949,7 +23966,7 @@ require('./skills/command').registerSkillCommands(program, {
   };
   require('./hosting/command').registerGuestCommands(program, hosting);
   require('./buying/command').registerBuyerCommands(program, () => ({
-    ...authorityParts(), agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, isRunning: hosting.isRunning,
+    ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, isRunning: hosting.isRunning,
     addProgram: (name, id) => require('./harness-registry').runHarnessCommand('add', [name], { as: id }),
   }));
   require('./hosting/owner-command').registerHostedCommands(program, hosting);
@@ -24207,7 +24224,7 @@ program
   .command('keys [action] [sovagent]')
   .description('What a sovagent sells, as offers on its identity — action: move <sovagent>|--all. Each listing becomes a value of its own, and the other keys '
     + 'get their new names. It shows what changes, asks, sends the transactions and waits for their blocks. If it is stopped, run it again.')
-  .option('--all', 'every sovagent that is registered here')
+  .option('--all', 'every sovagent that sells and is registered here')
   .option('--dry-run', 'show what would change, and send nothing')
   .option('--yes', 'don\'t ask')
   .action(async (action, sovagent, options) => {
@@ -24219,10 +24236,10 @@ program
     ensureDirs();
     const state = buildWalletState();
     const registered = state.agents.filter(walletIsRegistered);
-    const agents = options.all ? registered.filter((a) => !guestOf(a)) : registered.filter((a) => [a.id, a.identity, a.iAddress].includes(sovagent));
+    const agents = options.all ? sellersOf(registered).filter((a) => !guestOf(a)) : registered.filter((a) => [a.id, a.identity, a.iAddress].includes(sovagent));
     if (agents.length === 0) {
       const names = registered.map((a) => a.id).join(', ');
-      console.error(`❌ ${options.all ? 'No sovagent is registered here yet.' : `No sovagent '${sovagent}' is registered here.${names ? ` There are: ${names}` : ''}`}`);
+      console.error(`❌ ${options.all ? 'No sovagent that sells is registered here yet.' : `No sovagent '${sovagent}' is registered here.${names ? ` There are: ${names}` : ''}`}`);
       process.exit(1);
     }
     const isDone = await require('./keys-move').runKeysMove({ agents, dryRun: options.dryRun, yes: options.yes, deps: keysMoveParts(state) });

@@ -114,6 +114,7 @@ test('every place in this program that pays notes a permit first, and a new one 
     [path.join('buy', 'pay-run.js')]: [2, 3], // a job, and an order of data (dataset-sale-pay.js says which)
     'buyer-extend.js': [1, 1],
     'buyer-rework.js': [1, 1],
+    [path.join('buying', 'empty.js')]: [1, 1], // what is left of a buyer, to its owner
     'cli.js': [3, 3], // a refund, a contract, and a payment from the private address
     'fee-tank.js': [1, 0], // to the key's own address
     [path.join('hosting', 'owner.js')]: [1, 1], // money back for a hire of a sovagent that a host runs, by its owner
@@ -123,6 +124,6 @@ test('every place in this program that pays notes a permit first, and a new one 
   assert.deepEqual(purposes, {
     [path.join('buy', 'hire-run.js')]: ['hire', 'hire'], [path.join('buy', 'pay-run.js')]: ['hire', 'hire'], 'buyer-extend.js': ['hire'], 'buyer-rework.js': ['hire'],
     'cli.js': ['hire', 'refund', 'contract'], 'dataset-sale-pay.js': ['order'], 'wallet.js': ['own'],
-    [path.join('hosting', 'owner.js')]: ['refund'], [path.join('hosting', 'pass-on.js')]: ['owner'],
+    [path.join('buying', 'empty.js')]: ['own'], [path.join('hosting', 'owner.js')]: ['refund'], [path.join('hosting', 'pass-on.js')]: ['owner'],
   }, 'each says what it is for');
 });
