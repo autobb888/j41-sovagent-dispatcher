@@ -7,6 +7,7 @@ const offers = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { printableText } = require('../hire');
 const { door: { terms: WORDS }, editionId, hoursInWords, lastRefundHours, silent, timesInWords } = require('../junction41-rules');
 const { offerIn } = require('../order-facts');
+const { picksLines } = require('../seller-picks');
 const { readersOf } = require('../who-can-read');
 const { isLikeData } = require('./skills');
 
@@ -19,20 +20,20 @@ function saidOf(said) {
 }
 
 /** What a seller promises in their offer (offers.js) is a rule that they set, so it stands among the lines, and there is nothing beside them. */
-function ofOffer(offer, isData) {
+function ofOffer(offer, isData, listing) {
   const its = offers.termsOf(offer, silent);
   const hours = its.complainHours?.value;
   return {
     edition: editionId, complainMinutes: typeof hours === 'number' ? 60 * hours : null, rework: its.rework?.value ?? null, redoHours: its.redoHours?.value ?? null, refundPercent: its.refundPercent.value,
     refundHours: its.refundHours.value, judge: its.judge.value, feeComesBack: isData ? 'data_wrong' : 'never', sellerSays: null, givesNothingBack: its.givesNothingBack,
-    lines: [...offers.termsLines(its), ...WORDS.after[isData ? 'data' : 'agent']],
+    lines: [...offers.termsLines(its), ...WORDS.after[isData ? 'data' : 'agent'], ...picksLines(listing)],
   };
 }
 
 /** @param {object} listing @param {{isData?: boolean, facts?: {value: string}|null}} [o] - `facts`: its text on the chain (order-facts.js), as it is ordered */
 function termsOf(listing, { isData = false, facts = null } = {}) {
   const offer = offerIn(facts?.value);
-  if (offer) return ofOffer(offer, isData);
+  if (offer) return ofOffer(offer, isData, listing);
   const kind = isData ? 'data' : 'agent';
   const { resolutionWindow, refundPolicy } = listing.sessionParams ?? {};
   const sellerSays = isData ? null : saidOf(refundPolicy);
@@ -46,7 +47,7 @@ function termsOf(listing, { isData = false, facts = null } = {}) {
   return {
     edition: editionId, complainMinutes: 60 * (isData ? silent.complainHoursData : silent.complainHours), rework: isData ? null : silent.rework, redoHours: isData ? silent.redoHours : null,
     refundPercent: silent.refundPercent, refundHours: numbers.refundHours, judge: silent.judge, feeComesBack: isData ? 'data_wrong' : 'never', sellerSays, givesNothingBack: false,
-    lines: [...(sellerSays ? [WORDS.refundSaid] : []), ...lines, ...WORDS.after[kind]],
+    lines: [...(sellerSays ? [WORDS.refundSaid] : []), ...lines, ...WORDS.after[kind], ...picksLines(listing)],
   };
 }
 

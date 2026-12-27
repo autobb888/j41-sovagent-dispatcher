@@ -59,7 +59,7 @@ function sealedHands({ buyer, commands, hire, job }) {
       const { dispute } = is;
       if (is.status === 'rework' && dispute && is.disputeFrom === undefined) throw Object.assign(new Error(dispute.sentence), { code: dispute.code }); // it couldn't be read: once more
       return {
-        status: is.status, reviewUntil: is.reviewUntil ?? null, sovguard: is.sovguard, isTaken: is.accepted, isPaid: Boolean(job.payment?.txid),
+        status: is.status, reviewUntil: is.reviewUntil ?? null, sovguard: is.sovguard, isTaken: is.accepted, declined: job.declined?.reason ?? null, isPaid: Boolean(job.payment?.txid),
         delivery: is.delivery ? { key: is.delivery.hash, code: is.delivery.code, signedAt: is.delivery.code ? null : isoOf(Number(/\|Ts:(\d+)(?:\||$)/.exec(delivery?.text ?? '')?.[1])) } : null,
         redo: is.disputeFrom === undefined ? null : { from: is.disputeFrom },
         dispute: dispute && { isTheirs: dispute.by === hire.facts().to, action: dispute.action ?? null, cost: dispute.reworkCost ?? null, percent: dispute.refundPercent ?? null, code: dispute.code ?? null },
@@ -141,7 +141,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       }
       const isOpen = ['accepted', 'in_progress', 'paused', 'rework', 'delivered'].includes(status);
       return {
-        status, reviewUntil: reviewUntil(job), sovguard: bothRead(Boolean(job.sovguardEnabled)), isTaken: status !== 'requested', isPaid: Boolean(payment?.txid),
+        status, reviewUntil: reviewUntil(job), sovguard: bothRead(Boolean(job.sovguardEnabled)), isTaken: status !== 'requested', declined: job.declined?.reason ?? null, isPaid: Boolean(payment?.txid),
         delivery: delivery?.hash ? { key: delivery.hash, code: null, signedAt: delivery.signedAt ?? null } : null, dispute, redo,
         asks: isOpen ? (await rows()).filter((r) => r.isTheirs && r.status === 'pending').map(({ id, what, amount, tokens }) => ({ id, what, amount: sum(amount), currency: job.currency, tokens, code: null })) : [],
         trouble: null,

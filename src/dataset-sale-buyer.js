@@ -487,6 +487,10 @@ const DECLINED = {
   address_unusable: ['The seller\'s program couldn\'t use the address you gave for the data.', 'Order again: every order gets a new address.'],
   too_large: ['What you ordered is larger than the seller can deliver in one order.', 'Ask for fewer rows, or look for another seller.'],
   seller_cannot_sell: ['The seller can\'t sell this at the moment.', 'Try again later, or look for another seller.'],
+  invite_only: ['The seller picks who can order this, and didn\'t say yes to you.', 'Look for another seller.'],
+  no_time: ['The seller has no time for this now.', 'Try again later, or look for another seller.'],
+  not_mine: ['The seller doesn\'t do what you asked for.', 'Look for another seller.'],
+  other: ['The seller said no.', 'Look for another seller.'],
 };
 const DECLINED_WHOLE = {
   ...DECLINED,

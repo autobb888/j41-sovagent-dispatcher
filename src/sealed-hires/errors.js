@@ -71,6 +71,7 @@ const SENTENCES = {
   ACCEPT_UNSIGNED: 'What Junction41 shows as the seller\'s answer isn\'t signed by the seller. Nothing is paid. Don\'t pay in another way, and ask the seller',
   ACCEPT_UNCHECKED: 'The seller\'s signature can\'t be checked on the chain just now, so nothing is paid. Try again in a minute',
   ACCEPT_NEVER: 'This hire ended before the seller took it, so nothing is paid',
+  SELLER_DECLINED: 'The seller said no to this hire, so nothing is paid',
   HIRE_VIEW_DIFFERS: 'What Junction41 shows of this hire isn\'t what stands in the order that you signed. Nothing is paid. Ask support',
   PAY_OTHER_JOB: 'Junction41 gave this order the number of an earlier one of yours, from another seller. Nothing is paid. Don\'t pay for it, and tell support',
   DELIVERY_NONE: 'Nothing was delivered in this hire',
