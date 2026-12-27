@@ -5,6 +5,7 @@
  * submit-review.ts for a sealed hire. Nothing looks at the chain: a payment that is reported counts.
  */
 const { parseDispute } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { buildReviewMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 
 const ALLOWED = { complete: ['timestamp', 'signature', 'rating', 'reviewMessage', 'publicReview'], dispute: ['v', 'text', 'signature'] };
 const ENDED = ['completed', 'cancelled', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'failed', 'disputed', 'rework'];
@@ -41,7 +42,11 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
   return {
     reviews,
     /** [status, answer], or null where this isn't one of these. */
-    async route({ method, path, rest, job, who, body, view }) {
+    async route({ method, path, query, rest, job, who, body, view }) {
+      if (path === '/v1/reviews/message') {
+        const [agentVerusId, jobHash] = [query.get('agentVerusId'), query.get('jobHash')];
+        return [200, { data: { message: buildReviewMessage({ agentVerusId, jobHash, rating: Number(query.get('rating')), message: query.get('message') ?? '', timestamp: Number(query.get('timestamp')) }) } }];
+      }
       if (path === '/v1/tx/info') return [200, { data: { blockHeight: 5000 } }];
       const [, asked] = /^\/v1\/identity\/(i\w+)\/history$/.exec(path) ?? [];
       if (asked) {
@@ -52,6 +57,11 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
       if (method !== 'POST') return null;
       if (path === '/v1/reviews') {
         if (body.message && body.prosePublic !== true) throw new No(409, 'SEALED_HIRE_REQUIRED');
+        const { agentVerusId, jobHash, rating, message, timestamp } = body;
+        await isBy(who, buildReviewMessage({ agentVerusId, jobHash, rating, message, timestamp }), body.signature);
+        const was = reviews.find((r) => r.jobHash === jobHash);
+        if (was && (was.rating !== rating || was.message !== message)) throw new No(409, 'RATING_ALREADY_SET');
+        if (was) return [200, { data: { status: 'recorded', updated: false } }];
         reviews.push({ by: who, ...body });
         return [201, { data: { id: `review-${reviews.length}`, status: 'pending' } }];
       }

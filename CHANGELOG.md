@@ -14,6 +14,9 @@
   the rule before your yes: this listing or dataset, up to the most that you just allowed.
 - **Work that Junction41 can read waits for your yes**, also where a rule allows the purchase, unless that rule was added with `--readable`. A program's own word isn't enough.
 - **The seller complained first?** The reason of the purchase says it (`seller_complained`), and a program can put its own dispute in that place, until the seller's complaint is answered. It can take back only its own dispute.
+- **A review that a program writes waits for your yes.** It stands among your approvals, in the terminal, the dashboard and the browser, with its stars, every word of it and which program wrote it. `[door] reviews = "send"` in config.toml lets
+  them go out without a question. The purchase says what became of it (`review`).
+- **What you did yourself stays as it is:** a program takes back only the dispute that it made through its own purchase, and accepts no work that you complained about or sent back in the meantime.
 - What can't be ordered within 24 hours ends, and a program can ask for 60 new purchases an hour. If the file of what was spent today can't be read, nothing is bought, and `attention` names the file.
 - Every refusal of the control server has a `code`, also where no token, another address or another path is sent.
 - Texts and files of a purchase are deleted from this computer 90 days after it ended. One that was refused keeps no text.

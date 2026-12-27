@@ -252,7 +252,7 @@ keep it open), and 8 hours after sign-in at most. After an expiry or a dispatche
 
 ### The terminal screens
 
-`j41-dispatcher dashboard` (no `--web`) opens the terminal menu. It has **Approvals** (purchases waiting for you)
+`j41-dispatcher dashboard` (no `--web`) opens the terminal menu. It has **Approvals** (purchases and reviews waiting for you)
 and **Contracts** (bought and sold) screens that refresh as you watch.
 
 ### Commands

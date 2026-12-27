@@ -9,6 +9,7 @@
  */
 const { buildReviewMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { buyerOwnsJob } = require('./hire-pay');
+const { fateOf } = require('./sealed-hires/junction41');
 
 const OTHER_TEXT = 'The text that Junction41 gave to sign isn\'t the one for this review, so nothing was signed or sent. Try again later. If it happens again, tell support.';
 
@@ -181,7 +182,8 @@ async function submitBuyerJobReview({
   try {
     result = await client.submitReview(payload);
   } catch (e) {
-    return fail('REVIEW_FAILED', String(e.message || e), { jobId: job.id });
+    // `why`: Junction41's own no. Without it nobody knows whether it arrived.
+    return fail('REVIEW_FAILED', String(e.message || e), { jobId: job.id, ...(e.code && fateOf(e) === 'refused' ? { why: String(e.code) } : {}) });
   }
 
   const inbox = await readBuyerReviewInbox(client);

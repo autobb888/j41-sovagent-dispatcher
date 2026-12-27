@@ -485,6 +485,7 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
     if (sent.saleKey === undefined && sale.deliveryNumber === 2) return refusal(400, 'SALE_KEY_NEEDED');
     if (sent.saleKey !== undefined && !keyFitsAddress(await sharedVerusLib(), fromHex(sale.sealTo), fromHex(sent.saleKey))) return refusal(422, 'SALE_KEY_DOES_NOT_FIT', { message: `not the key: ${sent.saleKey}` });
     j41.disputes.push(sent);
+    job.dispute = { raised_by: job.view.buyerVerusId, action: 'pending', reason_signature: sent.signature };
     job.view.status = 'disputed';
     const isChecked = sent.saleKey !== undefined && !job.areDeleted;
     if (isChecked) sale.check = { status: 'pending', codes: null, details: null, checkedAt: null };
@@ -509,6 +510,7 @@ function payRoutes(j41, identities, { refusal, viewOf }) {
     ['GET', /^\/v1\/jobs\/([^/]+)\/sealed$/, 'sealed', sealed],
     ['GET', /^\/v1\/jobs\/([^/]+)\/payment-qr$/, 'invoice', invoice],
     ['POST', /^\/v1\/jobs\/([^/]+)\/dispute$/, 'dispute', dispute],
+    ['GET', /^\/v1\/jobs\/([^/]+)\/dispute$/, 'complaint', (id) => { const is = j41.jobs.get(id).dispute; return is ? { dispute: is } : refusal(404, 'NO_DISPUTE'); }],
     ['POST', /^\/v1\/jobs\/([^/]+)\/dispute\/withdraw$/, 'withdraw', (id) => ends(id, 'disputed', 'resolved_rejected')],
     ['POST', /^\/v1\/jobs\/([^/]+)\/complete$/, 'complete', (id) => ends(id, 'delivered', 'completed')],
     ['POST', /^\/v1\/jobs\/([^/]+)\/payment-combined$/, 'report', report],

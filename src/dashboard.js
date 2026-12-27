@@ -289,7 +289,7 @@ function mainMenuChoices(status = {}, money = {}, identityRows = []) {
     { name: '[6]  Security Setup', value: 'security' },
     { separator: '  ── Dispatcher ──' },
     { name: '⚡ Live Jobs (auto-refresh)', value: 'live_jobs' },
-    { name: '     Approvals (purchases waiting for you)', value: 'approvals' },
+    { name: '     Approvals (purchases and reviews waiting for you)', value: 'approvals' },
     { name: '     Contracts (bought and sold)', value: 'contracts' },
     { name: `[7]  Start Dispatcher ${running ? '\x1b[32m(running)\x1b[0m' : ''}`, value: 'start' },
     { name: `[8]  Stop Dispatcher ${running ? '' : '\x1b[2m(not running)\x1b[0m'}`, value: 'stop' },

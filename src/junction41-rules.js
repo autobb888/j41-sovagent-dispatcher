@@ -23,6 +23,8 @@ const doorNumber = (name) => of(door.numbers, name).value;
 const doorTime = (name) => doorNumber(name) * MS[of(door.numbers, name).unit];
 /** How long a text of the door's calls can be, in characters: `text`, `message`, `sealedMessage`, `sendBack`, `dispute`, `review`. */
 const lengthOf = (name) => of(defaults.junction41, door.lengths[name]).value;
+/** What holds for the door where config.toml says nothing under `[door]`. */
+const doorSetting = (name) => of(door.settings, name).value;
 /** The longest time that a seller can take for a refund, in hours. */
 const lastRefundHours = of(defaults.junction41, 'refund-longest').value;
 /** What Junction41 asks of a payment: its fee in percent, and by all that a buyer pays how many blocks it waits for. */
@@ -35,4 +37,4 @@ const keptFor = () => { const { value, unit } = of(defaults.junction41, door.kep
 const hoursInWords = (hours) => (hours > 72 && hours % 24 === 0 ? `${hours / 24} days` : `${hours} hour${hours === 1 ? '' : 's'}`);
 const timesInWords = (n) => (n === 1 ? 'once' : `${n} times`);
 
-module.exports = { door, editionId: edition.id, silent, doorNumber, doorTime, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords };
+module.exports = { door, editionId: edition.id, silent, doorNumber, doorTime, doorSetting, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords };

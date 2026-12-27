@@ -69,7 +69,7 @@ const buyerDo = (client) => ({ signed, stepOf, viewOf, disputeOf }) => {
       const { commit = null } = stepOf(hire, id).isWordless ? {} : await hire.said(id) ?? {};
       const line = await signed(hire, id, (ts) => buildDispute({ ref: hire.ref, reason: commit, ts }), (text) => parseDispute(text).reason === commit);
       await client().disputeSealedHire(hire.jobId, line);
-    }),
+    }, (hire, id) => ({ signature: stepOf(hire, id).line?.signature ?? null })), // which one it was: a job can have another one later
     withdraw: signedStep('withdraw', (hire, body) => post(hire, 'dispute/withdraw', body)),
     /** To a signed offer a signed yes, which names it and its price. To one of before, or one that was given by phone, the yes of before. */
     async rework_accept(hire, id) {

@@ -11,6 +11,7 @@ const { doorNumber, keptFor, lengthOf } = require('../junction41-rules');
 const { listingPriceIn } = require('../listing-price');
 const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
+const { canReview, idOf: reviewIdOf, reviewOf } = require('./reviews');
 const { isLikeData, saleOf } = require('./skills');
 const { readersOfPurchase, sovguardOf } = require('./terms');
 const { nowOr, runByWith, warningFields } = require('../warning-mark');
@@ -35,14 +36,14 @@ const SELLERS_WORDS = {
 
 /** What the program can do now, as the last part of the call. */
 function nextOf(p) {
-  if (isOver(p.state)) return p.state === 'completed' && !p.reviewed ? ['review'] : [];
+  if (isOver(p.state)) return canReview(p) ? ['review'] : [];
   const isPaid = p.paid.length > 0;
   const asks = p.asks.some((a) => !a.code) && !p.more ? ['answer'] : [];
   switch (p.state) {
     case 'pending_approval': return ['cancel'];
     case 'placed': case 'paying': return isPaid || p.todo !== 'buy' ? [] : ['cancel'];
     case 'delivered': return [...asks, 'accept', 'send-back', 'dispute', 'messages'];
-    case 'disputed': return [...({ refund_waits: [], seller_complained: ['dispute'] }[p.reason] ?? ['withdraw']), 'messages']; // once the seller has answered, or where it is theirs, it can't be taken back
+    case 'disputed': return [...({ refund_waits: [], seller_complained: ['dispute'] }[p.reason] ?? (p.complaint ? ['withdraw'] : [])), 'messages']; // only this program's own can be taken back, and not once the seller has answered
     case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework') ? [] : ['dispute']), 'messages'];
     case 'working': return ['messages', 'dispute'];
     default: return [...asks, ...(isPaid ? ['messages', 'dispute'] : ['cancel'])];
@@ -67,7 +68,7 @@ function view(p, files, warning, runBy) {
     price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
     ...(runBy ? { runBy } : {}), terms: o.terms ?? null, ...warningFields(warning), ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
-    files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
+    files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, review: reviewOf(p), createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
   };
 }
 
@@ -237,7 +238,7 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
     }] : []),
   ];
 
-  const ofOwner = (p, ...more) => ({ ...view(p, ...more), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, readableBy: p.readableBy, ruleId: p.ruleId, paid: p.paid });
+  const ofOwner = (p, ...more) => ({ ...view(p, ...more), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, readableBy: p.readableBy, ruleId: p.ruleId, paid: p.paid, ...(p.review && { review: { id: reviewIdOf(p), ...reviewOf(p), text: p.review.text } }) });
   const nameOf = (id) => { try { return registry.get(id).name; } catch { return null; } };
   routes.push(
     {

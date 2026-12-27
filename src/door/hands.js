@@ -6,7 +6,8 @@
  *   look()               how it stands, without its words
  *   fetch(into)          the delivery's files and words, saved below `into`
  *   messages(after)      what was written, and say(text, key)
- *   accept, sendBack, dispute, withdraw, cancel
+ *   accept, sendBack, withdraw, cancel
+ *   dispute(text, note)  `note` hears the signature of the complaint, and isComplaint(signature) says whether that one is what stands now
  *   costOf(askId)        what the seller asks for now, or null
  *   agree(askId)         yes to it: what is paid for it; decline(askId)
  *   reworkCost()         the price of the rework that the seller offers; acceptRework()
@@ -34,6 +35,9 @@ const bothRead = (isOn) => ({ toBuyer: isOn ? 'j41' : null, toSeller: isOn ? 'j4
 const isoOf = (seconds) => (Number.isInteger(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : null);
 /** A step that is written down and goes out by itself counts as done: the dispatcher sends it as soon as it can. */
 const kept = async (work) => { try { return await work(); } catch (e) { if (e.code !== 'HIRE_STEP_LATER') throw e; return null; } };
+
+/** A key that tells `note` what it signed, before that goes out: so also a complaint whose answer got lost is known again. */
+const noting = (key, note) => ({ signMessage: async (text) => { const signature = await key.signMessage(text); note(signature); return signature; } });
 
 /** An amount as a purchase notes it, or null. */
 const sumOf = (amount) => (amount === undefined ? null : amountText(String(amount)));
@@ -79,7 +83,11 @@ function sealedHands({ buyer, commands, hire, job }) {
     },
     accept: () => kept(() => commands.accept(hire)),
     sendBack: (text) => kept(() => commands.sendBack(hire, text)),
-    dispute: (text) => kept(() => commands.dispute(hire, text)),
+    /** One that waits here for its turn isn't noted: whose it was isn't known then. */
+    async dispute(text, note) {
+      const { isDone, signature } = await buyer.openDispute(hire, text);
+      if (isDone && signature) note(signature);
+    },
     withdraw: () => kept(() => commands.withdraw(hire)),
     cancel: () => kept(() => commands.cancel(hire)),
     costOf: async (id) => sumOf((await buyer.state(hire, await buyer.view(hire))).asks.find((a) => a.rowId === id)?.amount),
@@ -158,7 +166,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       }
     },
     sendBack: (text) => client.rejectDelivery(job.id, text),
-    dispute: async (text) => { must(await disputeBuyerJob({ client, keys, key, jobId: job.id, reason: text })); },
+    dispute: async (text, note) => { must(await disputeBuyerJob({ client, keys, key: noting(key, note), jobId: job.id, reason: text })); },
     async withdraw() {
       const timestamp = Math.floor(Date.now() / 1000);
       await client.withdrawDispute(job.id, { timestamp, signature: await key.signMessage(buildDisputeWithdrawMessage(job.jobHash, timestamp)) });
@@ -202,7 +210,8 @@ async function handsOn({ tools, of: { buyerAgent, jobId, isSealed } }) {
   const sealed = await tools.sealedBuy(buyerAgent, agent, jobId, { job });
   // What was ordered sealed never goes on as a hire that Junction41 can read, whatever it shows.
   if (isSealed && !sealed) throw new HireError('HIRE_VIEW_DIFFERS', { field: 'the order' });
-  return { keys, agent, job, ...(sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
+  const isComplaint = async (signature) => Boolean(signature) && (await agent.client.getDispute(jobId))?.reason_signature === signature;
+  return { keys, agent, job, isComplaint, ...(sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
 }
 
-module.exports = { bothRead, handsOn };
+module.exports = { bothRead, handsOn, noting };
