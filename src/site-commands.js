@@ -8,6 +8,7 @@ const path = require('node:path');
 const { sovguardOn } = require('./access-contract-terms');
 const { printableText } = require('./hire');
 const { modelOf, lacksModel } = require('./model-check');
+const { myServices } = require('./my-services');
 const { findOne, readOnChainServices } = require('./onchain-listing');
 const { lineOf } = require('./site/present');
 const { SOUL_IS_READ, changeSites, checkSite, originOf, readSites } = require('./site/sites');
@@ -76,8 +77,7 @@ async function addSite({ sovagent, listing, options, client, config, settings, s
     ...(options.folder && { folder: path.resolve(options.folder) }), ...(options.pages && { pages: options.pages }), free: numberOf(options.free, '--free'), freeAll: numberOf(options.freeAll, '--free-all'),
   };
   checkSite('00000000', JSON.parse(JSON.stringify(place))); // throws what isn't right, before anybody hears of it
-  const { data: rows = [] } = await client.getMyServices();
-  const row = rows.find((s) => s.name?.trim() === place.listing);
+  const row = (await myServices(client)).find((s) => s.name?.trim() === place.listing);
   if (!row) throw refuse(`Junction41 doesn't list "${place.listing}" yet. It does once your VerusID with it is in a block.`);
 
   say(`The chat of ${sovagent}, "${printableText(its.name, 100)}", on ${origin}:`);

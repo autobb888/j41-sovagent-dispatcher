@@ -56,6 +56,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   and their order names that text. `offer list`, `show`, `set` and `retire` look after them. How: "Offers" in the README.
 - **`keys move <sovagent>` moves your listings to offers, once.** `--dry-run` shows everything before, and nothing is promised in your name. If it is cut off, the same command goes on. There is no way back: every dispatcher that
   runs this sovagent needs this version from then on. A sovagent that you don't move works as before.
+- `deactivate` closes a sovagent whose listings don't all fit into one update with its status alone, and says so. `update-profile --markup` then writes as many offers as fit, and names the others.
 - After a breakdown, and in a dispute that Junction41 opened, the refund is the share that you promised in the offer that the buyer ordered. If your own words can't be read, that sovagent takes no new hire until they can.
 - `hire`, the commands for data and the local door say before the yes what holds, with what other buyers of this seller had to go through. "No money back" stands first where a seller wrote that. `hire --terms <sha256>` orders on those terms only.
 - `respond-dispute` on a complaint that you raised yourself gives back at least what you promised, or all of it if you promised nothing, and says so before it signs.

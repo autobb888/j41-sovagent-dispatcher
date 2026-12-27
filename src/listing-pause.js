@@ -22,6 +22,7 @@ const {
   refreshListing,
   notReadYet,
 } = require('./onchain-listing');
+const { myServices } = require('./my-services');
 
 /** False when the VDXF is already `invite` — `sales-mode open` is the floodgate, not activate. */
 function shouldWriteChainActiveOnActivate(chainStatus) {
@@ -55,8 +56,7 @@ async function runListingPause({
   // Every listing first: a failure here is an error, not a silent "0 services".
   let listings = [];
   if (!keepServices) {
-    const resp = await client.getMyServices();
-    listings = Array.isArray(resp && resp.data) ? resp.data : (Array.isArray(resp) ? resp : []);
+    listings = await myServices(client);
   }
 
   const result = {
@@ -67,6 +67,7 @@ async function runListingPause({
     chainSkipped: [],
     chainNotInIdentity: [],
     leftPaused: [],
+    leftOpen: [],
     apiChanged: [],
     apiErrors: [],
     platform: null,
@@ -107,18 +108,16 @@ async function runListingPause({
             result.statusSkip = 'invite';
           }
         }
-        const p = planPauseWrite(identityData, { paused, keepServices, writeStatus, onlyNames: only });
-        if (p.ok) {
-          result.statusWritten = p.statusWritten;
-          result.chainChanged = p.changed;
-          result.leftPaused.push(...p.leftAsIs);
-          onChainNames = p.onChainNames;
-        }
-        return p;
+        return planPauseWrite(identityData, { paused, keepServices, writeStatus, onlyNames: only });
       },
     });
+    const { planned } = written;
     result.txid = written.written ? written.txid : null;
-    if (!written.written) result.statusWritten = false;
+    result.statusWritten = written.written && planned.statusWritten;
+    result.chainChanged = planned.changed;
+    result.leftPaused.push(...planned.leftAsIs);
+    result.leftOpen = planned.leftOpen ?? [];
+    onChainNames = planned.onChainNames;
   }
 
   // The platform axis: J41's live availability switch, through the server-built message. Never a chain write; a
@@ -180,6 +179,9 @@ function printListingPauseResult(result, { paused, agentId, indent = '   ', log 
   const verb = paused ? 'paused' : 'reactivated';
   if (result.txid) log(`${indent}On-chain txid: ${result.txid}`);
   if (result.chainChanged.length > 0) log(`${indent}On-chain services ${verb}: ${result.chainChanged.join(', ')}`);
+  if (result.leftOpen?.length > 0) {
+    log(`${indent}Its listings stay as they are on its VerusID, because all of them don't fit into one update: ${result.leftOpen.join(', ')}. Its own status closes them, so nobody can hire it.`);
+  }
   if (result.apiChanged.length > 0) log(`${indent}Services ${verb}: ${result.apiChanged.length}`);
   if (result.chainSkipped.length > 0) {
     warn(`${indent}Left as they are on chain (--platform-only writes nothing on chain): ${result.chainSkipped.join(', ')}`);

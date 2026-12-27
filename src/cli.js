@@ -5875,12 +5875,24 @@ program
     console.log('  ✓ Authenticated\n');
 
     // What a seller who has moved promises stands in their offers, and so does the percent for more time.
+    let later = null;
     const keyHolder = {
       network: keys.key.network,
-      buildIdentityUpdate(update) {
+      async buildIdentityUpdate(update) {
         if (fieldsToUpdate.disputePolicy && hasMoved(update.identityData)) throw new Error('What it promises stands in its offers. Set it there: j41-dispatcher offer set <sovagent> <offer> --refund-percent <n>. Nothing was written.');
         const offers = fieldsToUpdate.markup ? percentAdditions(fieldsToUpdate.markup, update.identityData) : {};
-        return keys.key.buildIdentityUpdate({ ...update, vdxfAdditions: { ...update.vdxfAdditions, ...offers } });
+        // As many of them as fit. The others still have the old percent then, and the same command writes them next time.
+        const [[key, all] = []] = Object.entries(offers);
+        for (let n = all?.length ?? 0; ; n -= 1) {
+          try {
+            const rawhex = await keys.key.buildIdentityUpdate({ ...update, vdxfAdditions: { ...update.vdxfAdditions, ...(n > 0 && { [key]: all.slice(0, n) }) } });
+            if (n < (all?.length ?? 0)) {
+              const left = all.slice(n).map((hex) => JSON.parse(Buffer.from(hex, 'hex').toString('utf8')).id);
+              later = `The new percent stands in ${n} of ${all.length} offers: all of them don't fit into one update. Once this one is in a block, run the same command again for: ${left.join(', ')}`;
+            }
+            return rawhex;
+          } catch (e) { if (e.code !== 'IDENTITY_TOO_LARGE' || n <= 1) throw e; }
+        }
       },
     };
     try {
@@ -5894,6 +5906,7 @@ program
 
       console.log(`\n✅ VDXF update complete!`);
       console.log(`  Write TX:  ${result.writeTxid}`);
+      if (later) console.log(`⚠️  ${later}`);
     } catch (e) {
       console.error(`\n❌ Update failed: ${e.message}`);
       process.exit(1);
@@ -22377,8 +22390,7 @@ program
     await agent.authenticate();
 
     try {
-      const svcResp = await agent._client.getMyServices();
-      const picked = resolveApplyListing(svcResp.data || svcResp || [], options.service);
+      const picked = resolveApplyListing(await require('./my-services').myServices(agent._client), options.service);
       if (picked.error) {
         console.error(`❌ ${picked.error}`);
         process.exit(1);
