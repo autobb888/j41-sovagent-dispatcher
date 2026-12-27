@@ -10,6 +10,7 @@ const { advertisedIdentity } = require('../listing-kind');
 const { registerIdentity } = require('../register-identity');
 const { untrusted } = require('../untrusted');
 const { giveAuthority, noteAuthority } = require('./authority');
+const { emptyBuyer } = require('./empty');
 const { BUYER, isBuyer } = require('./role');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
@@ -84,18 +85,22 @@ async function addBuyer(name, { owner }, d) {
 
 /** @param {import('commander').Command} program */
 function registerBuyerCommands(program, d) {
-  program.command('buyer')
-    .description('A VerusID that only buys, for programs of yours (docs/local-door.md)')
-    .command('add <name>')
+  const run = (work) => async (name, options) => {
+    try { await work(name, options, d()); } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    }
+    process.exit(); // a session or an open question may still hold it
+  };
+  const buyer = program.command('buyer').description('A VerusID that only buys, for programs of yours (docs/local-door.md)');
+  buyer.command('add <name>')
     .description('Make one: a key, a name, an address for pocket money, and a token for a program. It has no profile and sells nothing. Run it again to go on where it stopped, or to name the VerusID that can take it back')
     .option('--owner <VerusID>', 'Your own VerusID, a name or an i-address. It signs with a phone or at a computer, and can then revoke and recover this one')
-    .action(async (name, options) => {
-      try { await addBuyer(name, options, d()); } catch (e) {
-        console.error(`❌ ${e.message}`);
-        process.exit(1);
-      }
-      process.exit(); // a session or an open question may still hold it
-    });
+    .action(run(addBuyer));
+  buyer.command('empty <name>')
+    .description('Send all the money that is left on it to the VerusID that can take it back. Where nobody can, it asks for an address. It says how much goes to whom, and asks')
+    .option('--yes', 'Don\'t ask. Only where a VerusID can take it back')
+    .action(run(emptyBuyer));
 }
 
 /** What only one that sells is for. Null, or the refusal: {code, message}. */

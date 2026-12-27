@@ -58,6 +58,22 @@ test('keys move sends one transaction with the listings as offers and nothing un
   assert.match(again.said, /✅ a: it has moved to offers already/);
 });
 
+test('one that only buys has no listing: --all leaves it out, and by its name it is refused', async (t) => {
+  const home = homeOf(t);
+  const env = await ready(t);
+  const [seller, buyer] = [at(home, 'agents', 'a', 'keys.json'), at(home, 'agents', 'shop', 'keys.json')];
+  fs.mkdirSync(path.dirname(buyer));
+  // The same VerusID, which has listings to move: only its role keeps it.
+  fs.writeFileSync(buyer, JSON.stringify({ ...JSON.parse(fs.readFileSync(seller, 'utf8')), role: 'buyer' }), { mode: 0o600 });
+  const all = await runWrites(home, ['keys', 'move', '--all', '--yes'], { env });
+  assert.deepEqual([all.code, all.sent.length], [0, 1], all.said);
+  assert.match(all.said, /✅ a: moved/);
+  assert.doesNotMatch(all.said, /shop/);
+  const one = await runWrites(home, ['keys', 'move', 'shop', '--yes'], { env });
+  assert.deepEqual([one.code, one.sent], [1, []], one.said);
+  assert.match(one.said, /shop only buys/);
+});
+
 test('keys move sends nothing without the feature, without an answer, without a yes, or for a sovagent that isn\'t there', async (t) => {
   const home = homeOf(t);
   const env = await ready(t);

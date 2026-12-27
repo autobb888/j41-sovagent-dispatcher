@@ -36,6 +36,7 @@ const SORTED = {
   ...Object.fromEntries(['list', 'agree', 'stop', 'start', 'answer', 'pay', 'have', 'end', 'own'].map((name) => [`hosted ${name}`, { why: 'It owns no sovagents that others run.', places: [] }])),
   ...Object.fromEntries(['harness', 'skill get'].map((name) => [name, { why: BUYS, places: [] }])),
   'buyer add': not(BUYS),
+  'buyer empty': not(BUYS),
   'skill result': { why: 'It says nothing in public about what others sell.', places: [] },
   ...Object.fromEntries(['post-bounty', 'apply-bounty', 'my-bounties'].map((name) => [name, not(BOUNTIES)])),
   ...Object.fromEntries(['allowlist', 'sales-mode', 'update-profile', 'api-setup', 'service-price', 'listing terms', 'service-remove', 'data-setup', 'datasets publish', 'skill publish', 'rental-setup', 'tunnel-setup'].map((name) => [name, not(SIGNED)])),

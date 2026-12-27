@@ -1,0 +1,164 @@
+'use strict';
+/**
+ * `j41-dispatcher buyer empty <name>`: all the money that is left on a VerusID that only buys, less the network's fee, goes to the VerusID that can take
+ * it back. The chain says at that moment who that is, never a file here. Where nobody can, a person names an address and says yes to it. No payment for a
+ * purchase leaves this wallet meanwhile, and nothing goes while something that it bought is open.
+ */
+const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
+const { askYes } = require('../ask');
+const { createBook } = require('../door/book');
+const { FEE_SATS } = require('../fee-tank');
+const { junction41Number } = require('../junction41-rules');
+const { sendFailure } = require('../money-outcome');
+const { untrusted } = require('../untrusted');
+const { Transaction, address: addresses, networks } = require('../verus-utxo-lib');
+const { spelled } = require('./authority');
+const { isBuyer } = require('./role');
+
+const refuse = (code, message) => Object.assign(new Error(`${message} Nothing was sent.`), { code });
+const coins = (sats) => (sats / 1e8).toFixed(8).replace(/\.?0+$/, '');
+/** So many pieces of money go into one transaction. Junction41 sends none with more. */
+const MOST = 50;
+/** The network takes no output that is much smaller. */
+const LEAST_SATS = 1000;
+/** A job that isn't over. */
+const OPEN = ['requested', 'accepted', 'in_progress', 'paused', 'rework', 'delivered', 'disputed'];
+/** What Junction41 sends to the address of a new key, for the chain's fees. It stays there; a larger piece came there by mistake. */
+const STARTING_SATS = Math.round(junction41Number('startup-fund') * 1e8);
+
+/** Refuses while something that `id` bought is open: of its programs, or by hand. */
+async function whileNothingIsOpen(id, { client, dir }) {
+  const ofPrograms = createBook({ dir }).open().filter((p) => p.buyerAgent === id);
+  let jobs;
+  try { jobs = (await client.getMyJobs({ role: 'buyer', status: OPEN.join(','), limit: 100 })).data.filter((j) => !ofPrograms.some((p) => p.jobId === j.id)); } catch (e) {
+    throw refuse('OPEN_NOT_CHECKED', `Junction41 doesn't say now whether something that ${id} bought is still open (${untrusted(e.message, 200)}). Try again in a while.`);
+  }
+  const open = [...ofPrograms.map((p) => `purchase ${p.id} (${p.state})`), ...jobs.map((j) => `job ${untrusted(j.id, 60)} (${untrusted(j.status, 20)})`)];
+  if (open.length) throw refuse('BUYER_BUSY', `${id} still has something open, and may have to pay for it: ${open.slice(0, 10).join(', ')}${open.length > 10 ? ` and ${open.length - 10} more` : ''}. Run this again when it is over.`);
+}
+
+/** A VerusID as the Verus node has it now, or null. */
+async function look(who, { chain }) {
+  try {
+    if (typeof chain.getIdentityNow !== 'function') throw new Error(chain.describe().reason);
+    return await chain.getIdentityNow(who);
+  } catch (e) {
+    throw refuse('OWNER_NOT_CHECKED', `Who gets the money couldn't be asked of your Verus node (${untrusted(e.message, 200)}). Try again in a while, or look at rpc_url under [chain] in config.toml.`);
+  }
+}
+const receiver = (found, shown) => {
+  if (!found) throw refuse('OWNER_NOT_FOUND', `Your Verus node doesn't show ${shown}, so no money goes there.`);
+  const name = untrusted(found.name ?? shown, 100);
+  if (found.state.revoked) throw refuse('OWNER_REVOKED', `${name} is revoked, so no money goes there.`);
+  return { address: found.iAddress, shown: `${name} (${found.iAddress})` };
+};
+
+/** Who can take it back, by the chain: { address, shown }, or null where nobody can. That needs both rights: the one who recovers it has the money then. */
+async function ownerNow({ id, iAddress }, d) {
+  const found = await look(iAddress, d);
+  if (!found) throw refuse('BUYER_NOT_SHOWN', `Your Verus node doesn't show the VerusID of ${id}.`);
+  if (found.state.revoked) throw refuse('BUYER_REVOKED', `${id} is revoked: whoever recovers it has its money.`);
+  const { revocationauthority: revoker, recoveryauthority: recoverer } = found.identity;
+  if ([revoker, recoverer].some((by) => !by || by === iAddress || by === platformIAddressOf(d.network))) return null;
+  return receiver(await look(recoverer, d), recoverer);
+}
+
+/** An address that somebody types, or a VerusID: { address, shown }. */
+async function typedAddress(typed, { id, iAddress, address }, d) {
+  const isOfKey = () => { try { return addresses.fromBase58Check(typed).version === networks[d.network].pubKeyHash; } catch { return false; } };
+  let to = isOfKey() ? { address: typed, shown: typed } : null;
+  if (!to) {
+    const found = await look(spelled(typed), d);
+    if (!found) throw refuse('ADDRESS_WRONG', `There is no address and no VerusID ${JSON.stringify(untrusted(typed, 100))}. Is it written right?`);
+    to = receiver(found, typed);
+  }
+  if ([iAddress, address].includes(to.address)) throw refuse('ADDRESS_WRONG', `${to.shown} is its own: whoever has the key of ${id} would have the money too.`);
+  return to;
+}
+
+/** What lies there, in the chain's own coin, spread over as many transactions as it takes: [{ utxos, sats }], `sats` without the fee. */
+function piecesOf(utxos, { iAddress, address }) {
+  const all = (utxos ?? []).filter((u) => Number.isSafeInteger(u.satoshis) && (u.address === iAddress || (u.address === address && u.satoshis > STARTING_SATS))).sort((a, b) => b.satoshis - a.satoshis);
+  const pieces = [];
+  for (let i = 0; i < all.length; i += MOST) {
+    const some = all.slice(i, i + MOST);
+    pieces.push({ utxos: some, sats: some.reduce((sum, u) => sum + u.satoshis, 0) - FEE_SATS });
+  }
+  return pieces.filter((p) => p.sats >= LEAST_SATS);
+}
+
+async function send({ utxos, sats }, to, { key, iAddress, client, held, coin, network, say }) {
+  const outputs = [{ address: to.address, amount: sats / 1e8 }];
+  const takeBack = key.permit({ by: 'typed', purpose: 'own', outputs });
+  let rawhex;
+  try { ({ rawhex } = await key.buildPayment({ toAddress: to.address, amount: sats / 1e8, utxos, fee: FEE_SATS, changeAddress: iAddress })); } finally { takeBack(); }
+  const txid = Transaction.fromHex(rawhex, networks[network]).getId();
+  try { await client.broadcast(rawhex); } catch (e) {
+    const isUnknown = sendFailure(e).ambiguous;
+    if (isUnknown) held.stamp(txid);
+    throw new Error(isUnknown
+      ? `Whether the payment ${txid} of ${coins(sats)} ${coin} left isn't known (${untrusted(e.message, 200)}). Look in half an hour, and run the same command again if the money still lies there: it can go out only once.`
+      : `The network didn't take a payment of ${coins(sats)} ${coin} (${untrusted(e.message, 200)}). That money lies where it lay.`);
+  }
+  held.stamp(txid);
+  say(`  ✓ ${coins(sats)} ${coin} are on their way to ${to.shown}: ${txid}`);
+}
+
+const BUSY = {
+  'daemon-write-pending': () => 'Your dispatcher has just written on its VerusID.',
+  locked: () => 'A payment is leaving its wallet right now.',
+  pending: ({ what, txid } = {}) => `A payment${what ? ` for ${untrusted(what, 100)}` : ''} is on its way${txid ? ` (${untrusted(txid, 64)})` : ''}.`,
+};
+
+/**
+ * @param {object} d - this computer, from cli.js: { dir, door, network, coin, chain, sessionOf(keys), unlock(), ask(question), say(line), hold(id, client) }. `hold` keeps every
+ *   payment of this wallet away: { no, waits } or { stamp(txid), release() }
+ */
+async function emptyBuyer(name, { yes = false }, d) {
+  const { door, say, coin } = d;
+  await d.unlock();
+  const id = String(name).trim();
+  if (!door.list().includes(id)) throw refuse('BUYER_NONE', `There is no ${untrusted(id, 80)} here.`);
+  if (!isBuyer(door.facts(id))) throw refuse('BUYER_NONE', `${id} doesn't only buy. For a sovagent that sells: j41-dispatcher wallet send, or wallet sweep.`);
+  const keys = door.load(id);
+  if (!keys.iAddress) throw refuse('BUYER_NONE', `${id} has no VerusID yet, so nothing lies there.`);
+  const agent = d.sessionOf(keys);
+  let held;
+  try {
+    await agent.authenticate();
+    const { client } = agent;
+    held = await d.hold(id, client);
+    if (held.no) throw refuse('WALLET_BUSY', `${BUSY[held.no](held.waits ?? undefined)} Run this again in a few minutes.`);
+    await whileNothingIsOpen(id, { client, dir: d.dir });
+    const pieces = piecesOf((await client.getUtxos()).utxos, keys);
+    if (!pieces.length) { say(`Nothing lies at ${id} that could be sent. What was sent to it a moment ago counts once a block has it.`); return; }
+
+    const owner = await ownerNow(keys, d);
+    if (!owner) {
+      const nobody = `Nobody can take ${id} back.`;
+      if (yes) throw refuse('OWNER_NONE', `${nobody} So a person has to say where the money goes: run this without --yes, or name a VerusID of yours first with \`j41-dispatcher buyer add ${id}\`.`);
+      say(`  ${nobody}`);
+    }
+    const typed = owner ? null : String(await d.ask('  Which address gets the money? A VerusID, or an address that begins with R. ') ?? '').trim();
+    if (!owner && !typed) throw refuse('OWNER_NONE', 'No address was named.');
+    const to = owner ?? await typedAddress(typed, keys, d);
+
+    say(`\n  ${coins(pieces.reduce((sum, p) => sum + p.sats, 0))} ${coin} go from ${id} to ${to.shown}${owner ? ', who can take it back' : ''}. The network keeps ${coins(FEE_SATS * pieces.length)}.`);
+    if (pieces.length > 1) say(`  It takes ${pieces.length} transactions: ${pieces.map((p) => coins(p.sats)).join(', ')}.`);
+    say(`  Its programs can't buy anything with it until new money comes to ${keys.iAddress}.\n`);
+    if (!yes) {
+      const isYes = await askYes(`  Send it to ${to.shown}? (y/N) `, { undone: 'nothing was sent', flag: owner && '--yes', end: () => {} });
+      if (!isYes) throw refuse('EMPTY_NO', 'It stays where it is.');
+      // The question may have stood for long.
+      await whileNothingIsOpen(id, { client, dir: d.dir });
+      const now = await ownerNow(keys, d);
+      if (now?.address !== owner?.address) throw refuse('OWNER_CHANGED', `Who can take ${id} back has changed meanwhile.`);
+    }
+    for (const piece of pieces) await send(piece, to, { ...d, client, held, key: keys.key, iAddress: keys.iAddress });
+  } finally {
+    held?.release?.();
+    agent.stop();
+  }
+}
+
+module.exports = { emptyBuyer };

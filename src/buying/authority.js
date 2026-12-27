@@ -158,4 +158,4 @@ function noteAuthority(door, id, is, now = Date.now) {
   return next;
 }
 
-module.exports = { giveAuthority, noteAuthority, proveAuthority, whoTakesBack };
+module.exports = { giveAuthority, noteAuthority, proveAuthority, spelled, whoTakesBack };

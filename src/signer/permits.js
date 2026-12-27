@@ -9,7 +9,7 @@
  * is a refund or goes to another sovagent of the owner.
  */
 const BY = ['gate', 'typed', 'own'];
-/** hire: a job, more time or work for it. order: data. refund. contract: a metered one. own: another sovagent of the same owner. owner: what a guest passes on. */
+/** hire: a job, more time or work for it. order: data. refund. contract: a metered one. own: another sovagent of the same owner, or that owner (buying/empty.js). owner: what a guest passes on. */
 const PURPOSES = ['hire', 'order', 'refund', 'contract', 'own', 'owner'];
 const TO_ONE = ['refund', 'own', 'owner'];
 
