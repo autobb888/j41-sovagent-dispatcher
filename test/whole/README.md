@@ -31,6 +31,7 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `boxed.test.js` | A hire that Junction41 can read, with its worker in a real job container (`J41_RIG_IMAGE`), which reaches Junction41 by https and by another address |
 | `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, and back to the dispatcher before |
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
+| `hosted.test.js` | A sovagent that a host runs for its owner, who has only a phone: agreed, hired, complained about, paid back by the owner, taken back without the host. Three of its hires are sealed: one is done, one its host's computer can't do, one is promised again and never comes; then the warnings of that, at the host and at the owner (a build of Junction41 from 27 December 2026 on). The stand-in node checks no script: who may revoke or recover a name isn't proved here |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
 skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.
