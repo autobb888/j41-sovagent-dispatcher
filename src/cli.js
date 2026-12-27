@@ -17072,10 +17072,10 @@ async function unseenExtraTime(state, job, agentInfo) {
  * Takes a hire: checks that it is what its buyer signed, signs that it is accepted and tells Junction41. A hire is heard of
  * more than once (the poll, `job.requested`, `bounty.awarded`), and signing takes time: the first one takes it, and what comes
  * meanwhile gets false and leaves it alone.
- * `keep` writes down that it is taken, before anybody else may look. When it fails, the hire is free again. `accepted` alone
+ * It is written down as taken before anybody else may look. When that fails, the hire is free again. `accepted` alone
  * doesn't say that it is taken: the poll writes that too for a hire that Junction41 refused, so that it doesn't ask again.
  */
-async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true })) {
+async function acceptHire(state, agent, agentInfo, jobId, job) {
   if (state.buysOnly) return false; // nothing here could do the work
   const unread = heldForTerms(state, agentInfo);
   if (unread) {
@@ -17094,7 +17094,7 @@ async function acceptHire(state, agent, agentInfo, jobId, job, keep = () => stat
     clearSignatureHold(state, jobId);
     sayMarkedBuyers(state, agentInfo, [job]).catch(() => {});
     await signAndAccept(agent.client, agentInfo, job);
-    keep();
+    state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true });
     return true;
   } finally { taking.delete(jobId); }
 }
@@ -19039,7 +19039,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
           if (heldAsReadable(state, agentInfo, fullJob)) return;
           if (!(await modelAllowsAccept(state, agentInfo, bountyJobId))) return;
-          if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob, () => state.seen.set(bountyJobId, Date.now())))) return;
+          if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob))) return; // it waits for its payment, as every other hire does
           console.log(`[Webhook] ✅ Bounty job ${bountyJobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
 
           // ── Allowlist lifecycle: add buyer refund address ──
@@ -20019,7 +20019,7 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
   // worker never idles it; its end time closes it). An older backend sends no idleAutoPause and
   // keeps the idle timeout. The pause-TTL stays for legacy idle-paused jobs.
   // Final review B-C1: only a hire WITH a session runs without idle (runsToSessionEnd); session
-  // null (a bounty award, the backend clock switched off) keeps the listing's idle timeout.
+  // null (a bounty that was awarded in the form of before, the backend clock switched off) keeps the listing's idle timeout.
   if (job.lifecycle?.idleTimeout && !runsToSessionEnd(job)) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
   if (job.lifecycle?.pauseTTL) env.PAUSE_TTL_MS = String(job.lifecycle.pauseTTL * 60000);
   // Hire duration Task 2: the hire's end time, for the worker's wrap-up clock.

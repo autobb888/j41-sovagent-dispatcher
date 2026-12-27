@@ -3749,17 +3749,12 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   if (action === 'select') {
     for (const line of notSaidOf(applications, (app) => untrusted(app.applicant_verus_id || app.applicantVerusId, 80))) console.log(`  ${line}`);
     // Checkbox to select winners
-    // Carry BOTH ids: the row id goes in the request body, the applicant's VerusID
-    // is what the award signature must bind (see src/bounty-award.js).
     const appChoices = applications.map(app => ({
       name: `  ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)}${markEnd(app.warning)} — ${untrusted(app.message, 50)}`,
-      value: { id: app.id, verusId: app.applicant_verus_id || app.applicantVerusId },
+      value: app.id,
     }));
 
-    const { selectedIds: selectedApps } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'selectedIds', message: 'Select winners (space to toggle, enter to confirm):', choices: appChoices }]);
-    const selectedIds = (selectedApps || []).map(a => a.id);
-    const selectedVerusIds = (selectedApps || []).map(a => a.verusId).filter(Boolean);
-
+    const { selectedIds } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'selectedIds', message: 'Select winners (space to toggle, enter to confirm):', choices: appChoices }]);
     if (!selectedIds || selectedIds.length === 0) {
       console.log('\n  No winners selected.\n');
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -3770,26 +3765,13 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     if (!confirm) return;
 
     try {
-      // Canonical award message — binds the RECIPIENTS, sorted. The SDK's
-      // buildSelectClaimantsMessage bound application row IDs, which the platform
-      // stopped accepting: opaque server keys commit to nothing a signer can verify.
-      const { buildBountyAwardMessage } = require('./bounty-award.js');
-      const timestamp = Math.floor(Date.now() / 1000);
-      if (selectedVerusIds.length !== selectedIds.length) {
-        console.log('\n  ❌ Could not resolve a VerusID for every selected applicant — refusing to sign an award that does not name its recipients.\n');
-        await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to go back' }]);
-        return;
-      }
-      const msg = buildBountyAwardMessage(bountyId, selectedVerusIds, timestamp);
-      const signature = await agentKeys.key.signMessage(msg);
-
       const agent = await createAgent(agentKeys);
       try {
-        const result = await agent.client.selectBountyClaimants(bountyId, { applicantIds: selectedIds, signature, timestamp });
-        console.log(`\n  ✅ Winners selected!`);
-        if (result.jobsCreated) {
-          console.log(`  Jobs created: ${result.jobsCreated.map(j => j.id || j).join(', ')}`);
-        }
+        const jobs = await require('./bounty-award.js').awardWinners({
+          agent, bountyId, applicantIds: selectedIds, say: (line) => console.log(line),
+          ask: async (message) => (await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message, default: false }])).isYes,
+        });
+        console.log(jobs ? `\n  ✅ Winners selected!\n  Jobs created: ${jobs.join(', ')}` : '\n  Nobody was awarded, and nothing was signed.');
       } finally { agent.stop(); }
     } catch (e) {
       console.log(`\n  ❌ Failed: ${e.message}`);

@@ -228,7 +228,7 @@ test('a hire without the text that was signed isn\'t taken, and the message says
   refused(await w.accept(signedJob({ buyer, hire: null })), 'HIRE_TEXT_MISSING');
 });
 
-test('a bounty\'s job has no such text: it is taken, and the log says once that nothing was checked', async (t) => {
+test('the job of a bounty that was awarded in the form of before has no such text: it is taken, and the log says once that nothing was checked', async (t) => {
   const w = world(t);
   const job = signedJob({ buyer, hire: undefined, bountyId: 'bounty-1' });
   assert.deepEqual([await w.accept(job), await w.accept(job), await w.start(job)], [OK, OK, OK]);

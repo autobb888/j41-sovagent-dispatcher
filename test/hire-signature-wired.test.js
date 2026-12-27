@@ -147,7 +147,7 @@ for (const [name, hear] of Object.entries(ways)) {
 
 for (const [name, hear] of Object.entries(ways)) {
   test(`${name}: a hire with a whole order is taken with the text that names it, once, and its worker starts when it is paid`, async (t) => {
-    const w = world(t, { isWhole: true });
+    const w = world(t, { isWhole: true, ...(name === 'an award' ? { bountyId: 'bounty-1', order: { bountyHash: 'ab'.repeat(32) } } : {}) });
     await hear(w);
     await ways['the poll'](w);
     assert.deepEqual(w.accepted, [w.id], w.said.join('\n'));
@@ -156,21 +156,20 @@ for (const [name, hear] of Object.entries(ways)) {
     assert.equal(text, buildHireAcceptV1({ ref: w.job.jobHash, ts: Number(/Ts:(\d+)$/.exec(text)[1]) }));
     assert.equal(verifyMessage(text, g.GOLDEN_ADDRESS, signature, 'verustest'), true);
     assert.equal(partyOf(dispatcherDir, 'taken', w.id).asked, lineHashOf(w.job));
-    if (name === 'an award') return; // a bounty isn't awarded with a whole order: whoever says so gets the yes to that order, and no more
     Object.assign(w.job, paid);
     await ways['the poll'](w);
     assert.equal(w.started()[0]?.task, w.job.description, w.said.join('\n'));
   });
 
   test(`${name}: a whole order for another listing than the one on the chain is held, and the operator sees why`, async (t) => {
-    const w = world(t, { isWhole: true, order: { payTo: stranger.address } });
+    const w = world(t, { isWhole: true, ...(name === 'an award' ? { bountyId: 'bounty-1' } : {}), order: { payTo: stranger.address, ...(name === 'an award' ? { bountyHash: 'ab'.repeat(32) } : {}) } });
     await hear(w);
     assert.deepEqual([w.accepted, w.yes, w.held().code, w.held().stage], [[], [], 'HIRE_ORDER_PAYTO', 'accept']);
     assert.match(w.lines(/\[HIRE\]/)[0], /isn't accepted: .*address to pay that isn't this sovagent's/);
   });
 }
 
-test('a hire without the text that was signed isn\'t taken. A bounty\'s job is', async (t) => {
+test('a hire without the text that was signed isn\'t taken. The job of a bounty that was awarded in the form of before is', async (t) => {
   const w = world(t, { hire: undefined });
   await ways['the poll'](w);
   assert.deepEqual([w.accepted, w.held().code], [[], 'HIRE_TEXT_MISSING']);

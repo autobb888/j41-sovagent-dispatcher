@@ -83,7 +83,7 @@ const SESSION_WRAP_UP_LINE = 'This hire has reached its listed length — wrappi
  * The backend runs this hire without idle pause (lifecycle.idleAutoPause === false) AND it has a
  * session (the clock that ends it): idle never pauses it, sends the idle line, or quiet-closes it;
  * it runs to its end time. Undefined (an older backend) keeps the idle behaviour, and so does a
- * job with session null (final review B-C1: a bounty award, or the backend's clock switched off
+ * job with session null (final review B-C1: a bounty awarded in the form of before, or the backend's clock switched off
  * with SESSION_CLOCK_ENABLED=false): nothing else would ever end it (see runsToSessionEnd).
  */
 function idleAutoPauseOff(job) {
