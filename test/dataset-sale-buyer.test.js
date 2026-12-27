@@ -159,7 +159,7 @@ test('before it signs it says what is bought, and for how much', async (t) => {
   ]);
   // What is owed if the data is wrong, as Junction41 says it. An older one says nothing of it.
   all.view.ifBad = { sendAgainHours: 24, refundPercent: 100, text: `If it is wrong,\u001b[31m the seller owes you.${' Really.'.repeat(60)}` };
-  assert.equal((await linesBefore(world, { whole: true })).at(-1), `If the data is wrong: If it is wrong,?[31m the seller owes you.${' Really.'.repeat(60)}`);
+  assert.equal((await linesBefore(world, { whole: true })).at(-1), `If it is wrong,?[31m the seller owes you.${' Really.'.repeat(60)}`);
   all.view.ifBad = null;
   assert.equal((await linesBefore(world, { whole: true })).at(-1), 'Total: 0.525 VRSCTEST');
   all.view.sellerName = null;

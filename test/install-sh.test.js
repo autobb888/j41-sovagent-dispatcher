@@ -84,7 +84,9 @@ test('install.sh fail-closed: missing docker, no runtime=local config', () => {
     const body = fs.readFileSync(cfg, 'utf8');
     assert.doesNotMatch(body, /"runtime"\s*:\s*"local"/);
   }
-  assert.match(out, /docker/i);
+  assert.match(out, /Selling needs Docker: every job that you take runs in a container\./);
+  assert.match(out, /Only to buy: go on without it[^\n]*\n[^\n]*docs\/local-door\.md\n/);
+  assert.doesNotMatch(out, /Docker is required/);
 });
 
 /** The installer's own way to put the program on the PATH, run in a home of its own, on a computer that says it is `system`. */

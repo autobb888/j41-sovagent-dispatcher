@@ -481,6 +481,24 @@ function listingTableLine(r) {
   return `  ${printable(r.kind, 20).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${printable(next, 20).padEnd(8)} ${printable(r.seller, 60).padEnd(38)} ${printable(r.serviceId || '—', 60).padEnd(38)} ${printable(r.serviceType || '—', 40).padEnd(12)} ${price}${name}${why}${sealed}${packsOf(r)}`;
 }
 
+/** What to type next, under the table of `listings`. */
+function hireHints(rows) {
+  const can = rows.filter((r) => r.hireable);
+  const isModel = (r) => r.serviceType === 'api-endpoint';
+  return [
+    ...(can.length ? ['', '  Hire: j41-dispatcher hire <buyer-id> <seller> --service <service-id> --amount <n> [--pay]'] : []),
+    ...(can.some((r) => r.takesSealedHires) ? ['  sealed: what you order there goes encrypted, and hire says who can read it before you agree.'] : []),
+    ...(can.some(isModel) ? [
+      '  A model (api-endpoint) is hired in the same way. After it is paid you get your key, and write to it:',
+      '    j41-dispatcher access <buyer-id> <seller>',
+      '    j41-dispatcher chat <buyer-id> <seller> --job <job-id> --message "..."',
+    ] : []),
+    ...(rows.some((r) => r.next === 'access') ? [
+      '', '  Where NEXT says access, the listing can\'t be hired (MODEL_NOT_A_LABOUR_JOB). Its seller gives you a key: j41-dispatcher access <buyer-id> <seller>',
+    ] : []),
+  ];
+}
+
 const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} ${'WHOLE'.padEnd(18)} TITLE`;
 
 /** Text from a seller's catalog, made safe to print: control characters, line separators and marks that turn the direction of a text become '?'. */
@@ -502,6 +520,7 @@ module.exports = {
   assertContractOutputs,
   listingTableLine,
   LISTING_TABLE_HEADER,
+  hireHints,
   datasetTableLine,
   DATASET_TABLE_HEADER,
   printableText: printable,

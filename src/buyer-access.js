@@ -338,7 +338,7 @@ async function chatCompletions({
       ok: false,
       code,
       message: extend
-        ? `${base} Extend this job: j41-dispatcher extend ${jobCheck.jobId} --amount <n>`
+        ? `${base} Extend this job: j41-dispatcher extend ${buyerId || '<buyer-id>'} ${jobCheck.jobId} --amount <n>`
         : base,
       status,
       jobId: jobCheck.jobId,

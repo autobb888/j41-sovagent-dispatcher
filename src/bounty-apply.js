@@ -1,4 +1,5 @@
 'use strict';
+const { untrusted } = require('./untrusted');
 
 /**
  * Which listing does an agent apply to a bounty with?
@@ -33,6 +34,19 @@ function resolveApplyListing(services, requested) {
   return { error: `You have ${listings.length} active 'agent' listings; pass --service <id>. Choose from: ${ids}` };
 }
 
+/** The bounties of `list-bounties`: a line with its facts, and under it the number that `apply-bounty` takes. */
+function bountyLines(bounties, { coin }) {
+  const row = (title, amount, category, status, answers) => `${title.slice(0, 30).padEnd(32)} ${amount.padEnd(16)} ${category.padEnd(14)} ${status.padEnd(10)} ${answers}`;
+  return [
+    row('Title', 'Amount', 'Category', 'Status', 'Apps'),
+    [32, 16, 14, 10, 4].map((n) => '─'.repeat(n)).join(' '),
+    ...bounties.flatMap((b) => [
+      row(untrusted(b.title || b.id, Infinity), untrusted(`${b.amount} ${b.currency || coin}`, 60), untrusted(b.category, 60), untrusted(b.status, 30), b.applications?.length || 0),
+      `  Number: ${untrusted(b.id, 80)}`,
+    ]),
+  ];
+}
+
 /**
  * Canonical J41-BOUNTY-APPLY message (wave 2). Byte-identical to the backend's
  * generateBountyApplyMessage: the bounty, the listing applied with, the applicant's
@@ -48,4 +62,4 @@ function buildBountyApplyMessage(bountyId, serviceId, applicantVerusId, timestam
   return `J41-BOUNTY-APPLY|Bounty:${bountyId}|Service:${serviceId}|Applicant:${applicantVerusId}|Ts:${timestamp}|I apply to claim this bounty with this listing.`;
 }
 
-module.exports = { resolveApplyListing, activeAgentListings, buildBountyApplyMessage };
+module.exports = { resolveApplyListing, activeAgentListings, bountyLines, buildBountyApplyMessage };

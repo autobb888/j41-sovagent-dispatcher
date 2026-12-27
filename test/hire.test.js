@@ -233,6 +233,19 @@ test('CLI chat names the paid job; a refused model pairing is still named', () =
   assert.match(dash, /--job <job-id>/);
 });
 
+test('under the table: how each kind in it is bought, and which can\'t be hired', () => {
+  const { hireHints, listingRowFromService } = require('../src/hire');
+  const row = (kind, serviceType, more = {}) => listingRowFromService({ id: 's1', kind, serviceType, price: 2, currency: 'VRSCTEST', verusId: 'iSeller', ...more });
+  const [work, model, refused] = [row('agent', 'agent'), row('model', 'api-endpoint'), row('agent', 'api-endpoint')];
+  assert.deepEqual([model.hireable, refused.hireable, refused.next], [true, false, 'access']);
+  const said = (...rows) => hireHints(rows).join('\n');
+  assert.match(said(work, model), /Hire: j41-dispatcher hire [^]*A model \(api-endpoint\) is hired in the same way[^]*j41-dispatcher access <buyer-id> <seller>\n[^]*j41-dispatcher chat /);
+  assert.doesNotMatch(said(work, model), /can't be hired|not a hire/);
+  assert.match(said(model, refused), /is hired in the same way[^]*Where NEXT says access, the listing can't be hired \(MODEL_NOT_A_LABOUR_JOB\)/, 'one that can\'t doesn\'t speak for the others');
+  assert.doesNotMatch(said(work), /model|access/i);
+  assert.deepEqual(hireHints([]), []);
+});
+
 // ── Smoke 12-12 F6: a listing J41 refuses does not read as "next: hire" ──────
 
 test('a listing J41 refuses: the row does not say hire, and the table shows the reason', () => {

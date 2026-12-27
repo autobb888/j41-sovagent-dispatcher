@@ -14,6 +14,7 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
+const { scene, SELLER: PAID } = require('./helpers/pay-scene');
 const { matchRule, validateRules, bindingFor, createBuyLists, createRuleSpend, runBuylistCommand } = require('../src/harness-buylist');
 
 const SELLER = 'iSeLLeRxxxxxxxxxxxxxxxxxxxxxxxxxxx';
@@ -285,4 +286,36 @@ test('--readable: a rule for single purchases may also allow work that Junction4
   assert.match(said.at(-1), /also what Junction41 can read$/);
   assert.throws(() => validateRules([{ effect: 'allow', kind: 'data', modes: ['pass'], maxTotal: '5', dailyCap: '9', readable: true }]), /readable goes only with the mode once/);
   assert.throws(() => validateRules([{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '9', readable: 'yes' }]), /readable is true or false/);
+});
+
+test('buylist add: a rule for something that isn\'t there isn\'t added, and one that couldn\'t be checked says so', async (t) => {
+  const { s, run, home } = await scene(t);
+  const other = 'iBiAPsyHJ3PMNYtTizPBEnYuHHvQuYUrBJ';
+  s.answers = ({ at, send }) => { if (!at.startsWith(`GET /v1/agents/${other}`)) return false; send(s.isAway ? 500 : 404, { error: { code: s.isAway ? 'INTERNAL' : 'NOT_FOUND', message: 'no' } }); return true; };
+  const type = (args) => run(args, { typed: '' });
+  const [, id] = /\((h_[0-9a-f]+)\)/.exec((await type(['harness', 'add', 'mine'])).stdout);
+  const add = (harness, ...more) => type(['buylist', 'add', harness, '--kind', 'agent', '--modes', 'once', '--max-total', '5', '--daily-cap', '9', ...more]);
+  const rules = () => createBuyLists({ dir: path.join(home, '.j41', 'dispatcher') }).get(id);
+
+  const nobody = await add('h_0000000000000000');
+  assert.deepEqual([nobody.status, nobody.stdout], [1, '']);
+  assert.match(nobody.stderr, /There is no harness h_0000000000000000 here, so no rule was added\. Yours: j41-dispatcher harness list/);
+  for (const [args, named] of [[['--seller', other], other], [['--seller', PAID, '--listing', 'svc-9'], 'svc-9'], [['--seller', other, '--deny'], other]]) {
+    const { status, stdout, stderr } = await add(id, ...args);
+    assert.deepEqual([status, stdout], [1, ''], stderr);
+    assert.ok(stderr.includes(`Nothing with the id ${named} is on Junction41`) && stderr.includes('no rule was added'), stderr);
+  }
+  assert.deepEqual(rules(), []);
+
+  assert.match((await add(id, '--seller', PAID, '--listing', 'svc-1', '--kind', 'any')).stdout, /^Rule \S+ added at 1 for \S+\.\n$/);
+  s.isAway = true;
+  assert.match((await add(id, '--seller', other)).stdout, /^Rule \S+ added at 2 .*\nJunction41 couldn't be asked about it .*it wasn't checked whether there is a seller /);
+  assert.equal(rules().length, 2);
+});
+
+test('harness add points to the page that says how a program buys', async () => {
+  assert.match(require('../src/harness-registry').BOUNDARY, /docs\/local-door\.md\.$/);
+  const old = fs.readFileSync(path.join(__dirname, '..', 'docs', 'harness-quickstart.md'), 'utf8');
+  assert.match(old, /\[Buying through the local door\]\(local-door\.md\)/);
+  assert.doesNotMatch(old, /six gateway tools|gateway_jobs/);
 });

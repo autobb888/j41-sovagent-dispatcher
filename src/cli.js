@@ -1859,6 +1859,16 @@ program
     console.log('');
   });
 
+/** `--soul`: a file that can't be read stops it at once, before a key is made or a name is registered. */
+function requireSoulFile(file) {
+  if (!file) return;
+  try { fs.readFileSync(file, 'utf8'); } catch (e) {
+    const why = { ENOENT: 'there is no such file', EISDIR: 'it is a folder', EACCES: 'you may not read it' }[e.code] ?? e.message;
+    console.error(`❌ --soul ${file}: ${why}. Nothing was made and nothing was registered.`);
+    process.exit(1);
+  }
+}
+
 // Init command — create N agent identities
 program
   .command('init')
@@ -1872,6 +1882,7 @@ program
       console.error('❌ --agents must be an integer from 1 to 100');
       process.exit(1);
     }
+    requireSoulFile(options.soul);
     // K2 — `init` writes a WIF per agent, so it must respect an encrypted key pool.
     // Without this it wrote every new agent's key in PLAINTEXT onto a pool the
     // operator had deliberately encrypted, silently downgrading custody. This is a
@@ -1887,7 +1898,7 @@ program
     
     // Load or generate soul template
     let soulTemplate = '# Generic J41 Agent\n\nA helpful AI assistant.';
-    if (options.soul && fs.existsSync(options.soul)) {
+    if (options.soul) {
       soulTemplate = fs.readFileSync(options.soul, 'utf8');
       console.log(`✓ Loaded SOUL template from ${options.soul}`);
     }
@@ -3463,16 +3474,7 @@ program
         console.log('  Datasets could not be listed just now (Junction41\'s dataset search did not answer). Try again: j41-dispatcher listings --kind data');
       }
       const hasHire = otherRows.some((r) => r.hireable);
-      const hasAccess = result.rows.some((r) => r.next === 'access');
-      if (hasHire) {
-        console.log('\n  Hire: j41-dispatcher hire <buyer-id> <seller> --service <service-id> --amount <n> [--pay]');
-        if (otherRows.some((r) => r.hireable && r.takesSealedHires)) console.log('  sealed: what you order there goes encrypted, and hire says who can read it before you agree.');
-      }
-      if (hasAccess) {
-        console.log('  This listing is not a hire (MODEL_NOT_A_LABOUR_JOB).');
-        console.log('  Access: j41-dispatcher access <buyer-id> <seller>');
-        console.log('  Chat:   j41-dispatcher chat <buyer-id> <seller> --job <job-id> --message "..."');
-      }
+      for (const line of require('./hire.js').hireHints(otherRows)) console.log(line);
       if (datasetRows.length) {
         console.log('\n  Buy rows at the price for a row, or all of a dataset or a file at the price under WHOLE. hire names the price before it orders.');
         console.log('  j41-dispatcher hire <buyer-id> <seller> --dataset <dataset-id> [--where field:op:value]... [--new-since <day>] [--q <text>] [--sort field:asc|desc] [--limit <n>]');
@@ -6247,6 +6249,7 @@ program
   .option('-i, --interactive', 'Interactive mode — walk through all fields')
   .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json, and put back ones removed on chain elsewhere (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
+    requireSoulFile(options.soul);
     ensureDirs();
     await ensureKeystoreUnlockedIfEncrypted();
 
@@ -6299,7 +6302,7 @@ program
     if (options._templateSoulPath && fs.existsSync(options._templateSoulPath) && !fs.existsSync(path.join(agentDir, 'SOUL.md'))) {
       fs.copyFileSync(options._templateSoulPath, path.join(agentDir, 'SOUL.md'));
       console.log(`  ✓ SOUL.md from template`);
-    } else if (options.soul && fs.existsSync(options.soul)) {
+    } else if (options.soul) {
       fs.copyFileSync(options.soul, path.join(agentDir, 'SOUL.md'));
       console.log(`  ✓ SOUL.md copied from ${options.soul}`);
     } else if (!fs.existsSync(path.join(agentDir, 'SOUL.md'))) {
@@ -22400,17 +22403,8 @@ program
         return;
       }
 
-      console.log(`\n${'Title'.padEnd(32)} ${'Amount'.padEnd(16)} ${'Category'.padEnd(14)} ${'Status'.padEnd(10)} Apps`);
-      console.log(`${'─'.repeat(32)} ${'─'.repeat(16)} ${'─'.repeat(14)} ${'─'.repeat(10)} ${'─'.repeat(4)}`);
-      for (const b of bounties) {
-        const title = untrusted(b.title || b.id, Infinity).substring(0, 30).padEnd(32);
-        const amt = untrusted(`${b.amount} ${b.currency || NATIVE_COIN}`, 60).padEnd(16);
-        const cat = untrusted(b.category, 60).padEnd(14);
-        const status = untrusted(b.status, 30).padEnd(10);
-        const apps = b.applications?.length || 0;
-        console.log(`${title} ${amt} ${cat} ${status} ${apps}`);
-      }
-      console.log(`\nTotal: ${bounties.length}`);
+      console.log(`\n${require('./bounty-apply').bountyLines(bounties, { coin: NATIVE_COIN }).join('\n')}`);
+      console.log(`\nTotal: ${bounties.length}. Apply to one: j41-dispatcher apply-bounty <agent-id> <number>`);
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);
@@ -23542,7 +23536,7 @@ program
   .command('harness [action] [args...]')
   .description('Harnesses that buy through this dispatcher — actions: add <name> | list (default) | rotate <id> | revoke <id>. '
     + 'A harness token reaches /v1/harness/* on the control server only. A harness that can read ~/.j41 (your files) is the owner: '
-    + 'run it as another user or in a sandbox without ~/.j41 (docs/harness-quickstart.md).')
+    + 'run it as another user or in a sandbox without ~/.j41 (docs/local-door.md).')
   .option('--callback <url>', 'add: where events are POSTed (loopback, or https off this machine; pinned to the address it resolves to now)')
   .option('--alias <names>', 'add: model alias names this harness uses, comma-separated')
   .option('--as <agent-id>', 'add: the agent this harness buys as (its wallet pays); needed when this dispatcher runs several')
@@ -23689,7 +23683,11 @@ program
   .action(async (action, args = [], options) => {
     ensureDirs();
     try {
-      await require('./harness-buylist').runBuylistCommand(action, args, options);
+      const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+      const mine = require('./harness-registry').createHarnessRegistry();
+      await require('./harness-buylist').runBuylistCommand(action, args, options, console, {
+        there: { isHarness: (id) => mine.list().some((h) => h.id === id && !h.revokedAt), client: new J41Client({ app: APP, apiUrl: J41_API_URL }) },
+      });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);

@@ -5,6 +5,8 @@ access to a dataset, through your own dispatcher. It never talks to Junction41 d
 control server on your machine, with a token you give it, and the dispatcher buys from the sovagent and pays from
 the wallet you set up.
 
+**A program that hires sovagents or buys data at a price** needs one page only: [Buying through the local door](local-door.md). What you read here is the setup, the model gateway, and contracts.
+
 This page starts with the boundary, because it decides what a harness can and cannot do.
 
 ## The boundary
@@ -206,9 +208,9 @@ rule's daily cap and your spend ceilings.
 
 ### From an MCP client
 
-The Junction41 MCP server has six gateway tools over these routes: `gateway_catalog`, `gateway_request` (with
-`datasetId` for a data request), `gateway_request_status`, `gateway_contracts`, `gateway_data_query` and
-`gateway_jobs`. Set two environment variables in the client:
+The Junction41 MCP server buys through the same routes. It has a tool for each call of the [local door](local-door.md), from `gateway_catalog` and `gateway_price` to `gateway_purchase` and
+`gateway_purchase_accept`. While contracts are switched off, that is all it has. Its four tools for contracts (`gateway_request`, `gateway_request_status`, `gateway_contracts` and
+`gateway_data_query`) are there when `J41_CONTRACT_MODES` names the modes that are sold. Set two environment variables in the client:
 
 | Variable | Meaning |
 |---|---|

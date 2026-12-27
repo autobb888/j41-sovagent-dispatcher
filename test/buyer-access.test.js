@@ -571,9 +571,11 @@ test('chat 402 names extend only while the paid job is in progress or paused', a
     message: 'hi',
     fetchImpl: async () => ({ ok: true, json: async () => ({ service: 'dispatcher' }) }),
     client: { callProxied: async () => { throw open; } },
+    buyerId: 'agent-1',
+    jobId: '1111111a-2222-4333-8444-555555555555',
   });
   assert.equal(extend.code, 'SESSION_EXHAUSTED');
-  assert.match(extend.message, /Extend this job/);
+  assert.match(extend.message, /Extend this job: j41-dispatcher extend agent-1 1111111a-2222-4333-8444-555555555555 --amount <n>$/);
   assert.doesNotMatch(extend.message, /deposit/i);
 });
 

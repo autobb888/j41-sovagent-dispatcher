@@ -174,6 +174,7 @@ test('list-bounties and my-bounties: a title is one line, and so is everything b
     // eslint-disable-next-line no-control-regex
     assert.doesNotMatch(stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/);
     assert.equal(stdout.split('\n').filter((line) => /ok|open|paid/.test(line)).length, 1, stdout);
+    if (args[0] === 'list-bounties') assert.match(stdout, /^ {2}Number: b1$[^]*Apply to one: j41-dispatcher apply-bounty <agent-id> <number>$/m);
   }
 });
 

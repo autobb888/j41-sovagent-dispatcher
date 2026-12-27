@@ -2394,8 +2394,7 @@ async function hireScreen(inquirer) {
       return;
     }
     if (result.rows.every((r) => r.next === 'access')) {
-      console.log('\n  This listing is not a hire (MODEL_NOT_A_LABOUR_JOB).');
-      console.log('  Access grants a key. Payment is the job.');
+      console.log('\n  None of these can be hired (MODEL_NOT_A_LABOUR_JOB). Their seller gives you a key.');
       console.log('  Print-argv only — no ECDH in TUI.\n');
       for (const r of result.rows) {
         const seller = untrusted(r.qualifiedName || r.seller, 80);

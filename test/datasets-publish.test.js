@@ -2480,7 +2480,7 @@ test('the preview asks as well, as it is typed: refused, not registered, no answ
     assert.equal(nobody.status, 0, nobody.text);
     assert.match(nobody.text, /catalog sha256 [0-9a-f]{64}/);
     assert.match(nobody.text, /could not check.*not registered/);
-    const OWED = /If the data is wrong: .*you owe the buyer the whole price back/;
+    const OWED = /^ *If a buyer disputes an order .*you owe the buyer the whole price back/m;
     assert.match(nobody.text, OWED, 'before the first dataset is for sale anywhere, this program says it');
 
     const key = testKey();
@@ -2491,9 +2491,9 @@ test('the preview asks as well, as it is typed: refused, not registered, no answ
     assert.doesNotMatch(fine.text, /could not check/);
     assert.match(fine.text, OWED);
     // As Junction41 says it to buyers, before anything is written to the chain.
-    const listed = [{ ifBad: null }, { ifBad: { sendAgainHours: 12, refundPercent: 50, text: 'Half of it is owed after 12 hours.' } }];
-    assert.match(run({ ok: true, listed }).text, /If the data is wrong: Half of it is owed after 12 hours\./);
-    assert.match(run({ ok: true, listed }, '--yes').text, /If the data is wrong: Half of it is owed after 12 hours\.[^]*the chain was asked/);
+    const listed = [{ ifBad: null }, { ifBad: { sendAgainHours: 12, refundPercent: 50, text: 'If the data is wrong, half of it is owed after 12 hours.' } }];
+    assert.match(run({ ok: true, listed }).text, /^ *If the data is wrong, half of it is owed after 12 hours\./m);
+    assert.match(run({ ok: true, listed }, '--yes').text, /^ *If the data is wrong, half of it is owed after 12 hours\.[^]*the chain was asked/m);
     for (const args of [[], ['--yes']]) {
       const refused = run({ ok: false, refusals: FAULTS.slice(0, 1) }, ...args);
       assert.equal(refused.status, 1, refused.text);

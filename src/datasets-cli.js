@@ -421,7 +421,7 @@ async function ifWrongLine(client, timeoutMs = CHECK_TIMEOUT_MS) {
     const { data } = await within(timeoutMs, async () => client.getDatasets({ limit: 20 }));
     text = printableText(data.find((d) => d.ifBad?.text).ifBad.text, 1000);
   } catch { /* no dataset is for sale yet, or no answer */ }
-  return `If the data is wrong: ${text || IF_WRONG}`;
+  return text || IF_WRONG; // both begin with "If"
 }
 
 /**

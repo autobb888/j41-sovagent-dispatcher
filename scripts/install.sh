@@ -5,7 +5,7 @@
 #
 # Installs Node 22 (never distro nodejs), then @junction41/dispatcher into a
 # user prefix. Does not clone git. Does not write a process-mode runtime.
-# Missing Docker prints a copy-paste block and exits 1.
+# Missing Docker prints a copy-paste block and exits 1: selling needs it, buying doesn't.
 #
 set -euo pipefail
 
@@ -126,9 +126,9 @@ print_docker_block() {
   local fam id like
   fam="$(os_family)"
   echo ""
-  echo "  Docker is required. Jobs run in containers — there is no mass-use"
-  echo "  path without a Docker engine. Do not switch the dispatcher to"
-  echo "  process mode for public jobs."
+  echo "  Selling needs Docker: every job that you take runs in a container."
+  echo "  Do not switch the dispatcher to process mode for public jobs."
+  echo "  Who only buys needs no Docker."
   echo ""
   if [ "$fam" = darwin ]; then
     cat <<'EOF'
@@ -268,9 +268,10 @@ echo ""
 echo "→ Docker"
 if ! check_docker; then
   echo ""
-  echo "  Installer stopped: Docker is required. The dispatcher was"
-  echo "  $( [ "${J41_SKIP_NPM:-}" = 1 ] && echo 'not installed (dry run)' || echo 'installed' )."
-  echo "  After Docker works, run:  j41-dispatcher doctor"
+  echo "  The dispatcher was $( [ "${J41_SKIP_NPM:-}" = 1 ] && echo 'not installed (dry run)' || echo 'installed' ), but Docker doesn't work here yet."
+  echo "  To sell: after Docker works, run  j41-dispatcher doctor"
+  echo "  Only to buy: go on without it, as docs/local-door.md says:"
+  echo "    https://github.com/autobb888/j41-sovagent-dispatcher/blob/main/docs/local-door.md"
   exit 1
 fi
 

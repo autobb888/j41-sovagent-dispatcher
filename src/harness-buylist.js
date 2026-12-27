@@ -32,6 +32,10 @@ const crypto = require('crypto');
 // A dataset id is the catalog's; never "-" (the contract text's "no dataset").
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { soldModes, modeSold, unsoldModes, soldText, modeNotSold } = require('./contract-modes');
+const { untrusted } = require('./untrusted');
+
+/** What Junction41 answers about an id that nothing has. */
+const NOT_THERE = new Set([400, 404, 410]);
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const KINDS = ['model', 'data', 'compute', 'agent'];
@@ -264,8 +268,25 @@ function createRuleSpend({ dir = DEFAULT_DIR() } = {}) {
   };
 }
 
-/** `j41-dispatcher buylist show|add|remove <harness>`: the CLI twin of the owner buy-list routes. */
-async function runBuylistCommand(action, args = [], o = {}, io = console, opts = {}) {
+/**
+ * Is there anything with the ids that a new rule names? If not, it throws: such a rule would never decide anything. Junction41 can't be asked: the line that says so.
+ * @param {{isHarness: (id: string) => boolean, client: object}} there - `client`: Junction41's, which needs no sign-in for this
+ */
+async function checkNamed(harnessId, { seller, listing, dataset }, { isHarness, client }) {
+  if (!isHarness(harnessId)) throw new Error(`There is no harness ${harnessId} here, so no rule was added. Yours: j41-dispatcher harness list`);
+  const asks = [[seller, 'seller', () => client.getAgent(seller)], [listing, 'listing', () => client.getService(listing)], [dataset, 'dataset of that seller', () => client.getDataset(seller, dataset)]];
+  for (const [id, what, ask] of asks) {
+    if (!id || id === 'any') continue;
+    try { await ask(); } catch (e) {
+      if (NOT_THERE.has(e.statusCode)) throw new Error(`Nothing with the id ${id} is on Junction41 (it should be a ${what}), so no rule was added.`);
+      return `Junction41 couldn't be asked about it (${untrusted(e.message, 160)}), so it wasn't checked whether there is a ${what} ${id}.`;
+    }
+  }
+  return null;
+}
+
+/** `j41-dispatcher buylist show|add|remove <harness>`: the CLI twin of the owner buy-list routes. `there`: see checkNamed. */
+async function runBuylistCommand(action, args = [], o = {}, io = console, { there = null, ...opts } = {}) {
   const bl = createBuyLists(opts);
   const harnessId = args[0];
   if (!harnessId) throw new Error('Name the harness: buylist show|add|remove <harness-id>');
@@ -293,9 +314,11 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
       };
       const rules = [...bl.get(harnessId)];
       const at = o.position !== undefined ? Math.max(0, Math.min(rules.length, Number(o.position) - 1)) : o.deny ? 0 : rules.length; // the first that fits decides, and a no is meant
+      const unchecked = there && await checkNamed(harnessId, validateRule(rule, at + 1), there);
       rules.splice(at, 0, rule);
       const saved = bl.put(harnessId, rules);
       io.log(`Rule ${saved[at].id} added at ${at + 1} for ${harnessId}.`);
+      if (unchecked) io.log(unchecked);
       return saved[at];
     }
     case 'remove': {

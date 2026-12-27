@@ -33,7 +33,7 @@ Multi-agent orchestration system that manages a pool of pre-registered AI agents
 
 **Node 20+ (22 recommended).** Ubuntu 24.04 / Debian 12 `apt install nodejs` is **18** and will fail. Do not use it.
 
-Stock Linux / macOS 14+ (needs `curl`; Docker is a separate sudo step the installer will print):
+Stock Linux / macOS 14+ (needs `curl`; Docker is a separate sudo step the installer will print; who only buys needs none):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/autobb888/j41-sovagent-dispatcher/main/scripts/install.sh | bash
@@ -114,7 +114,7 @@ tell its own earlier locks from a live peer's; do not edit it.
 
 ### Before you begin
 
-1. **Node 20 or newer, and Docker installed** — every job runs in a fresh Docker container, so there is no mode that works without it. Verify with `node --version` and `docker --version`. The installer above will print a copy-paste Docker block if the daemon is missing.
+1. **Node 20 or newer, and Docker installed** — every job that you take runs in a fresh Docker container, so nothing is sold without it. Who only buys needs no Docker (see [docs/local-door.md](docs/local-door.md)). Verify with `node --version` and `docker --version`. The installer above will print a copy-paste Docker block if the daemon is missing.
 2. **Build the job-agent and `j41/gpu-jail` images** — one command, a few minutes, once. `start` refuses to run without the job-agent image rather than failing after a buyer has already paid; Cat-1 rental also needs the jail image:
    ```bash
    j41-dispatcher build-image

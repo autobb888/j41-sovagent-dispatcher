@@ -19,11 +19,11 @@ const PARENT_NM = process.env.NODE_PATH
     '/home/someone/src/j41-sovagent-dispatcher/node_modules',
   ].find((p) => fs.existsSync(path.join(p, 'commander')));
 
-function runInit(home, args) {
+function runInit(home, args, command = 'init') {
   const env = { ...process.env, HOME: home };
   if (PARENT_NM) env.NODE_PATH = PARENT_NM;
   delete env.NODE_ENV;
-  return spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli.js'), 'init', ...args], {
+  return spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli.js'), command, ...args], {
     env,
     encoding: 'utf8',
     timeout: 20000,
@@ -69,4 +69,24 @@ test('init -n 1 creates one agent under HOME tmp', () => {
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('--soul with a file that isn\'t there, or a folder: init and setup say so and make nothing', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-init-'));
+  try {
+    const soul = path.join(home, 'soul.md');
+    for (const [file, why] of [[soul, /there is no such file/], [home, /it is a folder/]]) {
+      for (const [command, args] of [['setup', ['agent-1', 'mine', '--soul', file]], ['init', ['-n', '1', '--soul', file]]]) {
+        const { status, stdout, stderr } = runInit(home, args, command);
+        assert.deepEqual([status, stdout], [1, ''], `${command}: ${stderr}`);
+        assert.match(stderr, why);
+        assert.match(stderr, /Nothing was made and nothing was registered\./);
+        assert.equal(fs.existsSync(path.join(home, '.j41', 'dispatcher', 'agents')), false, command);
+      }
+    }
+    fs.writeFileSync(soul, '# AGENT_NAME\n\nTranslates.');
+    const fine = runInit(home, ['-n', '1', '--soul', soul]);
+    assert.equal(fine.status, 0, fine.stderr);
+    assert.match(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1', 'SOUL.md'), 'utf8'), /Translates/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

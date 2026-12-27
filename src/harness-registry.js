@@ -30,7 +30,7 @@ const USAGE_EVERY_MS = 60_000;
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 const BOUNDARY = 'A harness that can read ~/.j41 (your files) is the owner: run it as another user or in a sandbox '
-  + 'without ~/.j41. See docs/harness-quickstart.md.';
+  + 'without ~/.j41. How it buys: docs/local-door.md.';
 
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
