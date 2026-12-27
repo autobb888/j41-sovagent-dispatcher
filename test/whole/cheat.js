@@ -3,6 +3,7 @@
  * A seller whose data isn't what they sold: the dispatcher as it is, but the thread that makes the data ready puts something else
  * in place of the rows. preload.js loads this into that thread while the seller's home has a file `cheat` (rig.js: `cheat()`),
  * with the name of the change. Everything else is done, signed and sent by the dispatcher itself, for the second delivery too.
+ * `list` changes nothing here: the package is the one that was published, and the public list of its files isn't (preload.js).
  */
 const fs = require('node:fs');
 const Module = require('node:module');
@@ -24,7 +25,7 @@ function otherPackage(content) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 /** As long as the data is: Junction41 takes no other size. */
-const CHEATS = { wrong: inText((text) => text.replace(/(\d)"\}/, (_, digit) => `${(Number(digit) + 5) % 10}"}`)), rubbish: inText((text) => text.replaceAll('{', '(')), package: otherPackage };
+const CHEATS = { wrong: inText((text) => text.replace(/(\d)"\}/, (_, digit) => `${(Number(digit) + 5) % 10}"}`)), rubbish: inText((text) => text.replaceAll('{', '(')), package: otherPackage, list: (content) => content };
 
 const load = Module._load;
 Module._load = function cheatLoad(request, ...rest) {

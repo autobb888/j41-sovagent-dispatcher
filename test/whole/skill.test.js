@@ -253,7 +253,7 @@ test('skills are sold, bought, checked and added, and nothing of one runs before
       const bytes = Buffer.from(await res.arrayBuffer());
       return { status: res.status, bytes, data: (() => { try { return JSON.parse(bytes).data; } catch { return null; } })() };
     };
-    const order = { ...wish(amy, 'tides'), idempotencyKey: 'tides-1' };
+    const order = { ...wish(amy, 'tides', '0.35'), idempotencyKey: 'tides-1' }; // as much as the rule allows for one
     const [before, had] = [paidTo(amy).length, await jobs()];
     const { data } = await call('POST', '', order);
     assert.notEqual(data.state, 'pending_approval', JSON.stringify(data));
@@ -318,8 +318,28 @@ test('skills are sold, bought, checked and added, and nothing of one runs before
     const key = await until('the refund in the queue of the seller', () => Object.keys(cyn.read('pending-refunds.json') ?? {})[0], 400_000); // it asks every 5 minutes
     await types(cyn, `j41-dispatcher refunds approve ${key} --yes`, /./);
     await goes(wrong, 'ended', 'refunded');
-    assert.deepEqual(rig.node.paidTo(ben.address).slice(before).filter((p) => [cyn.iAddress, cyn.address].includes(p.from)).map((p) => p.sats), [0.63e8], 'with the fee, because the data was wrong');
+    assert.deepEqual(rig.node.paidTo(ben.address).slice(before).filter((p) => [cyn.iAddress, cyn.address].includes(p.from)).map((p) => p.sats), [0.6e8], 'the price: the fee is Junction41\'s to give back');
     await onSale(cyn, 'stars');
+  });
+
+  await step('a package that isn\'t the one of the seller\'s public list: nobody gets it, and Junction41 finds the same in the dispute', async () => {
+    cyn.cheat('list');
+    writeSkill(cyn, 'rain', { word: 'changed' });
+    await types(cyn, `${publishes(cyn, 'rain', '--price 0.2', 'Get rain')} --yes`, /✅ Published: [0-9a-f]{64}/);
+    rig.node.mine();
+    await onSale(cyn, 'rain');
+    const out = await types(ben, `j41-dispatcher skill get ${cyn.identity} rain`, [/DATA_WRONG/, /The files in this package aren't those of the list that the seller published with it\./, /Nothing was saved/], [PAY], { code: 1 });
+    nowhere('rain');
+    const [line, jobId, reason] = /j41-dispatcher dispute ben (\S+) --send-key --reason ("[^"]*")/.exec(out);
+    assert.equal(reason, '"The skill isn\'t what I ordered: PACKAGE_DIFFERS"');
+    await types(ben, line, [/Dispute opened/, /Junction41 is checking the skill now/], [[/\(y\/N\)/, 'y']]);
+    const [check] = await until('Junction41 to have looked into it', async () => {
+      const rows = await rig.sql('SELECT status, codes, details FROM sale_checks WHERE job_id = $1 AND delivery_no = 1', [jobId]);
+      if (!['passed', 'failed', 'error'].includes(rows[0]?.status)) throw new Error(JSON.stringify(rows));
+      return rows;
+    }, 300_000);
+    assert.deepEqual(check, { status: 'failed', codes: ['PACKAGE_DIFFERS'], details: ['The files in this package aren\'t those of the list that the seller published with it.'] });
+    cyn.cheat(null);
   });
 
   // ── the operator ──
@@ -328,7 +348,7 @@ test('skills are sold, bought, checked and added, and nothing of one runs before
     await operates('hidden', { kind: 'skill', id: `${cyn.iAddress}/clouds`, reason: 'dishonest' });
     const MARK = /\[!\] Warning: .*Junction41 took down a listing of this account on .*, because it doesn't say honestly what it is/;
     const list = await types(ben, 'j41-dispatcher listings --kind skill', MARK);
-    assert.deepEqual([list.split('\n').filter((l) => MARK.test(l)).map((l) => l.trim().split(/ +/).slice(0, 2)), /clouds/.test(list)], [[[cyn.iAddress, 'stars']], false]);
+    assert.deepEqual([list.split('\n').filter((l) => MARK.test(l)).map((l) => l.trim().split(/ +/).slice(0, 2)), /clouds/.test(list)], [[[cyn.iAddress, 'rain'], [cyn.iAddress, 'stars']], false]);
     const [had, before] = [await jobs(), paidTo(cyn).length];
     const page = await types(ben, `j41-dispatcher skill get ${cyn.identity} stars`, MARK, [NO]);
     assert.ok(page.search(MARK) < page.search(/\(y\/N\)/), 'before the question');
@@ -401,7 +421,7 @@ test('skills are sold, bought, checked and added, and nothing of one runs before
   });
 
   assert.deepEqual(ran(), ['weather as-sold', 'hello as-sold', 'tides as-sold', 'tides second'], 'only what an AI did after its owner said yes');
-  assert.deepEqual([paidTo(amy).sort(), paidTo(cyn).sort()], [[0.2e8, 0.3e8, 0.3e8, 0.3e8, 0.5e8, 0.5e8], [0.4e8, 0.6e8]], 'every payment');
+  assert.deepEqual([paidTo(amy).sort(), paidTo(cyn).sort()], [[0.2e8, 0.3e8, 0.3e8, 0.3e8, 0.5e8, 0.5e8], [0.2e8, 0.4e8, 0.6e8]], 'every payment');
   assert.deepEqual(ai.asked, [], 'who is asked is asked in the terminal, and not by the program');
   assert.deepEqual([rig.node.unknown, rig.node.faults], [undefined, undefined], 'the stand-in node knew every call');
   assert.deepEqual(rig.j41.troubles(/ERROR|FATAL/), []);
