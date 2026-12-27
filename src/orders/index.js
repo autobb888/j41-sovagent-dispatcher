@@ -87,8 +87,10 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
   const own = (agent, code) => { const order = store.read(code); return order?.agent === agent.id ? order : null; };
   const readTerms = (agent) => ({ me: agent.iAddress, coin, published: published(agent), isSoldHere: (listing) => isSoldHere(agent.id, listing), feeProblem, now });
 
+  let withOrders = null; // the sovagents that have orders on the disk. They are read for it once, at the first tick
   function recordOf(agent, { facts, listing, text, signature, isSent, signedAt }) {
     const { code, expiresAt, pack } = facts;
+    withOrders?.add(agent.id);
     return {
       v: 1, code, agent: agent.id, listing, text, signature, isSent, signedAt, expiresAt: expiresAt * 1000,
       sats: sellerPart(facts).amountSats, unit: pack.unit, units: pack.units, days: pack.days,
@@ -333,8 +335,8 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
 
   async function tick() {
     notes.look();
-    const known = new Set(store.all().map((order) => order.agent));
-    const due = agents().filter((agent) => !caughtUp.has(agent.id) && (known.has(agent.id) || isSoldHere(agent.id)));
+    withOrders ??= new Set(store.all().map((order) => order.agent));
+    const due = agents().filter((agent) => !caughtUp.has(agent.id) && (withOrders.has(agent.id) || isSoldHere(agent.id)));
     if (!due.length || !await isOn()) return;
     for (const agent of due) {
       try { await catchUp(agent); caughtUp.add(agent.id); } catch (e) { if (orderNo(e).code === 'PACKS_OFF') caughtUp.add(agent.id); }

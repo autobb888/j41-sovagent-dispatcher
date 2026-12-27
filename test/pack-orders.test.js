@@ -417,6 +417,20 @@ test('a start asks once what happened meanwhile: orders to sign, a first payment
   assert.equal(w.count('listMyOrders'), before);
 });
 
+test('a minute with nothing to do reads no order, also where a sovagent sells no packs', async (t) => {
+  const w = packWorld(t, { more: [{ id: 'agent-none', iAddress: 'iNoPacksXXXXXXXXXXXXXXXXXXXXXXXXX' }] });
+  await w.begun();
+  w.boot();
+  await w.orders.tick();
+  const { store } = w.orders;
+  const all = store.all;
+  let reads = 0;
+  store.all = () => { reads += 1; return all(); };
+  await w.orders.tick();
+  await w.orders.tick();
+  assert.equal(reads, 0);
+});
+
 test('with packs off at Junction41 nothing is asked, signed or begun', async (t) => {
   const w = packWorld(t);
   w.isOn = false;
