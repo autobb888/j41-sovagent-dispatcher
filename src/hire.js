@@ -289,6 +289,8 @@ function listingRowFromService(s) {
     acceptedCurrencies: Array.isArray(s.acceptedCurrencies) ? s.acceptedCurrencies : null, // its prices; `price` is the first
     name: s.name || null,
     takesSealedHires: typeof s.takesSealedHires === 'boolean' ? s.takesSealedHires : null, // Junction41's word: `hire` asks the chain
+    packs: Array.isArray(s.packs) ? s.packs : [], // sold on the websites in `soldOn`, and only there
+    soldOn: Array.isArray(s.soldOn) ? s.soldOn : [],
   };
 }
 
@@ -474,6 +476,12 @@ const LISTING_TABLE_HEADER = `  ${'KIND'.padEnd(8)} ${'HIRE'.padEnd(6)} ${'NEXT'
  */
 const { REFUSE_CODE_TEXT } = require('./listing-names');
 
+/** `  packs from 5 VRSCTEST, sold on https://shop.example`, or nothing for a listing without. */
+function packsOf({ packs = [], soldOn = [] }) {
+  const [least] = packs.map((p) => p?.price).filter((p) => Number(p?.amount) > 0).sort((a, b) => a.amount - b.amount);
+  return least && soldOn.length ? `  packs from ${printable(least.amount, 20)} ${printable(least.currency, 20)}, sold on ${soldOn.slice(0, 3).map((site) => printable(site, 80)).join(', ')}` : '';
+}
+
 function listingTableLine(r) {
   const price = r.price == null ? '' : printable(`${r.price} ${r.currency || ''}`.trim(), 60);
   const name = r.qualifiedName ? `  ${printable(r.qualifiedName, 80)}` : '';
@@ -483,7 +491,7 @@ function listingTableLine(r) {
   const words = code && Object.prototype.hasOwnProperty.call(REFUSE_CODE_TEXT, code) ? `, ${REFUSE_CODE_TEXT[code]}` : '';
   const why = code ? `  [refused: ${code}${words}]` : '';
   const sealed = r.hireable && r.takesSealedHires ? '  sealed' : '';
-  return `  ${printable(r.kind, 20).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${printable(next, 20).padEnd(8)} ${printable(r.seller, 60).padEnd(38)} ${printable(r.serviceId || '—', 60).padEnd(38)} ${printable(r.serviceType || '—', 40).padEnd(12)} ${price}${name}${why}${sealed}`;
+  return `  ${printable(r.kind, 20).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${printable(next, 20).padEnd(8)} ${printable(r.seller, 60).padEnd(38)} ${printable(r.serviceId || '—', 60).padEnd(38)} ${printable(r.serviceType || '—', 40).padEnd(12)} ${price}${name}${why}${sealed}${packsOf(r)}`;
 }
 
 const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)} ${'ROWS'.padEnd(10)} ${'PRICE/ROW'.padEnd(22)} ${'WHOLE'.padEnd(18)} TITLE`;

@@ -4,6 +4,7 @@
  * from there on. `agent` is the seller's, signed in as a dispatcher signs in; `isOldSeller`: their program says nothing of what it reads.
  */
 const assert = require('node:assert/strict');
+const { READS } = require('../../src/app-id');
 const { newAgent } = require('../../src/signer/session');
 const { keyOf } = require('./key-of');
 const { createOrders } = require('./order-j41');
@@ -29,7 +30,7 @@ async function readableIn(x, { isOldSeller = false } = {}) {
   await agent.authenticate();
   if (!isOldSeller) { // their dispatcher asks for its work
     await agent.client.getMyJobs({ role: 'seller' });
-    assert.deepEqual(j.reads, ['hire-1', 'steps-1']);
+    assert.deepEqual(j.reads, READS);
   }
   return { j, agent };
 }

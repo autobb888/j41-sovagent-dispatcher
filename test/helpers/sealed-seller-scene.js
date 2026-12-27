@@ -21,6 +21,8 @@ const { createSeller } = require('../../src/sealed-hires/seller');
 const { OFF, OURS } = require('../../src/sealed-hires/sovguard-choice');
 const { createSaid } = require('../../src/sealed-hires/sovguard-said');
 const { createScene, signedBy, checkSigned, BUYER, SELLER } = require('./sealed-scene');
+const { contentNow } = require('./offer-chain');
+const { isOffers, offered } = require('./offers');
 
 const NETWORK = 'verustest';
 const KEY = 'RHseller11111111111111111111111111';
@@ -28,11 +30,11 @@ const LISTING = { name: 'translate', description: 'Translates texts.', price: '1
 
 const MARKED = textAdditions('listing.sealkeys', 'hires-v2', { network: NETWORK, form: 'new' });
 
-/** An identity with these listings, as the chain has it. `isMarked`: also with the mark that says that it takes sealed hires. */
+/** An identity with these listings, or offers, as the chain has it. `isMarked`: also with the mark that says that it takes sealed hires. */
 function identityOf(services, { iAddress = SELLER, more = {}, isMarked = true } = {}) {
   return {
     identityaddress: iAddress, name: 'seller', flags: 0, minimumsignatures: 1, primaryaddresses: [KEY],
-    contentmultimap: { ...textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' }), ...(isMarked ? MARKED : {}), ...more },
+    contentmultimap: { ...(isOffers(services) ? offered(services) : textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' })), ...(isMarked ? MARKED : {}), ...more },
   };
 }
 
@@ -98,7 +100,7 @@ async function createSellerScene(t, { services = [LISTING], start = Date.now(), 
   s.j41.identities.set(SELLER, chain[SELLER]);
   const o = {
     payers: [], events: [], ...more,
-    node: { describe: () => ({ state: 'configured' }), getIdentityNow: async (who) => (chain[who] ? { iAddress: who, identity: chain[who] } : null) },
+    node: { describe: () => ({ state: 'configured' }), getIdentityNow: async (who) => (chain[who] ? { iAddress: who, identity: chain[who] } : null), getContentNow: async (who) => contentNow(chain[who]) ?? null },
   };
   fs.mkdirSync(path.join(s.root, 'seller'), { recursive: true }); // a sovagent's own folder is there before any hire
   const worker = standInWorker();

@@ -34,19 +34,21 @@ const SINGLE_KEY_SCRIPTS = [
   /^050403000000cc1b04030001011504[0-9a-f]{40}75$/, // one i-address, no master
 ];
 
-/** The satoshis `tx` gives `pay`, in outputs only `pay` can spend. */
-function satsTo(tx, pay) {
-  let sats = 0n;
+/** What `tx` gives `pay`, in outputs only `pay` can spend: the satoshis of each. */
+function outputsTo(tx, pay) {
+  const outputs = [];
   for (const out of Array.isArray(tx.vout) ? tx.vout : []) {
     const s = (out && out.scriptPubKey) || {};
     if (!Array.isArray(s.addresses) || s.addresses.length !== 1 || s.addresses[0] !== pay) continue;
     const hex = String(s.hex || '').toLowerCase();
     if (!SINGLE_KEY_SCRIPTS.some((re) => re.test(hex))) continue;
     const v = Number.isInteger(out.valueSat) ? out.valueSat : Math.round(Number(out.value) * 1e8);
-    if (Number.isSafeInteger(v) && v > 0) sats += BigInt(v);
+    if (Number.isSafeInteger(v) && v > 0) outputs.push(BigInt(v));
   }
-  return sats;
+  return outputs;
 }
+/** The same together. */
+const satsTo = (tx, pay) => outputsTo(tx, pay).reduce((sum, sats) => sum + sats, 0n);
 
 /**
  * @param {object} o
@@ -105,4 +107,4 @@ function createNodeLag({ source, j41, now, waitMs = LAG_WAIT_MS }) {
   };
 }
 
-module.exports = { createTxCheck, createNodeLag, satsTo, looksUpNothing };
+module.exports = { createTxCheck, createNodeLag, outputsTo, satsTo, looksUpNothing };

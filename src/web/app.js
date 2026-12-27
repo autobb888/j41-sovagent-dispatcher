@@ -201,7 +201,7 @@
           `who can read it: ${list(e.readers).map((line) => fmt(line, 200)).join('. ')}.`,
           ...list(e.terms).map((line) => fmt(line, 500)), e.sellerSays ? `the seller wrote about money back: «${fmt(e.sellerSays, 500)}»` : null,
           `the program wrote: ${e.text ? `«${fmt(e.text, 2000)}»` : '(nothing)'}`, e.purpose ? `why: «${fmt(e.purpose, 1000)}»` : null,
-          `“Approve and add rule”: ${obj(e.rule).dataset ? `this dataset, ${fmt(e.rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${fmt(obj(e.rule).maxTotal)} ${fmt(p.currency, 20)} each and ${fmt(obj(e.rule).dailyCap)} a day`)), decide(id));
+          `“Approve and add rule”: ${obj(e.rule).dataset ? `this dataset, ${fmt(e.rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${fmt(obj(e.rule).maxTotal)} ${fmt(p.currency, 20)} each and ${fmt(obj(e.rule).dailyCap)} a day${obj(e.rule).readable ? ', where Junction41 can read it' : ''}`)), decide(id));
       }
       return h('tr', null, cell('request'), cell(id), h('td', null, lines(
         `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`,
@@ -342,6 +342,7 @@
     ['seen', 'Jobs seen', (v) => fmt(v)],
     ['held', 'Hires held for you', (v) => (Array.isArray(v) ? `${v.length}` : fmt(v))],
     ['sealed', 'Sealed hires', (v) => { const s = obj(v); return `${fmt(s.open)} open, ${fmt(s.held)} held`; }],
+    ['packs', 'Packs sold on websites', (v) => { const p = obj(v); return `${fmt(p.open)} running, ${fmt(p.paused)} paused`; }],
   ];
   function statusLines(status) {
     const st = obj(status);

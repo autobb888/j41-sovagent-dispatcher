@@ -2,6 +2,9 @@
 /**
  * The chat with a sovagent on its seller's website, in the visitor's browser. The talk stays in this page and is gone with it; the
  * browser keeps one random mark, so that the free questions of a day can be counted. All text from elsewhere is put in as text.
+ *
+ * Around it is Junction41's frame, in which a visitor buys packs. The two talk by messages: the frame says which order was opened or paid, and
+ * this page asks the seller's program to sign it or to begin the pack. The secret of a pack is kept in the frame, and here only in memory.
  */
 (function chat() {
   const NUMBERS = typeof module !== 'undefined' ? require('./numbers.js') : globalThis.J41_NUMBERS;
@@ -16,6 +19,16 @@
     if (most === 0) return 'There are no free questions here.';
     if (left > 0) return `${left} free question${left === 1 ? '' : 's'} left today`;
     return `No free questions left today. New ones come at ${timeOf(backAt)}.`;
+  }
+
+  /** Of the packs of this visitor the one that ends first, if it can answer now, or null. */
+  const packNow = (packs, now = Date.now()) => packs.filter((p) => p.left > 0 && Date.parse(p.endsAt) > now).sort((a, b) => Date.parse(a.endsAt) - Date.parse(b.endsAt))[0] ?? null;
+
+  /** What is left, free and in the pack. */
+  function restText(free, pack, { timeOf, dayOf = (at) => new Date(at).toLocaleDateString([], { day: 'numeric', month: 'long' }) } = {}) {
+    if (!pack) return leftText(free, timeOf);
+    const own = `${pack.left} ${pack.unit}${pack.left === 1 ? '' : 's'}`;
+    return free.left > 0 ? `${leftText(free, timeOf)}, then ${own} in your pack until ${dayOf(pack.endsAt)}` : `${own} left in your pack, until ${dayOf(pack.endsAt)}`;
   }
 
   /** Who reads what is asked here. `carriedBy`: the company whose tunnel leads to the seller's program, or null. */
@@ -36,7 +49,7 @@
     return null;
   }
 
-  if (typeof module !== 'undefined') { module.exports = { turnsToSend, leftText, readersText, askOn }; return; }
+  if (typeof module !== 'undefined') { module.exports = { turnsToSend, leftText, restText, packNow, readersText, askOn }; return; }
 
   // ── the page ──────────────────────────────────────────────────────────────
 
@@ -57,6 +70,8 @@
   }
   const visitor = markOf();
   const turns = [];
+  const packs = new Map(); // code → { code, secret, unit, units, left, endsAt }
+  const pack = () => packNow([...packs.values()]);
   let free = null;
   let isAsking = false;
 
@@ -76,8 +91,8 @@
   const show = (e) => { talk.append(e); talk.scrollTop = e.offsetTop - talk.offsetTop - 12; };
 
   function refresh() {
-    if (free) $('left').textContent = leftText(free);
-    button.disabled = isAsking || !free || free.left === 0 || !question.value.trim();
+    if (free) $('left').textContent = restText(free, pack());
+    button.disabled = isAsking || !free || (free.left === 0 && !pack()) || !question.value.trim();
     question.style.height = 'auto';
     question.style.height = `${question.scrollHeight + 2}px`;
     const room = NUMBERS.questionChars - question.value.length;
@@ -105,16 +120,22 @@
     refresh();
     const waits = turn(free.sovagent, 'waits', 'Writing an answer …');
     show(waits);
-    const body = JSON.stringify({ askId, visitor, turns: turnsToSend([...turns, { role: 'user', content: text }]) });
+    const its = pack();
+    const body = JSON.stringify({ askId, visitor, turns: turnsToSend([...turns, { role: 'user', content: text }]), ...(its && { code: its.code, unlockSecret: its.secret }) });
     const got = await askOn(() => call('ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), rest);
     waits.remove();
     isAsking = false;
     if (got?.body.free) free = { ...free, ...got.body.free };
+    if (got?.body.pack) packs.set(its.code, { ...its, ...got.body.pack });
+    if (['PACK_OVER', 'ORDER_UNKNOWN'].includes(got?.body.error?.code)) {
+      packs.delete(its.code);
+      if (pack()) { answer(text, askId); return; } // there is another one
+    }
     if (got?.status === 200) {
       turns.push({ role: 'user', content: text }, { role: 'assistant', content: got.body.answer });
-      const its = turn(free.sovagent, '', got.body.answer);
-      its.append(...sourcesOf(got.body.sources));
-      show(its);
+      const said = turn(free.sovagent, '', got.body.answer);
+      said.append(...sourcesOf(got.body.sources));
+      show(said);
     } else if (!got) sayWrong('The chat can\'t be reached. Look whether you are online.', () => answer(text, askId)); // the same number: it may have been answered
     else sayWrong(got.body.error?.message || 'That didn\'t work.', got.status === 503 || got.status === 500 ? () => answer(text, random()) : null);
     refresh();
@@ -137,20 +158,55 @@
     if (!button.disabled) form.requestSubmit();
   });
 
+  // ── packs, with the frame around this page ────────────────────────────────
+
+  const post = (where, body) => call(where, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  /** What the frame says, and what is done with it. It says it again until it hears what it waits for, so a line that breaks needs nothing here. */
+  const STEPS = {
+    async opened({ code }, tell) {
+      const got = await post('order', { code });
+      if (got.status === 200) tell({ is: 'signed', code, text: got.body.text });
+    },
+    'first-paid': ({ code }) => post('paid', { code }),
+    async paid({ code, unlockSecret }, tell) {
+      const got = await post('unlock', { code, unlockSecret });
+      if (got.status !== 200) return;
+      packs.set(code, { ...got.body.pack, secret: unlockSecret });
+      tell({ is: 'unlocked', code });
+      refresh();
+    },
+  };
+  const underWay = new Set();
+  async function heard({ source, origin, data }, begun) {
+    const { parent } = globalThis;
+    if (source !== parent || parent === globalThis || data?.j41 !== 1 || !Object.hasOwn(STEPS, String(data.is))) return;
+    const frame = await begun; // the address of our frame, or null where no packs are sold
+    const key = `${data.is} ${data.code}`;
+    if (!frame || origin !== frame || underWay.has(key)) return;
+    underWay.add(key);
+    try { await STEPS[data.is](data, (what) => parent.postMessage({ j41: 1, ...what }, frame)); } catch { /* it says it again */ } finally { underWay.delete(key); }
+  }
+
+  /** Fills the page, and gives the address of the frame. */
   async function begin() {
     const got = await askOn(() => call('state', { headers: { 'x-j41-visitor': visitor } }), rest);
     if (got?.status !== 200) {
       $('intro').textContent = got?.body.error?.message || 'The chat can\'t be reached.';
-      return;
+      return null;
     }
-    const { sovagent, listing, carriedBy } = got.body;
+    const { sovagent, listing, carriedBy, packsOn, frame = null } = got.body;
     $('readers').textContent = readersText(carriedBy);
     free = { ...got.body.free, sovagent };
     document.title = listing;
     $('listing').textContent = listing;
     $('who').textContent = `${sovagent}, a sovagent, answers here`;
     $('intro').textContent = free.most ? `Ask what you want to know. ${free.most} question${free.most === 1 ? ' a day is' : 's a day are'} free.` : leftText(free);
+    const canBuy = packsOn && frame !== null && globalThis.parent !== globalThis;
+    $('buy').hidden = !canBuy;
+    if (canBuy) $('buy').addEventListener('click', () => globalThis.parent.postMessage({ j41: 1, is: 'show-pack' }, frame));
     refresh();
+    return frame;
   }
-  begin();
+  const begun = begin();
+  globalThis.addEventListener('message', (e) => heard(e, begun));
 }());

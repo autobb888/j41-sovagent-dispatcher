@@ -1,19 +1,21 @@
 'use strict';
 /**
  * On which websites a sovagent's chat is on: ~/.j41/dispatcher/sites.json, by the number that Junction41 gave the place. Without that
- * file, or with one that can't be read, none is. The dispatcher only reads it here; whoever changes it writes the whole file at once.
+ * file, or with one that can't be read, none is. `site add` writes it (src/site-commands.js), and the dispatcher when it starts (present.js).
  *
  *   { "v": 1, "sites": { "<placement>": {
  *       "state": "on",                        anything else is off
  *       "agent": "agent-1", "listing": "Questions about apples",
  *       "origin": "https://shop.example",     the website: only there can the chat be shown
+ *       "frame": "https://frame.example",     whose page shows it there: Junction41's, as it said itself
  *       "folder": "/home/me/apple-texts", "pages": "https://shop.example/help",     both may be missing
  *       "free": 5, "freeAll": 200 } } }       free questions in a day: for one visitor, and for all together
  */
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ifThere, isMissing } = require('../disk-files');
+const { ifThere, isMissing, makeFolder, ownTmp, replace } = require('../disk-files');
+const { withFileLockSync } = require('../file-lock');
 const NUMBERS = require('./page/numbers');
 
 const HOME = () => path.join(os.homedir(), '.j41', 'dispatcher');
@@ -62,6 +64,7 @@ function checkSite(placement, raw) {
   if (typeof agent !== 'string' || !/^[A-Za-z0-9][\w.-]*$/.test(agent) || agent.includes('..')) no('it names no sovagent');
   if (typeof listing !== 'string' || !listing.trim() || listing.length > 200) no('it names no listing');
   const origin = originOf(raw.origin) ?? no('its website has to be an address like https://shop.example, with nothing behind it');
+  const frame = raw.frame == null ? null : originOf(raw.frame) ?? no('the address of the page that shows it isn\'t right');
   const pages = raw.pages == null ? null : pagesOf(raw.pages) ?? no('the address of its pages isn\'t right');
   if (folder != null) {
     if (typeof folder !== 'string' || !path.isAbsolute(folder)) no('its folder has to be a whole path');
@@ -73,7 +76,7 @@ function checkSite(placement, raw) {
     const n = raw[name] ?? usual;
     return [name, Number.isInteger(n) && n >= 0 && n <= most ? n : no(`${name} has to be a number from 0 to ${most}`)];
   }));
-  return { placement, isOn: raw.state === 'on', agent, listing: listing.trim(), origin, folder: folder ?? null, pages, ...numbers };
+  return { placement, isOn: raw.state === 'on', agent, listing: listing.trim(), origin, frame, folder: folder ?? null, pages, ...numbers };
 }
 
 /** All places: number → { site } or { why }. Throws where the file can't be read. */
@@ -86,4 +89,16 @@ function readSites() {
   }));
 }
 
-module.exports = { readSites, checkSite, isApart, originOf, fileOf, SOUL_IS_READ };
+/** Changes the places in the file: `change` gets them as they stand there, by their number, and gives them back. Throws where the file can't be read, and leaves it. */
+function changeSites(change) {
+  const file = fileOf();
+  makeFolder(path.dirname(file));
+  return withFileLockSync(`${file}.lock`, () => {
+    readSites();
+    const text = ifThere(() => fs.readFileSync(file, 'utf8'));
+    const whole = text === null ? { v: 1, sites: {} } : JSON.parse(text);
+    replace(file, `${JSON.stringify({ ...whole, sites: change({ ...whole.sites }) }, null, 2)}\n`, { tmp: ownTmp(file) });
+  });
+}
+
+module.exports = { readSites, changeSites, checkSite, isApart, originOf, fileOf, SOUL_IS_READ };

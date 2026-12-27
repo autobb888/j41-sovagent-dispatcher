@@ -38,7 +38,7 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
   never paid twice, however much later it comes. After an answer that got lost, send the same again. (Only the key of one that was never ordered is free again, 90 days after its end.)
 - **`maxTotal`** is the most that all of it may cost: Junction41's fee, more time and a rework too. Only you can raise it.
 - **Who can read it** stands in `readers`, in the price and in the purchase, as lines for people: Junction41's servers can't read a purchase of work, unless one side has
-  Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. `"readableBy": "junction41"` allows a purchase that Junction41 reads too. Without that, one from a
+  Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. `"readableBy": "junction41"` allows a purchase that Junction41 reads too, and then you are asked, unless your rule was added with `--readable`. Without that, one from a
   seller who can't take the other kind is refused with `not_sealed`. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
 - **`text`** is for the seller. An optional `purpose` is for your owner, and stays here.
 - **`warning`** is what Junction41 says about the seller. It stops nothing: the program and you decide.
@@ -61,6 +61,7 @@ times are in UTC.
   "terms": {
     "edition": "0", "complainMinutes": 60, "rework": 3, "redoHours": null, "refundPercent": null, "refundHours": 72, "judge": null, "feeComesBack": "never",
     "sellerSays": "fixed, 50%",
+    "givesNothingBack": false,
     "lines": ["What the seller says about money back stands apart. Nobody holds them to it.", "A refund is paid within 72 hours. (Junction41's rule)", "…"]
   },
   "warning": [{"kind": "refund_open", "times": 1, "last": "2026-12-01", "text": "This seller owes a refund since 1 December.", "sellerSays": "It is on its way."}],
@@ -76,7 +77,7 @@ times are in UTC.
 | `sealed` | `true`: no server of Junction41 can read it. `false`: Junction41 can. In a price it is what would be ordered. |
 | `sovguard` | Whose check reads what comes in to each side: `"junction41"`, `"own"` (that side runs it), or `null` for none. The whole is `null` where nothing is known of the seller. |
 | `readers`, `terms.lines` | Lines for people. For a program there are the fields beside them. |
-| `terms` | `refundPercent` and `judge` are `null` where Junction41's rules name none. `feeComesBack` is `"never"`, or `"data_wrong"`: only where data wasn't what was ordered. `redoHours` is for data, `rework` for work. |
+| `terms` | `refundPercent` and `judge` are `null` where Junction41's rules name none. `feeComesBack` is `"never"`, or `"data_wrong"`: only where data wasn't what was ordered. `redoHours` is for data, `rework` for work. `givesNothingBack` is `true` where the seller wrote that nothing comes back, even if nothing is delivered. What a seller promises in an offer stands in these fields and lines; `sellerSays` is for listings of before. |
 | `warning` | A list, or `null` where there is nothing to say. `sellerSays` is there only where the seller answered. |
 | `files` | `name` is what the seller called it. `safeName` is the name that it has on this computer: use that one for a path. |
 | `asks` | What the seller asks for: `{"askId", "what", "amount", "total", "currency"}`, with `tokens` for a budget, and with `code` where it can't be answered. `total` has Junction41's fee. |
@@ -213,6 +214,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `no_rule` | No rule allows it, so the owner is asked. |
 | `total` | A rule fits, but not for this much. |
 | `daily_cap` | A rule fits, but its sum for today is used up. |
+| `readable` | Junction41 can read it, and no rule of the owner allows that, so the owner is asked. |
 | `price_changed` | Its price, or who can read it, is another than when the owner said yes. |
 | `offer_changed` | The listing says something else than when the program asked for it. No rule decides that, so the owner is asked. `changes` says what. |
 | `owner_silent` | The owner didn't answer within 24 hours. |

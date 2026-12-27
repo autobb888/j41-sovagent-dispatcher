@@ -75,6 +75,7 @@ function buildAbandonedJobRefund(job, jobId, refundPercent, refundedJobs, pendin
  * `clear`  — terminal, or already not owed a refund. Drop the active row.
  * `refund` — write `record` (pending_approval, or needs_review when the pay
  *            address was never stored). Drop the active row; the ledger has it.
+ * `nothing` — its terms give nothing back. Drop the active row.
  * `keep`   — paid-or-unknown and we still cannot file a ledger row. The active
  *            row stays. Wiping it is how a restart used to lose the buyer.
  *
@@ -100,6 +101,7 @@ function classifyCrashOrphan({ orphan, currentJob, fetchFailed = false, refundPe
   }
 
   const pct = Number.isFinite(Number(refundPercent)) ? Number(refundPercent) : 100;
+  if (pct === 0) return { action: 'nothing' };
   const refundAmount = jobAmount * (pct / 100);
   if (!(refundAmount > 0)) return { action: 'keep' };
 

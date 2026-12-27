@@ -319,6 +319,35 @@ function createSealedBuyerSigner({ key, buyer }) {
 }
 
 /**
+ * The seller's two texts about a pack (src/orders/): what it is and who is paid what, and what was used of it. The first has to be this
+ * seller's own and pay this seller at the VerusID, with nobody else but Junction41 in it. The second has to belong to such an offer. That
+ * the pack and its price are those of the listing is looked at before (orders/pack-offer.js). Nothing else is signed through this.
+ */
+function createPackSigner({ key, seller }) {
+  if (!key || !I_ADDR.test(String(seller || ''))) throw new Error('createPackSigner: a key and the seller i-address are required');
+  const { readPackOffer, readPackUsed } = require('@junction41/sovagent-sdk/dist/packs/index.js');
+  const refused = () => new BrokerPolicyError('PACK_SIGN_REFUSED', 'Only this seller\'s own packs are signed here');
+  const read = (reader, text) => { try { return reader(text); } catch { throw refused(); } };
+  function ownOffer(text) {
+    const offer = read(readPackOffer, text);
+    if (offer.seller !== seller || offer.host !== null || offer.pay.some((part) => (part.role === 'seller') !== (part.address === seller))) throw refused();
+    return offer;
+  }
+  return {
+    async signOffer(text) {
+      ownOffer(text);
+      return key.signMessage(text);
+    },
+    /** `offerText`: the offer that was signed for the same order. */
+    async signUsed(text, offerText) {
+      const [offer, used] = [ownOffer(offerText), read(readPackUsed, text)];
+      if (used.code !== offer.code || used.units !== offer.pack.units) throw refused();
+      return key.signMessage(text);
+    },
+  };
+}
+
+/**
  * Stage 1C Task 9: the buyer's constrained signer. It signs only a J41-CONTRACT text matched whole, naming this buyer,
  * the model kind and both SovGuard switches off (I8): the key signs nothing else through it.
  * 2B Task 4: or the data kind, naming one dataset id of the catalog's form (^[a-z0-9-]{1,48}$) that is not `-`, the
@@ -361,6 +390,7 @@ module.exports = {
   createBuyerContractSigner,
   createContractSigner,
   createIntakeSigner,
+  createPackSigner,
   createSealedHireSigner,
   createSealedBuyerSigner,
   buildBrokeredMessage,

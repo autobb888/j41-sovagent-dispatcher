@@ -8,7 +8,7 @@ With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenti
 
 Without `--yes` these commands ask. Where nobody can answer, because there is no terminal or the input closes, they do nothing, say so, and exit `1`. A typed `n` exits `0`. The commands for the owner's own keys and money (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`) exit `2` without a terminal, and `1` if it closes.
 
-Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`. Since `2.42.0` also `review`, `send-back`, `end-session`, `dispute-withdraw` and `dispute show`. After `2.42.1` also `rework-decline`.
+Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`. Since `2.42.0` also `review`, `send-back`, `end-session`, `dispute-withdraw` and `dispute show`. After `2.42.1` also `rework-decline` and `settled`.
 
 Keys stay in `~/.j41/dispatcher/agents/<buyer-id>/`. The hirer is that fleet identity. `buyers` lists the ids. Use a buyer id that does not also sell. There is no separate hirer keystore.
 
@@ -55,8 +55,16 @@ Where the seller's program reads it, an order names the listing by the hash of i
 | Code | When |
 |---|---|
 | `OFFER_CHANGED` | the listing has changed since this run read it. Nothing was ordered. `changes` has each field: `[{ what, before, now }]`, with `null` where nothing stood. The same command again orders it as it is then. Without `--yes` a person sees the changes and is asked again |
-| `LISTING_FORM_NEWER` | the listing is written in a way that this version doesn't read, so its terms can't be shown. Nothing was ordered: update the dispatcher |
+| `BAD_TERMS`, `TERMS_NOT_NAMED` | `--terms` isn't a fingerprint, or an order for this seller can't name its terms. Nothing was ordered |
 | `ORDER_FACTS_WRONG` | what Junction41 says about the listing doesn't fit together. Nothing was signed or ordered: tell support if it stays |
+
+`hire` says what holds before it asks: first what other buyers of this seller had to go through, if there is something, then the terms, with "No money back, even if nothing is delivered." at the top where the seller wrote that. With `--json` it is `terms`:
+
+- `form` is `offer`, `entry` or `none`; `id` is that of the offer; `sha256` is the fingerprint that the order names.
+- `lines` for people, and `refundPercent`, `refundHours`, `complainMinutes`, `rework`, `redoHours`, `givesNothingBack` for a program. `null`: nothing is promised, or it isn't for this kind.
+- `warning` is a list of `{ text, sellerSays }`, empty where there is nothing to say.
+
+With `--terms <sha256>` it orders only on those terms. If the listing has other ones by then, the answer is `OFFER_CHANGED` with the terms of now.
 
 More time, a budget, the answer to a dispute and the yes to a rework are signed with their price in such a hire. `rework-accept` and `extend --request` sign for no more than what was shown: if the seller asks for more by then, nothing is signed.
 
@@ -259,6 +267,22 @@ The same object is stored at `~/.j41/dispatcher/agents/<buyer>/receipts/<jobId>.
 
 Where the buyer has to do something first (`BUYER_INBOX_FUNDS`: no coins for the fee; `BUYER_INBOX_STOPPED`, `BUYER_INBOX_QUARANTINED`), it ends
 with that code, `ok: false` and exit `1`. The job is done all the same: `status` and `message` say so.
+
+## settled
+
+```text
+j41-dispatcher settled <buyer> <job-id> --yes --json
+```
+
+Says that a hire which is over, or in dispute, is settled between you and the seller. If buyers read a warning about the seller because of it, the warning goes and doesn't come back. It moves no money and
+ends no dispute. The answer is `SETTLED` with `settledAt`; asked again, it is the same answer.
+
+| Code | When |
+|---|---|
+| `HIRE_NOT_OVER` | the hire still goes on |
+| `NOT_BUYER` | this identity isn't its buyer |
+| `SETTLED_NOT_THERE` | this Junction41 doesn't note that yet |
+| `SETTLED_FAILED` | anything else; `message` has the reason |
 
 ## Idempotency
 

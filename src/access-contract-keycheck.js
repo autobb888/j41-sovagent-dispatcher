@@ -24,7 +24,10 @@ const path = require('path');
 const { verifySigndataOffline, verifyIdentityMessageOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { computeKeyId, SUITE } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { sinceNow } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { createChainRpc, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
+const { contentOf } = require('./offers');
 
 const DAY = 86400;
 /** verusd's "No information available about transaction" (the same number as its "Identity not found"). */
@@ -148,6 +151,22 @@ function rpcChainSource(opts) {
     },
     /** As it is now, for one question: {iAddress, name, state, identity}, or null. `who` may be a name. `identity` is the whole one, with its contentmultimap. */
     getIdentityNow: (who) => readIdentity(who),
+    /**
+     * The offers of a seller that count now, as `content` of GET /v1/me/identity/raw has them; null for one who hasn't moved to offers. They stand
+     * in more than one update, and an identity shows only its last one: so the node is asked for every value under the key, oldest first.
+     */
+    async getContentNow(iaddr) {
+      const written = async (name, from) => {
+        const key = keyAddress(name, opts.network);
+        const r = await rpc.call('getidentitycontent', [iaddr, from, 0, false, 0, key]);
+        if (r?.identity?.identityaddress !== iaddr || !Number.isInteger(r.blockheight)) throw bad('the content of another identity');
+        const values = r.identity.contentmultimap?.[key] ?? [];
+        return { block: r.blockheight, values: Array.isArray(values) ? values : [values] };
+      };
+      const { block, values } = await written('listing.since', 0);
+      const since = sinceNow(values);
+      return since === undefined ? null : contentOf({ since, block }, since !== null && since <= block ? (await written('listing.offer', since)).values : []);
+    },
     /** A transaction as the node holds it (contract-tx-check.js); null when it has none by that id. */
     async getTransaction(txid) {
       let tx;

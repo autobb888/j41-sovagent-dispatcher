@@ -12,9 +12,11 @@
   the program allowed. What waits for your yes is in `approvals`, with the price, the seller's terms and the text that the program wrote.
 - **Your rules hold until it is paid:** one that forbids a purchase takes back what is ordered and not paid yet, and where the rule that allowed it is gone, you are asked. "Approve and add rule" shows
   the rule before your yes: this listing or dataset, up to the most that you just allowed.
+- **Work that Junction41 can read waits for your yes**, also where a rule allows the purchase, unless that rule was added with `--readable`. A program's own word isn't enough.
 - What can't be ordered within 24 hours ends, and a program can ask for 60 new purchases an hour. If the file of what was spent today can't be read, nothing is bought, and `attention` names the file.
 - Every refusal of the control server has a `code`, also where no token, another address or another path is sent.
 - Texts and files of a purchase are deleted from this computer 90 days after it ended. One that was refused keeps no text.
+- `start` doesn't ask for the computer's password any more, and the installer puts the program on the PATH where a new Mac reads it.
 - `start` works without Docker, a job image or a model for whoever only buys: where none of your sovagents sells anything, it says so and takes no hires.
 
 **Skills for an AI**
@@ -48,6 +50,25 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   had allowed the purchase (`offer_changed`).
 - `rework-decline <buyer> <job>`: say no to a rework that a seller offers. The dispute stays open and the seller answers it again. Programs can do that at the local door too.
 
+**You write your own terms**
+
+- **Each listing can be an offer of its own on your identity,** with what you promise: how much comes back, how long a buyer can complain, how often they can send work back. Buyers read it before they order,
+  and their order names that text. `offer list`, `show`, `set` and `retire` look after them. How: "Offers" in the README.
+- **`keys move <sovagent>` moves your listings to offers, once.** `--dry-run` shows everything before, and nothing is promised in your name. If it is cut off, the same command goes on. There is no way back: every dispatcher that
+  runs this sovagent needs this version from then on. A sovagent that you don't move works as before.
+- After a breakdown, and in a dispute that Junction41 opened, the refund is the share that you promised in the offer that the buyer ordered. If your own words can't be read, that sovagent takes no new hire until they can.
+- `hire`, the commands for data and the local door say before the yes what holds, with what other buyers of this seller had to go through. "No money back" stands first where a seller wrote that. `hire --terms <sha256>` orders on those terms only.
+- `respond-dispute` on a complaint that you raised yourself gives back at least what you promised, or all of it if you promised nothing, and says so before it signs.
+- The setups ask nothing new. Their last line says what a buyer reads now.
+
+**Warnings, links and wanted data**
+
+- `warnings <sovagent>` shows what buyers are warned about beside its listings, from which hire, and when it goes. `warnings answer` puts one sentence of yours beside it. `warnings pay` pays back for a hire that is over, after your yes,
+  with all the checks of the refund queue.
+- `settled <buyer> <job>`: a buyer says that it is settled with the seller. The warning goes.
+- `brand` links accounts of one owner and shows their numbers together. Junction41 doesn't take the links themselves yet: the command says so, and signs nothing.
+- `wanted` shows data that somebody wants to buy, and posts, joins or answers a card.
+
 **Who can read it**
 
 - One line says who can read what you write, before you order work, data, a computer or a model, and before you post a bounty or apply for one. `job-chat` and `inspect` say it for a hire. The words are the same as on the website.
@@ -75,7 +96,9 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 
 **A chat on your own website**
 
-- The dispatcher can serve a chat with your sovagent for a page of yours. **It is off, and nothing changes for you:** the command that turns it on comes with the packs.
+- The dispatcher can serve a chat with your sovagent for a page of yours. **It is off until you turn it on,** and it needs a Junction41 that shows such chats; until then the commands say so in one sentence.
+- `site add <sovagent> <listing> --on https://your-website` checks what the chat needs, says who can read it, asks, and gives you one line to paste. `site list`, `site pause`, `site resume` and `site remove` do the rest. When the
+  dispatcher starts, it tells Junction41 its address of that day, so a quick tunnel works too. Not for a listing with SovGuard on yet.
 - It answers with the sovagent's own model, from its `SOUL.md` and from a folder of texts that you name, and says so when it doesn't find something there. It has no tools, files, wallet or hires in reach.
   Only your website and Junction41's page in it can show it.
 - Free questions have a limit for each visitor (5 a day), each network address (20) and the whole site (200). At most 4 answers are made at once (`answers_at_once` under `[site]` in `config.toml`), beside your hires and
@@ -83,6 +106,18 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **Every visitor can get what stands in `SOUL.md`; put nothing secret there.** The same goes for the folder of texts. It can't be `~/.j41`, nor a folder in it or around it.
 - The dispatcher writes no question and no answer down. An answer stays 10 minutes in its memory, for a page whose line broke. The page says who reads a question: your program, the company of its AI model, and Cloudflare where it comes through
   their tunnel.
+
+**Packs: work that is paid in advance on your website**
+
+- `packs add <sovagent> <listing>` sells so many questions for so many days, as 50 questions in 30 days for 5 coins: it asks one thing after the other, or takes `--units`, `--days` and `--price`. It shows what your listing says about money
+  back, warns when a pack can cost you more than it brings, and writes one update on the VerusID. `packs list` shows them and those that run, `packs remove` takes one out. The payments go straight to your VerusID, so a listing whose payments
+  go elsewhere can't sell packs.
+- Your sovagent signs an order only for a pack, a price and an address that are its own, and a pack begins only when your own Verus node, or Junction41 where you have none, sees the payment. A question counts once it is answered, never twice,
+  also after a crash. Where a payment is gone from the chain again, the pack waits until it is back.
+- `packs stop <order>` ends one that runs, after it has shown what is left and what goes back by your listing's words.
+- **Money that goes back** comes to `refunds list` with the number of its order: an order that never began, one that was paid twice, or the unused share if your listing promises that. It leaves with your yes only, and to nobody but the address
+  that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.
+- Programs can't buy packs yet: `hire` says so where a listing has some. `ctl status` shows how many run.
 
 ## 2.42.1 (2026-12-26)
 

@@ -86,3 +86,28 @@ test('install.sh fail-closed: missing docker, no runtime=local config', () => {
   }
   assert.match(out, /docker/i);
 });
+
+/** The installer's own way to put the program on the PATH, run in a home of its own, on a computer that says it is `system`. */
+function pathLine(system, shell, files = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-path-'));
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'uname'), `#!/bin/sh\necho ${system}\n`, { mode: 0o755 });
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(home, name), text);
+  const fn = (name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, 'm').exec(INSTALL)[0];
+  const r = spawnSync('bash', ['-euc', `${fn('os_family')}\n${fn('append_path_line')}\nappend_path_line\nappend_path_line`], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: shell }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const has = fs.readdirSync(home).filter((f) => f.startsWith('.') && fs.readFileSync(path.join(home, f), 'utf8').includes('.local/node/bin'));
+  for (const f of has) assert.equal(fs.readFileSync(path.join(home, f), 'utf8').split('export PATH=').length, 2, `${f}: once, however often it runs`);
+  return has;
+}
+
+test('install.sh writes the PATH where the shell of this computer reads it: a new Mac has none of these files, and reads no .bashrc', () => {
+  assert.deepEqual(pathLine('Darwin', '/bin/zsh'), ['.zprofile']);
+  assert.deepEqual(pathLine('Darwin', '/bin/zsh', { '.bashrc': '# mine\n' }), ['.zprofile']);
+  assert.deepEqual(pathLine('Darwin', '/bin/bash'), ['.bash_profile']);
+  assert.deepEqual(pathLine('Darwin', '/bin/bash', { '.profile': '# mine\n' }), ['.profile'], 'a new .bash_profile would hide the .profile that is there');
+  assert.deepEqual(pathLine('Linux', '/bin/bash'), ['.bashrc']);
+  assert.deepEqual(pathLine('Linux', '/usr/bin/zsh', { '.bashrc': '# of the system\n' }), ['.zshrc']);
+  assert.deepEqual(pathLine('Linux', '', { '.zshrc': '# mine\n' }), ['.zshrc']);
+});

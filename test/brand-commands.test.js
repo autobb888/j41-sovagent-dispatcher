@@ -1,0 +1,185 @@
+'use strict';
+/** `brand`: links between accounts of one owner (src/brand-commands.js), with real keys and signatures, and a small chain for what is written. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { BRAND_LINK_NONE, buildBrandLinkText, readBrandEnded, readBrandLink, writeBrandLink } = require('@junction41/sovagent-sdk/dist/brands/index.js');
+const { signBrandLink } = require('@junction41/sovagent-sdk/dist/signing/brand-link.js');
+const { runBrand } = require('../src/brand-commands');
+const { keyOf } = require('./helpers/key-of');
+const { movedChain, offerChain } = require('./helpers/offer-chain');
+const { REVIEW } = require('./helpers/offers');
+const { realIdentityData, testKey } = require('./helpers/real-identity');
+const prim = require('verus-typescript-primitives');
+
+const at = (name) => keyAddress(name, 'verustest');
+const [mine, theirs] = [testKey(), testKey()];
+const THEIRS = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i'; // the other account, whose keys are `theirs`
+const HEIGHT = 5000;
+const ME = prim.Identity.fromJson(realIdentityData({}, mine).identity).getIdentityAddress();
+const me = () => ({ key: keyOf({ ...mine, iAddress: ME }), id: ME });
+
+/** Junction41 for one account here: what it answers, and what it was asked and given. */
+function world({ chain = movedChain([REVIEW], mine, { height: HEIGHT }), links = {}, effect = {}, keys = {}, inbox = [], page } = {}) {
+  const { key, id } = me();
+  const w = { chain, offered: [], done: [], said: [], asked: [], key, id };
+  const main = effect.main ?? { id, name: 'mine@' };
+  const member = effect.member ?? { id: THEIRS, name: 'theirs@' };
+  Object.assign(chain.client, {
+    myBrandLinks: async ({ cursor } = {}) => ({ data: { brand: null, members: cursor ? links.more ?? [] : links.members ?? [], offersToYou: [], offersByYou: [], ...(links.brand && { brand: links.brand }), ...(links.open ?? {}) }, nextCursor: !cursor && links.more ? 'next' : null }),
+    brandLinkEffect: async () => ({
+      main, member, hires: { sold: 3, bought: 0 }, reviews: { got: 1, gave: 0 }, leaves: null, endsOwnBrand: 0, says: ['3 hires between the two stop counting.', 'Say yes only if both accounts are yours.'],
+      text: buildBrandLinkText({ network: 'verustest', brand: main.id, member: member.id }), ...effect.more,
+    }),
+    offerBrandLink: async (offer) => { w.offered.push(offer); return { id: 'offer-1', brand: id, member: offer.member, value: 'aa', expiresAt: '2026-12-27T10:00:00.000Z' }; },
+    getIdentityKeys: async () => ({ iaddress: THEIRS, primaryAddresses: [theirs.address], minimumSignatures: 1, ...keys }),
+    getInbox: async (status, limit, type) => { assert.deepEqual([status, type], ['pending', 'brand_link']); return { data: inbox }; },
+    acceptInboxItem: async (...a) => { w.done.push(a); return { data: { success: true } }; },
+    getBrand: async () => page,
+  });
+  w.run = async (action, other, over = {}) => {
+    w.said.length = 0; w.asked.length = 0; w.wrong = null;
+    await runBrand({
+      action, other, options: over.options ?? {}, sovagent: 'maple', client: chain.client, key, network: 'verustest', expiryForIdentity: (tip) => tip + 200, cost: 'next to nothing',
+      say: (line) => w.said.push(line), confirm: async (q) => { w.asked.push(q); return over.answer ?? true; }, isWritten: over.isWritten ?? (() => true),
+    }).catch((e) => { w.wrong = e; });
+    chain.mine();
+    w.text = w.said.join('\n');
+    return w;
+  };
+  w.under = (name) => chain.held().contentmultimap[at(name)];
+  return w;
+}
+/** An offer in the inbox as the other account signed it. */
+async function offerOf({ signer = theirs, brand = THEIRS, member = me().id, height = HEIGHT - 5, change = (link) => link, sender = brand } = {}) {
+  const link = change(await signBrandLink({ brand, member, height, keyHolders: [keyOf({ ...signer, iAddress: brand })] }));
+  return { id: 'offer-9', type: 'brand_link', senderVerusId: sender, status: 'pending', createdAt: '2026-12-26T10:00:00Z', expiresAt: '2099-01-01T00:00:00Z', vdxfData: { [at('brand.link')]: writeBrandLink(link) } };
+}
+
+test('while the names of the keys aren\'t on the chain nothing is signed or written, and that is said', async () => {
+  for (const [action, other] of [['offer', THEIRS], ['sign', undefined], ['leave', undefined], ['end', THEIRS]]) {
+    const w = await world({ inbox: [await offerOf()] }).run(action, other, { isWritten: () => false });
+    assert.equal(w.wrong?.code, 'BRANDS_NOT_THERE', action);
+    assert.match(w.wrong.message, /doesn't take links between accounts yet[^]*Nothing was signed or written/);
+    assert.deepEqual([w.offered, w.chain.sent, w.asked], [[], [], []]);
+  }
+  const old = world();
+  old.chain.client.myBrandLinks = async () => { throw Object.assign(new Error('This server has no brands yet.'), { code: 'BRANDS_NOT_THERE' }); };
+  assert.match((await old.run('links')).wrong.message, /doesn't take links between accounts yet/);
+});
+
+test('offer: what it changes is read before the yes, and the signature is of exactly these two accounts', async () => {
+  const w = await world().run('offer', 'theirs@');
+  assert.equal(w.wrong, null);
+  assert.match(w.text, /theirs@ \(iC6bdkugcFbRuPXFsFcK3utr7custBw52i\)[^]*3 hires between the two stop counting\.\n[^]*only if both accounts are yours/);
+  assert.equal(w.asked.length, 1);
+  assert.equal(w.offered.length, 1);
+  const { brandLinkSigned } = require('@junction41/sovagent-sdk/dist/signing/brand-link.js');
+  const link = readBrandLink(writeBrandLink({ v: 1, brand: w.id, signature: w.offered[0].signature, form: w.offered[0].form })).value;
+  const keys = { iaddress: w.id, primaryAddresses: [mine.address], minimumSignatures: 1 };
+  assert.equal(brandLinkSigned({ link, member: THEIRS, keys, network: 'verustest' }).ok, true);
+  assert.equal(link.height, HEIGHT);
+  assert.match(w.said.at(-1), /j41-dispatcher brand sign <sovagent> /);
+  assert.deepEqual(w.chain.sent, [], 'only the other account writes');
+  const no = await world().run('offer', THEIRS, { answer: false });
+  assert.deepEqual(no.offered, []);
+});
+
+test('offer: an answer about other accounts than the ones that were named is not signed', async () => {
+  for (const effect of [{ member: { id: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', name: 'x@' } }, { main: { id: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', name: 'y@' } }, { more: { text: 'something else' } }]) {
+    const w = await world({ effect }).run('offer', THEIRS);
+    assert.equal(w.wrong?.code, 'LINK_NOT_SURE', JSON.stringify(effect));
+    assert.deepEqual([w.offered, w.asked], [[], []]);
+  }
+});
+
+const asMember = (more = {}) => ({ effect: { main: { id: THEIRS, name: 'theirs@' }, member: { id: me().id, name: 'mine@' }, ...more } });
+test('sign: the offer from the inbox is checked with the keys of the brand, read, and written once beside everything else', async () => {
+  const offer = await offerOf();
+  const w = await world({ ...asMember(), inbox: [offer] }).run('sign');
+  assert.equal(w.wrong, null);
+  assert.match(w.text, /theirs@ \(iC6bdkugcFbRuPXFsFcK3utr7custBw52i\)[^]*3 hires between the two stop counting/);
+  assert.match(w.text, /costs next to nothing/);
+  assert.deepEqual(w.under('brand.link'), [offer.vdxfData[at('brand.link')]]);
+  assert.equal(w.under('listing.since').length, 1);
+  assert.equal(w.under('listing.offer'), undefined, 'no offer of what it sells is written again');
+  assert.deepEqual(w.done, [['offer-9', w.chain.sent[0]]]);
+  const no = await world({ ...asMember(), inbox: [offer] }).run('sign', undefined, { answer: false });
+  assert.deepEqual([no.chain.sent, no.done], [[], []]);
+});
+
+test('sign: what the brand didn\'t sign for this account, now, is never written', async () => {
+  const other = testKey();
+  const wrongs = {
+    'another key': { inbox: [await offerOf({ signer: other })] },
+    'another member': { inbox: [await offerOf({ member: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D' })] },
+    'a day old': { inbox: [await offerOf({ height: HEIGHT - 1440 })] },
+    'of the future': { inbox: [await offerOf({ height: HEIGHT + 50 })] },
+    'sent by another': { inbox: [await offerOf({ sender: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D' })] },
+    'a brand of two keys': { inbox: [await offerOf()], keys: { primaryAddresses: [theirs.address, other.address], minimumSignatures: 2 } },
+    'keys of another': { inbox: [await offerOf()], keys: { iaddress: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D' } },
+  };
+  for (const [what, o] of Object.entries(wrongs)) {
+    const w = await world({ ...asMember(), ...o }).run('sign');
+    assert.equal(w.wrong?.code, 'OFFER_NOT_RIGHT', what);
+    assert.deepEqual([w.chain.sent, w.asked, w.done], [[], [], []], what);
+  }
+  assert.equal((await world(asMember()).run('sign')).wrong.code, 'NO_OFFER');
+  const two = [await offerOf(), { ...await offerOf(), id: 'offer-10' }];
+  assert.equal((await world({ ...asMember(), inbox: two }).run('sign')).wrong.code, 'WHICH_OFFER');
+  assert.equal((await world({ ...asMember(), inbox: two }).run('sign', 'offer-10')).wrong, null);
+});
+
+test('leave: one update says that the account belongs to nobody, and one that belongs to nobody writes nothing', async () => {
+  const w = await world({ links: { brand: { id: THEIRS, name: 'theirs@', state: 'counting' } } }).run('leave');
+  assert.deepEqual(w.under('brand.link'), [BRAND_LINK_NONE]);
+  assert.match(w.text, /theirs@/);
+  const none = await world().run('leave');
+  assert.equal(none.wrong.code, 'NO_LINK');
+  assert.deepEqual(none.chain.sent, []);
+});
+
+test('end: the main account ends the link of one member, found on any page, or all of them', async () => {
+  const them = { id: THEIRS, name: 'theirs@', state: 'counting' };
+  const w = await world({ links: { members: [{ id: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', name: 'x@', state: 'open' }], more: [them] } }).run('end', 'theirs@');
+  assert.deepEqual(readBrandEnded(w.under('brand.ended')[0]).value, { v: 1, ended: [{ member: THEIRS, height: HEIGHT }] });
+  const all = await world({ links: { members: [them] } }).run('end', undefined, { options: { all: true } });
+  assert.deepEqual(readBrandEnded(all.under('brand.ended')[0]).value, { v: 1, linksFrom: HEIGHT });
+  assert.equal((await world({ links: { members: [them] } }).run('end', 'nobody@')).wrong.code, 'NO_LINK');
+  assert.equal((await world({ links: { members: [them] } }).run('end')).wrong.code, 'WHO');
+});
+
+test('an account that sells nothing here yet can be written too: what stands on it stays', async () => {
+  const chain = offerChain({ [at('listing.status')]: ['616263'] }, mine, { height: HEIGHT });
+  const w = await world({ chain, links: { brand: { id: THEIRS, name: 'theirs@', state: 'open' } } }).run('leave');
+  assert.equal(w.wrong, null);
+  assert.deepEqual([w.under('brand.link'), w.under('listing.status')], [[BRAND_LINK_NONE], ['616263']]);
+});
+
+test('show: the VerusID stands beside the name that a brand gives itself, with its numbers, and the check mark never without its words', async () => {
+  const page = { data: {
+    id: THEIRS, name: 'theirs@', state: 'active', profile: { name: 'Big\u001b[31m Shop', tagline: 'We do it all' }, since: '2026-12-01T00:00:00Z', memberCount: 2,
+    numbers: { jobs: 214, buyers: 80, disputes: 3, asOf: '2026-12-26T00:00:00Z' }, checked: { at: '2026-12-20T00:00:00Z', untilBlock: 9, website: null, says: ['Junction41 looked at who holds it.', 'It says nothing about quality.'] },
+    members: [{ id: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', name: 'x@', from: '2026-12-02T00:00:00Z' }], formerMembers: [],
+  }, nextCursor: null };
+  const w = await world({ page }).run('show', 'theirs@');
+  assert.match(w.text, /^Big \[31m Shop: theirs@ \(iC6bdkugcFbRuPXFsFcK3utr7custBw52i\)/);
+  assert.match(w.text, /214 finished paid hires from 80 buyers, 3 with a dispute, as of 2026-12-26/);
+  assert.match(w.text, /Junction41 looked at who holds it\.\n[^]*It says nothing about quality\./);
+  assert.match(w.text, /x@ \(iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D\) {2}since 2026-12-02/);
+  const bare = await world({ page: { data: { ...page.data, profile: null, numbers: null, checked: null, state: 'part_of_another' }, nextCursor: null } }).run('show', 'theirs@');
+  assert.match(bare.text, /^theirs@ \(iC6b[^]*belongs to another brand itself[^]*Not counted yet/);
+  assert.ok(!/checked|looked at/i.test(bare.text));
+});
+
+test('links: the brand it belongs to, who belongs to its own, and the offers that wait, each with its command', async () => {
+  const w = await world({ links: {
+    brand: { id: THEIRS, name: 'theirs@', state: 'open', since: '2026-12-26T00:00:00Z', firstBlock: 4990, endsAtBlock: null, waitsFor: 'depth', countsFromBlock: 5020 },
+    members: [{ id: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', name: null, state: 'counting', since: '2026-12-02T00:00:00Z', firstBlock: 10, endsAtBlock: 5100, waitsFor: null, countsFromBlock: 40 }],
+    open: { offersToYou: [{ id: 'offer-9', brand: THEIRS, name: 'theirs@', createdAt: '2026-12-26T10:00:00Z', expiresAt: '2026-12-27T10:00:00Z' }] },
+  } }).run('links');
+  assert.match(w.text, /Belongs to: theirs@ \(iC6b[^\n]*counts from block 5020/);
+  assert.match(w.text, /iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D[^\n]*ends at block 5100/);
+  assert.match(w.text, /j41-dispatcher brand sign maple offer-9/);
+  assert.deepEqual([(await world().run('links')).text], ['maple belongs to no brand, and no account belongs to it.']);
+});

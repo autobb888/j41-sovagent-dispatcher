@@ -12,6 +12,7 @@ const { Transaction, networks } = require('@bitgo/utxo-lib');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { makeSubDD, VDXF_KEYS, buildAgentContentMultimap, removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { inspectChainSalesStatus } = require('../../src/buyer-allowlist');
+const { decodeIdentityScriptHex } = require('../../src/identity-update');
 const { runListingTerms } = require('../../src/access-contract-terms');
 const { expectedStatusMessage } = require('../../src/availability');
 const { runDatasetsPublish } = require('../../src/datasets-cli');
@@ -22,6 +23,7 @@ const { runServicePrice } = require('../../src/service-price');
 const { runServiceRemove } = require('../../src/service-remove');
 const { keyOf } = require('./key-of');
 const g = require('./signing-goldens');
+const { contentOf } = require('./offer-chain');
 const { identityOfTx, realIdentityData, utxosFor } = require('./real-identity');
 
 const ME = 'iKMJPS92zhgrS5Zia5CigCFcRdDxFjqJCY'; // `golden`, as it stands in junction41()
@@ -45,6 +47,8 @@ const HELD = {
 /** Junction41 for one write: it says what is on chain, and keeps what is broadcast. `mines`: that is in a block at once. */
 function junction41(sent, content = HELD, { mines = false } = {}) {
   let data = realIdentityData(content, keys, { name: 'golden', blockHeight: TIP - 900 });
+  const counts = contentOf([{ height: TIP + 1, identity: decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson() }]);
+  if (counts) data.content = counts;
   return {
     getIdentityRaw: async () => ({ data: structuredClone(data) }),
     getUtxos: async () => utxosFor(keys),
@@ -53,7 +57,9 @@ function junction41(sent, content = HELD, { mines = false } = {}) {
       sent.push(hex);
       if (!mines) return { txid: 'cd'.repeat(32) };
       const tx = Transaction.fromHex(hex, networks.verustest);
-      data = { identity: identityOfTx(hex), blockHeight: TIP + 1, prevOutput: { txid: tx.getId(), vout: 0, value: 0, scriptHex: tx.outs[0].script.toString('hex') } };
+      const identity = identityOfTx(hex);
+      const content = contentOf([{ height: TIP + 1, identity }]);
+      data = { identity, blockHeight: TIP + 1, prevOutput: { txid: tx.getId(), vout: 0, value: 0, scriptHex: tx.outs[0].script.toString('hex') }, ...(content && { content }) };
       return { txid: tx.getId() };
     },
     getTxStatus: async (txid) => ({ txid, confirmations: !mines || txid === data.prevOutput.txid ? 1 : 0 }),

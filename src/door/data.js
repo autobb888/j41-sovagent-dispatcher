@@ -80,9 +80,10 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
       if (e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode)) return { refuse: 'invalid_request', cause: e.code };
       throw e;
     }
+    const facts = await factsFor(client, listing, q.seller);
     return {
       listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: null,
-      terms: termsOf(listing, { isData: true }), warning: listing.warning ?? null, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(await factsFor(client, listing, q.seller)),
+      terms: termsOf(listing, { isData: true, facts }), warning: listing.warning ?? null, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(facts),
     };
   }
 

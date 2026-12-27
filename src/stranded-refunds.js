@@ -3,7 +3,9 @@
  * Stranded payments: money a buyer paid this sovagent toward a top-up or a
  * reactivation that could no longer be finished, for a hire that ended before it
  * began (leg `hire:<jobId>`), or a second time for the same order of a dataset
- * (leg `hire:<jobId>:again:<txid>`, one for each such payment). J41 lists what this seller
+ * (leg `hire:<jobId>:again:<txid>`, one for each such payment), or for a pack on a website that
+ * never began or was ended halfway (leg `order:<part>`), or for nothing that anybody knows
+ * (`unmatched:<txid>:<output>`). J41 lists what this seller
  * received and still owes back (GET /v1/me/stranded-refunds). Each one is filed
  * into the pending-refunds ledger for the owner to approve.
  *
@@ -23,6 +25,7 @@
  * never listed here.
  */
 const crypto = require('crypto');
+const { ORDER_CODE } = require('@junction41/sovagent-sdk/dist/packs/index.js');
 const fs = require('fs');
 const path = require('path');
 const { withFileLockSync } = require('./file-lock');
@@ -44,13 +47,32 @@ const MAX_PAGES = 2000;
  * Junction41's leg ids: a contract's settlement leg is contract:<id>, its late money
  * contract:<id>:late:<txid>. A second payment for a hire is hire:<job>:again:<txid>.
  */
-const LEG_ID_RE = /^(?:(?:ext|react):[A-Za-z0-9_-]{1,80}|hire:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?)$/;
+const LEG_ID_RE = /^(?:(?:ext|react):[A-Za-z0-9_-]{1,80}|hire:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|contract:[A-Za-z0-9_-]{1,80}(?::late:[0-9a-f]{64})?|order:[A-Za-z0-9_-]{1,80}(?::again:[0-9a-f]{64})?|unmatched:[0-9a-f]{64}:\d{1,6})$/;
 const CONTRACT_LEG_RE = /^contract:([A-Za-z0-9_-]{1,80})(:late:[0-9a-f]{64})?$/;
+const ORDER_LEG_RE = /^order:[A-Za-z0-9_-]{1,80}(:again:([0-9a-f]{64}))?$/;
+const UNMATCHED_LEG_RE = /^unmatched:([0-9a-f]{64}):(\d{1,6})$/;
 const HIRE_LEG_RE = /^hire:([A-Za-z0-9_-]{1,80})(:again:[0-9a-f]{64})?$/;
 
 /** The leg id of a hire that ended before it began: one per job. */
 function hireLegId(jobId) { return `hire:${jobId}`; }
 function isHireLegId(legId) { return typeof legId === 'string' && HIRE_LEG_RE.test(legId); }
+
+/** What a leg of an order for a pack says itself, `isAgain` for a second payment; of money that fits nothing, which output it is. Else null. */
+function orderOfLeg(legId) {
+  const order = ORDER_LEG_RE.exec(String(legId));
+  if (order) return { isAgain: Boolean(order[1]), txid: order[2] };
+  const loose = UNMATCHED_LEG_RE.exec(String(legId));
+  return loose && { txid: loose[1], vout: Number(loose[2]) };
+}
+const isUnmatched = (legId) => UNMATCHED_LEG_RE.test(String(legId));
+
+/** What the seller reads of an order for a pack, before "<amount> VRSC (order <code>)". */
+const ORDER_ENDS = {
+  cancelled: 'order for a pack that its buyer cancelled after paying:',
+  unpaid: 'order for a pack that never began, and was paid:',
+  stopped: 'pack that you ended: the unused share is',
+  paid_twice: 'order for a pack that was paid twice: the second payment is',
+};
 
 /** What the seller reads of a hire leg before "<amount> for job <id>", and what the buyer reads after "your payment for". */
 const HIRE_ENDS = {
@@ -90,6 +112,7 @@ function contractOfLegId(legId) {
 function legKind(raw) {
   if (isHireLegId(raw.legId)) return 'hire';
   if (contractOfLegId(raw.legId)) return 'contract';
+  if (orderOfLeg(raw.legId)) return isUnmatched(raw.legId) ? 'unmatched' : 'order';
   return raw.kind === 'reactivation' ? 'reactivation' : 'extension';
 }
 const TXID_RE = /^[0-9a-f]{64}$/i;
@@ -120,6 +143,11 @@ function parseLeg(raw) {
   if (contractId) {
     if (raw.jobId !== null && raw.jobId !== undefined) return null;
     if (raw.contractId !== contractId) return null;
+  } else if (orderOfLeg(raw.legId)) {
+    // An order for a pack has no job either. Its number isn't in the id, and a second payment is the one that the id names.
+    const { txid, vout } = orderOfLeg(raw.legId);
+    if ((raw.jobId ?? null) !== null || raw.kind !== legKind(raw) || (txid && raw.txid !== txid)) return null;
+    if (vout === undefined && !ORDER_CODE.test(raw.orderCode)) return null;
   } else if (typeof raw.jobId !== 'string' || !raw.jobId) return null;
   const sats = amountSats(raw.amount);
   if (sats === null) return null;
@@ -129,15 +157,16 @@ function parseLeg(raw) {
   return {
     legId: raw.legId,
     kind: legKind(raw),
-    jobId: contractId ? null : raw.jobId,
+    jobId: raw.jobId ?? null,
     contractId,
+    ...(legKind(raw) === 'order' ? { orderCode: raw.orderCode } : {}),
     buyerVerusId: typeof raw.buyerVerusId === 'string' ? raw.buyerVerusId : null,
     payAddress: typeof raw.payAddress === 'string' && raw.payAddress ? raw.payAddress : null,
     amount: sats / 1e8,
     amountSats: sats,
     currency: typeof raw.currency === 'string' ? raw.currency : null,
     txid: typeof raw.txid === 'string' ? raw.txid : null,
-    why: WHY.has(raw.why) ? raw.why : null,
+    why: WHY.has(raw.why) || Object.hasOwn(ORDER_ENDS, String(raw.why)) ? raw.why : null,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : null,
     claimId: typeof raw.claimId === 'string' && raw.claimId ? raw.claimId : null,
   };
@@ -213,6 +242,8 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
   const hire = leg.kind === 'hire';
   const contract = leg.kind === 'contract';
   const late = contract && leg.legId.includes(':late:');
+  const ofOrder = { order: `${ORDER_ENDS[leg.why] ?? ORDER_ENDS.unpaid} ${leg.amount} ${currency} (order ${leg.orderCode})`,
+    unmatched: `money that fits no order and no hire: ${leg.amount} ${currency} in ${leg.txid}. Send it back only if you don't know what it is` }[leg.kind];
   const [hirePaid] = HIRE_ENDS[leg.end] || HIRE_ENDS.cancelled;
   const what = hire ? hirePaid.split(':')[0] : leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
   const where = contract ? `access contract ${leg.contractId}` : `job ${leg.jobId}`;
@@ -221,7 +252,8 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
     legId: leg.legId,
     legKind: leg.kind,
     ...(hire && leg.end ? { hireEnd: leg.end } : {}),
-    strandedJobId: contract ? null : leg.jobId,
+    strandedJobId: leg.jobId,
+    ...(leg.orderCode ? { strandedOrder: leg.orderCode } : {}),
     ...(contract ? { strandedContractId: leg.contractId } : {}),
     strandedTxid: leg.txid,
     agentInfoId,
@@ -238,7 +270,9 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
     buyerAddress: leg.payAddress,
     status: problem ? 'needs_review' : 'pending_approval',
     reason: problem
-      ? `${STRANDED_REASON} — NOT SENDABLE: ${problem} (${contract ? (late ? 'late payment' : 'settlement') : what} on ${where})`
+      ? `${STRANDED_REASON} — NOT SENDABLE: ${problem} (${ofOrder ?? `${contract ? (late ? 'late payment' : 'settlement') : what} on ${where}`})`
+      : ofOrder
+        ? `${STRANDED_REASON} — ${ofOrder}`
       : contract
         ? (late
           ? `${STRANDED_REASON} — the buyer paid ${leg.amount} ${currency} on ${where} after the contract closed`
@@ -282,7 +316,8 @@ async function claimStrandedLeg(client, legId, claimId) {
     return { ok: true, leg };
   } catch (e) {
     const status = e && e.statusCode;
-    const definite = status === 404 || status === 409;
+    // Of an order for a pack: its buyer hasn't said yet to whom it goes.
+    const definite = status === 404 || (status === 409 && e.code !== 'LEG_NOT_READY');
     return { ok: false, code: (e && e.code) || 'ERROR', message: (e && e.message) || String(e), retryable: !definite, status: typeof status === 'number' ? status : null };
   }
 }
@@ -400,7 +435,7 @@ function clearRefusedStrandedReport(file, key, txid) {
 
 module.exports = {
   STRANDED_PREFIX, STRANDED_REASON, SETTLED_ON_J41, PAGE_SIZE, STALE_REPORT_MS, LEG_ID_RE,
-  strandedKey, isStrandedEntry, isSettledOnJ41, contractOfLegId, amountSats, parseLeg, hireLegId, isHireLegId, hireEndOf, strandedRefundChatText,
+  strandedKey, isStrandedEntry, isSettledOnJ41, contractOfLegId, orderOfLeg, isUnmatched, amountSats, parseLeg, hireLegId, isHireLegId, hireEndOf, strandedRefundChatText,
   fetchStrandedLegs, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund,
   loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, clearRefusedStrandedReport, reportAgeMs,

@@ -19,7 +19,7 @@ test('switched off: the seller says that they take sealed hires, and everything 
   const x = await createCliScene(t, { isOn: false });
   const { out } = await x.hire();
   assert.deepEqual([out.code, x.j41.jobs.size, x.ordered.length, x.ordered[0].description], ['HIRED', 0, 1, 'Translate this into Dutch.']);
-  assert.deepEqual(Object.keys(out), ['ok', 'code', 'jobId', 'status', 'buyer', 'seller', 'serviceId', 'amount', 'currency', 'paid', 'txid', 'outputs', 'contractVersion']);
+  assert.deepEqual(Object.keys(out), ['ok', 'code', 'jobId', 'status', 'buyer', 'seller', 'serviceId', 'amount', 'currency', 'terms', 'paid', 'txid', 'outputs', 'contractVersion']);
   assert.deepEqual(x.hits.filter((at) => at !== 'GET /v1/version'), ASKED); // the SDK asks how long orders of this form go on, beside the hire
   assert.deepEqual(fs.readdirSync(x.agentDir).filter((f) => /sealed|requests/.test(f)), []);
   const said = await x.run(x.hireArgs(['--description', 'x', '--yes']), { typed: '' });

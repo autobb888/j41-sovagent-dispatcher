@@ -1,0 +1,118 @@
+'use strict';
+/**
+ * What a seller owes for one hire, by the words that its buyer ordered.
+ *
+ * An order names its offer by a hash. The text with that hash is kept with the note of whose order was taken (job-parties.js), so a hire stays as
+ * it was ordered, whatever the seller writes later and whatever Junction41 shows by then.
+ *
+ * After a breakdown the buyer of an offer gets the share that it promises: all of it where it promises none, and nothing where the seller wrote
+ * 0. A hire of a listing of before goes by `systemCrashRefund` of the policy that its seller had, or all of it. That policy leaves the VerusID
+ * when they move to offers, so it is kept in their folder for the hires that are still open.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { decodeContentMultimap } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { offerHash, readOffer, termsOf } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { ifThere, replace, ownTmp } = require('./disk-files');
+const { partyOf } = require('./job-parties');
+const { silent } = require('./junction41-rules');
+const { hasMoved } = require('./key-names');
+const { orderTextOf, readOrder } = require('./signed-order');
+
+/** The edition of the rules that a hire has where Junction41 names none. */
+const FIRST_EDITION = '0';
+
+/** What a buyer's line says of the listing, readable or sealed: { form, termsHash }. Null where it says nothing of it. */
+function listingOf(text) {
+  if (typeof text !== 'string') return null;
+  const order = readOrder(text);
+  if (order) return order.isNew ? order : null;
+  try { return parseHireLine(text); } catch { return null; }
+}
+
+/** The offer that an order names, as it is noted: { sha256, text }. `text` only if it is the one that was ordered. Undefined for another order. */
+function offerOrdered(text, hex) {
+  const line = listingOf(text);
+  if (line?.form !== 'offer') return undefined;
+  return { sha256: line.termsHash, ...(isItsText(hex, line.termsHash) && { text: hex }) };
+}
+const isItsText = (hex, hash) => typeof hex === 'string' && /^(?:[0-9a-f]{2})+$/.test(hex) && offerHash(hex) === hash && readOffer(hex).ok;
+
+/** What is noted of the offer, if anything is: a job with an id that no note can have has none. */
+const notedOffer = (dir, jobId) => { try { return partyOf(dir, 'taken', jobId)?.offer; } catch { return undefined; } };
+
+/**
+ * @param {object} o
+ * @param {string} o.dir - the dispatcher's folder, with the notes
+ * @param {string} o.jobId
+ * @param {object|null} [o.job] - as Junction41 shows it, where it does
+ * @param {object|null} [o.policy] - what the seller's listings of before promise (policyOf)
+ * @param {number} [o.markup] - their share on model costs, for the same
+ * @returns {{isOffer: boolean, refundPercent: number, promised: number|null, disputePolicy: object|null, agentMarkup: number|undefined}}
+ *   `refundPercent`: what comes back after a breakdown. `promised`: the share that the offer itself names. The last two are for its worker. In a
+ *   hire of an offer Junction41 counts how often the work can be sent back, and beyond that both agreed on it, so its worker has no limit
+ */
+function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
+  const noted = notedOffer(dir, jobId);
+  const ordered = noted?.text ? noted : offerOrdered(orderTextOf(job), job?.terms?.text) ?? noted ?? (job?.terms?.form === 'offer' ? {} : null); // a list shows no order
+  if (ordered) {
+    const its = ordered.text ? termsOf(readOffer(ordered.text).offer, silent) : null;
+    const promised = its?.refundPercent.by === 'seller' ? its.refundPercent.value : null;
+    return { isOffer: true, refundPercent: promised ?? 100, promised, disputePolicy: null, agentMarkup: its?.extensionPercent?.value ?? markup };
+  }
+  const isOfToday = (job?.terms?.ruleVersion ?? FIRST_EDITION) === FIRST_EDITION;
+  return { isOffer: false, refundPercent: (isOfToday ? policy?.systemCrashRefund : null) ?? 100, promised: null, disputePolicy: policy, agentMarkup: markup };
+}
+
+/**
+ * The share for an answer to a dispute that gives money back: { percent, warning? } or { no }, why it can't be said.
+ * @param {number|null} promised - termsOfHire
+ * @param {string} [asked] - as it was typed; without it the promised one
+ * @param {number|null} [least] - leastForOwn
+ */
+function shareToGive(promised, asked, least = null) {
+  const tooLittle = { no: `this complaint is your own, so the least that you can pay back is ${least} %. Give at least that with --refund-percent, or offer the work again with --action rework` };
+  if (asked === undefined) {
+    if (least !== null && (promised ?? 0) < least) return tooLittle;
+    if (promised === null) return { no: '--refund-percent is required: this hire promises no share of its own' };
+    if (promised === 0) return { no: 'this hire promises no money back. Name a share with --refund-percent if you give one all the same, or answer with --action rejected' };
+    return { percent: promised };
+  }
+  const percent = /^\d{1,3}$/.test(asked) ? Number(asked) : 0;
+  if (percent < 1 || percent > 100) return { no: `--refund-percent must be a whole number 1-100 (got "${asked}")` };
+  if (least !== null && percent < least) return tooLittle;
+  return { percent, ...(percent < (promised ?? 0) && { warning: `You promised ${promised} %. With ${percent} % your listing gets a warning.` }) };
+}
+
+/**
+ * The least that a seller pays back who answers a complaint of their own, in percent: what they promised, or all of it. Null where somebody else
+ * complained, or this Junction41 has no such rule. The buyer hasn't asked for anything there yet, and an answer would end the hire for them.
+ * @param {object|null} answer - GET /v1/jobs/:id/dispute
+ */
+function leastForOwn(answer, { seller, buyer }) {
+  const { dispute, promisedRefundPercent } = answer ?? {};
+  if (promisedRefundPercent === undefined || dispute?.action !== 'pending' || dispute.raised_by !== seller || seller === buyer) return null;
+  return promisedRefundPercent || 100;
+}
+
+// ── the policy of before ───────────────────────────────────────────────────
+
+const fileOf = (agentDir) => path.join(agentDir, 'terms-before-offers.json');
+const onChain = ({ identity }, network) => decodeContentMultimap(identity.contentmultimap, network).disputePolicy ?? null;
+
+/** Before a move: what the VerusID says of refunds and reworks now. */
+function keepPolicyBefore(agentDir, identityData, network) {
+  const policy = onChain(identityData, network);
+  if (policy) replace(fileOf(agentDir), JSON.stringify({ disputePolicy: policy }), { tmp: ownTmp(fileOf(agentDir)) });
+}
+
+/** The policy for a seller's hires of listings of before, or null. */
+function policyOf(identityData, agentDir, network) {
+  const policy = onChain(identityData, network);
+  if (policy || !hasMoved(identityData)) return policy;
+  const kept = ifThere(() => fs.readFileSync(fileOf(agentDir), 'utf8'));
+  return kept ? JSON.parse(kept).disputePolicy : null;
+}
+
+module.exports = { keepPolicyBefore, leastForOwn, offerOrdered, policyOf, shareToGive, termsOfHire };

@@ -5,7 +5,6 @@
  * each of those is held against its own identity, by the Verus node and by Junction41 (sealed-hires/published.js), and against what is entered
  * on this computer. An order of the form of before names none of it, and isn't looked at here.
  */
-const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sovguardOn } = require('./access-contract-terms');
 const { serviceTypeOf } = require('./onchain-listing');
 const { SENTENCES } = require('./sealed-hires/errors');
@@ -22,7 +21,7 @@ const isOn = (entry) => (entry.status ?? 'active') === 'active';
 /** Does the order pay what the listing asks? Data is priced by its question, and a period of a computer has one price. */
 function paysPrice(entry, order) {
   const type = serviceTypeOf(entry, null);
-  if (type === 'dataset') return true;
+  if (type === 'dataset' || (type === 'api-endpoint' && order.form === 'offer' && !entry.pricing)) return true; // a model whose offer names no price costs what Junction41 asks for any hire
   const [asked, paid] = [askedOf(entry, order.currency), satsOf(order.amount)];
   return asked !== null && (type === 'gpu-rental' ? paid === asked : paid >= asked);
 }
@@ -61,11 +60,10 @@ function createListingCheck({ network, chain, client, settings = readSettings, n
     const its = publishedOf(agentInfo);
     const listing = await its.listing(order.service, { termsHash: order.termsHash ?? undefined });
     const payTo = listing?.payTo ?? await its.payTo();
-    return { entry: listing?.entry ?? null, isNamed: Boolean(listing) || (order.form === 'none' && await its.isNamed(order.service)), payTo };
+    return { entry: listing?.form === order.form ? listing.entry : null, termsHash: listing?.termsHash, isNamed: Boolean(listing) || (order.form === 'none' && await its.isNamed(order.service)), payTo };
   }
 
   return async function check(agentInfo, order, { isAnyPrice = false } = {}) {
-    if (order.form === 'offer') return no('HIRE_ORDER_FORM');
     const pause = away.get(agentInfo.id);
     if (pause && now() < pause.until) return pause.is;
     let is;
@@ -79,9 +77,9 @@ function createListingCheck({ network, chain, client, settings = readSettings, n
       if (e.code === 'HIRE_LISTING_UNREAD') away.set(agentInfo.id, { until: now() + AWAY_MS, is: later });
       return later;
     }
-    const { entry, isNamed, payTo } = is;
+    const { entry, termsHash, isNamed, payTo } = is;
     if (order.form === 'none' ? isNamed : !entry) return no('HIRE_ORDER_LISTING');
-    if (entry && order.termsHash !== listingTermsHash(entry)) return no('HIRE_ORDER_TERMS');
+    if (entry && order.termsHash !== termsHash) return no('HIRE_ORDER_TERMS');
     if (entry && !isAnyPrice && !paysPrice(entry, order)) return no('HIRE_ORDER_PRICE');
     if (!payTo.includes(order.payTo)) return no('HIRE_ORDER_PAYTO');
     if (entry && (order.sovguardToSeller === 'j41') !== sovguardOn(entry)) return no('HIRE_ORDER_SOVGUARD');

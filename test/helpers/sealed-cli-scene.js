@@ -18,6 +18,7 @@ const path = require('node:path');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('../../src/access-contract-keycheck');
+const { contentAnswer } = require('./offers');
 const { testKey } = require('./real-identity');
 const { createBuyerScene, BUYER, SELLER, LISTING, NETWORK } = require('./sealed-buyer-scene');
 const { identityOf } = require('./sealed-seller-scene');
@@ -77,6 +78,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     const who = params[0] === 'shop.agentplatform@' ? SELLER : params[0];
     const identity = who === BUYER ? { identityaddress: BUYER, primaryaddresses: [me.address], minimumsignatures: 1, flags: 0, contentmultimap: {}, ...s.chain[BUYER] } : s.chain[who];
     if (!identity) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
+    if (method === 'getidentitycontent') return ok(contentAnswer(identity, params[5]));
     return ok({ status: 'active', blockheight: 4000, fullyqualifiedname: who === SELLER ? NAME : 'buyer.agentplatform.VRSCTEST@', identity });
   }
 

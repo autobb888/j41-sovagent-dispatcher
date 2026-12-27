@@ -6,10 +6,14 @@
  * Two sources give it: the Verus node of [chain], and Junction41 (GET /v1/me/identity/raw). Both are asked, and what counts has to
  * be the same in both. Junction41 alone could show an old listing with a lower price, to the buyer and here. Where no node is
  * set, which only mainnet allows, Junction41's answer counts, as for a hire that it can read (hire-signature.js).
+ *
+ * The offers of a seller who has moved to them (offers.js) stand in more than one update, so an identity alone doesn't show them. Each source
+ * says which ones count (`content`). If only one of the two says that this seller has moved, they don't say the same, and nothing counts.
  */
 const { listingOnChain, listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sovguardOn } = require('../access-contract-terms');
-const { valuesOf } = require('../key-names');
+const { hasMoved, valuesOf } = require('../key-names');
+const { offerNamed } = require('../offers');
 const { readOnChainServices, serviceTypeOf, valueText } = require('../onchain-listing');
 const { HireError } = require('./errors');
 
@@ -44,10 +48,13 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
       isAlone ? null : source.getIdentityNow(me.iAddress),
       client().getIdentityRaw(),
     ]);
-    const shown = (theirs?.data ?? theirs)?.identity;
-    if (!shown || (!isAlone && !ours?.identity)) throw new HireError('HIRE_LISTING_UNREAD', { laterMs: AGAIN_MS });
-    if (shown.identityaddress && shown.identityaddress !== me.iAddress) throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
-    return { at: now(), identities: isAlone ? [shown] : [ours.identity, shown] };
+    const { identity, content } = theirs?.data ?? theirs ?? {};
+    if (!identity || (!isAlone && !ours?.identity)) throw new HireError('HIRE_LISTING_UNREAD', { laterMs: AGAIN_MS });
+    if (identity.identityaddress && identity.identityaddress !== me.iAddress) throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
+    const shown = { identity, content };
+    if (isAlone) return { at: now(), sources: [shown] };
+    const isMoved = hasMoved(shown) || hasMoved(ours);
+    return { at: now(), sources: [{ identity: ours.identity, content: (isMoved && await source.getContentNow(me.iAddress)) || undefined }, shown] };
   }
 
   /** One question for all who come while it runs. Its answer is kept, a failure isn't; after `forget` neither counts for whoever comes then. */
@@ -57,49 +64,57 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
     return its;
   }
 
-  /** The identity by each source, the node's first. */
+  /** { identity, content } by each source, the node's first. */
   async function read(maxAgeMs = KEPT_MS) {
-    if (kept && now() - kept.at <= maxAgeMs) return kept.identities;
-    try { return (await (running ?? question())).identities; } catch (e) {
+    if (kept && now() - kept.at <= maxAgeMs) return kept.sources;
+    try { return (await (running ?? question())).sources; } catch (e) {
       if (e instanceof HireError) throw e;
       throw new HireError('HIRE_LISTING_UNREAD', { why: /^[A-Z][A-Z0-9_]{1,59}$/.test(String(e?.code)) ? e.code : undefined, laterMs: AGAIN_MS });
     }
   }
 
   /** The same from every source, or it doesn't count. */
-  function agreed(identities, look) {
-    const all = identities.map(look);
+  function agreed(sources, look) {
+    const all = sources.map(look);
     if (all.some((x) => JSON.stringify(x) !== JSON.stringify(all[0]))) throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
     return all[0];
   }
 
-  const allOf = (identity) => {
-    const services = readOnChainServices({ identity });
+  const allOf = (source) => {
+    const services = readOnChainServices(source);
     if (!services.ok) throw new HireError('HIRE_LISTING_UNREAD', { why: services.code, laterMs: KEPT_MS });
     return services.services;
   };
-  const servicesOf = (identity) => allOf(identity).filter(isOn);
+  const servicesOf = (source) => allOf(source).filter(isOn);
   /** Its own addresses: the identity's, and that of its keys where one of them is enough to spend. */
-  const payToOf = (identities) => [me.iAddress, ...agreed(identities, ({ primaryaddresses = [], minimumsignatures, flags = 0 }) => (minimumsignatures === 1 && !(Number(flags) & 0x8000) ? [...primaryaddresses].sort() : []))];
+  const payToOf = (sources) => [me.iAddress, ...agreed(sources, ({ identity: { primaryaddresses = [], minimumsignatures, flags = 0 } }) => (minimumsignatures === 1 && !(Number(flags) & 0x8000) ? [...primaryaddresses].sort() : []))];
 
-  /** The listing with that name, if it is on; else null. */
-  function entryOf(identity, name) {
+  /**
+   * The listing with that name, or the offer with that id, if it is on; else null. `form`, `termsHash`: what an order of it says. `value`: what the
+   * hash is made of, the entry as text or the offer's bytes as hex.
+   */
+  function listingIn(source, name) {
+    if (hasMoved(source)) {
+      const its = servicesOf(source).some((x) => x.offerId === name) && offerNamed(source, name);
+      return its ? { form: 'offer', termsHash: its.termsHash, value: its.hex, entry: its.entry } : null;
+    }
     let entry = null;
-    try { entry = listingOnChain(identity.contentmultimap, network, name); } catch (e) {
+    try { entry = listingOnChain(source.identity.contentmultimap, network, name); } catch (e) {
       if (e?.code !== 'HIRE_LISTING') throw e;
     }
-    return entry && servicesOf(identity).some((x) => listingTermsHash(x) === listingTermsHash(entry)) ? entry : null;
+    const termsHash = entry && listingTermsHash(entry);
+    return entry && servicesOf(source).some((x) => listingTermsHash(x) === termsHash) ? { form: 'entry', termsHash, value: JSON.stringify(entry), entry } : null;
   }
 
   return {
-    /** { entry, payTo } of a listing that is on, or null. `termsHash`: the one that the order names; another one is asked about once more. */
+    /** { form, termsHash, value, entry, payTo } of a listing that is on, or null. `termsHash`: the one that the order names; another one is asked about once more. */
     async listing(name, { termsHash } = {}) {
-      const look = (identities) => {
-        const entry = agreed(identities, (i) => entryOf(i, name));
-        const payTo = payToOf(identities);
-        return entry && { entry, payTo };
+      const look = (sources) => {
+        const its = agreed(sources, (i) => listingIn(i, name));
+        const payTo = payToOf(sources);
+        return its && { ...its, payTo };
       };
-      const isFit = (found) => !termsHash || (found && listingTermsHash(found.entry) === termsHash);
+      const isFit = (found) => !termsHash || found?.termsHash === termsHash;
       let found = null;
       try { found = look(await read()); } catch (e) {
         if (e.code !== 'HIRE_LISTING_UNSURE') throw e;
@@ -117,13 +132,15 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
     async isUnlistedAtNode() {
       try {
         const is = await node().getIdentityNow(me.iAddress);
-        return Boolean(is?.identity) && servicesOf(is.identity).length === 0;
+        if (!is?.identity) return false;
+        const content = hasMoved(is) ? await node().getContentNow(me.iAddress) : undefined;
+        return servicesOf({ identity: is.identity, content }).length === 0;
       } catch { return false; }
     },
     /** Whether each source shows the mark for sealed hires, the node's answer first. */
-    marks: async () => (await read()).map((i) => isMarked(i, network)),
+    marks: async () => (await read()).map((i) => isMarked(i.identity, network)),
     /** The identity as the node of [chain] has it, or Junction41 where there is no node. */
-    identity: async () => (await read())[0],
+    identity: async () => (await read())[0].identity,
     /** Does it sell its work at all? */
     sellsWork: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
     forget() { kept = null; running = null; },

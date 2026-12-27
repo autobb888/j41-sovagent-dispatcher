@@ -33,6 +33,9 @@ const { textAdditions } = require('../../src/onchain-listing');
 const { hashes } = require('../../src/sovdata-hashes');
 const { SIGN_IN_ASKS, loginAnswer } = require('./signed-login');
 const { testKey } = require('./real-identity');
+const { contentNow } = require('./offer-chain');
+const { contentAnswer, isOffers, offered } = require('./offers');
+const { offerFacts } = require('./signed-hire');
 
 const NETWORK = 'verustest';
 const CHAIN = { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', blocks: 1000 };
@@ -95,8 +98,9 @@ async function serveChain(identities, network) { // our own node sees the same n
       const [who, ...height] = params;
       const iAddress = identities.names.get(who) ?? who;
       const name = [...identities.names].find(([, is]) => is === iAddress)?.[0];
-      const was = identities.historyOf(iAddress, ...height).at(-1);
-      if (was) answer({ identity: chain.lie(was.identity), blockheight: was.height, status: 'active', ...(name && { fullyqualifiedname: name }) });
+      const was = identities.historyOf(iAddress, ...(method === 'getidentity' ? height : [])).at(-1);
+      if (was && method === 'getidentitycontent') answer(contentAnswer(identities.get(iAddress), params[5]));
+      else if (was) answer({ identity: chain.lie(was.identity), blockheight: was.height, status: 'active', ...(name && { fullyqualifiedname: name }) });
       else { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result: null, error: { code: -5, message: 'Identity not found' } })); }
     }
   });
@@ -127,7 +131,7 @@ function createSaleRoutes(identities) {
   const routes = [
     ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: identities.height } })],
     ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id, _, req) => ({ data: { history: identities.historyOf(id, Number(new URL(req.url, 'http://loopback').searchParams.get('heightEnd') || Infinity)) } })],
-    ['GET', /^\/v1\/me\/identity\/raw$/, 'raw', () => ({ data: { identity: identities.get(j41.seller) } })],
+    ['GET', /^\/v1\/me\/identity\/raw$/, 'raw', () => ({ data: { identity: identities.get(j41.seller), content: contentNow({ contentmultimap: {}, ...identities.get(j41.seller) }) } })],
     ['GET', /^\/v1\/jobs\/([^/]+)$/, 'job', (id) => (j41.jobs.has(id) ? { data: viewOf(j41.jobs.get(id)) } : refusal(404, 'NOT_FOUND'))],
     ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'part', putPart],
     ['GET', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'get', givePart],
@@ -365,7 +369,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
   }
   /** What a whole order has to name (GET /v1/services/:id/order). */
   const listingFacts = (seller) => ({
-    seller, service: j41.listing.name, form: 'entry', termsHash: listingTermsHash(j41.listing), value: JSON.stringify(j41.listing), payTo: identities.get(seller).primaryaddresses[0], currency: 'VRSCTEST', sovguardToSeller: null, reads: j41.reads, warning: null,
+    seller, ...(j41.offer ? offerFacts(j41.offer) : { service: j41.listing.name, form: 'entry', termsHash: listingTermsHash(j41.listing), value: JSON.stringify(j41.listing) }), payTo: identities.get(seller).primaryaddresses[0], currency: 'VRSCTEST', sovguardToSeller: null, reads: j41.reads, warning: null,
   });
   const textToSign = (_, body, req) => {
     const q = Object.fromEntries(new URL(req.url, 'http://loopback').searchParams);
@@ -672,7 +676,7 @@ function hireText({ to, description = 'SovData', amount, currency = 'VRSCTEST', 
 
 const DATA_LISTING = { name: 'data', description: 'Datasets by the row.', price: '0.001', currency: 'VRSCTEST', status: 'active', serviceType: 'dataset' };
 /** What an identity with these listings has on the chain. */
-const listedAs = (...services) => ({ contentmultimap: textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' }) });
+const listedAs = (...services) => ({ contentmultimap: isOffers(services) ? offered(services, { kind: 'data' }) : textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' }) });
 
 /** The same order in the new form (`J41-HIRE`), by the buyer's own hand. */
 function wholeText({ from, to, payTo, description, amount, termsHash, ts, listing = DATA_LISTING, ...more }) {

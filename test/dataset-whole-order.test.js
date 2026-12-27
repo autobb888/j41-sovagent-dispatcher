@@ -6,8 +6,9 @@ const assert = require('node:assert/strict');
 const { checkQuestion, questionHash } = require('@junction41/sovagent-sdk/sovdata');
 const { hireRef, readHireV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { offerHash, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { hashes } = require('../src/sovdata-hashes');
+const { offerFacts } = require('./helpers/signed-hire');
+const { listedAs } = require('./helpers/sale-world');
 const { RED, buy, filesOf, hitsOf, jobsOf, setUp, stateOf } = require('./helpers/sale-buyer');
 
 const READS = { reads: ['hire-1', 'steps-1'] };
@@ -89,7 +90,7 @@ test('on other terms than somebody said yes to before nothing is ordered; a new 
   assert.deepEqual([same.result.code, jobsOf(w).length], ['DATA_READY', 1], same.result.message);
 });
 
-test('a fee that isn\'t 5 % of the price, a listing of somebody else, or one in a form that isn\'t read here: nothing is ordered', async (t) => {
+test('a fee that isn\'t 5 % of the price, or a listing of somebody else: nothing is ordered', async (t) => {
   const w = await world(t);
   const { view, size } = w.j41.shelf.values().next().value;
   const question = checkQuestion({ buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] }, view.fields).question;
@@ -104,11 +105,28 @@ test('a fee that isn\'t 5 % of the price, a listing of somebody else, or one in 
   const { result } = await buy(o, RED, READS);
   assert.deepEqual([result.code, result.retryable, jobsOf(o).length], ['ORDER_FACTS_WRONG', undefined, 0], JSON.stringify(result));
   assert.match(result.message, /^What Junction41 says about this listing doesn't fit together/);
+});
 
-  const n = await world(t);
-  const value = writeOffer({ v: 1, id: 'data', name: 'Data', status: 'active', data: { catalog: 'ab'.repeat(32) } });
-  const offered = { termsHash: offerHash(value), value };
-  n.j41.after = async (what) => (what === 'facts' ? { data: { seller: n.agent.iAddress, service: 'data', form: 'offer', ...offered, payTo: n.agent.address, currency: 'VRSCTEST', sovguardToSeller: null, reads: ['hire-1'], warning: null } } : undefined);
-  const newer = await buy(n, RED, READS);
-  assert.deepEqual([newer.result.code, jobsOf(n).length], ['LISTING_FORM_NEWER', 0], JSON.stringify(newer.result));
+test('a seller who has moved to offers: the order names theirs, its terms and the warning are read before the yes, and a new edition alone is no other term', async (t) => {
+  const w = await world(t);
+  const offer = { v: 1, id: 'harvests', name: 'Harvests', status: 'active', sovguard: 'none', data: { catalog: 'ab'.repeat(32), redo: { hours: 12 } }, terms: { refundHours: 100 } };
+  w.j41.offer = offer;
+  w.identities.add(w.agent, listedAs(offer), 901);
+  const { result, text, asked } = await buy(w, RED, READS);
+  assert.deepEqual([result.code, asked.length], ['DATA_READY', 1], result.message);
+  assert.match(text, /What holds for this hire:\n[\s\S]*A refund is paid within 100 hours\.\n[\s\S]*the seller has 12 hours for a second try/);
+  const { value, ...named } = offerFacts(offer);
+  const { service, form, termsHash } = readHireV1(jobsOf(w)[0].sale.hire.text);
+  assert.deepEqual([{ service, form, termsHash }, result.terms.sha256], [named, termsHash]);
+
+  const p = await world(t);
+  p.j41.offer = offer;
+  const catalogs = await buy(p, RED, { ...READS, confirm: null, listing: offerFacts({ ...offer, data: { ...offer.data, catalog: 'cd'.repeat(32) } }) });
+  assert.equal(catalogs.result.code, 'DATA_READY', catalogs.result.message);
+  const q = await world(t);
+  q.j41.offer = offer;
+  const others = await buy(q, RED, { ...READS, confirm: null, listing: offerFacts({ ...offer, terms: { refundHours: 168 } }) });
+  assert.deepEqual([others.result.code, others.result.changes, jobsOf(q).length], ['OFFER_CHANGED', [{ what: 'terms.refundHours', before: '168', now: '100' }], 0]);
+  const other = await buy(q, RED, { ...READS, confirm: null, terms: 'b'.repeat(64) });
+  assert.deepEqual([other.result.code, other.result.terms.sha256, jobsOf(q).length], ['OFFER_CHANGED', offerFacts(offer).termsHash, 0]);
 });

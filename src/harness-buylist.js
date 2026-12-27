@@ -20,7 +20,7 @@
  * A rule with the mode `once` is for single purchases (src/door): work or data, bought once, for one price with the fee. It has a
  * largest total and a largest sum for a day, and nothing about terms or unit prices; its kind may be `any`. An allow rule
  * speaks of its own sort alone: one for contracts decides nothing about a single purchase, and the other way round. A deny
- * rule is for both.
+ * rule is for both. Work that Junction41 can read is allowed only by a rule that says `readable`: a program's own word isn't the owner's.
  *
  * Amounts are decimal strings with at most 8 places, compared in satoshis.
  */
@@ -96,7 +96,9 @@ function validateRule(r, n) {
   if (r.autoRenew !== undefined && typeof r.autoRenew !== 'boolean') bad('autoRenew is true or false');
   if (r.carryCredit !== undefined && typeof r.carryCredit !== 'boolean') bad('carryCredit is true or false');
   if (!isAmount(r.dailyCap) || sats(r.dailyCap) <= 0n) bad('dailyCap is a positive amount');
-  if (isOnce) return { id, effect: 'allow', kind: r.kind, seller, listing, dataset, modes: [ONCE], maxTotal: r.maxTotal, dailyCap: r.dailyCap };
+  if (r.readable !== undefined && typeof r.readable !== 'boolean') bad('readable is true or false');
+  if (r.readable && !isOnce) bad('readable goes only with the mode once');
+  if (isOnce) return { id, effect: 'allow', kind: r.kind, seller, listing, dataset, modes: [ONCE], maxTotal: r.maxTotal, dailyCap: r.dailyCap, ...(r.readable && { readable: true }) };
   let autoTopUp = null;
   if (r.autoTopUp !== null && r.autoTopUp !== undefined) {
     const a = r.autoTopUp;
@@ -142,6 +144,7 @@ const isOverDay = (rule, amount, today) => BigInt((today && today[rule.id]) || '
 function overLimit(rule, req, today) {
   if (req.mode === ONCE) {
     if (!isAmount(req.budget) || sats(req.budget) > sats(rule.maxTotal)) return 'total';
+    if (req.readable && !rule.readable) return 'readable';
     return isOverDay(rule, isAmount(req.firstPayment) ? req.firstPayment : req.budget, today) ? 'daily_cap' : null;
   }
   if (!modeSold(req.mode)) return 'mode_not_sold';
@@ -159,7 +162,7 @@ function overLimit(rule, req, today) {
 /**
  * The buy list's decision for a request {kind, seller, listingId, datasetId?, mode, term, budget, unitPrice, firstPayment,
  * renewal?}. For a single purchase: {kind, seller, listingId, datasetId?, mode: 'once', budget: the most it may cost,
- * firstPayment: what it costs now}.
+ * firstPayment: what it costs now, readable: true for work that Junction41 can read}.
  * `today` maps rule id → satoshis already spent under it today, for this harness.
  */
 function matchRule(rules, req, today = {}) {
@@ -273,7 +276,7 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
       rules.forEach((r, i) => {
         io.log(r.effect === 'deny'
           ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''}`
-          : r.modes.includes(ONCE) ? `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:once total≤${r.maxTotal} day≤${r.dailyCap}`
+          : r.modes.includes(ONCE) ? `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:once total≤${r.maxTotal} day≤${r.dailyCap}${r.readable ? ', also what Junction41 can read' : ''}`
           : `${i + 1}. ${r.id}  allow ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''} modes:${r.modes.join(',')} unit≤${r.maxUnitPrice ?? '-'} total≤${r.maxTotal} term≤${r.maxTermDays ?? '-'}d day≤${r.dailyCap} renew:${r.autoRenew ? 'on' : 'off'}${r.autoTopUp ? ` topup:<${r.autoTopUp.belowPct}%→${r.autoTopUp.amount}` : ''}`);
         const note = ruleNote(r);
         if (note) io.log(`   ${note}`);
@@ -285,7 +288,7 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, opts =
         effect: 'allow', kind: o.kind, seller: o.seller, listing: o.listing, dataset: o.dataset,
         modes: String(o.modes || '').split(',').map((s) => s.trim()).filter(Boolean),
         maxUnitPrice: o.maxUnitPrice ?? null, maxTotal: o.maxTotal, maxTermDays: o.maxTerm !== undefined ? Number(o.maxTerm) : null,
-        autoRenew: o.autoRenew === true, carryCredit: o.carryCredit === true, dailyCap: o.dailyCap,
+        autoRenew: o.autoRenew === true, carryCredit: o.carryCredit === true, dailyCap: o.dailyCap, ...(o.readable && { readable: true }),
         autoTopUp: o.autoTopupBelow !== undefined ? { belowPct: Number(o.autoTopupBelow), amount: o.autoTopupAmount } : null,
       };
       const rules = [...bl.get(harnessId)];

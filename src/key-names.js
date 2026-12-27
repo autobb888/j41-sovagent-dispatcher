@@ -7,7 +7,7 @@
  * under the names it has: another program that writes on it may know only the old ones. A key is called by its new name here
  * (`listing.status`), without the owner in front.
  */
-const { KEY_ROWS, KeyNameError, formOf, fullKeyName, keyAddress, readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { KEY_ROWS, KeyNameError, formOf, fullKeyName, keyAddress, keysToRepeat, readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { DEFAULT_VERUS_CHAINID } = require('./verus-primitives');
 const { PARENT_KEYS, VDXF_KEYS, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
@@ -74,6 +74,15 @@ function newPlaceOf(address, network) {
 /** Whether a key holds one thing, so that of several values the last one counts. The others hold a list, or aren't ours. */
 const holdsOne = (address, network) => KEY_ROWS.find((row) => row[network] === address)?.values === 'one';
 
+/**
+ * Whether an update of a seller who has moved to offers writes this key again, although it changes nothing there: every key with one
+ * value, and every key that isn't ours. Of the others the whole history counts, and an old value that is written again would be the newest.
+ */
+const isRepeated = (address, network) => Object.hasOwn(keysToRepeat({ [address]: [] }, network), address);
+
+/** Whether programs write this key by now. One that isn't there yet has its address, and its name isn't on the chain. */
+const isWritten = (name) => KEY_ROWS.some((row) => row.name === name && row.used !== false);
+
 /** Whether this Junction41 reads the new names. No answer is a no. */
 const hasNewNames = (apiUrl) => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(apiUrl, FEATURE);
 
@@ -91,6 +100,12 @@ function labelOf(address, network) {
 /** Whether the identity offers the jailbox. That key has no new name, so on mainnet nobody has it. */
 const offersJailbox = (cmm, network) => network === 'verustest' && [VDXF_KEYS.workspace.capability, PARENT_KEYS.workspace].some((address) => Boolean(cmm[address]));
 
+/** Keys that offers have replaced. What stood in the second and third was written by older setups without a question, and is nobody's promise. */
+const REPLACED = ['agent.services', 'terms.dispute', 'terms.policy'];
+
+/** Has this seller moved to offers (offers.js)? Once `listing.since` was written they have, also where the last update left it out. */
+const hasMoved = (identityData) => Boolean(identityData?.content) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
+
 module.exports = {
-  FEATURE, addressesOf, hasNewNames, holdsOne, inNamesOf, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
+  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isRepeated, isWritten, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
 };

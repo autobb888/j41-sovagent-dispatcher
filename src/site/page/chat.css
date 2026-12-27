@@ -44,6 +44,9 @@ button {
 }
 button:disabled { cursor: default; color: var(--quiet); background: transparent; border-color: var(--line); }
 .again { margin-top: .5rem; }
+.rest { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: center; justify-content: space-between; margin-bottom: .3rem; }
+#buy { color: var(--accent); background: transparent; border-color: var(--accent); padding: .35rem .8rem; font-size: .9rem; }
+#buy[hidden] { display: none; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 #room:empty, #left:empty { display: none; }
 #note { margin-top: .45rem; line-height: 1.4; }
