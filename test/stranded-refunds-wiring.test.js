@@ -46,7 +46,7 @@ function fakeJ41(legs) {
     legs: new Map(legs.map((l) => [l.legId, { claimId: null, status: 'owed', refundTxid: null, currency: NATIVE_COIN, kind: 'extension', buyerVerusId: BUYER_I, txid: TX('9'), createdAt: '2026-12-11T00:00:00.000Z', ...l }])),
     calls: [], chat: [], asked: [], down: false, reportAnswer: null, pageSizes: [],
     staleList: false,
-    view(l) { return { legId: l.legId, kind: l.kind, jobId: l.jobId, contractId: l.contractId ?? null, buyerVerusId: l.buyerVerusId, payAddress: l.payAddress, amount: l.amount, currency: l.currency, txid: l.txid, createdAt: l.createdAt, claimId: l.claimId }; },
+    view(l) { return { legId: l.legId, kind: l.kind, jobId: l.jobId, contractId: l.contractId ?? null, buyerVerusId: l.buyerVerusId, payAddress: l.payAddress, amount: l.amount, currency: l.currency, txid: l.txid, createdAt: l.createdAt, claimId: l.claimId, paymentAmbiguities: l.paymentAmbiguities, paymentsSeen: l.paymentsSeen }; },
     client: {
       request: async (method, p, body) => {
         j.calls.push({ method, path: p, body });
@@ -84,7 +84,7 @@ function fakeJ41(legs) {
       sendChatMessage: async (jobId, text) => { j.chat.push({ jobId, text }); },
       submitRefundTxid: async () => { throw new Error('the dispute route must not be used for a stranded payment'); },
       getJob: async (id) => { if (!j.jobs) throw new Error('getJob must not be needed'); j.asked.push(id); if (!j.jobs[id]) throw new Error('fetch failed'); return j.jobs[id]; },
-      getDispute: async () => { throw new Error('getDispute must not be needed'); },
+      getDispute: async () => { throw j.jobs ? Object.assign(new Error('No dispute found for this job'), { statusCode: 404 }) : new Error('getDispute must not be needed'); },
       resolveNames: async () => ({}),
       getChainInfo: async () => ({ blockHeight: HEIGHT }),
     },
@@ -1240,4 +1240,106 @@ test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-ad
   await quiet(() => sweepStrandedRefunds(again));
   assert.equal(sends.length, 1, 'one contract leg, one refund');
   assert.equal(j.calls.filter((c) => c.path === '/v1/me/stranded-refunds/refund-txid' && c.body.legId === LEG_C.legId).length, 1, 'reported once');
+});
+
+// ── What Junction41 saw on the chain may be the refund already: the owner of a hosted sovagent may have paid it with a phone ──
+
+const { collect } = require('../src/lists/refunds');
+const [SEEN, OTHER] = [TX('e'), TX('d')];
+const unclear = (txid) => ({ paymentAmbiguities: [{ txid, legs: [`srefund:${LEG_A.legId}`, 'refund:job-x'] }] });
+const onItsWay = (txid) => ({ paymentsSeen: [{ txid, leg: `srefund:${LEG_A.legId}`, side: 'labour', confirmations: 0, required: 1 }] });
+const item = () => collect({ dir: dispDir }).items.find((i) => i.key === KEY_A);
+
+test('W42: with a payment that may be this refund it is held when it is filed, and no flag sends it', async () => {
+  for (const said of [unclear(SEEN), onItsWay(SEEN)]) {
+    reset();
+    const j = fakeJ41([{ ...LEG_A, ...said }]); const sends = []; const state = makeState(j, sends);
+    await quiet(() => sweepStrandedRefunds(state));
+    assert.deepEqual([ledger()[KEY_A].held.txids, ledger()[KEY_A].status, state.events.map((e) => e.t)], [[SEEN], 'pending_approval', ['refund.held']]);
+    assert.deepEqual([item().state, item().isYours, item().do, item().or], ['maybe_paid', true, `j41-dispatcher refunds report ${KEY_A} ${SEEN}`, `j41-dispatcher refunds approve ${KEY_A}`]);
+    assert.ok(item().text.includes(SEEN));
+    for (const opts of [{ yes: true }, { yes: true, payUnconfirmed: true }, { payUnconfirmed: true, confirmFn: async () => true }, { yes: true, confirmNotThese: async () => true }, { confirmFn: async () => true, confirmNotThese: async () => false }]) {
+      const { text } = await quiet(() => refundsApprove(state, KEY_A, opts));
+      assert.match(text, new RegExp(`refunds report ${KEY_A.replaceAll('.', '\\.')} ${SEEN}`));
+      assert.equal(ledger()[KEY_A].status, 'pending_approval', JSON.stringify(opts));
+    }
+    await quiet(() => refundsApproveAll(state, { yes: true }));
+    assert.deepEqual([sends, ledger()[KEY_A].status], [[], 'pending_approval']);
+    const { text } = await quiet(() => refundsList(state));
+    assert.match(text, new RegExp(`HELD.*${SEEN}`));
+    // Named, it is recorded, and nothing leaves.
+    await quiet(() => refundsReport(state, KEY_A, SEEN));
+    assert.deepEqual([j.legs.get(LEG_A.legId).refundTxid, sends, item()], [SEEN, [], undefined]);
+  }
+});
+
+test('W43: somebody who looked at it says that it isn\'t this refund: that stands for this payment, and the next one holds it again', async () => {
+  reset();
+  const j = fakeJ41([{ ...LEG_A, ...unclear(SEEN) }]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  const asked = [];
+  const both = { confirmNotThese: async (held) => { asked.push(held.txids); return true; } };
+  await quiet(() => refundsApprove(state, KEY_A, { ...both, confirmFn: async () => false }));
+  assert.deepEqual([asked, sends], [[[SEEN]], []], 'the refund itself wants a yes of its own');
+  // Another one comes between the word and the look after it.
+  await quiet(() => refundsApprove(state, KEY_A, { confirmFn: async () => true, confirmNotThese: async () => { Object.assign(j.legs.get(LEG_A.legId), onItsWay(OTHER)); return true; } }));
+  assert.deepEqual([sends, ledger()[KEY_A].held.txids], [[], [OTHER]]);
+  await quiet(() => refundsApprove(state, KEY_A, { ...both, confirmFn: async () => true }));
+  assert.deepEqual([asked.at(-1), sends.map((s) => s.amt)], [[OTHER, SEEN], [2.5]]);
+});
+
+test('W44: one that was approved and still waits here isn\'t sent once Junction41 has seen it, and the word of the owner stays with the refund', async () => {
+  reset();
+  const j = fakeJ41([LEG_A]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  const put = (more) => { const l = ledger(); Object.assign(l[KEY_A], more); fs.writeFileSync(LEDGER, JSON.stringify(l)); };
+  fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [{ address: PAYER_R }], active_jobs: [] }));
+  put({ status: 'approved', payUnconfirmed: { at: 'x', reason: 'y' } });
+  Object.assign(j.legs.get(LEG_A.legId), unclear(SEEN));
+  await quiet(() => drainPendingRefunds(state));
+  assert.deepEqual([sends, ledger()[KEY_A].held.txids], [[], [SEEN]]);
+  const asks = j.calls.length;
+  await quiet(() => drainPendingRefunds(state));
+  assert.equal(j.calls.length, asks, 'and not asked about with every round');
+  put({ notThese: [SEEN], held: undefined });
+  const { text } = await quiet(() => drainPendingRefunds(state));
+  assert.equal(sends.length, 1, text);
+});
+
+test('W44b: a contract\'s refund too, at --pay-unconfirmed as well', async () => {
+  reset();
+  const j = fakeJ41([{ ...LEG_A, ...LEG_C, ...onItsWay(SEEN) }]); const sends = []; const state = makeState(j, sends);
+  const key = `stranded:${LEG_C.legId}`;
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.deepEqual(ledger()[key]?.held?.txids, [SEEN]);
+  await quiet(() => refundsApprove(state, key, { yes: true, payUnconfirmed: true }));
+  assert.deepEqual([sends, ledger()[key].held.txids], [[], [SEEN]]);
+  // Said before Junction41 saw it.
+  const l = ledger();
+  Object.assign(l[key], { status: 'approved', payUnconfirmed: { at: 'x', reason: 'y' } });
+  delete l[key].held;
+  fs.writeFileSync(LEDGER, JSON.stringify(l));
+  fs.writeFileSync(ALLOWLIST, JSON.stringify({ permanent: [], operator: [{ address: BUYER_I }], active_jobs: [] }));
+  await quiet(() => drainPendingRefunds(state));
+  assert.deepEqual([sends, ledger()[key].held.txids], [[], [SEEN]]);
+});
+
+test('W45: seen after it was filed, the list says so with the next round; paid and noted by Junction41, it is off the list', async () => {
+  reset();
+  const j = fakeJ41([LEG_A, { ...LEG_A, legId: 'ext:bbbb', jobId: 'job-b' }, { ...LEG_A, legId: 'ext:cccc', jobId: 'job-c' }]); const sends = []; const state = makeState(j, sends);
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(item().state, 'pending_approval');
+  Object.assign(j.legs.get(LEG_A.legId), onItsWay(SEEN));
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(item().state, 'maybe_paid');
+  j.down = true; // a round that reads nothing takes nothing off
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.equal(item().state, 'maybe_paid');
+  j.down = false;
+  Object.assign(j.legs.get(LEG_A.legId), { status: 'refunded', refundTxid: SEEN });
+  Object.assign(j.legs.get('ext:bbbb'), { status: 'refunded', refundTxid: OTHER }); // confirmed before it was ever seen here
+  j.legs.delete('ext:cccc'); // gone from the list without a word that it was paid: it stays
+  await quiet(() => sweepStrandedRefunds(state));
+  assert.deepEqual([collect({ dir: dispDir }).items.map((i) => [i.key, i.state]), sends], [[['stranded:ext:cccc', 'pending_approval']], []]);
+  assert.match(ledger()[KEY_A].rejectedReason, /already records/);
 });

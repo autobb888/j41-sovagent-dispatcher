@@ -231,6 +231,21 @@ test('money back with --yes: without a payment that the owner\'s node shows it a
   assert.match(more.out, /--yes isn't enough here: by your Verus node the buyer paid 1 for this hire, and this is more than what is left\./);
   assert.match((await ann.run(['hosted', 'pay', JOB], 'n\n')).out, /^ {2}By your Verus node the buyer paid 1 for this hire, and this is more than what is left\.$/m, 'and without --yes it is read too');
   s.tx.vout[0].valueSat = 2e8;
+  // Paid with a phone, and Junction41 can't tell whether it was for this.
+  const seen = 'c3'.repeat(32);
+  refund.paymentAmbiguities = [{ txid: seen, legs: [`refund:${JOB}`, 'ext:1'] }];
+  const maybe = await pay();
+  assert.deepEqual([maybe.status, left()], [1, 0], maybe.out);
+  assert.match(maybe.out, new RegExp(`--yes isn't enough here: Junction41 has seen a payment.*${seen}`));
+  const piped = await ann.run(['hosted', 'pay', JOB], 'y\n');
+  assert.deepEqual([piped.status, left()], [1, 0], piped.out);
+  assert.match(piped.out, /somebody types at a terminal, so nothing was sent/);
+  assert.match((await ann.run(['hosted', 'list'])).out, new RegExp(`hosted pay ${JOB} --was ${seen}`));
+  assert.match((await ann.run(['hosted', 'pay', JOB, '--was', 'nothing'])).out, /64 characters/);
+  const named = await ann.run(['hosted', 'pay', JOB, '--was', seen.toUpperCase()]);
+  assert.deepEqual([named.status, left()], [0, 0], named.out);
+  assert.equal(s.calls.findLast(([at]) => at.startsWith('POST') && at.includes('refund-txid'))[1].txid, seen);
+  delete refund.paymentAmbiguities;
   const paid = await pay();
   assert.deepEqual([paid.status, left()], [0, 1], paid.out);
   assert.doesNotMatch(paid.out, /isn't enough|\(y\/N\)/);

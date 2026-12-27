@@ -339,6 +339,7 @@ test('whose order it is, is written once', () => {
 // ── the program itself ────────────────────────────────────────────────────
 
 const cli = require('../src/cli.js');
+const { noDispute } = require('./helpers/refund-fits');
 const LEDGER = path.join(DIR, 'pending-refunds.json');
 const read = () => JSON.parse(fs.readFileSync(LEDGER, 'utf8'));
 const crash = (over = {}) => ({ status: 'pending_approval', agentInfoId: 'agent-1', refundAmount: 5, refundPercent: 100, buyerAddress: BUYER, orphan: { jobAmount: 5, currency: 'VRSCTEST' }, ...over });
@@ -359,7 +360,7 @@ function program(s, entries) {
     chainSource: s.o.source,
     _testAgentSession: {
       sendCurrency: async (to, amount) => { sends.push([to, amount]); return 'ab'.repeat(32); },
-      client: { ...s.o.client, getChainInfo: async () => ({ blockHeight: 5000 }), sendChatMessage: async () => {}, resolveNames: async () => ({}), request: async () => ({ data: [] }) },
+      client: { ...s.o.client, getDispute: noDispute, getChainInfo: async () => ({ blockHeight: 5000 }), sendChatMessage: async () => {}, resolveNames: async () => ({}), request: async () => ({ data: [] }) },
     },
   };
   return { state, sends };
@@ -382,7 +383,7 @@ test('refunds approve: the seller sees why it is held; --yes and --all send noth
   assert.match(one.text, /--pay-unconfirmed/);
   assert.match((await quiet(() => cli.refundsApprove(state, s.id, { yes: true }))).text, why);
   const all = await quiet(() => cli.refundsApproveAll(state, { yes: true, payUnconfirmed: true }));
-  assert.match(all.text, /0 sent, .*1 held because of what the Verus node/);
+  assert.match(all.text, /0 sent, .*1 held \(`refunds list` says why\)/);
   assert.match((await quiet(() => cli.refundsList(state))).text, why);
   assert.deepEqual([sends, asked, read()[s.id].status], [[], 0, 'pending_approval']);
   const said = [];

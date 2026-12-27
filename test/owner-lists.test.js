@@ -65,6 +65,23 @@ test('refunds: the printed list and the data have the same ones, each with its s
   }
 });
 
+test('a refund that may have been paid already: what was seen, how to name it, and what the menu offers', async (t) => {
+  const f = folder(t);
+  const [one, two] = [TX, 'cd'.repeat(32)];
+  const held = (...txids) => ({ held: { reason: `Junction41 has seen ${txids.join(' and ')}`, txids, since: NOW, checkedAt: NOW } });
+  f.put('pending-refunds.json', { [jobNo(1)]: refund('pending_approval', held(one)), [jobNo(2)]: refund('approved', held(one, two)) });
+  const { items } = await createLists({ dir: f.dir }).attention();
+  assert.deepEqual(items.filter((i) => i.about === 'refund').map((i) => i.do), [`j41-dispatcher refunds report ${jobNo(1)} ${one}`, `j41-dispatcher refunds report ${jobNo(2)} <txid>`]);
+  assert.ok(items.every((i) => i.about !== 'refund' || i.text.includes(one)));
+  const text = cli(f.home, ['refunds', 'list']).stdout;
+  assert.match(text, new RegExp(`refunds report ${jobNo(1)} ${one}`));
+  assert.match(text, new RegExp(`refunds approve ${jobNo(1)}\\n`));
+  assert.doesNotMatch(text, /--pay-unconfirmed/);
+  const [ran, answers] = [[], [(q) => q.choices[0].value, 'not_these', '', (q) => q.choices[0].value, 'report', one, '', '__back']];
+  await createListScreens({ dir: f.dir, call: async () => { throw new Error('is it running?'); }, clear: () => {}, print: () => {}, run: async (args) => { ran.push(args); }, prompt: async (q) => { const a = answers.shift(); return { [q.name]: typeof a === 'function' ? a(q) : a }; } }).refunds();
+  assert.deepEqual(ran, [['refunds', 'approve', jobNo(1)], ['refunds', 'report', jobNo(1), one]]);
+});
+
 test('refunds: files that are missing, empty or damaged', async (t) => {
   const f = folder(t);
   const lists = createLists({ dir: f.dir });

@@ -9,7 +9,7 @@
   It goes on by itself, also after a restart, and is never paid twice. Its price and every yes say who can read it: no server of Junction41, unless the program allows that or one side has Junction41's SovGuard on. How: [docs/local-door.md](docs/local-door.md).
 - **A VerusID that only buys:** `buyer add <name>` makes one for your programs, for nothing. It has no listing. Its pocket money lies at its i-address, and what is left of a payment comes back there.
   Your own VerusID signs, with a phone or at a computer, that it can revoke and recover this one, so what is left can be saved if the key is stolen. `attention` names one that nobody can take back.
-  `buyer empty <name>` sends all that is left on it to that VerusID. `buyer add` for a second program asks for a restart only where the running dispatcher doesn't have that VerusID yet.
+  `buyer empty <name>` sends all that is left on it to that VerusID. It sends nothing while the newest block of the node is older than an hour, and with `--yes` it still asks where the chain names another VerusID than was noted here. `buyer add` for a second program asks for a restart only where the running dispatcher doesn't have that VerusID yet.
 - `set-authorities` takes names, and each VerusID that you name signs for it before anything is written.
 - **Data too:** a program asks a question, hears what the rows cost, and gets them checked, once the network has confirmed the payment. Data that isn't what was ordered is never handed out.
 - `purchases`: what your programs bought, each with its state and what it cost. `purchases show <id>`, `purchases cancel <id>`, and `purchases raise <id> --max-total <coins>` when one needs more than
@@ -56,6 +56,7 @@ A skill is a folder with instructions and small scripts that somebody adds to th
   the rest. This starts once Junction41 has hosting; until then `guest add` and `hosted` say so and change nothing. How: [docs/hosting.md](docs/hosting.md).
 - **Its owner is paid, not you.** Orders name the owner's address, and a buyer's program pays no other. Money back, and work again for a price, are the owner's to promise and to pay: `hosted answer`, `hosted pay`.
   `hosted pay --yes` is enough only where the owner's Verus node shows that the buyer paid for the hire. Otherwise it asks, and says what that node shows.
+  `hosted pay <job> --was <txid>` says that it was paid already, and sends nothing.
 - It uses nothing else of your computer: no tools, programs, folders or addresses from its owner's folder. Each setting that isn't taken is named. `[guests]` in `config.toml` says how many hires each one works on at once.
 - **What the listing promises to buyers is the owner's word, and the owner pays it.** It stands in their `config.json` as `service.terms`, in the words and limits of an offer. You see it when you offer, and the owner before they say yes.
 - A hire that your computer couldn't do: the sovagent says so at Junction41, and its owner finds it with what is to be given back.
@@ -77,6 +78,9 @@ A skill is a folder with instructions and small scripts that somebody adds to th
   when it is 24 hours old, half an hour sooner for data and for a sealed hire. One that is paid is never declined by itself.
 - `decline <sovagent> <job> [--reason invite_only|no_time|not_mine|other] [--note <text>]` says no to a hire that nobody has paid. The buyer reads why, and it counts against nobody.
 - `refunds list` says it when the file of the refunds can't be read. It said that there were none.
+- **A refund that may have been paid already isn't sent:** by you with a phone, or from another computer. While Junction41 sees a payment on the chain that pays it and isn't confirmed yet, or one that could be this
+  refund and something else as well, it is held, and `refunds list` and `attention` show the transaction. If it was the refund, name it with `refunds report <id> <txid>`. If it wasn't, `refunds approve <id>` asks you at a
+  terminal: no flag answers for you. A refund that Junction41 has noted meanwhile goes out of the queue.
 
 **An order names all that it is about**
 
