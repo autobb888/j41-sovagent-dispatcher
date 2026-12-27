@@ -3579,6 +3579,13 @@ function buyerAction(code, run) {
   };
 }
 
+/** The words of an answer for a person. Where Junction41 didn't take a sealed order they end in its bare code: its sentence comes before that. */
+function whyNotTaken({ code, why, message }) {
+  if (code !== 'HIRE_ORDER_NOT_TAKEN' || !why || !message.endsWith(` (${why}).`)) return message;
+  const { sentenceOfCode, codeInWords } = require('./junction41-rules');
+  return sentenceOfCode(why) ? `${message.slice(0, -` (${why}).`.length)}. ${codeInWords(why)}.` : message;
+}
+
 /** The end of a command that is a run of src/buy: its answer under --json, else its words, unless they were said on the way. */
 function endOfRun(options, answer, asLine = (message) => quoted('❌', message)) { // it may have words of the other side in it
   if (answer.code === 'CANCELLED') {
@@ -3586,7 +3593,7 @@ function endOfRun(options, answer, asLine = (message) => quoted('❌', message))
     process.exit(0);
   }
   if (options.json) emitBuyerJson(answer);
-  else if (!answer.ok) console.error(asLine(answer.message));
+  else if (!answer.ok) console.error(asLine(whyNotTaken(answer)));
   if (!answer.ok) {
     process.exitCode = 1;
     process.exit(1);

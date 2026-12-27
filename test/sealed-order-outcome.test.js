@@ -24,3 +24,18 @@ test('a sealed order that breaks off says whether there is a job', async (t) => 
   assert.deepEqual((await hire()).slice(1), [true, jobId, 'r-1']);
   assert.equal(x.j41.jobs.size, 1);
 });
+
+test('an order that Junction41 doesn\'t take: a person reads why, with the code after it, and a program gets the code as before', async (t) => {
+  const x = await createCliScene(t);
+  const says = (code) => { x.j41.lie.answer = ({ path, stage }) => (path === '/v1/jobs' && stage === 'before' ? { status: 409, code } : null); };
+  const NOT_TAKEN = 'Junction41 didn\'t take the order, so there is no hire, and nothing is paid';
+  says('OWNER_STOPPED');
+  const { out } = await x.hire(['--request-id', 'r-1']);
+  assert.deepEqual([out.code, out.why, out.message], ['HIRE_ORDER_NOT_TAKEN', 'OWNER_STOPPED', `${NOT_TAKEN} (OWNER_STOPPED).`]);
+  const read = await x.hire([], { typed: ['y'] });
+  assert.equal(read.status, 1);
+  assert.equal(read.stderr.trim().split('\n').at(-1), `❌ ${NOT_TAKEN}. The owner of this sovagent takes no new hires now. Nothing was ordered: take another one, or try again later (OWNER_STOPPED).`);
+  says('SOMETHING_NEW'); // a code that the SDK here has no sentence for
+  assert.equal((await x.hire([], { typed: ['y'] })).stderr.trim().split('\n').at(-1), `❌ ${NOT_TAKEN} (SOMETHING_NEW).`);
+  assert.equal(x.j41.jobs.size, 0);
+});

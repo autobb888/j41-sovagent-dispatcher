@@ -128,7 +128,7 @@ function publishSummaryLines(planned, { agentId = '<agent-id>' } = {}) {
   }
   for (const group of planned.nameClashes || []) {
     lines.push(`These services on your identity share a name: ${group.map((n) => JSON.stringify(n)).join(', ')}. J41 shows only the `
-      + 'most recently published for hire; the other shows [refused: DUPLICATE_LISTING_NAME]. To take one off: '
+      + 'most recently published for hire; the other one stands there as refused (DUPLICATE_LISTING_NAME). To take one off: '
       + `j41-dispatcher service-remove ${agentId} "<name>" --yes`);
   }
   for (const n of planned.notListed || []) {
