@@ -22,14 +22,14 @@ let n = 0;
 /** Coins at an address, in satoshis each. */
 const at = (to, ...sats) => sats.map((satoshis) => { n += 1; return { txid: n.toString(16).padStart(64, '0'), vout: 0, satoshis, address: to, height: 900, script: scriptOf(to) }; });
 
-/** `newbie` only buys, holds `coins`, and `owner` can take it back by the chain; null: nobody can. */
+/** `newbie` only buys, holds `coins`, and `owner` can take it back by the chain and by what is noted here; null: nobody can. */
 async function shop(t, { typed, owner = BOB, coins = [500_000_000] } = {}) {
   const w = await world(t, { typed });
   await w.stands('newbie');
   const dir = path.join(w.rig.home, '.j41', 'dispatcher');
   const own = path.join(dir, 'agents', 'newbie');
   const keep = (more) => fs.writeFileSync(path.join(own, 'keys.json'), JSON.stringify({ ...w.rig.facts('newbie'), ...more }), { mode: 0o600 });
-  keep({ role: 'buyer' });
+  keep({ role: 'buyer', ...(owner && { takenBackBy: { revoker: owner, recoverer: owner } }) });
   if (owner) w.onChain[I] = { revocationauthority: owner, recoveryauthority: owner };
   Object.assign(w, { dir, own, keep, sent: [], jobs: [], coins: at(I, ...coins), stamp: () => { try { return JSON.parse(fs.readFileSync(path.join(own, 'wallet-pending.json'), 'utf8')); } catch { return null; } } });
   Object.assign(w.j41.more, {

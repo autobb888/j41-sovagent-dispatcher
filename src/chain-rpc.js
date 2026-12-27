@@ -52,6 +52,9 @@ function redactUrl(raw) {
   return `${u.protocol}//${u.host}${u.pathname && u.pathname !== '/' ? '/…' : ''}${u.search ? '?…' : ''}`;
 }
 
+/** The node of a chain source (access-contract-keycheck.js), as a sentence calls it. The one that is asked where nobody has set another is nobody's own. */
+const nodeCalled = (chain) => { const { url } = chain.describe(); return url === redactUrl(TESTNET_DEFAULT_RPC_URL) ? `the node ${url}` : 'your Verus node'; };
+
 /** { ok: true, url } for an https URL, or http on a loopback host; else { ok: false, reason } (never echoing secrets). */
 function checkRpcUrl(raw) {
   const text = typeof raw === 'string' ? raw.trim() : '';
@@ -281,5 +284,5 @@ function createChainRpc({
 
 module.exports = {
   TESTNET_DEFAULT_RPC_URL, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES, RECHECK_MS, RPC_IDENTITY_NOT_FOUND, CHAINS,
-  chainRpcError, redactUrl, checkRpcUrl, resolveChainRpc, createChainRpc,
+  chainRpcError, nodeCalled, redactUrl, checkRpcUrl, resolveChainRpc, createChainRpc,
 };

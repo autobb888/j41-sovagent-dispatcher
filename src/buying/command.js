@@ -103,7 +103,7 @@ function registerBuyerCommands(program, d) {
     .action(run(addBuyer));
   buyer.command('empty <name>')
     .description('Send all the money that is left on it to the VerusID that can take it back. Where nobody can, it asks for an address. It says how much goes to whom, and asks')
-    .option('--yes', 'Don\'t ask. Only where a VerusID can take it back')
+    .option('--yes', 'Don\'t ask. Only where the VerusID that can take it back is the one that was noted here')
     .action(run(emptyBuyer));
 }
 

@@ -15,10 +15,10 @@ const CHAIN = { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNn
 
 /**
  * Junction41 with a name `newbie` that is its own revoker and recoverer once it is registered, and a node that has bob@ and eve@. `w.onChain`: what the node says
- * otherwise of one of the three, by i-address.
+ * otherwise of one of the three, by i-address. `w.tipAge`: how old its newest block is, in seconds; null: it doesn't say.
  */
 async function world(t, { typed = null, signer } = {}) {
-  const w = { questions: [], asked: [], signs: signer ?? ((who) => who), onChain: {} };
+  const w = { questions: [], asked: [], signs: signer ?? ((who) => who), onChain: {}, tipAge: 60 };
   const next = typed && [...typed];
   const rig = await onboardingRig(t, {
     isQuick: true, env: (j41) => ({ J41_CHAIN_RPC_URL: `${j41.url}/chain` }),
@@ -39,7 +39,7 @@ async function world(t, { typed = null, signer } = {}) {
     'POST /chain': ({ id, method, params }) => {
       const who = Object.keys(names).find((i) => params[0] === i || params[0] === names[i] || params[0] === names[i].replace('.VRSCTEST', ''));
       const identity = who && { identityaddress: who, primaryaddresses: [keys[who]?.address ?? j41.address], minimumsignatures: 1, flags: 0, timelock: 0, revocationauthority: who, recoveryauthority: who, ...(who === I && authorities()), ...w.onChain[who] };
-      const result = { getinfo: CHAIN, getblockcount: 1000, getidentity: who && { status: 'active', blockheight: 900, fullyqualifiedname: names[who], identity } }[method];
+      const result = { getinfo: { ...CHAIN, tiptime: w.tipAge === null ? undefined : Math.floor(Date.now() / 1000) - w.tipAge }, getblockcount: 1000, getidentity: who && { status: 'active', blockheight: 900, fullyqualifiedname: names[who], identity } }[method];
       return [result ? 200 : 500, { id, result: result ?? null, error: result ? null : { code: -5, message: 'Identity not found' } }];
     },
     'POST /v1/action-consent/challenge': ({ action, by }) => {
