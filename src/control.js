@@ -794,7 +794,7 @@ function buildHealthDocument(state, startedAt) {
 }
 
 /** Every command `ctl` takes: one list for the CLI's check and for the control plane's own answer. */
-const CTL_COMMANDS = ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'inbox-redrive', 'leases', 'stop-rental', 'held-dismiss', 'sealed', 'shutdown', 'canary'];
+const CTL_COMMANDS = ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'inbox-redrive', 'leases', 'stop-rental', 'held-dismiss', 'held-start', 'held-refund', 'sealed', 'shutdown', 'canary'];
 
 async function handleCommand(cmd, state, handlers, startedAt) {
   const action = cmd.action || cmd.command || cmd.cmd;
@@ -838,6 +838,15 @@ async function handleCommand(cmd, state, handlers, startedAt) {
       const jobId = cmd.jobId || cmd.job;
       if (!jobId) return { error: 'jobId required' };
       return dismissHeldHire(state, jobId, readRefundLedger());
+    }
+
+    // The owner's word for a hire that is held because its payment can't be seen.
+    case 'held-start':
+    case 'held-refund': {
+      const jobId = cmd.jobId || cmd.job;
+      if (!jobId) return { error: 'jobId required' };
+      if (typeof handlers.settleHeldPayment !== 'function') return { error: 'This dispatcher can\'t do that' };
+      return handlers.settleHeldPayment(jobId, action === 'held-start' ? 'start' : 'refund');
     }
 
     // Sealed hires: where each stands, without a word of it (`j41-dispatcher sealed` shows more).

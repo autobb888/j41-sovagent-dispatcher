@@ -170,6 +170,7 @@ for (const pool of ['plain', 'encrypted']) {
     assert.equal(applied.status, 0, applied.said);
     const [[bounty, body]] = applied.sent('applyToBounty');
     assert.equal(bounty, 'bounty-1');
+    assert.match(applied.said, /Who reads it: Who posted the bounty can read this, and Junction41 too\./);
     isSigned(buildBountyApplyMessage('bounty-1', 'svc-1', 'i-mine', body.timestamp), body.signature);
 
     const now = Math.floor(Date.now() / 1000);

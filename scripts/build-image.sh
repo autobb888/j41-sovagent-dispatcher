@@ -103,6 +103,9 @@ cp "$DISPATCHER_DIR/src/sealed-hand-in.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/sealed-measure.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/sealed-way.js" .build-temp/src/
 cp "$DISPATCHER_DIR/src/disk-files.js" .build-temp/src/
+# config-loader.js, which logger.js needs, takes a default from it at load.
+mkdir -p .build-temp/src/site/page
+cp "$DISPATCHER_DIR/src/site/page/numbers.js" .build-temp/src/site/page/
 cp "$DISPATCHER_DIR/src/executors/"*.js .build-temp/src/executors/
 cp "$DISPATCHER_DIR/Dockerfile.job-agent" .build-temp/Dockerfile
 

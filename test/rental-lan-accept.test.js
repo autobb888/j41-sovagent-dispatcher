@@ -141,7 +141,7 @@ const {
 // reach acceptJob. Dummy/invalid wif would throw inside signMessage and
 // hide a missing gate (accepted.length stays 0 for the wrong reason).
 const { keyOf } = require('./helpers/key-of');
-const { AS_SIGNED } = require('./helpers/signed-hire');
+const { AS_PAID, AS_SIGNED } = require('./helpers/signed-hire');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/index.js');
 const GPU_KEYS = generateKeypair('verustest');
 
@@ -191,7 +191,7 @@ function rentalWebhookState({ status = 'requested' } = {}) {
         async getIdentityRaw() { return { identity: { contentmultimap: {} } }; },
       },
     },
-    hireChecks: AS_SIGNED,
+    hireChecks: AS_SIGNED, paymentLook: AS_PAID,
   };
   return { state, accepted, acquired, job, agentInfo };
 }

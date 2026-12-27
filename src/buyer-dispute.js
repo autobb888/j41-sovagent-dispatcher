@@ -9,6 +9,7 @@
 const { buyerOwnsJob } = require('./hire-pay');
 const { isSealedSale } = require('./job-payment');
 const { reviewUntil } = require('./review-window');
+const { ofJob, readersOf } = require('./who-can-read');
 
 /** What Junction41 says of the key of a sale. Nothing is filed then, and the same command can be run again. */
 const KEY_REFUSALS = ['SALE_KEY_NEEDED', 'SALE_KEY_DOES_NOT_FIT', 'SALE_KEY_NOT_EXPECTED', 'SALE_CHECK_UNAVAILABLE'];
@@ -281,6 +282,7 @@ async function inspectBuyerJob({ client, keys, jobId } = {}) {
     endsAt: Number.isFinite(endsAt) ? new Date(endsAt).toISOString() : null, // the session runs until then
     reviewUntil: reviewUntil(job),
     isSale: isSealedSale(job),
+    readers: readersOf(ofJob(job)),
     disputeAction: pickDisputeAction(job, dispute),
     refundTxid: pickRefundTxid(job, dispute),
     dispute,

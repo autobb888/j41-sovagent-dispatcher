@@ -19,11 +19,11 @@ test('switched off: the seller says that they take sealed hires, and everything 
   const x = await createCliScene(t, { isOn: false });
   const { out } = await x.hire();
   assert.deepEqual([out.code, x.j41.jobs.size, x.ordered.length, x.ordered[0].description], ['HIRED', 0, 1, 'Translate this into Dutch.']);
-  assert.deepEqual(Object.keys(out), ['ok', 'code', 'jobId', 'status', 'buyer', 'seller', 'serviceId', 'amount', 'currency', 'paid', 'txid', 'outputs', 'contractVersion']);
+  assert.deepEqual(Object.keys(out), ['ok', 'code', 'jobId', 'status', 'buyer', 'seller', 'serviceId', 'amount', 'currency', 'terms', 'paid', 'txid', 'outputs', 'contractVersion']);
   assert.deepEqual(x.hits.filter((at) => at !== 'GET /v1/version'), ASKED); // the SDK asks how long orders of this form go on, beside the hire
   assert.deepEqual(fs.readdirSync(x.agentDir).filter((f) => /sealed|requests/.test(f)), []);
   const said = await x.run(x.hireArgs(['--description', 'x', '--yes']), { typed: '' });
-  assert.doesNotMatch(said.stdout, /read/i);
+  assert.deepEqual(said.stdout.match(/.*(?:read|sealed).*/gi), ['  Who reads it: Junction41 can read this hire.']);
 });
 
 test('the folder of the sealed hires can\'t be read: a command says so with a code, and does nothing', { skip: process.getuid?.() === 0 && 'root reads every folder' }, async (t) => {
@@ -55,6 +55,11 @@ test('a seller who takes none: the hire is readable, and that is said', async (t
 
   const code = async (...args) => (await x.run(args)).out.code;
   assert.equal(await code('job-chat', 'one', out.jobId), 'JOB_CHAT_LINES');
+  const chat = await x.run(['job-chat', 'one', out.jobId], { typed: '' });
+  assert.match(chat.stdout, /Who reads this chat: Junction41 can read this hire\./);
+  const looked = (await x.run(['inspect', 'one', out.jobId])).out;
+  assert.deepEqual(looked.readers, ['Junction41 can read this hire'], JSON.stringify(looked));
+  assert.match((await x.run(['inspect', 'one', out.jobId], { typed: '' })).stdout, /Who reads it: Junction41 can read this hire\.\n  status: /);
   assert.equal(await code('job-chat', 'one', out.jobId, '--wait'), 'JOB_CHAT_EMPTY');
   assert.equal(await code('job-chat', 'one', out.jobId, '--after', '1'), 'NOT_SEALED');
   assert.equal(await code('job-chat', 'one', out.jobId, '--message', 'x', '--file', put(x, 'f', 'f')), 'NOT_SEALED');

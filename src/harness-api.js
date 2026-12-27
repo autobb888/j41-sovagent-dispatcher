@@ -28,6 +28,7 @@ const { asHttp } = require('./harness-owner');
 const { QUERY_BODY_MAX } = require('./contract-data-handler');
 const { listingRefusal, datasetTerms } = require('./harness-approvals');
 const { datasetCurrency } = require('./dataset-catalog');
+const { datasetsSince, isDay } = require('./hire');
 const { soldModes } = require('./contract-modes');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
@@ -210,7 +211,6 @@ function queryAnswer(e, log) {
   return out(502, 'no_answer', 'The query did not complete');
 }
 
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Where a page of the catalog goes on, in the two lists it is made of: undefined or '' from the start, null where one is at its end. */
 function cursorOf(raw) {
   if (raw === null) return {};
@@ -280,7 +280,7 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
         const q = String(url.searchParams.get('q') || '').slice(0, Q_MAX);
         // `since` is about the day of a dataset's edition, so with it there are only datasets.
         const since = url.searchParams.get('since');
-        if (since !== null && (!DAY_RE.test(since) || (kind && kind !== 'data'))) throw httpErr(400, 'bad_request', 'since is a day like 2026-12-31, and for data only');
+        if (since !== null && (!isDay(since) || (kind && kind !== 'data'))) throw httpErr(400, 'bad_request', 'since is a day like 2026-12-31, and for data only');
         const at = cursorOf(url.searchParams.get('cursor'));
         const next = {};
         let data = [];
@@ -297,8 +297,7 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
           const dq = q.slice(0, DATASETS_Q_MAX);
           let res = null;
           try {
-            const wish = { ...(dq ? { q: dq } : {}), ...(at.datasets ? { cursor: at.datasets } : {}), limit: 100 };
-            res = since === null ? await publicClient.getDatasets(wish) : await publicClient.request('GET', `/v1/datasets?${new URLSearchParams({ ...wish, since })}`);
+            res = await datasetsSince(publicClient, { ...(dq ? { q: dq } : {}), ...(at.datasets ? { cursor: at.datasets } : {}), limit: 100 }, since);
             next.datasets = res?.nextCursor || null;
           } catch (err) {
             // Task 8 fix round 1: the datasets' own limit or timeout does not take the other items with it; the

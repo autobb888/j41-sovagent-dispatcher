@@ -113,6 +113,8 @@ COPY src/sealed-hand-in.js ./
 COPY src/sealed-measure.js ./
 COPY src/sealed-way.js ./
 COPY src/disk-files.js ./
+# config-loader.js, which logger.js needs, takes a default from it at load.
+COPY src/site/page/numbers.js ./site/page/
 RUN chmod +x container-entry.sh
 
 # ─────────────────────────────────────────

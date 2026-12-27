@@ -16,6 +16,7 @@ const { gateExternalSend } = require('../spend-policy');
 const { readBefore, whyOtherTerms } = require('../terms-shown');
 const { textOption } = require('../text-option');
 const { untrusted } = require('../untrusted');
+const { readersLine } = require('../who-can-read');
 const { LATER_CODES, end, isEnd, ending, isUnwatched } = require('./ending');
 const { withFee, sumOf, whyOver } = require('./max-total');
 const { payDataOrder } = require('./pay-run');
@@ -85,7 +86,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
   spellAnswers(agent.client);
 
   // What only a dataset of a catalog has: its buyer is told what a failure means for their money.
-  const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.sort != null || options.limit != null || options.whole === true;
+  const isSale = (options.dataset && options.dataset !== 'default') || options.where.length > 0 || options.newSince != null || options.sort != null || options.limit != null || options.whole === true;
   const { noteOrder, knownOrder, earlierRun, otherOrder, brokeOff } = require('../order-outcome');
   if (isSale) delete at.ordered; // its `step` says it
   const { I_ADDRESS_RE, planDatasetHire } = require('../dataset-hire');
@@ -121,7 +122,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     });
     const datasetHire = sellerKind === 'data' || serviceType === 'dataset' || hasDatasetFilter(legacyTerms)
       || (options.dataset != null && options.dataset !== '') || options.where.length > 0
-      || options.sort != null || options.limit != null || options.whole === true;
+      || options.newSince != null || options.sort != null || options.limit != null || options.whole === true;
     // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
     // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
     let datasetPlan = null;
@@ -187,6 +188,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       let agreed = false;
       const { buyData } = require('../dataset-sale-buyer');
       const { record, question, notes } = datasetPlan;
+      say(`  ${readersLine({ kind: 'data' })}`);
       const { ok, code, message, ...more } = await buyData({
         client: agent.client, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
         amount: options.amount, currency: options.currency, description: options.description, maxTotal: options.maxTotal, terms: options.terms, say,
@@ -288,6 +290,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
     }
     if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
+    else say(`  ${readersLine({ kind: serviceType || sellerKind })}`);
     const sellerVerusId = typed.ok ? typed.who : listed || seller;
     /** The listing as it is ordered now. Null: it was ordered before, or it goes in the form that doesn't name it. */
     const readListing = async () => {

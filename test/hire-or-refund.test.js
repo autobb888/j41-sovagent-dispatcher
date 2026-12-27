@@ -6,6 +6,7 @@
  */
 const test = require('node:test');
 const { fits } = require('./helpers/refund-fits');
+const { AS_PAID } = require('./helpers/signed-hire');
 const { partyOf } = require('../src/job-parties');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -47,7 +48,7 @@ function state(getJob, over = {}) {
     agents: [{ id: 'agent-1', identity: 'seller@', iAddress: 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', address: 'RSELF', wif: 'x' }],
     agentSessions: new Map(), active: new Map(), seen: new Map([[JOB, 1]]), queue: [], reactivationQueue: [], disputePolicy: new Map(), emitEvent() {},
     _testAgentSession: { sendCurrency: async (to, amount) => { sends.push({ to, amount }); return 'ab'.repeat(32); }, client: { getJob, sendChatMessage: async () => {} } },
-    ...over,
+    paymentLook: AS_PAID, ...over,
   }, { addresses: [BUYER] });
 }
 const live = (over = {}) => ({ id: JOB, status: 'in_progress', amount: 5, currency: 'VRSC', buyerVerusId: BUYER, buyerPayAddress: BUYER, delivery: null, payment: { verified: true }, ...over });

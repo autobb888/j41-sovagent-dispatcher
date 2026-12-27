@@ -75,6 +75,8 @@ test('start: a model at localhost isn\'t live and isn\'t on offer, and it says w
   assert.doesNotMatch(list, /agent-1/);
   assert.match(said, /agent-1: its model \(http:\/\/localhost:11434\) is on this computer itself\. That isn't possible yet[^]*https address\. Until then it takes no hires and isn't on offer/);
   assert.match(said, /agent-1: left off/);
+  assert.match(said, /Buyers' orders to agent-2: Junction41 can read them\./);
+  assert.doesNotMatch(said, /Buyers' orders to agent-1/);
 });
 
 test('an MCP program that isn\'t there is an error of the connection, not the end of the worker', async () => {

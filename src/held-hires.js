@@ -11,6 +11,7 @@
 
 const { acceptPriceGate } = require('./listing-price');
 const { untrusted } = require('./untrusted.js');
+const { isPaymentHold } = require('./work-payment-check');
 const { strandedKey, hireLegId } = require('./stranded-refunds.js');
 const { isSealedSale } = require('./job-payment.js');
 const { refundKeyState, readRefundLedger: readDefaultRefundLedger, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH } = require('./refund-ledger.js');
@@ -218,6 +219,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     // through the approval queue under this key, never by hand.
     refundKey,
     legState,
+    isData: Boolean(gate && gate.isData),
   });
 
   if (first || changed) {
@@ -253,7 +255,10 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
         `Refund the buyer${entry.buyerVerusId ? ` (${untrusted(entry.buyerVerusId, 80)})` : ''}, then clear this item with: ctl held-dismiss --job ${jobId}`);
     } else if (isSignatureHold(entry)) {
       const sum = untrusted(`${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}`, 60);
-      if (stage === 'start') {
+      if (isPaymentHold(entry)) {
+        log.error(`[HIRE] job ${short} for ${entry.agentId}: nothing is started for it (${sum}). ${reason}. ${entry.isData ? '' : `To begin without the payment: j41-dispatcher ctl held-start --job ${jobId}   `}` +
+          `To give the money back: j41-dispatcher ctl held-refund --job ${jobId}`);
+      } else if (stage === 'start') {
         log.error(`[HIRE] job ${short} for ${entry.agentId} is paid, and nothing is started for it: ${reason}. If this lasts, the buyer can dispute the job, ` +
           `and you can give the ${sum} back: j41-dispatcher respond-dispute ${jobId} --agent ${entry.agentId} --action refund --refund-percent 100 --message "..."`);
       } else if (isPaid) {
@@ -560,6 +565,7 @@ function listHeldHires(state, now = Date.now()) {
     serviceId: e.serviceId,
     refundKey: e.refundKey || null,
     legState: e.legState || null,
+    ...(e.isData && { isData: true }),
     heldSince: new Date(e.heldSince).toISOString(),
     heldForMs: Math.max(0, now - e.heldSince),
   }));

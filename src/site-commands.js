@@ -11,6 +11,7 @@ const { modelOf, lacksModel } = require('./model-check');
 const { findOne, readOnChainServices } = require('./onchain-listing');
 const { frameIn } = require('./site/present');
 const { SOUL_IS_READ, changeSites, checkSite, originOf, readSites } = require('./site/sites');
+const { writingLine } = require('./who-can-read');
 
 const refuse = (message, code = 'SITE_REFUSED') => Object.assign(new Error(message), { code });
 const HAS_SOVGUARD = 'This listing has SovGuard on. A chat on a website comes for it when the frame can say so before the first question.';
@@ -79,7 +80,7 @@ async function addSite({ sovagent, listing, options, client, config, settings, s
   if (!row) throw refuse(`Junction41 doesn't list "${place.listing}" yet. It does once your VerusID with it is in a block.`);
 
   say(`The chat of ${sovagent}, "${printableText(its.name, 100)}", on ${origin}:`);
-  say(`  Questions go to this computer at ${chatOrigin}, and to the company of your AI model. Junction41 doesn't read them.`);
+  say(`  Questions go to this computer at ${chatOrigin}, and to the company of your AI model. ${writingLine('site-chat')}`);
   const carrier = carrierOf(chatOrigin);
   if (carrier) say(`  ${readsAlong(carrier)}`);
   say(`  ${SOUL_IS_READ}${place.folder ? ` The same holds for every text in ${place.folder}.` : ''}`);

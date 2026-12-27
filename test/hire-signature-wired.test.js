@@ -1,7 +1,7 @@
 'use strict';
 /**
- * The check of a hire's signature (src/hire-signature.js) where hires are taken and started: the real handlers of cli.js, a
- * buyer with a key of their own, and what a Verus node and Junction41 say of it. A worker is
+ * The check of a hire's signature (src/hire-signature.js), and of its payment (src/work-payment-check.js), where hires are taken and
+ * started: the real handlers of cli.js, a buyer with a key of their own, and what a Verus node and Junction41 say of it. A worker is
  * a program that never runs: here it counts whether one is started, and with which task.
  */
 const test = require('node:test');
@@ -51,6 +51,7 @@ const { partyOf } = require('../src/job-parties');
 const { lineHashOf } = require('../src/job-parties');
 const { noteOlderBuyer } = require('../src/refund-payee');
 const { listHeldHires } = require('../src/held-hires');
+const { handleCommand } = require('../src/control');
 const { clearJobTimeout } = require('../src/job-lifetime');
 const { readSession } = require('../src/session-allowance');
 const { keyOf } = require('./helpers/key-of');
@@ -419,4 +420,121 @@ test('the notice that data is there is sent only for a hire that its buyer signe
   const [good, bad] = [world(t, data), world(t, { ...data, amount: 1 })];
   for (const w of [good, bad]) await ways['the poll'](w);
   assert.deepEqual([good.delivered, bad.delivered, bad.held().code], [[good.id], [], 'HIRE_NOT_AS_SIGNED'], good.said.join('\n'));
+});
+
+// ── before it begins, the Verus node is asked for its payment too ──
+
+/** The hire is paid by Junction41's word. The node has the transaction once `w.isThere` says so, and `w.nodeAway` is thrown. */
+function paidWorld(t, change = {}) {
+  const w = world(t, { ...paid, amount: 3, order: { amount: 3 }, ...change });
+  const start = Date.now();
+  t.mock.method(Date, 'now', () => start + (w.minutes ?? 0) * 60_000);
+  w.chain.node.getTransaction = async (txid) => {
+    if (w.nodeAway) throw new Error('away');
+    return w.isThere ? { txid, confirmations: 1, blockhash: 'ab', blocktime: Math.floor(start / 1000), vin: [{ addresses: [buyer.address] }],
+      vout: [{ valueSat: Math.round((w.pays ?? w.job.amount) * 1e8), scriptPubKey: { addresses: [SELLER], hex: `76a914${'0'.repeat(40)}88ac` } }] } : null;
+  };
+  w.word = (action) => handleCommand({ action, jobId: w.id }, w.state, { settleHeldPayment: (id, way) => cli.settleHeldPayment(w.state, id, way) }, start);
+  return w;
+}
+
+for (const [name, start] of Object.entries(startWays)) {
+  test(`${name}: a hire whose payment the node doesn't show isn't started. After 10 minutes the owner sees it, and once the payment is there it begins`, async (t) => {
+    const w = paidWorld(t);
+    await start(w);
+    assert.deepEqual([w.started(), w.held()], [[], undefined], w.said.join('\n'));
+    w.isUnlisted = false;
+    w.minutes = 11;
+    await ways['the poll'](w);
+    assert.deepEqual([w.started(), w.held().code, w.held().stage], [[], 'HIRE_PAYMENT_NOT_THERE', 'start'], w.said.join('\n'));
+    const [line, ...more] = w.lines(/\[HIRE\]/);
+    assert.deepEqual(more, []);
+    assert.match(line, /nothing is started for it \(3 VRSCTEST\)\. .*ctl held-start --job .*ctl held-refund --job /);
+    w.isThere = true;
+    await ways['the poll'](w);
+    assert.deepEqual([w.started().length, w.held()], [1, undefined], w.said.join('\n'));
+  });
+}
+
+test('the node doesn\'t answer: a hire below 2 begins, one from 2 on is held at once', async (t) => {
+  for (const [amount, code] of [[1.99, undefined], [2, 'HIRE_PAYMENT_UNCHECKED']]) {
+    const w = paidWorld(t, { amount, order: { amount } });
+    w.state.capabilities.get('agent-1').services[0].price = amount;
+    w.nodeAway = true;
+    await ways['the poll'](w);
+    assert.deepEqual([w.started().length, w.held()?.code], [code ? 0 : 1, code], w.said.join('\n'));
+  }
+});
+
+test('data isn\'t handed over before the node shows its payment in a block, whatever it costs, and not at the owner\'s word either', async (t) => {
+  const w = paidWorld(t, { kind: 'data', serviceType: 'dataset', amount: 0.5, order: { amount: 0.5 } });
+  w.nodeAway = true;
+  await ways['the poll'](w);
+  assert.deepEqual([w.delivered, w.held().code], [[], 'HIRE_PAYMENT_UNCHECKED'], w.said.join('\n'));
+  assert.match((await w.word('held-start')).error, /data can't be taken back/);
+  Object.assign(w, { nodeAway: false, isThere: true, minutes: 1 });
+  await ways['the poll'](w);
+  assert.deepEqual([w.delivered, w.held()], [[w.id], undefined]);
+});
+
+test('a rental, and the window for a model, begin only with a payment that the node shows', async (t) => {
+  const rental = paidWorld(t, { serviceType: 'gpu-rental', status: 'in_progress' });
+  const rented = [];
+  rental.state._testStartRentalJob = async ({ job }) => { rented.push(job.id); };
+  rental.state._testAgentSession.client.getService = async () => ({ id: 'svc-1', price: 3, turnaround: '1 hour' });
+  rental.state.outboundSshV1 = true;
+  const rent = () => cli.startRentalJobWired(rental.state, structuredClone(rental.job), rental.agentInfo);
+  await rent();
+  assert.deepEqual(rented, []);
+  rental.isThere = true;
+  await rent();
+  assert.deepEqual(rented, [rental.id], rental.said.join('\n'));
+
+  const model = paidWorld(t, { serviceType: 'api-endpoint', status: 'in_progress' });
+  await ways['the poll'](model);
+  assert.equal(readSession('agent-1', model.id), null);
+  model.isThere = true;
+  model.state.seen.clear();
+  await ways['the poll'](model);
+  assert.ok(readSession('agent-1', model.id), model.said.join('\n'));
+});
+
+test('what the hire cost when it was ordered has to be paid, whatever Junction41 says that it costs now', async (t) => {
+  const more = paidWorld(t);
+  Object.assign(more, { isThere: true, pays: 3 });
+  more.job.amount = 4.5; // more was asked for and paid since
+  await ways['the poll'](more);
+  assert.equal(more.started().length, 1, more.said.join('\n'));
+  const less = paidWorld(t);
+  Object.assign(less, { isThere: true, pays: 0.5 });
+  less.job.amount = 0.5;
+  await ways['the poll'](less);
+  assert.deepEqual(less.started(), [], less.said.join('\n'));
+});
+
+test('the owner\'s word: it begins without the payment, also after a restart; or its refund waits, and nothing begins until they refuse that', async (t) => {
+  const w = paidWorld(t);
+  assert.match((await w.word('held-start')).error, /isn't held because of its payment/);
+  await ways['the poll'](w);
+  w.minutes = 11;
+  await ways['the poll'](w);
+  assert.deepEqual(await w.word('held-start'), { ok: true, jobId: w.id, way: 'start' });
+  assert.equal(w.held(), undefined);
+  w.state = w.boot();
+  await ways['the poll'](w);
+  assert.equal(w.started().length, 1, w.said.join('\n'));
+
+  const back = paidWorld(t);
+  await ways['the poll'](back);
+  back.minutes = 11;
+  await ways['the poll'](back);
+  assert.deepEqual(await back.word('held-refund'), { ok: true, jobId: back.id, way: 'refund' });
+  const refund = cli.loadPendingRefunds()[back.id];
+  assert.deepEqual([refund.status, refund.refundAmount, refund.buyerAddress], ['pending_approval', 3, BUYER]);
+  back.isThere = true;
+  await ways['the poll'](back);
+  assert.deepEqual([back.started(), back.held()], [[], undefined], 'it stands in the list of refunds, and nowhere else');
+  cli.updatePendingRefunds((m) => { m[back.id].status = 'rejected'; });
+  await ways['the poll'](back);
+  assert.equal(back.started().length, 1, back.said.join('\n'));
 });

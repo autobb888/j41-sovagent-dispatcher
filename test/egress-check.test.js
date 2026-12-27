@@ -48,11 +48,11 @@ test('the network is read from docker, and nothing else gets into the command', 
   assert.equal(subnetOf(() => { throw new Error('no docker'); }, '172.18.0.1'), '172.18.0.1/16');
 });
 
-test('start asks once the proxy listens, only for jobs that go through it, and refuses when it is blocked', () => {
+test('start asks once the proxy listens, only for jobs that go through it and where a sovagent sells something, and refuses when it is blocked', () => {
   const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   const listening = cli.indexOf('[egress] proxy listening on');
   const part = cli.slice(listening, cli.indexOf('// ── Load on-chain capabilities', listening));
-  assert.match(part, /RUNTIME === 'docker' && getDispatcherNetworkMode\(\) !== 'bridge'/);
+  assert.match(part, /RUNTIME === 'docker' && !buysOnly && getDispatcherNetworkMode\(\) !== 'bridge'/);
   assert.match(part, /await checkContainerEgress\(\{ image: JOB_IMAGE, gateway: state\.gatewayIp, port: EGRESS_PROXY_PORT \}\)/);
   assert.match(part, /state === 'blocked'[\s\S]*if \(!state\._devUnsafe\) process\.exit\(1\)/);
 });

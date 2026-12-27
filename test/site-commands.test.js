@@ -72,7 +72,7 @@ test('add: who can read is said before the yes; then it is on, was opened once, 
   assert.equal(wrong, null);
   assert.deepEqual([asked, opened], [['Turn it on?'], ['https://home.example/j41/site/site0001/chat']]);
   const yes = said.findIndex((line) => line.startsWith('✅'));
-  for (const words of ['Questions go to this computer at https://home.example', SOUL_IS_READ, `The same holds for every text in ${TEXTS}`]) assert.ok(said.slice(0, yes).join('\n').includes(words), words);
+  for (const words of ['Questions go to this computer at https://home.example', 'Who reads it: Junction41 can\'t read this chat.', SOUL_IS_READ, `The same holds for every text in ${TEXTS}`]) assert.ok(said.slice(0, yes).join('\n').includes(words), words);
   assert.ok(text.endsWith(`Paste this line into your website, where the button should be:\n\n${LINE('site0001')}\n`));
   assert.deepEqual(kept(), { site0001: { state: 'on', agent: 'pippin', listing: LISTING, origin: 'https://shop.example', folder: TEXTS, pages: 'https://shop.example/help', free: 3, freeAll: 50, frame: 'https://frame.example' } });
   assert.deepEqual([...j41.places.values()].map(({ serviceId, chatOrigin }) => [serviceId, chatOrigin]), [['row-0', 'https://home.example']]);

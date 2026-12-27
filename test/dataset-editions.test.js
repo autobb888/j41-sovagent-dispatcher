@@ -347,6 +347,62 @@ test('a number that was only previewed may still change, and is dated the day it
   assert.equal(readEdition(agentDir, 'apples', 1).sha256, sha256('{"n":2}\n'));
 });
 
+const SEEN = { name: 'observed_at', type: 'number' };
+const FROM = { name: 'source_url', type: 'string' };
+const NOON_S = Date.parse(`${DAY}T12:00:00Z`) / 1000;
+
+test('source_url and observed_at are looked at in a new edition, and the first wrong line is named', async (t) => {
+  const agentDir = agent(t);
+  const good = `{"source_url":"https://example.com/a","observed_at":${NOON_S}}`;
+  const wrong = async (rows, over, name = 'a.jsonl') => {
+    const e = await refusal(build(agentDir, put(agentDir, name, rows), { fields: [SEEN, FROM], ...over }));
+    assert.equal(e.code, 'DATASET_FIELD_WRONG');
+    assert.equal(readEdition(agentDir, 'apples', 1), null, 'no copy is left of it');
+    return e.message;
+  };
+  assert.match(await wrong(`${good}\n\n{"observed_at":"2026-12-16"}\n{"observed_at":"x"}\n`), /"apples": in line 3 of .*a\.jsonl the observed_at is no whole number of seconds since 1970\. .*Nothing was published/);
+  assert.match(await wrong(`${good}\n{"observed_at":${NOON_S * 1000}}\n`), /in line 2 .*observed_at lies ahead of today.*not in milliseconds/);
+  assert.match(await wrong(`{"source_url":"example.com"}\n`), /in line 1 .*source_url is no address on the web/);
+  assert.match(await wrong(`[${good},{"source_url":7}]`, {}, 'a.json'), /in item 2 /);
+  const m = await build(agentDir, put(agentDir, 'a.jsonl', `${good}\n{"n":1}\n{"source_url":null,"observed_at":null}\n`), { fields: [SEEN, FROM] });
+  assert.equal(m.rows, 3, 'a row may leave them out');
+});
+
+test('a column that is only called the same is a column like any other, and so is one that isn\'t named in `fields`', async (t) => {
+  const agentDir = agent(t);
+  const source = put(agentDir, 'a.jsonl', '{"observed_at":"last Tuesday","source_url":"the library"}\n');
+  const m = await build(agentDir, source, { fields: [{ name: 'observed_at', type: 'string' }, { name: 'source_url', type: 'enum', values: ['the library'] }] });
+  assert.equal(m.rows, 1);
+  assert.equal((await build(agentDir, source, { id: 'pears', fields: FIELDS })).rows, 1);
+});
+
+test('an edition that is published stays for sale as it is, also when its copy is made again; the next one is looked at', async (t) => {
+  const agentDir = agent(t);
+  const fields = [SEEN];
+  const source = put(agentDir, 'a.jsonl', '{"observed_at":"last Tuesday"}\n');
+  // As a version that didn't look published it.
+  const old = await build(agentDir, source, { fields: [] });
+  const meta = path.join(old.dir, 'meta.json');
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(fs.readFileSync(meta, 'utf8')), fields }));
+  publish(agentDir, readEdition(agentDir, 'apples', 1));
+  assert.equal((await build(agentDir, source, { fields })).rows, 1);
+  fs.rmSync(old.dir, { recursive: true });
+  assert.equal((await build(agentDir, source, { fields })).sha256, old.sha256);
+  assert.equal((await refusal(build(agentDir, source, { fields, edition: 2 }))).code, 'DATASET_FIELD_WRONG');
+});
+
+test('a preview that didn\'t look at them yet doesn\'t count for a publish that has to', async (t) => {
+  const agentDir = agent(t);
+  const source = put(agentDir, 'a.jsonl', '{"observed_at":"last Tuesday"}\n');
+  await build(agentDir, source, { fields: [] });
+  assert.equal((await refusal(build(agentDir, source, { fields: [SEEN] }))).code, 'DATASET_FIELD_WRONG');
+  const right = put(agentDir, 'b.jsonl', `{"observed_at":${NOON_S}}\n`);
+  const first = await build(agentDir, right, { fields: [SEEN] });
+  assert.deepEqual(first.checked, ['observed_at']);
+  const { ino } = fs.statSync(first.rowsFile);
+  assert.equal(fs.statSync((await build(agentDir, right, { fields: [SEEN] })).rowsFile).ino, ino, 'one that was looked at isn\'t copied again');
+});
+
 test('a file that changes while it is read is refused', async (t) => {
   const agentDir = agent(t);
   const source = put(agentDir, 'a.jsonl', '{"n":1}\n'.repeat(50000));

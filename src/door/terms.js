@@ -7,7 +7,7 @@ const offers = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { printableText } = require('../hire');
 const { door: { terms: WORDS }, editionId, hoursInWords, lastRefundHours, silent, timesInWords } = require('../junction41-rules');
 const { offerIn } = require('../order-facts');
-const { readersOf } = require('../sealed-hires/show');
+const { readersOf } = require('../who-can-read');
 
 const SAID_MAX = 500;
 

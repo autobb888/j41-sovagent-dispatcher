@@ -99,16 +99,20 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
   });
   const running = {
     agentIds: () => ['agent-1'],
-    held: () => [{ jobId: jobNo(30), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', reason: 'the price differs' }, { jobId: jobNo(31), agentId: 'agent-1', paid: false, reason: 'the price differs' }],
+    held: () => [{ jobId: jobNo(30), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', reason: 'the price differs' }, { jobId: jobNo(31), agentId: 'agent-1', paid: false, reason: 'the price differs' },
+      { jobId: jobNo(32), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_NOT_THERE', reason: 'the node doesn\'t show it' }, { jobId: jobNo(33), agentId: 'agent-1', paid: true, code: 'HIRE_PAYMENT_UNCHECKED', isData: true, reason: 'no answer' }],
     disputes: async () => ({ items: [{ jobId: jobNo(40), agentId: 'agent-1', until: '2026-12-26T18:00:00.000Z' }], notAsked: [{ what: 'the disputes of agent-2', why: 'it is away' }] }),
   };
   const { items, notAsked } = await createLists({ dir: f.dir, running, now: () => NOW }).attention();
   assert.deepEqual(notAsked, [{ what: 'the disputes of agent-2', why: 'it is away' }]);
   const abouts = items.map((i) => i.about);
   assert.deepEqual(abouts.slice(-4), ['dispute', 'purchase', 'fee_wallet', 'hire'], JSON.stringify(items.map((i) => [i.key, i.until, i.since])));
-  assert.deepEqual(items.slice(0, -4).reduce((n, i) => ({ ...n, [i.about]: (n[i.about] ?? 0) + 1 }), {}), { data: 1, refund: 6, purchase: 2, hire: 1 });
+  assert.deepEqual(items.slice(0, -4).reduce((n, i) => ({ ...n, [i.about]: (n[i.about] ?? 0) + 1 }), {}), { data: 1, refund: 6, purchase: 2, hire: 3 });
   for (const i of items) assert.deepEqual(Object.keys(i).sort(), ['about', 'agentId', 'amount', 'currency', 'do', 'id', 'key', 'since', 'text', 'until']);
   assert.ok(!items.some((i) => [jobNo(5), jobNo(9)].includes(i.id)), 'what goes on by itself needs nobody');
+  const [unseen, data] = [32, 33].map((no) => items.find((i) => i.id === jobNo(no)));
+  assert.deepEqual([unseen.text, unseen.do], [`Nothing is begun for this hire: the node doesn't show it. To give the money back: j41-dispatcher ctl held-refund --job ${jobNo(32)}`, `j41-dispatcher ctl held-start --job ${jobNo(32)}`]);
+  assert.equal(data.do, `j41-dispatcher ctl held-refund --job ${jobNo(33)}`, 'data is never handed over at a word');
   const { until, amount, do: next } = items.find((i) => i.about === 'data');
   assert.deepEqual([until, amount, next], ['2026-12-31T10:00:00.000Z', '0.525', `j41-dispatcher data-open agent-1 ${jobNo(20)}`]);
 

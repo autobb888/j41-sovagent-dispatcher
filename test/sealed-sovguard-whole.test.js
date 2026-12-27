@@ -203,7 +203,7 @@ test('Junction41\'s on both sides, by a yes in each one\'s listing: it is said o
   const x = await scene(t, { choice: OURS, ours: g, toml: '[sovguard]\non_down = "hold"\n', listing: { ...LISTING, sovguard: true } });
   x.lists([{ ...LISTING, sovguard: true }]);
   const ordered = await x.run(['hire', 'one', x.SELLER, '--service', 'svc-1', '--amount', '1', '--currency', 'VRSCTEST', '--description', 'Not this one.'], { typed: 'y\n' });
-  assert.match(ordered.stdout, /Junction41's SovGuard reads what comes in to both sides\.[^]*SovGuard is on for what sellers send you[^]*because your listing says yes[^]*can read it then[^]*sovguard off --buying/, ordered.stderr);
+  assert.match(ordered.stdout, /Junction41's SovGuard reads what comes in to both\.[^]*SovGuard is on for what sellers send you[^]*because your listing says yes[^]*can read it then[^]*sovguard off --buying/, ordered.stderr);
   x.block();
   const h = await hired(x, 'Translate MARKER-ORDER.');
   assert.deepEqual(h.hired.sovguard, { toBuyer: 'j41', toSeller: 'j41', mine: 'j41', theirs: 'j41' });

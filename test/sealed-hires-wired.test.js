@@ -251,6 +251,36 @@ for (const [name, hear] of Object.entries({
   });
 }
 
+test('a sealed hire begins only with a payment that the node shows, and the owner has both ways out', async (t) => {
+  const [real, ahead] = [Date.now, { minutes: 0 }];
+  t.mock.method(Date, 'now', () => real() + ahead.minutes * 60_000);
+  const w = await world(t);
+  w.chain.node.getTransaction = async () => null;
+  const [one, two] = [await w.buy(), await w.buy({ text: 'And this.' })];
+  await w.poll();
+  await until(() => one.job.accepted && two.job.accepted, w.said.join('\n'));
+  for (const { job } of [one, two]) w.j41.pay(job.id);
+  await w.poll();
+  await until(() => w.said.filter((l) => /hasn't begun yet: .*doesn't show the payment/.test(l)).length === 2, w.said.join('\n'));
+  assert.deepEqual([w.starts.length, w.of(one.job).code, w.of(one.job).stage], [0, null, 'taken']);
+  ahead.minutes = 11;
+  await w.poll();
+  for (const { job } of [one, two]) await until(() => w.of(job).code === 'HIRE_PAYMENT_NOT_THERE', w.said.join('\n'));
+
+  assert.deepEqual(await cli.settleHeldPayment(w.state, one.job.id, 'start'), { ok: true, jobId: one.job.id, way: 'start' });
+  assert.deepEqual(await cli.settleHeldPayment(w.state, two.job.id, 'refund'), { ok: true, jobId: two.job.id, way: 'refund' });
+  const refund = cli.loadPendingRefunds()[two.job.id];
+  assert.deepEqual([refund.status, refund.refundAmount, refund.buyerAddress], ['pending_approval', 1, BUYER]);
+  ahead.minutes = 12;
+  await w.poll();
+  await until(() => w.of(two.job).code === null && w.starts.length === 1, w.said.join('\n'));
+  assert.equal(w.starts[0].hire.jobId, one.job.id);
+  cli.updatePendingRefunds((m) => { m[two.job.id].status = 'rejected'; });
+  ahead.minutes = 13;
+  await w.poll();
+  await until(() => w.starts.length === 2, w.said.join('\n'));
+});
+
 test('an order that somebody else signed isn\'t opened or answered, and says why', async (t) => {
   const w = await world(t);
   const { job } = await w.buy({ wif: stranger.wif });

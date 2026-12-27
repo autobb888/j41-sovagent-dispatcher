@@ -130,7 +130,7 @@ const AT_A_TERMINAL = [
   [['deactivate', 'agent-1'], 'nothing was changed. Without a terminal, pass --yes.', /Cancelled\./, 0],
   [['decrypt-keys'], 'the keys stay encrypted. Without a terminal, pass --yes.', /Cancelled\. Keys remain encrypted\./, 0],
   [['respond-dispute', JOB, '--agent', 'agent-1', '--action', 'refund', '--refund-percent', '10', '--message', 'sorry'], 'nothing was submitted. Without a terminal, pass --yes.', /Cancelled\. Nothing was submitted\./, 0],
-  [['post-bounty', 'agent-1', '--title', 'T', '--description', 'D', '--amount', '5'], 'nothing was posted. Without a terminal, pass --yes.', /Cancelled — no bounty posted\./, 0],
+  [['post-bounty', 'agent-1', '--title', 'T', '--description', 'D', '--amount', '5'], 'nothing was posted. Without a terminal, pass --yes.', /Who reads it: Everybody can read this bounty, Junction41's server too\.[^]*Cancelled — no bounty posted\./, 0],
   [['wallet', 'sweep', 'agent-1'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 1],
   [['wallet', 'sweep', '--all'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 0],
   [['wallet', 'send', 'agent-1', 'agent-2', '1'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 1],
@@ -208,6 +208,7 @@ test('quickstart: the terminal closes halfway: exit code 1, and nothing was save
   const done = await run(['quickstart'], { terminal: true, typed: ['compute', 'box', 'local'] });
   assert.deepEqual([done.code, done.stderr], [0, ''], done.stdout);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).runtime, 'local');
+  assert.match(done.stdout, /Buyers' orders to compute-1: Junction41 can read them, and has the login to the computer\.\n.*j41-dispatcher privacy/);
 });
 
 test('quickstart saves the model beside its provider: the one that it offers, or the one that it asks for', async (t) => {
@@ -216,6 +217,7 @@ test('quickstart saves the model beside its provider: the one that it offers, or
   const start = ['agent', 'box', 'general-assistant'];
   const offered = await run(['quickstart'], { terminal: true, typed: [...start, 'claude-sonnet', '', 'key-1', 'local'] });
   assert.deepEqual([offered.code, llm()], [0, { provider: 'claude-sonnet', model: 'anthropic/claude-sonnet-5.6' }], offered.stdout);
+  assert.match(offered.stdout, /Buyers' orders to agent-\d+: no server of Junction41 can read them\. One that comes unsealed it can read\./);
   const asked = await run(['quickstart'], { terminal: true, typed: [...start, 'groq', '', 'a-model', 'key-2', 'local'] });
   assert.match(asked.stdout, /console\.groq\.com[^]*✗ Type the name of the model/);
   assert.deepEqual([asked.code, llm()], [0, { provider: 'groq', model: 'a-model' }], asked.stdout);
