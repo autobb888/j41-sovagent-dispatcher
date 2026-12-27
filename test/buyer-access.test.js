@@ -881,6 +881,8 @@ test('discovery maps ACCESS_NOT_API_ENDPOINT/SELLER_NOT_FOUND to 400, keys to 50
     ['ENVELOPE_NO_PUBLIC_URL', 503],
     ['ENVELOPE_UPSTREAM_URL', 503],
     ['ENVELOPE_BAD_PUBLIC_URL', 503],
+    ['ACCESS_CHECK_LATER', 503],
+    ['ACCESS_NOT_INVITED', 403],
   ];
   for (const [code, status] of cases) {
     const server = startWebhookServer(0, new Map(), async () => {}, {

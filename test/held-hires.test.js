@@ -305,7 +305,7 @@ test('a paid held hire: job.held says paid, health lists it as an operator item 
   try { await viaPoll(f); } finally { out.restore(); }
   assert.equal(f.accepted.length, 0);
   assert.equal(f.held()[0].data.paid, true);
-  assert.ok(out.lines.some(([lvl, l]) => lvl === 'error' && /HELD AND PAID/.test(l) && l.includes(`accept-job gpu-1 ${f.job.id}`)),
+  assert.ok(out.lines.some(([lvl, l]) => lvl === 'error' && /HELD AND PAID/.test(l) && l.includes(`accept-job gpu-1 ${f.job.id}`) && l.includes(`decline gpu-1 ${f.job.id}`)),
     'the operator is told the buyer has paid and how to accept');
 
   const doc = buildHealthDocument(f.state, Date.now() - 1000);

@@ -83,6 +83,7 @@ const ORDER_ENDS = {
 const HIRE_ENDS = {
   cancelled: ['hire cancelled before it was accepted: the buyer had paid', 'the hire you cancelled'],
   declined: ['order that you declined: the buyer had paid', 'the order that the seller declined'],
+  not_invited: ['order of somebody whom you hadn\'t picked, so it was declined: the buyer had paid', 'the order that the seller declined'],
   unanswered: ['order that you didn\'t answer in time: the buyer had paid', 'the order that the seller didn\'t answer in time'],
   unpaid: ['order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
   bad_data: ['order whose data wasn\'t what was sold: the buyer had paid', 'the order whose data wasn\'t what you ordered'],
@@ -99,6 +100,11 @@ const WHY = new Map([['cancelled', 'cancelled'], ['declined', 'declined'], ['una
  * Only an order for a dataset can end by anybody but its buyer. Without either: 'unknown'.
  */
 function hireEndOf(legId, job, why) {
+  const end = whoEnded(legId, job, why);
+  return end === 'declined' && job?.declined?.reason === 'invite_only' ? 'not_invited' : end;
+}
+
+function whoEnded(legId, job, why) {
   if (HIRE_LEG_RE.exec(legId)[2] && why !== 'address_revoked') return 'again';
   if (WHY.has(why)) return WHY.get(why);
   if (!job) return 'unknown';
