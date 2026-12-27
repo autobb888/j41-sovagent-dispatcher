@@ -477,6 +477,8 @@ function createDoor({
   const at = (...states) => (p) => states.includes(p.state);
   /** The seller complained, and nobody has answered it: the program's own dispute takes its place, and it isn't the program's to take back. */
   const isTheirs = (p) => p.state === 'disputed' && p.reason === 'seller_complained';
+  /** The seller offers something on the owner's own complaint. */
+  const isOwners = (p) => p.reason === 'owners_complaint';
   const step = (isAt, what, work_) => (p, ...args) => runner.inTurn(p.id, async () => {
     p = book.get(p.id);
     if (!isAt(p)) throw wrong(p, what);
@@ -499,7 +501,7 @@ function createDoor({
       if (isLikeData(p.kind)) throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
       return hire.sendBack(text);
     }),
-    dispute: step((p) => isTheirs(p) || at('working', 'needs_answer', 'delivered', 'needs_owner')(p), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : hire.dispute(text, noteComplaint(p)))),
+    dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : hire.dispute(text, noteComplaint(p)))),
     withdraw: (p) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       if (p.state !== 'disputed' || isTheirs(p)) throw wrong(p, 'taken out of a dispute');
@@ -518,6 +520,10 @@ function createDoor({
       if (!ask || isOver(p.state)) throw callError('not_found', 'The seller asks for nothing with this number');
       if (p.more) throw wrong(p, 'answered now: the last answer isn\'t carried out yet');
       if (ask.code) throw callError('wrong_state', 'This request can\'t be answered', { cause: ask.code });
+      if (ask.what === 'rework' && await withHire(p, (hire) => hire.isOwners(p.complaint))) {
+        runner.wake(p.id);
+        throw callError('wrong_state', 'The seller offers this on a complaint that wasn\'t made through this purchase, so only its owner says yes or no to it', { cause: 'not_yours' });
+      }
       if (yes) {
         const is = agreed(p, ask);
         runner.wake(p.id);
