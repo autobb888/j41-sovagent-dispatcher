@@ -201,6 +201,25 @@ test('the mark goes on the chain first and once, and sealed hires are taken once
   assert.equal(await d.service.putMark(two, async (plan) => { assert.ok(plan({ identity: d.chain.get(two.iAddress) }).vdxfAdditions); return { written: true, txid: 'cd'.repeat(32) }; }), 'cd'.repeat(32));
 });
 
+test('a sovagent that joined while its listing is on its way to the chain takes sealed hires once it is there, and not at the next hour', async (t) => {
+  const d = await dispatcher(t);
+  const codes = () => d.service.announced().map((a) => a.code);
+  const listings = d.sovagents.map((a) => d.chain.get(a.iAddress).contentmultimap);
+  const show = (is) => d.sovagents.forEach((a, i) => { d.chain.get(a.iAddress).contentmultimap = is ? listings[i] : {}; });
+  show(false);
+  d.ahead += 61 * 60_000;
+  await d.service.announce();
+  await d.service.announce(d.sovagents[0], { isListingNew: true });
+  assert.deepEqual(codes(), ['NOTHING_FOR_SALE', 'NOTHING_FOR_SALE']);
+  d.ahead += 60_000;
+  await d.service.tick();
+  assert.equal(codes()[0], 'NOTHING_FOR_SALE', 'the block isn\'t there yet');
+  show(true);
+  d.ahead += 60_000;
+  await d.service.tick();
+  assert.deepEqual(codes(), [null, 'NOTHING_FOR_SALE'], 'nobody asks every minute for one that has nothing to sell');
+});
+
 test('a paid hire that is held for long turns /health to degraded; one that isn\'t paid doesn\'t', async (t) => {
   const d = await dispatcher(t);
   const [one] = d.sovagents;

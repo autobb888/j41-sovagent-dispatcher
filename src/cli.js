@@ -16735,7 +16735,7 @@ async function joinOne(state, id) {
   state.agents.push(agentInfo);
   returnAgentToPool(state, agentInfo);
   try { await state.hearFrom?.(agentInfo); } catch (e) { await leaveGuest(state, id); throw e; } // else it would be there without its messages, and never join again
-  sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
+  sealedHiresOf(state).announce(agentInfo, { isListingNew: true }).catch((e) => console.error(`[SealedKeys] ${e.message}`));
   return agentInfo;
 }
 /** The owner of a guest hears of each hire that couldn't be done here (hosting/broken-hires.js). */
