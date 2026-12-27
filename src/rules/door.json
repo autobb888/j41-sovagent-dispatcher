@@ -54,6 +54,7 @@
   "owner_cancelled": "The owner took it back before it was paid.",
   "cancelled_elsewhere": "The order was cancelled outside of these calls.",
   "seller_complained": "The seller complained about it, and nobody has answered that yet. Your own dispute can take its place: see `next`.",
+  "owners_complaint": "The owner complained about it, and the seller offers to do the work again: see `asks`. Only the owner says yes or no to that.",
   "refund_waits": "The seller owes the money back, or some of it, and hasn't sent it yet. If it never comes, the purchase ends with this reason.",
   "refunded": "The money came back, or some of it.",
   "dispute_rejected": "The seller refused the dispute.",

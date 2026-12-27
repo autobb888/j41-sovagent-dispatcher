@@ -204,10 +204,11 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       case 'failed': return over('ended', 'failed');
       case 'attach_failed': case 'defaulted': return { state: 'disputed', reason: 'refund_waits', cause: null, asks: [], lateSince: p.lateSince ?? new Date(now()).toISOString() }; // they owe it back
       case 'disputed': {
-        const { isTheirs, action, cost, code } = is.dispute ?? {};
+        const { isTheirs, isOwners, action, cost, code } = is.dispute ?? {};
         const why = action === 'refund' && !code ? 'refund_waits' : action === 'pending' && isTheirs ? 'seller_complained' : null;
         if (action !== 'rework' || code || p.declined?.includes('rework')) return { state: 'disputed', reason: why, cause: code ?? null, asks: [] };
-        return asking([{ id: 'rework', what: 'rework', amount: text(Number(cost) || 0), currency: p.offer.currency }], 'needs_answer');
+        const asks = [{ id: 'rework', what: 'rework', amount: text(Number(cost) || 0), currency: p.offer.currency }];
+        return isOwners ? { state: 'needs_owner', reason: 'owners_complaint', cause: null, asks, held: null } : asking(asks, 'needs_answer');
       }
       default: {
         const asks = is.asks.filter((a) => !p.declined?.includes(a.id)).map(({ id, what, amount, currency, tokens, code }) => ({ id, what, amount: text(amount), currency, ...(tokens === null ? {} : { tokens }), ...(code ? { code } : {}) }));
@@ -221,6 +222,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     const hire = await hands(p);
     const is = await hire.look();
     if (is.status === 'requested') return {};
+    if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
     let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard };
     let again;
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
@@ -273,6 +275,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     if (!p.more.isAgreed) {
       const { status } = await hire.look();
       if (status === 'disputed') {
+        if (await hire.isOwners(p.complaint)) return leftOut(p); // the owner complained since, and answers it
         const cost = text(await hire.reworkCost());
         if (cost !== p.more.amount) return leftOut(p); // they changed it since
         const may = await payMore({ what: 'rework', isOnlyAsked: true, hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount: cost });

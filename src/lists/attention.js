@@ -58,6 +58,12 @@ function aboutPurchase(p, now) {
     const most = fixed(needed > satsOf(p.maxTotal) ? needed : satsOf(p.maxTotal));
     return { amount: feeOn(ask.amount), isMoney: true, text: `The seller of ${what} asks for more, and the program said yes. It needs your yes too: ${why(p)}.`, do: `j41-dispatcher purchases raise ${p.id} --max-total ${most}` };
   }
+  if (p.reason === 'owners_complaint') {
+    const cost = p.asks.find((a) => a.id === 'rework')?.amount;
+    const isFree = !(Number(cost) > 0);
+    const hire = `${p.buyerAgent} ${p.jobId}`;
+    return { amount: isFree ? null : feeOn(cost), isMoney: true, text: `You complained about ${what}, and the seller offers to do it again, ${isFree ? 'for nothing' : 'for that price'}. Your program can't answer that. No: j41-dispatcher rework-decline ${hire}`, do: `j41-dispatcher rework-accept ${hire}` };
+  }
   if (p.state === 'needs_owner') return { isMoney: true, text: `A purchase of ${what} can't go on: ${why(p)}.`, do: show };
   if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };
   if (p.lateSince && p.state === 'disputed') return { ...paid, since: p.lateSince, text: `The seller of ${what} owes you the money, and hasn't paid it back in time.` };

@@ -14,7 +14,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { createFrontDoor } = require('../src/harness-frontdoor');
-const { createIdempotency } = require('../src/harness-api');
+const { createIdempotency, harnessRoutes } = require('../src/harness-api');
 const { startControlApi } = require('../src/control-api');
 const { _resetDispatcherRateLimit } = require('../src/spend-policy');
 const { buyerWorld, TERMS, chatAnswer } = require('./helpers/buyer-world');
@@ -271,6 +271,37 @@ test('the catalog wraps the search: kind filter, the query passed on, each listi
     await s.close();
     d.fd.stop();
   }
+});
+
+test('the catalog asks once for a whole page what is noted about the sellers that came without it, and says "not known" only where Junction41 didn\'t answer', async () => {
+  const OWES = [{ kind: 'refund_open', times: 1, last: '2026-12-01', text: 'This seller owes a refund since 1 December.' }];
+  const OLD = [{ kind: 'stopped', text: 'Stopped by Junction41' }];
+  const services = [
+    listing({ id: 'brings', verusId: 'iBrings', warning: OLD }), listing({ id: 'none', verusId: 'iNone', warning: null }),
+    listing({ id: 'owes', verusId: 'iOwes' }), listing({ id: 'owes-too', verusId: 'iOwes' }), listing({ id: 'clean', verusId: 'iClean' }), listing({ id: 'silent', verusId: 'iSilent' }), listing({ id: 'nobody', verusId: null }),
+  ];
+  const datasets = [{ datasetId: 'pears', title: 'Pears', seller: 'iOwes', serviceId: null }, { datasetId: 'plums', title: 'Plums', seller: 'iBrings', serviceId: null, warning: OLD }];
+  const skill = { seller: 'iClean', datasetId: 'get-weather', title: 'Get weather', format: 'skill-md', serviceId: 'svc-skill', free: false, wholePrice: { amount: '0.5', currency: 'VRSCTEST' }, edition: { number: 2 }, bytes: 900, found: { nothing: 0, warnings: 0 } };
+  const asked = [];
+  const answers = new Map([['iOwes', OWES], ['iClean', null]]);
+  const catalog = async (warnings, kind = '') => {
+    const [{ handler }] = harnessRoutes({
+      warnings, approvals: {}, fleet: {}, idempotency: {}, purchaseOf: () => null,
+      publicClient: { getServices: async () => ({ data: services }), getDatasets: async () => ({ data: datasets }), getSkills: async () => ({ data: [skill], nextCursor: null }) },
+    });
+    const { body } = await handler({ auth: { role: 'harness', harnessId: 'h' }, url: new URL(`http://x/v1/harness/catalog?${kind}`) });
+    return body.data.map((e) => [e.datasetId ?? e.listingId, e.warning, e.warningUnknown]);
+  };
+  const warnings = { of: async (sellers) => { asked.push(sellers); return answers; } };
+  assert.deepEqual(await catalog(warnings), [
+    ['brings', OLD, undefined], ['none', null, undefined], ['owes', OWES, undefined], ['owes-too', OWES, undefined], ['clean', null, undefined], ['silent', null, true], ['nobody', null, undefined],
+    ['pears', OWES, undefined], ['plums', OLD, undefined], ['get-weather', null, undefined],
+  ]);
+  assert.deepEqual(asked.map((sellers) => [...new Set(sellers)]), [['iOwes', 'iClean', 'iSilent']], 'one question, and not about those that it knows');
+  assert.deepEqual((await catalog(null)).filter(([, , isUnknown]) => isUnknown).map(([id]) => id), ['owes', 'owes-too', 'clean', 'silent', 'pears', 'get-weather']);
+  services.splice(2);
+  await catalog(warnings, 'kind=model');
+  assert.equal(asked.length, 1, 'nothing to ask');
 });
 
 test('the catalog lists each dataset for sale as its own item (seller + datasetId); 2B Task 5: one with standing terms is available', async () => {

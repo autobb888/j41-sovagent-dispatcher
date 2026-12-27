@@ -17,6 +17,7 @@
 - **A review that a program writes waits for your yes.** It stands among your approvals, in the terminal, the dashboard and the browser, with its stars, every word of it and which program wrote it. `[door] reviews = "send"` in config.toml lets
   them go out without a question. The purchase says what became of it (`review`).
 - **What you did yourself stays as it is:** a program takes back only the dispute that it made through its own purchase, and accepts no work that you complained about or sent back in the meantime.
+  What a seller offers on a complaint of yours is yours to answer too: `attention` has it, with its price, the seller's mark and the commands for yes and no.
 - What can't be ordered within 24 hours ends, and a program can ask for 60 new purchases an hour. If the file of what was spent today can't be read, nothing is bought, and `attention` names the file.
 - Every refusal of the control server has a `code`, also where no token, another address or another path is sent.
 - Texts and files of a purchase are deleted from this computer 90 days after it ended. One that was refused keeps no text.

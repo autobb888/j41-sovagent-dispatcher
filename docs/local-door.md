@@ -136,7 +136,7 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | `GET purchases/:id/rows?offset&limit` | Data: its rows. |
 | `GET purchases/:id/messages?after` | What you and the seller wrote. |
 | `POST purchases/:id/messages` | `{messageKey, text}`: writes to the seller. The same key is one message. |
-| `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. |
+| `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. What the seller offers on a complaint that your owner made is your owner's to answer (`needs_owner`, `owners_complaint`): `wrong_state` with the cause `not_yours`. |
 | `POST purchases/:id/accept` | The work is good. Only what is delivered can be accepted: `wrong_state` where your owner complained about it, or sent it back, in the meantime. |
 | `POST purchases/:id/send-back` | `{text}`: the work isn't there yet, and this is missing. |
 | `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. If the seller complained first (`seller_complained`), yours takes the place of theirs until somebody has answered it. For data and skills also `sendKey`: see [Data](#data). |
@@ -261,6 +261,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `owner_cancelled` | The owner took it back before it was paid. |
 | `cancelled_elsewhere` | The order was cancelled outside of these calls. |
 | `seller_complained` | The seller complained about it, and nobody has answered that yet. Your own dispute can take its place: see `next`. |
+| `owners_complaint` | The owner complained about it, and the seller offers to do the work again: see `asks`. Only the owner says yes or no to that. |
 | `refund_waits` | The seller owes the money back, or some of it, and hasn't sent it yet. If it never comes, the purchase ends with this reason. |
 | `refunded` | The money came back, or some of it. |
 | `dispute_rejected` | The seller refused the dispute. |

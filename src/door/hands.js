@@ -21,6 +21,7 @@ const { readBuyerJobChat, sendBuyerJobChat } = require('../buyer-job-chat');
 const { reworkQuote } = require('../buyer-rework');
 const { runFiles } = require('../buy/files-run');
 const { chatNotes } = require('../chat-notes');
+const { isSystemRaisedDispute } = require('../dispute-sweep');
 const { mayHaveArrived } = require('../post-outcome');
 const { reviewUntil } = require('../review-window');
 const { HireError } = require('../sealed-hires/errors');
@@ -211,7 +212,12 @@ async function handsOn({ tools, of: { buyerAgent, jobId, isSealed } }) {
   // What was ordered sealed never goes on as a hire that Junction41 can read, whatever it shows.
   if (isSealed && !sealed) throw new HireError('HIRE_VIEW_DIFFERS', { field: 'the order' });
   const isComplaint = async (signature) => Boolean(signature) && (await agent.client.getDispute(jobId))?.reason_signature === signature;
-  return { keys, agent, job, isComplaint, ...(sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
+  /** Neither the one with this signature, nor the seller's, nor one that Junction41 opened by itself: the owner made it, on the website, by phone or with a command. */
+  const isOwners = async (signature) => {
+    const is = await agent.client.getDispute(jobId);
+    return is?.raised_by !== job.sellerVerusId && !isSystemRaisedDispute(is) && !(signature && is?.reason_signature === signature);
+  };
+  return { keys, agent, job, isComplaint, isOwners, ...(sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
 }
 
 module.exports = { bothRead, handsOn, noting };

@@ -37,6 +37,7 @@ const SELLERS_WORDS = {
 /** What the program can do now, as the last part of the call. */
 function nextOf(p) {
   if (isOver(p.state)) return canReview(p) ? ['review'] : [];
+  if (p.reason === 'owners_complaint') return ['messages'];
   const isPaid = p.paid.length > 0;
   const asks = p.asks.some((a) => !a.code) && !p.more ? ['answer'] : [];
   switch (p.state) {

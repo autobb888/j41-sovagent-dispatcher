@@ -121,7 +121,7 @@ test('in the catalog a skill is never work, its words are plain ones, and the re
     getSkills: async (o) => { asked.push(o); return asked.length === 1 ? { data: [card], nextCursor: 'more' } : { data: [], nextCursor: null }; },
   };
   const warning = [{ kind: 'stopped', text: 'Stopped by Junction41' }];
-  const warnings = { of: async (sellers) => new Map(sellers.map((s) => [s, warning])) };
+  const warnings = { of: async (sellers) => new Map(sellers.map((s) => [s, s === 'iSeller' ? warning : undefined])) };
   const [{ handler }] = harnessRoutes({ warnings, approvals: {}, fleet: {}, publicClient: client, idempotency: {}, purchaseOf: (e, l) => purchaseOf(e, l, { kinds: ['agent', 'data', 'skill'], coin: 'VRSCTEST' }) });
   const list = async (query = '') => (await handler({ auth: { role: 'harness', harnessId: 'h' }, url: new URL(`http://x/v1/harness/catalog?${query}`) })).body;
   const { data, next } = await list();
