@@ -30,6 +30,51 @@ test('an order: sealed for the seller, with the listing and the terms of the cha
   assert.equal(s.checked[0].since, 4000);
 });
 
+test('the order says what its terms are made of where the seller\'s program reads that. Else, or where nobody can say, it is the one of before', async (t) => {
+  const NEW = /^J41-JOB\|v:3\|.*\|Svc:translate\|Form:entry\|Terms:/;
+  const BEFORE = /^J41-JOB\|v:2\|.*\|Svc:translate\|Terms:/;
+  const s = await createBuyerScene(t);
+  const lineFor = async (reads) => { s.j41.programs.set(SELLER, reads); return (await s.orders()).hire.line; };
+  assert.match(await lineFor(['hire-1']), NEW);
+  for (const reads of [[], ['steps-1', 'hire-2'], null, 'hire-1', { 'hire-1': true }]) assert.match(await lineFor(reads), BEFORE, JSON.stringify(reads));
+  s.j41.programs.delete(SELLER);
+  for (const is of [{ status: 500, code: 'INTERNAL_ERROR' }, { status: 404, code: 'NOT_FOUND' }, { status: 200, data: null }, 'cut']) {
+    s.j41.lie.answer = ({ path: p, stage }) => (p === `/v1/agents/${SELLER}` && stage === 'before' ? is : null);
+    assert.match((await s.orders()).hire.line, BEFORE, JSON.stringify(is));
+  }
+});
+
+test('an order in a form that isn\'t taken: the code of Junction41, nothing goes in another form by itself, and nothing is left or paid', async (t) => {
+  const s = await createBuyerScene(t);
+  const lines = () => s.j41.seen.filter((x) => x.startsWith('POST /v1/jobs ')).map((x) => /J41-JOB\|(v:\d)/.exec(x)[1]);
+  const says = (status, code) => { s.j41.lie.answer = ({ path: p, stage }) => (p === '/v1/jobs' && stage === 'before' ? { status, code } : null); };
+  for (const [reads, status, code, form] of [[['hire-1'], 409, 'FORM_NOT_READ', 'v:3'], [[], 410, 'FORM_OVER', 'v:2'], [[], 409, 'SELLER_PROGRAM_TOO_OLD', 'v:2']]) {
+    const sent = lines().length;
+    s.j41.programs.set(SELLER, reads);
+    says(status, code);
+    await assert.rejects(s.orders({ requestId: 'r' }), (e) => e.code === 'HIRE_ORDER_NOT_TAKEN' && e.why === code);
+    assert.deepEqual([lines().slice(sent), s.buyer.list(), s.j41.jobs.size], [[form], [], 0], code);
+  }
+  // The seller updated in between, and the person orders again.
+  s.j41.lie.answer = null;
+  s.j41.programs.set(SELLER, ['hire-1']);
+  assert.match((await s.orders({ requestId: 'r' })).hire.line, /^J41-JOB\|v:3\|/);
+});
+
+test('an order that is on its way goes again as the same bytes, whatever the seller\'s program reads by then', async (t) => {
+  for (const [was, is, form] of [[[], ['hire-1'], 'v:2'], [['hire-1'], ['hire-1', 'steps-1'], 'v:3']]) {
+    const s = await createBuyerScene(t);
+    s.j41.programs.set(SELLER, was);
+    s.j41.lie.answer = ({ path: p, stage }) => (p === '/v1/jobs' && stage === 'before' ? 'cut' : null);
+    await assert.rejects(s.orders({ requestId: 'r' }), { code: 'HIRE_ORDER_WAITS' });
+    const [{ ref }] = s.buyer.list();
+    s.j41.programs.set(SELLER, is);
+    s.j41.lie.answer = null;
+    const { hire } = await s.orders({ requestId: 'r' });
+    assert.deepEqual([hire.ref, hire.line.slice(8, 11)], [ref, form]);
+  }
+});
+
 test('a listing that costs more on the chain than Junction41 says isn\'t ordered from', async (t) => {
   const s = await createBuyerScene(t, { services: [{ ...LISTING, price: '2' }] });
   await assert.rejects(s.orders(), { code: 'SELLER_PRICE' });

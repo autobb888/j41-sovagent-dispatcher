@@ -10,6 +10,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { READS_HIRE } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { ifThere, makeFolder, ownTmp, replace } = require('../disk-files');
 const { holdFile } = require('../file-lock');
 const { contentIn } = require('../offers');
@@ -116,6 +117,16 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
         const found = await forBuyer(() => published.listing(name));
         if (!found) throw new HireError('SELLER_LISTING');
         return found;
+      },
+      /**
+       * Does their program read an order that says what its terms are made of (`J41-JOB|v:3`)? Only Junction41 knows, and where it doesn't
+       * say so the answer is no: then they get the order of before. A wrong yes or no ends in a refusal, never in a hire on other terms.
+       */
+      async readsForm() {
+        try {
+          const { reads } = await client().getAgent(seller);
+          return Array.isArray(reads) && reads.includes(READS_HIRE);
+        } catch { return false; }
       },
     };
   };
