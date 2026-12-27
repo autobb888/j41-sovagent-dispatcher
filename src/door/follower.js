@@ -2,7 +2,7 @@
 /**
  * How the hires behind the open purchases stand: one question for each sovagent that buys, however many purchases it has, and none while
  * nothing is open. News of a hire is looked at when it comes. The question is there for what no news came of: every five minutes where
- * Junction41 tells this dispatcher of changes, and every 30 seconds where it doesn't.
+ * webhooks tell this dispatcher of changes, and every 30 seconds where none do.
  */
 const { door: { jobStatuses } } = require('../junction41-rules');
 
