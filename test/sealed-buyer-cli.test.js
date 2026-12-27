@@ -218,6 +218,17 @@ test('inspect says until when the hire runs, as long as it runs', async (t) => {
   assert.doesNotMatch((await x.run(['inspect', 'one', id], { typed: '' })).stdout, /ends:/);
 });
 
+test('inspect says once who runs the seller for its owner, and what is noted about them', async (t) => {
+  const x = await createCliScene(t);
+  const { id } = await x.hired();
+  const runBy = { host: 'iHost', hostName: 'cloud@', owner: 'iOwner', ownerName: 'ann@', warning: [{ kind: 'not_passed_on', text: 'Kept what was the owner\'s' }], ownerWarning: null };
+  x.j41.lie.view = (v) => ({ ...structuredClone(v), runBy });
+  const { stdout } = await x.run(['inspect', 'one', id], { typed: '' });
+  assert.match(stdout, /No server of Junction41 can read this hire\. cloud@ runs this sovagent for ann@ and can read everything in this hire\./);
+  assert.equal(stdout.split('Kept what was the owner\'s').length, 2, stdout);
+  assert.deepEqual((await x.run(['inspect', 'one', id])).out.runBy, runBy);
+});
+
 test('a person says yes once to a request of the seller, and that pays it', async (t) => {
   const x = await createCliScene(t);
   const { id, job } = await x.hired();

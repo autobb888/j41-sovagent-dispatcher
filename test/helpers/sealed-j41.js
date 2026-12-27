@@ -91,7 +91,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const view = (job, isWhole, by) => {
     const { line } = job;
     const is = {
-      id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, description: '', createdAt: job.at,
+      id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, ...(job.runBy && { runBy: job.runBy }), description: '', createdAt: job.at,
       reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
       ...(line && {
         serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),

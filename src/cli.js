@@ -6012,8 +6012,8 @@ program
         return;
       }
       if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
-      if (!state) console.log(`  Who reads it: ${snap.readers.join('. ')}.`); // else said above, by the hire's own signed line
-      for (const line of runnerLines(snap.runBy)) console.log(`  ${line}`);
+      // Of a sealed hire that opens here both are said above, by its own signed line.
+      if (!state) for (const line of [`Who reads it: ${snap.readers.join('. ')}.`, ...runnerLines(snap.runBy)]) console.log(`  ${line}`);
       console.log(`  status: ${untrusted(snap.status, 60)}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
       if (snap.disputeFrom !== undefined && !state) console.log(`  ${promisedLine(snap.disputeFrom, { complain: complainWith(agentId, snap.jobId) })}`);
@@ -16713,7 +16713,7 @@ async function joinOne(state, id) {
   state.agents.push(agentInfo);
   returnAgentToPool(state, agentInfo);
   try { await state.hearFrom?.(agentInfo); } catch (e) { await leaveGuest(state, id); throw e; } // else it would be there without its messages, and never join again
-  sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
+  sealedHiresOf(state).announce(agentInfo, { isListingNew: true }).catch((e) => console.error(`[SealedKeys] ${e.message}`));
   return agentInfo;
 }
 /** The owner of a guest hears of each hire that couldn't be done here (hosting/broken-hires.js). */

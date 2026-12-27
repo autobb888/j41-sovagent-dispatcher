@@ -202,6 +202,20 @@ test('sales: the page that is printed has the rows of the data, a sovagent that 
   assert.deepEqual((await ask('sales', {}, { dir: f.dir, call: async () => { throw Object.assign(new Error('404: no'), { status: 404 }); } })).notAsked[0].why, 'the dispatcher that runs is an older version: start it again');
 });
 
+test('attention: a complaint about a sovagent of somebody else asks its host only for what the host can say', async (t) => {
+  const f = folder(t);
+  f.put('agents/letters/agent-config.json', { guest: { owner: 'iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id', agreement: '00000000-0000-4000-8000-000000000001' } });
+  f.put('agents/agent-1/agent-config.json', {});
+  const running = { agentIds: () => ['agent-1', 'letters'], held: () => [], disputes: async () => ({ items: ['agent-1', 'letters'].map((agentId, i) => ({ jobId: jobNo(40 + i), agentId })), notAsked: [] }) };
+  const { items: [own, guest] } = await createLists({ dir: f.dir, running, now: () => NOW }).attention();
+  assert.match(own.do, /--action refund\|rework\|rejected --message/);
+  assert.match(guest.do, /--agent letters --action rework\|rejected --message/);
+  assert.match(guest.text, /Only its owner can give money back, and sees this at Junction41\./);
+  running.disputes = async () => ({ items: [{ jobId: jobNo(41), agentId: 'letters', is: 'late' }], notAsked: [] });
+  const { items: [late] } = await createLists({ dir: f.dir, running, now: () => NOW }).attention();
+  assert.match(late.text, /until you deliver it or its owner pays it back\./);
+});
+
 test('disputes: those that wait for this seller, asked once a minute, and one sovagent that is away hides no other', async () => {
   let now = NOW;
   const asked = [];

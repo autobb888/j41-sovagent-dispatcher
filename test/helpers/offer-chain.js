@@ -88,6 +88,7 @@ function offerChain(content, key, { height = 100, rows = [], kind = 'agent', coi
         return { txid };
       },
       refreshAgent: async () => ({}),
+      getMyJobs: async () => ({ data: [] }),
     },
   };
   return chain;
