@@ -24,8 +24,8 @@ const { buyerView } = require('../src/harness-owner');
 const { E } = require('./helpers/j41-rules');
 const { wired, wiredActive } = require('./helpers/wired-buyer');
 
-// A test that hangs fails by itself, not the whole file.
-const test = (name, fn) => nodeTest(name, { timeout: 15_000 }, fn);
+// A test that hangs fails by itself, not the whole file. The first one takes a second of computing, which is 13 on a computer that does twelve things at once.
+const test = (name, fn) => nodeTest(name, { timeout: 60_000 }, fn);
 const TXID = () => crypto.randomBytes(32).toString('hex');
 const OFF = { approvals: { forContract: () => null }, autoTopUp: { status: () => null } };
 const tick = () => new Promise((r) => setTimeout(r, 5));
