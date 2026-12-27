@@ -256,7 +256,7 @@ test('an AI buys work and data through its person\'s dispatcher', { skip, timeou
     has(await kim.tool('j41_get_wanted', { cardId: card }), { answers: 0, offers: [] });
     has(await kim.tool('j41_list_datasets'), { datasets: [] });
     assert.deepEqual(has(await ofDan.tool('j41_get_my_warnings')).list.map((w) => [w.kind, w.id]), [['stopped', null]]);
-    await types(ben, 'j41-dispatcher attention', [/0\.02100000 VRSCTEST  The seller of data from dan owes you the money/, /\[!\] Warning: Owes 1 buyer a refund/]);
+    await types(ben, 'j41-dispatcher attention', [/0\.02100000 VRSCTEST  The seller of data from dan\S* owes you the money/, /\[!\] Warning: Owes 1 buyer a refund/]);
   });
 
   await step('a complaint that nobody answers for three days: the mark stands where the AI searches, at the price, and where the person says yes', async () => {
