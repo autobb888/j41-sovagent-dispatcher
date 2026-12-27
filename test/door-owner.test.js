@@ -194,6 +194,26 @@ test('what is noted about a seller stands in every answer as it is now, for the 
   assert.deepEqual(asked, [x.SELLER], 'one question for all of it');
 });
 
+test('a price says the same about a seller as the purchase, also where the listing says nothing of it, or something else', async (t) => {
+  const x = await createDoorScene(t, { rules: [], takesOrders: false });
+  const now = [{ kind: 'made_up', text: 'Junction41 stopped this account.' }];
+  const answers = (noted) => ({ at }) => (at === 'GET /v1/warnings' ? { status: 200, data: noted } : undefined);
+  x.front = answers([]);
+  await x.open();
+  const said = async (n) => {
+    const price = await x.does('POST /v1/harness/purchases/price', x.wish(`p${n}`));
+    const p = await x.does('POST /v1/harness/purchases', x.wish(`o${n}`));
+    return [price, p].map(({ warning, warningUnknown }) => [warning, warningUnknown]);
+  };
+  assert.deepEqual(await said(1), [[null, undefined], [null, undefined]], 'Junction41 was asked, and nothing is noted');
+  x.listing = { warning: [{ kind: 'refund_open', text: 'It owes a refund.' }] };
+  assert.deepEqual(await said(2), [[null, undefined], [null, undefined]], 'it has gone since the listing was read');
+  const y = await createDoorScene(t, { rules: [], takesOrders: false });
+  y.front = answers([{ account: y.SELLER, warning: now }]);
+  await y.open();
+  assert.deepEqual((await y.does('POST /v1/harness/purchases/price', y.wish('a'))).warning, now);
+});
+
 test('where Junction41 doesn\'t say whether anything is noted about a seller, the program and the owner read just that, and it stops nothing', async (t) => {
   const x = await createDoorScene(t, { rules: [], takesOrders: false });
   x.front = ({ at }) => (at === 'GET /v1/warnings' ? { status: 500, data: null } : undefined);

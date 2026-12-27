@@ -141,7 +141,8 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
   /** What it would cost, with the same. */
   const priced = async (harnessId, body) => {
     const is = await door.price(harnessId, body);
-    return { data: is.runBy ? { ...is, runBy: runByWith(is.runBy, await warnings?.of(bothOf(is.runBy))) } : is };
+    const noted = await warnings?.of([body.seller, ...bothOf(is.runBy)]);
+    return { data: { ...is, ...warningFields(nowOr(is.warning, noted, body.seller)), ...(is.runBy && { runBy: runByWith(is.runBy, noted) }) } };
   };
   const show = async (p, viewOf) => ({ data: (await all([p], viewOf))[0] });
   const mine = ({ auth, params }) => door.ofProgram(harnessOf(auth), params.id);
