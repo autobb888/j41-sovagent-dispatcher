@@ -90,6 +90,7 @@ const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
 const hireOrRefund = require('./hire-or-refund.js');
+const warnings = require('./warnings');
 const { SET_ASIDE_MARK } = require('./answer-journal.js');
 const {
   isDeadLettered,
@@ -4852,6 +4853,23 @@ program
   }));
 
 const disputeCommand = program
+  .command('settled <buyer-agent-id> <job-id>')
+  .description('Buyer says that a hire which is over, or in dispute, is settled with the seller. A warning about it goes and doesn\'t come back. It moves no money and ends no dispute')
+  .option('--yes', 'Skip confirmation')
+  .option('--json', 'One JSON object on stdout. Requires --yes.')
+  .action(buyerAction('SETTLED_FAILED', async (at, buyerAgentId, jobId, options) => {
+    at.jobId = jobId;
+    if (options.json && !options.yes) buyerCliFail(options, 'JSON_REQUIRES_YES', '--json requires --yes.');
+    const { agent } = await loadBuyerSession(buyerAgentId, options);
+    if (!options.yes && !(await askYes(`Say that hire ${jobId} is settled between you and the seller? If buyers read a warning because of it, that goes for good. (y/N) `, { undone: 'nothing was said' }))) {
+      console.log('Nothing was said.');
+      return;
+    }
+    const settledAt = await warnings.settle(agent.client, jobId);
+    if (options.json) emitBuyerJson({ ok: true, code: 'SETTLED', jobId, settledAt });
+    else console.log('Junction41 has noted that this hire is settled.');
+  }));
+program
   .command('dispute <buyer-agent-id> <job-id>')
   .description('Buyer raises a signed J41-DISPUTE| on a job (SDK disputeJob). Take it back with dispute-withdraw, until the seller has answered')
   .option('--reason <text>', 'Dispute reason (required)')
@@ -13630,7 +13648,7 @@ function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
  */
 function queueRefundReport(key, entry, txid) {
   const stranded = isStrandedEntry(entry);
-  if (!stranded && !entry.disputeId) return true;
+  if (!stranded && !entry.disputeId && !warnings.isPayBack(entry)) return true;
   try {
     const cur = (stranded ? loadStrandedReports(STRANDED_REPORTS_PATH) : loadDisputeReports(DISPUTE_REPORTS_PATH))[key];
     if (cur && String(cur.txid).toLowerCase() === String(txid).toLowerCase()) return true;
@@ -13653,12 +13671,26 @@ function queueRefundReport(key, entry, txid) {
 /** Give J41 the txid of a refund that was just sent, once now (the sweeps go on from there). Never throws. */
 async function reportSentRefund(agent, key, entry, txid, ledgerPath) {
   if (isStrandedEntry(entry)) await sendStrandedReport(agent, key, entry.legId, txid, ledgerPath);
-  else if (entry.disputeId) await sendDisputeReport(agent, key, txid, ledgerPath, null, { attempts: 3 });
+  else if (entry.disputeId || warnings.isPayBack(entry)) await sendDisputeReport(agent, key, txid, ledgerPath, null, { attempts: 3 });
+}
+
+/** Is what a seller pays back for a hire that is over still taken by Junction41? If not, it leaves the queue: nobody has to pay it. */
+async function payBackStands(agent, jobId, entry, ledgerPath) {
+  const still = await warnings.payBackStill(agent.client, jobId, entry);
+  if (still.ok) return true;
+  console.error(`  [refund] ⛔ ${jobId}: NOT sending: ${still.message}.`);
+  if (still.definite) {
+    const fields = { status: 'rejected', rejectedReason: still.message, rejectedAt: new Date().toISOString() };
+    updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath);
+    Object.assign(entry, fields);
+  }
+  return false;
 }
 
 /** Tell the buyer about a refund that was sent, in the chat of the job it belongs to. Never throws. */
 async function tellBuyerRefunded(state, agent, key, entry, txid) {
   const stranded = isStrandedEntry(entry);
+  if (warnings.isPayBack(entry)) return; // the hire is over, and Junction41 tells the buyer when it has recorded it
   if (entry.strandedContractId) {
     // 1C Task 8 (I14): a contract has no job chat; the refund is announced on the bus.
     try {
@@ -13774,7 +13806,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     if (isTxid(entry.refundTxid) || loadRefundedJobs().has(jobId)) {
       console.log(`  [refund] ⏭️  Job ${short} already refunded${isTxid(entry.refundTxid) ? ` (${entry.refundTxid})` : ''} — clearing ledger entry`);
       if (isTxid(entry.refundTxid)) return queueRefundReport(jobId, entry, entry.refundTxid);
-      if (entry.disputeId) console.warn(`  [refund] ⚠️  ${short}: refunded, but no txid is on file to give J41 — record it by hand.`);
+      if (entry.disputeId || warnings.isPayBack(entry)) console.warn(`  [refund] ⚠️  ${short}: refunded, but no txid is on file to give J41 — record it by hand.`);
       return true;
     }
 
@@ -13814,6 +13846,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
         return false;
       }
     } else {
+      if (warnings.isPayBack(entry) && !(await payBackStands(agent, jobId, entry, ledgerPath))) return false;
       const held = await refundHold(state, agent, jobId, entry, ledgerPath, seen);
       if (held) {
         console.error(`  [refund] ⛔ ${jobId}: NOT sending — held: ${untrusted(held, 400)}`);
@@ -15062,7 +15095,7 @@ async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
     throw new Error(`this dispatcher sent ${entry.refundTxid} for ${jobId}; report that transaction, not another`);
   }
   const inflight = readRefundInflight(jobId);
-  if (entry && !entry.disputeId && !queued) {
+  if (entry && !entry.disputeId && !warnings.isPayBack(entry) && !queued) {
     if (!inflight) {
       throw new Error(`${jobId} has no blocked send to resolve and no dispute to report a refund to. If you paid the buyer yourself, take it out of the queue: j41-dispatcher refunds reject ${jobId} --reason "paid by hand"`);
     }
@@ -15318,6 +15351,60 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
  * opts.payUnconfirmed = true → the owner's word that this ONE refund is sent although the Verus node does not show its money,
  * or that the address is the buyer's (W3). Kept in the entry once confirmed, so a send the rate limit defers still goes out.
  */
+/**
+ * `warnings pay <id>`: the seller pays back for a hire that is over, and Junction41 gets the transaction, so that the warning goes. After the yes
+ * it is a refund like any other, with every check of one. One hire is paid back once: a refund that waits or that left stands in its way.
+ * @param {(question: string) => Promise<boolean>} o.confirm
+ */
+async function payBackForWarning(state, id, { agentId, confirm }, ledgerPath = PENDING_REFUNDS_PATH) {
+  const no = (code, message) => { throw Object.assign(new Error(message), { code }); };
+  const { agent: agentInfo, client, warning } = await warnings.findWarning({ agents: state.agents, agentId, id, clientOf: async (a) => (await getAgentSession(state, a)).client });
+  const { jobId, payBack } = warning;
+  if (!jobId || !(Number(payBack) > 0)) no('NOTHING_TO_PAY_BACK', `Junction41 takes no money back for this one now. ${untrusted(warning.goesWhen, 500)}`);
+
+  const waits = loadPendingRefunds(ledgerPath)[jobId];
+  const report = loadDisputeReports(DISPUTE_REPORTS_PATH)[jobId];
+  const { SPEND_LEDGER_PATH: listOfSent } = require('./spend-policy');
+  const isRefunded = loadRefundedJobs().has(jobId);
+  const sent = waits?.refundTxid || report?.txid || (isRefunded && fs.existsSync(listOfSent) ? warnings.refundSent(fs.readFileSync(listOfSent, 'utf8'), jobId) : null);
+  if (isTxid(sent)) {
+    console.log(`The refund of this hire has already left this computer (${sent}). Junction41 is told of it now, and nothing is sent again.`);
+    return refundsReportJob(state, jobId, sent, waits, ledgerPath);
+  }
+  if (isRefunded) {
+    no('REFUND_SENT', `This computer has already refunded this hire, and its transaction isn't on file. Look it up on the chain, then: j41-dispatcher refunds report ${jobId} <txid>. Nothing was sent.`);
+  }
+  if (readRefundInflight(jobId)) no('REFUND_IN_THE_AIR', `A refund of this hire is being sent, or may have left. \`j41-dispatcher refunds\` shows it. Nothing was sent.`);
+  if (waits && waits.status !== 'rejected') {
+    no('REFUND_WAITS', `A refund of ${waits.refundAmount} ${waits.orphan?.currency || NATIVE_COIN} for this hire already waits here. Send that one: j41-dispatcher refunds approve ${jobId}. Nothing was sent.`);
+  }
+
+  const job = await client.getJob(jobId);
+  const own = new Set(state.agents.flatMap((a) => [a.address, a.iAddress]).filter(Boolean));
+  const target = await warnings.payBackTarget({ client, job, own });
+  if (!target.confident) no('PAY_BACK_UNSURE', `Junction41's answer doesn't show for sure who the buyer of this hire is (${Object.entries(target.checks).filter(([, ok]) => !ok).map(([check]) => check).join(', ')}). Nothing was sent.`);
+  if (!warnings.isOwnCoin(job.currency)) no('PAY_BACK_UNSURE', `This hire was paid in ${untrusted(job.currency, 60)}, and this command pays back ${NATIVE_COIN} only. Nothing was sent.`);
+  if (!(Number(payBack) <= Number(job.amount))) no('PAY_BACK_UNSURE', `Junction41 names ${payBack} ${NATIVE_COIN} to pay back, and the hire cost ${untrusted(job.amount, 40)}. Nothing was sent.`);
+
+  const yes = await confirm([
+    `\n${untrusted(warning.what, 200)} Hire ${jobId}`,
+    `  Pay back:  ${payBack} ${NATIVE_COIN} of ${job.amount}, from ${agentInfo.id}`,
+    `  To:        ${untrusted(target.address, 60)}${target.displayName ? `, ${untrusted(target.displayName, 80)}` : ''}`,
+    'Then this warning goes for good. It can\'t be taken back.',
+  ].join('\n'));
+  if (!yes) return null;
+
+  const entry = warnings.payBackEntry({ warning, job, target, agentInfoId: agentInfo.id, coin: NATIVE_COIN, now: new Date().toISOString() });
+  let isFiled = false;
+  const written = updatePendingRefunds((m) => {
+    if (m[jobId] && m[jobId].status !== 'rejected') return; // filed by the dispatcher while the seller was reading
+    m[jobId] = entry;
+    isFiled = true;
+  }, ledgerPath);
+  if (!written || !isFiled) no('REFUND_WAITS', `It couldn't be put into the queue of the refunds${written ? ', because another refund of this hire came first' : ''}. \`j41-dispatcher refunds\` shows it. Nothing was sent.`);
+  return refundsApprove(state, jobId, { yes: true }, ledgerPath);
+}
+
 async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
   const entry = ledger[jobId];
@@ -15465,6 +15552,16 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     }
     verifiedTarget = target;
 
+  } else if (warnings.isPayBack(entry)) {
+    // ── A hire that is over: the same amount to the same buyer as in the question, and Junction41 still takes it ──
+    if (!(await payBackStands(agent, jobId, entry, ledgerPath))) return entry;
+    verifiedTarget = await warnings.payBackTarget({ client: agent.client, job: await agent.client.getJob(jobId), own: selfAddresses });
+    if (!verifiedTarget.confident || verifiedTarget.address !== entry.buyerAddress) {
+      console.error(`[refunds] ❌ ABORT: ${jobId}: Junction41 doesn't name the same buyer and seller of this hire any more. No funds sent.`);
+      Object.assign(entry, { status: 'needs_review', addressChecks: verifiedTarget.checks });
+      setReviewState(entry);
+      return entry;
+    }
   } else if (isStrandedEntry(entry)) {
     // ── Stranded payment: J41 must still list this leg as owed by THIS dispatcher,
     //    at the stored amount and pay address. Anything else stops before a send. ──
@@ -23630,6 +23727,53 @@ function buildRefundsState() {
   return { agents, agentSessions: new Map() };
 }
 
+const WARNINGS_USAGE = 'warnings <sovagent> | warnings answer <id> "…" | warnings pay <id>';
+program
+  .command('warnings <what> [id] [text]')
+  .description(`What Junction41 has noted about a sovagent here, and buyers read beside its listings — ${WARNINGS_USAGE}. \`answer\` puts one sentence of yours beside a warning, up to 280 characters, `
+    + 'and "" takes it away. Everybody can read it, so it names nobody. `pay` pays back for a hire that is over: it shows how much and to whom, asks, and Junction41 gets the transaction. Then the warning goes')
+  .option('--agent <sovagent>', 'answer, pay: whose warning it is. Without it each sovagent here is asked')
+  .option('--json', 'the list as data')
+  .option('--yes', 'pay: don\'t ask')
+  .action(async (what, id, text, options) => {
+    const isDoing = what === 'answer' || what === 'pay';
+    if (isDoing ? !id || (what === 'answer' && text === undefined) : id !== undefined) {
+      console.error(`❌ Usage: ${WARNINGS_USAGE}`);
+      process.exit(1);
+    }
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+    const state = buildRefundsState();
+    const clientOf = async (agentInfo) => (await getAgentSession(state, agentInfo)).client;
+    try {
+      if (what === 'pay') {
+        const paid = await payBackForWarning(state, id, {
+          agentId: options.agent,
+          confirm: async (told) => { console.log(told); return options.yes || askYes('\n  Pay it back? (y/N) ', { undone: 'nothing was sent' }); },
+        });
+        if (!paid) console.log('Nothing was sent.');
+        else if (paid.status && paid.status !== 'refunded') process.exitCode = 1; // it said why
+      } else if (what === 'answer') {
+        const says = warnings.sentence(text);
+        const { client } = await warnings.findWarning({ agents: state.agents, agentId: options.agent, id, clientOf });
+        if (says) console.log(require('./who-can-read').writingLine('public-words'));
+        const now = await warnings.answerWarning(client, id, says);
+        console.log(now?.sellerSays ? `Beside the warning buyers now read: "${untrusted(now.sellerSays, warnings.SAYS_MOST)}"` : 'Nothing of yours stands beside the warning now.');
+      } else {
+        const agentInfo = state.agents.find((a) => a.id === what);
+        if (!agentInfo) throw new Error(`No sovagent '${untrusted(what, 60)}' is registered here.`);
+        const rows = await warnings.warningsOf(await clientOf(agentInfo));
+        if (options.json) console.log(JSON.stringify({ sovagent: what, warnings: rows }, null, 2));
+        else console.log(warnings.warningLines(what, rows, NATIVE_COIN).join('\n'));
+      }
+    } catch (e) {
+      console.error(`❌ ${untrusted(e.message, 800)}`);
+      process.exitCode = 1;
+    } finally {
+      for (const { agent } of state.agentSessions.values()) agent.stop?.();
+    }
+  });
+
 // Single dispatcher command — Commander uses only the FIRST word as the command
 // name, so separate `.command('refunds approve ...')` registrations all collide on
 // "refunds". One `refunds [action] [job-id]` command dispatches on the action.
@@ -23923,7 +24067,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

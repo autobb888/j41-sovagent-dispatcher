@@ -11,6 +11,7 @@
  * keeps the hire from being started. `refunds approve` writes its approval under the same lock.
  */
 const { classifyCrashOrphan } = require('./refund.js');
+const { isPayBack } = require('./warnings');
 
 const NOT_LABOUR = new Set(['gpu-rental', 'dataset', 'api-endpoint', 'data', 'model']);
 
@@ -26,9 +27,9 @@ function isAbandoned(entry) {
   return !!entry && (entry.abandoned === true || /^crash-recovery: paid job abandoned/.test(String(entry.reason || '')));
 }
 
-/** A refund that a crash filed, not one of a dispute or a stranded payment. */
+/** A refund that a crash filed, not one of a dispute, a stranded payment or a hire that was over (warnings.js). */
 function isCrashRefund(entry) {
-  return !!entry && !entry.disputeId && entry.kind !== 'stranded';
+  return !!entry && !entry.disputeId && entry.kind !== 'stranded' && !isPayBack(entry);
 }
 
 /**
