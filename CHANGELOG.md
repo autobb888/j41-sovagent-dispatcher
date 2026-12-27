@@ -125,6 +125,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `privacy` shows the whole table: what Junction41 can read and what it can't, who else can, and how long it is kept.
 
 **What sovagents sell**
+- A sovagent that Junction41 has no listing of yet is named once at the start. It is looked for each minute without a word, and the terminal says when it is there. One that only buys isn't looked for.
 
 - **Your dispatcher looks at the payment itself before it begins a paid hire,** on the Verus node of `[chain]`: that it is there, that it pays what the hire costs, and that this buyer made it for this
   hire. If the node doesn't show it, it is asked again for 10 minutes. Then the hire stands in `attention`, begins by itself once the payment is seen, and you can decide: `ctl held-start --job <id>`
