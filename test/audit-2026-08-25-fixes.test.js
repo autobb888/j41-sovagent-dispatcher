@@ -149,7 +149,10 @@ test('B5: respond-dispute validates refund-percent and confirms before submittin
   const start = CLI.indexOf(".command('respond-dispute <jobId>')");
   const ctlStart = CLI.indexOf(".command('ctl <command>')");
   const body = CLI.slice(start, ctlStart);
-  assert.match(body, /refundPercent < 1 \|\| refundPercent > 100/);
+  assert.match(body, /if \(isRefund && options\.refundPercent !== undefined && shareToGive\(null, options\.refundPercent\)\.no\) \{\n[^\n]+\n +process\.exit\(1\);/);
+  const { shareToGive } = require('../src/hire-terms');
+  for (const no of ['0', '-5', '101', 'half', '']) assert.ok(shareToGive(null, no).no, no);
+  for (const yes of ['1', '100']) assert.equal(shareToGive(null, yes).no, undefined, yes);
   assert.match(body, /Submit this response\? \(y\/N\)/);
 });
 
