@@ -41,7 +41,7 @@ function errorScreen(title, data) {
 
 /** @param {{approvals?: object[], error?: string}} data */
 function renderApprovals(data) {
-  const { purchaseLines, reviewLines, withWarnings } = require('../harness-approvals');
+  const { purchaseLines, purposeOf, reviewLines, withWarnings } = require('../harness-approvals');
   const noted = new Map(Object.entries(data?.warnings ?? {}));
   if (data && data.error) return errorScreen('Approvals', data);
   const q = (data && data.approvals) || [];
@@ -71,7 +71,7 @@ function renderApprovals(data) {
       const p = e.price || {};
       lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)}${dataset(a)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  ${about(a.seller)}`);
       if (e.warning) lines.push(`    ${RED}BEFORE YOU APPROVE${RESET}: ${u(e.warning, 4000)}`);
-      lines.push(`    ${DIM}${u(e.id)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})  purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 200)}»` : '(none)'}${RESET}`);
+      lines.push(`    ${DIM}${u(e.id)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})  ${purposeOf(e, u, 200)}${RESET}`);
       lines.push(`    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
     }
     blocks.push(lines);
