@@ -28,6 +28,7 @@
 const fs = require('fs');
 const { buildStatusMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const path = require('path');
+const { isRouteMissing } = require('./route-missing');
 
 const VALUES = { on: 'active', off: 'inactive' };
 
@@ -134,19 +135,11 @@ function unwrap(res) {
   return res && typeof res === 'object' && res.data !== undefined ? res.data : res;
 }
 
-/**
- * J41 answered 404 for the availability message and it is not "Agent not found": this J41 does not serve the route
- * yet (it ships with the backend release this dispatcher needs). Final review C-I2.
- */
-function isStatusRouteMissing(e) {
-  return !!e && Number(e.statusCode) === 404 && !/agent not found/i.test(String(e.message || ''));
-}
-
 const J41_TOO_OLD_MESSAGE = 'This J41 does not serve the availability message yet '
   + '(GET /v1/agents/:id/status/message): upgrade J41 first, then run this again.';
 
 function refusal(e) {
-  if (isStatusRouteMissing(e)) return { ok: false, code: 'J41_TOO_OLD', message: J41_TOO_OLD_MESSAGE, statusCode: 404 };
+  if (isRouteMissing(e)) return { ok: false, code: 'J41_TOO_OLD', message: J41_TOO_OLD_MESSAGE, statusCode: 404 };
   return {
     ok: false,
     code: (e && e.code) || 'REQUEST_FAILED',

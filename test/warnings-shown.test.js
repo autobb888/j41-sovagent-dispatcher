@@ -226,6 +226,78 @@ test('guest list: the owner of a sovagent that is run here has the mark, and `--
   assert.deepEqual([row.ownerWarning, 'warningUnknown' in row], [WARNING, false]);
 });
 
+test('inspect --orders: each seller has their mark, one question asks for all, and a program gets the same', async (t) => {
+  const orders = [SELLER, BAD, SELLER].map((sellerVerusId, i) => ({ id: jobNo(i + 1), jobHash: 'ab', status: 'accepted', sellerVerusId, amount: 2, currency: 'VRSCTEST', timestamps: { created: '2026-12-26T00:00:00.000Z' } }));
+  let isAway = false;
+  const { s, asked, text } = await warned(t, [BAD], ({ at, send }) => { if (at !== 'GET /v1/me/jobs') return false; send(200, { data: orders }); return true; });
+  const said = s.answers;
+  s.answers = (q) => (isAway && q.at === 'GET /v1/warnings' ? false : said(q));
+  const shown = await text('inspect', 'agent-1', '--orders');
+  assert.deepEqual(shown.split('\n').filter((l) => l.includes('VRSCTEST')).map((l) => l.endsWith(`2 VRSCTEST  ${BAD}  ${MARK}`)), [false, true, false], shown);
+  assert.deepEqual(asked, [[SELLER, BAD]]);
+  const of = async () => JSON.parse(await text('inspect', 'agent-1', '--orders', '--json')).orders.map((o) => [o.seller, o.warning, o.warningUnknown]);
+  assert.deepEqual(await of(), [[SELLER, null, undefined], [BAD, WARNING, undefined], [SELLER, null, undefined]]);
+  isAway = true;
+  assert.deepEqual((await of()).map((o) => o.slice(1)), [[null, true], [null, true], [null, true]]);
+  assert.doesNotMatch(await text('inspect', 'agent-1', '--orders'), /arning|didn't say/);
+});
+
+test('logs: the buyer of a running job has the mark', async (t) => {
+  const { home, asked, text } = await warned(t, [BAD]);
+  const jobs = path.join(home, '.j41', 'dispatcher', 'jobs');
+  fs.mkdirSync(path.join(jobs, '_live'), { recursive: true });
+  for (const [i, who] of [BAD, SELLER].entries()) {
+    fs.mkdirSync(path.join(jobs, jobNo(i)));
+    fs.writeFileSync(path.join(jobs, jobNo(i), 'buyer.txt'), `${who}\n`);
+    fs.writeFileSync(path.join(jobs, '_live', `${jobNo(i)}.log`), 'x');
+  }
+  const shown = await text('logs');
+  assert.ok(shown.includes(`buyer: ${BAD}  ${MARK}  [active]\n`), shown);
+  assert.ok(shown.includes(`buyer: ${SELLER}  [active]\n`), shown);
+  assert.deepEqual(asked.map((a) => a.toSorted()), [[BAD, SELLER].toSorted()]);
+});
+
+test('the menu\'s keys of a sovagent that sells access: each buyer has the mark, also in the question', async (t) => {
+  const { home, run } = await warned(t, [BAD]);
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
+  const key = (buyerVerusId, i) => ({ key: `sk-${i}234567890abcdef`, buyerVerusId, createdAt: '2026-12-26T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', revoked: false, usage: { requests: 1, inputTokens: 1, outputTokens: 1 } });
+  fs.writeFileSync(path.join(dir, 'api-keys.json'), JSON.stringify({ keys: [BAD, SELLER].map(key) }));
+  const screen = async (...answers) => { const { stdout, stderr } = await run(['configureServicesScreen', '[]', JSON.stringify(['agent-1', ...answers])], { typed: '', program: SCREEN }); return `${stdout}${stderr}`; };
+  const list = await screen('api_buyers');
+  assert.ok(list.includes(`buyer: «buyer-supplied: ${BAD}»  ${MARK}\n`), list);
+  assert.ok(list.includes(`buyer: «buyer-supplied: ${SELLER}»\n`), list);
+  const revoke = await screen('api_revoke', 0);
+  assert.match(revoke, /\(\w+\)  \[!\] Warning: Stopped by Junction41 on 20 December\n/);
+  assert.ok(revoke.includes(`? Revoke key for ${BAD}?  ${MARK}`), revoke);
+  assert.match(await screen('api_review'), /\(1 reqs\)  \[!\] Warning: Stopped/);
+});
+
+test('contracts list and sold: the other side has the mark, and a program gets the same', async () => {
+  const { runContractsCommand } = require('../src/access-contract-seller');
+  const { startControlApi } = require('../src/control-api');
+  const row = { state: 'active', listing: 'svc-1', kind: 'model', mode: 'pass', currency: 'VRSCTEST', agentId: 'a1' };
+  const give = (data) => () => ({ status: 200, body: { data } });
+  const routes = [
+    { method: 'GET', path: '/v1/owner/contracts', handler: give([BAD, SELLER].map((seller, i) => ({ ...row, localId: `c-${i}`, seller, paymentUnreported: [{ kind: 'first', amount: '1', txid: 'ab', attempts: 1 }] }))) },
+    { method: 'GET', path: '/v1/owner/seller/contracts', handler: give([BAD, SELLER].map((buyer, i) => ({ ...row, localId: `s-${i}`, buyer }))) },
+  ];
+  const api = startControlApi({}, {}, { port: 0, routes });
+  await new Promise((r) => { api.server.once('listening', r); });
+  try {
+    const { asked, warnings } = book();
+    for (const [action, who] of [['list', 'seller'], ['sold', 'buyer']]) {
+      const run = async (o, given = warnings) => { const out = []; await runContractsCommand(action, [], o, { log: (l) => out.push(String(l)) }, { port: api.server.address().port, token: api.token, warnings: given }); return out; };
+      const [first, ...rest] = await run({});
+      assert.ok(first.includes(`${who} ${BAD}  ${MARK}  pass`), first);
+      assert.doesNotMatch(rest.join('\n'), /\[!\]/);
+      const of = async (...a) => JSON.parse((await run({ json: true }, ...a))[0]).map((c) => [c[who], c.warning, c.warningUnknown]);
+      assert.deepEqual(await of(), [[BAD, WARNING, undefined], [SELLER, null, undefined]]);
+      assert.deepEqual(await of(createWarnings({ client: () => ({ getWarnings: async () => { throw new Error('away'); } }) })), [[BAD, null, true], [SELLER, null, true]]);
+    }
+    assert.deepEqual(asked, [[BAD, SELLER]]);
+  } finally { api.server.closeAllConnections(); await new Promise((r) => { api.server.close(r); }); }
+});
+
 test('seal-chat --read: whoever wrote has the mark', async (t) => {
   const { deriveJobAddress } = require('../src/seal-address-run');
   const { ensureSeed } = require('../src/seal-address-store');
@@ -394,4 +466,26 @@ test('a running dispatcher takes hires by itself: its log names a marked buyer o
   isAway = false;
   await sayMarkedBuyers(later, { id: 'agent-1' }, [jobs[0]]);
   assert.equal(said.length, 2, 'one that couldn\'t be asked about is asked about with the next poll');
+});
+
+test('a line of the log that somebody acts on has the mark; one that only tells asks nobody for it', async (t) => {
+  process.env.NODE_ENV = 'test';
+  const { handleWebhookEvent } = require('../src/cli.js');
+  const said = [];
+  t.mock.method(console, 'log', (line) => said.push(line));
+  const { asked, warnings } = book();
+  const revoked = [];
+  const state = { warnings, agents: [{ id: 'agent-1', iAddress: SELLER }], proxyContext: { onApiAccessRevoke: async (r) => { revoked.push(r.buyerVerusId); return { revoked: 1 }; } } };
+  const access = () => handleWebhookEvent(state, 'agent-1', { event: 'proxy.access_revoked', data: { buyerVerusId: BAD } });
+  await access();
+  assert.deepEqual([said.filter((l) => /access revoked for/.test(l)).map((l) => l.includes(MARK)), asked], [[false], []], 'nobody is asked for a mere line');
+  for (const seller of [BAD, SELLER]) await handleWebhookEvent(state, 'agent-1', { event: 'wanted.answered', data: { cardId: 'card-1', seller, topic: 'Rain', answers: 1 } });
+  await new Promise((r) => { setImmediate(r); });
+  assert.deepEqual(said.filter((l) => l.startsWith('[Wanted]')), [
+    `[Wanted] agent-1: a seller (${BAD}  ${MARK}) answered your card "Rain". Look at it: j41-dispatcher wanted show card-1`,
+    `[Wanted] agent-1: a seller (${SELLER}) answered your card "Rain". Look at it: j41-dispatcher wanted show card-1`,
+  ]);
+  await access();
+  assert.deepEqual(said.filter((l) => /access revoked for/.test(l)).map((l) => l.includes(MARK)), [false, true], 'what is known already stands there');
+  assert.deepEqual([asked, revoked], [[[BAD], [SELLER]], [BAD, BAD]]);
 });

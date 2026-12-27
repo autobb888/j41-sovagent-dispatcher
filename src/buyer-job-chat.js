@@ -150,7 +150,7 @@ async function readBuyerJobChat({ client, keys, jobId }) {
 
 /**
  * Sends one line. `sent` is true, false, or 'unknown': the request failed, and it may have arrived. `notes` (chat-notes.js)
- * remembers such a line, so that the same text again doesn't become a second message.
+ * remembers such a line, so that the same text again doesn't become a second message. `beforeSent(job)` comes before anything goes.
  */
 async function sendBuyerJobChat(options = {}) {
   return { sent: false, ...await send(options) };
@@ -169,6 +169,7 @@ async function send({
   nowMs,
   sleep,
   notes = null,
+  beforeSent = null,
 }) {
   const text = content == null ? '' : String(content);
   if (!text.trim()) {
@@ -210,6 +211,8 @@ async function send({
       jobId: job.id,
     };
   }
+
+  await beforeSent?.(job);
 
   const isUnknown = (why) => ({
     ok: false, code: 'JOB_CHAT_UNKNOWN', sent: 'unknown', jobId: job.id,

@@ -138,7 +138,7 @@ async function switchSite({ action, id, sites, clientOf, running, options, say, 
   if (its.site) {
     try { await (await clientOf(its.site.agent)).changePlacement(id, { state: isOff ? 'off' : 'on' }); } catch (e) {
       if (!isOff) throw notThere(e) ? refuse(CHAT_OFF, 'PACKS_OFF') : e;
-      isTold = e?.statusCode === 404;
+      isTold = notThere(e) || e?.code === 'PLACEMENT_NOT_FOUND'; // nothing shows there
     }
   }
   if (!isOff) change();

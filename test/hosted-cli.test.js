@@ -74,6 +74,8 @@ async function junction41(t, s) {
       if (at === 'GET /v1/version') return send(200, { version: '1', commit: 'c', features: s.isOld ? [] : ['guests.v1'] });
       s.calls.push([at, body]);
       if (at === 'GET /v1/me/guests') return ok(s.views);
+      if (at === 'GET /v1/warnings' && s.warned) return ok(url.searchParams.get('accounts').split(',').filter((a) => s.warned[a]).map((account) => ({ account, warning: s.warned[account] })));
+      if (at === 'POST /v1/guests' && s.refusesOffers) return send(400, { error: { code: 'RESERVED_NAME', message: 'This name is reserved. Choose another.' } });
       if (at === `GET /v1/jobs/${JOB}`) return ok({ id: JOB, buyerVerusId: s.buyer });
       if (at === `GET /v1/agents/${HELPER}`) return ok({ id: HELPER, hireable: !s.blocked, hireBlockedReason: s.blocked ?? null });
       if (at === 'GET /v1/tx/utxos' && !s.pays) return ok({ address: 'R', iAddress: HELPER, utxos: [] });
@@ -138,6 +140,21 @@ test('a host offers, the owner reads who that is and says yes, and both have sig
   assert.match(ended.out, /cloud\.agentplatform@ runs tester\.agentplatform@ no more/);
 });
 
+test('guest add: what is noted about the owner stands there before the offer goes out, and where that isn\'t known it says so', async (t) => {
+  const MARK = '[!] Warning: Kept money of a host';
+  const { s, host, from } = await two(t, { warned: { [ANN]: [{ kind: 'x', times: 1, last: '2026-12-20', text: 'Kept money of a host' }] }, refusesOffers: true });
+  const add = async () => (await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from])).out;
+  const refused = await add();
+  assert.match(refused, /This name is reserved/);
+  assert.ok(refused.includes(`The owner, ann.agentplatform@  ${MARK}\n`), refused);
+  s.refusesOffers = false;
+  s.warned = null;
+  const unknown = await add();
+  assert.ok(unknown.indexOf('Junction41 didn\'t say whether anything is noted about this owner.') < unknown.indexOf('You offer to run') && /didn't say/.test(unknown), unknown);
+  s.warned = {};
+  assert.doesNotMatch(await add(), /didn't say|\[!\]/, 'and nothing where nothing is noted');
+});
+
 test('what the listing promises stands in the owner\'s folder: both read it, the owner is told that they pay it, and their signature covers it', async (t) => {
   const { s, host, ann, from } = await two(t);
   const none = await host.run(['guest', 'add', 'plain', '--owner', 'ann.agentplatform@', '--from', from]);
@@ -198,7 +215,8 @@ test('an older Junction41, a guest that is somebody\'s, and an answer that costs
     hires: { open: 0, done: 3, paid: '6', complaints: [{ jobId: JOB, raisedBy: 'buyer', jobHash: 'ab'.repeat(32), amount: '2', currency: 'VRSCTEST', signedSteps: true, sealed: false, answerBy: '2026-12-29T08:00:00.000Z' }], refunds: [] } });
   const list = await ann.run(['hosted', 'list']);
   for (const line of [/takes hires/, /0 hire\(s\) running, 3 done, 6 VRSCTEST paid to you/, new RegExp(`complains about hire ${JOB} \\(2 VRSCTEST\\)\\. Answer until 2026-12-29`), new RegExp(`2 VRSCTEST for hire ${JOB} went to the sovagent`)]) assert.match(list.out, line);
-  const answered = await ann.run(['hosted', 'answer', JOB, '--action', 'refund', '--percent', '50', '--yes']);
+  const answered = await ann.run(['hosted', 'answer', JOB, '--action', 'refund', '--percent', '50', '--message', 'Half of it was right.', '--yes']);
+  assert.match(answered.out, /Who reads it: Junction41 can read this hire\. cloud\S* runs this sovagent for ann\S* and can read everything in this hire\.[^]*The buyer has your answer/);
   assert.match(answered.out, new RegExp(`The buyer has your answer\\. Pay it now: j41-dispatcher hosted pay ${JOB}`));
   const [, sent] = s.calls.find(([at]) => at.endsWith('/dispute/respond'));
   assert.match(sent.text, /Action:refund\|Percent:50\|Amt:1 VRSCTEST/);

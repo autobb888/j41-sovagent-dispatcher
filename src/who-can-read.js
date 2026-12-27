@@ -30,9 +30,41 @@ const whoReads = (purchase) => readersOf(purchase).join('. ');
 /** The line before a person writes or agrees. */
 const readersLine = (purchase) => `Who reads it: ${whoReads(purchase)}.`;
 /** The same for what isn't a purchase: a kind of the SDK. */
-const writingLine = (kind) => `Who reads it: ${whoCanRead(kind).short}.`;
-/** What a job is, as Junction41 shows it. */
-const ofJob = (job) => ({ kind: job?.serviceType, isSealed: Boolean(job?.sealed), sovguard: job?.sealed?.sovguard, runBy: job?.runBy });
+const writingLine = (kind, what = 'it') => `Who reads ${what}: ${whoCanRead(kind).short}.`;
+/** What a job is, as Junction41 shows it. A skill is sold as data is, and only the sale says that it is one. */
+const ofJob = (job) => ({ kind: job?.sale?.kind === 'package' ? 'skill' : job?.serviceType, isSealed: Boolean(job?.sealed), sovguard: job?.sealed?.sovguard, runBy: job?.runBy });
+
+/** Of a purchase that is there: what it is says who can read the words. */
+const JOB = 'job';
+/**
+ * The commands whose words leave this computer, and what those words are: a kind of the SDK, or JOB. One for all that a command sends, or one for
+ * each option (`--reason-file` is `reason`). A new command or option of that sort belongs here: test/who-can-read-first.test.js finds it.
+ */
+const WRITES = {
+  decline: { note: JOB }, dispute: { reason: JOB }, 'send-back': { reason: JOB }, 'end-session': { reason: JOB }, extend: { reason: JOB }, 'respond-dispute': { message: JOB }, 'hosted answer': { message: JOB },
+  'job-chat': { message: JOB, file: JOB, reviewMessage: 'review' },
+  review: { rating: 'review', message: 'review', privateNote: 'private-note' }, 'review-session': 'review', complete: { message: 'review' }, inspect: { message: 'review' }, 'data-open': { message: 'review' },
+  chat: { message: 'model', reviewMessage: 'review' }, browse: { query: 'model' }, query: { q: 'model', where: 'model' }, // to an address of the seller's own, as a model's
+  'post-bounty': 'bounty', 'apply-bounty': 'application', 'wanted post': 'wanted', 'wanted report': 'report',
+  register: 'public-words', finalize: 'public-words', setup: 'public-words', 'update-profile': 'public-words', 'api-setup': 'public-words', 'data-setup': 'public-words', 'rental-setup': 'public-words',
+  'datasets publish': 'public-words', 'skill publish': 'public-words', 'offer set': 'public-words', 'packs add': 'public-words', 'warnings answer': 'public-words',
+};
+/** Was a word given? An option that can be repeated has a list, also an empty one. */
+const isGiven = (value) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== '');
+/** What the words of this command are, each kind once. None: it sends none this time. */
+function kindsOf(command, options = {}) {
+  const its = WRITES[command];
+  return typeof its === 'string' ? [its] : [...new Set(Object.keys(its).filter((name) => isGiven(options[name]) || isGiven(options[`${name}File`])).map((name) => its[name]))];
+}
+/**
+ * Says who can read what this command sends, before it goes and before anybody is asked for a yes. `options`: what was typed. `of`: the purchase
+ * that it is about (readersOf). `what`: which words, where it isn't all that goes.
+ */
+function sayWhoReads(command, options, { of = {}, say = console.log, what } = {}) {
+  for (const kind of kindsOf(command, options)) say(kind === JOB ? readersLine(of) : writingLine(kind, what));
+}
+/** Does this command send words about a hire this time? */
+const sendsToHire = (command, options) => kindsOf(command, options).includes(JOB);
 
 const ORDERS = {
   hire: 'Junction41 can read them', data: 'Junction41 can read them, but not the data', computer: 'Junction41 can read them, and has the login to the computer',
@@ -49,7 +81,7 @@ function ordersLine(agentId, type, { isSealed = false, sovguard = null, onlySeal
 }
 
 /** What `privacy` shows, in this order. */
-const HERE = ['hire', 'sealed-hire', 'bounty', 'application', 'bounty-hire', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words'];
+const HERE = ['hire', 'sealed-hire', 'bounty', 'application', 'bounty-hire', 'wanted', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
 
 /** The whole table, each with everything that is known of it. */
 function readersTable() {
@@ -67,4 +99,4 @@ function readersTable() {
   ];
 }
 
-module.exports = { HERE, ofJob, ordersLine, readersLine, readersOf, readersTable, whoReads, writingLine };
+module.exports = { HERE, WRITES, ofJob, ordersLine, readersLine, readersOf, readersTable, sayWhoReads, sendsToHire, whoReads, writingLine };

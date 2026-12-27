@@ -43,6 +43,7 @@ const {
 const { identityInTx } = require('./identity-update');
 const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS } = require('./file-lock');
 const { writeFailureLines } = require('./listing-pause');
+const { isRouteMissing } = require('./route-missing');
 const { NOT_SOLD, soldModes, unsoldModes, soldText } = require('./contract-modes');
 const { printableText } = require('./hire');
 const { reviewSales } = require('./dataset-sale-files');
@@ -393,7 +394,7 @@ async function askJunction41({ client = null, signIn = async () => client, bytes
   try {
     answer = await within(timeoutMs, async () => (await signIn()).checkMyDatasetCatalog(bytes, { timeoutMs }));
   } catch (e) {
-    why = e && e.statusCode === 404 ? 'this Junction41 has no such check yet' : printableText((e && e.message) || e, 200);
+    why = isRouteMissing(e) ? 'this Junction41 has no such check yet' : printableText((e && e.message) || e, 200);
   }
   if (answer && answer.ok === true) return {};
   if (!answer || answer.ok !== false) {

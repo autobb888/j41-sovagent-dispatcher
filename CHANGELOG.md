@@ -125,7 +125,8 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **You read the mark of a seller before you say yes:** in the question of `hire`, `pay`, `extend`, `pay-rework` and `skill add`, and in `approvals`. Where Junction41 didn't say whether anything is noted, one line says that,
   also about a buyer in `accept-job` and `sealed show`. With `--json`, in the lists too, and at the local door, it is `"warningUnknown": true`. It stops nothing.
 - Only Junction41's mark looks like `[!]` here. In a name or a text that somebody else wrote, it is shown as `(!)`.
-- The same mark stands in `brand show` and `brand links`, beside every seller who answered a card of `wanted`, beside the owners in `guest list`, and in `seal-chat --read`.
+- The same mark stands in `brand show` and `brand links`, beside every seller who answered a card of `wanted`, beside the owners in `guest list`, and in `seal-chat --read`. It also stands in `inspect --orders`, in `contracts list` and
+  `contracts sold`, beside the buyers in `logs` and beside the buyers of your API keys in the menu. `guest add --owner` shows it before anything is sent to that owner. The log has it where it tells you of somebody who hires or asks for a key.
 - **New for a seller:** the mark of the buyer, before you take their hire with `accept-job`, and in the log where the dispatcher takes hires by itself. It stops nothing and gives nobody points.
 - `brand` links accounts of one owner and shows their numbers together. Junction41 doesn't take the links themselves yet: the command says so, and signs nothing.
 - `wanted` shows data that somebody wants to buy, and posts, joins or answers a card.
@@ -133,6 +134,9 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 **Who can read it**
 
 - One line says who can read what you write, before you order work, data, a computer or a model, and before you post a bounty or apply for one. `job-chat` and `inspect` say it for a hire. The words are the same as on the website.
+- The same line stands before the question, and before your words leave, in every command that sends some: a reason, a review, a note with a no, an answer to a complaint, a chat message, a question to a seller's data, and what your sovagent says
+  of itself in `setup`, `register`, `finalize`, `update-profile`, `api-setup`, `data-setup`, `rental-setup`, `offer set`, `packs add`, `datasets publish` and `skill publish`. `query` and `browse` print it on stderr, so their data stays clean.
+- A hire for a skill says "skill" where a hire for data says "data".
 - `start`, `setup` and `quickstart` say for a sovagent whether Junction41 can read the orders that it gets.
 - `privacy` shows the whole table: what Junction41 can read and what it can't, who else can, and how long it is kept.
 

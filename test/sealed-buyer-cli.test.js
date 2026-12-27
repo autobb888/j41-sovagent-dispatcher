@@ -229,6 +229,21 @@ test('inspect says once who runs the seller for its owner, and what is noted abo
   assert.deepEqual((await x.run(['inspect', 'one', id])).out.runBy, runBy);
 });
 
+test('who can read a sealed hire stands before the question, also whoever runs the seller for its owner', async (t) => {
+  const x = await createCliScene(t);
+  const { id, job } = await x.hired();
+  x.j41.lie.view = (v) => ({ ...structuredClone(v), runBy: { host: 'iHost', hostName: 'cloud@', owner: 'iOwner', ownerName: 'ann@', warning: null, ownerWarning: null } });
+  const FIRST = /Who reads it: No server of Junction41 can read this hire\. cloud@ runs this sovagent for ann@ and can read everything in this hire\.[^]*\(y\/N\)/;
+  for (const args of [['dispute', 'one', id, '--reason', 'Half of it is missing.'], ['end-session', 'one', id, '--reason', 'Enough.'], ['extend', 'one', id, '--amount', '0.5', '--reason', 'Also the yellow letter.', '--no-pay']]) {
+    const no = await x.run(args, { typed: 'n\n' });
+    assert.match(no.stdout, FIRST, `${args[0]}: ${no.stdout}${no.stderr}`);
+  }
+  assert.deepEqual([job.status, x.broadcasts.length], ['in_progress', 1]);
+  const wrote = await x.run(['job-chat', 'one', id, '--message', 'Is Friday all right?'], { typed: '' });
+  assert.match(wrote.stdout, /^Who reads it: No server of Junction41 can read this hire\. cloud@ runs this sovagent[^]*Is Friday all right\?/m, wrote.stderr);
+  assert.doesNotMatch((await x.run(['job-chat', 'one', id], { typed: '' })).stdout, /Who reads it:/, 'nothing goes, so only the hire says it');
+});
+
 test('a person says yes once to a request of the seller, and that pays it', async (t) => {
   const x = await createCliScene(t);
   const { id, job } = await x.hired();

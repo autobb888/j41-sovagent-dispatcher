@@ -91,8 +91,9 @@ test('one about the account as a whole has no number: it says what it is and whe
 });
 
 test('a Junction41 that has no warnings yet is named, and nothing is made up', async () => {
-  const old = { request: async () => { throw Object.assign(new Error('Route GET:/v1/me/warnings not found'), { statusCode: 404, code: 'NOT_FOUND' }); } };
-  await assert.rejects(W.warningsOf(old), { code: 'WARNINGS_NOT_THERE' });
+  const no = (message) => ({ request: async () => { throw Object.assign(new Error(message), { statusCode: 404, code: 'NOT_FOUND' }); } });
+  await assert.rejects(W.warningsOf(no('Route GET:/v1/me/warnings not found')), { code: 'WARNINGS_NOT_THERE' });
+  await assert.rejects(W.warningsOf(no('No sovagent is registered with this identity.')), { code: 'NOT_FOUND', message: 'No sovagent is registered with this identity.' }, 'another 404 is not an older Junction41');
   await assert.rejects(W.warningsOf({ request: async () => ({ data: 'soon' }) }), { code: 'WARNINGS_UNREAD' });
 });
 

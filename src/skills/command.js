@@ -8,6 +8,7 @@ const path = require('node:path');
 const { RESULT_REASONS, SAYS } = require('@junction41/sovagent-sdk/sovskills');
 const { askLine } = require('../ask');
 const { DATASET_ID_RE } = require('../dataset-filter');
+const { sayWhoReads } = require('../who-can-read');
 const { addSkill } = require('./add');
 const { askPage, getFree, thereAlready } = require('./get');
 const { NO_NEEDS, packFolder } = require('./package');
@@ -104,6 +105,7 @@ function registerSkillCommands(program, d) {
       try {
         const common = { agentDir, key: keys.key, verusId: keys.iAddress, sellerKind: 'skill', listingType: 'dataset', expiryForIdentity: d.expiryForIdentity, folder, given };
         const signIn = async () => { await agent.authenticate(); return agent.client; };
+        sayWhoReads('skill publish', options, { say, what: 'its title and description' });
         const is = await runSkillPublish(options.yes ? { ...common, client: await signIn(), warn: (line) => console.warn(`⚠️  ${line}`) } : { ...common, isPreview: true });
         if (!is.ok) return is;
         const { pack, entry, id, edition } = is;

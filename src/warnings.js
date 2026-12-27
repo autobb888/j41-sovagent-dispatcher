@@ -9,6 +9,7 @@ const path = require('node:path');
 const { ownTmp, replace } = require('./disk-files');
 const { currencies } = require('./rules/defaults.json');
 const { resolveRefundTarget } = require('./refund-target');
+const { isRouteMissing } = require('./route-missing');
 const { untrusted } = require('./untrusted');
 
 /** So long is the sentence beside a warning at most, as Junction41 takes it. */
@@ -32,7 +33,7 @@ async function warningsOf(client) {
   try {
     rows = row(await client.request('GET', '/v1/me/warnings'));
   } catch (e) {
-    if (e?.statusCode === 404 || e?.status === 404) throw refuse('WARNINGS_NOT_THERE', 'This Junction41 doesn\'t note warnings yet, so there is nothing to show.');
+    if (isRouteMissing(e)) throw refuse('WARNINGS_NOT_THERE', 'This Junction41 doesn\'t note warnings yet, so there is nothing to show.');
     throw e;
   }
   if (!Array.isArray(rows)) throw refuse('WARNINGS_UNREAD', 'Junction41\'s answer about the warnings can\'t be read. Try again in a moment.');
@@ -122,7 +123,7 @@ async function settle(client, jobId) {
   try {
     return row(await client.request('POST', `/v1/jobs/${encodeURIComponent(jobId)}/settled`)).settledAt;
   } catch (e) {
-    if (e?.statusCode === 404 && /^Route /.test(e.message)) throw refuse('SETTLED_NOT_THERE', 'This Junction41 doesn\'t take that yet, so nothing was said.');
+    if (isRouteMissing(e)) throw refuse('SETTLED_NOT_THERE', 'This Junction41 doesn\'t take that yet, so nothing was said.');
     throw e;
   }
 }

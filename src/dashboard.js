@@ -33,7 +33,7 @@ const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { hasNewNames, holdsOne, labelOf, namesOf } = require('./key-names');
 const { marked, untrusted, untrustedField } = require('./untrusted.js');
-const { markOf, NOT_SAID, notSaidOf, warningsAt } = require('./warning-mark');
+const { marked: withMark, markOf, NOT_SAID, notSaidOf, warningsAt } = require('./warning-mark');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 const { SOVGUARD_QUESTION } = require('./profile-services');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
@@ -1959,14 +1959,14 @@ async function configureServicesScreen(inquirer) {
 
     if (action === 'api_buyers') {
       const { listActiveKeys } = require('./api-key-manager');
-      const activeKeys = listActiveKeys(agentId);
+      const activeKeys = await accountWarnings().add(listActiveKeys(agentId), (k) => k.buyerVerusId);
       console.log(`\n  ── Active API Keys (${activeKeys.length}) ──\n`);
       if (activeKeys.length === 0) {
         console.log('  No active keys.\n');
       } else {
         for (const k of activeKeys) {
           const masked = k.key.substring(0, 10) + '...' + k.key.slice(-4);
-          console.log(`  ${masked}  buyer: ${untrustedField(k.buyerVerusId, 60)}`);
+          console.log(`  ${masked}  buyer: ${withMark(untrustedField(k.buyerVerusId, 60), k.warning)}`);
           console.log(`    Created: ${k.createdAt}  Expires: ${k.expiresAt}`);
           console.log(`    Usage: ${k.usage.requests} req, ${k.usage.inputTokens} in, ${k.usage.outputTokens} out\n`);
         }
@@ -1977,7 +1977,7 @@ async function configureServicesScreen(inquirer) {
 
     if (action === 'api_revoke') {
       const { listActiveKeys, revokeApiKey } = require('./api-key-manager');
-      const activeKeys = listActiveKeys(agentId);
+      const activeKeys = await accountWarnings().add(listActiveKeys(agentId), (k) => k.buyerVerusId);
       if (activeKeys.length === 0) {
         console.log('\n  No active keys to revoke.\n');
         await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
@@ -1985,10 +1985,10 @@ async function configureServicesScreen(inquirer) {
       }
       const { keyIdx } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 10, name: 'keyIdx', message: 'Select key to revoke:', choices: activeKeys.map((k, i) => {
         const masked = k.key.substring(0, 10) + '...' + k.key.slice(-4);
-        return { name: `  ${masked}  (${untrusted(k.buyerVerusId, 60)})`, value: i };
+        return { name: withMark(`  ${masked}  (${untrusted(k.buyerVerusId, 60)})`, k.warning), value: i };
       })}]);
       const keyToRevoke = activeKeys[keyIdx];
-      const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Revoke key for ${untrusted(keyToRevoke.buyerVerusId, 60)}?`, default: false }]);
+      const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: withMark(`Revoke key for ${untrusted(keyToRevoke.buyerVerusId, 60)}?`, keyToRevoke.warning), default: false }]);
       if (confirm) {
         revokeApiKey(agentId, keyToRevoke.key);
         console.log('\n  ✅ Key revoked.\n');
@@ -2001,6 +2001,7 @@ async function configureServicesScreen(inquirer) {
       const { listActiveKeys } = require('./api-key-manager');
       const activeKeys = listActiveKeys(agentId);
       const buyerIds = [...new Set(activeKeys.map((k) => k.buyerVerusId).filter(Boolean))];
+      const noted = await accountWarnings().of(buyerIds);
       if (buyerIds.length === 0) {
         console.log('\n  No buyer sessions to review.\n');
         await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
@@ -2008,7 +2009,7 @@ async function configureServicesScreen(inquirer) {
       }
       const { buyerVerusId } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 10, name: 'buyerVerusId', message: 'Which buyer session?', choices: buyerIds.map(id => {
         const reqs = activeKeys.filter((k) => k.buyerVerusId === id).reduce((n, k) => n + ((k.usage && k.usage.requests) || 0), 0);
-        return { name: `  ${id}  (${reqs} reqs)`, value: id };
+        return { name: withMark(`  ${untrusted(id, 60)}  (${reqs} reqs)`, noted.get(id)), value: id };
       })}]);
       const { rating } = await promptWithEsc(inquirer, [{ type: 'list', name: 'rating', message: 'Rating:', choices: [{ name: '5 — excellent', value: 5 }, { name: '4 — good', value: 4 }, { name: '3 — neutral', value: 3 }, { name: '2 — poor', value: 2 }, { name: '1 — avoid', value: 1 }] }]);
       const { message } = await promptWithEsc(inquirer, [{ type: 'input', name: 'message', message: 'Review comment (optional):' }]);
@@ -3605,6 +3606,7 @@ async function postBountyScreen(inquirer) {
   if (description) console.log(`  Description: ${description.substring(0, 80)}`);
   const cost = require('./bounty-award.js').costLine({ amount, currency, winners: parseInt(maxClaimants) || 1 });
   if (cost) console.log(`  ${cost}`);
+  require('./who-can-read').sayWhoReads('post-bounty', {}, { say: (line) => console.log(`  ${line}`) });
   console.log('');
 
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Post this bounty?', default: false }]);
@@ -4484,5 +4486,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, agentDetailScreen, hireScreen, runHire, browseBountiesScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
+  loadKeys, createAgent, agentDetailScreen, hireScreen, runHire, browseBountiesScreen, postBountyScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
 };

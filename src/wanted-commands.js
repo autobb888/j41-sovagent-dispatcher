@@ -6,7 +6,7 @@
 const { WANTED, WANTED_REPORTS, checkWantedCard } = require('@junction41/sovagent-sdk/dist/sovdata/wanted.js');
 const { untrusted } = require('./untrusted');
 const { createWarnings, markOrNotSaid, warningFields } = require('./warning-mark');
-const { writingLine } = require('./who-can-read');
+const { sayWhoReads } = require('./who-can-read');
 
 const ACTIONS = {
   list: '[words]', show: '<card>', mine: '<sovagent>', post: '<sovagent>', 'me-too': '<sovagent> <card>', leave: '<sovagent> <card>',
@@ -102,7 +102,9 @@ async function runWanted({ action, words, options, client, coin, say, readFile, 
   if (action === 'show') return shown(await client.getWanted(card));
   if (action === 'post') {
     const asks = cardOf(options, readFile);
-    tell([`"${untrusted(asks.topic, WANTED.topic)}"`, ...cardLines(asks, coin), ...(asks.place && asks.placeFrom5 ? [`  The place stays hidden until ${WANTED.placeFrom} people ask who have bought here before. What the card says can still give it away.`] : []), writingLine('wanted'), '  Others see the card from the next full hour.']);
+    tell([`"${untrusted(asks.topic, WANTED.topic)}"`, ...cardLines(asks, coin), ...(asks.place && asks.placeFrom5 ? [`  The place stays hidden until ${WANTED.placeFrom} people ask who have bought here before. What the card says can still give it away.`] : [])]);
+    sayWhoReads('wanted post', options, { say });
+    say('  Others see the card from the next full hour.');
     if (!(await confirm('Put it up? It costs nothing and binds nobody.'))) throw refuse('CANCELLED', 'Nothing was put up.');
     return shown(await client.postWanted(asks));
   }
@@ -110,7 +112,7 @@ async function runWanted({ action, words, options, client, coin, say, readFile, 
   if (action === 'answer') return shown(await client.answerWanted(card, dataset));
   if (action === 'report') {
     if (!WANTED_REPORTS.includes(options.reason)) throw refuse('WANTED_REASON', `--reason is one of: ${WANTED_REPORTS.join(', ')}.`);
-    say(writingLine('report'));
+    sayWhoReads('wanted report', options, { say });
     await client.reportWanted(card, options.reason);
   } else if (action === 'leave') await client.leaveWanted(card);
   else await client.takeBackWantedAnswer(card, dataset);

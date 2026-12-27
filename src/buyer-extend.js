@@ -147,12 +147,12 @@ const unpaidRequest = (list, job, amount) => list.find((e) => e && (e.status ===
  * What is paid is the amount asked for here, whatever an answer says. `extensionId`: pays this one, which the seller asked for.
  * `isMine(id)`: is that the extension of this very request? Then no other one is paid or reported in its place. Call the result's `told()`
  * once it has been printed: until then the next run gives the same result instead of buying again. `payeeFor(job)` is payeeOf (seller-address.js).
- * `tellOf(seller)` says what Junction41 notes about them (warning-mark.js), before the question.
+ * `tellOf(seller)` says what Junction41 notes about them (warning-mark.js), before the question, and `beforeAsked(job)` who can read the reason.
  */
 async function runBuyerExtend({
   client, agent, keys, jobId, amount, reason, buyerAgentId, extensionId = null, isMine = extensionId ? (id) => id === extensionId : null,
   pay = true, wait = false, force = false, yes = false, autonomous = false, payAgain = false, mayPayTwice = false, txid: foundTxid,
-  payeeFor, tellOf = null, node, say = null, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
+  payeeFor, tellOf = null, beforeAsked = null, node, say = null, notesDir, stamps, resolvePending, waitUnlink, confirm, sendMultiPayment,
   now = Date.now, sleep = defaultSleep, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS,
   gateExternalSend = require('./spend-policy').gateExternalSend, recordSendOutcome,
 } = {}) {
@@ -311,6 +311,7 @@ async function runBuyerExtend({
     job = payee.job; // with the address that is paid
   }
   await tellOf?.(payee?.who ?? job.sellerVerusId, undefined, payee?.runBy);
+  if (!ext) await beforeAsked?.(job);
   if (!yes && typeof confirm === 'function') {
     const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay), payee });
     if (!ok) return { ok: true, cancelled: true };

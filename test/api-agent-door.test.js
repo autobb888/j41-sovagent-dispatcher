@@ -19,6 +19,9 @@ const { canonicalBytes } = require('@junction41/sovagent-sdk/dist/crypto/canonic
 const SELLER = { id: 'model-1', identity: 'golden.agentplatform@', iAddress: 'iKMJPS92zhgrS5Zia5CigCFcRdDxFjqJCY', address: g.GOLDEN_ADDRESS, chainStatus: 'active', platformStatus: 'active' };
 const LIVE = 'https://proxy.example.com';
 
+/** What nobody waits for has happened then. The harness stands in for the clock, so no timer would end. */
+const later = async () => { for (let i = 0; i < 20; i += 1) await new Promise((done) => { setImmediate(done); }); };
+
 /** `status`: what the sovagent's identity says of its sales. `config`: what else its agent-config.json has. */
 async function started(t, responses = {}, { status = null, config = {} } = {}) {
   const sent = [];
@@ -69,12 +72,33 @@ test('API access works from both ends through the door: asked, minted and opened
   await assert.rejects(open(secp256k1.utils.randomPrivateKey()), 'another one-time key opens nothing');
   await assert.rejects(open(once, buyer.address), 'it is the seller who signed it');
   await assert.rejects(onAccessRequest({ ...request, nonce: 'ab'.repeat(16) }), /signature verification failed/, 'a request that the buyer didn\'t sign gets none');
-  const said = () => r.logged(`Minted key for ${other.address}`);
+  const said = async () => { await later(); return r.logged(`Minted key for ${other.address}`); };
   const wrong = await other.requestAccess({ sellerVerusId: SELLER.iAddress, ephPub: Buffer.concat([Buffer.from([2]), Buffer.alloc(32, 0xff)]) });
   await assert.rejects(onAccessRequest(wrong));
-  assert.equal(said(), false, 'nothing can be sealed to a key that is none, and the log doesn\'t say that it was');
+  assert.equal(await said(), false, 'nothing can be sealed to a key that is none, and the log doesn\'t say that it was');
   await onAccessRequest(await other.requestAccess({ sellerVerusId: SELLER.iAddress, ephPub: Buffer.from(secp256k1.getPublicKey(once, true)) }));
-  assert.equal(said(), true);
+  assert.equal(await said(), true);
+});
+
+test('who got a key stands in the log with what Junction41 notes about them, and only somebody whose signature is right is asked about', async (t) => {
+  const BUYER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
+  const asked = [];
+  const buyer = keyOf({ wif: testKey().wif, id: 'buyer-1' });
+  const r = await started(t, {
+    getIdentityKeys: ([id]) => ({ iaddress: id === SELLER.iAddress ? id : BUYER, primaryAddresses: [id === SELLER.iAddress ? g.GOLDEN_ADDRESS : buyer.address], minimumSignatures: 1 }),
+    getWarnings: ([accounts]) => { asked.push(accounts); return [{ account: BUYER, warning: [{ kind: 'stopped', times: 1, last: '2026-12-20T00:00:00.000Z', text: 'Stopped by Junction41' }] }]; },
+  });
+  const { onAccessRequest } = r.sideEffects.find((s) => s.call === 'startWebhookServer').args[3];
+  const once = secp256k1.utils.randomPrivateKey();
+  const ask = () => buyer.requestAccess({ sellerVerusId: SELLER.iAddress, ephPub: Buffer.from(secp256k1.getPublicKey(once, true)) });
+  await assert.rejects(onAccessRequest({ ...await ask(), nonce: 'ab'.repeat(16) }), /signature verification failed/);
+  assert.deepEqual(asked, []);
+  await onAccessRequest(await ask());
+  await later();
+  assert.deepEqual(asked, [[BUYER]]);
+  const minted = r.said().filter((l) => l.includes('[Discovery] Minted key'));
+  assert.equal(minted.length, 1);
+  assert.match(minted[0], new RegExp(`Minted key for ${buyer.address}  \\[!\\] Warning: Stopped by Junction41 → model-1`));
 });
 
 const I = { friend: 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km', shared: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x', stranger: 'iK7a5JNJnbeuYWVHCDRpJosj3irGJ5Qa8c' };
