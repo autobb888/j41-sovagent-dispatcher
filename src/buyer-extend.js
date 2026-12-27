@@ -319,7 +319,7 @@ async function runBuyerExtend({
   if (!ext && extensionId) return refuse('EXTEND_FAILED', `Junction41 has no extension ${extensionId} for this job. Nothing was paid.`);
   if (!ext) {
     if (pay && autonomous) {
-      const denied = await limitsRefuse({ client, job, amount: amt, list, notesDir, gate: gateExternalSend });
+      const denied = await limitsRefuse({ client, job, amount: amt, list, notesDir, gate: gateExternalSend, payee });
       if (denied) return refuse(denied.code, `${denied.message} No extension was asked for.`, null, { retryable: denied.retryable });
     }
     try {
@@ -359,7 +359,7 @@ async function runBuyerExtend({
     const outputs = extensionOutputs(job, amt);
     let by = 'typed';
     if (autonomous) {
-      const denied = await spendDenied({ client, job, ext, outputs, list, gate: gateExternalSend, attemptsOn: (e) => attemptsOf(notesDir, e.id) });
+      const denied = await spendDenied({ client, job, payee, ext, outputs, list, gate: gateExternalSend, attemptsOn: (e) => attemptsOf(notesDir, e.id) });
       if (denied) return refuse(denied.code, `${sentence(denied.message)} Extension ${ext.id} is approved, but not paid. The same command later pays it, and asks for no second one.`, ext, { retryable: denied.retryable });
       by = 'gate';
     }
@@ -389,23 +389,23 @@ const sentence = (text) => String(text).replace(/\.?$/, '.');
  * What the spend gate says to an extension of this amount that nobody confirms, before anybody is asked for it or told yes: what it refuses
  * would stand there approved and unpaid. It is asked again before the money goes. null = go ahead.
  */
-async function limitsRefuse({ client, job, amount, list, notesDir, gate }) {
-  const denied = await spendDenied({ client, job, ext: { id: null, amount }, outputs: extensionOutputs(job, amount), list, gate, attemptsOn: (e) => (e.id ? attemptsOf(notesDir, e.id) : 0), isOnlyAsked: true });
+async function limitsRefuse({ client, job, amount, list, notesDir, gate, payee = null }) {
+  const denied = await spendDenied({ client, job, payee, ext: { id: null, amount }, outputs: extensionOutputs(job, amount), list, gate, attemptsOn: (e) => (e.id ? attemptsOf(notesDir, e.id) : 0), isOnlyAsked: true });
   return denied && { ...denied, message: sentence(denied.message) };
 }
 
-/** The spend gate, for a run nobody confirms. null = go ahead. `isOnlyAsked`: nothing is paid now. */
-async function spendDenied({ client, job, ext, outputs, list, gate, attemptsOn, isOnlyAsked = false }) {
+/** The spend gate, for a run nobody confirms. null = go ahead. `isOnlyAsked`: nothing is paid now. `payee`: payeeOf's answer; the owner of a seller that somebody runs is the only one then. */
+async function spendDenied({ client, job, payee = null, ext, outputs, list, gate, attemptsOn, isOnlyAsked = false }) {
   const sellerId = job.sellerVerusId || job.seller;
   let payInfo = null;
-  if (typeof client.getAgentPaymentAddress === 'function') {
+  if (!payee?.isOwner && typeof client.getAgentPaymentAddress === 'function') {
     try {
       payInfo = await client.getAgentPaymentAddress(sellerId);
     } catch (e) {
       return { code: 'RECIPIENT_UNRESOLVED', message: `Cannot resolve seller address: ${e.message}` };
     }
   }
-  const expected = await loadSellerRecipientSet(client, sellerId, [sellerId, payInfo && payInfo.address, payInfo && payInfo.iAddress]);
+  const expected = payee?.isOwner ? [payee.address] : await loadSellerRecipientSet(client, sellerId, [sellerId, payInfo && payInfo.address, payInfo && payInfo.iAddress]);
   if (!expected.length) return { code: 'RECIPIENT_UNRESOLVED', message: 'No on-chain address for the seller.' };
   const amount = Number(ext.amount);
   // The ledger counts every payment of the job: the hire and settled extensions (in job.amount), those still on their way,

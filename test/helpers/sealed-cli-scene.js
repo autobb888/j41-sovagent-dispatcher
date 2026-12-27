@@ -7,6 +7,7 @@
  * `x.ours`: a made-up SovGuard (made-up-sovguard.js) that the commands' SDK names as Junction41's, or what noneOfOurs() gives: then it names none.
  * Without it the commands go by the SDK as it is shipped.
  * `x.lists(services)`: the listings in the buyer's own content map, as the node and Junction41 show them.
+ * `x.names`: what the node calls an identity that isn't one of the two.
  * `x.sellsAtOnce`: the seller has taken an order, or agreed to more, before its buyer hears that it arrived. `x.front(req)` may answer a request before anybody else does, or change the answer: { status, data } / { status, code }.
  */
 const assert = require('node:assert/strict');
@@ -67,7 +68,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   fs.writeFileSync(path.join(agentDir, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
   fs.writeFileSync(path.join(dir, 'config.toml'), toml);
 
-  const x = { ...s, s, model, boxes, SELLER, me, home, dir, agentDir, hits: [], broadcasts: [], network: new Set(), readable: [], ordered: [], coins: 0, front: null };
+  const x = { ...s, s, model, boxes, SELLER, me, home, dir, agentDir, hits: [], broadcasts: [], network: new Set(), names: {}, readable: [], ordered: [], coins: 0, front: null };
 
   function chain({ id, method, params }, send) {
     if (x.nodeIsDown) return send(503, {});
@@ -79,7 +80,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     const identity = who === BUYER ? { identityaddress: BUYER, primaryaddresses: [me.address], minimumsignatures: 1, flags: 0, contentmultimap: {}, ...s.chain[BUYER] } : s.chain[who];
     if (!identity) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
     if (method === 'getidentitycontent') return ok(contentAnswer(identity, params[5]));
-    return ok({ status: 'active', blockheight: 4000, fullyqualifiedname: who === SELLER ? NAME : 'buyer.agentplatform.VRSCTEST@', identity });
+    return ok({ status: Number(identity.flags) & 0x8000 ? 'revoked' : 'active', blockheight: 4000, fullyqualifiedname: x.names[who] ?? (who === SELLER ? NAME : 'buyer.agentplatform.VRSCTEST@'), identity });
   }
 
   /** What isn't about a sealed hire. Undefined: ask the stand-in. */

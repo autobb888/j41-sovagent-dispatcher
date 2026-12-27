@@ -39,6 +39,7 @@ function readRefundLedger(pendingPath = PENDING_REFUNDS_PATH, refundedPath = REF
  *   sent              a refund transaction went out (or the entry reads refunded)
  *   needs_review      this dispatcher cannot send it
  *   rejected          the owner rejected it
+ *   owner_pays        of a sovagent that is run here for somebody: its owner pays it (hosting/refunds.js)
  *   unrecognised      filed, in a status this dispatcher does not know (the files ARE readable)
  */
 function refundKeyState(ledger, key) {
@@ -46,7 +47,7 @@ function refundKeyState(ledger, key) {
   const filed = ledger.entries && ledger.entries[key];
   if ((ledger.refunded && ledger.refunded.has(key)) || (filed && (filed.status === 'refunded' || filed.refundTxid))) return 'sent';
   if (!filed) return 'unfiled';
-  if (['pending_approval', 'approved', 'needs_review', 'rejected'].includes(filed.status)) return filed.status;
+  if (['pending_approval', 'approved', 'needs_review', 'rejected', 'owner_pays'].includes(filed.status)) return filed.status;
   return 'unrecognised';
 }
 

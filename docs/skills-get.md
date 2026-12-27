@@ -18,7 +18,11 @@ j41-dispatcher skill get <seller> <id>
 
 One that costs nothing is fetched from the seller's computer. One that costs something is ordered and paid like data: you see the price with the fee and say yes, and `--max-total` is the most that it may cost. You get this edition; a later one isn't included.
 
-It is held against what the seller published: the fingerprint of the whole, and each file. If anything differs, nothing is unpacked, and for a paid one you are told how to dispute it. Then it lies in a folder of ours,
+It is held against what the seller published: the fingerprint of the whole, and each file. If anything differs, nothing is unpacked, and for a paid one you are told how to dispute it.
+
+For one that costs nothing there is no order with the seller's signature. So its page at Junction41 is first held against the seller's own catalog, whose fingerprint stands on their VerusID. If the catalog says something else (`SKILL_NOT_THE_SELLERS`), or can't be read just now (`SKILL_NOT_CHECKED`), nothing is kept. A seller who has just published a new edition needs a few minutes until Junction41 has it too.
+
+Then it lies in a folder of ours,
 `~/.j41/dispatcher/skills/<fingerprint>/files`. Nothing of it was started, and no AI has it.
 
 ## 3. Look into it
@@ -42,7 +46,8 @@ j41-dispatcher skill add get-weather --to <the folder where your AI has its skil
 
 You are asked about each of those lines, and then once about the whole. Nothing answers for you: there is no `--yes`, and without a terminal it is refused. No program of yours can add one through the local door either.
 
-Before that the list of withdrawn skills is asked, which Junction41 signs. If it can't be had, or its signature isn't right, nothing is added, and you hear why.
+Before that the list of withdrawn skills is asked, which Junction41 signs anew every day. If it can't be had, its signature isn't right, or it is older than three days, nothing is added, and you hear why: an old list could hide what was withdrawn since.
+How old it is your computer can only say if its clock is right. If that is wrong by more than a day, you are told (`CLOCK_WRONG`).
 
 The skill comes into that folder whole or not at all, also if the computer stops in the middle. Its files get no right to be started. If there is something else under that name already, it stays as it is.
 

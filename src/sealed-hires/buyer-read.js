@@ -68,10 +68,10 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
         kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, commit, said: headOf(text) }].slice(-KEPT_ANSWERS);
       });
     },
-    async event({ event, isMine, no, text }) {
+    async event({ event, isMine, isOwners, no, text }) {
       if (isMine) return;
       if (event === 'dispute_answered') {
-        await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, ...answerIn(text) }; });
+        await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, ...answerIn(text), ...(isOwners && { isOwners }) }; });
       }
       if (event === 'line_shown') say(hire, `the seller showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${hire.jobId}`);
       if (event === 'keys_lost') say(hire, sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')));
@@ -140,6 +140,8 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     if (!answered) return { ...is, code: 'HIRE_ANSWER_UNPROVEN' };
     if (answered.action !== action) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
     const { signed = null } = answered;
+    // What an unsigned number says isn't its owner's word.
+    if (!signed && line.payTo.startsWith('i') && line.payTo !== line.to && !answered.isOwners && Number(is.reworkCost ?? 0) > 0) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
     if (signed && !isAnswer(is, signed, line)) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
     const words = signed ? answers.find((a) => a.commit === signed.words) : answers.filter((a) => a.no < answered.no && a.no > answered.after).at(-1);
     if (!words && !signed) return { ...is, code: 'HIRE_ANSWER_WORDLESS' };
@@ -190,4 +192,4 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   return { handlers, delivery, deliveredFiles, dispute, catchUp, state, orCode };
 }
 
-module.exports = { createReading, headOf };
+module.exports = { answerIn, createReading, headOf };

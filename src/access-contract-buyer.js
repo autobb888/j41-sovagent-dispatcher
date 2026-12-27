@@ -789,8 +789,9 @@ function createBuyerEngine({
   }
 
   // ── sign ───────────────────────────────────────────────────────────────────────────────────────────────────────
-  /** Is this address the seller's? The approved one is one that Junction41 named, so the Verus node is asked all the same. */
+  /** Is this address the seller's? The approved one is one that Junction41 named, so the Verus node is asked all the same. One that somebody runs for its owner isn't paid at its own. */
   async function isSellers(rec, pay) {
+    if (!chainAnswered(await keyChecker.checkOwnPay(rec.seller)).ok) return false;
     if (pay === rec.seller) return true;
     const who = chainAnswered(await keyChecker.checkIdentity(rec.seller));
     return who.ok === true && Array.isArray(who.state.primaryaddresses) && payableAddresses(rec.seller, who.state).includes(pay);

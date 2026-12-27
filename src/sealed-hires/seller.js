@@ -16,6 +16,7 @@ const { readReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messa
 const { jobPaymentReady } = require('../job-payment');
 const { watchUnpaid } = require('../payment-signal');
 const { createAsks } = require('./asks');
+const { answerIn } = require('./buyer-read');
 const { createDesk } = require('./desk');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { createInbox } = require('./inbox');
@@ -226,7 +227,7 @@ function createSeller({
       return is;
     };
     if (job.status === 'rework') {
-      const said = book.answer(s.ref);
+      const said = kept.ownersAnswer ?? book.answer(s.ref); // whoever answered last
       if (said?.action !== 'rework' || !kept.reworkAccepted) throw new HireError('HIRE_REJECTION_UNPROVEN', { laterMs: 60_000 });
       const [asked, shown] = [Number(said.reworkCost) || 0, Number(job.reworkCost) || 0];
       if (asked !== shown || Number(kept.reworkAccepted.amount ?? asked) !== asked) throw new HireError('HIRE_AMOUNT_DIFFERS');
@@ -488,8 +489,12 @@ function createSeller({
           if (kind === 'dispute_reason' && s) say(s, `the buyer wrote why they opened a dispute. Read it: j41-dispatcher sealed show ${s.jobId}`);
           if (s) kick(s);
         },
-        async event({ event, isMine, no, text }) {
+        async event({ event, isMine, isOwners, no, text }) {
           const s = stateHere();
+          if (event === 'dispute_answered' && (isOwners || hire.kept().ownersAnswer)) {
+            const { action, signed } = answerIn(text);
+            await hire.change((kept) => { kept.ownersAnswer = isOwners ? { action, reworkCost: signed?.reworkCost ?? null } : null; });
+          }
           if (event === 'rework_accepted' && !isMine) await hire.change((kept) => { kept.reworkAccepted = { no, amount: yesIn(text) }; });
           if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}   Junction41 can't read this hire; to show single lines of it: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
           if (s && !isMine && event === 'line_shown') say(s, `the buyer showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`);

@@ -12,6 +12,7 @@
  */
 const crypto = require('node:crypto');
 const { hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { readDisputeAnswerV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
 const { askAbout, lookedAt } = require('./look-at');
@@ -27,6 +28,11 @@ const SIGNED = {
   dispute_withdrawn: (ref) => [`J41-DISPUTE-WITHDRAW|Job:${ref}|`],
   keys_lost: (ref) => [`J41-KEYS-LOST|v:2|${ref}|`],
 };
+/** Money back, or work again for a price. An answer that can't be read could be one. */
+function costsOwner(answer) {
+  if (answer.startsWith('J41-DISPUTE-RESPOND|')) return !/\|Action:(?:rework|rejected)\|/.test(answer);
+  try { const { action, amount } = readDisputeAnswerV1(answer); return action === 'refund' || Number(amount ?? 0) > 0; } catch { return true; }
+}
 /** The same bytes stay what they are: asking for them again at once changes nothing. */
 const FOR_GOOD = new Set(['HIRE_FRAME_AGAIN', 'HIRE_FRAME_TOO_LATE']);
 const NOT_YET = new Set(['HIRE_FRAME_GAPS', 'HIRE_FRAME_VERSION']);
@@ -144,6 +150,8 @@ function createReceiver(h, { say, flush, close }) {
   async function isProven({ event, text, signature }, by) {
     const begins = SIGNED[event];
     if (text === null) return !begins;
+    // Where somebody runs the seller for its owner, what costs the owner money is the owner's to say, and that is all that they sign in a hire.
+    if (h.owner && (by === h.owner ? event !== 'dispute_answered' : event === 'dispute_answered' && costsOwner(text))) return false;
     if (signature === null || !(begins ? begins(h.ref).some((b) => text.startsWith(b)) : text.includes(h.ref))) return false;
     try { return await h.checkSigned({ by, text, signature }); } catch { return null; }
   }
@@ -166,7 +174,7 @@ function createReceiver(h, { say, flush, close }) {
     if (proven === null || proven === undefined) return stay(entry, 'HIRE_SIGNATURE_UNCHECKED', { laterMs: UNCHECKED_MS });
     if (!proven) return setAside(entry, 'HIRE_EVENT_UNPROVEN', isLate, on);
     try {
-      await on.event({ no, at, event, by: side, isMine: side === h.role, text, signature, isSigned: text !== null, repeated: no <= oldUntil, isLate });
+      await on.event({ no, at, event, by: side, isMine: side === h.role, text, signature, isSigned: text !== null, isOwners: h.owner !== null && by === h.owner, repeated: no <= oldUntil, isLate });
     } catch { return stay(entry, 'HIRE_NOT_HANDLED'); }
     await goOn(entry, isLate, (frames, notes) => {
       if (mark) keepIn(notes.events, mark);

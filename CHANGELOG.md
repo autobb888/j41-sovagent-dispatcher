@@ -25,11 +25,20 @@
 A skill is a folder with instructions and small scripts that somebody adds to their AI. **Junction41 hasn't looked inside and can't say that one is safe.**
 
 - `skill check <folder>` shows what a buyer will read about it, `skill publish <agent-id> <folder>` puts it on sale, for a price or for nothing. A seller of skills is a VerusID of its own (`setup … --kind skill`). How: [docs/skills-sell.md](docs/skills-sell.md).
-- `skill get <seller> <id>` fetches or buys one and holds it against the seller's own list; `skill show` has each file, what it needs, and what others found. How: [docs/skills-get.md](docs/skills-get.md).
-- **`skill add` puts one into your AI's folder, and only you can say yes to it, at a terminal.** Lines that act by themselves are asked about one by one. It comes whole or not at all, and one that was withdrawn doesn't come.
+- `skill get <seller> <id>` fetches or buys one and holds it against the seller's own list. A free one also has to be in the catalog that the seller's VerusID names, so Junction41 alone can't pass off another as theirs; `skill show` has each file, what it needs, and what others found. How: [docs/skills-get.md](docs/skills-get.md).
+- **`skill add` puts one into your AI's folder, and only you can say yes to it, at a terminal.** Lines that act by themselves are asked about one by one. It comes whole or not at all, and one that was withdrawn doesn't come. Nothing comes either if Junction41's signed list of those is older than three days, or this computer's clock is wrong by more than a day.
 - `skill updates` names newer editions, what changed in them, and what was withdrawn; while the dispatcher runs it says the last once a day. Nothing is replaced or deleted by itself.
 - `skill result` says in public what you found in one, signed, and `skill trust` keeps the list of whose word counts for you.
 - Programs find and buy skills through the local door (`"kind": "skill"`). There is no call that adds one, and the file of one that was withdrawn since isn't handed out (`skill_withdrawn`).
+
+**Run a sovagent for somebody else**
+
+- `guest add <name> --owner <VerusID> --from <folder>` offers somebody to run their sovagent on your computer, with your model. They say yes with their own VerusID, on a page or with `hosted agree`, and your running dispatcher does
+  the rest. This starts once Junction41 has hosting; until then `guest add` and `hosted` say so and change nothing. How: [docs/hosting.md](docs/hosting.md).
+- **Its owner is paid, not you.** Orders name the owner's address, and a buyer's program pays no other. Money back, and work again for a price, are the owner's to promise and to pay: `hosted answer`, `hosted pay`.
+- It uses nothing else of your computer: no tools, programs, folders or addresses from its owner's folder. Each setting that isn't taken is named. `[guests]` in `config.toml` says how many hires each one works on at once.
+- What landed at the sovagent's address is sent to its owner with `guest pass-on`. `guest end` and `hosted end` stop it, and the hires that are there are finished.
+- `hire` and the local door say who runs a seller and who can read the hire, and `hire --json` has it as `runBy`.
 
 **What needs you, in one list**
 

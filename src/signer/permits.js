@@ -9,9 +9,9 @@
  * is a refund or goes to another sovagent of the owner.
  */
 const BY = ['gate', 'typed', 'own'];
-/** hire: a job, more time or work for it. order: data. refund. contract: a metered one. own: another sovagent of the same owner. */
-const PURPOSES = ['hire', 'order', 'refund', 'contract', 'own'];
-const TO_ONE = ['refund', 'own'];
+/** hire: a job, more time or work for it. order: data. refund. contract: a metered one. own: another sovagent of the same owner. owner: what a guest passes on. */
+const PURPOSES = ['hire', 'order', 'refund', 'contract', 'own', 'owner'];
+const TO_ONE = ['refund', 'own', 'owner'];
 
 /** As the builder counts. */
 const satsOf = (amount) => {
@@ -21,8 +21,12 @@ const satsOf = (amount) => {
 };
 const refuse = (message) => Object.assign(new Error(message), { code: 'NO_PERMIT' });
 
-/** @param {() => (string|undefined)[]} ownAddresses the key's own two */
-function createPermits(ownAddresses) {
+/**
+ * @param {() => (string|undefined)[]} ownAddresses the key's own two
+ * @param {() => {owner: string|null}|null} [guestOf] - for a sovagent that is run here for its owner (hosting/guest.js): the owner is the only one whom
+ *   its key may pay, whichever command asks
+ */
+function createPermits(ownAddresses, guestOf = () => null) {
   const noted = [];
   const isOwn = (address) => ownAddresses().includes(address);
   const nameOf = (outputs) => JSON.stringify(outputs.filter((o) => !isOwn(o.address)).map((o) => [String(o.address), satsOf(o.amount)]).sort());
@@ -32,6 +36,10 @@ function createPermits(ownAddresses) {
       if (!BY.includes(by)) throw new Error('A permit says who gave it');
       if (!PURPOSES.includes(purpose)) throw new Error('A permit says what the payment is for');
       if (!Array.isArray(outputs) || outputs.length === 0) throw new Error('A permit says who is paid, and how much');
+      const guest = guestOf();
+      if (guest ? purpose !== 'owner' || !guest.owner || outputs.some((o) => o.address !== guest.owner) : purpose === 'owner') {
+        throw refuse(guest ? 'This sovagent is run here for its owner, and pays nobody else. Nothing was signed.' : 'This sovagent is your own, so there is nothing to pass on. Nothing was signed.');
+      }
       const permit = { by, purpose, list: outputs, name: nameOf(outputs) };
       noted.push(permit);
       return () => { const i = noted.indexOf(permit); if (i >= 0) noted.splice(i, 1); };

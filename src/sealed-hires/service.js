@@ -8,6 +8,7 @@
  */
 const { createIntakeStore } = require('../access-contract-intake');
 const { j41Source } = require('../access-contract-keycheck');
+const { guestIn } = require('../hosting/guest');
 const { createIntakeSigner, createSealedHireSigner } = require('../sign-broker');
 const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
@@ -51,7 +52,7 @@ const ASKS = /extension|budget/;
  * @param {() => object} o.chain - the Verus node of [chain]
  * @param {() => {ofBuyer: Function, signedBy: Function}} o.checks - hire-signature.js
  * @param {(agentInfo: object, job: object, line: object) => Promise<object|null>} o.rules - today's rules for a hire
- * @param {() => boolean} o.hasRoom
+ * @param {(agentInfo: object) => boolean} o.hasRoom
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<object>} o.startWork - see desk.js
  * @param {() => Promise<void>} [o.clearOld] - ends the workers that a killed dispatcher left; nothing is done for a hire before
@@ -88,7 +89,7 @@ function createSealedService({
     const client = () => j41;
     const { signMessage: sign, attest } = createSealedHireSigner({ key, seller: iAddress });
     const checkSigned = (o) => checks().signedBy(agentInfo, o);
-    const published = createPublished({ me, network, node: chain, client, now });
+    const published = createPublished({ me: { ...me, get owner() { return guestIn(dir)?.owner ?? null; } }, network, node: chain, client, now });
     const store = createIntakeStore(dir, { keystore });
     const said = createSaid({ dir, epochs: () => store.epochs() });
     const sovguard = createSovguard({ agentId: id, network, client, node: chain, dir: sellersIn ?? dir, published, said, settings, ask, times: sovguardTimes });
@@ -101,7 +102,7 @@ function createSealedService({
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
       sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
-      hasRoom: () => !isStopping() && hasRoom(), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
+      hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
     return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), followed: new Set(), isMarked: false, markAt: 0, tried: { due: null, until: 0 } };
@@ -294,7 +295,8 @@ function createSealedService({
 
     /** How many hires have a worker now. */
     working: () => [...parts.values()].reduce((sum, p) => sum + p.seller.workingOn().length, 0),
-    workingOn: () => [...parts.values()].flatMap((p) => p.seller.workingOn()),
+    /** Those hires, of all sovagents or of one. */
+    workingOn: (agentId = null) => [...parts].filter(([id]) => agentId === null || id === agentId).flatMap(([, p]) => p.seller.workingOn()),
     list: rows,
     /** What the buyer paid for one of these hires, and where it goes back to; null for one that isn't here (disputes.js). */
     paidFor(jobId) {

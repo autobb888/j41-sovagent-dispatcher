@@ -8,7 +8,8 @@ const { loadDispatcherConfig } = require('../config-loader');
 const { planHirePayment, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
 const { payJobOnce, resumeJobPayment } = require('../hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('../older-payments');
-const { sellerTyped, payeeOf, keepSeller, shownIdentity } = require('../seller-address');
+const { isSameRunner, whoIsIt } = require('../hosting/who-runs');
+const { payeeOf, keepSeller, shownIdentity } = require('../seller-address');
 const { spellAnswers } = require('../job-id');
 const { changeLines, changesOf, factsFor, nameOnChain, offerChanged } = require('../order-facts');
 const { permitFor } = require('../signer/permits');
@@ -101,7 +102,8 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     await agent.authenticate();
     const listing = await agent.client.getAgent(seller);
     // Who the seller is, is settled here, before there is a job: every payment for it is held against this.
-    const typed = await sellerTyped({ typed: seller, withKeys: !!options.pay, height: tools.chainHeightBy(agent.client) });
+    const typed = await whoIsIt(seller, options, tools.chainHeightBy(agent.client));
+    const { runBy } = typed;
     const notSettled = () => fail(typed.code, `${typed.message} No job was made.`, { retryable: typed.retryable });
     if (!typed.ok && (options.pay || typed.code !== 'PAY_NOT_CHECKED')) notSettled();
     const listed = listing.id || listing.verusId;
@@ -123,6 +125,9 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     const datasetHire = sellerKind === 'data' || serviceType === 'dataset' || hasDatasetFilter(legacyTerms)
       || (options.dataset != null && options.dataset !== '') || options.where.length > 0
       || options.newSince != null || options.sort != null || options.limit != null || options.whole === true;
+    if (runBy && (datasetHire || (sellerKind || 'agent') !== 'agent' || (serviceType || 'agent') !== 'agent')) {
+      fail('HOSTED_NOT_HERE', 'Somebody runs this sovagent for its owner. This program only orders work from such a one, no data, computer or model. Nothing was ordered.');
+    }
     // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
     // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
     let datasetPlan = null;
@@ -289,8 +294,8 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (isWork && !isSealed && loadDispatcherConfig().seal?.only === true) {
       fail('SEALED_ONLY', 'You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.');
     }
-    if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
-    else say(`  ${readersLine({ kind: serviceType || sellerKind })}`);
+    if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
+    else say(`  ${readersLine({ kind: serviceType || sellerKind, runBy })}`);
     const sellerVerusId = typed.ok ? typed.who : listed || seller;
     /** The listing as it is ordered now. Null: it was ordered before, or it goes in the form that doesn't name it. */
     const readListing = async () => {
@@ -301,6 +306,14 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     let named = await readListing();
     if (named && options.listing && named.termsHash !== options.listing.termsHash) throw offerChanged(changesOf(options.listing.value, named.value));
     const wasNamed = isReadableAgain || sealedPlan?.isAgain; // it was ordered already, on the terms of then
+    // A program agreed to an offer that said who runs it, or that nobody does.
+    if (options.runBy !== undefined && runBy && !wasNamed && !isSameRunner(runBy, options.runBy)) throw offerChanged([]);
+    if (runBy && !isSealed && !wasNamed && !named) {
+      fail('HOSTED_NEEDS_PAYTO', `${runBy.says} So the order has to name who is paid, and the seller's program doesn't read such an order yet. Nothing was ordered.`);
+    }
+    if (!runBy && (named?.runBy || service?.runBy || listing.runBy)) {
+      fail('PAY_NOT_CHECKED', 'Junction41 says that somebody runs this sovagent for its owner. The Verus node doesn\'t say so, or didn\'t answer, so whom to pay isn\'t sure. Nothing was ordered. Try again in a few minutes.', { retryable: true });
+    }
     const other = wasNamed ? null : whyOtherTerms(options.terms, named);
     if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, facts: named, isData: datasetHire }).terms } : {});
     let shown = null;
@@ -340,7 +353,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) {
       await needFreeWallet();
       if (isUnwatched(options)) { // what the limits refuse, too: a program that hears "again later" would order again each time
-        const who = typed.who || listed;
+        const who = runBy?.owner || typed.who || listed;
         const g = gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount, jobPrice: amount, kind: 'payment', isOnlyAsked: true });
         if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
       }
@@ -348,7 +361,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
 
     const agree = async () => {
       if (options.yes) return;
-      const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: typed.ok ? shownIdentity(typed) : null });
+      const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: !typed.ok ? null : options.pay && runBy ? `${runBy.ownerName} (${runBy.owner}), who owns ${shownIdentity(typed)}` : shownIdentity(typed) });
       if (!ok) {
         end({ ok: false, code: 'CANCELLED', message: 'Cancelled.' });
       }
@@ -379,7 +392,8 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         });
       } else {
         const create = () => agent.createJob({ ...wish, ...(named ? { termsHash: named.termsHash } : {}) });
-        const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}) };
+        // Who is paid for one that somebody runs, the buyer's own node said, and the order names them.
+        const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}), ...(runBy ? { paymentAddress: runBy.owner } : {}) };
         if (options.requestId === undefined) job = await create();
         else {
           ({ job, isAgain } = await require('../hire-requests').orderOnce(requests, {
@@ -403,7 +417,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       say('  The listing has changed just now, and nothing was ordered. What is different:');
       for (const line of changeLines(changes)) say(`    ${line}`);
       sayTerms();
-      if (isSealed) for (const line of sealedBuyer.commands.orderLines(sealedPlan)) say(line);
+      if (isSealed) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
       else if (!datasetHire) { // a sealed order is held against the price of the chain by itself
         const its = listingPriceIn(service, options.currency);
         const fits = its.ok ? require('../listing-price').assertPaysListing({ serviceType, amount: options.amount, listedPrice: its.price }) : { code: 'CURRENCY_NOT_ACCEPTED', message: `${noPriceText(its.why, options.currency)}.` };
@@ -415,7 +429,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     Object.assign(at, { ordered: true, jobId: job.id });
     if (sealedPlan) at.requestId = sealedPlan.requestId;
     say(isAgain ? `✅ Job ${job.id} is the one that was ordered with this --request-id (status=${job.status})` : `✅ Job ${job.id} created (status=${job.status})`);
-    if (typed.ok && !keepSeller(dir, job.id, { ...typed, amount })) {
+    if (typed.ok && !keepSeller(dir, job.id, { ...typed, amount, payTo: runBy?.owner })) {
       fail('PAY_OTHER_JOB', `Junction41 gave this order the number of an earlier one of yours, ${job.id}, from another seller. Nothing was paid. Don't pay for it, and tell support.`, { jobId: job.id });
     }
 
@@ -470,14 +484,14 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         const sellerId = typed.who;
         let payInfo = null;
         try {
-          payInfo = await agent.client.getAgentPaymentAddress(sellerId);
+          payInfo = payee.isOwner ? null : await agent.client.getAgentPaymentAddress(sellerId);
         } catch (e) {
           fail('RECIPIENT_UNRESOLVED',
             `Cannot resolve the seller's on-chain address to authorise payment: ${e.message}`,
             { jobId: job.id });
         }
         const fallback = [payee.who, payInfo && payInfo.address, payInfo && payInfo.iAddress, listing.payaddress];
-        const expected = await loadSellerRecipientSet(agent.client, sellerId, fallback);
+        const expected = payee.isOwner ? [payee.address] : await loadSellerRecipientSet(agent.client, sellerId, fallback);
         if (!expected.length) {
           fail('RECIPIENT_UNRESOLVED',
             'No on-chain address for the seller — refusing to pay an unverifiable recipient.',
@@ -546,6 +560,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         name: (typed.ok && typed.name) || listing.qualifiedName || listing.name || null,
         kind: sellerKind || 'agent',
       },
+      ...(runBy ? { runBy } : {}),
       serviceId: options.service || null,
       ...(datasetPlan ? { datasetId: datasetPlan.datasetId, termsHash: datasetPlan.built.hash } : {}),
       amount,

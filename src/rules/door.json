@@ -17,7 +17,7 @@
  },
  "reasons": {
   "kind_not_available": "This kind of listing can't be bought through these calls.",
-  "not_for_sale": "There is no such listing or dataset now, or the dataset isn't this listing's.",
+  "not_for_sale": "There is no such listing, dataset or skill now, or the dataset or skill isn't this listing's. A skill that costs nothing isn't bought here either: `cause` says so.",
   "currency_not_taken": "It has no price in the coin that is taken here.",
   "seller_mismatch": "The listing isn't this seller's.",
   "seller_unavailable": "The seller takes no work now.",

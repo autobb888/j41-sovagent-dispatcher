@@ -98,6 +98,11 @@ max_body_bytes = 1048576        # 1 MiB inbound body cap
 answers_at_once = 4             # answers made at the same time, for all sites together. 30 more questions wait, the next is told to try again
 # embed_origin = "https://api.junction41.io"   # whose page may show the chat on your site. Left out: the one that Junction41 names
 
+[guests]                        # sovagents that you run for their owners (docs/hosting.md)
+host = ""                       # which of your sovagents runs them. Needed where you have several
+at_once = 2                     # hires that one of them works on at the same time. More of them wait
+fees_from = ""                  # which of your sovagents pays what they write on the chain
+
 [retry]
 rate_limit_backoff_multiplier = 3   # multiplier on baseDelayMs for HTTP 429 responses
 

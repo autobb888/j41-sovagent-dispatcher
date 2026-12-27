@@ -66,7 +66,7 @@ function updateLines(row) {
 }
 
 /** @returns {Promise<{ok: true, code: string, skills: object[], withdrawn: object[]|null, withdrawnWhy?: string}>} */
-async function lookForUpdates({ dir, network, client, checkIdentity, say }) {
+async function lookForUpdates({ dir, network, client, checkIdentity, chainTime, say }) {
   tidy(dir);
   const { skills, damaged } = allSkills(dir);
   if (skills.length === 0) say('This computer has no skills yet. What there is: j41-dispatcher listings --kind skill');
@@ -78,17 +78,17 @@ async function lookForUpdates({ dir, network, client, checkIdentity, say }) {
     for (const line of updateLines(row)) say(line);
   }
   for (const folder of damaged) say(`${folder} can't be read. Get that skill again.`);
-  const list = skills.length > 0 ? await askWithdrawn({ dir, client, checkIdentity, network }) : null;
+  const list = skills.length > 0 ? await askWithdrawn({ dir, client, checkIdentity, chainTime, network }) : null;
   const hits = list?.ok ? withdrawnHere(dir, list) : null;
   for (const line of hits ? withdrawnLines(hits) : list ? [list.message] : []) say(W.red(line));
   return { ok: true, code: 'SKILL_UPDATES', skills: rows, withdrawn: hits, ...(list && !list.ok && { withdrawnWhy: list.message }) };
 }
 
 /** For a dispatcher that runs: are there skills in an AI's folder that were withdrawn since? It asks only if there are any, and only says so. */
-async function dailyLook({ dir, network, client, checkIdentity, log }) {
+async function dailyLook({ dir, network, client, checkIdentity, chainTime, log }) {
   try {
     if (!allSkills(dir).skills.some((about) => foldersOf(about).length > 0)) return;
-    const list = await askWithdrawn({ dir, client, checkIdentity, network });
+    const list = await askWithdrawn({ dir, client, checkIdentity, chainTime, network });
     for (const line of list.ok ? withdrawnLines(withdrawnHere(dir, list).filter((h) => h.folders.length > 0)) : [list.message]) log(`[Skills] ${line}`);
   } catch (e) { log(`[Skills] Whether a skill was withdrawn couldn't be looked up: ${untrusted(e.message, 300)}`); }
 }

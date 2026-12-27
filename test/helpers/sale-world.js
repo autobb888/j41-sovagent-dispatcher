@@ -72,6 +72,7 @@ function createIdentities() {
   const historyOf = (iAddress, height = Infinity) => (all.get(iAddress) || []).filter((e) => e.height <= height);
   return {
     height: CHAIN.blocks,
+    time: null, // of its newest block, in seconds; null: now
     names: new Map(), // what a name means to the Verus node, for a world that needs one
     add: ({ iAddress, address }, over = {}, height = 900) => all.set(iAddress, [...historyOf(iAddress, height - 1), { height, identity: {
       identityaddress: iAddress, primaryaddresses: [address], minimumsignatures: 1, revocationauthority: iAddress, recoveryauthority: iAddress, flags: 0, ...over,
@@ -87,7 +88,7 @@ async function serveChain(identities, network) { // our own node sees the same n
     if (chain.down) { res.destroy(); return; }
     const { id, method, params } = JSON.parse(body.toString());
     const answer = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id, result, error: null })); };
-    if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height });
+    if (method === 'getinfo') answer({ ...CHAIN, blocks: identities.height, tiptime: identities.time ?? Math.floor(Date.now() / 1000) });
     else if (method === 'getblockcount') answer(identities.height);
     else if (method === 'getrawtransaction') {
       const confirmations = network.txs.get(params[0]);

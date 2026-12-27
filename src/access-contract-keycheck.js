@@ -28,6 +28,7 @@ const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { sinceNow } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { createChainRpc, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
 const { contentOf } = require('./offers');
+const { payeesOf } = require('./hosting/runner');
 
 const DAY = 86400;
 /** verusd's "No information available about transaction" (the same number as its "Identity not found"). */
@@ -85,9 +86,10 @@ function j41Source(client) {
 
 /**
  * chainvue as a source. Its address is an open owner question (preflight step 1); until one is configured every call
- * throws, and checks answer chainvue_unreachable. `getIdentityAt(iaddr, height)` may be passed in directly.
+ * throws, and checks answer chainvue_unreachable. `getIdentityAt(iaddr, height)` may be passed in directly, and
+ * `getIdentityNow(iaddr)`, which a contract's payment needs: without it checkOwnPay says that it can't be told.
  */
-function chainvueSource({ getIdentityAt, getHeight } = {}) {
+function chainvueSource({ getIdentityAt, getHeight, getIdentityNow, getTime } = {}) {
   const unconfigured = () => {
     const e = new Error('chainvue is not configured');
     e.code = 'CHAINVUE_UNCONFIGURED';
@@ -102,6 +104,8 @@ function chainvueSource({ getIdentityAt, getHeight } = {}) {
       if (typeof getIdentityAt !== 'function') throw unconfigured();
       return getIdentityAt(iaddr, height);
     },
+    ...(typeof getIdentityNow === 'function' && { getIdentityNow }),
+    ...(typeof getTime === 'function' && { getTime }),
   };
 }
 
@@ -143,6 +147,11 @@ function rpcChainSource(opts) {
       const h = await rpc.call('getblockcount', []);
       if (!Number.isInteger(h) || h <= 0) throw bad('no chain height');
       return h;
+    },
+    /** When the newest block was made, in seconds; null where the node doesn't say. */
+    async getTime() {
+      const { tiptime } = await rpc.call('getinfo', []);
+      return Number.isInteger(tiptime) && tiptime > 0 ? tiptime : null;
     },
     async getIdentityAt(iaddr, height) {
       if (!Number.isInteger(height) || height <= 0) throw bad('no height to read at');
@@ -367,7 +376,26 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
   /** The identity before the change at `height`, by the Verus node that this computer asks alone. Null if it had none. Throws when that doesn't answer. */
   const stateBefore = async (iaddr, height) => chainvue.getIdentityAt(iaddr, height - 1);
 
-  return { checkIdentity, stateBefore, checkSellerIntake };
+  /**
+   * May a payment go to this identity's own addresses? Not where somebody runs it for its owner (hosting/runner.js), who is paid then, and not where that
+   * can't be told. {ok: true}, or {ok: false, reason}. Where no node is named at all, which only mainnet allows, checkIdentity has refused before.
+   */
+  async function checkOwnPay(iaddr) {
+    if (typeof chainvue.getIdentityNow !== 'function') return refuse('chainvue_unreachable');
+    try {
+      const found = await chainvue.getIdentityNow(iaddr);
+      if (!found) return refuse('chain_mismatch');
+      const { pay, runs } = payeesOf(found, network);
+      return pay.length && !runs ? { ok: true } : refuse('hosted');
+    } catch (e) {
+      return refuse(sourceFailure(e));
+    }
+  }
+
+  /** The time of the newest block, by that node, in seconds. Null where it doesn't say. */
+  const chainTime = async () => await chainvue.getTime?.() ?? null;
+
+  return { checkIdentity, checkOwnPay, stateBefore, checkSellerIntake, chainTime };
 }
 
 module.exports = {
