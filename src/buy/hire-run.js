@@ -594,7 +594,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
     // every failure to HIRE_FAILED.
     if (e.name === 'HireError' || e.name === 'SealedHireError') {
-      fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined ? { retryable: true } : {}) });
+      fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(e.why ? { why: e.why } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined ? { retryable: true } : {}) });
     }
     const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');
     if (m) fail(m[1], m[2]);

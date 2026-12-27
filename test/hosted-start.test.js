@@ -62,6 +62,39 @@ test('one whose owner said yes begins without a restart, and one that was taken 
   assert.deepEqual(r.state.agents.map((a) => a.id), ['agent-1', 'agent-3']);
 });
 
+test('one that was taken back: its workers are stopped, and those of the others go on', async (t) => {
+  const r = await started(t, { agents: [agent(1), guest(2, 'live'), guest(3, 'live')], sdk: { responses: { myGuests: () => [] } } });
+  const { state } = r;
+  const left = [];
+  const worker = (id) => { const { agentInfo = state.agents.find((a) => a.id === id) } = {}; return { agentId: id, agentInfo, agentInfoId: id, startedAt: Date.now(), container: { stop: async () => { left.push([id, 'container']); } } }; };
+  state.active.set('job-2', worker('agent-2'));
+  state.active.set('job-3', worker('agent-3'));
+  state.queue.push({ id: 'job-4', assignedAgent: state.agents[1] }, { id: 'job-5', assignedAgent: state.agents[2] });
+  state.sealedHires.leave = async (id) => { left.push([id, 'sealed']); };
+  const write = (step) => { const file = noteOf(r.home, 'agent-2'); fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), step })); };
+  write('gone');
+  await state.guests.look(true);
+  assert.deepEqual([[...state.active.keys()], state.queue.map((j) => j.id)], [['job-3'], ['job-5']]);
+  assert.deepEqual(left, [['agent-2', 'container'], ['agent-2', 'sealed']]);
+  assert.deepEqual([state.agents, state.available].map((l) => l.map((a) => a.id)), [['agent-1', 'agent-3'], ['agent-1', 'agent-3']]);
+});
+
+test('a hire of a guest that couldn\'t be done here is told to Junction41 by the running dispatcher, once', async (t) => {
+  const refunds = (home) => path.join(home, '.j41', 'dispatcher', 'pending-refunds.json');
+  const entry = { status: 'owner_pays', ownerName: 'ann@', abandoned: true, enqueuedAt: new Date().toISOString() };
+  const r = await started(t, {
+    agents: [agent(1), guest(2, 'live')], sdk: { responses: { myGuests: () => [], getJob: (id) => ({ id, jobHash: 'ab'.repeat(32), status: 'in_progress' }), disputeJob: () => ({}) } },
+    beforeStart: (home) => fs.writeFileSync(refunds(home), JSON.stringify({ 'job-2': { ...entry, agentInfoId: 'agent-2' }, 'job-9': { ...entry, agentInfoId: 'agent-2', isOwnerTold: true } })),
+  });
+  r.state.agents.find((a) => a.id === 'agent-2').key = { signMessage: async () => 'signed' }; // the key of this rig signs nothing
+  const round = async () => { r.clock.advance(5 * 60_000); for (let i = 0; i < 200; i++) await new Promise((go) => { setImmediate(go); }); };
+  await round();
+  assert.deepEqual(r.sdk.calls('disputeJob').map((c) => c.args[0]), ['job-2']);
+  assert.equal(JSON.parse(fs.readFileSync(refunds(r.home)))['job-2'].isOwnerTold, true);
+  await round();
+  assert.equal(r.sdk.count('disputeJob'), 1, 'also where Junction41 still shows the hire as under way');
+});
+
 test('a dispatcher that only waits for an owner stays, and one that rents out a computer runs no guest', async (t) => {
   const r = await started(t, { agents: [guest(2, 'asked')] });
   assert.deepEqual(r.state.agents, []);

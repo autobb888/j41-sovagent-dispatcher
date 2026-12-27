@@ -84,6 +84,7 @@ test('a file\'s name leads nowhere, a file that was changed isn\'t handed out, a
   const full = { fetch: async () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); } };
   assert.equal(codes.reasonOf(await files.save(now(), { key: 'd2' }, full)), 'files_dont_fit');
   assert.equal(now().delivery.key, 'd1', 'nothing is noted before it is here');
+  for (const code of ['HOST_ENDED', 'HOST_NOT_READY', 'HOST_BROKEN', 'OWNER_STOPPED', 'PAY_NOBODY']) assert.equal(codes.reasonOf({ code }), 'seller_unavailable', code);
   assert.equal(await files.save(now(), { key: 'd2' }, hire()), null);
   assert.deepEqual(now().delivery, { key: 'd2', round: 2 });
 

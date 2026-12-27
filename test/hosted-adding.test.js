@@ -14,6 +14,7 @@ const { offerHash } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { createDoor } = require('../src/signer');
 const { addGuest, endGuest, guestsIn, lookAfter } = require('../src/hosting/host');
 const { passOn } = require('../src/hosting/pass-on');
+const { createGuests } = require('../src/hosting/running');
 const { guestIn, readNote } = require('../src/hosting/guest');
 const { keyAddress } = require('../src/key-names');
 const prim = require('../src/verus-primitives');
@@ -26,6 +27,7 @@ const HOST = 'iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN';
 const OWNER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
 const THIRD = 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D';
 const at = (name) => keyAddress(name, 'verustest');
+const MINUTE = 60_000;
 const [NAME, FULL] = ['tester', 'tester.agentplatform@'];
 const CONFIG = { profile: { name: 'Tester', type: 'autonomous', description: 'Checks texts.', workspace: { tools: ['bash'] } }, service: { name: 'A check', description: 'One text', price: 2, currency: 'VRSCTEST', category: 'writing', turnaround: '1 hour' }, model: 'big-one' };
 
@@ -308,15 +310,55 @@ test('either of the two ends it: no new hires, and it stays the owner\'s', async
 test('the owner takes the name back: this computer does nothing more for it', async (t) => {
   const s = await live(t);
   s.revoked = true;
-  assert.deepEqual((await s.look()).gone, [NAME]);
-  assert.equal(s.note().step, 'gone');
+  assert.deepEqual([(await s.look()).gone, s.note().step], [[], 'live'], 'one look is not enough');
+  assert.match(s.said.at(-1), /looked at again in a few minutes/);
+  s.time += 5 * MINUTE - 1;
+  assert.deepEqual([(await s.look()).gone, s.note().step], [[], 'live'], 'nor is a second one at once');
+  s.time += 1;
+  assert.deepEqual([(await s.look()).gone, s.note().step], [[NAME], 'gone']);
+  assert.ok(s.said.at(-1).endsWith(`Its folder stays here, with its key, SOUL.md and its hires: ${path.join(s.agentsDir, NAME)}`), s.said.at(-1));
   assert.deepEqual((await s.look()).gone, []);
   const recovered = await live(t);
   recovered.keys = () => ['RAnnsOwn'];
+  await recovered.look();
+  recovered.time += 5 * MINUTE;
   assert.deepEqual((await recovered.look()).gone, [NAME], 'with a key of their own');
   const other = await live(t);
   other.nodeAway = true;
+  await other.look();
+  other.time += 5 * MINUTE;
   assert.deepEqual((await other.look()).gone, [], 'a node that doesn\'t answer takes nothing away');
+});
+
+test('a node that was wrong once, and one whose key counts again', async (t) => {
+  const s = await live(t);
+  const look = async (more, minutes = 5) => { Object.assign(s, more); const is = await s.look(); s.time += minutes * MINUTE; return is; };
+  await look({ keys: () => ['ROther'] });
+  await look({ keys: null });
+  await look({ keys: () => ['ROther'] });
+  assert.equal(s.note().step, 'live', 'two wrong answers with a right one between them');
+  assert.deepEqual((await look({})).gone, [NAME]);
+  assert.ok(guestIn(path.join(s.agentsDir, NAME)).endedAt);
+  await look({ nodeAway: true });
+  assert.equal(s.note().step, 'gone');
+  await look({ nodeAway: false, keys: null });
+  assert.deepEqual([s.note().step, guestIn(path.join(s.agentsDir, NAME))], ['live', { owner: OWNER, agreement: s.views[0].id }], 'it goes on by itself');
+  assert.match(s.said.at(-1), /its key counts again/);
+
+  // The hosting ended in between: then it is over, and not live.
+  await look({ revoked: true });
+  await look({});
+  assert.equal(s.note().step, 'gone');
+  Object.assign(s.views[0], { state: 'ended', endedBy: 'owner', endedAt: new Date(s.time).toISOString() });
+  assert.deepEqual([(await look({ revoked: false })).ended, s.note().step], [[NAME], 'ended']);
+
+  // One that was over before stays over, with the day on which it ended.
+  const { endedAt } = guestIn(path.join(s.agentsDir, NAME));
+  await look({ revoked: true });
+  await look({});
+  assert.equal(s.note().step, 'gone');
+  await look({ revoked: false });
+  assert.deepEqual([s.note().step, guestIn(path.join(s.agentsDir, NAME)).endedAt], ['ended', endedAt]);
 });
 
 test('guests of one host cost Junction41 one question at each look', async (t) => {
@@ -354,6 +396,28 @@ test('guest end before the owner answered, or where the chain can\'t be written'
   s.chain.client.getUtxos = async () => ({ utxos: [] });
   assert.deepEqual(await endGuest(theOne(s), s.deps), { isInactive: false });
   assert.equal(s.note().step, 'ended');
+});
+
+test('a running dispatcher looks again after five minutes, stops the work then, and goes on where the key counts again', async (t) => {
+  const s = await live(t);
+  const state = { agents: [{ id: NAME }] };
+  const did = [];
+  const guests = createGuests({
+    state, agentsDir: s.agentsDir, parts: () => s.deps, log: () => {}, now: () => s.time,
+    join: async (id) => { did.push(['join', id]); state.agents.push({ id }); }, leave: async (id, o) => { did.push(['leave', id, o]); state.agents.length = 0; },
+  });
+  await guests.look();
+  s.revoked = true;
+  s.time += 10 * MINUTE;
+  await guests.look();
+  assert.deepEqual([s.note().step, did], ['live', []]);
+  s.time += 5 * MINUTE;
+  await guests.look();
+  assert.deepEqual([s.note().step, did], ['gone', [['leave', NAME, { isGone: true }]]]);
+  s.revoked = false;
+  s.time += 10 * MINUTE;
+  await guests.look();
+  assert.deepEqual([s.note().step, did.at(-1)], ['live', ['join', NAME]]);
 });
 
 /** A payment that landed at the sovagent itself, and what leaves. */

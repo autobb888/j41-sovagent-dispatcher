@@ -57,6 +57,26 @@ test('a new start of the dispatcher goes on with what was there, each once', asy
   assert.deepEqual([d.starts.map((h) => h.isAgain), job.accept, d.j41.seen.filter((s) => s.includes('/accept')).length], [[false, true], accept, 1]);
 });
 
+test('a sovagent that isn\'t run here any more: its worker leaves and the other\'s stays, and where it comes back it goes on', async (t) => {
+  const d = await dispatcher(t);
+  const [one, two] = d.sovagents;
+  const [a, b] = [await d.buy(one, 'For one.'), await d.buy(two, 'For two.')];
+  await d.poll();
+  await until(() => a.accepted && b.accepted);
+  d.j41.pay(a.id);
+  d.j41.pay(b.id);
+  await d.poll();
+  await until(() => d.starts.length === 2);
+  await d.service.leave('nobody');
+  await d.service.leave('one');
+  assert.deepEqual([d.stopped.map(([id]) => id), d.service.working(), d.service.workingOn()], [[a.id], 1, [b.id]]);
+  await d.service.leave('one');
+  assert.equal(d.stopped.length, 1);
+  await d.poll();
+  await until(() => d.starts.length === 3);
+  assert.deepEqual([d.starts[2].jobId, d.starts[2].isAgain, d.service.working()], [a.id, true, 2]);
+});
+
 test('a hire in work is followed in the chat, so a message is there without the minute\'s round; one that waits or is over isn\'t', async (t) => {
   const rooms = new Map();
   const calls = [];
@@ -123,7 +143,7 @@ test('the lists say what a person needs, and no word of the order', async (t) =>
   await until(() => job.accepted);
   await until(() => d.service.list()[0].stage === 'taken');
   const [{ ref, orderedAt, stands, readBy, ...row }] = d.service.list();
-  assert.deepEqual(row, { jobId: job.id, agentId: 'one', stage: 'taken', code: null, sentence: null, until: 0, since: null, asks: [], sealed: true, buyer: BUYER, paid: false, status: row.status, amount: row.amount, currency: 'VRSCTEST', deadline: null, sovguard: { toBuyer: null, toSeller: null, mine: 'off' } });
+  assert.deepEqual(row, { jobId: job.id, agentId: 'one', stage: 'taken', code: null, sentence: null, part: null, until: 0, since: null, asks: [], sealed: true, buyer: BUYER, paid: false, status: row.status, amount: row.amount, currency: 'VRSCTEST', deadline: null, sovguard: { toBuyer: null, toSeller: null, mine: 'off' } });
   assert.deepEqual([stands, readBy], ['taken, not paid yet', 'no server of Junction41 reads it']);
   assert.doesNotMatch(JSON.stringify([d.service.list(), d.service.announced(), d.service.health(), d.lines]), /secret/);
   assert.deepEqual(d.service.announced().map((a) => [a.agentId, a.isAnnounced]), [['one', true], ['two', true]], d.lines.join('\n'));

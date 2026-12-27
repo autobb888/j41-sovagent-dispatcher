@@ -12,6 +12,8 @@ const { replace } = require('../disk-files');
 const { isIAddress } = require('../job-parties');
 
 const AGREEMENT = /^[A-Za-z0-9-]{8,80}$/;
+/** What was hired before the end has long been over by then. */
+const AFTER_END_MS = 60 * 86_400_000;
 const noteOf = (agentDir) => path.join(agentDir, 'guest.json');
 
 /**
@@ -47,4 +49,7 @@ function writeNote(agentDir, patch) {
   return note;
 }
 
-module.exports = { guestIn, keepGuest, readNote, writeNote };
+/** Whether the end of its hosting is so near that its hires, and its owner's change of mind, still count here. */
+const isLately = (guest, now) => now - Date.parse(guest.endedAt) < AFTER_END_MS;
+
+module.exports = { guestIn, isLately, keepGuest, readNote, writeNote };

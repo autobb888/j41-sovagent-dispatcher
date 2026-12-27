@@ -1,13 +1,11 @@
 'use strict';
 /** Guests in a running dispatcher: whom it works for from the start, how many hires of one it does at once, and who comes and goes while it runs. */
 const path = require('node:path');
-const { guestIn, readNote } = require('./guest');
+const { guestIn, isLately, readNote } = require('./guest');
 const { guestsIn, lookAfter } = require('./host');
 const { ownerName } = require('./refunds');
 const { untrusted } = require('../untrusted');
 
-/** What was hired before the end has long been over by then. */
-const AFTER_END_MS = 60 * 86_400_000;
 const WAITS = { offered: 'its owner hasn\'t been asked yet', asked: 'waits for the yes of its owner', registering: 'its name is being registered', born: 'its listing comes next', published: 'its listing comes next' };
 const OPEN = new Set(Object.keys(WAITS));
 
@@ -24,7 +22,7 @@ function stands(agentDir, { rentsOut = () => null, now = Date.now() } = {}) {
   const gpu = rentsOut();
   if (guest.isUnread || !step) return { isIn: false, why: 'whose it is can\'t be read here, so nothing is done for it' };
   if (step === 'live') return gpu ? { isIn: false, why: `this dispatcher rents out a computer (${gpu}), and runs no sovagents of others beside that` } : { isIn: true, isOver: false };
-  if (step === 'ended' && !gpu && now - Date.parse(guest.endedAt) < AFTER_END_MS) return { isIn: true, isOver: true };
+  if (step === 'ended' && !gpu && isLately(guest, now)) return { isIn: true, isOver: true };
   return { isIn: false, why: step === 'ended' ? 'the hosting is over' : step === 'gone' ? `${who} has taken it back` : step === 'stuck' ? 'it stopped: j41-dispatcher guest list' : WAITS[step] };
 }
 
@@ -44,7 +42,7 @@ function isFull(state, id, { config, but = null }) {
  * @param {object} o.state - `agents`
  * @param {() => object} o.parts - what host.js works with
  * @param {(id: string) => Promise<void>} o.join - from now on this dispatcher takes its hires
- * @param {(id: string) => void} o.leave - it does nothing more for it
+ * @param {(id: string, o: {isGone: boolean}) => Promise<void>} o.leave - it does nothing more for it. `isGone`: its key signs nothing any more, so its workers can't hand in what they do
  */
 function createGuests({ state, agentsDir, parts, join, leave, log = console.log, now = Date.now }) {
   let last = 0;
@@ -52,22 +50,22 @@ function createGuests({ state, agentsDir, parts, join, leave, log = console.log,
   async function once() {
     const p = parts();
     await lookAfter({ ...p, say: log });
-    for (const { id, dir } of guestsIn(agentsDir)) {
+    for (const { id, dir, note } of guestsIn(agentsDir)) {
       const is = stands(dir, { rentsOut: p.rentsOut });
       const agentInfo = state.agents.find((a) => a.id === id);
       if (is.isIn && !is.isOver && !agentInfo) {
         try { await join(id); } catch (e) { log(`[Guest] ${id}: it can't take hires here yet (${untrusted(e.message, 300)}). It is tried again by itself.`); }
       }
       if (agentInfo && is.isOver) agentInfo.availabilityOff = true;
-      if (agentInfo && !is.isIn) leave(id);
+      if (agentInfo && !is.isIn) await leave(id, { isGone: note?.step === 'gone' });
     }
   }
   /** @param {boolean} [isNow] - Junction41 said that something happened */
   async function look(isNow = false) {
     if (state.shuttingDown) return;
     if (busy) { if (isNow) last = 0; await busy; return; }
-    const here = guestsIn(agentsDir).filter(({ note }) => note && note.step !== 'gone');
-    const isComing = here.some(({ id, note }) => OPEN.has(note.step) || (note.step === 'live' && !state.agents.some((a) => a.id === id)));
+    const here = guestsIn(agentsDir).filter(({ note, guest }) => note && (note.step !== 'gone' || isLately(guest, now())));
+    const isComing = here.some(({ id, note }) => OPEN.has(note.step) || note.takenSince || (note.step === 'live' && !state.agents.some((a) => a.id === id)));
     if (!here.length || (!isNow && now() - last < (isComing ? 55_000 : 595_000))) return;
     last = now();
     busy = once();

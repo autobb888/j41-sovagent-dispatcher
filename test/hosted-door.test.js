@@ -43,6 +43,29 @@ test('nobody can say who owns it: it isn\'t bought', async (t) => {
   assert.deepEqual([p.state, p.reason, p.cause, x.broadcasts.length], ['refused', 'seller_unavailable', 'PAY_NOBODY', 0]);
 });
 
+test('Junction41 takes no hire of it: the program hears that the seller takes no work now', async (t) => {
+  for (const code of ['HOST_ENDED', 'HOST_NOT_READY', 'HOST_BROKEN']) {
+    const x = hostedIn(await createDoorScene(t, { rules: [once] }));
+    x.front = async ({ at }) => (at === 'POST /v1/jobs' ? { status: 409, body: { error: { code, message: 'It takes no hires now.' } } } : undefined);
+    await x.open();
+    const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+    const p = await x.goesTo(id, 'refused');
+    assert.deepEqual([p.reason, x.broadcasts.length], ['seller_unavailable', 0], code);
+  }
+});
+
+test('Junction41 says that somebody runs it, and the node doesn\'t yet: nothing is ordered, and it is tried again', async (t) => {
+  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }] });
+  x.delivers = null;
+  const { j } = await readableIn(x);
+  j.front = async ({ at }) => (at === 'GET /v1/services/svc-1/order' ? { status: 200, body: { data: { ...j.facts(), runBy: RUN_BY } } } : undefined);
+  await x.open();
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
+  await x.until(async () => (await x.get(id)).cause === 'PAY_NOT_CHECKED', () => 'it never said why it waits');
+  const p = await x.get(id);
+  assert.deepEqual([p.state, p.reason, p.jobId, x.broadcasts.length], ['placed', null, null, 0], JSON.stringify(p));
+});
+
 test('somebody runs it between the look at its price and the order: nothing is ordered on the offer of before', async (t) => {
   const x = await createDoorScene(t, { rules: [once] });
   x.delivers = null;

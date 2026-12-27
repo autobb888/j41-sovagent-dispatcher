@@ -12,7 +12,8 @@
  *   published   the listing is on the chain
  *   live        it takes hires
  *   stuck       only `guest add` goes on: `why` says what was wrong
- *   ended       the hosting is over; `gone`: the owner has taken the name back, so its key here signs nothing any more
+ *   ended       the hosting is over; `gone`: the owner has taken the name back, so its key here signs nothing any more. `wasStep`: where it goes on if
+ *               the chain shows the key again. `takenSince`: a first look has seen it taken back, in ms
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -28,11 +29,13 @@ const { refreshListing, writeIdentityUpdate } = require('../onchain-listing');
 const { whoseIdentity } = require('../register-identity');
 const { untrusted } = require('../untrusted');
 const { readOwnersFolder } = require('./files');
-const { guestIn, keepGuest, readNote, writeNote } = require('./guest');
+const { guestIn, isLately, keepGuest, readNote, writeNote } = require('./guest');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 /** Junction41 takes a text for a day. One that is nearly that old is signed anew. */
 const SAME_TEXT_MS = 20 * 3600_000;
+/** A node can be wrong for a moment, so a name counts as taken back when a second look says so, this long after the first. */
+const SURE_MS = 5 * 60_000;
 const OVER = new Set(['ended', 'gone']);
 const LEAF = /^[a-z0-9][a-z0-9-]{1,60}[a-z0-9]$/;
 const day = (at) => (Number.isNaN(Date.parse(at)) ? '?' : new Date(at).toISOString().slice(0, 10));
@@ -286,12 +289,39 @@ async function step(g, view, deps) {
   return true;
 }
 
-/** Whether the owner has taken the name back: revoked, or with another key. The node says it. False also where it can't be asked. */
+/** Whether the owner has taken the name back: revoked, or with another key. The node says it. Null where it doesn't. */
 async function isTakenBack({ id }, { door, chain }) {
   const { iAddress, address } = door.facts(id) ?? {};
-  if (!iAddress) return false;
+  if (!iAddress) return null;
   const found = await chain.getIdentityNow(iAddress).catch(() => null);
-  return Boolean(found) && (found.state.revoked || !(found.identity.primaryaddresses ?? []).includes(address));
+  return found && (found.state.revoked || !(found.identity.primaryaddresses ?? []).includes(address));
+}
+
+/** What the chain says about the key of one guest is taken over. True when it is gone from now on. */
+async function lookAtKey(g, deps) {
+  const now = (deps.now ?? Date.now)();
+  const isTaken = await isTakenBack(g, deps);
+  if (isTaken === null) return false;
+  if (g.note.step === 'gone') {
+    if (isTaken) return false;
+    g.note = writeNote(g.dir, { step: g.note.wasStep ?? 'ended', wasStep: null, takenSince: null });
+    if (g.note.step === 'live') keepGuest(g.dir, { endedAt: undefined });
+    g.say('its key counts again on the chain, so your computer goes on with it.');
+    return false;
+  }
+  if (!isTaken) {
+    if (g.note.takenSince) g.note = writeNote(g.dir, { takenSince: null });
+    return false;
+  }
+  if (!g.note.takenSince) {
+    g.note = writeNote(g.dir, { takenSince: now });
+    g.say(`the Verus node says that ${g.note.ownerName} has taken it back. It is looked at again in a few minutes, before anything changes here.`);
+    return false;
+  }
+  if (now - g.note.takenSince < SURE_MS) return false;
+  writeNote(g.dir, { wasStep: g.note.step, takenSince: null });
+  endHere(g, { step: 'gone', at: g.guest.endedAt, says: `${g.note.ownerName} has taken it back. Your computer does nothing more for it. Its folder stays here, with its key, SOUL.md and its hires: ${g.dir}` });
+  return true;
 }
 
 /**
@@ -304,11 +334,8 @@ async function lookAfter(deps) {
   const { agentsDir, say } = deps;
   const here = guestsIn(agentsDir).filter((g) => g.note).map((g) => ({ ...g, say: (line) => say(`[Guest] ${g.id}: ${line}`) }));
   const done = { live: [], ended: [], gone: [], open: 0 };
-  for (const g of here.filter((one) => ['live', 'ended'].includes(one.note.step))) {
-    if (!await isTakenBack(g, deps)) continue;
-    endHere(g, { step: 'gone', at: g.guest.endedAt, says: `${g.note.ownerName} has taken it back. Your computer does nothing more for it.` });
-    done.gone.push(g.id);
-  }
+  const isToAsk = ({ note, guest }) => ['live', 'ended'].includes(note.step) || (note.step === 'gone' && isLately(guest, (deps.now ?? Date.now)()));
+  for (const g of here.filter(isToAsk)) if (await lookAtKey(g, deps)) done.gone.push(g.id);
   const all = here.filter((g) => !OVER.has(g.note.step));
   for (const hostId of new Set(all.map((g) => g.note.host))) {
     let views;

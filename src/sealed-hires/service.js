@@ -327,6 +327,14 @@ function createSealedService({
         open: open.length, held: held.length, heldPaid: heldPaid.length,
       };
     },
+    /** A sovagent that isn't run here any more: its workers leave, and nobody looks at its hires. They go on where it comes back. */
+    async leave(agentId) {
+      const p = parts.get(agentId);
+      if (!p) return;
+      follow(p, [], { isAll: true });
+      parts.delete(agentId);
+      await p.seller.stop();
+    },
     /** @param {{isFinish?: boolean, onWait?: () => void}} [o] - see seller.js */
     async stop(o) {
       isStopped = true;

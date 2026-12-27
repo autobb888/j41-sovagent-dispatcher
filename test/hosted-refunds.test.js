@@ -77,6 +77,22 @@ test('a hire that can\'t go on: its refund is filed as the owner\'s, and nobody 
   assert.deepEqual(judgeEntry(entry({ status: 'owner_pays' })), { ok: true, withdraw: true }, 'the hire can still go on');
 });
 
+test('its owner hears of a hire that three workers gave up on: the sovagent says it at Junction41, once', async () => {
+  const { client } = state._testAgentSession;
+  state.agents[0].key = door.load('guest').key;
+  client.disputeJob = async (...a) => { calls.push(['disputeJob', ...a]); return {}; };
+  cli.fileHireForRefund(state, { job: { id: JOB, amount: 1, currency: 'VRSCTEST', buyerVerusId: BUYER, buyerPayAddress: BUYER }, agentId: 'guest' }, 'no worker stayed with it', { abandoned: true });
+  state.active = new Map([[JOB, {}]]);
+  await cli.tellGuestOwners(state);
+  assert.deepEqual(sent(), [], 'a worker has it');
+  state.active = new Map();
+  await cli.tellGuestOwners(state);
+  assert.deepEqual(sent().map((c) => c.slice(0, 2)), [['disputeJob', JOB]]);
+  assert.deepEqual([onFile()[JOB].status, onFile()[JOB].isOwnerTold], ['owner_pays', true]);
+  await cli.tellGuestOwners(state);
+  assert.equal(sent().length, 1);
+});
+
 test('refunds approve: "OWNER pays this one", and nothing leaves, whatever the file says', async () => {
   for (const status of ['owner_pays', 'pending_approval', 'approved']) {
     put({ [JOB]: entry({ status, owner: OWNER }) });
