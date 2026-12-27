@@ -39,8 +39,8 @@ function nextOf(p) {
     case 'pending_approval': return ['cancel'];
     case 'placed': case 'paying': return isPaid || p.todo !== 'buy' ? [] : ['cancel'];
     case 'delivered': return [...asks, 'accept', 'send-back', 'dispute', 'messages'];
-    case 'disputed': return p.reason === 'refund_waits' ? ['messages'] : ['withdraw', 'messages']; // once the seller has answered, it can't be taken back
-    case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework') ? ['withdraw'] : ['dispute']), 'messages'];
+    case 'disputed': return [...({ refund_waits: [], seller_complained: ['dispute'] }[p.reason] ?? ['withdraw']), 'messages']; // once the seller has answered, or where it is theirs, it can't be taken back
+    case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework') ? [] : ['dispute']), 'messages'];
     case 'working': return ['messages', 'dispute'];
     default: return [...asks, ...(isPaid ? ['messages', 'dispute'] : ['cancel'])];
   }

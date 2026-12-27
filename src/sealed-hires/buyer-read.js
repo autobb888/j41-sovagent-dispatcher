@@ -128,13 +128,13 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   }
 
   /**
-   * How the dispute stands: { no, action, refundPercent, reworkCost, currency, code }. `code` null: it is pending, or Junction41 shows
+   * How the dispute stands: { no, by, action, refundPercent, reworkCost, currency, code }. `code` null: it is pending, or Junction41 shows
    * the numbers that the seller wrote and signed for. `line`: what a yes to a signed rework names.
    */
   async function dispute(hire) {
-    const { no, action, refundPercent, reworkCost } = await steps.disputeOf(hire.jobId);
+    const { no, by, action, refundPercent, reworkCost } = await steps.disputeOf(hire.jobId);
     const line = hire.facts();
-    const is = { no, action, refundPercent: action === 'refund' ? refundPercent : null, reworkCost: action === 'rework' ? reworkCost : null, currency: line.currency };
+    const is = { no, by, action, refundPercent: action === 'refund' ? refundPercent : null, reworkCost: action === 'rework' ? reworkCost : null, currency: line.currency };
     if (action === 'pending') return { ...is, code: null };
     const { answered, answers = [] } = hire.kept();
     if (!answered) return { ...is, code: 'HIRE_ANSWER_UNPROVEN' };

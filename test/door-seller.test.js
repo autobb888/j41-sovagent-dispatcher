@@ -92,7 +92,8 @@ test('sent back, delivered again, disputed, and a rework that costs something: y
   await answers(x, jobId, { action: 'rework', reworkCost: 0.25 });
   x.tells('job.dispute.responded', jobId);
   const p = await x.goesTo(id, 'needs_answer');
-  assert.deepEqual([p.asks.map((a) => [a.askId, a.what, a.amount, a.total]), p.next], [[['rework', 'rework', '0.25000000', '0.26250000']], ['answer', 'withdraw', 'messages']]);
+  assert.deepEqual([p.asks.map((a) => [a.askId, a.what, a.amount, a.total]), p.next], [[['rework', 'rework', '0.25000000', '0.26250000']], ['answer', 'messages']], 'Junction41 takes nothing back once the seller has answered');
+  assert.equal((await x.call(`POST ${at}/withdraw`)).code, 'wrong_state');
   x.block();
   await x.does(`POST ${at}/answer`, { askId: 'rework', yes: true });
   const again = await x.goesTo(id, 'working');
@@ -118,6 +119,29 @@ test('a refund that the seller promised isn\'t there yet, and ends the purchase 
   x.tells('job.resolved', jobId);
   const p = await x.goesTo(id, 'ended');
   assert.deepEqual([p.reason, p.next, await listed()], ['refunded', [], []]);
+});
+
+test('the seller complained first: the program can\'t take that back, and its own complaint takes the place of theirs', async (t) => {
+  const { x, id, at, jobId } = await bought(t);
+  x.delivers = { text: 'Bad.', files: {} };
+  await x.goesTo(id, 'delivered');
+  x.j41.dispute(jobId, x.SELLER);
+  x.tells('job.disputed', jobId);
+  const theirs = await x.goesTo(id, 'disputed');
+  assert.deepEqual([theirs.reason, theirs.next], ['seller_complained', ['dispute', 'messages']]);
+  const no = await x.call(`POST ${at}/withdraw`);
+  assert.deepEqual([no.status, no.code, x.job(jobId).status], [409, 'wrong_state', 'disputed']);
+  const [{ dispute }, seen] = [x.job(jobId), async () => (await x.get(id)).reason];
+  Object.assign(dispute, { action: 'refund', refund_percent: 100 }); // by Junction41's word alone: nothing of it is signed
+  x.tells('job.dispute.responded', jobId);
+  await x.until(async () => await seen() !== 'seller_complained', () => 'it still stands as one that nobody answered');
+  assert.equal((await x.call(`POST ${at}/dispute`, { text: 'Too late.' })).code, 'wrong_state');
+  Object.assign(dispute, { action: 'pending', refund_percent: null });
+  x.tells('job.disputed', jobId);
+  await x.until(async () => await seen() === 'seller_complained', () => 'it isn\'t open again');
+  const own = await x.does(`POST ${at}/dispute`, { text: 'This isn\'t Dutch.' });
+  assert.deepEqual([own.state, own.reason, own.next, x.job(jobId).dispute.by === x.SELLER, x.job(jobId).dispute.dispute_cycle], ['disputed', null, ['withdraw', 'messages'], false, 2]);
+  assert.equal((await x.call(`POST ${at}/dispute`, { text: 'Once more.' })).code, 'wrong_state', 'there is one of a side');
 });
 
 test('a dispute that is taken back ends it, and what came can still be fetched', async (t) => {

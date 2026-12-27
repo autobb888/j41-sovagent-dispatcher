@@ -136,8 +136,8 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. |
 | `POST purchases/:id/accept` | The work is good. |
 | `POST purchases/:id/send-back` | `{text}`: the work isn't there yet, and this is missing. |
-| `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. For data also `sendKey`: see [Data](#data). |
-| `POST purchases/:id/withdraw` | Takes the dispute back, until the seller has answered it. |
+| `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. If the seller complained first (`seller_complained`), yours takes the place of theirs until somebody has answered it. For data also `sendKey`: see [Data](#data). |
+| `POST purchases/:id/withdraw` | Takes your dispute back, until the seller has answered it. A complaint of the seller's own can't be taken back here. |
 | `POST purchases/:id/cancel` | Before it is paid. |
 | `POST purchases/:id/review` | `{rating, text?}`: 1 to 5, once it is completed. Everybody can read it. |
 
@@ -222,6 +222,7 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 | `cancelled` | The program took it back before it was paid. |
 | `owner_cancelled` | The owner took it back before it was paid. |
 | `cancelled_elsewhere` | The order was cancelled outside of these calls. |
+| `seller_complained` | The seller complained about it, and nobody has answered that yet. Your own dispute can take its place: see `next`. |
 | `refund_waits` | The seller owes the money back, or some of it, and hasn't sent it yet. If it never comes, the purchase ends with this reason. |
 | `refunded` | The money came back, or some of it. |
 | `dispute_rejected` | The seller refused the dispute. |

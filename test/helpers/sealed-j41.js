@@ -320,7 +320,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       if (row) { row.status = 'paid'; job.amount += Number(row.amount); } else if (job.reworkInvoice?.status === 'pending') job.reworkInvoice.status = 'paid';
       else Object.assign(job, { paid: true, status: 'in_progress' });
     },
-    /** The buyer opened a dispute (or Junction41 did: `by` null). */
+    /** Somebody opened a dispute (or Junction41 did: `by` null). */
     dispute(id, by, signature = 'platform-auto') {
       const job = jobs.get(id);
       Object.assign(job, { dispute: { by, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });

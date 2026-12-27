@@ -24,7 +24,8 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
     },
     async dispute(job, who, b) {
       if (b.v !== 2) throw new No(400, 'VALIDATION_ERROR');
-      if (ENDED.includes(job.status)) throw new No(409, 'INVALID_STATUS');
+      const isInPlace = job.status === 'disputed' && who === job.buyer && job.dispute.by === job.seller && job.dispute.action === 'pending' && !job.isOlder; // the seller's own complaint keeps nobody out
+      if (ENDED.includes(job.status) && !isInPlace) throw new No(409, 'INVALID_STATUS');
       if (!job.paid) throw new No(400, 'NOT_PAID');
       let line;
       try { line = parseDispute(b.text); } catch (e) { throw new No(400, e.code); }

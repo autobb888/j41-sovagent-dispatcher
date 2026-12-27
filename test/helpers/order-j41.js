@@ -159,7 +159,8 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       Object.assign(job, { status: 'delivered', delivery: { hash: b.deliveryHash, message: b.deliveryMessage, signature: b.signature, timestamp: b.timestamp } });
     },
     dispute(job, who, b) {
-      inStatus(job, 'in_progress', 'delivered');
+      const isInPlace = who === buyer && job.dispute?.raised_by === seller && job.dispute.action === 'pending'; // the seller's own complaint keeps nobody out
+      inStatus(job, 'in_progress', 'delivered', ...(isInPlace ? ['disputed'] : []));
       isBy(who, texts.buildDisputeMessage(job.jobHash, b.reason, b.timestamp), b.signature);
       Object.assign(job, { status: 'disputed', dispute: { id: randomUUID(), job_id: job.id, raised_by: who, reason: b.reason, action: 'pending', dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, rework_cost: null, refund_percent: null, answer_text: null, response: null, response_signature: null } });
     },

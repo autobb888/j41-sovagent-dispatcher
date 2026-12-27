@@ -462,23 +462,26 @@ function createDoor({
     }
     return is;
   }
-  const step = (states, what, work_) => (p, ...args) => runner.inTurn(p.id, async () => {
+  const at = (...states) => (p) => states.includes(p.state);
+  /** The seller complained, and nobody has answered it: the program's own dispute takes its place, and it isn't the program's to take back. */
+  const isTheirs = (p) => p.state === 'disputed' && p.reason === 'seller_complained';
+  const step = (isAt, what, work_) => (p, ...args) => runner.inTurn(p.id, async () => {
     p = book.get(p.id);
-    if (!states.includes(p.state)) throw wrong(p, what);
+    if (!isAt(p)) throw wrong(p, what);
     await withHire(p, (hire) => work_(hire, ...args, p));
     if (p.todo === 'follow') await runner.goOn(p.id);
     return book.get(p.id);
   });
   const program = {
-    accept: step(['delivered'], 'accepted', (hire) => hire.accept()),
-    sendBack: step(['delivered'], 'sent back', (hire, text, p) => {
+    accept: step(at('delivered'), 'accepted', (hire) => hire.accept()),
+    sendBack: step(at('delivered'), 'sent back', (hire, text, p) => {
       if (p.kind === 'data') throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
       return hire.sendBack(text);
     }),
-    dispute: step(['working', 'needs_answer', 'delivered', 'needs_owner'], 'disputed', (hire, text, body, p) => (p.kind === 'data' ? data.dispute(p, text, body) : hire.dispute(text))),
+    dispute: step((p) => isTheirs(p) || at('working', 'needs_answer', 'delivered', 'needs_owner')(p), 'disputed', (hire, text, body, p) => (p.kind === 'data' ? data.dispute(p, text, body) : hire.dispute(text))),
     withdraw: (p) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
-      if (p.state !== 'disputed' && !p.asks.some((a) => a.id === 'rework')) throw wrong(p, 'taken out of a dispute');
+      if (p.state !== 'disputed' || isTheirs(p)) throw wrong(p, 'taken out of a dispute');
       await withHire(p, (hire) => hire.withdraw());
       book.change(p.id, { withdrawn: true });
       if (p.todo === 'follow') await runner.goOn(p.id);

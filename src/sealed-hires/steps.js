@@ -50,10 +50,10 @@ function createSteps({ client, sign, book, now, more = () => ({}), endOf = () =>
   const later = (code, laterMs = null) => ({ isDone: false, code: 'HIRE_STEP_LATER', why: code, laterMs });
   const note = (hire, id, more) => hire.change((kept) => { Object.assign(kept.steps[id], more); });
   const stepOf = (hire, id) => (Object.hasOwn(hire.kept().steps ?? {}, id) ? hire.kept().steps[id] : null);
-  /** A job has one dispute at a time, and Junction41 counts them. */
+  /** A job has one dispute at a time, and Junction41 counts them. `by`: who raised it, buyer or seller. */
   async function disputeOf(jobId) {
     const d = await client().getDispute(jobId);
-    return { no: Number(d?.dispute_cycle) || 1, action: d?.action ?? 'pending', refundPercent: Number(d?.refund_percent) || 0, reworkCost: Number(d?.rework_cost) || 0 };
+    return { no: Number(d?.dispute_cycle) || 1, action: d?.action ?? 'pending', refundPercent: Number(d?.refund_percent) || 0, reworkCost: Number(d?.rework_cost) || 0, by: d?.raised_by ?? null };
   }
   /** What became of an answer: 'open' it can go, 'this' Junction41 has it, 'other' its dispute was answered otherwise or is over. */
   function answerAt(is, { no, action, refundPercent, reworkCost }) {
@@ -149,7 +149,7 @@ function createSteps({ client, sign, book, now, more = () => ({}), endOf = () =>
     },
   };
 
-  const MORE = more({ signed, stepOf, viewOf });
+  const MORE = more({ signed, stepOf, viewOf, disputeOf });
 
   /** The whole number of the job, as Junction41 wants it in a sealed hire: with it each side can prove what was answered for which hire. */
   const respondText = ({ ref, action, ts }) => buildDisputeRespondMessage({ jobHash: ref, action, timestamp: ts, isSealed: true });

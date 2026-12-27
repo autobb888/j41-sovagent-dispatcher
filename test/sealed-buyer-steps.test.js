@@ -167,6 +167,25 @@ test('a dispute with its reason; Junction41 has only the mark of the words, and 
   assert.equal(job.status, 'resolved_rejected');
 });
 
+test('the seller complained first: the buyer\'s own dispute takes that place, and theirs never counts as the buyer\'s', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  s.j41.dispute(job.id, job.seller);
+  job.isOlder = true; // a Junction41 that keeps to the first one
+  await assert.rejects(s.me.openDispute(hire, 'It is in German.'));
+  assert.equal(job.dispute.by, job.seller);
+  job.isOlder = false;
+  assert.equal((await s.me.openDispute(hire, 'It is in German.')).isDone, true);
+  assert.deepEqual([job.dispute.by, job.dispute.dispute_cycle, parseDispute(job.dispute.text).ref], [job.buyer, 2, hire.ref]);
+  await assert.rejects(s.me.openDispute(hire, 'Once more.'), { code: 'HIRE_NOT_NOW' });
+});
+
+test('the seller has answered their own complaint: then it is theirs, and no dispute takes its place', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  s.j41.dispute(job.id, job.seller);
+  Object.assign(job.dispute, { action: 'refund', refund_percent: 50 });
+  await assert.rejects(s.me.openDispute(hire, 'It is in German.'), { code: 'HIRE_NOT_NOW' });
+});
+
 test('the seller\'s answer: the percentage and the price are the ones that they wrote, whatever Junction41 shows', async (t) => {
   const { s, hire, job } = await delivered(t);
   await s.me.openDispute(hire, 'It is in German.');
@@ -382,6 +401,7 @@ test('the buyer\'s own folder is gone: the hire is still accepted, disputed or c
   s.j41.lie.view = (v) => ({ ...v, hire: { ...v.hire, text: v.hire.text.replace('Amt:1', 'Amt:2') } });
   await assert.rejects(s.me.withoutKeys.dispute(job.id), { code: 'HIRE_VIEW_DIFFERS' });
   s.j41.lie.view = null;
+  s.j41.dispute(job.id, job.seller); // theirs keeps the buyer's out here neither
   await s.me.withoutKeys.dispute(job.id);
   assert.deepEqual([job.status, parseDispute(job.dispute.text).reason], ['disputed', null]);
   await assert.rejects(s.me.withoutKeys.accept(job.id), { code: 'HIRE_NOT_NOW' });

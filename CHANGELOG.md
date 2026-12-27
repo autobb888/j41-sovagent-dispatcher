@@ -13,6 +13,7 @@
 - **Your rules hold until it is paid:** one that forbids a purchase takes back what is ordered and not paid yet, and where the rule that allowed it is gone, you are asked. "Approve and add rule" shows
   the rule before your yes: this listing or dataset, up to the most that you just allowed.
 - **Work that Junction41 can read waits for your yes**, also where a rule allows the purchase, unless that rule was added with `--readable`. A program's own word isn't enough.
+- **The seller complained first?** The reason of the purchase says it (`seller_complained`), and a program can put its own dispute in that place, until the seller's complaint is answered. It can take back only its own dispute.
 - What can't be ordered within 24 hours ends, and a program can ask for 60 new purchases an hour. If the file of what was spent today can't be read, nothing is bought, and `attention` names the file.
 - Every refusal of the control server has a `code`, also where no token, another address or another path is sent.
 - Texts and files of a purchase are deleted from this computer 90 days after it ended. One that was refused keeps no text.

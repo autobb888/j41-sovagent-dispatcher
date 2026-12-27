@@ -7,14 +7,14 @@ const assert = require('node:assert/strict');
 const { readDisputeAnswerV1, readHireV1, readReworkYesV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createDataScene } = require('./helpers/door-data-scene');
-const { createDoorScene } = require('./helpers/door-scene');
+const { createDoorScene, once } = require('./helpers/door-scene');
 const { READABLE, readableIn } = require('./helpers/order-scene');
 const { LISTING } = require('./helpers/sealed-cli-scene');
 const { offerFacts } = require('./helpers/signed-hire');
 
 const POST = 'POST /v1/harness/purchases';
 async function scene(t, o = {}) {
-  const x = await createDoorScene(t, { ...READABLE, ...o });
+  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }], ...o });
   const { j, agent } = await readableIn(x);
   await x.open();
   return { x, j, agent, wish: (key, more) => x.wish(key, { readableBy: 'junction41', ...more }) };
@@ -58,6 +58,25 @@ test('a purchase that Junction41 can read: the line names the listing; a no to a
   const answers = j.took.filter(([at]) => at === 'dispute/respond').map(([, b]) => b.text);
   const yes = readReworkYesV1(j.took.find(([at]) => at === 'dispute/rework-accept')[1].text);
   assert.deepEqual([yes.line, yes.amount, readDisputeAnswerV1(answers[1]).amount], [stepHash(answers[1]), '0.25', '0.25']);
+});
+
+test('a purchase that Junction41 can read, and the seller complained first: the program\'s own complaint takes the place of theirs', async (t) => {
+  const { x, j, agent, wish } = await scene(t);
+  const { id } = await x.does(POST, wish('a'));
+  let p = null;
+  await x.until(async () => { p = await x.get(id); return p.jobId !== null; }, () => JSON.stringify(p));
+  await agent.acceptNewOrder(await agent.client.getJob(p.jobId));
+  x.tells('job.accepted', p.jobId);
+  const job = j.jobs.get(p.jobId);
+  await x.until(async () => job.payment.txid !== null, () => JSON.stringify(p));
+  j.pay(p.jobId);
+  Object.assign(job, { status: 'disputed', dispute: { id: 'd-1', job_id: p.jobId, raised_by: x.SELLER, reason: 'They never answer.', action: 'pending', dispute_cycle: 1 } });
+  x.tells('job.disputed', p.jobId);
+  const theirs = await x.goesTo(id, 'disputed');
+  assert.deepEqual([theirs.reason, theirs.next], ['seller_complained', ['dispute', 'messages']]);
+  assert.deepEqual([(await x.call(`${POST}/${id}/withdraw`)).code, job.status], ['wrong_state', 'disputed']);
+  const own = await x.does(`${POST}/${id}/dispute`, { text: 'It is in German.' });
+  assert.deepEqual([own.state, own.reason, own.next, job.dispute.reason], ['disputed', null, ['withdraw', 'messages'], 'It is in German.']);
 });
 
 /** The listing changes between the order and what was read before it. `isByRule`: a rule had allowed this purchase, and else its owner did. */

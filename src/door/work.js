@@ -201,8 +201,9 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       case 'failed': return over('ended', 'failed');
       case 'attach_failed': case 'defaulted': return { state: 'disputed', reason: 'refund_waits', cause: null, asks: [], lateSince: p.lateSince ?? new Date(now()).toISOString() }; // they owe it back
       case 'disputed': {
-        const { action, cost, code } = is.dispute ?? {};
-        if (action !== 'rework' || code || p.declined?.includes('rework')) return { state: 'disputed', reason: action === 'refund' && !code ? 'refund_waits' : null, cause: code ?? null, asks: [] };
+        const { isTheirs, action, cost, code } = is.dispute ?? {};
+        const why = action === 'refund' && !code ? 'refund_waits' : action === 'pending' && isTheirs ? 'seller_complained' : null;
+        if (action !== 'rework' || code || p.declined?.includes('rework')) return { state: 'disputed', reason: why, cause: code ?? null, asks: [] };
         return asking([{ id: 'rework', what: 'rework', amount: text(Number(cost) || 0), currency: p.offer.currency }], 'needs_answer');
       }
       default: {

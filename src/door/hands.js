@@ -54,7 +54,7 @@ function sealedHands({ buyer, commands, hire, job }) {
       return {
         status: is.status, reviewUntil: is.reviewUntil ?? null, sovguard: is.sovguard, isTaken: is.accepted, isPaid: Boolean(job.payment?.txid),
         delivery: is.delivery ? { key: is.delivery.hash, code: is.delivery.code, signedAt: is.delivery.code ? null : isoOf(Number(/\|Ts:(\d+)(?:\||$)/.exec(delivery?.text ?? '')?.[1])) } : null,
-        dispute: dispute && { action: dispute.action ?? null, cost: dispute.reworkCost ?? null, percent: dispute.refundPercent ?? null, code: dispute.code ?? null },
+        dispute: dispute && { isTheirs: dispute.by === hire.facts().to, action: dispute.action ?? null, cost: dispute.reworkCost ?? null, percent: dispute.refundPercent ?? null, code: dispute.code ?? null },
         asks: is.asks.map(({ rowId, what, amount, currency, tokens, code }) => ({ id: rowId, what: what === 'budget' ? 'budget' : 'more_time', amount: String(amount), currency, tokens: tokens ?? null, code })),
         trouble: is.alarm ?? is.code ?? null,
       };
@@ -124,7 +124,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       if (status === 'disputed') {
         const d = await client.getDispute(job.id);
         const is = d?.dispute ?? d;
-        dispute = { action: is?.action ?? is?.response?.action ?? null, cost: is?.rework_cost ?? is?.reworkCost ?? null, percent: is?.refund_percent ?? is?.refundPercent ?? null, code: null };
+        dispute = { isTheirs: is?.raised_by === job.sellerVerusId, action: is?.action ?? is?.response?.action ?? null, cost: is?.rework_cost ?? is?.reworkCost ?? null, percent: is?.refund_percent ?? is?.refundPercent ?? null, code: null };
       }
       const isOpen = ['accepted', 'in_progress', 'paused', 'rework', 'delivered'].includes(status);
       return {
