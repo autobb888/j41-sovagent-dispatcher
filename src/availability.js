@@ -182,12 +182,13 @@ async function probeStatusRoute({ client, iAddress, status }) {
  * Switch live availability. Never throws for a J41 answer: returns { ok:false, code, message, statusCode? }.
  * @param {object} p
  * @param {{request(method:string, path:string, body?:object):Promise<any>}} p.client  authenticated as the sovagent
- * @param {string} p.iAddress  the sovagent's i-address (the signer J41 verifies)
+ * @param {string} p.iAddress  the sovagent's i-address
+ * @param {string} [p.signer]  who signs, where that isn't the sovagent: the owner of one that a host runs (hosting/owner.js)
  * @param {'active'|'inactive'} p.status
  * @param {(message:string)=>Promise<string>} p.signMessage  the dispatcher's signer for this sovagent
  * @returns {Promise<{ok:true, status:string, platformStatus:string|null, chainStatus:string|null}|{ok:false, code:string, message:string, statusCode?:number}>}
  */
-async function switchAvailability({ client, iAddress, status, signMessage, now = Date.now() }) {
+async function switchAvailability({ client, iAddress, signer = iAddress, status, signMessage, now = Date.now() }) {
   if (!iAddress) return NOT_REGISTERED;
   if (status !== 'active' && status !== 'inactive') return { ok: false, code: 'BAD_VALUE', message: 'The value must be on or off.' };
 
@@ -204,7 +205,7 @@ async function switchAvailability({ client, iAddress, status, signMessage, now =
   const wellFormed = data
     && typeof data.message === 'string'
     && data.status === status
-    && data.signer === iAddress
+    && data.signer === signer
     && Number.isSafeInteger(timestamp) && timestamp > 0
     && typeof nonce === 'string' && /^[A-Za-z0-9-]{1,128}$/.test(nonce);
   if (!wellFormed || data.message !== expectedStatusMessage({ agent: iAddress, status, timestamp, nonce })) {
