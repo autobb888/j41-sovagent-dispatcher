@@ -27,14 +27,15 @@ const REFUND_STEPS = {
   anyway: { name: 'Send it anyway: I know that I was paid, and that this address is the buyer\'s', args: (r) => ['approve', r.key, '--pay-unconfirmed'] },
   reject: { name: 'Don\'t send it', args: (r) => ['reject', r.key] },
   report: { name: 'It was paid: note its transaction', needsTxid: true, args: (r, txid) => ['report', r.key, txid] },
+  off: { name: 'Take it off this list', args: (r) => ['reject', r.key] },
   unblock: { name: 'It did NOT arrive: let it be sent again', args: (r) => ['unblock', r.key] },
 };
 /** What goes with a refund in this state. */
 const STEPS_OF = {
-  pending_approval: ['approve', 'reject'], held: ['anyway', 'reject'], approved: ['approve', 'reject'], needs_review: ['report', 'reject'], blocked: ['report', 'unblock'], not_found: ['report'], not_accepted: ['report'],
+  pending_approval: ['approve', 'reject'], held: ['anyway', 'reject'], approved: ['approve', 'reject'], needs_review: ['report', 'reject'], blocked: ['report', 'unblock'], owner_pays: ['off'], not_found: ['report'], not_accepted: ['report'],
 };
 const STATE = {
-  pending_approval: 'waits for your yes', held: 'held', approved: 'goes out', needs_review: 'pay it yourself', blocked: 'may have been sent', not_recorded: 'sent', not_found: 'sent, not found', not_accepted: 'not accepted',
+  pending_approval: 'waits for your yes', held: 'held', approved: 'goes out', needs_review: 'pay it yourself', owner_pays: 'its owner pays', blocked: 'may have been sent', not_recorded: 'sent', not_found: 'sent, not found', not_accepted: 'not accepted',
 };
 
 /**

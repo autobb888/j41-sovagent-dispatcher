@@ -12421,7 +12421,8 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
   Object.assign(record, more);
   let added = false;
   if (!updatePendingRefunds((m) => { if (!m[jobId]) { m[jobId] = record; added = true; } })) return false;
-  if (added) {
+  if (added && record.status === 'owner_pays') console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. ${record.ownerName} was paid for it, and gives back what is owed`);
+  else if (added) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its refund waits for you: j41-dispatcher refunds list`);
     state.emitEvent?.(record.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval', {
       jobId, agentId, amount: record.refundAmount, buyerAddress: record.buyerAddress, reason: record.reason,
@@ -13352,6 +13353,7 @@ function updatePendingRefunds(fn, filePath = PENDING_REFUNDS_PATH) {
       return false;
     }
     fn(map);
+    require('./hosting/refunds').toOwners(map, (id) => path.join(AGENTS_DIR, id));
     return savePendingRefunds(map, filePath);
   } finally {
     releaseFileLock(lockPath, token);
@@ -13902,6 +13904,7 @@ async function sendRefund(agent, to, amount) {
 async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH, opts = {}) {
   const { agentInfoId, orphan, refundAmount, refundPercent } = entry;
   const short = refundKeyShort(jobId);
+  if (agentInfoId && guestOf({ id: agentInfoId })) return false; // its owner pays it
   const sendDeadlineMs = Number(opts.sendDeadlineMs) > 0 ? Number(opts.sendDeadlineMs) : 0;
 
   // Inter-process lock: prevents a concurrent `refunds approve` process and a
@@ -14303,6 +14306,7 @@ async function sweepDisputesForRefund(state) {
   }
 
   for (const agentInfo of state.agents) {
+    if (guestOf(agentInfo)) continue; // only its owner may promise money back
     try {
       const agent = await getAgentSession(state, agentInfo);
 
@@ -14959,6 +14963,7 @@ async function sweepStrandedRefunds(state, opts = {}) {
   const resume = state._strandedResume;
 
   for (const agentInfo of state.agents) {
+    if (guestOf(agentInfo)) continue; // its owner pays it back
     try {
       const agent = await getAgentSession(state, agentInfo);
       if (!agent || !agent.client || typeof agent.client.request !== 'function') continue;
@@ -15121,6 +15126,7 @@ async function refundsReport(state, key, txid, ledgerPath) {
   if (!/^[0-9a-f]{64}$/i.test(String(txid || ''))) throw new Error('a 64-character transaction id is required');
   txid = String(txid).toLowerCase();
   const entry = loadPendingRefunds(ledgerPath)[key];
+  if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
   if (isStrandedEntry(entry) || String(key).startsWith(STRANDED_PREFIX)) return refundsReportStranded(state, key, txid, entry, ledgerPath);
   return refundsReportJob(state, key, txid, entry, ledgerPath);
 }
@@ -15361,6 +15367,7 @@ function refundsList(state, opts = {}, ledgerPath) {
       `${age.padEnd(W.age)} ${buyer}`
     );
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
+    if (e.status === 'owner_pays') console.log(`  ${require('./hosting/refunds').ownerPaysText(untrusted(e.ownerName || 'Its owner', 100))}`);
     // A stranded entry's id is `stranded:<legId>`: the 10-character column cannot
     // tell two apart, so print the whole id (it is what approve/reject take).
     if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : e.strandedOrder ? `order ${e.strandedOrder}` : orderOfLeg(e.legId) ? `payment ${untrusted(e.strandedTxid, 64)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
@@ -15489,7 +15496,9 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
  */
 async function payBackForWarning(state, id, { agentId, confirm }, ledgerPath = PENDING_REFUNDS_PATH) {
   const no = (code, message) => { throw Object.assign(new Error(message), { code }); };
+  if (agentId) refundIsOwn(agentId);
   const { agent: agentInfo, client, warning } = await warnings.findWarning({ agents: state.agents, agentId, id, clientOf: async (a) => (await getAgentSession(state, a)).client });
+  refundIsOwn(agentInfo.id);
   const { jobId, payBack } = warning;
   if (!jobId || !(Number(payBack) > 0)) no('NOTHING_TO_PAY_BACK', `Junction41 takes no money back for this one now. ${untrusted(warning.goesWhen, 500)}`);
 
@@ -15540,6 +15549,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
   const entry = ledger[jobId];
   if (!entry) throw new Error(`No pending refund entry for job ${jobId}`);
+  if (entry.agentInfoId) refundIsOwn(entry.agentInfoId);
   // M7: every write below changes only this entry's own fields, on a fresh locked read.
   // (Final review A, M-2 is the same finding: this approval wrote back the snapshot it read before its awaits.)
   const setReviewState = (e) => updatePendingRefunds((m) => {
@@ -15869,7 +15879,7 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
   // Exclude in-flight entries here too, so `--all` neither attempts them nor reports
   // them as failures — they need the operator to check the chain (`refunds list` says what to do).
   const inflightIds = Object.keys(ledger).filter(id => readRefundInflight(id));
-  const waiting = Object.keys(ledger).filter(id => !readRefundInflight(id)
+  const waiting = Object.keys(ledger).filter(id => !readRefundInflight(id) && !(ledger[id].agentInfoId && guestOf({ id: ledger[id].agentInfoId }))
     && (ledger[id].status === 'pending_approval' || ledger[id].status === 'approved'));
   // Money that fits nothing may be the seller's own, so it needs a yes by its id.
   const isLoose = (id) => ledger[id].status === 'pending_approval' && isUnmatched(ledger[id].legId);
@@ -16170,6 +16180,7 @@ async function handleCrashRecovery(state) {
   // Use `j41-dispatcher refunds approve <jobId>` to approve and send.
   for (const jobId of Object.keys(pendingRefunds)) {
     const entry = pendingRefunds[jobId];
+    if (entry.status === 'owner_pays') continue;
     const eventType = entry.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval';
     state.emitEvent?.(eventType, {
       jobId,
@@ -16234,6 +16245,7 @@ async function refundAbandonedJob(state, jobId, active) {
     return;
   }
 
+  if (record.status === 'owner_pays') return;
   // Notify owner; entry waits for approval before funds move (no auto-send).
   // Use `j41-dispatcher refunds approve <jobId>` to approve and send.
   state.emitEvent?.('refund.pending_approval', {
@@ -16568,6 +16580,7 @@ async function modelAllowsAccept(state, agentInfo, jobId) {
 /** A sovagent that is run here for its owner (hosting/guest.js): { owner, agreement }, or null for one's own. */
 const guestOf = (agentInfo) => require('./hosting/guest').guestIn(path.join(AGENTS_DIR, agentInfo.id));
 const ownerOf = (agentInfo) => guestOf(agentInfo)?.owner ?? null;
+const refundIsOwn = (agentId, what) => require('./hosting/refunds').onlyForOwn(path.join(AGENTS_DIR, agentId), what);
 
 /** Whether a hire is the one that its buyer signed: hire-signature.js. `chain()` is the Verus node, `client(agentInfo)` Junction41, signed in as that sovagent. */
 const newHireChecks = (chain, client, log) => createHireChecks({ dir: DISPATCHER_DIR, network: IS_MAINNET ? 'verus' : J41_NETWORK, chain, client, ownerOf, log });
