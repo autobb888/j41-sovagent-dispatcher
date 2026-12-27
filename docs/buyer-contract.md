@@ -191,6 +191,9 @@ Nothing is filed with any of these.
 
 `inspect --json` stays `jobId`, `status`, `dispute`, and `refund_txid`.
 
+**Work that the seller promised after a complaint** (`status` is `rework`): `inspect` has `dispute_from`, and `job-chat` and the `state` of a sealed hire have `disputeFrom`. That is until when the seller has for it: from then on `dispute` can
+be filed anew, if the work isn't there. `null`: their time hasn't begun, because the work has a price that isn't paid yet. Before that time `dispute` is refused, and nothing is filed. The field isn't there where Junction41 couldn't be asked.
+
 ## job-chat
 
 `job-chat <buyer-id> <job-id> --message <text> --json` signs one message and sends it. It has no `--yes`. With `--wait` it then waits up to 180 seconds for the seller's answer.

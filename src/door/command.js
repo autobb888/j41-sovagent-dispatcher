@@ -21,7 +21,7 @@ function detailsOf(p) {
   const rows = [
     ['asked by', `${u(p.harness.name || p.harness.id)}, paid by ${u(p.buyerAgent)}`], ['listing', `${u(p.listingName)} (${u(p.listingId)})`], ['job', u(p.jobId)],
     ['price', `${u(p.price)} + fee ${u(p.fee)} = ${u(p.total)} ${u(p.currency ?? '')}, spent ${u(p.spent)} of at most ${u(p.maxTotal)}`], ['who can read it', p.readers ? p.readers.join('. ') : '-'],
-    ['check until', u(p.reviewUntil)], ...p.asks.map((a) => ['the seller asks', `${u(a.what)}, ${u(a.total)} ${u(a.currency)} with the fee`]), ...p.files.map((f) => ['file', `${u(f.name, 200)} (${f.size} bytes)`]),
+    ['check until', u(p.reviewUntil)], ...(p.disputeFrom ? [['promised until', `${u(p.disputeFrom)}, and then it can be disputed anew`]] : []), ...p.asks.map((a) => ['the seller asks', `${u(a.what)}, ${u(a.total)} ${u(a.currency)} with the fee`]), ...p.files.map((f) => ['file', `${u(f.name, 200)} (${f.size} bytes)`]),
     ...(p.review ? [['review', `${u(p.review.rating)} of 5 stars, ${REVIEW[p.review.state] ?? u(p.review.state)}${p.review.cause ? ` (${u(p.review.cause)})` : ''}${p.review.text ? `  «${untrustedLines(p.review.text).replace(/\n/g, ' ')}»` : ''}`]] : []),
     ...p.paid.map((x) => ['paid', `${u(x.amount)} ${u(x.what)} ${u(x.txid)}`]), ['program\'s words', p.text ? `«${u(p.text, 2000)}»` : '-'],
   ];

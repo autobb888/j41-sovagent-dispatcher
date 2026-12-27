@@ -37,6 +37,12 @@ const FORWARD = ['getChainInfo', 'getIdentityHistory', 'getJob', 'getDispute', '
 const responses = {};
 for (const m of FORWARD) responses[m] = (args, { agentRec }) => rpc(agentRec && agentRec.iAddress, m, args);
 
+/** `disputePolicy` of an agent: what stands on its VerusID. */
+responses.getMyIdentity = (args, { agentRec }) => {
+  const { disputePolicy } = agents.find((a) => a.id === agentRec?.id) ?? {};
+  return disputePolicy ? { contentmultimap: require('../../src/onchain-listing').textAdditions('terms.dispute', JSON.stringify(disputePolicy), { network: 'verustest', form: 'new' }) } : { data: {} };
+};
+
 const stub = createSdkStub({ agents, responses });
 
 class J41Agent extends stub.modules.J41Agent {

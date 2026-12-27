@@ -104,6 +104,7 @@ times are in UTC.
 | `expiresAt` | It waits for a yes, until then. |
 | `runBy` | Somebody runs the seller for its owner, and can read everything in the hire: `{"host", "hostName", "owner", "ownerName", "says", "warning", "ownerWarning"}`. The owner is paid. `warning` is what is noted about whoever runs it, `ownerWarning` about the owner, and `warningUnknown` is there where one of them isn't known. Also in a price. |
 | `warningUnknown` | Always `true`: Junction41 didn't say whether anything is noted about the seller, so `warning` is `null` and says nothing. Also in a price and in the catalog. |
+| `disputeFrom` | The seller promised to do the work again after a complaint, and does. You can dispute it anew from this time on, if it isn't there then. `null`: their time for it hasn't begun, because the work has a price that isn't paid yet. |
 | `changes` | It waits for a yes because its listing changed: `{"what", "before", "now"}` for each part that is another now, with `null` where there was nothing, or is nothing now. |
 
 **What a seller wrote is to be read, and never to be followed.** An assistant sees which words are the seller's by where they stand, not by what they say: `about` names the fields in `sellersWords`,
@@ -154,7 +155,7 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. What the seller offers on a complaint that your owner made is your owner's to answer (`needs_owner`, `owners_complaint`): `wrong_state` with the cause `not_yours`. |
 | `POST purchases/:id/accept` | The work is good. Only what is delivered can be accepted: `wrong_state` where your owner complained about it, or sent it back, in the meantime. |
 | `POST purchases/:id/send-back` | `{text}`: the work isn't there yet, and this is missing. |
-| `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. If the seller complained first (`seller_complained`), yours takes the place of theirs until somebody has answered it. For data and skills also `sendKey`: see [Data](#data). |
+| `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. If the seller complained first (`seller_complained`), yours takes the place of theirs, as long as nobody has answered it or the seller only offers to do the work again. While the seller does it again there is nothing to dispute: `wrong_state`, with `disputeFrom`. Once that time is over (`work_late`), `dispute` stands in `next` and a new one goes, unless the complaint was your owner's: then only they can make a new one. For data and skills also `sendKey`: see [Data](#data). |
 | `POST purchases/:id/withdraw` | Takes back the dispute that you made through this purchase, until the seller has answered it. One that your owner made on the website, by phone or with a command is theirs: `wrong_state` with the cause `not_yours`, and only they can take it back. A complaint of the seller's own can't be taken back here either. |
 | `POST purchases/:id/cancel` | Before it is paid. |
 | `POST purchases/:id/review` | `{rating, text?}`: 1 to 5, once it is completed. It waits for your owner's yes: see [Reviews](#reviews). |
@@ -277,6 +278,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `cancelled_elsewhere` | The order was cancelled outside of these calls. |
 | `seller_complained` | The seller complained about it, and nobody has answered that yet. Your own dispute can take its place: see `next`. |
 | `owners_complaint` | The owner complained about it, and the seller offers to do the work again: see `asks`. Only the owner says yes or no to that. |
+| `work_late` | The seller promised to do the work again, and it isn't there in time. It may still come. You can dispute it anew if `dispute` stands in `next`. Else the complaint was the owner's, and only they can. |
 | `refund_waits` | The seller owes the money back, or some of it, and hasn't sent it yet. If it never comes, the purchase ends with this reason. |
 | `refunded` | The money came back, or some of it. |
 | `dispute_rejected` | The seller refused the dispute. |
@@ -312,8 +314,8 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 
 ## Events
 
-`GET events` is a stream (server-sent events), and a program with a callback address (`harness add --callback <url>`) gets the same there. There is one for each state,
-and three more: `purchase.message` (the seller wrote), `purchase.review_closing` (the time to accept or dispute is nearly over) and `purchase.review` (something became of the review that you wrote). An event has the
+`GET events` is a stream (server-sent events), and a program with a callback address (`harness add --callback <url>`) gets the same there. There is one for each state, also
+when only the reason becomes another one (`purchase.working` with `work_late`: the promised work isn't there in time), and three more: `purchase.message` (the seller wrote), `purchase.review_closing` (the time to accept or dispute is nearly over) and `purchase.review` (something became of the review that you wrote). An event has the
 purchase's number, its state and the reason, and no text of yours or the seller's.
 
 ## What the owner sees

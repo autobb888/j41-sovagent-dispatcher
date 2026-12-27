@@ -118,6 +118,17 @@ test('job-chat --wait with no answer says so; and a Junction41 that takes nothin
   assert.deepEqual(s.worker.texts().filter((x) => x === 'Still there?'), ['Still there?']);
 });
 
+test('while the seller works again it is said until when, and after that how to complain anew', async (t) => {
+  const { s, hire, job } = await hired(t);
+  Object.assign(job, { status: 'rework', dispute: { by: job.buyer, action: 'rework', rework_cost: 0, rework_accepted: true, dispute_cycle: 1, deadline_owner: 'seller', deadline_at: new Date(s.clock.at + 3_600_000).toISOString() } });
+  const until = job.dispute.deadline_at;
+  assert.equal((await s.commands.chat(hire, {})).state.disputeFrom, until);
+  assert.ok(s.said.some((line) => line === `The seller does the work again, and has until ${until.slice(0, 16).replace('T', ' ')} UTC for it. If it isn't there then, you can complain anew.`), s.said.join('\n'));
+  s.pass(3_600_000);
+  await s.commands.chat(hire, {});
+  assert.ok(s.said.some((line) => line.endsWith(`You can complain anew: j41-dispatcher dispute one ${job.id} --reason "..."`)), s.said.join('\n'));
+});
+
 test('after a delivery nobody answers: that is said, nobody waits for it, and what was written is read once the work is sent back', async (t) => {
   const { s, hire, job } = await hired(t);
   await s.worker.desk.deliver({ text: 'Here it is.' });

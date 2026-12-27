@@ -34,8 +34,9 @@ const SELLERS_WORDS = {
   files: ['*'], rows: ['*'], catalog: ['*'],
 };
 
-/** What the program can do now, as the last part of the call. */
-function nextOf(p) {
+/** What the program can do now, as the last part of the call. While the seller does it again it can't be disputed: only once their time for that is over, and not where that was for a complaint of the owner's. */
+const nextOf = (p) => stepsOf(p).filter((step) => step !== 'dispute' || !p.redo || (p.redo.isOver && !p.redo.isOwners));
+function stepsOf(p) {
   if (isOver(p.state)) return canReview(p) ? ['review'] : [];
   if (p.reason === 'owners_complaint') return ['messages'];
   const isPaid = p.paid.length > 0;
@@ -45,7 +46,7 @@ function nextOf(p) {
     case 'placed': case 'paying': return isPaid || p.todo !== 'buy' ? [] : ['cancel'];
     case 'delivered': return [...asks, 'accept', 'send-back', 'dispute', 'messages'];
     case 'disputed': return [...({ refund_waits: [], seller_complained: ['dispute'] }[p.reason] ?? (p.complaint ? ['withdraw'] : [])), 'messages']; // only this program's own can be taken back, and not once the seller has answered
-    case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework') ? [] : ['dispute']), 'messages'];
+    case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework' && !a.isTheirs) ? [] : ['dispute']), 'messages'];
     case 'working': return ['messages', 'dispute'];
     default: return [...asks, ...(isPaid ? ['messages', 'dispute'] : ['cancel'])];
   }
@@ -69,7 +70,7 @@ function view(p, files, warning, runBy) {
     price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
     ...(runBy ? { runBy } : {}), terms: o.terms ?? null, ...warningFields(warning), ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
-    files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, review: reviewOf(p), createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
+    files: files.list(p), reviewUntil: p.reviewUntil, ...(p.redo ? { disputeFrom: p.redo.from } : {}), deliverySignedAt: p.deliverySignedAt, review: reviewOf(p), createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
   };
 }
 

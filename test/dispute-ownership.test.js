@@ -372,6 +372,23 @@ test('a job that moved on is counted anew: after a long dispute its rework still
   assert.equal(calls.length, 2 * MAX_RECONCILE_ATTEMPTS_PER_JOB, 'and that one is bounded too');
 });
 
+test('work that is promised a second time, after none came the first time, gets its workers too: also if one was there for the dispute between', async () => {
+  const job = { id: 'twice', status: 'rework' };
+  const state = reconState({ jobsByAgent: { 'agent-6': [job] } });
+  const calls = [];
+  const opts = reconOpts(state, calls);
+  const sweeps = async () => { for (let i = 0; i < 6; i += 1) await reconcileOrphanedDisputes(state, opts); };
+  await sweeps();
+  assert.equal(calls.length, MAX_RECONCILE_ATTEMPTS_PER_JOB);
+  job.status = 'disputed'; // the buyer complains anew, and the webhook has started a worker
+  state.active.set('twice', {});
+  await sweeps();
+  state.active.delete('twice');
+  job.status = 'rework';
+  await sweeps();
+  assert.equal(calls.length, 2 * MAX_RECONCILE_ATTEMPTS_PER_JOB);
+});
+
 // ── shutdown → start fleet handoff ───────────────────────────────────────────
 
 // These tests MUST NOT touch the operator's real ~/.j41/dispatcher state. An

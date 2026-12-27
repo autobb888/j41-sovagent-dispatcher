@@ -12,6 +12,7 @@ const { buildDisputeAnswerV1, buildDisputeRespondMessage, buildMoreV1, hireFee, 
 const { HireError, codeOf } = require('./errors');
 const { deliveryWith } = require('../sealed-measure');
 const { fateOf, partsOf, waitOf } = require('./junction41');
+const { promisedUntil } = require('../promised-work');
 const { needFit } = require('./send');
 
 /** Junction41 takes a signed step that is at most 10 minutes old. */
@@ -50,10 +51,10 @@ function createSteps({ client, sign, book, now, more = () => ({}), endOf = () =>
   const later = (code, laterMs = null) => ({ isDone: false, code: 'HIRE_STEP_LATER', why: code, laterMs });
   const note = (hire, id, more) => hire.change((kept) => { Object.assign(kept.steps[id], more); });
   const stepOf = (hire, id) => (Object.hasOwn(hire.kept().steps ?? {}, id) ? hire.kept().steps[id] : null);
-  /** A job has one dispute at a time, and Junction41 counts them. `by`: who raised it, buyer or seller. */
+  /** A job has one dispute at a time, and Junction41 counts them. `by`: who raised it, buyer or seller. `until`: how long the seller has for a rework (promised-work.js). */
   async function disputeOf(jobId) {
     const d = await client().getDispute(jobId);
-    return { no: Number(d?.dispute_cycle) || 1, action: d?.action ?? 'pending', refundPercent: Number(d?.refund_percent) || 0, reworkCost: Number(d?.rework_cost) || 0, by: d?.raised_by ?? null };
+    return { no: Number(d?.dispute_cycle) || 1, action: d?.action ?? 'pending', refundPercent: Number(d?.refund_percent) || 0, reworkCost: Number(d?.rework_cost) || 0, by: d?.raised_by ?? null, until: promisedUntil(d) };
   }
   /** What became of an answer: 'open' it can go, 'this' Junction41 has it, 'other' its dispute was answered otherwise or is over. */
   function answerAt(is, { no, action, refundPercent, reworkCost }) {

@@ -3,7 +3,7 @@
  * What the door can do with one hire of its own, sealed or readable by Junction41: the same names for both, so the steps of a purchase
  * (work.js) don't have to know which it is. The work is done where the commands do it.
  *
- *   look()               how it stands, without its words
+ *   look()               how it stands, without its words. `redo`: the seller does it again, and it can be disputed anew from `from` on (promised-work.js)
  *   fetch(into)          the delivery's files and words, saved below `into`
  *   messages(after)      what was written, and say(text, key)
  *   accept, sendBack, withdraw, cancel
@@ -23,6 +23,7 @@ const { runFiles } = require('../buy/files-run');
 const { chatNotes } = require('../chat-notes');
 const { isSystemRaisedDispute } = require('../dispute-sweep');
 const { mayHaveArrived } = require('../post-outcome');
+const { promisedUntil } = require('../promised-work');
 const { reviewUntil } = require('../review-window');
 const { HireError } = require('../sealed-hires/errors');
 const { partsOf } = require('../sealed-hires/junction41');
@@ -56,9 +57,11 @@ function sealedHands({ buyer, commands, hire, job }) {
       const is = await buyer.state(hire, await buyer.view(hire));
       const { delivery } = partsOf(job);
       const { dispute } = is;
+      if (is.status === 'rework' && dispute && is.disputeFrom === undefined) throw Object.assign(new Error(dispute.sentence), { code: dispute.code }); // it couldn't be read: once more
       return {
         status: is.status, reviewUntil: is.reviewUntil ?? null, sovguard: is.sovguard, isTaken: is.accepted, isPaid: Boolean(job.payment?.txid),
         delivery: is.delivery ? { key: is.delivery.hash, code: is.delivery.code, signedAt: is.delivery.code ? null : isoOf(Number(/\|Ts:(\d+)(?:\||$)/.exec(delivery?.text ?? '')?.[1])) } : null,
+        redo: is.disputeFrom === undefined ? null : { from: is.disputeFrom },
         dispute: dispute && { isTheirs: dispute.by === hire.facts().to, action: dispute.action ?? null, cost: dispute.reworkCost ?? null, percent: dispute.refundPercent ?? null, code: dispute.code ?? null },
         asks: is.asks.map(({ rowId, what, amount, currency, tokens, code }) => ({ id: rowId, what: what === 'budget' ? 'budget' : 'more_time', amount: String(amount), currency, tokens: tokens ?? null, code })),
         trouble: is.alarm ?? is.code ?? null,
@@ -130,6 +133,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
     async look() {
       const { status, payment, delivery } = job;
       let dispute = null;
+      const redo = status === 'rework' ? { from: promisedUntil(await client.getDispute(job.id)) } : null;
       if (status === 'disputed') {
         const d = await client.getDispute(job.id);
         const is = d?.dispute ?? d;
@@ -138,7 +142,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       const isOpen = ['accepted', 'in_progress', 'paused', 'rework', 'delivered'].includes(status);
       return {
         status, reviewUntil: reviewUntil(job), sovguard: bothRead(Boolean(job.sovguardEnabled)), isTaken: status !== 'requested', isPaid: Boolean(payment?.txid),
-        delivery: delivery?.hash ? { key: delivery.hash, code: null, signedAt: delivery.signedAt ?? null } : null, dispute,
+        delivery: delivery?.hash ? { key: delivery.hash, code: null, signedAt: delivery.signedAt ?? null } : null, dispute, redo,
         asks: isOpen ? (await rows()).filter((r) => r.isTheirs && r.status === 'pending').map(({ id, what, amount, tokens }) => ({ id, what, amount: sum(amount), currency: job.currency, tokens, code: null })) : [],
         trouble: null,
       };

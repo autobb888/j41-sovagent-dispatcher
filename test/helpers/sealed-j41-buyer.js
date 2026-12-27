@@ -6,6 +6,7 @@
  */
 const { parseDispute } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { buildReviewMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const work = require('./promised-work');
 
 const ALLOWED = { complete: ['timestamp', 'signature', 'rating', 'reviewMessage', 'publicReview'], dispute: ['v', 'text', 'signature'] };
 const ENDED = ['completed', 'cancelled', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'failed', 'disputed', 'rework'];
@@ -25,8 +26,8 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
     },
     async dispute(job, who, b) {
       if (b.v !== 2) throw new No(400, 'VALIDATION_ERROR');
-      const isInPlace = job.status === 'disputed' && who === job.buyer && job.dispute.by === job.seller && job.dispute.action === 'pending' && !job.isOlder; // the seller's own complaint keeps nobody out
-      if (ENDED.includes(job.status) && !isInPlace) throw new No(409, 'INVALID_STATUS');
+      const isInPlace = job.status === 'disputed' && who === job.buyer && job.dispute.by === job.seller && ['pending', 'rework'].includes(job.dispute.action) && !job.isOlder; // the seller's own complaint keeps nobody out
+      if (ENDED.includes(job.status) && !isInPlace && !work.isLate(job, now())) throw new No(409, 'INVALID_STATUS', undefined, job.status === 'rework' ? work.TELL.INVALID_STATUS : undefined);
       if (!job.paid) throw new No(400, 'NOT_PAID');
       let line;
       try { line = parseDispute(b.text); } catch (e) { throw new No(400, e.code); }
@@ -34,7 +35,7 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
       if (line.reason && !job.entries.some((e) => e.by === who && e.header?.kind === 'dispute_reason' && e.header.commit === line.reason)) throw new No(409, 'REASON_FRAME_MISSING');
       isFresh(line.ts);
       await isBy(who, b.text, b.signature);
-      Object.assign(job, { status: 'disputed', dispute: { by: who, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, action: 'pending', refund_percent: null, rework_cost: null, reason_signature: b.signature, text: b.text } });
+      Object.assign(job, { status: 'disputed', dispute: { by: who, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, outcome: work.outcomeAfter(job, now()), rework_accepted: false, ...work.complained(now()), action: 'pending', refund_percent: null, rework_cost: null, reason_signature: b.signature, text: b.text } });
       add(job, { by: who, event: 'dispute_opened', text: b.text, signature: b.signature });
     },
   };
@@ -76,7 +77,7 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
       if (rowId) {
         const row = job.extensions.find((r) => r.id === rowId);
         if (!row || !['approved', 'paid'].includes(row.status)) throw new No(400, 'INVALID_STATE');
-        if (row.kind === 'rework') job.reworkInvoice.status = 'paid';
+        if (row.kind === 'rework') { if (row.status !== 'paid') work.promised(job, now(), { isPaid: true }); job.reworkInvoice.status = 'paid'; }
         else if (row.status !== 'paid') job.amount += Number(row.amount);
         Object.assign(row, { status: 'paid', agentTxid: body.agentTxid ?? row.agentTxid ?? null, feeTxid: body.feeTxid ?? row.feeTxid ?? null });
         return [200, { data: { id: row.id, status: 'paid' } }];

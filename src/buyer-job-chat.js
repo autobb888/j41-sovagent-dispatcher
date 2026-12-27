@@ -9,6 +9,7 @@
 const crypto = require('crypto');
 const { buyerOwnsJob } = require('./hire-pay');
 const { mayHaveArrived } = require('./post-outcome');
+const { promisedOf } = require('./promised-work');
 const { reviewUntil } = require('./review-window');
 const { ofJob, readersOf } = require('./who-can-read');
 
@@ -149,7 +150,7 @@ async function readBuyerJobChat({ client, keys, jobId }) {
     id: m.id, from: isSellerChatLine(m, keys) ? 'seller' : actorOf(m) === 'system' ? 'system' : 'buyer', text: m.content ?? '', createdAt: m.createdAt,
   }));
   const until = reviewUntil(job);
-  return { ok: true, jobId: job.id, seller: job.sellerVerusId ?? null, status: job.status, readers: readersOf(ofJob(job)), ...(job.runBy && { runBy: job.runBy }), ...(until && { reviewUntil: until }), total: chat.total, lines };
+  return { ok: true, jobId: job.id, seller: job.sellerVerusId ?? null, status: job.status, readers: readersOf(ofJob(job)), ...(job.runBy && { runBy: job.runBy }), ...(until && { reviewUntil: until }), ...await promisedOf(client, job), total: chat.total, lines };
 }
 
 /**
