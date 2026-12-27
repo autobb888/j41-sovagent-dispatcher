@@ -95,7 +95,7 @@ function layOut(dir, read) {
 async function addGuest({ name, owner: typed, from }, deps) {
   const { network, agentsDir, door, now = Date.now } = deps;
   const id = String(name ?? '').trim().toLowerCase().replace(/@$/, '');
-  if (!LEAF.test(id)) throw refuse('GUEST_NAME', 'A name has 3 to 62 small letters, digits and hyphens, as helper-one. Nothing was made.');
+  if (!LEAF.test(id)) throw refuse('GUEST_NAME', 'A name has 3 to 62 small letters, digits and hyphens, as letters-one. Nothing was made.');
   if (!await deps.hasHosting()) throw refuse('HOSTING_NOT_THERE', 'This Junction41 doesn\'t have hosting yet, or it didn\'t answer. Nothing was made.');
   const gpu = deps.rentsOut();
   if (gpu) throw refuse('GUEST_COMPUTER', `This dispatcher rents out a computer (${gpu}). It can't run sovagents of other owners beside that. Nothing was made.`);
@@ -103,6 +103,7 @@ async function addGuest({ name, owner: typed, from }, deps) {
   const dir = path.join(agentsDir, id);
   let note = readNote(dir);
   if (!note && fs.existsSync(dir)) throw refuse('GUEST_NAME', `You have a sovagent ${id} here already. Choose another name. Nothing was changed.`);
+  const isFirst = !note;
   const isOver = note && OVER.has(note.step);
   if (note && !isOver && !['offered', 'asked', 'stuck'].includes(note.step)) return { id, note, view: null, notTaken: [], isNew: false };
   if (isOver && door.facts(id)?.iAddress) throw refuse('GUEST_NAME', `Your hosting of ${note.name} is over, and the name belongs to ${note.ownerName}. Choose another one for a new sovagent.`);
@@ -137,7 +138,12 @@ async function addGuest({ name, owner: typed, from }, deps) {
     const signature = await door.load(host.id).key.signMessage(text);
     note = writeNote(dir, { text, signature, at: now() });
   }
-  const view = await client.offerToRun({ text: note.text, signature: note.signature, listing: note.listing });
+  let view;
+  try { view = await client.offerToRun({ text: note.text, signature: note.signature, listing: note.listing }); } catch (e) {
+    // Its key was made just now, and Junction41 took nothing about it: so nothing of it stays.
+    if (isFirst && e.statusCode >= 400 && e.statusCode < 500 && ![408, 429].includes(e.statusCode)) fs.rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
   keepGuest(dir, { owner: owner.id, agreement: view.id, endedAt: undefined });
   note = writeNote(dir, { step: 'asked', agreement: view.id, ownerName: untrusted(view.ownerName ?? owner.name, 100), openUntil: view.openUntil ?? null, needsTwoKeys: view.ownerNeedsTwoKeys === true });
   return { id, note, view, notTaken: read.notTaken, isNew: true };
@@ -244,6 +250,8 @@ async function publish(g, deps) {
     g.note = writeNote(g.dir, { step: 'published', txid });
     if (txid) g.say(`its listing is written (${txid}).`);
   }
+  // Asking for its work says what this program can read (app-id.js). Junction41 takes no hire of it before it has heard that, and looks at it only every ten minutes.
+  await client.getMyJobs({ role: 'seller', limit: 1 });
   await refreshListing(client, iAddress);
   const { profile } = JSON.parse(fs.readFileSync(path.join(g.dir, 'profile.json'), 'utf8'));
   await agent.registerWithJ41(profile);
