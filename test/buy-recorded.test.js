@@ -1,15 +1,20 @@
 'use strict';
 /**
  * `hire`, `pay` and `artifacts` say what they always said: every answer, for a person and for a program, with its exit code, and what was
- * ordered, paid and reported for it. The answers in fixtures/buy-recorded.json were taken before the three moved into src/buy/. A change
- * that is wanted: J41_RECORD=1 writes the file anew, and its diff shows what people and programs will read from now on.
+ * ordered, paid and reported for it: each order as it was sent and signed, and each payment with whom it pays how much. The answers in
+ * fixtures/buy-recorded.json were taken before the three moved into src/buy/. A change that is wanted: J41_RECORD=1 writes the file anew, and
+ * its diff shows what people and programs will read from now on. What is signed and paid for a seller whom nobody runs changes with none.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scene, lies, JOB, SELLER, THIEF, BUYER } = require('./helpers/pay-scene');
+const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const utxolib = require('../src/verus-utxo-lib');
+const { scene, lies, pays, JOB, SELLER, THIEF, BUYER } = require('./helpers/pay-scene');
 
 const FILE = path.join(__dirname, 'fixtures', 'buy-recorded.json');
 const RECORDS = process.env.J41_RECORD === '1';
@@ -56,8 +61,13 @@ const PATHS = {
   'hire: a file with a text that isn\'t there': [[...HIRE, '--description-file', '/none/such']],
   'hire: Junction41 names another seller': [HIRE, (s) => { s.sellers[THIEF] = s.payTo; s.listedAs = THIEF; }],
   'hire: the seller is revoked': [[...HIRE, '--pay'], (s) => { s.revoked = SELLER; }],
+  'hire: the seller is revoked, and nothing is to be paid now': [HIRE, (s) => { s.revoked = SELLER; }],
   'hire: the node is away, to be paid': [[...HIRE, '--pay'], (s) => { s.chainIsDown = true; }],
   'hire: the node is away, not to be paid': [HIRE, (s) => { s.chainIsDown = true; }, 'y\n'],
+  // One that is far behind says nothing about who is paid. An order goes out all the same, and its payment waits for the node.
+  'hire: the node is behind, and still is at `pay`, and then isn\'t': [HIRE, (s) => { s.chainHeight = 900; }, 'y\n', { noted: null, again: [PAY, { change: (s) => { s.chainHeight = null; }, args: PAY }] }],
+  'hire: the node is behind, and away at `pay`, and then isn\'t; the seller is paid at their identity': [HIRE, both((s) => { s.chainHeight = 900; }, job({ payment: { address: SELLER } })), 'y\n', { noted: null, again: [{ change: (s) => { s.chainIsDown = true; }, args: PAY }, { change: (s) => { Object.assign(s, { chainIsDown: false, chainHeight: null }); }, args: PAY }] }],
+  'hire: Junction41 says that somebody runs a seller whom nobody runs': [[...HIRE, '--pay'], (s) => { s.service = { runBy: { host: THIEF, owner: THIEF } }; }],
   'hire: a currency that the listing doesn\'t take': [[...HIRE, '--currency', 'Bridge.vETH']],
   'hire: a number that is none': [[...HIRE, '--request-id', 'a b']],
   'hire: --out without data': [[...HIRE, '--pay', '--out', '/tmp/x']],
@@ -93,6 +103,7 @@ const PATHS = {
   'pay: ordered on the website, by a person': [PAY, null, 'y\n', { noted: null }],
   'pay: Junction41 names somebody else\'s address': [PAY, (s) => { lies(s); }],
   'pay: Junction41 names another seller': [PAY, (s) => { lies(s, { asSeller: true }); }],
+  'pay: Junction41 says that somebody runs a seller whom nobody runs': [PAY, job({ runBy: { host: THIEF, owner: THIEF } })],
   'pay: the wallet waits for another payment': [PAY, stamp],
   'pay: sending is switched off': [PAY, inHome('financial-suspended', new Date().toISOString())],
   'pay: Junction41 doesn\'t answer': [PAY, (s) => { s.jobFails = true; }],
@@ -125,13 +136,24 @@ function plain(text, { s, home, url, names }) {
     const full = [...s.network].find((x) => x.startsWith(id.replace('…', ''))) || id;
     if (!ids.includes(full)) ids.push(full);
     return `<tx${ids.indexOf(full) + 1}>${id.endsWith('…') ? '…' : ''}`;
-  }).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (id) => (id === JOB ? id : '<number>')).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>').replace(/^.*Warning:.*\n|^\(Use `node.*\n/gm, '');
+  }).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (id) => (id === JOB ? id : '<number>')).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>').replace(/^\(node:\d+\) .*Warning: .*\n|^\(Use `node .*\n/gm, ''); // Node's own
 }
+
+/** The order as it was sent, and the text that its buyer signed: the one that these very fields make. */
+function orderOf(body, me) {
+  const { timestamp, signature, ...rest } = body;
+  const signed = buildJobRequestMessage(body);
+  assert.ok(verifyMessage(signed, me.address, signature), 'signed by the buyer');
+  return { ...rest, signed: signed.replace(String(timestamp), '<time>') };
+}
+/** Whom a payment pays how much, in the order of its outputs. */
+const outputsOf = (rawhex, addresses) => utxolib.Transaction.fromHex(rawhex, utxolib.networks.verustest).outs.map(({ script, value }) => ({ to: addresses.find((a) => pays(script.toString('hex'), a)) ?? script.toString('hex'), sats: value }));
 
 test('hire, pay and artifacts answer as they were recorded', { concurrency: 4 }, async (t) => {
   await Promise.all(Object.entries(PATHS).map(([name, [args, change, typed = null, more = {}]]) => t.test(name, async (tt) => {
     const { again = [], noted } = more;
-    const x = await scene(tt, noted === null ? { noted } : {});
+    const me = generateKeypair('verustest');
+    const x = await scene(tt, { me, ...(noted === null ? { noted } : {}) });
     const { s, home, run } = x;
     const names = [[s.payTo, '<seller>'], [s.job.payment.platformFeeAddress, '<fee>'], [s.address, '<me>'], [BUYER, '<buyer>']];
     if (change) change(s, home);
@@ -141,12 +163,13 @@ test('hire, pay and artifacts answer as they were recorded', { concurrency: 4 },
       const { status, stdout, stderr, out } = await run(words.map((a) => (a === 'OUT' ? path.join(home, 'out') : a)), { typed });
       const see = { s, home, url: x.url, names };
       got.push({ status, ...(out ? { out: JSON.parse(plain(JSON.stringify(out), see)) } : { stdout: plain(stdout, see).split('\n') }), stderr: plain(stderr, see).split('\n').filter(Boolean),
-        ordered: s.ordered.length, paid: new Set(s.broadcasts).size, reported: s.reported.length });
+        ordered: JSON.parse(plain(JSON.stringify(s.ordered.map((body) => orderOf(body, me))), see)), paid: JSON.parse(plain(JSON.stringify([...new Set(s.broadcasts)].map((hex) => outputsOf(hex, [...names.map(([a]) => a).filter((a) => a !== BUYER), SELLER, THIEF]))), see)), reported: s.reported.length });
     };
     await once(args);
-    for (const next of again) {
-      if (typeof next === 'function') next(s);
-      await once(Array.isArray(next) ? next : args);
+    for (const next of again) { // a change, other arguments, or both
+      const { change: another = typeof next === 'function' ? next : null, args: words = Array.isArray(next) ? next : args } = next ?? {};
+      another?.(s);
+      await once(words);
     }
     if (RECORDS) known[name] = got; else assert.deepEqual(got, known[name]);
   })));

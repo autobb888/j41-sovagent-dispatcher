@@ -58,8 +58,19 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 0,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -93,8 +104,19 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 1,
-   "paid": 0,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -126,8 +148,8 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -159,8 +181,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes."
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -178,8 +200,8 @@
     ""
    ],
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -251,8 +273,34 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -287,8 +335,34 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -323,8 +397,34 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -397,8 +497,34 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -413,8 +539,8 @@
     "contractVersion": 1
    },
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -432,8 +558,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -451,8 +577,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -467,8 +593,8 @@
     "contractVersion": 1
    },
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -483,8 +609,8 @@
     "contractVersion": 1
    },
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -502,8 +628,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -518,8 +644,8 @@
     "contractVersion": 1
    },
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -534,8 +660,8 @@
     "contractVersion": 1
    },
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -553,8 +679,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -572,8 +698,27 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: the seller is revoked, and nothing is to be paid now": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_SELLER_REVOKED",
+    "message": "The identity shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993) is revoked, so somebody else may have its keys. Nothing was paid. Ask support. No job was made.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -592,8 +737,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -613,8 +758,253 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "❌ What this seller says about sealed hires can't be read from the Verus node and Junction41 just now, so nothing was ordered. Try again in a minute (CHAIN_RPC_HTTP)."
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: the node is behind, and still is at `pay`, and then isn't": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  What holds for this hire:",
+    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+    "    A refund is paid within 72 hours. (Junction41's rule)",
+    "    You can complain up to 1 hour after a delivery. (Junction41's rule)",
+    "    You can send the work back 3 times without paying more. (Junction41's rule)",
+    "    Time that the seller was away isn't added. (Junction41's rule)",
+    "    If you can't agree, nobody decides. (Junction41's rule)",
+    "    Junction41's fee doesn't come back.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    no — create only (seller waits for payment)",
+    "",
+    "Create this job for 2 with i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 without paying yet? (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Pay later: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b [--yes]",
+    "   or from the website. Seller cannot start work until payment verifies.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
+   "reported": 0
+  },
+  {
+   "status": 1,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "❌ Whether this address is the seller's couldn't be checked: the Verus node is 100 blocks behind. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml."
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
+   "reported": 0
+  },
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "hire: the node is behind, and away at `pay`, and then isn't; the seller is paid at their identity": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  What holds for this hire:",
+    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+    "    A refund is paid within 72 hours. (Junction41's rule)",
+    "    You can complain up to 1 hour after a delivery. (Junction41's rule)",
+    "    You can send the work back 3 times without paying more. (Junction41's rule)",
+    "    Time that the seller was away isn't added. (Junction41's rule)",
+    "    If you can't agree, nobody decides. (Junction41's rule)",
+    "    Junction41's fee doesn't come back.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    no — create only (seller waits for payment)",
+    "",
+    "Create this job for 2 with i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 without paying yet? (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Pay later: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b [--yes]",
+    "   or from the website. Seller cannot start work until payment verifies.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
+   "reported": 0
+  },
+  {
+   "status": 1,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "❌ Whether this address is the seller's couldn't be checked: the chain source at <url>/… answered HTTP 503. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml."
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
+   "reported": 0
+  },
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "hire: Junction41 says that somebody runs a seller whom nobody runs": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_NOT_CHECKED",
+    "message": "Junction41 says that somebody runs this sovagent for its owner. The Verus node doesn't say so, or didn't answer, so whom to pay isn't sure. Nothing was ordered. Try again in a few minutes.",
+    "ordered": false,
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -632,8 +1022,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -652,8 +1042,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -671,8 +1061,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -689,8 +1079,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -709,8 +1099,8 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -729,8 +1119,8 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -802,8 +1192,34 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -823,8 +1239,8 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -844,8 +1260,8 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -917,8 +1333,34 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<thief>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -940,8 +1382,19 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 0,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -960,8 +1413,8 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -979,8 +1432,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1001,8 +1454,19 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 0,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1023,8 +1487,34 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 0
   }
  ],
@@ -1046,8 +1536,34 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 0
   }
  ],
@@ -1119,8 +1635,34 @@
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   },
   {
@@ -1154,8 +1696,34 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 2
   },
   {
@@ -1172,8 +1740,34 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 1,
-   "paid": 1,
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 2
   }
  ],
@@ -1201,8 +1795,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -1218,8 +1827,23 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -1234,8 +1858,8 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1250,8 +1874,23 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -1268,8 +1907,8 @@
     ""
    ],
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1283,8 +1922,8 @@
     "contractVersion": 1
    },
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1301,8 +1940,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1316,8 +1955,8 @@
     "contractVersion": 1
    },
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1335,8 +1974,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1355,8 +1994,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1375,8 +2014,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1395,8 +2034,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1414,8 +2053,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1443,8 +2082,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -1460,8 +2114,23 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -1489,8 +2158,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -1508,8 +2192,28 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "pay: Junction41 says that somebody runs a seller whom nobody runs": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_NOT_CHECKED",
+    "message": "Junction41 says that somebody runs shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993) for its owner, and the Verus node doesn't say so, so whom to pay isn't sure. Nothing was paid. Try again in a few minutes. If it stays like this, ask support.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1527,8 +2231,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1547,8 +2251,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1565,8 +2269,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1585,8 +2289,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 0
   },
   {
@@ -1603,8 +2322,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   }
  ],
@@ -1632,8 +2366,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 1
   },
   {
@@ -1650,8 +2399,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 2
   },
   {
@@ -1668,8 +2432,23 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 1,
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
    "reported": 3
   }
  ],
@@ -1688,8 +2467,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 1
   }
  ],
@@ -1708,8 +2487,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1741,8 +2520,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1757,8 +2536,8 @@
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1775,8 +2554,8 @@
     ""
    ],
    "stderr": [],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1795,8 +2574,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1815,8 +2594,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1834,8 +2613,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1853,8 +2632,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1873,8 +2652,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1895,8 +2674,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1915,8 +2694,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1937,8 +2716,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ],
@@ -1957,8 +2736,8 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
    ],
-   "ordered": 0,
-   "paid": 0,
+   "ordered": [],
+   "paid": [],
    "reported": 0
   }
  ]
