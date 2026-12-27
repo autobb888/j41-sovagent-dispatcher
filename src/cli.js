@@ -4736,8 +4736,9 @@ program
       }
       if (ask && !ask.code && pay && isUnwatched(options)) { // before the yes, too
         const client = sealed.buyer.paying(hire);
+        const its = await client.getJob(jobId);
         const denied = await limitsRefuse({
-          client, job: await client.getJob(jobId), amount: Number(ask.amount), list: await client.getExtensions(jobId), notesDir: extensionNotes(PAYMENT_NOTES_DIR, jobId), gate: gateExternalSend,
+          client, job: its, payee: await payeeFor({ jobId, options, client: agent.client })(its), amount: Number(ask.amount), list: await client.getExtensions(jobId), notesDir: extensionNotes(PAYMENT_NOTES_DIR, jobId), gate: gateExternalSend,
         });
         if (denied) fail(denied.code, `${denied.message} Nothing was agreed to.`, { jobId, retryable: denied.retryable });
       }
@@ -5048,7 +5049,7 @@ program
         + (quote.cost > 0 ? `It comes on top of what you paid, and costs ${priceText}. (y/N) ` : 'It is free. (y/N) '));
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     } else if (quote.cost > 0) {
-      const g = await gateRework({ client: agent.client, job, amount: quote.total, gate: gateExternalSend, isOnlyAsked: true });
+      const g = await gateRework({ client: agent.client, job, payee: await payeeFor({ jobId, options, client: agent.client })(job), amount: quote.total, gate: gateExternalSend, isOnlyAsked: true });
       if (!g.ok) fail(g.code, `Not accepted: the spend gate refuses this rework's price (${quote.total} ${currency}): ${g.message}`, { jobId: job.id, retryable: !!g.retryable, reworkCost: quote.cost, fee: quote.fee });
     }
     const agreed = (invoice) => require('./rework-price').keepPrice(DISPATCHER_DIR, job.id, { amount: quote.cost, invoice });
@@ -16564,8 +16565,12 @@ async function modelAllowsAccept(state, agentInfo, jobId) {
   return false;
 }
 
+/** A sovagent that is run here for its owner (hosting/guest.js): { owner, agreement }, or null for one's own. */
+const guestOf = (agentInfo) => require('./hosting/guest').guestIn(path.join(AGENTS_DIR, agentInfo.id));
+const ownerOf = (agentInfo) => guestOf(agentInfo)?.owner ?? null;
+
 /** Whether a hire is the one that its buyer signed: hire-signature.js. `chain()` is the Verus node, `client(agentInfo)` Junction41, signed in as that sovagent. */
-const newHireChecks = (chain, client, log) => createHireChecks({ dir: DISPATCHER_DIR, network: IS_MAINNET ? 'verus' : J41_NETWORK, chain, client, log });
+const newHireChecks = (chain, client, log) => createHireChecks({ dir: DISPATCHER_DIR, network: IS_MAINNET ? 'verus' : J41_NETWORK, chain, client, ownerOf, log });
 
 function hireChecksOf(state) {
   state.hireChecks ??= newHireChecks(() => chainSourceOf(state), (agentInfo) => agentClientProxy(state, agentInfo));
@@ -16575,7 +16580,7 @@ function hireChecksOf(state) {
 /** Whether a hire is paid, by the Verus node of [chain]: work-payment-check.js. */
 function paymentLookOf(state) {
   state.paymentLook ??= createPaymentLook({
-    dir: DISPATCHER_DIR, chain: () => chainSourceOf(state), records: (agentInfo) => paidRecordsOf(state, agentInfo),
+    dir: DISPATCHER_DIR, chain: () => chainSourceOf(state), records: (agentInfo) => paidRecordsOf(state, agentInfo), ownerOf,
     refundOf: (jobId) => {
       const refund = loadPendingRefunds()[jobId];
       if (refund?.isForPayment) return refund.status === 'rejected' ? 'rejected' : 'waits';

@@ -45,7 +45,8 @@ function checkShown(hire, job, { isToPay = false } = {}) {
  * @param {(text: string) => Promise<string>} o.sign - createSealedBuyerSigner
  * @param {(o: object) => Promise<boolean|null>} o.checkSigned - signedBy of hire-signature.js
  * @param {object} o.sovguard - sovguard.js: whose this side has, and whom it doesn't order from
- * @param {(jobId: string, o: {who: string, amount: number}) => boolean} o.noteSeller - whom each payment for this job goes to; false: it was somebody else's
+ * @param {(jobId: string, o: {who: string, amount: number, payTo?: string}) => boolean} o.noteSeller - whom it is ordered from, and `payTo`, their owner, who is paid where
+ *   somebody runs the seller; false: this job was somebody else's
  */
 function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned, sovguard, noteSeller, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
   const seconds = () => Math.floor(now() / 1000);
@@ -73,7 +74,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
       if (before) return before;
       sovguard.noteBought(isEntered ? guard.kind : null);
       const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
-        service: wish.service, ...(listing.form === 'offer' ? { form: 'offer' } : {}), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: wish.seller,
+        service: wish.service, ...(listing.form === 'offer' ? { form: 'offer' } : {}), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
         sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
       } });
       await hire.keep({ signature: await sign(hire.line), keysSince: says.keysSince, request: { id, wish } });
@@ -85,7 +86,8 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
   /** The number that Junction41 gave the order. What is shown under it has to be the order. */
   async function number(hire, job) {
     checkShown(hire, job);
-    if (!noteSeller(job.id, { who: hire.facts().to, amount: Number(hire.facts().amount) })) throw new HireError('PAY_OTHER_JOB');
+    const { to, amount, payTo } = hire.facts();
+    if (!noteSeller(job.id, { who: to, amount: Number(amount), ...(payTo !== to && { payTo }) })) throw new HireError('PAY_OTHER_JOB');
     if (hire.jobId !== job.id) await hire.setJob(job.id);
   }
 
@@ -153,6 +155,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const isEntered = Boolean(sovguard.entered('buying'));
     refuseOurs(says.sovguard);
     const listing = await says.listing(wish.service);
+    if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
     return {
       isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },

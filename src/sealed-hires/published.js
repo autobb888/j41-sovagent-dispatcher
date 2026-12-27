@@ -12,6 +12,7 @@
  */
 const { listingOnChain, listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sovguardOn } = require('../access-contract-terms');
+const { payeesOf } = require('../hosting/runner');
 const { hasMoved, valuesOf } = require('../key-names');
 const { offerNamed } = require('../offers');
 const { readOnChainServices, serviceTypeOf, valueText } = require('../onchain-listing');
@@ -31,7 +32,8 @@ function says(services) {
 
 /**
  * @param {object} o
- * @param {{iAddress: string, address?: string}} o.me - `address`: of the key that this dispatcher holds
+ * @param {{iAddress: string, address?: string, owner?: string|null}} o.me - `address`: of the key that this dispatcher holds. `owner`: of a sovagent of this
+ *   dispatcher, for whom it is run here by their agreement, null for one's own. Left out for the sovagent of somebody else
  * @param {'verus'|'verustest'} o.network
  * @param {() => object} o.node - the chain source of the config
  * @param {() => object} o.client - Junction41's, signed in as this sovagent
@@ -86,8 +88,18 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
     return services.services;
   };
   const servicesOf = (source) => allOf(source).filter(isOn);
-  /** Its own addresses: the identity's, and that of its keys where one of them is enough to spend. */
-  const payToOf = (sources) => [me.iAddress, ...agreed(sources, ({ identity: { primaryaddresses = [], minimumsignatures, flags = 0 } }) => (minimumsignatures === 1 && !(Number(flags) & 0x8000) ? [...primaryaddresses].sort() : []))];
+  /**
+   * The addresses that count as paying it, the best one first: its own identity's, and that of its keys where one of them is enough to spend. One that
+   * somebody runs for its owner: the owner's alone. None where that isn't clear, or isn't what was agreed here.
+   */
+  const payToOf = (sources) => agreed(sources, ({ identity }) => {
+    const { primaryaddresses = [], minimumsignatures, flags = 0 } = identity;
+    const { pay: [first, ...keys], runs } = payeesOf({
+      state: { revoked: (Number(flags) & 0x8000) !== 0, minimumsignatures }, identity: { ...identity, primaryaddresses, identityaddress: me.iAddress },
+    }, network);
+    const isAgreed = me.owner === undefined || (runs || me.owner ? first === me.owner : true);
+    return first && isAgreed ? [first, ...keys.sort()] : [];
+  });
 
   /**
    * The listing with that name, or the offer with that id, if it is on; else null. `form`, `termsHash`: what an order of it says. `value`: what the
@@ -107,7 +119,7 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
   }
 
   return {
-    /** { form, termsHash, value, entry, payTo } of a listing that is on, or null. `termsHash`: the one that the order names; another one is asked about once more. */
+    /** { form, termsHash, value, entry, payTo } of a listing that is on, or null. `payTo` is empty where nobody can be paid. `termsHash`: the one that the order names; another one is asked about once more. */
     async listing(name, { termsHash } = {}) {
       const look = (sources) => {
         const its = agreed(sources, (i) => listingIn(i, name));

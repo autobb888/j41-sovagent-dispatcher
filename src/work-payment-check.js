@@ -63,7 +63,7 @@ function blocksFor(price, { isData }) {
  * One look at the payment of one hire.
  * @param {object} o
  * @param {object} o.job - as Junction41 shows it
- * @param {{address?: string, iAddress?: string}} o.seller - the sovagent that was hired
+ * @param {{address?: string, iAddress?: string, owner?: string|null}} o.seller - the sovagent that was hired, and its owner where it is run here for one
  * @param {string} o.buyer - the i-address of who hired it
  * @param {number|string} o.price - what the hire cost when it was taken
  * @param {number|null} [o.orderedAt] - when it was ordered, in seconds; null: not known
@@ -106,7 +106,8 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
 
   async function isEnough(tx, txid, cost) {
     const got = (addresses) => [...new Set(addresses.filter(Boolean))].reduce((sum, a) => sum + satsTo(tx, a), 0n);
-    const own = [seller.address, seller.iAddress];
+    // A guest is paid by paying its owner. What landed at the guest itself counts too, as at Junction41: the buyer has paid, and it is passed on.
+    const own = [seller.owner, seller.address, seller.iAddress];
     let sum = got(own);
     // Its identity may have another key by now, or more than one.
     if (sum < cost && seller.iAddress && typeof source.getIdentityNow === 'function') {
@@ -141,9 +142,10 @@ const isPaymentHold = (held) => [NOT_CHECKED, NOT_THERE].includes(held?.code);
  * @param {string} o.dir - the dispatcher's folder
  * @param {() => object} o.chain - the chain source
  * @param {(seller: object) => {jobPaying: Function, contractPaying: Function}} o.records - this computer's own records of what was paid for
+ * @param {(seller: object) => string|null} [o.ownerOf] - for whom this sovagent is run here, null for one's own
  * @param {(jobId: string) => 'waits'|'rejected'|null} o.refundOf - what became of the refund that the owner had filed instead of the work
  */
-function createPaymentLook({ dir, chain, records, refundOf, log = (line) => console.log(line), now = Date.now }) {
+function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null, log = (line) => console.log(line), now = Date.now }) {
   const waits = new Map(); // by hire: {txid, since, isNo, isData}. `isNo`: the node said that the payment doesn't fit
   const told = new Set();
   let away = { until: 0, why: '' };
@@ -179,7 +181,7 @@ function createPaymentLook({ dir, chain, records, refundOf, log = (line) => cons
 
     let was = waits.get(job.id);
     if (was && was.txid !== txid) was = null; // it was paid for once more
-    const look = now() < away.until ? { is: 'no_answer', why: away.why } : await lookAtPayment({ job, seller, source: chain(), ...records(seller), ...hire });
+    const look = now() < away.until ? { is: 'no_answer', why: away.why } : await lookAtPayment({ job, seller: { ...seller, owner: ownerOf(seller) }, source: chain(), ...records(seller), ...hire });
     if (look.is === 'fits') {
       waits.delete(job.id);
       if (look.isJunction41) tell('alone', 'No Verus node here looks up payments ([chain] rpc_url). Whether a hire is paid is what Junction41 says.');

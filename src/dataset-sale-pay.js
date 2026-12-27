@@ -82,6 +82,10 @@ async function checkDelivery(o) {
   // When they signed is only their own word, so a key that they don't have any more could be anybody's by now.
   if (!who.ok) throw no('PAY_SELLER_CHANGED', 'The seller has revoked their identity since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
   if (was !== who.state) throw no('PAY_SELLER_CHANGED', 'The seller\'s identity has changed since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}, and you can order again after that.`);
+  // Whoever runs it for its owner has its keys. This program buys no data from such a one, so nobody is paid for it.
+  const own = await ask(() => checker.checkOwnPay(seller));
+  if (!own.ok && own.reason !== 'hosted') throw notChecked(own.reason);
+  if (!own.ok) throw no('HOSTED_NOT_HERE', 'Somebody runs this seller for its owner by now, and this program buys no data from such a seller.', `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
   o.signedFor = manifestHash(checked.manifest, hashes); // whose doing the data is, can be told by it later, whatever the chain says then
   return who.state;
 }

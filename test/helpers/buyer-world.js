@@ -366,6 +366,7 @@ async function buyerWorld({
     checkIdentity: async (i) => (i === SELLER
       ? { ok: true, state: { primaryaddresses: [w.sellerKey.address, PAY], minimumsignatures: 1 } }
       : { ok: false, reason: 'chain_mismatch' }),
+    checkOwnPay: async () => ({ ok: true }),
     checkSellerIntake: async () => intake || { ok: true, epoch: w.sellerIntake.epoch, exp: NOW + 86400, pub: w.sellerIntake.keypair.pub },
   };
   t.make = () => createBuyerEngine({

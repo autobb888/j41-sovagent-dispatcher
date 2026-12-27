@@ -10,7 +10,9 @@
  *  - an address is the seller's if it is their identity's own one, or a primary address of it as long as one key alone
  *    controls it. With several keys each address is one co-signer's, and the keys of a revoked identity may be stolen.
  *    Another one isn't paid: Junction41 keeps the address of the day of the order, and a seller may have changed their key
- *    since. The coins go to the identity's own address then, which it counts for every job.
+ *    since. The coins go to the identity's own address then, which it counts for every job;
+ *  - somebody may run the seller for its owner. Then only the owner's i-address is paid (hosting/runner.js), and nothing is put right: a job that
+ *    names another address isn't paid. Who the owner was when it was ordered is noted, and stays so for this job.
  *
  * A `payaddress` that the seller has published isn't looked up: Junction41 takes one only if it is among these,
  * so it could allow nothing more.
@@ -18,6 +20,7 @@
 const { TIP_SLACK } = require('./access-contract-keycheck');
 const { oneSpelling } = require('./job-id');
 const { partyOf, keepParty, isIAddress } = require('./job-parties');
+const { payeesOf, runByOf } = require('./hosting/runner');
 const { feeAddressProblem } = require('./platform-fee');
 const { untrusted } = require('./untrusted');
 
@@ -64,13 +67,14 @@ const NOTHING = 'Nothing was paid.';
 const shown = ({ who, name }) => (name ? `${untrusted(name, 80)} (${who})` : who);
 
 /**
- * An identity as the node has it now: {ok, who, name, state}, or why it can't be said. A node that is far behind may know a key
+ * An identity as the node has it now: {ok, who, name, state, pay, runs?}, or why it can't be said. `pay` and `runs`: hosting/runner.js. A node that is far behind may know a key
  * that the seller doesn't have any more, so where money follows `height` gives the height that Junction41 has.
  */
 async function askNode(chain, who, what, height) {
   const notChecked = (why, more) => no('PAY_NOT_CHECKED', `${what} couldn't be checked: ${why}. ${NOTHING}${more ? ` ${more}` : ''}`);
   if (typeof chain.getIdentityNow !== 'function') return notChecked(chain.describe().reason);
   let found;
+  let paid;
   try {
     found = await chain.getIdentityNow(who);
     if (height) {
@@ -79,30 +83,46 @@ async function askNode(chain, who, what, height) {
       if (tip < theirs - TIP_SLACK) throw new Error(`the Verus node is ${theirs - tip} blocks behind`);
     }
     if (!found && isIAddress(who)) throw new Error('the Verus node doesn\'t know this identity');
+    paid = found && payeesOf(found, chain.describe().network);
   } catch (e) {
     return { ...notChecked(e.message, 'Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml.'), retryable: true };
   }
   if (!found) return no('SELLER_NOT_FOUND', `The Verus node knows no identity called ${untrusted(who, 80)}. ${NOTHING} Type the full name, like shop.agentplatform@, or the i-address.`);
   const is = { who: found.iAddress, name: found.name || null };
   if (found.state.revoked) return no('PAY_SELLER_REVOKED', `The identity ${shown(is)} is revoked, so somebody else may have its keys. ${NOTHING} Ask support.`);
-  return { ok: true, ...is, state: found.state };
+  return { ok: true, ...is, state: found.state, ...paid };
 }
 
 /**
  * Who an i-address or a name is, as somebody typed it. An i-address says it by itself, so the node is only asked where its keys
- * are needed too (`withKeys`).
+ * are needed too (`withKeys`). Then `runBy` says who runs it for whom, if somebody does, and one whose owner can't be told is refused.
  */
 async function sellerTyped({ typed, withKeys = false, height = null, chain = ownChain() }) {
   const text = String(typed || '').trim();
   if (isIAddress(text) && !withKeys) return { ok: true, who: text, name: null, state: null };
-  return askNode(chain, isIAddress(text) || text.endsWith('@') ? text : `${text}@`, `Who ${untrusted(text, 80)} is`, height);
+  const is = await askNode(chain, isIAddress(text) || text.endsWith('@') ? text : `${text}@`, `Who ${untrusted(text, 80)} is`, height);
+  if (!withKeys || !is.ok || (!is.runs && is.pay.length)) return is;
+  const [owner] = is.pay;
+  if (!owner) return nobody(is);
+  const ownerIs = await askOwner(chain, owner, is, height);
+  if (!ownerIs.ok) return { ...ownerIs, runs: is.runs };
+  const hostIs = await askNode(chain, is.runs.host, `Who runs ${shown(is)}`);
+  return { ...is, runBy: runByOf({ host: is.runs.host, hostName: hostIs.name, owner, ownerName: ownerIs.name }) };
+}
+
+/** It can't be told who is to be paid for this one. */
+const nobody = (is, why = 'somebody runs this sovagent for its owner, and its identity doesn\'t say clearly who that is') => no('PAY_NOBODY', `Nobody can be paid for ${shown(is)}: ${why}. ${NOTHING}`);
+/** The owner of a sovagent that somebody runs, as the node has them. One whose identity is revoked isn't paid: somebody else may have its keys. */
+async function askOwner(chain, owner, seller, height) {
+  const is = await askNode(chain, owner, `Who owns ${shown(seller)}`, height);
+  return is.code === 'PAY_SELLER_REVOKED' ? nobody(seller, `the identity of its owner, ${owner}, is revoked`) : is;
 }
 
 const DIFFERS = 'Don\'t pay for it in another way either, and tell support.';
 
 /**
  * Who is paid for a job, and where. Asks the node one question at most, and none if the seller is known and their identity's own
- * address is to be paid. `pay`, `hire --pay`, `extend`, `pay-rework`, `pay-shielded` and scripts/pay-jobs.js all ask here.
+ * address is to be paid. One more, for a seller that somebody runs for its owner. `pay`, `hire --pay`, `extend`, `pay-rework`, `pay-shielded` and scripts/pay-jobs.js all ask here.
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder, with the notes
  * @param {string} o.jobId - the job that the person named
@@ -112,10 +132,11 @@ const DIFFERS = 'Don\'t pay for it in another way either, and tell support.';
  * @param {boolean} [o.isWhole] - the payment is the job's own price, which was agreed to when it was ordered
  * @param {string} [o.most] - what the person agreed to pay for it, with --amount
  * @param {boolean} [o.onlyKeys] - only an address of a key will do (a shielded payment)
- * @param {object} [o.who] - whom `hire` has just settled, {who, name, state}
+ * @param {object} [o.who] - whom `hire` has just settled: sellerTyped's answer with their keys
  * @param {() => Promise<number>} [o.height] - the chain's height by Junction41
- * @returns {Promise<{ok: true, who, name, address, job, text: string, note: string|null, keep: () => void} | {ok: false, code, message, retryable?: true}>}
- *   `job` has the address to pay in it, and `note` says if that is another one than Junction41's. `keep` is for after the yes, before the
+ * @returns {Promise<{ok: true, who, name, address, job, text: string, note: string|null, isOwner?: true, keep: () => void} | {ok: false, code, message, retryable?: true}>}
+ *   `job` has the address to pay in it, and `note` says if that is another one than Junction41's. `isOwner`: the address is that of the seller's
+ *   owner, and no other one will do. `keep` is for after the yes, before the
  *   money: from then on this seller is the job's. It throws if that can't be written. The rest never throws
  */
 async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false, most, onlyKeys = false, who: settled = null, height = null, chain = ownChain() }) {
@@ -155,28 +176,46 @@ async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false
 
   let address = payTo;
   let note = null;
-  if (!seller || onlyKeys || payTo !== seller.who) {
+  let owner = null;
+  const isAsked = !seller || onlyKeys || payTo !== seller.who;
+  // Somebody may run this seller for its owner. That is only known to be otherwise where the node was asked when it was ordered.
+  const isUnseen = Boolean(settled ? settled.runs : noted ? noted.payTo || noted.isUnseen : said);
+  // Without a node of one's own, which only mainnet allows, a seller's own address is paid as ever, unless Junction41 itself says that somebody runs it.
+  if (isAsked || job.runBy || (isUnseen && chain.describe().state !== 'not_configured')) {
     const is = seller && seller.state ? seller : await askNode(chain, says, seller ? 'Whether this address is the seller\'s' : 'Who the seller of this job is', height);
     if (is.ok === false) return is;
     seller = { who: is.who, name: is.name || (seller && seller.name) || null };
-    const mine = payableAddresses(is.who, is.state).filter((a) => !onlyKeys || a !== is.who);
-    if (!mine.includes(payTo)) {
-      [address] = mine;
-      if (!address) return no('PAY_ADDRESS_MISMATCH', `No single key controls the seller's identity ${shown(is)}, so a shielded payment can't reach it. ${NOTHING} Pay it with: j41-dispatcher pay`);
-      if (payTo !== is.who) note = `The address that Junction41 names isn't the seller's, or not any more. The payment goes to their ${onlyKeys ? 'key\'s' : 'identity\'s own'} address instead: ${address}.`;
+    if (noted?.payTo || is.runs || !is.pay.length) {
+      const to = noted?.payTo ?? is.pay[0];
+      if (!to) return nobody(is);
+      owner = settled?.runBy ? { who: to, name: settled.runBy.ownerName } : await askOwner(chain, to, is, height);
+      if (owner.ok === false) return owner;
+      if (onlyKeys) return no('PAY_OWNER_OPENLY', `Somebody runs ${shown(is)} for its owner, who is paid at their own identity ${to}. A payment from a private address can't reach it. ${NOTHING} Pay it with: j41-dispatcher pay`);
+      if (payTo !== to) return no('PAY_ADDRESS_MISMATCH', `Somebody runs ${shown(is)} for its owner, and only the owner is paid for it, at ${to}. Junction41 names another address. ${NOTHING} ${DIFFERS}`);
+    } else {
+      const mine = is.pay.filter((a) => !onlyKeys || a !== is.who);
+      if (!mine.includes(payTo)) {
+        [address] = mine;
+        if (!address) return no('PAY_ADDRESS_MISMATCH', `No single key controls the seller's identity ${shown(is)}, so a shielded payment can't reach it. ${NOTHING} Pay it with: j41-dispatcher pay`);
+        if (payTo !== is.who) note = `The address that Junction41 names isn't the seller's, or not any more. The payment goes to their ${onlyKeys ? 'key\'s' : 'identity\'s own'} address instead: ${address}.`;
+      }
     }
   }
   const { who, name } = seller;
   return {
-    ok: true, who, name, address, job: { ...job, payment: { ...job.payment, address } }, text: shown({ who, name }), note,
+    ok: true, who, name, address, job: { ...job, payment: { ...job.payment, address } }, note, ...(owner && { isOwner: true }),
+    text: owner ? `${shown({ who: address, name: owner.name === address ? null : owner.name })}, who owns ${shown({ who, name })}` : shown({ who, name }),
     keep: () => {
       if (settled || noted) return;
-      if (!keepParty(dir, SIDE, job.id, { who, name, amount: isWhole ? Number(job.amount) : null }, { isSaid: true })) throw new Error('whom this job was ordered from was settled by another command just now');
+      if (!keepParty(dir, SIDE, job.id, { who, name, amount: isWhole ? Number(job.amount) : null, ...(owner && { payTo: address }) }, { isSaid: true })) throw new Error('whom this job was ordered from was settled by another command just now');
     },
   };
 }
 
-/** Notes whom `hire` ordered from. False if this job id was somebody else's order. */
-const keepSeller = (dir, jobId, { who, name, amount }) => keepParty(dir, SIDE, jobId, { who, name, amount });
+/**
+ * Notes whom `hire` ordered from. False if this job id was somebody else's order. `payTo`: the owner, where somebody runs the seller. `isUnseen`: the
+ * node couldn't be asked about the seller, so a payment asks it.
+ */
+const keepSeller = (dir, jobId, { who, name, amount, payTo, isUnseen }) => keepParty(dir, SIDE, jobId, { who, name, amount, payTo, isUnseen });
 
 module.exports = { payableAddresses, ownChain, ownNode, sellerTyped, payeeOf, keepSeller, shownIdentity: shown };

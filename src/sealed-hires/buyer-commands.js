@@ -19,9 +19,9 @@ const { listedLine, waitingLine } = require('./sovguard-command');
 const WAIT_MS = 180_000;
 const EVERY_MS = 3000;
 
-/** What a buyer hears before they order. */
-const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByListing, isYesWaiting }) => [
-  `  ${readersLine({ isSealed, sovguard })}`,
+/** What a buyer hears before they order. `runBy`: who runs the seller for its owner. */
+const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByListing, isYesWaiting }, { runBy } = {}) => [
+  `  ${readersLine({ isSealed, sovguard, runBy })}`,
   ...(isSealed ? [`  ${SHOWN_IN_DISPUTE}`] : []),
   ...(isSovguardOther ? ['  The seller\'s listing says something else about SovGuard than the key that they signed. The key counts.'] : []),
   ...(isFirstByListing ? [`  ${listedLine('buying')}`] : []),

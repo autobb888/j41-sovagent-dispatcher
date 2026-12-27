@@ -43,15 +43,16 @@ function sovguardHere(settings, agentId, order) {
  * @param {() => object} o.chain - the chain source of the config
  * @param {(agentInfo: object) => object} o.client - Junction41's client, signed in as this sovagent
  * @param {() => object} [o.settings] - what is entered under [sovguard]
+ * @param {(agentInfo: object) => string|null} [o.ownerOf] - for whom this sovagent is run here (hosting/guest.js), null for one's own
  * @returns {(agentInfo: object, order: object, o?: {isAnyPrice?: boolean}) => Promise<null|{ok: false, code: string, message: string, isLater?: boolean}>}
  *   null when it fits. `isLater`: that can't be said now. `isAnyPrice`: a person takes this hire by hand and has seen the price
  */
-function createListingCheck({ network, chain, client, settings = readSettings, now = Date.now }) {
+function createListingCheck({ network, chain, client, settings = readSettings, ownerOf = () => null, now = Date.now }) {
   const published = new Map(); // by sovagent
   const away = new Map();
   function publishedOf(agentInfo) {
     if (!published.has(agentInfo.id)) {
-      published.set(agentInfo.id, createPublished({ me: { iAddress: agentInfo.iAddress }, network, node: chain, client: () => client(agentInfo), now, isOn }));
+      published.set(agentInfo.id, createPublished({ me: { iAddress: agentInfo.iAddress, get owner() { return ownerOf(agentInfo); } }, network, node: chain, client: () => client(agentInfo), now, isOn }));
     }
     return published.get(agentInfo.id);
   }

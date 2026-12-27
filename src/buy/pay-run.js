@@ -153,10 +153,10 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   else {
     const sellerId = job.sellerVerusId || job.seller;
     let payInfo = null;
-    try { payInfo = await agent.client.getAgentPaymentAddress(sellerId); }
+    try { payInfo = payee.isOwner ? null : await agent.client.getAgentPaymentAddress(sellerId); }
     catch (e) { fail('RECIPIENT_UNRESOLVED', `Cannot resolve seller address: ${e.message}`, { jobId: job.id }); }
     const fallback = [payee.who, payInfo && payInfo.address, payInfo && payInfo.iAddress];
-    const expected = await loadSellerRecipientSet(agent.client, sellerId, fallback);
+    const expected = payee.isOwner ? [payee.address] : await loadSellerRecipientSet(agent.client, sellerId, fallback);
     if (!expected.length) fail('RECIPIENT_UNRESOLVED', 'No on-chain address for the seller.', { jobId: job.id });
     const g = gateExternalSend({
       jobId: job.id, toAddress: job.payment && job.payment.address, amount,

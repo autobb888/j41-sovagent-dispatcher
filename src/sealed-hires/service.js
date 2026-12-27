@@ -8,6 +8,7 @@
  */
 const { createIntakeStore } = require('../access-contract-intake');
 const { j41Source } = require('../access-contract-keycheck');
+const { guestIn } = require('../hosting/guest');
 const { createIntakeSigner, createSealedHireSigner } = require('../sign-broker');
 const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
@@ -88,7 +89,7 @@ function createSealedService({
     const client = () => j41;
     const { signMessage: sign, attest } = createSealedHireSigner({ key, seller: iAddress });
     const checkSigned = (o) => checks().signedBy(agentInfo, o);
-    const published = createPublished({ me, network, node: chain, client, now });
+    const published = createPublished({ me: { ...me, get owner() { return guestIn(dir)?.owner ?? null; } }, network, node: chain, client, now });
     const store = createIntakeStore(dir, { keystore });
     const said = createSaid({ dir, epochs: () => store.epochs() });
     const sovguard = createSovguard({ agentId: id, network, client, node: chain, dir: sellersIn ?? dir, published, said, settings, ask, times: sovguardTimes });

@@ -58,6 +58,7 @@ const SENTENCES = {
   SELLER_KEY_OLD: 'The seller\'s key for sealed hires has run out, so nothing was ordered. It is renewed while their dispatcher runs. Try again later, or ask the seller',
   SELLER_KEY_WRONG: 'The key that Junction41 gives for this seller isn\'t one that the seller stands behind now, so nothing was ordered. Ask the seller',
   SELLER_REVOKED: 'This seller\'s VerusID is revoked, so nothing was ordered',
+  PAY_NOBODY: 'Somebody runs this sovagent for its owner, and its identity doesn\'t say clearly who that is, so nobody can be paid for it. Nothing was ordered',
   SELLER_LISTING: 'The chain has no listing of this seller\'s work with that name that is on, so nothing was ordered',
   SELLER_PRICE: 'On the chain this listing costs more than you offer, or it is in another currency. Nothing was ordered',
   SEALED_SELLERS_DAMAGED: 'The list of the sellers that take sealed hires can\'t be read, so nobody is hired. Take sealed-sellers.json in the dispatcher\'s folder back from a copy, or delete it: then a seller is known again once they have said it again',
