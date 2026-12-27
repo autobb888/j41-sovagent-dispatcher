@@ -1881,17 +1881,30 @@ test('rows that a price was asked for a minute ago aren\'t looked for again', as
   assert.deepEqual(numbers.filter((n) => few.get(n)), numbers.slice(1));
 });
 
-test('a skill is sealed only when its package is the one of the seller\'s own list', async (t) => {
-  const world = await setUp(t);
-  const { jobHash, termsHash, terms } = (await hire(world, { question: WHOLE })).expected;
-  const seller = skillSeller(t);
-  const said = await seller.publish(folderWith(t, SKILL), { id: 'get-weather', title: 'Get weather', description: 'Says the weather.', price: '0.5', licence: 'MIT', needs: needsOf({ websites: ['api.example.com'] }) });
+/** A seller whose catalog has one skill, for 0.5. */
+async function withSkill(t) {
+  const [world, shop] = [await setUp(t), skillSeller(t)];
+  const said = await shop.publish(folderWith(t, SKILL), { id: 'get-weather', title: 'Get weather', description: 'Says the weather.', price: '0.5', licence: 'MIT', needs: needsOf({ websites: ['api.example.com'] }) });
   assert.equal(said.ok, true, said.message);
-  const { record } = seller.onSale('get-weather');
-  const order = { jobHash, termsHash, terms: { ...terms, dataset: 'get-weather', edition: 1, editionSha256: record.edition.sha256 }, rows: 0, bytes: record.bytes };
-  const task = { what: 'seal', folder: path.join(world.agentDir, 'parts'), agentDir: seller.dir, copy: seller.copy('get-weather', 1), order, record };
+  fs.cpSync(path.join(shop.dir, 'datasets'), path.join(world.agentDir, 'datasets'), { recursive: true });
+  return world;
+}
+
+test('a hire for a skill is answered like one for data: checked, sealed and stored', async (t) => {
+  const world = await withSkill(t);
+  const job = await hire(world, { dataset: 'get-weather', question: WHOLE });
+  const seller = sellerOf(world);
+  await seller.answer(job);
+  assert.deepEqual([outcome(job), waitingFor(seller, job)], ['sealed', []]);
+});
+
+test('a skill is sealed only when its package is the one of the seller\'s own list', async (t) => {
+  const world = await withSkill(t);
+  const job = await hire(world, { dataset: 'get-weather', question: WHOLE });
+  const { jobHash, termsHash, terms, rows, bytes } = job.expected;
+  const task = { what: 'seal', folder: path.join(world.agentDir, 'parts'), agentDir: world.agentDir, copy: readEdition(world.agentDir, 'get-weather', 1), order: { jobHash, termsHash, terms, rows, bytes }, record: job.record };
   assert.equal((await inThread(task)).answer?.parts.length, 1);
-  const { failed } = await inThread({ ...task, record: { ...record, filesSha256: 'cd'.repeat(32) } });
+  const { failed } = await inThread({ ...task, record: { ...job.record, filesSha256: 'cd'.repeat(32) } });
   assert.deepEqual([failed.code, failed.check], ['SALE_SELF_CHECK_FAILED', 'PACKAGE_DIFFERS']);
   assert.deepEqual(fs.readdirSync(task.folder), []);
 });
