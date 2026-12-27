@@ -68,7 +68,8 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const no = listingRefusal(q, listing);
     if (no) return { refuse: no };
     if (KIND_OF_SERVICE[listing.serviceType] !== 'data') return { refuse: 'kind_not_available' };
-    if (listing.hireable === false) return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
+    // A listing that is sold by dataset can't be hired as such, and this purchase names one: what else would stand in its way, the dataset below says.
+    if (listing.hireable === false && listing.hireBlockedReason !== 'SOLD_BY_DATASET') return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
     const { ok, code, record } = await readDataset(client, q.seller, q.datasetId, { isSkill: q.kind === 'skill' });
     if (!ok) return { refuse: reasonOf({ code }), cause: code };
     if (record.serviceId !== q.listingId) return { refuse: 'not_for_sale', cause: 'DATASET_OF_ANOTHER_LISTING' };

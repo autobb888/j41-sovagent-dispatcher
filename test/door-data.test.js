@@ -109,8 +109,12 @@ test('what can\'t be bought says why, and nothing is ordered; a busy seller keep
     const p = await x.does(POST, x.wish(`no-${reason}-${JSON.stringify(more).length}`, more));
     assert.deepEqual([p.state, p.reason], ['refused', reason], JSON.stringify([more, p]));
   }
+  x.j41.blocked = 'AGENT_OFFLINE';
+  const away = await x.does(POST, x.wish('away'));
+  assert.deepEqual([away.state, away.reason, away.cause], ['refused', 'seller_unavailable', 'AGENT_OFFLINE']);
+  x.j41.blocked = 'SOLD_BY_DATASET'; // that says only that the listing isn't sold as such
   const wrong = await x.buy('weight', { question: { where: [{ field: 'weight', op: 'eq', value: 1 }] } });
-  assert.deepEqual([wrong.status, wrong.code, /^question: /.test(wrong.body.error), (await x.does('GET /v1/harness/purchases')).length], [400, 'bad_request', true, 3], 'the program\'s own mistake is said, and isn\'t kept');
+  assert.deepEqual([wrong.status, wrong.code, /^question: /.test(wrong.body.error), (await x.does('GET /v1/harness/purchases')).length], [400, 'bad_request', true, 4], 'the program\'s own mistake is said, and isn\'t kept');
   x.j41.before = async (what) => (what === 'price' ? { status: 503, code: 'SELLER_COUNTING', retryAfter: 2 } : undefined);
   const busy = await x.buy('later');
   assert.deepEqual([busy.status, busy.code, x.jobs().length], [503, 'seller_busy', 0]);
