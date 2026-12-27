@@ -209,7 +209,8 @@ function dashboardSessions(t, client = {}) {
   const at = require.resolve('@junction41/sovagent-sdk/dist/index.js');
   const real = require(at);
   const made = [];
-  class J41Agent { constructor(o) { made.push(o); this.client = client; console.log('noise'); } async authenticate() { console.log('noise'); } stop() { console.log('noise'); } }
+  const { awardBounty, _signMessageBuilt } = real.J41Agent.prototype; // an award is the SDK's own
+  class J41Agent { constructor(o) { made.push(o); Object.assign(this, { client, _client: client, keyHolder: o.keyHolder, awardBounty, _signMessageBuilt }); console.log('noise'); } async login() {} emit() {} async authenticate() { console.log('noise'); } stop() { console.log('noise'); } }
   require.cache[at].exports = { ...real, J41Agent };
   t.after(() => { require.cache[at].exports = real; });
   return made;
@@ -243,15 +244,15 @@ for (const pool of ['plain', 'unlocked']) {
 for (const pool of ['plain', 'unlocked']) {
   test(`who wins a bounty is signed by the key of the one that posted it (${pool})`, async (t) => {
     const { browseBountiesScreen } = require('../src/dashboard');
-    const { buildBountyAwardMessage } = require('../src/bounty-award.js');
+    const { buildBountyAwardMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
     for (const id of fs.readdirSync(AGENTS)) fs.rmSync(path.join(AGENTS, id), { recursive: true }); // the screen takes the first
     sovagent(t, pool);
-    const bounty = { id: 'bounty-1', title: 'x', amount: 1, status: 'open', posterVerusId: PUBLIC.iAddress, applications: [{ id: 'row-1', applicantVerusId: 'iWinner' }] };
+    const bounty = { id: 'bounty-1', title: 'x', amount: 1, status: 'open', posterVerusId: PUBLIC.iAddress, applications: [{ id: 'row-1', applicant_verus_id: 'iWinner' }] };
     const sent = [];
-    dashboardSessions(t, { getBounties: async () => [bounty], getBounty: async () => bounty, selectBountyClaimants: async (...a) => { sent.push(a); return {}; } });
+    dashboardSessions(t, { getBounties: async () => [bounty], getBounty: async () => bounty, selectBountyClaimants: async (...a) => { sent.push(a); return { jobsCreated: [] }; } });
     t.mock.method(console, 'log', () => {});
     t.mock.method(console, 'clear', () => {});
-    const answers = { bountyId: 'bounty-1', action: 'select', selectedIds: [{ id: 'row-1', verusId: 'iWinner' }], confirm: true, ok: '' };
+    const answers = { bountyId: 'bounty-1', action: 'select', selectedIds: ['row-1'], confirm: true, ok: '' };
     await browseBountiesScreen({ Separator: class {}, prompt: async ([q]) => ({ [q.name]: answers[q.name] }) });
     assert.equal(sent.length, 1);
     const [id, { applicantIds, signature, timestamp }] = sent[0];

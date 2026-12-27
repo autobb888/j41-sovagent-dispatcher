@@ -62,7 +62,7 @@ async function awardWinners({ agent, bountyId, applicantIds, dir, say, ask }) {
   const done = await agent.awardBounty(bountyId, applicantIds, {
     look: async ({ winners, refused }) => {
       refused.forEach(name);
-      return !refused.length || !winners.length || ask(`The award ends the bounty. You can hire who isn't in it directly. ${winners.length === 1 ? 'Hire the other one?' : `Hire the other ${winners.length}?`}`);
+      return !refused.length || !winners.length || ask(`The award ends the bounty. Who isn't in it can be hired directly once they can be hired again. ${winners.length === 1 ? 'Hire the other one?' : `Hire the other ${winners.length}?`}`);
     },
   });
   if (!done) return null;
