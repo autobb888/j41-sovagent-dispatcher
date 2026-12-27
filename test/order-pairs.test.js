@@ -188,7 +188,7 @@ test('for a program: the terms stand in the answer, and with --terms nothing is 
   assert.deepEqual([other.out.code, other.out.terms.sha256, other.out.ordered, j.jobs.size], ['OFFER_CHANGED', termsHash, false, 0], JSON.stringify(other.out));
   assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', 'no'])).out.code, 'BAD_TERMS');
   const { out } = await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', termsHash]);
-  assert.deepEqual([out.code, out.terms.form, out.terms.id, out.terms.sha256, out.terms.refundPercent, out.terms.givesNothingBack, out.terms.warning], ['HIRED', 'offer', 'translate', termsHash, 50, false, []], JSON.stringify(out));
+  assert.deepEqual([out.code, out.terms.form, out.terms.id, out.terms.sha256, out.terms.refundPercent, out.terms.givesNothingBack, out.terms.warning], ['HIRED', 'offer', 'translate', termsHash, 50, false, null], JSON.stringify(out));
 });
 
 test('an offer that changes while it is ordered: a person reads what is different, and with --terms nobody is asked', async (t) => {

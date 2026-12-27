@@ -149,7 +149,7 @@ test('B5: respond-dispute validates refund-percent and confirms before submittin
   const start = CLI.indexOf(".command('respond-dispute <jobId>')");
   const ctlStart = CLI.indexOf(".command('ctl <command>')");
   const body = CLI.slice(start, ctlStart);
-  assert.match(body, /refundPercent < 1 \|\| refundPercent > 100/);
+  assert.match(body, /shareToGive\(null, options\.refundPercent\)\.no/); // its limits: hire-terms.test.js
   assert.match(body, /Submit this response\? \(y\/N\)/);
 });
 
