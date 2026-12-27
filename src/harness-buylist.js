@@ -272,9 +272,9 @@ function createRuleSpend({ dir = DEFAULT_DIR() } = {}) {
  * Is there anything with the ids that a new rule names? If not, it throws: such a rule would never decide anything. Junction41 can't be asked: the line that says so.
  * @param {{isHarness: (id: string) => boolean, client: object}} there - `client`: Junction41's, which needs no sign-in for this
  */
-async function checkNamed(harnessId, { seller, listing, dataset }, { isHarness, client }) {
+async function checkNamed(harnessId, { kind, seller, listing, dataset }, { isHarness, client }) {
   if (!isHarness(harnessId)) throw new Error(`There is no harness ${harnessId} here, so no rule was added. Yours: j41-dispatcher harness list`);
-  const asks = [[seller, 'seller', () => client.getAgent(seller)], [listing, 'listing', () => client.getService(listing)], [dataset, 'dataset of that seller', () => client.getDataset(seller, dataset)]];
+  const asks = [[seller, 'seller', () => client.getAgent(seller)], [listing, 'listing', () => client.getService(listing)], kind === 'skill' ? [dataset, 'skill of that seller', () => client.getSkill(seller, dataset)] : [dataset, 'dataset of that seller', () => client.getDataset(seller, dataset)]];
   for (const [id, what, ask] of asks) {
     if (!id || id === 'any') continue;
     try { await ask(); } catch (e) {

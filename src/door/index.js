@@ -19,6 +19,7 @@ const { createFollower } = require('./follower');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createPurchaseRunner } = require('./run');
 const { isLikeData } = require('./skills');
+const { withdrawnOf } = require('../skills/withdrawn');
 const { readersOfPurchase, sovguardOf } = require('./terms');
 const { away, createWork, isAway } = require('./work');
 
@@ -536,8 +537,25 @@ function createDoor({
     }),
   };
 
+  /** Is this skill withdrawn? An AI follows what is in one, so without Junction41's signed list nothing of it is handed out, as `skill add` adds nothing. */
+  async function refuseWithdrawn(p) {
+    let is;
+    try { is = await tools.askWithdrawn(); } catch (e) { is = { ok: false, message: e.message }; }
+    if (!is.ok) {
+      log(`[Door] ${p.id}: ${is.message} So its files aren't handed out.`);
+      throw callError('junction41_away', 'Junction41\'s signed list of withdrawn skills can\'t be had right now, and without it no skill is handed out', { retryAfter: 60 });
+    }
+    const hit = p.files.map((f) => withdrawnOf(is, f.sha256)).find(Boolean);
+    if (hit) throw callError('skill_withdrawn', `This skill was withdrawn on ${hit.day}. ${hit.says}`);
+  }
+  /** One file for its program, open to be read. */
+  async function fileOf(p, no) {
+    if (p.kind === 'skill') await refuseWithdrawn(p);
+    return files.open(p, no);
+  }
+
   return {
-    door: DOOR, book, files, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
+    door: DOOR, book, files, fileOf, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
     /** One of this program's, or a 404 that says no more than for one that isn't there. */
     ofProgram(harnessId, id) {
       const p = book.get(String(id));

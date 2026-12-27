@@ -7,7 +7,7 @@ const path = require('node:path');
 const { isScript, readPackageResult, scriptsFirst } = require('@junction41/sovagent-sdk/sovskills');
 const { allSkills } = require('../src/skills/store');
 const { skillShop } = require('./helpers/skill-buyer');
-const { paymentsOf } = require('./helpers/sale-buyer');
+const { paymentsOf, run } = require('./helpers/sale-buyer');
 const { SKILL, folderWith, newFolder, serveSeller, skillSeller } = require('./helpers/skills');
 
 const GIVEN = { needs: { programs: ['python3'], websites: ['api.example.com'], folders: [], keys: [] }, title: 'Get weather', licence: 'MIT' };
@@ -107,6 +107,24 @@ test('show, updates, trust and result', async (t) => {
   const { package: about, result, reason } = readPackageResult(sent[0].text);
   assert.deepEqual([about, result, reason], [shop.sha256, 'warning', 'takes']);
   assert.ok(sent[0].signature);
+});
+
+test('the mark of the seller stands beside its skills, before one is bought and after', async (t) => {
+  const shop = await skillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
+  const warning = [{ kind: 'made_up', text: 'Junction41 stopped this account.' }];
+  const { before } = shop.world.j41;
+  shop.world.j41.before = async (...args) => (args[4].url.startsWith('/v1/warnings?') ? { data: [{ account: shop.seller, warning }] } : before(...args));
+  const mark = /\[!\] Warning: Junction41 stopped this account\./;
+  const listed = await run(shop.world, ['listings', '--kind', 'skill']);
+  assert.match(listed.stdout, mark, listed.stderr);
+  assert.deepEqual(JSON.parse((await run(shop.world, ['listings', '--kind', 'skill', '--json'])).stdout).rows[0].warning, warning);
+  shop.page.warning = warning;
+  assert.match((await shop.run(['show', `${shop.seller}/get-weather`])).stdout, mark);
+  assert.equal((await shop.json(['get', shop.seller, 'get-weather', '--as', 'buyer-1', '--yes'])).said.ok, true);
+  assert.match((await shop.run(['show', 'get-weather'])).stdout, mark);
+  assert.deepEqual((await shop.json(['show', 'get-weather'])).said.warning, warning);
+  assert.match((await shop.run(['add', 'get-weather', '--to', newFolder(t, 'ai-')], atTerminal('n'))).stdout, mark);
+  assert.match((await shop.run(['add', '--help'])).stdout.replace(/\s+/g, ' '), /No call of the door or of the MCP server adds one\./);
 });
 
 test('each question gets an answer of its own: what is typed ahead of one is no yes to it', async (t) => {

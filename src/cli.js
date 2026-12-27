@@ -3468,6 +3468,7 @@ program
         since: options.since,
         limit: options.limit,
       });
+      result.rows = await accountWarnings().add(result.rows, (r) => r.seller); // a row that brings its own keeps it
       if (options.json) {
         emitBuyerJson({ ...result, ok: true, code: 'LISTINGS' });
         return;
@@ -15554,7 +15555,7 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
  */
 async function payBackForWarning(state, id, { agentId, confirm }, ledgerPath = PENDING_REFUNDS_PATH) {
   const no = (code, message) => { throw Object.assign(new Error(message), { code }); };
-  const { agent: agentInfo, client, warning } = await warnings.findWarning({ agents: state.agents, agentId, id, clientOf: async (a) => (await getAgentSession(state, a)).client });
+  const { agent: agentInfo, client, warning } = await warnings.findWarning({ agents: state.agents, agentId, id, clientOf: async (a) => (await getAgentSession(state, a)).client, seen: warnings.seenIn(DISPATCHER_DIR) });
   const { jobId, payBack } = warning;
   if (!jobId || !(Number(payBack) > 0)) no('NOTHING_TO_PAY_BACK', `Junction41 takes no money back for this one now. ${untrusted(warning.goesWhen, 500)}`);
 
@@ -17937,6 +17938,10 @@ function doorPartsOf(state) {
     },
   };
   tools.openInTurn = (work) => dataPurchasesOf(state).inTurn(work);
+  tools.askWithdrawn = () => {
+    const client = require('./hire.js').publicDatasetsClient(J41_API_URL);
+    return require('./skills/withdrawn').askWithdrawn({ dir: DISPATCHER_DIR, network: J41_NETWORK, client, checkIdentity: keyCheckerFor(client).checkIdentity });
+  };
   return {
     tools, makeData: require('./door/data').createData, payMore: createPayMore({ tools, notesDir: PAYMENT_NOTES_DIR }), version: require('../package.json').version,
     paymentOnFile: ({ jobId, buyerAgent }) => paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: buyerAgent }),
@@ -23764,6 +23769,7 @@ program
 require('./skills/command').registerSkillCommands(program, {
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, network: J41_NETWORK, writeCost: WRITE_COST, unlock: ensureKeystoreUnlockedIfEncrypted, loadAgentKeys, sessionOf, expiryForIdentity,
   listRegisteredAgents, forCommand, keyCheckerFor, publicClient: () => require('./hire.js').publicDatasetsClient(J41_API_URL),
+  warnings: accountWarnings(),
 });
 
 // What the programs bought through the local door (src/door/), from the running dispatcher.
@@ -24148,7 +24154,7 @@ program
   .command('warnings <what> [id] [text]')
   .description(`What Junction41 has noted about a sovagent here, and buyers read beside its listings — ${WARNINGS_USAGE}. \`answer\` puts one sentence of yours beside a warning, up to 280 characters, `
     + 'and "" takes it away. Everybody can read it, so it names nobody. `pay` pays back for a hire that is over: it shows how much and to whom, asks, and Junction41 gets the transaction. Then the warning goes')
-  .option('--agent <sovagent>', 'answer, pay: whose warning it is. Without it each sovagent here is asked')
+  .option('--agent <sovagent>', 'answer, pay: whose warning it is. Without it the one is asked that `warnings` showed it for, or each sovagent here')
   .option('--json', 'the list as data')
   .option('--yes', 'pay: don\'t ask')
   .action(async (what, id, text, options) => {
@@ -24171,7 +24177,7 @@ program
         else if (paid.status && paid.status !== 'refunded') process.exitCode = 1; // it said why
       } else if (what === 'answer') {
         const says = warnings.sentence(text);
-        const { client } = await warnings.findWarning({ agents: state.agents, agentId: options.agent, id, clientOf });
+        const { client } = await warnings.findWarning({ agents: state.agents, agentId: options.agent, id, clientOf, seen: warnings.seenIn(DISPATCHER_DIR) });
         if (says) console.log(require('./who-can-read').writingLine('public-words'));
         const now = await warnings.answerWarning(client, id, says);
         console.log(now?.sellerSays ? `Beside the warning buyers now read: "${untrusted(now.sellerSays, warnings.SAYS_MOST)}"` : 'Nothing of yours stands beside the warning now.');
@@ -24179,6 +24185,7 @@ program
         const agentInfo = state.agents.find((a) => a.id === what);
         if (!agentInfo) throw new Error(`No sovagent '${untrusted(what, 60)}' is registered here.`);
         const rows = await warnings.warningsOf(await clientOf(agentInfo));
+        warnings.seenIn(DISPATCHER_DIR).note(agentInfo, rows);
         if (options.json) console.log(JSON.stringify({ sovagent: what, warnings: rows }, null, 2));
         else console.log(warnings.warningLines(what, rows, NATIVE_COIN).join('\n'));
       }

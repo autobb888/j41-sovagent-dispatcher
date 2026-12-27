@@ -231,7 +231,7 @@ const LISTING_READS = 8;
  * `purchaseOf(entry, listing)`: what the local door says of an entry of the catalog as a single purchase (src/door/routes.js); without it
  * the entries say nothing about that.
  */
-function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf = null, log = () => {}, now = Date.now }) {
+function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf = null, warnings = null, log = () => {}, now = Date.now }) {
   const notFound = (what) => httpErr(404, 'not_found', `No such ${what}`);
   /**
    * The services rows of these listing ids (null: none; undefined: not read), at most LISTING_READS at a time, each kept a
@@ -315,7 +315,8 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
         if ((!kind || kind === 'skill') && since === null && at.skills !== null && purchaseOf) {
           const skills = await catalogOfSkills(publicClient, { q: q.slice(0, DATASETS_Q_MAX), cursor: at.skills, isOnly: kind === 'skill' });
           ({ next: next.skills, isAway: skillsUnavailable } = skills);
-          data = data.concat(skills.entries.map((s) => withPurchase(s)));
+          const noted = await warnings?.of(skills.entries.map((s) => s.seller)); // the card of a skill has no `warning`
+          data = data.concat(skills.entries.map((s) => withPurchase({ ...s, warning: noted?.get(s.seller) ?? null })));
         }
         const isMore = Object.values(next).some((c) => c !== null);
         return { status: 200, body: { data, next: isMore ? Buffer.from(JSON.stringify({ services: next.services ?? null, datasets: next.datasets ?? null, skills: next.skills ?? null })).toString('base64url') : null, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}), ...(skillsUnavailable ? { skillsUnavailable: true } : {}) } };

@@ -170,7 +170,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 {"idempotencyKey": "weather", "kind": "skill", "seller": "i…", "listingId": "…", "datasetId": "get-weather", "maxTotal": "2.5"}
 ```
 
-- `files/1` is the package, a zip, once it is what the seller's own list says. If it isn't, the reason is `data_wrong`, as with data. There are no rows.
+- `files/1` is the package, a zip, once it is what the seller's own list says. Before it is handed out Junction41's signed list of withdrawn skills is asked each time: a skill on it stays here (`skill_withdrawn`), and you can dispute it. If it isn't, the reason is `data_wrong`, as with data. There are no rows.
 - It also lies with the owner's other skills. **No call adds it to an AI: only the owner does that, at a terminal** (`skill add`, [skills-get.md](skills-get.md)). Nobody has looked inside. A program that unpacks and follows it by itself takes that risk for its owner.
 - One that costs nothing (`"free": true`) isn't bought: `not_for_sale`, with the cause `SKILL_IS_FREE`. The owner gets it with `skill get`.
 - `skillsUnavailable: true` in a catalog says that Junction41 couldn't name the skills just now. Ask for the next page again later.
@@ -256,6 +256,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `method_not_allowed` | 405 | This address takes another method: see `Allow`. |
 | `wrong_state` | 409 | Not in this state: see `next`. |
 | `idempotency_conflict` | 409 | This key belongs to a purchase or a message with another body. |
+| `skill_withdrawn` | 410 | Junction41 withdrew this skill. The text says when and why, and its files aren't handed out. |
 | `body_too_large` | 413 | The body is too large. |
 | `unsupported_media_type` | 415 | Send `Content-Type: application/json`. |
 | `too_many_pending` | 429 | 20 of your purchases wait for a yes. |

@@ -16,11 +16,12 @@ const CARD = { id: 'card-1', topic: 'Rain by hour', country: 'NL', place: null, 
 function worldOf(t) {
   const home = homeOf(t);
   const ASKED = path.join(home, 'asked');
-  return async (answers, ...args) => {
+  const go = async (answers, ...args) => {
     fs.writeFileSync(ASKED, '');
     const r = await runWrites(home, args, { env: { ANSWERS: JSON.stringify(answers), ASKED } });
     return { ...r, asked: fs.readFileSync(ASKED, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
   };
+  return Object.assign(go, { dir: path.join(home, '.j41', 'dispatcher') });
 }
 
 /** The one object on the way out. */
@@ -31,6 +32,7 @@ test('warnings: the list, a sentence after it was said who reads it, and money o
   const stand = { request: { 'GET /v1/me/warnings': { data: [WARNING] }, 'PUT /v1/me/warnings/w-1': { data: { ...WARNING, sellerSays: 'The power went out.' } } }, getJob: { id: JOB, buyerVerusId: BUYER, sellerVerusId: ME, amount: 10, currency: 'VRSCTEST' }, resolveNames: {} };
   const list = await go(stand, 'warnings', 'a');
   assert.deepEqual([list.code, list.asked], [0, [['request', 'GET', '/v1/me/warnings']]], list.said);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(go.dir, 'warnings-seen.json'), 'utf8')), { [ME]: ['w-1'] }, 'so that `answer` and `pay` ask this one alone');
   assert.match(list.said, /1 warning about a\.[^]*Pay back 5 VRSCTEST: j41-dispatcher warnings pay w-1 --agent a/);
   assert.deepEqual(JSON.parse((await go(stand, 'warnings', 'a', '--json')).said).warnings, [WARNING]);
 

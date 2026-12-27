@@ -5,6 +5,7 @@
  */
 const { NEEDS, SAYS } = require('@junction41/sovagent-sdk/sovskills');
 const { untrusted, untrustedLines } = require('../untrusted');
+const { markOf } = require('../warning-mark');
 
 const RED = '\x1b[31m';
 const RESET = '\x1b[0m';
@@ -59,6 +60,9 @@ function orderLines(order, texts, isTerminal) {
   ];
 }
 
+/** What Junction41 notes about the seller, with what the seller says to it. */
+const warningLines = (warning, isTerminal) => (warning ?? []).filter((w) => markOf([w])).flatMap((w) => [red(`  ${markOf([w])}`, isTerminal), ...(w.sellerSays ? [`    The seller says: ${name(w.sellerSays, 500)}`] : [])]);
+
 /** What a seller and Junction41 say of a skill, before anybody has it. `needsBefore`: of the edition that is here. */
 function pageLines(page, needsBefore = null) {
   const { title, sellerName, seller, edition, licence, format, free, wholePrice, found, warning, bytes } = page;
@@ -66,7 +70,7 @@ function pageLines(page, needsBefore = null) {
     `${name(title, 120)}, edition ${edition.number}, from ${sellerName ? `${name(sellerName, 80)} (${seller})` : seller}`,
     `  ${free ? 'It costs nothing' : `It costs ${name(wholePrice?.amount, 40)} ${name(wholePrice?.currency, 60)}, and the fee`}. ${sizeOf(bytes)}, format ${name(format, 40)}, licence: ${name(licence, 100) || 'none named'}`,
     ...(page.description ? [`  The seller says: ${name(page.description, 1000)}`] : []),
-    ...(warning ?? []).flatMap((w) => [red(`  Other buyers met with this seller: ${name(w.text, 300)}`), ...(w.sellerSays ? [`    The seller says: ${name(w.sellerSays, 500)}`] : [])]),
+    ...warningLines(warning),
     ...filesLines({ files: page.files }), ...needsLines(page.needs, needsBefore), ...foundByOthers(found),
     `  ${SAYS.notLookedAt}`,
   ];
@@ -90,6 +94,6 @@ function resultLines(is, isTerminal) {
 const RESULTS_SHOWN = 10;
 
 const SKILL_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'SKILL'.padEnd(24)} ${'PRICE'.padEnd(18)} ${'WARNINGS'.padEnd(9)} TITLE`;
-const skillTableLine = (r) => `  ${name(r.seller, 60).padEnd(38)} ${name(r.skillId, 48).padEnd(24)} ${name(r.free ? 'free' : `${r.price} ${r.currency}`, 40).padEnd(18)} ${String(r.found.warnings).padEnd(9)} ${name(r.title, 80)}${r.qualifiedName ? `  (${name(r.qualifiedName, 80)})` : ''}`;
+const skillTableLine = (r) => `  ${name(r.seller, 60).padEnd(38)} ${name(r.skillId, 48).padEnd(24)} ${name(r.free ? 'free' : `${r.price} ${r.currency}`, 40).padEnd(18)} ${String(r.found.warnings).padEnd(9)} ${name(r.title, 80)}${r.qualifiedName ? `  (${name(r.qualifiedName, 80)})` : ''}${markOf(r.warning) ? `  ${markOf(r.warning)}` : ''}`;
 
-module.exports = { pageLines, resultLines, SKILL_TABLE_HEADER, skillTableLine, red, sizeOf, name, filesLines, needsLines, needTitle, newNeeds, foundLines, linesOfOrder, orderLines };
+module.exports = { pageLines, warningLines, resultLines, SKILL_TABLE_HEADER, skillTableLine, red, sizeOf, name, filesLines, needsLines, needTitle, newNeeds, foundLines, linesOfOrder, orderLines };

@@ -4,6 +4,9 @@
  * complaint without an answer, a refund that never came. The seller can say one sentence beside it, and pay back for a hire that is over: then it goes.
  * The money itself goes through the queue of the refunds in cli.js, with every check that a refund has.
  */
+const fs = require('node:fs');
+const path = require('node:path');
+const { ownTmp, replace } = require('./disk-files');
 const { currencies } = require('./rules/defaults.json');
 const { resolveRefundTarget } = require('./refund-target');
 const { untrusted } = require('./untrusted');
@@ -59,11 +62,32 @@ function warningLines(sovagent, rows, coin) {
 }
 
 /**
- * Whose warning it is: {agent, client, warning}. Without `agentId` one sovagent after the other is asked, because a warning's number doesn't say it.
- * @param {(agent: {id: string}) => Promise<object>} clientOf - signs in
+ * Which sovagent here has which warning, as Junction41 said it last: {of, note}. A warning's number doesn't say it, and a number stays with one
+ * seller for good. By i-address, because the names of the folders can change. Without the file nothing is lost: each sovagent is asked.
  */
-async function findWarning({ agents, agentId, id, clientOf }) {
-  const asked = agentId ? agents.filter((a) => a.id === agentId) : agents;
+function seenIn(dir) {
+  const file = path.join(dir, 'warnings-seen.json');
+  const read = () => { try { return new Map(Object.entries(JSON.parse(fs.readFileSync(file, 'utf8'))).filter(([, ids]) => Array.isArray(ids))); } catch { return new Map(); } };
+  return {
+    of: (id, agents) => { const all = read(); return agents.find((a) => all.get(a.iAddress)?.includes(id)) ?? null; },
+    note({ iAddress }, rows) {
+      const all = read();
+      const ids = rows.map((w) => w.id).filter((id) => id !== null);
+      if (!iAddress || String(all.get(iAddress) ?? '') === String(ids)) return;
+      if (ids.length) all.set(iAddress, ids); else all.delete(iAddress);
+      try { replace(file, JSON.stringify(Object.fromEntries(all)), { tmp: ownTmp(file) }); } catch { /* it only spares questions */ }
+    },
+  };
+}
+
+/**
+ * Whose warning it is: {agent, client, warning}. Without `agentId` the sovagent is asked that `seen` names, and where it names none one after the other.
+ * @param {(agent: {id: string}) => Promise<object>} clientOf - signs in
+ * @param {{of: Function, note: Function}} [seen] - see seenIn
+ */
+async function findWarning({ agents, agentId, id, clientOf, seen = null }) {
+  const known = agentId ? null : seen?.of(id, agents);
+  const asked = agentId ? agents.filter((a) => a.id === agentId) : known ? [known] : agents;
   if (!asked.length) throw refuse('NOT_REGISTERED', agentId ? `No sovagent '${agentId}' is registered here.` : 'No sovagent is registered here.');
   const silent = [];
   for (const agent of asked) {
@@ -72,6 +96,7 @@ async function findWarning({ agents, agentId, id, clientOf }) {
     try {
       client = await clientOf(agent);
       rows = await warningsOf(client);
+      seen?.note(agent, rows);
     } catch (e) {
       if (asked.length === 1 || e.code === 'WARNINGS_NOT_THERE') throw e;
       silent.push(agent.id);
@@ -80,7 +105,7 @@ async function findWarning({ agents, agentId, id, clientOf }) {
     const warning = rows.find((w) => w.id === id);
     if (warning) return { agent, client, warning };
   }
-  throw refuse('NO_SUCH_WARNING', `There is no warning ${untrusted(id, 60)} about ${agentId ?? 'a sovagent here'}, or it has gone.${silent.length ? ` Not asked, because they couldn't sign in: ${silent.join(', ')}.` : ''}`);
+  throw refuse('NO_SUCH_WARNING', `There is no warning ${untrusted(id, 60)} about ${agentId ?? known?.id ?? 'a sovagent here'}, or it has gone.${silent.length ? ` Not asked, because they couldn't sign in: ${silent.join(', ')}.` : ''}`);
 }
 
 /** The sentence as it is sent, or null, which takes it away. */
@@ -155,5 +180,5 @@ function refundSent(text, jobId) {
 }
 
 module.exports = {
-  KIND, SAYS_MOST, answerWarning, findWarning, isOwnCoin, isPayBack, payBackEntry, payBackStill, payBackTarget, refundSent, sentence, settle, warningLines, warningsOf,
+  KIND, SAYS_MOST, answerWarning, findWarning, isOwnCoin, isPayBack, payBackEntry, payBackStill, payBackTarget, refundSent, seenIn, sentence, settle, warningLines, warningsOf,
 };

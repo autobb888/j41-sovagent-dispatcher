@@ -305,6 +305,10 @@ test('buylist add: a rule for something that isn\'t there isn\'t added, and one 
     assert.deepEqual([status, stdout], [1, ''], stderr);
     assert.ok(stderr.includes(`Nothing with the id ${named} is on Junction41`) && stderr.includes('no rule was added'), stderr);
   }
+  const { answers } = s;
+  s.answers = ({ at, send }) => { if (at !== `GET /v1/skills/${PAID}/no-weather`) return false; send(404, { error: { code: 'SKILL_NOT_FOUND', message: 'no' } }); return true; };
+  assert.match((await add(id, '--kind', 'skill', '--seller', PAID, '--dataset', 'no-weather')).stderr, /Nothing with the id no-weather is on Junction41 \(it should be a skill of that seller\), so no rule was added/);
+  s.answers = answers;
   assert.deepEqual(rules(), []);
 
   assert.match((await add(id, '--seller', PAID, '--listing', 'svc-1', '--kind', 'any')).stdout, /^Rule \S+ added at 1 for \S+\.\n$/);
@@ -317,5 +321,6 @@ test('harness add points to the page that says how a program buys', async () => 
   assert.match(require('../src/harness-registry').BOUNDARY, /docs\/local-door\.md\.$/);
   const old = fs.readFileSync(path.join(__dirname, '..', 'docs', 'harness-quickstart.md'), 'utf8');
   assert.match(old, /\[Buying through the local door\]\(local-door\.md\)/);
+  assert.match(old, /runs the command itself[^\n]*always passes `--terms <sha256>`/);
   assert.doesNotMatch(old, /six gateway tools|gateway_jobs/);
 });

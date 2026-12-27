@@ -71,6 +71,7 @@
   "method_not_allowed": { "status": 405, "what": "This address takes another method: see `Allow`." },
   "wrong_state": { "status": 409, "what": "Not in this state: see `next`." },
   "idempotency_conflict": { "status": 409, "what": "This key belongs to a purchase or a message with another body." },
+  "skill_withdrawn": { "status": 410, "what": "Junction41 withdrew this skill. The text says when and why, and its files aren't handed out." },
   "body_too_large": { "status": 413, "what": "The body is too large." },
   "unsupported_media_type": { "status": 415, "what": "Send `Content-Type: application/json`." },
   "too_many_pending": { "status": 429, "what": "20 of your purchases wait for a yes." },

@@ -177,7 +177,7 @@ function registerSkillCommands(program, d) {
   /** What each of the commands about skills that are here gets. Nobody signs in for them. */
   const here = ({ options, say }) => {
     const client = d.publicClient();
-    return { dir: d.dir, network: d.network, client, checkIdentity: d.keyCheckerFor(client).checkIdentity, say, isTerminal: Boolean((options.json ? process.stderr : process.stdout).isTTY) };
+    return { dir: d.dir, network: d.network, client, warnings: d.warnings, checkIdentity: d.keyCheckerFor(client).checkIdentity, say, isTerminal: Boolean((options.json ? process.stderr : process.stdout).isTTY) };
   };
   const edition = ['--edition <n>', 'Which edition, if it isn\'t the newest one here', Number];
 
@@ -188,14 +188,13 @@ function registerSkillCommands(program, d) {
     .action(run((o, what, file) => showSkill({ ...here(o), what, file, edition: o.options.edition })));
 
   skill.command('add <skill>')
-    .description('Put a skill that is here into the folder where an AI has its skills. You are asked at the terminal: about each line that acts by itself or asks for something it shouldn\'t, and once about all of it. No program can add one.')
+    .description('Put a skill that is here into the folder where an AI has its skills. You are asked at the terminal: about each line that acts by itself or asks for something it shouldn\'t, and once about all of it. No call of the door or of the MCP server adds one.')
     .requiredOption('--to <folder>', 'The folder where your AI has its skills')
     .option(...edition)
     .option('--json', 'One JSON object on stdout. The questions go to stderr')
     .action(run((o, what) => {
       const c = here(o);
       const output = o.options.json ? process.stderr : process.stdout;
-      // One reader for each question, so that what somebody typed before it stood there is no yes to it.
       const ask = process.stdin.isTTY && c.isTerminal ? async (question) => /^y(es)?$/i.test((await askLine(question, { output }) ?? '').trim()) : null;
       return addSkill({ ...c, what, to: o.options.to, edition: o.options.edition, ask });
     }));

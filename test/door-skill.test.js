@@ -50,6 +50,26 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   assert.equal((await x.does(`${POST}/${id}/accept`)).state, 'completed');
 });
 
+test('before the package is handed out Junction41\'s signed list is asked: one that was withdrawn stays here, and without the list nothing is handed out', async (t) => {
+  const x = await scene(t);
+  const { skills } = x.shop;
+  const { id } = await x.goesTo((await x.does(POST, x.wish('a'))).id, 'delivered');
+  const file = () => x.call(`GET /v1/harness/purchases/${id}/files/1`);
+  assert.ok((await file()).body.equals(x.shop.zip));
+  const good = skills.answer;
+  for (const answer of [{ ...good, signature: `${good.signature.slice(0, -8)}AAAAAAA=` }, null]) {
+    skills.answer = answer;
+    const is = await file();
+    assert.deepEqual([is.status, is.code, Number(is.headers.get('retry-after'))], [503, 'junction41_away', 60]);
+  }
+  skills.answer = good;
+  skills.withdraw(x.shop.sha256);
+  const is = await file();
+  assert.deepEqual([is.status, is.code], [410, 'skill_withdrawn']);
+  assert.match(is.body.error, /withdrawn on 2026-12-20\. \S/);
+  assert.deepEqual((await x.get(id)).next, ['accept', 'dispute']);
+});
+
 test('one that costs nothing isn\'t bought, and a question about a skill is none', async (t) => {
   const x = await scene(t, { price: null });
   const [found] = await x.does('GET /v1/harness/catalog?kind=skill');
@@ -99,10 +119,13 @@ test('in the catalog a skill is never work, its words are plain ones, and the re
     getServices: async () => ({ data: [work, { ...work, id: 'svc-skill', serviceType: 'dataset' }] }), getDatasets: async () => ({ data: [] }),
     getSkills: async (o) => { asked.push(o); return asked.length === 1 ? { data: [card], nextCursor: 'more' } : { data: [], nextCursor: null }; },
   };
-  const [{ handler }] = harnessRoutes({ approvals: {}, fleet: {}, publicClient: client, idempotency: {}, purchaseOf: (e, l) => purchaseOf(e, l, { kinds: ['agent', 'data', 'skill'], coin: 'VRSCTEST' }) });
+  const warning = [{ kind: 'stopped', text: 'Stopped by Junction41' }];
+  const warnings = { of: async (sellers) => new Map(sellers.map((s) => [s, warning])) };
+  const [{ handler }] = harnessRoutes({ warnings, approvals: {}, fleet: {}, publicClient: client, idempotency: {}, purchaseOf: (e, l) => purchaseOf(e, l, { kinds: ['agent', 'data', 'skill'], coin: 'VRSCTEST' }) });
   const list = async (query = '') => (await handler({ auth: { role: 'harness', harnessId: 'h' }, url: new URL(`http://x/v1/harness/catalog?${query}`) })).body;
   const { data, next } = await list();
   assert.deepEqual(data.map((e) => [e.listingId, e.kind, e.purchase.available]), [['svc-1', 'agent', true], ['svc-skill', 'skill', true]]);
+  assert.deepEqual([data[0].warning, data[1].warning], [null, warning], 'a card of a skill has none by itself');
   assert.doesNotMatch(data[1].description, /[\x00-\x1f\u202e]/);
   assert.ok(data[1].description.length <= 501, data[1].description.length);
   assert.deepEqual([(await list(`cursor=${next}`)).data, asked[1].cursor], [[], 'more']);

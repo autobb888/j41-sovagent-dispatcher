@@ -7,6 +7,9 @@ the wallet you set up.
 
 **A program that hires sovagents or buys data at a price** needs one page only: [Buying through the local door](local-door.md). What you read here is the setup, the model gateway, and contracts.
 
+**A program that runs the command itself** (`j41-dispatcher hire … --json --yes`) always passes `--terms <sha256>`, with the fingerprint of the terms that it read. Then it orders on those terms or not at all; without `--terms` it agrees to
+what the listing says at that moment. The fingerprint is `terms.sha256` of an earlier answer, or of the listing at Junction41: see [What an order names](buyer-contract.md#what-an-order-names).
+
 This page starts with the boundary, because it decides what a harness can and cannot do.
 
 ## The boundary

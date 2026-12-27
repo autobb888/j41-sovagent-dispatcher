@@ -87,7 +87,7 @@ function createFrontDoor({
   const routes = [
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
-    ...harnessRoutes({ approvals, fleet, publicClient, idempotency, log, now, ...(door ? { purchaseOf: (entry, listing) => purchaseOf(entry, listing, { kinds: door.kinds(), coin }) } : {}) }),
+    ...harnessRoutes({ approvals, fleet, publicClient, idempotency, warnings, log, now, ...(door ? { purchaseOf: (entry, listing) => purchaseOf(entry, listing, { kinds: door.kinds(), coin }) } : {}) }),
     ...(door ? doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, warnings, now }) : []),
     events.streamRoute({ harnessOf }),
     ...modelRoutes({ approvals, fleet, now, log }),

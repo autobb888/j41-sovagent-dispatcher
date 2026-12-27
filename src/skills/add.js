@@ -27,10 +27,11 @@ function realFolder(folder) {
 }
 
 /** Everything that a person sees before they are asked. */
-function linesFor({ about, pack, before, results, target, isTerminal }) {
+function linesFor({ about, warning, pack, before, results, target, isTerminal }) {
   const { title, seller, sellerName, edition, licence, needs } = about;
   return [
     `${W.name(title, 120)}, edition ${edition}, from ${sellerName ? `${W.name(sellerName, 80)} (${seller})` : seller}. Licence: ${W.name(licence, 100) || 'none named'}`,
+    ...W.warningLines(warning, isTerminal),
     ...(before ? [`  Edition ${before.edition} is in ${target} now, and this one takes its place. Edition ${before.edition} stays on this computer, to go back to.`] : []),
     ...W.filesLines(pack), ...W.needsLines(needs, before?.needs), ...W.foundLines(pack, isTerminal), ...W.resultLines(results, isTerminal),
     W.red(`  ${SAYS.notLookedAt}`, isTerminal),
@@ -45,10 +46,11 @@ function linesFor({ about, pack, before, results, target, isTerminal }) {
  * @param {number} [o.edition]
  * @param {object} o.client - needs no sign-in
  * @param {(iAddress: string) => Promise<object>} o.checkIdentity
+ * @param {object} [o.warnings] - what Junction41 notes about accounts (warning-mark.js)
  * @param {((question: string) => Promise<boolean>)|null} o.ask - asks the person at the terminal; null where there is none
  * @param {(line: string) => void} o.say
  */
-async function addSkill({ dir, what, to, edition, network, client, checkIdentity, ask, say, isTerminal = false }) {
+async function addSkill({ dir, what, to, edition, network, client, checkIdentity, warnings = null, ask, say, isTerminal = false }) {
   if (!ask) return no('NEEDS_TERMINAL', `Only a person adds a skill to an AI, at a terminal. ${NOTHING} Run this yourself: j41-dispatcher skill add ${untrusted(what, 100)} --to ${untrusted(to, 300)}`);
   tidy(dir);
   const found = findSkill(dir, what, { edition });
@@ -77,7 +79,7 @@ async function addSkill({ dir, what, to, edition, network, client, checkIdentity
   }
 
   const results = await askResults({ dir, client, about, checkIdentity, network });
-  for (const line of linesFor({ about, pack, before, results, target, isTerminal })) say(line);
+  for (const line of linesFor({ about, warning: await warnings?.one(about.seller) ?? null, pack, before, results, target, isTerminal })) say(line);
   const refused = { ok: true, code: 'NOT_ADDED', message: NOTHING, ...answer };
   for (const order of pack.orders) {
     for (const line of W.orderLines(order, open.texts, isTerminal)) say(line);

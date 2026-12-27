@@ -113,6 +113,30 @@ test('a warning is looked for with each sovagent here, and one that can\'t sign 
   await assert.rejects(W.findWarning({ agents, agentId: 'agent-9', id: ID, clientOf }), { code: 'NOT_REGISTERED' });
 });
 
+test('which sovagent has a warning is noted, so that only that one signs in; by its i-address, and it can go', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-seen-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const seen = W.seenIn(dir);
+  const has = { i2: [warning(), { id: null, kind: 'stopped' }] };
+  let asked = [];
+  const clientOf = async ({ id, iAddress }) => { asked.push(id); return { request: async () => ({ data: has[iAddress] ?? [] }) }; };
+  const agents = [1, 2, 3].map((n) => ({ id: `agent-${n}`, iAddress: `i${n}` }));
+  const find = async (o) => { asked = []; const is = await W.findWarning({ agents, id: ID, clientOf, seen, ...o }).catch((e) => e); return [is.agent?.id ?? is.message, asked]; };
+
+  assert.deepEqual(await find(), ['agent-2', ['agent-1', 'agent-2']], 'nobody knows it yet');
+  assert.deepEqual(await find(), ['agent-2', ['agent-2']]);
+  assert.deepEqual(await find({ agents: [{ id: 'agent-2', iAddress: 'i1' }, { id: 'other', iAddress: 'i2' }] }), ['other', ['other']], 'the folders go by other names');
+  assert.deepEqual(await find({ agentId: 'agent-3' }), [`There is no warning ${ID} about agent-3, or it has gone.`, ['agent-3']]);
+
+  seen.note(agents[2], [warning({ id: 'w-9' })]);
+  assert.equal(seen.of('w-9', agents).id, 'agent-3');
+  seen.note(agents[2], []);
+  assert.equal(seen.of('w-9', agents), null);
+  fs.writeFileSync(path.join(dir, 'warnings-seen.json'), 'x');
+  assert.deepEqual(await find(), ['agent-2', ['agent-1', 'agent-2']], 'a file that can\'t be read costs only questions');
+  assert.deepEqual(await find(), ['agent-2', ['agent-2']]);
+});
+
 test('paying back: the seller reads how much and to whom, then it is sent once and Junction41 gets the transaction', async () => {
   const w = await seller().pay();
   assert.equal(w.error, undefined);

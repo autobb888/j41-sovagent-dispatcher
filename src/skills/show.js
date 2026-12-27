@@ -27,7 +27,7 @@ async function pageOf({ client, what, say }) {
  * @param {string} o.what - `<id>`, `<seller>/<id>` or a fingerprint
  * @param {string} [o.file] - one file of it, to read
  */
-async function showSkill({ dir, what, file, edition, network, client, checkIdentity, say, isTerminal = false }) {
+async function showSkill({ dir, what, file, edition, network, client, checkIdentity, warnings = null, say, isTerminal = false }) {
   const found = findSkill(dir, what, { edition });
   if (!found.ok) return found.code === 'SKILL_NOT_HERE' && /^i[1-9A-HJ-NP-Za-km-z]{33}\/[a-z0-9-]+$/.test(what) && !file ? pageOf({ client, what, say }) : found;
   const { about } = found;
@@ -46,8 +46,9 @@ async function showSkill({ dir, what, file, edition, network, client, checkIdent
   const pack = lookAt(open, about.needs);
   const results = await askResults({ dir, client, about, checkIdentity, network });
   const { seller, sellerName, title, licence, format, needs, added } = about;
+  const warning = await warnings?.one(seller) ?? null;
   for (const line of [
-    `${W.name(title, 120)} (${about.id}), edition ${about.edition}, from ${sellerName ? `${W.name(sellerName, 80)} (${seller})` : seller}`,
+    `${W.name(title, 120)} (${about.id}), edition ${about.edition}, from ${sellerName ? `${W.name(sellerName, 80)} (${seller})` : seller}`, ...W.warningLines(warning, isTerminal),
     `  Format ${W.name(format, 40)}, licence: ${W.name(licence, 100) || 'none named'}. Fingerprint: ${about.sha256}`,
     `  Its files are in ${folderOf(dir, about.sha256)}/files. Read one here: j41-dispatcher skill show ${untrusted(what, 100)} <file>`,
     ...(isWhole(dir, about) ? [] : [W.red('  Something in that folder was changed since it came. What is shown here, and what would be added, is the package as it came.', isTerminal)]),
@@ -59,7 +60,7 @@ async function showSkill({ dir, what, file, edition, network, client, checkIdent
   ]) say(line);
   const { files, found: differences, isMoreFound: moreDifferences, orders, isMoreOrders: moreOrders } = pack;
   return {
-    ok: true, code: 'SKILL_SHOWN', notice: NOTICE, ...about, folder: folderOf(dir, about.sha256), files, found: differences, moreFound: moreDifferences, orders, moreOrders,
+    ok: true, code: 'SKILL_SHOWN', notice: NOTICE, ...about, warning, folder: folderOf(dir, about.sha256), files, found: differences, moreFound: moreDifferences, orders, moreOrders,
     ...(results.ok ? { others: results.found, results: results.results } : { others: null, results: null }),
   };
 }
