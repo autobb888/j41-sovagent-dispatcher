@@ -195,6 +195,7 @@ function registerSkillCommands(program, d) {
     .action(run((o, what) => {
       const c = here(o);
       const output = o.options.json ? process.stderr : process.stdout;
+      // One reader for each question, so that what somebody typed before it stood there is no yes to it.
       const ask = process.stdin.isTTY && c.isTerminal ? async (question) => /^y(es)?$/i.test((await askLine(question, { output }) ?? '').trim()) : null;
       return addSkill({ ...c, what, to: o.options.to, edition: o.options.edition, ask });
     }));

@@ -108,3 +108,30 @@ test('show, updates, trust and result', async (t) => {
   assert.deepEqual([about, result, reason], [shop.sha256, 'warning', 'takes']);
   assert.ok(sent[0].signature);
 });
+
+test('each question gets an answer of its own: what is typed ahead of one is no yes to it', async (t) => {
+  const shop = await skillShop(t, folderWith(t, { ...SKILL, 'SKILL.md': '---\nname: get-weather\ndescription: Weather\nallowed-tools: Bash\n---\nRun scripts/get.py.\n' }), { price: null, needs: GIVEN.needs });
+  const zip = shop.zip;
+  const server = require('node:http').createServer((_, res) => res.end(zip)).listen(0, '127.0.0.1');
+  await require('node:events').once(server, 'listening');
+  t.after(() => server.close());
+  shop.page.freeAt = `http://127.0.0.1:${server.address().port}/package.zip`;
+  const { said } = await shop.json(['get', shop.seller, 'get-weather']);
+  assert.equal(said.ok, true, said.message);
+  const ai = fs.realpathSync(newFolder(t, 'ai-'));
+  /** Types an answer each time that a question stands there. */
+  const answering = (...typed) => ({ ...atTerminal(), hasStarted: (child) => {
+    let [shown, asked] = ['', 0];
+    child.stdout.on('data', (c) => {
+      shown += c;
+      for (; asked < shown.split('(y/N)').length - 1; asked += 1) child.stdin.write(typed[asked] ?? 'n\n');
+    });
+  } });
+  const ahead = await shop.run(['add', 'get-weather', '--to', ai], answering('y\ny\n', 'n\n'));
+  assert.equal(ahead.stdout.split('(y/N)').length - 1, 2, ahead.stdout);
+  assert.match(ahead.stdout, /allowed-tools: Bash/);
+  assert.match(ahead.stdout, /Nothing was added/);
+  assert.deepEqual(filesIn(ai), []);
+  const both = await shop.run(['add', 'get-weather', '--to', ai], answering('y\n', 'y\n'));
+  assert.deepEqual([both.code, fs.existsSync(path.join(ai, 'get-weather', 'SKILL.md'))], [0, true], both.stderr);
+});
