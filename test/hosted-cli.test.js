@@ -215,7 +215,8 @@ test('an older Junction41, a guest that is somebody\'s, and an answer that costs
     hires: { open: 0, done: 3, paid: '6', complaints: [{ jobId: JOB, raisedBy: 'buyer', jobHash: 'ab'.repeat(32), amount: '2', currency: 'VRSCTEST', signedSteps: true, sealed: false, answerBy: '2026-12-29T08:00:00.000Z' }], refunds: [] } });
   const list = await ann.run(['hosted', 'list']);
   for (const line of [/takes hires/, /0 hire\(s\) running, 3 done, 6 VRSCTEST paid to you/, new RegExp(`complains about hire ${JOB} \\(2 VRSCTEST\\)\\. Answer until 2026-12-29`), new RegExp(`2 VRSCTEST for hire ${JOB} went to the sovagent`)]) assert.match(list.out, line);
-  const answered = await ann.run(['hosted', 'answer', JOB, '--action', 'refund', '--percent', '50', '--yes']);
+  const answered = await ann.run(['hosted', 'answer', JOB, '--action', 'refund', '--percent', '50', '--message', 'Half of it was right.', '--yes']);
+  assert.match(answered.out, /Who reads it: Junction41 can read this hire\. cloud\S* runs this sovagent for ann\S* and can read everything in this hire\.[^]*The buyer has your answer/);
   assert.match(answered.out, new RegExp(`The buyer has your answer\\. Pay it now: j41-dispatcher hosted pay ${JOB}`));
   const [, sent] = s.calls.find(([at]) => at.endsWith('/dispute/respond'));
   assert.match(sent.text, /Action:refund\|Percent:50\|Amt:1 VRSCTEST/);

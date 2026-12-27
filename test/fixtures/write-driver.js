@@ -17,7 +17,7 @@ const real = require(at);
 class J41Agent {
   constructor(o) {
     if (!o.keyHolder) throw new Error('a session without a key handle');
-    const sent = { push: (hex) => fs.appendFileSync(process.env.SENT, `${hex}\n`) };
+    const sent = { push: (hex) => { globalThis.tellSent?.(hex); fs.appendFileSync(process.env.SENT, `${hex}\n`); } }; // tellSent: test/fixtures/tell-sent.js
     this.client = this._client = Object.assign(junction41(sent, process.env.HELD ? JSON.parse(process.env.HELD) : HELD, { mines: Boolean(process.env.MINES) }), {
       getBaseUrl: () => o.apiUrl,
       getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [TALLY]: '7b2276223a317d', [PROSE]: '7b2270223a317d' } }] }),
@@ -26,6 +26,7 @@ class J41Agent {
     const answers = JSON.parse(process.env.ANSWERS ?? '{}');
     for (const [method, answer] of Object.entries(answers)) {
       this.client[method] = async (...asked) => {
+        globalThis.tellSent?.(JSON.stringify(asked));
         fs.appendFileSync(process.env.ASKED, `${JSON.stringify([method, ...asked])}\n`);
         return method === 'request' ? answer[`${asked[0]} ${asked[1]}`] : answer;
       };
@@ -36,6 +37,7 @@ class J41Agent {
   async login() {}
   async registerService(service) {
     if ((await this.client.getIdentityRaw()).data.content) throw Object.assign(new Error('What you sell stands on your VerusID'), { statusCode: 409, code: 'OFFER_ON_CHAIN' });
+    globalThis.tellSent?.(JSON.stringify(service));
     console.log(`registered: ${JSON.stringify(service)}`);
     return {};
   }

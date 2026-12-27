@@ -14,6 +14,7 @@ const { findOne, notReadYet, readOnChainServices, refreshListing, servicesAdditi
 const { OrderNo, orderNo } = require('./orders/errors');
 const NUMBERS = require('./site/page/numbers');
 const { getModelCost } = require('./token-budget');
+const { sayWhoReads } = require('./who-can-read');
 
 const PACKS_OFF = 'Packs can\'t be sold through this Junction41 yet, or it doesn\'t answer just now.';
 /** What one question can take: the texts that go along with it, and an answer. */
@@ -126,6 +127,7 @@ async function addPack({ options, listing, sovagent, coin, client, key, model, u
       say(its.offer ? `  You can change that: j41-dispatcher offer set ${sovagent} ${its.offer.id} --stopped unused` : `  You can change that once your listings are offers: j41-dispatcher keys move ${sovagent}`);
       const most = costOf(pack, model, await usdPerCoin().catch(() => null));
       if (most > Number(pack.price.amount)) say(`⚠️  All ${pack.units} can cost you about ${most.toFixed(2)} ${coin.name} at ${model}, and the pack brings ${pack.price.amount}. That counts ${A_QUESTION.read.toLocaleString('en-US')} tokens read and ${A_QUESTION.written} written for each.`);
+      sayWhoReads('packs add', options, { say });
       if (sovguardOn(planned.after)) say('⚠️  This listing has SovGuard on, and packs aren\'t sold for one that has. Nobody can buy this pack until it is off.');
       say(`This writes one update on its VerusID, and costs ${cost}.`);
       if (options.yes || await confirm('Write it?')) return true;

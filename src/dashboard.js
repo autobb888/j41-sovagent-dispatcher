@@ -3606,6 +3606,7 @@ async function postBountyScreen(inquirer) {
   if (description) console.log(`  Description: ${description.substring(0, 80)}`);
   const cost = require('./bounty-award.js').costLine({ amount, currency, winners: parseInt(maxClaimants) || 1 });
   if (cost) console.log(`  ${cost}`);
+  require('./who-can-read').sayWhoReads('post-bounty', {}, { say: (line) => console.log(`  ${line}`) });
   console.log('');
 
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Post this bounty?', default: false }]);
@@ -4485,5 +4486,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, agentDetailScreen, hireScreen, runHire, browseBountiesScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
+  loadKeys, createAgent, agentDetailScreen, hireScreen, runHire, browseBountiesScreen, postBountyScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
 };

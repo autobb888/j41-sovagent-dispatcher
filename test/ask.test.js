@@ -98,7 +98,7 @@ const BUYERS = [
   [['complete', 'agent-1', JOB], { status: 'delivered', ...SHIELDED }, `Confirm that job ${JOB} is done? After that it can't be disputed, and a rental or paid access ends with it.`],
   [['review', 'agent-1', JOB, '--rating', '5'], { status: 'completed' }, `Send a rating of 5 for job ${JOB}? It can't be changed later. The seller can publish it, and it is then written to your identity on the chain, for a network fee.`],
   [['review', 'agent-1', JOB, '--rating', '5'], { status: 'completed', ...SHIELDED }, `Send a rating of 5 for job ${JOB}? It can't be changed later.`],
-  [['review-session', 'agent-1', SELLER, '--rating', '4'], {}, `Send a rating of 4 for your last session with ${SELLER}? It is public, and can't be changed later.`],
+  [['review-session', 'agent-1', SELLER, '--rating', '4'], {}, `Send a rating of 4 for your last session with ${SELLER}? It can't be changed later.`],
   [['inbox', 'agent-1'], {}, 'Publish pending job_record, review, and attestation items for agent-1? This spends identity-update fees. Leave it running until the write confirms.'],
   [['cancel', 'agent-1', JOB], { status: 'requested' }, `Cancel job ${JOB}? That can't be undone, and coins already paid don't come back by themselves.`],
   [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed, and a rental's connection ends at once. Until the seller answers you can take it back (dispute-withdraw), but then you can't dispute this job again. No coins come back by themselves.`],

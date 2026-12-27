@@ -10,8 +10,8 @@ const { spawnSync } = require('node:child_process');
 const { READERS_KINDS, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
 const { HERE, ofJob, ordersLine, readersOf, readersTable, writingLine } = require('../src/who-can-read');
 
-/** What nobody writes with this program: a card for wanted data, a pack, words about a review for the seller alone, and a report. */
-const NOT_HERE = ['wanted', 'pack', 'private-review', 'report'];
+/** What nobody writes with this program: an order for a pack, and words about a review for the seller alone. */
+const NOT_HERE = ['pack', 'private-review'];
 
 test('the words are the SDK\'s, and each kind that it knows is in the table or is known not to be done here', () => {
   assert.deepEqual([...HERE, ...NOT_HERE].sort(), [...READERS_KINDS].sort());
@@ -35,6 +35,7 @@ test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of 
   // A job as Junction41 shows it, also one whose keys aren't here.
   assert.deepEqual(readersOf(ofJob({ sealed: { sovguard: { toBuyer: null, toSeller: 'j41' } } })), [short('sealed-hire', 'seller')]);
   assert.deepEqual([{ sealed: null, serviceType: 'dataset' }, {}, null].map((job) => readersOf(ofJob(job))[0]), [short('data'), short('hire'), short('hire')]);
+  assert.deepEqual([{ kind: 'package' }, { kind: 'rows' }, { kind: null }].map((sale) => readersOf(ofJob({ serviceType: 'dataset', sale }))[0]), [short('skill'), short('data'), short('data')], 'a skill is sold as data is, and the sale says which it is');
   assert.equal(writingLine('bounty'), `Who reads it: ${short('bounty')}.`);
 });
 

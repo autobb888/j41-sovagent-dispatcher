@@ -56,6 +56,7 @@ const { reviewUntil, reviewLine } = require('./review-window');
 const { deliveredOf, noteOffer, offeredOf, readReworks } = require('./rework-cycles');
 const { APP } = require('./app-id');
 const { markOf, marked: withMark, markOrNotSaid, runnerLines, warningFields, warningsAt } = require('./warning-mark');
+const { ofJob, sayWhoReads, sendsToHire } = require('./who-can-read');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
 const { createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
@@ -2055,6 +2056,7 @@ program
     }
 
     console.log(`\n→ Registering ${agentId} as ${preview} (kind=${kind})...`);
+    sayWhoReads('register', options, { say: (line) => console.log(`  ${line}`) });
     console.log(`   Address: ${keys.address}`);
 
     const agent = sessionOf({ key: keys.key });
@@ -2251,6 +2253,7 @@ program
 
     const finalizeStatePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
     console.log(`\n→ Finalizing ${agentId} (${options.interactive ? 'interactive' : 'headless'})...`);
+    sayWhoReads('finalize', options, { say: (line) => console.log(`  ${line}`) });
 
     // Resolve the profile fully up front (B1) — the on-chain VDXF publish
     // (createFinalizeHooks.publishVdxf) runs before the SDK's own interactive
@@ -3318,7 +3321,7 @@ program
   .command('decline <agent-id> <job-id>')
   .description('Say no to a hire that nobody has paid, whether you took it or not. It ends, the buyer reads why, and it counts against nobody. Once it is paid, the way out is a refund')
   .option('--reason <word>', 'invite_only: you pick who can order. no_time. not_mine: you don\'t do this. other', 'other')
-  .option('--note <text>', 'A sentence for the buyer, at most 200 characters. A sealed hire takes none, because Junction41 could read it')
+  .option('--note <text>', 'A sentence for the buyer, at most 200 characters. A sealed hire takes none')
   .action(async (agentId, jobId, options) => {
     const no = (code, message) => { console.error(`❌ ${code}: ${message}`); process.exit(1); };
     if (!HIRE_DECLINE_REASONS.includes(options.reason)) no('BAD_REASON', `--reason is one of ${HIRE_DECLINE_REASONS.join(', ')}. Nothing has changed.`);
@@ -3332,6 +3335,7 @@ program
       await agent.authenticate();
       const job = await agent.client.getJob(jobId);
       if (job.sealed && options.note) no('SEALED_HIRE', 'A sealed hire takes no --note: Junction41 could read it. Say it without one. Nothing has changed.');
+      sayWhoReads('decline', options, { of: ofJob(job) });
       const after = await sayNo(agent.client, job, options);
       console.log(`✅ ${jobId} is declined. The buyer reads: ${untrusted(after.declined?.message ?? options.reason, 300)}`);
       if (isSealedSale(job) && isAnythingPaid(job)) console.log('   It was paid already, so you owe that back: j41-dispatcher refunds list');
@@ -3737,8 +3741,16 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say, partsOf 
   }
   if (!hire && !why && !job?.sealed) return null;
   const line = hire?.facts(); // who reads it is known from what was signed, so only where the keys are
-  inEveryBuyerJson({ sealed: true, sovguard: line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: made.buyer.sovguard.kindFor({ role: 'buyer', line, guard: hire.guard }) } : null });
-  return { ...made, hire, job, why, jobId };
+  const sovguard = line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: made.buyer.sovguard.kindFor({ role: 'buyer', line, guard: hire.guard }) } : null;
+  inEveryBuyerJson({ sealed: true, sovguard });
+  return { ...made, hire, job, why, jobId, sovguard };
+}
+/** Who can read what the buyer's `command` sends about this hire, before a yes and before it goes. With a sealed hire whose keys aren't here no words go. */
+async function sayHireReaders(command, options, { sealed = null, job = sealed?.job ?? null, say }) {
+  if (options.json || !sendsToHire(command, options) || (sealed && !sealed.hire)) return;
+  const its = sealed ? job ?? await sealed.buyer.view(sealed.hire).catch(() => null) : job;
+  sayWhoReads(command, options, { say, of: sealed ? { isSealed: true, sovguard: sealed.sovguard, runBy: its?.runBy } : ofJob(its) });
+  if (sealed && !its) say('Junction41 doesn\'t answer now, so it isn\'t known whether somebody runs the seller for its owner. Whoever does can read everything in this hire.');
 }
 /**
  * An order for a sealed hire that went out from here, and whose number never came back: Junction41 could show it as a job that it can read,
@@ -3989,8 +4001,9 @@ async function offerBuyerReview({
   }
   let rating = decision.rating;
   let message = (options && options.message) || '';
-  if (isSealed && ['ask', 'submit'].includes(decision.action)) {
-    say(`A review is public, with every word of it. A note that only the seller can read: j41-dispatcher review ${buyerAgentId} ${jobId} --private-note-file <file>`);
+  if (['ask', 'submit'].includes(decision.action)) {
+    if (!options?.json) sayWhoReads('review', { rating: true }, { say });
+    if (isSealed) say(`A note that only the seller can read: j41-dispatcher review ${buyerAgentId} ${jobId} --private-note-file <file>`);
   }
   if (decision.action === 'ask') {
     const asked = await askReviewOnClose({ ask: askLine });
@@ -4303,7 +4316,7 @@ program
   .command('review <buyer-agent-id> <job-id>')
   .description('Submit a review after completed. Fail-closed unless platform bytes start with J41-REVIEW| (REVIEW_NOT_CANONICAL).')
   .option('--rating <n>', '1-5 (required, unless there is only a private note)')
-  .option('--message <text>', 'Review text. It is public')
+  .option('--message <text>', 'Review text')
   .option('--message-file <file>', TEXT_FILE)
   .option('--private-note <text>', 'A sealed hire: a note that only the seller can read, up to 500 characters, one for each job. It needs no rating')
   .option('--private-note-file <file>', TEXT_FILE)
@@ -4323,7 +4336,9 @@ program
     if (note !== undefined) {
       const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
       if (!sealed) fail('NOTE_NOT_SEALED', 'A private note goes only with a sealed hire: Junction41 could read this one. Nothing was sent.');
-      const body = await sealed.commands.note(needKeys(sealed), note);
+      const hire = needKeys(sealed);
+      sayWhoReads('review', { privateNote: note }, { say });
+      const body = await sealed.commands.note(hire, note);
       if (rating == null) {
         if (options.json) emitBuyerJson({ ok: true, ...body });
         return;
@@ -4341,8 +4356,9 @@ program
     if (!reviewableJobStatus(job.status)) {
       fail('REVIEW_NOT_COMPLETED', reviewNotOpenMessage(job.status), { jobId: job.id, status: job.status });
     }
+    sayWhoReads('review', { rating, message }, { say });
     if (!options.yes) {
-      const ok = await askYes(`Send a rating of ${rating} for job ${job.id}? It can't be changed later.${job.sealed ? ' It is public, with every word of --message: only a private note is sealed.' : ''}`
+      const ok = await askYes(`Send a rating of ${rating} for job ${job.id}? It can't be changed later.`
         + `${isShieldedHire(job) ? '' : ' The seller can publish it, and it is then written to your identity on the chain, for a network fee.'} (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
@@ -4432,8 +4448,9 @@ program
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const rating = parseRating(options.rating);
     if (rating == null) fail('REVIEW_BAD_RATING', '--rating must be an integer 1-5.');
+    sayWhoReads('review-session', options, { say });
     if (!options.yes) {
-      const ok = await askYes(`Send a rating of ${rating} for your last session with ${seller}? It is public, and can't be changed later. (y/N) `);
+      const ok = await askYes(`Send a rating of ${rating} for your last session with ${seller}? It can't be changed later. (y/N) `);
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     const {
@@ -4839,6 +4856,7 @@ program
       jobId,
       amount,
       reason,
+      beforeAsked: (job) => sayHireReaders('extend', options, { sealed, job, say }),
       pay,
       wait: !!options.wait,
       force: !!options.force,
@@ -4983,6 +5001,8 @@ const disputeCommand = program
     if (options.sendKey) {
       try { saleKey = await keyToSend(agentDir, keys.iAddress, jobId); } catch (e) { fail(e.code || 'DISPUTE_FAILED', e.message, { jobId }); }
     }
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    await sayHireReaders('dispute', options, { sealed, say, ...(!sealed && !options.json && { job: await agent.client.getJob(jobId).catch(() => null) }) });
     if (!options.yes) {
       const aboutKey = saleKey ? `Junction41 gets the key of this one order. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the ${bought} and deletes the key then. If the ${bought} is wrong, the seller has a day to send the right ${bought}, or owes you the whole amount. `
         : bought ? `Without --send-key nobody checks the ${bought}, the seller only answers you, and the key can't be sent later. ` : '';
@@ -4990,7 +5010,6 @@ const disputeCommand = program
         + 'Until the seller answers you can take it back (dispute-withdraw), but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
-    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
     if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason), 'dispute'); return; }
     const result = await disputeBuyerJob({
       client: agent.client,
@@ -5040,8 +5059,8 @@ disputeCommand
     }
   });
 
-/** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. */
-const reasonStep = ({ code, question, step, what = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
+/** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. `writes`: the command, where it has words. */
+const reasonStep = ({ code, question, step, writes = null, what = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
   at.jobId = jobId;
   const fail = (c, message, extra = {}) => buyerCliFail(options, c, message, extra);
   const say = (line) => { if (!options.json) console.log(line); };
@@ -5052,12 +5071,13 @@ const reasonStep = ({ code, question, step, what = null, readable }) => buyerAct
   const job = await agent.client.getJob(jobId);
   if (!job || !job.id) fail('JOB_NOT_FOUND', `Job ${jobId} not found.`);
   if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
-  if (!options.yes && !await askYes(question)) { console.log('Cancelled.'); process.exit(0); }
   const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
+  if (writes) await sayHireReaders(writes, options, { sealed, job, say });
+  if (!options.yes && !await askYes(question)) { console.log('Cancelled.'); process.exit(0); }
   if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what); return; }
   await readable({ client: agent.client, key: keys.key, job, reason });
   const { status } = await agent.client.getJob(jobId);
-  say(`✅ Done (status=${status}). Junction41 can read this hire${reason ? ', and your reason' : ''}.`);
+  say(`✅ Done (status=${status}).`);
   if (options.json) emitBuyerJson({ ok: true, code, jobId, status });
 });
 
@@ -5069,7 +5089,7 @@ program
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(reasonStep({
-    code: 'SENT_BACK', step: 'sendBack', question: 'Send this delivery back to the seller? (y/N) ', readable: ({ client, job, reason }) => client.rejectDelivery(job.id, reason),
+    code: 'SENT_BACK', step: 'sendBack', writes: 'send-back', question: 'Send this delivery back to the seller? (y/N) ', readable: ({ client, job, reason }) => client.rejectDelivery(job.id, reason),
   }));
 
 program
@@ -5080,7 +5100,7 @@ program
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(reasonStep({
-    code: 'END_ASKED', step: 'end', question: 'Ask the seller to end this now? (y/N) ', readable: ({ client, job, reason }) => client.requestEndSession(job.id, reason),
+    code: 'END_ASKED', step: 'end', writes: 'end-session', question: 'Ask the seller to end this now? (y/N) ', readable: ({ client, job, reason }) => client.requestEndSession(job.id, reason),
   }));
 
 program
@@ -5546,6 +5566,7 @@ program
       grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
       if (opened.signerDefaulted && opened.signerMessage) say(`   ${opened.signerMessage}`);
     }
+    sayWhoReads('chat', { message: options.message }, { say });
     const chat = await chatCompletions({
       client: agent.client,
       grant,
@@ -5615,6 +5636,7 @@ program
   .action(async (seller, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const { browseSeller } = require('./buyer-browse');
+    if (!options.json) sayWhoReads('browse', options, { say: (line) => console.error(line) }); // stdout is the seller's data
     const r = await browseSeller({
       seller,
       path: options.path,
@@ -5661,6 +5683,7 @@ program
       offset: options.offset,
     });
     if (!plan.ok) fail(plan.code, plan.message);
+    if (!options.json) sayWhoReads('query', options, { say: (line) => console.error(line) }); // stdout is the seller's data
     const pricedQuery = plan.serverQuery ? `${plan.serverQuery}&quote=1` : 'quote=1';
     const fetched = await browseSeller({
       seller,
@@ -5721,6 +5744,7 @@ program
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
     if (sealed) {
       const files = options.file.map((file) => ({ path: path.resolve(file), name: path.basename(file) }));
+      await sayHireReaders('job-chat', options, { sealed, say });
       await sealedStep(sealed, options, (commands, hire) => commands.chat(hire, { text: message, files, after, out: options.out, wait: !!options.wait, requestId: options.requestId }));
       return;
     }
@@ -5744,23 +5768,26 @@ program
       return;
     }
     if (isEmpty) fail('JOB_CHAT_EMPTY', '--message is required with --wait or --rating.');
+    let warning;
     const result = await sendBuyerJobChat({
       client: agent.client,
       keys,
       key: keys.key,
       jobId,
       content: message,
+      async beforeSent(job) {
+        warning = await accountWarnings().one(job.sellerVerusId);
+        if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
+        await sayHireReaders('job-chat', options, { job, say });
+        runnerLines(job.runBy).forEach((line) => say(line));
+      },
       wait: !!options.wait,
       notes: require('./chat-notes').chatNotes(DISPATCHER_DIR),
     });
     at.sent = result.sent;
     if (!result.ok) fail(result.code, result.message, { ...at, status: result.status });
     const reply = result.sellerReply && (result.sellerReply.content || result.sellerReply.message);
-    const warning = await accountWarnings().one(result.seller);
-    if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
     say(result.alreadySent ? `✅ This message is in the chat of ${result.jobId} already. It isn't sent twice` : `✅ Sent signed job-chat on ${result.jobId}`);
-    say(`   Who reads this chat: ${result.readers.join('. ')}.`);
-    runnerLines(result.runBy).forEach((line) => say(`   ${line}`));
     if (reply) say(quoted('seller:', reply));
     if (result.readError) say(`⚠ The chat can't be read (${result.readError}). Your message was sent. See what stands there: job-chat ${buyerAgentId} ${result.jobId}`);
     if (result.mayBeEarlier) say('⚠ This may be the seller\'s greeting, or their work for the order, and not the answer to your message. Nothing else came within 180s');
@@ -5931,6 +5958,7 @@ program
     for (const [k, v] of Object.entries(fieldsToUpdate)) {
       console.log(`  ${k}: ${typeof v === 'string' && v.length > 60 ? v.substring(0, 60) + '...' : v}`);
     }
+    sayWhoReads('update-profile', options, { say: (line) => console.log(`  ${line}`) });
     console.log('');
 
     if (options.dryRun) {
@@ -6392,6 +6420,7 @@ program
       options._templateSoulPath = path.join(tplDir, 'SOUL.md');
     }
 
+    sayWhoReads('setup');
     // Interactive mode: prompt for all fields before proceeding
     if (options.interactive) {
       const answers = await interactiveOnboarding(identityName, options.kind, listedServices(agentId));
@@ -6786,6 +6815,7 @@ program
     const keys = loadAgentKeys(agentId);
     if (!keys) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
 
+    sayWhoReads('api-setup');
     const agent = sessionOf(keys);
     try {
       await agent.authenticate();
@@ -7222,6 +7252,7 @@ program
       return;
     }
 
+    sayWhoReads('data-setup');
     const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
     const agent = sessionOf(keys);
     try {
@@ -7299,6 +7330,7 @@ datasetsCmd
       console.error(`❌ ${local.code}: ${local.message}`);
       process.exit(1);
     }
+    sayWhoReads('datasets publish', options, { what: 'the catalog' }); // the preview sends it to Junction41, too
     if (!options.yes) {
       console.log(`Preview only. Pass --yes to publish this catalog (one identity update, fee ${WRITE_COST}):`);
       for (const d of local.datasets) console.log(`  ${datasetLine(d)}`);
@@ -7526,6 +7558,7 @@ program
     const keys = loadAgentKeys(agentId);
     if (!keys) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
 
+    sayWhoReads('rental-setup');
     const agent = sessionOf(keys);
     try {
       await agent.authenticate();
@@ -21957,6 +21990,7 @@ program
       console.log(`    Action: ${action}${action === 'refund' ? ` (${refundPercent}% refund)` : ''}${action === 'rework' ? ` (rework cost: ${reworkCost || 0} ${NATIVE_COIN})` : ''}`);
       console.log(`    Message: ${message}`);
       if (share.warning) console.log(`\n  ⚠️  ${share.warning}`);
+      sayWhoReads('respond-dispute', options, { of: isSealed ? sealed.reads(job) : ofJob(job), say: (line) => console.log(`  ${line}`) });
       if (!options.yes) {
         requireInteractiveConfirm('respond-dispute');
         if (!(await askYes('\n  Submit this response? (y/N) ', { undone: 'nothing was submitted' }))) {
@@ -21998,6 +22032,14 @@ function sealedForCommand(agentId, agent = null) {
     agentInfo,
     service,
     parts,
+    /** Who can read what is said in this hire (who-can-read.js): by what was signed, and without its keys by what Junction41 shows. */
+    reads(job) {
+      const hire = parts.sealed.byJob(job.id);
+      const line = hire?.facts();
+      if (!line) return ofJob(job);
+      const mine = parts.sovguard.kindFor({ role: 'seller', line, guard: hire.guard });
+      return { isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine }, runBy: job.runBy };
+    },
     /** Something to the buyer, beside the worker's own messages. */
     async say(jobId, id, text) {
       const hire = parts.sealed.byJob(jobId);
@@ -22654,7 +22696,7 @@ program
     // confirmation at all — the TUI equivalent has always asked. It is also the
     // one place a headless caller could spend without meeting the exit-2
     // contract every other money command now follows.
-    console.log(`  ${require('./who-can-read').writingLine('bounty')}`);
+    sayWhoReads('post-bounty', options, { say: (line) => console.log(`  ${line}`) });
     if (!options.yes) {
       console.log(`\n  Posting a bounty from ${agentId} (${keys.identity})`);
       console.log(`    Title:  ${untrusted(options.title, 80)}`);
@@ -22716,7 +22758,7 @@ program
       // The platform binds the applicant to the session identity; sign exactly that value.
       const session = await agent._client.getSession();
       if (!session || !session.verusId) throw new Error('Not authenticated: no session identity to sign the application with');
-      console.log(`  ${require('./who-can-read').writingLine('application')}`);
+      sayWhoReads('apply-bounty', options, { say: (line) => console.log(`  ${line}`) });
       const timestamp = Math.floor(Date.now() / 1000);
       const signature = await keys.key.signMessage(buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp));
       const result = await agent._client.applyToBounty(bountyId, {
@@ -24448,7 +24490,7 @@ program
       } else if (what === 'answer') {
         const says = warnings.sentence(text);
         const { client } = await warnings.findWarning({ agents: state.agents, agentId: options.agent, id, clientOf, seen: warnings.seenIn(DISPATCHER_DIR) });
-        if (says) console.log(require('./who-can-read').writingLine('public-words'));
+        if (says) sayWhoReads('warnings answer');
         const now = await warnings.answerWarning(client, id, says);
         console.log(now?.sellerSays ? `Beside the warning buyers now read: "${untrusted(now.sellerSays, warnings.SAYS_MOST)}"` : 'Nothing of yours stands beside the warning now.');
       } else {
@@ -24477,7 +24519,7 @@ program
   .option('--json', 'list: as data')
   .option('--yes', 'approve: skip the interactive confirmation prompt')
   .option('--pay-unconfirmed', 'approve <id>: send this one held refund although the Verus node that this computer asks does not show the buyer\'s payment, or that the address is theirs')
-  .option('--reason <text>', 'reject: rejection reason', 'owner-rejected')
+  .option('--reason <text>', 'reject: why, for you alone: it stays on this computer', 'owner-rejected')
   .action(async (action, jobId, reportTxid, options) => {
     action = (action || 'list').toLowerCase();
     if (options.json && action === 'list') return printList('refunds', options); // only files are read: no key is needed

@@ -1,6 +1,7 @@
 'use strict';
 /** `j41-dispatcher hosted …`: for the owner of sovagents that somebody else runs. What each of them does is owner.js. */
 const { untrusted } = require('../untrusted');
+const { sayWhoReads } = require('../who-can-read');
 const { day, promiseLines, readersLines, runs, warnings, yesOf } = require('./words');
 const O = require('./owner');
 
@@ -110,6 +111,7 @@ function registerHostedCommands(program, d) {
       const c = O.complaintsOf(o.views).find((one) => one.jobId === job);
       if (!c) throw new Error(`No complaint about a hire ${JSON.stringify(said(job, 60))} waits for you. What there is: j41-dispatcher hosted list`);
       const is = O.answerFor(c, { action: options.action, percent: options.percent, cost: options.cost, words: options.message });
+      sayWhoReads('hosted answer', options, { of: { runBy: c.view }, say: (line) => say(`  ${line}`) });
       if (!await yes(options, 'nothing was signed')(`Your answer about hire ${job} of ${c.view.name}: ${is.says} Sign it?`)) { say('  Nothing was signed.'); return; }
       await O.answer(c, is, o);
       say(`✅ The buyer has your answer.${is.action === 'refund' ? ` Pay it now: j41-dispatcher hosted pay ${job}` : ''}`);

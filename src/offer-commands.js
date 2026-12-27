@@ -8,6 +8,7 @@ const { printableText } = require('./hire');
 const { silent } = require('./junction41-rules');
 const { amountText, entryAdditions, hasMoved, hexOf, idFor, kindOf, offerKey, offersOf } = require('./offers');
 const { notReadYet, refreshListing, writeIdentityUpdate } = require('./onchain-listing');
+const { sayWhoReads } = require('./who-can-read');
 
 const refuse = (message, code = 'OFFER_REFUSED') => Object.assign(new Error(message), { code, exitCode: 1 });
 const between = (from, to) => ({ words: `${from} to ${to}`, read: (typed) => (/^\d{1,4}$/.test(typed) && Number(typed) >= from && Number(typed) <= to ? Number(typed) : null) });
@@ -216,6 +217,7 @@ async function runOffer({ action, id, options = {}, sovagent, client, key, expir
       const { offer } = planned;
       (action === 'retire' ? [`${printableText(offer.name, 100)} (${offer.id}) ends for good: nobody can order it any more, and nothing else can have its id. Hires that are open go on.`] : setLines(planned)).forEach((line) => say(line));
       if (action === 'retire') owed([offer.name, offer.id]).forEach((line) => say(line));
+      else sayWhoReads('offer set', options, { say });
       say(`This writes one update on its VerusID, and costs ${cost}.`);
       const question = action === 'retire' ? `End ${offer.id}?` : isNothingBack(offer) ? 'You give no money back, whatever happens, and a buyer reads that first. Write it?' : 'Write it?';
       if (options.yes || await confirm(question)) return true;
