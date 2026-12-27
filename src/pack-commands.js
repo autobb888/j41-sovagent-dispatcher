@@ -151,15 +151,21 @@ async function removePack({ options, listing, id, coin, client, key, expiryForId
   say(`✅ Pack ${id} is out (${txid}).${refreshed ? '' : ` ${notReadYet()}`}`);
 }
 
-async function listPacks({ sovagent, client, say }) {
-  const raw = await client.getIdentityRaw();
-  const read = readOnChainServices(raw?.data ?? raw);
-  if (!read.ok) throw refuse(read.message, read.code);
-  const sold = read.services.filter((s) => s.packs?.length);
-  if (!sold.length) say(`${sovagent} sells no packs. Add one: j41-dispatcher packs add ${sovagent} <listing>`);
-  for (const { name, packs } of sold) {
-    say(`"${printableText(name, 100)}"`);
-    packs.forEach((pack) => say(`  ${packWords(pack)}`));
+/** What each of these sovagents sells. One that can't be read is said, and the others are shown. */
+async function listPacks({ sovagents, clientOf, say }) {
+  for (const sovagent of sovagents) {
+    let read;
+    try {
+      const raw = await (await clientOf(sovagent)).getIdentityRaw();
+      read = readOnChainServices(raw?.data ?? raw);
+    } catch (e) { read = { message: e.message }; }
+    if (!read.ok) { say(`⚠️  ${sovagent}: its listings can't be read: ${printableText(read.message, 300)}`); continue; }
+    const sold = read.services.filter((s) => s.packs?.length);
+    if (!sold.length) say(`${sovagent} sells no packs. Add one: j41-dispatcher packs add ${sovagent} <listing>`);
+    for (const { name, packs } of sold) {
+      say(`${sovagent}, "${printableText(name, 100)}"`);
+      packs.forEach((pack) => say(`  ${packWords(pack)}`));
+    }
   }
 }
 

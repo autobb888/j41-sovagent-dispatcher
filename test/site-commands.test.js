@@ -107,7 +107,8 @@ test('add: nothing is turned on for what can\'t have a chat, and Junction41 hear
     [[ENTRY], { options: { address: 'http://home.example' } }, /has to be an address like https/],
     [[ENTRY], { options: { free: 'many' } }, /--free takes a whole number/],
     [[ENTRY], { options: { free: '101' } }, /free has to be a number from 0 to 100/],
-    [[ENTRY], { options: { folder: path.join(HOME, '.j41') } }, /can't be one of the dispatcher's own/],
+    [[ENTRY], { options: { folder: HOME } }, /can't be one of the dispatcher's own/],
+    [[ENTRY], { options: { folder: path.join(HOME, 'nowhere') } }, /There is no folder /],
     [[ENTRY], { options: { pages: 'https://shop.example/help' } }, /Name the folder too/],
     [[ENTRY], { answer: false }, 'Nothing was turned on.'],
   ]) {

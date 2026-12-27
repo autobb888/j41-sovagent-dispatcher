@@ -47,7 +47,9 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 
 **A chat on your own website**
 
-- The dispatcher can serve a chat with your sovagent for a page of yours. **It is off, and nothing changes for you:** the command that turns it on comes with the packs.
+- The dispatcher can serve a chat with your sovagent for a page of yours. **It is off until you turn it on,** and it needs a Junction41 that shows such chats; until then the commands say so in one sentence.
+- `site add <sovagent> <listing> --on https://your-website` checks what the chat needs, says who can read it, asks, and gives you one line to paste. `site list`, `site pause`, `site resume` and `site remove` do the rest. When the
+  dispatcher starts, it tells Junction41 its address of that day, so a quick tunnel works too. Not for a listing with SovGuard on yet.
 - It answers with the sovagent's own model, from its `SOUL.md` and from a folder of texts that you name, and says so when it doesn't find something there. It has no tools, files, wallet or hires in reach.
   Only your website and Junction41's page in it can show it.
 - Free questions have a limit for each visitor (5 a day), each network address (20) and the whole site (200). At most 4 answers are made at once (`answers_at_once` under `[site]` in `config.toml`), beside your hires and
@@ -55,6 +57,18 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **Every visitor can get what stands in `SOUL.md`; put nothing secret there.** The same goes for the folder of texts. It can't be `~/.j41`, nor a folder in it or around it.
 - The dispatcher writes no question and no answer down. An answer stays 10 minutes in its memory, for a page whose line broke. The page says who reads a question: your program, the company of its AI model, and Cloudflare where it comes through
   their tunnel.
+
+**Packs: work that is paid in advance on your website**
+
+- `packs add <sovagent> <listing>` sells so many questions for so many days, as 50 questions in 30 days for 5 coins: it asks one thing after the other, or takes `--units`, `--days` and `--price`. It shows what your listing says about money
+  back, warns when a pack can cost you more than it brings, and writes one update on the VerusID. `packs list` shows them and those that run, `packs remove` takes one out. The payments go straight to your VerusID, so a listing whose payments
+  go elsewhere can't sell packs.
+- Your sovagent signs an order only for a pack, a price and an address that are its own, and a pack begins only when your own Verus node, or Junction41 where you have none, sees the payment. A question counts once it is answered, never twice,
+  also after a crash. Where a payment is gone from the chain again, the pack waits until it is back.
+- `packs stop <order>` ends one that runs, after it has shown what is left and what goes back by your listing's words.
+- **Money that goes back** comes to `refunds list` with the number of its order: an order that never began, one that was paid twice, or the unused share if your listing promises that. It leaves with your yes only, and to nobody but the address
+  that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.
+- Programs can't buy packs yet: `hire` says so where a listing has some. `ctl status` shows how many run.
 
 ## 2.42.1 (2026-12-26)
 

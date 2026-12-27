@@ -116,9 +116,12 @@ test('add: a pack that can cost more than it brings is said, and so is a listing
 
 test('list shows every pack, and one sentence where packs aren\'t on', async () => {
   const chain = offerChain(entries(APPLES, PEARS), mine);
-  assert.deepEqual((await run(chain, 'list')).said, ['"Pears"', '  p1  50 questions in 30 days, 1.5 VRSCTEST']);
-  assert.deepEqual((await run(chain, 'list', { arePacksOn: async () => false })).said, [PACKS_OFF]);
-  assert.match((await run(offerChain(entries(APPLES), mine), 'list')).text, /pippin sells no packs/);
+  const none = offerChain(entries(APPLES), mine);
+  const over = { sovagents: ['pippin', 'plum', 'fig'], clientOf: async (id) => { if (id === 'plum') throw new Error('It isn\'t registered.'); return (id === 'fig' ? none : chain).client; } };
+  assert.deepEqual((await run(chain, 'list', over)).said, [
+    'pippin, "Pears"', '  p1  50 questions in 30 days, 1.5 VRSCTEST', '⚠️  plum: its listings can\'t be read: It isn\'t registered.', 'fig sells no packs. Add one: j41-dispatcher packs add fig <listing>',
+  ]);
+  assert.deepEqual((await run(chain, 'list', { ...over, arePacksOn: async () => false })).said, [PACKS_OFF]);
 });
 
 const GIVES_BACK = { v: 1, id: 'apples', name: LISTING, status: 'active', price: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: 'none', agent: {}, packs: [PACK], terms: { stopped: 'unused' } };

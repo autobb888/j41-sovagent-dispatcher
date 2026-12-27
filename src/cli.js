@@ -6918,7 +6918,7 @@ program
         const state = buildRefundsState();
         const orders = packOrdersOf(state);
         if (action === 'stop') return await runPacks({ action, code: sovagent, orders, agents: state.agents, coin, options, say, confirm });
-        for (const name of sovagent ? [sovagent] : listRegisteredAgents()) await runPacks({ action, sovagent: name, client: (await open(name)).client, arePacksOn, say });
+        await runPacks({ action, sovagents: sovagent ? [sovagent] : listRegisteredAgents(), clientOf: async (name) => (await open(name)).client, arePacksOn, say });
         const running = runningLines(orders, sovagent);
         if (running.length) say(`Bought and running:\n${running.map((line) => `  ${line}`).join('\n')}`);
         return;
@@ -6962,7 +6962,7 @@ program
       await require('./site-commands').runSite({
         action, id: which, sovagent: which, listing, options, clientOf, config: loadDispatcherConfig(), say: (line) => console.log(line),
         ...(action === 'add' && { client: await clientOf(which), settings: loadAgentConfig(which) }),
-        running: ({ agent, listing: name }) => require('./pack-commands').runningLines(packOrdersOf(buildRefundsState()), agent, name),
+        running: ({ agent, listing: name }) => require('./pack-commands').runningLines(packOrdersOf({ agents: [] }), agent, name) /* only files are read */,
         confirm: (question) => askYes(`\n${question} (y/N) `, { undone: 'nothing was changed' }),
       });
     } catch (e) {

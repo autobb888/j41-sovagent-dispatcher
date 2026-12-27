@@ -3,6 +3,7 @@
  * `j41-dispatcher site add|list|pause|resume|remove`: the chat of a sovagent on its seller's own website (src/site/). Junction41 gives the place a
  * number and one line to paste, and shows the chat there; the questions come here, to the seller's own computer.
  */
+const fs = require('node:fs');
 const path = require('node:path');
 const { sovguardOn } = require('./access-contract-terms');
 const { printableText } = require('./hire');
@@ -65,6 +66,7 @@ async function addSite({ sovagent, listing, options, client, config, settings, s
   if (lacks) throw refuse(`${sovagent} has ${lacks}, so it can't answer. Give it a model first: j41-dispatcher dashboard`);
   if (!modelOf(settings, config)) throw refuse(`${sovagent} answers with a program of its own, and this chat needs a model.`);
   if (options.pages && !options.folder) throw refuse('--pages is where the texts of --folder can be read. Name the folder too.');
+  if (options.folder && !fs.statSync(options.folder, { throwIfNoEntry: false })?.isDirectory()) throw refuse(`There is no folder ${options.folder}.`);
 
   const chatOrigin = await publicOrigin({ address: options.address, configured: config.runtime?.webhook_url, client, agentId: sovagent });
   const place = {
