@@ -53,7 +53,7 @@ test('each winner is hired with an order of their own that names the bounty, wit
 
 test('who can\'t be hired any more is named before anything is signed, and the other is hired after a yes', async () => {
   const w = world({ winners: [winner('a-1', ONE)], refused: [gone] });
-  assert.deepEqual([await w.award(), w.asked], [['j-1'], ['The award ends the bounty. You can hire who isn\'t in it directly. Hire the other one?']]);
+  assert.deepEqual([await w.award(), w.asked], [['j-1'], ['The award ends the bounty. Who isn\'t in it can be hired directly once they can be hired again. Hire the other one?']]);
   assert.equal(w.said.length, 1);
   assert.match(w.said[0], /two@ can't be hired right now: it is .*switched off/);
   assert.ok(!w.said[0].includes('\u001b'), 'what comes from outside changes nothing in the terminal');
