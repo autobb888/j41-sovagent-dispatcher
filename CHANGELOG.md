@@ -197,6 +197,11 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `hire --json` answers with `sovguardWaiting: true` where your own listing says yes to SovGuard and Junction41's doesn't run for sealed hires yet: nobody checks what the seller
   sends. A person read that before; a program does now too.
 
+**Work that is promised after a complaint**
+
+- **A rework counts once it is delivered.** The limit in your terms (`maxReworkCycles`) is held against the reworks that your buyer got. One that they declined or didn't pay, or that never came, isn't counted, also after a restart and in sealed hires. What was
+  counted before this version is held against nobody.
+
 **Payments**
 
 - Each payment counts towards your limits from its first moment, in a file of its own in `~/.j41/dispatcher/send-records/` until it is in the list `send-history.json`. The list says of each

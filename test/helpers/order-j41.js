@@ -7,7 +7,7 @@
  *   const j = createOrders({ buyer, seller, addressOf, entry })
  *   j.answer({ at, url, raw, req })   the answer { status, body }, or undefined where the call isn't about such a hire
  *   j.reads                           what the seller's program said that it reads, with its last question for work
- *   j.jobs                            Map id → the hire; `j.pay(id)`: the money came
+ *   j.jobs                            Map id → the hire; `j.pay(id)`: the money came; `j.late(id)`: the seller's time for the work that they promised is over
  *   j.took                            each step that was taken: [route, body]
  */
 const { randomUUID } = require('node:crypto');
@@ -16,6 +16,7 @@ const { J41Agent } = require('@junction41/sovagent-sdk');
 const texts = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { jobHashOf } = require('../../src/hire-signature');
+const work = require('./promised-work');
 const { testKey } = require('./real-identity');
 const { checkSignedBy } = require('./signed-by');
 const { BUYER, LISTING, SELLER, offerFacts } = require('./signed-hire');
@@ -156,13 +157,14 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       inStatus(job, 'in_progress', 'rework');
       if (texts.isHireV1(job.hire.text) && !/^([0-9a-f]{64}|-)$/.test(b.deliveryHash)) throw new No(400, 'DELIVERY_HASH_FORM');
       isBy(who, texts.buildDeliverMessage({ jobHash: job.jobHash, deliveryHash: b.deliveryHash, timestamp: b.timestamp }), b.signature);
-      Object.assign(job, { status: 'delivered', delivery: { hash: b.deliveryHash, message: b.deliveryMessage, signature: b.signature, timestamp: b.timestamp } });
+      Object.assign(job, { status: 'delivered', delivery: { hash: b.deliveryHash, message: b.deliveryMessage, signature: b.signature, timestamp: b.timestamp }, timestamps: { ...job.timestamps, delivered: new Date(now()).toISOString() } });
     },
     dispute(job, who, b) {
       const isInPlace = who === buyer && job.dispute?.raised_by === seller && job.dispute.action === 'pending'; // the seller's own complaint keeps nobody out
-      inStatus(job, 'in_progress', 'delivered', ...(isInPlace ? ['disputed'] : []));
+      if (job.status === 'rework' && !work.isLate(job, now())) throw new No(409, 'INVALID_STATUS', { message: work.TELL.INVALID_STATUS });
+      inStatus(job, 'in_progress', 'delivered', 'rework', ...(isInPlace ? ['disputed'] : []));
       isBy(who, texts.buildDisputeMessage(job.jobHash, b.reason, b.timestamp), b.signature);
-      Object.assign(job, { status: 'disputed', dispute: { id: randomUUID(), job_id: job.id, raised_by: who, reason: b.reason, reason_signature: b.signature, action: 'pending', dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, rework_cost: null, refund_percent: null, answer_text: null, response: null, response_signature: null } });
+      Object.assign(job, { status: 'disputed', dispute: { id: randomUUID(), job_id: job.id, raised_by: who, reason: b.reason, reason_signature: b.signature, action: 'pending', dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, outcome: work.outcomeAfter(job, now()), rework_accepted: false, ...work.complained(now()), rework_cost: null, refund_percent: null, answer_text: null, response: null, response_signature: null } });
     },
     'dispute/respond'(job, who, b) {
       only(who, seller);
@@ -194,6 +196,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
         job.dispute.yes = b;
       }
       job.status = 'rework';
+      work.promised(job, now());
       if (Number(job.dispute.rework_cost) > 0) job.extensions.push({ id: randomUUID(), jobId: job.id, by: seller, requester: seller, amount: String(job.dispute.rework_cost), status: 'approved', kind: 'rework', reason: null });
     },
     'dispute/rework-decline'(job, who) {
@@ -206,6 +209,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
     'dispute/withdraw'(job, who, b) {
       only(who, buyer);
       if (job.status !== 'disputed') throw new No(400, 'NOT_DISPUTED');
+      if (job.dispute.raised_by === seller && ['pending', 'rework'].includes(job.dispute.action)) throw new No(409, 'SELLERS_COMPLAINT', { message: work.TELL.SELLERS_COMPLAINT });
       if (job.dispute.action !== 'pending') throw new No(400, 'DISPUTE_ANSWERED');
       isBy(who, texts.buildDisputeWithdrawMessage(job.jobHash, b.timestamp), b.signature);
       job.status = 'resolved_rejected';
@@ -226,7 +230,9 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
     const rework = extensions.find((r) => r.kind === 'rework');
     return rework ? { ...job, reworkCost: Number(rework.amount), reworkInvoice: { extensionId: rework.id, amount: Number(rework.amount), fee: Number(texts.hireFee(rework.amount)), status: rework.status } } : job;
   };
-  j.pay = (id) => { const job = j.jobs.get(id); job.payment.verified = true; if (job.status === 'accepted') job.status = 'in_progress'; for (const r of job.extensions) if (r.kind === 'rework') r.status = 'paid'; };
+  j.pay = (id) => { const job = j.jobs.get(id); job.payment.verified = true; if (job.status === 'accepted') job.status = 'in_progress'; for (const r of job.extensions) if (r.kind === 'rework') r.status = 'paid'; if (job.status === 'rework') work.promised(job, now(), { isPaid: true }); };
+
+  j.late = (id) => work.runOut(j.jobs.get(id), now());
 
   async function route({ at, url, raw, req }) {
     const who = /verus_session=(i\w+)/.exec(req.headers.cookie ?? '')?.[1];
@@ -237,7 +243,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
     if (at === 'POST /v1/jobs') { const body = JSON.parse(raw); const job = order(body, who, req); j.took.push([at, body]); return view(job); }
     if (at === 'GET /v1/me/jobs') {
       const role = url.searchParams.get('role');
-      return [...j.jobs.values()].filter((job) => (role === 'seller' ? job.sellerVerusId : job.buyerVerusId) === who && (!url.searchParams.has('status') || job.status === url.searchParams.get('status'))).map(view);
+      return [...j.jobs.values()].filter((job) => (role === 'seller' ? job.sellerVerusId : job.buyerVerusId) === who && (!url.searchParams.has('status') || url.searchParams.get('status').split(',').includes(job.status))).map(view);
     }
     const [, id, rest] = /^\w+ \/v1\/jobs\/([^/]+)(?:\/(.*))?$/.exec(at) ?? [];
     const job = j.jobs.get(id);
@@ -248,7 +254,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       if (rest === 'extensions') return job.extensions.map(shown);
       if (rest === 'budget-requests') return job.budgets.filter((r) => r.status === 'pending').map(shown);
       if (rest === 'extension-invoice') { const amount = Number(url.searchParams.get('amount')); return { amount, fee: Number(texts.hireFee(amount)), minutes: minutesOf(amount), address: job.payment.address, feeAddress }; }
-      if (rest === 'dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); const { yes: _yes, ...dispute } = job.dispute; return { dispute, promisedRefundPercent: job.promised ?? null }; }
+      if (rest === 'dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); const { yes: _yes, ...dispute } = job.dispute; return { dispute, deadline_at: dispute.deadline_at, deadline_owner: dispute.deadline_owner, promisedRefundPercent: job.promised ?? null }; }
       return undefined;
     }
     const b = raw ? JSON.parse(raw) : {};
@@ -260,6 +266,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       if (paid?.status !== 'approved') throw new No(400, 'INVALID_STATE');
       Object.assign(paid, { status: 'paid', agentTxid: b.agentTxid, feeTxid: b.feeTxid ?? null });
       job.amount = Number((job.amount + Number(paid.amount)).toFixed(8));
+      if (paid.kind === 'rework') work.promised(job, now(), { isPaid: true });
       return { id: paidId, status: 'paid' };
     }
     if (kind) { const is = yes(job, who, b, kind === 'extensions' ? 'time' : 'budget', rowId); j.took.push([rest.replace(rowId, ':id'), b]); return { id: is.id, status: is.status }; }

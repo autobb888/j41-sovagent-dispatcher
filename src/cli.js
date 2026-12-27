@@ -51,6 +51,7 @@ const { saleStandsAt, openSaleLines } = require('./dataset-sales');
 const { acceptText, isNewHire, readOrder } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
 const { reviewUntil, reviewLine } = require('./review-window');
+const { deliveredOf, noteOffer, offeredOf, readReworks } = require('./rework-cycles');
 const { APP } = require('./app-id');
 const { markOf, marked: withMark, markOrNotSaid, runnerLines, warningFields, warningsAt } = require('./warning-mark');
 const { createNotices } = require('./seller-notices');
@@ -12739,46 +12740,8 @@ async function queueDisputedJobForRespawn(state, jobId, opts = {}) {
 }
 
 
-// ── Rework cycle accounting (durable, seller-side) ───────────────────────────
-//
-// `maxReworkCycles` was enforced only by a counter inside the worker container,
-// which resets to zero whenever that worker is replaced — and a dispute can now
-// outlive its worker, so respawns between cycles are normal. Round 8 did not hit
-// that (the worker survived), but the limit was unenforceable by construction.
-//
-// The seller counting its OWN rework offers is durable across restarts and worker
-// deaths, and it is the number that actually matters: what we have promised.
+/** The reworks of each hire, as its seller counts them (rework-cycles.js). */
 const REWORK_CYCLES_PATH = path.join(DISPATCHER_DIR, 'rework-cycles.json');
-
-function readReworkCycles(file = REWORK_CYCLES_PATH) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return (parsed && typeof parsed === 'object') ? parsed : {};
-  } catch {
-    return {}; // absent is normal; corrupt must not block a dispute response
-  }
-}
-
-function reworkCyclesFor(jobId, store = readReworkCycles()) {
-  const n = store[jobId];
-  return Number.isInteger(n) && n >= 0 ? n : 0;
-}
-
-function bumpReworkCycle(jobId, file = REWORK_CYCLES_PATH) {
-  try {
-    const store = readReworkCycles(file);
-    store[jobId] = reworkCyclesFor(jobId, store) + 1;
-    const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file); // atomic — a torn count must not reset the limit
-    return store[jobId];
-  } catch (e) {
-    // Never fail a dispute response because bookkeeping failed; log loudly instead,
-    // because an uncounted cycle is how the limit silently stops being enforced.
-    console.error(`  ⚠️  Could not record rework cycle for ${jobId.substring(0, 8)}: ${e.message}`);
-    return null;
-  }
-}
 
 /** Read the agent's on-chain dispute policy via its live session. Null if absent. */
 async function readDisputePolicyFor(agent, agentId) {
@@ -13280,6 +13243,9 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
     for (const job of jobs) {
       summary.checked++;
       if (job.sealed) continue;                    // it has a worker of its own (sealed-hires/)
+      const before = attempts.get(job.id);
+      const priorAttempts = before?.status === job.status ? before.times : 0;
+      if (before && !priorAttempts) attempts.delete(job.id); // it moved on, also with a worker of its own: work that is promised a second time gets its workers too
       if (state.active.has(job.id)) continue;      // a live worker already owns it
       if (state.queue.some(j => j.id === job.id)) continue;
       if (rq.has(state.reactivationQueue, job.id)) continue; // already waiting for capacity
@@ -13303,8 +13269,6 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       // Give up loudly on a job we cannot make progress on, rather than respawning
       // a container for it every poll cycle forever.
       // One that moved on since isn't stuck: the rework after a dispute of days gets its workers too.
-      const before = attempts.get(job.id);
-      const priorAttempts = before?.status === job.status ? before.times : 0;
       if (priorAttempts >= MAX_RECONCILE_ATTEMPTS_PER_JOB) {
         summary.stuck++;
         if (priorAttempts === MAX_RECONCILE_ATTEMPTS_PER_JOB) {
@@ -17029,7 +16993,7 @@ async function reworkMayBegin(state, agentInfo, job, client = null) {
   try {
     client ??= (await getAgentSession(state, agentInfo)).client;
     const [row = null] = (await client.getExtensions(job.id)).filter(isReworkExtension).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    return await onTopMayBegin(state, agentInfo, job, partOf('rework', row, { price, no: reworkCyclesFor(job.id) }));
+    return await onTopMayBegin(state, agentInfo, job, partOf('rework', row, { price, no: offeredOf(readReworks(REWORK_CYCLES_PATH), job.id) }));
   } catch (e) {
     console.warn(`[Payment] ${job.id}: whether its rework is paid couldn't be looked up (${untrusted(e.message, 160)}). It is asked again with the next poll.`);
     return false;
@@ -21865,8 +21829,9 @@ program
           const pol = await readDisputePolicyFor(agent, agentId);
           const max = pol && Number.isInteger(pol.maxReworkCycles) ? pol.maxReworkCycles : null;
           if (max !== null) {
-            const priorReworks = reworkCyclesFor(jobId);
-            if (priorReworks >= max) {
+            const done = deliveredOf(readReworks(REWORK_CYCLES_PATH), jobId, job);
+            const came = `${done} ${done === 1 ? 'has' : 'have'} been delivered`;
+            if (done >= max) {
               // TELL THE BUYER. The worker has an over-limit announcement too, but it
               // only runs on `dispute.rework_accepted` — and this guard prevents the
               // offer, so the buyer can never accept and that IPC never arrives. The
@@ -21877,10 +21842,10 @@ program
               // dispatcher is what has to say so.
               try {
                 const words = `I'm not able to take another rework on this job — my published dispute policy allows ${max}, ` +
-                  `and I have offered ${priorReworks} already. ` +
+                  `and ${came}. ` +
                   'The operator has been notified and will respond to this dispute directly; ' +
                   'you do not need to wait for another delivery.';
-                if (isSealed) await sealed.say(jobId, `no-more-rework-${priorReworks}`, words);
+                if (isSealed) await sealed.say(jobId, `no-more-rework-${done}`, words);
                 else {
                   await agent.connectChat();
                   agent.joinJobChat(jobId);
@@ -21890,8 +21855,8 @@ program
               } catch (e) {
                 console.error(`  ⚠️  Could not tell the buyer in chat (${e.message}) — they will see only the dispute notice.`);
               }
-              console.error(`\n❌ Refusing: this agent's dispute policy allows ${max} rework cycle(s), and ${priorReworks} ` +
-                'have been offered already. One that the buyer declined counts too.');
+              console.error(`\n❌ Refusing: this agent's dispute policy allows ${max} rework${max === 1 ? '' : 's'}, and ${came}. ` +
+                'One that the buyer declined, or that never came, isn\'t counted.');
               console.error('   The worker WILL decline this rework, and the job would dead-end with a');
               console.error('   seller-owned deadline — auto-defaulting the agent for honouring its own policy.');
               console.error(`   Escalate instead:  j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action refund --refund-percent <n> --message "..."`);
@@ -21932,8 +21897,8 @@ program
         });
 
       if (action === 'rework') {
-        const n = bumpReworkCycle(jobId);
-        if (n !== null) console.log(`  ↻ rework cycle ${n} recorded for this job`);
+        const n = noteOffer(REWORK_CYCLES_PATH, jobId, job);
+        if (n !== null) console.log(`  ↻ rework ${n} that was offered for this job. It counts once it is delivered`);
       }
       console.log('✅ Dispute response submitted:');
       console.log(JSON.stringify(result, null, 2));
@@ -24690,7 +24655,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.
