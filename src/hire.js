@@ -293,7 +293,7 @@ function listingRowFromService(s) {
     takesSealedHires: typeof s.takesSealedHires === 'boolean' ? s.takesSealedHires : null, // Junction41's word: `hire` asks the chain
     packs: Array.isArray(s.packs) ? s.packs : [], // sold on the websites in `soldOn`, and only there
     soldOn: Array.isArray(s.soldOn) ? s.soldOn : [],
-    warning: s.warning ?? null, // Junction41's, about its seller
+    warning: s.warning, // Junction41's, about its seller; undefined where it doesn't say
   };
 }
 
@@ -373,7 +373,7 @@ function listingRowFromDataset(d) {
     currency: datasetCurrency(d),
     unit: 'row',
     name: d.title || null,
-    warning: d.warning ?? null,
+    warning: d.warning,
   };
 }
 

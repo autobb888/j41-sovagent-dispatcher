@@ -52,7 +52,7 @@ const { acceptText, isNewHire, readOrder } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
-const { markOf, marked: withMark, runnerLines, warningsAt } = require('./warning-mark');
+const { markOf, marked: withMark, markOrNotSaid, runnerLines, warningFields, warningsAt } = require('./warning-mark');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
 const { createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
@@ -3374,8 +3374,9 @@ program
       }
       // Say what is being accepted. This command is how an operator accepts a hire the
       // automatic price gate is holding, so it shows the listed price and the gate's answer.
-      const buyerMark = markOf(await accountWarnings().one(fullJob.buyerVerusId));
-      if (buyerMark) console.log(`   The buyer: ${buyerMark}`);
+      const noted = await accountWarnings().one(fullJob.buyerVerusId);
+      const buyerMark = markOrNotSaid(noted, 'buyer');
+      if (buyerMark) console.log(`   ${noted ? 'The buyer: ' : ''}${buyerMark}`);
       for (const line of await acceptJobPriceLines({ job: fullJob, client: agent.client, agentInfo: who })) {
         console.log(line);
       }
@@ -5563,7 +5564,7 @@ program
       console.log(JSON.stringify({
         ok: !review || !!review.ok || !!review.skipped,
         seller,
-        warning: listing?.warning ?? null,
+        ...warningFields(listing?.warning),
         model: chat.model,
         body,
         sessionId,
@@ -5699,7 +5700,7 @@ program
       const { ok, ...chat } = await readBuyerJobChat({ client: agent.client, keys, jobId });
       if (!ok) fail(chat.code, chat.message, at);
       const warning = await accountWarnings().one(chat.seller);
-      if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat, warning });
+      if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat, ...warningFields(warning) });
       if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
       say(`Who reads this chat: ${chat.readers.join('. ')}.`);
       runnerLines(chat.runBy).forEach((line) => say(line));
@@ -5760,7 +5761,7 @@ program
         ok: !review || !!review.ok || !!review.skipped,
         code: 'JOB_CHAT',
         jobId: result.jobId,
-        warning,
+        ...warningFields(warning),
         sent: result.sent,
         ...(result.alreadySent && { alreadySent: true }),
         readers: result.readers,

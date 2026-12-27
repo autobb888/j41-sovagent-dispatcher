@@ -104,7 +104,7 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
       { jobId: jobNo(34), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_NOT_THERE', part: { id: 'e', what: 'more', price: '0.5' }, reason: 'the node doesn\'t show it' }],
     disputes: async () => ({ items: [{ jobId: jobNo(40), agentId: 'agent-1', until: '2026-12-26T18:00:00.000Z' }], notAsked: [{ what: 'the disputes of agent-2', why: 'it is away' }] }),
   };
-  const { items, notAsked } = await createLists({ dir: f.dir, running, now: () => NOW }).attention();
+  const { items, notAsked } = await createLists({ dir: f.dir, running, warnings: { add: async (rows) => rows.map((r) => ({ ...r, warning: null })) }, now: () => NOW }).attention();
   assert.deepEqual(notAsked, [{ what: 'the disputes of agent-2', why: 'it is away' }]);
   const abouts = items.map((i) => i.about);
   assert.deepEqual(abouts.slice(-4), ['dispute', 'purchase', 'fee_wallet', 'hire'], JSON.stringify(items.map((i) => [i.key, i.until, i.since])));

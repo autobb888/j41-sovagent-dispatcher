@@ -5,7 +5,7 @@
  */
 const { NEEDS, SAYS } = require('@junction41/sovagent-sdk/sovskills');
 const { untrusted, untrustedLines } = require('../untrusted');
-const { markOf } = require('../warning-mark');
+const { markOf, NOT_SAID } = require('../warning-mark');
 
 const RED = '\x1b[31m';
 const RESET = '\x1b[0m';
@@ -60,8 +60,11 @@ function orderLines(order, texts, isTerminal) {
   ];
 }
 
-/** What Junction41 notes about the seller, with what the seller says to it. */
-const warningLines = (warning, isTerminal) => (warning ?? []).filter((w) => markOf([w])).flatMap((w) => [red(`  ${markOf([w])}`, isTerminal), ...(w.sellerSays ? [`    The seller says: ${name(w.sellerSays, 500)}`] : [])]);
+/** What Junction41 notes about the seller, with what the seller says to it, or that it didn't say (undefined). */
+function warningLines(warning, isTerminal) {
+  if (warning === undefined) return [`  ${NOT_SAID}`];
+  return (warning ?? []).filter((w) => markOf([w])).flatMap((w) => [red(`  ${markOf([w])}`, isTerminal), ...(w.sellerSays ? [`    The seller says: ${name(w.sellerSays, 500)}`] : [])]);
+}
 
 /** What a seller and Junction41 say of a skill, before anybody has it. `needsBefore`: of the edition that is here. */
 function pageLines(page, needsBefore = null) {

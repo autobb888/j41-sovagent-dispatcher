@@ -79,7 +79,7 @@ async function addSkill({ dir, what, to, edition, network, client, checkIdentity
   }
 
   const results = await askResults({ dir, client, about, checkIdentity, network });
-  for (const line of linesFor({ about, warning: await warnings?.one(about.seller) ?? null, pack, before, results, target, isTerminal })) say(line);
+  for (const line of linesFor({ about, warning: await warnings?.one(about.seller), pack, before, results, target, isTerminal })) say(line);
   const refused = { ok: true, code: 'NOT_ADDED', message: NOTHING, ...answer };
   for (const order of pack.orders) {
     for (const line of W.orderLines(order, open.texts, isTerminal)) say(line);
