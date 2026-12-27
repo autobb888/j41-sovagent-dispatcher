@@ -4133,12 +4133,19 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
       if (delivery.code) throw require('./sealed-hires/look-at').heldError(delivery);
     } else if (!options.withoutKeys) await sealedStep(sealed, options, null, 'accept');
   }
+  // A rental: can the buyer reach its machine? Junction41 names it only as long as the hire isn't completed, and here the buyer can still say no.
+  // Whether it is a rental says its access (404: it is none), and not job.serviceType or job.kind, which the SDK's Job doesn't have.
+  const honesty = already || sealed ? null : await leftoverCompleteHonesty((id) => agent.client.getRentalAccess(id), job.id);
+  const warning = honesty?.warning ?? null;
+  if (warning) {
+    say(`⚠️  ${warning === 'COMPLETE_LAN_ONLY' ? 'The machine of this rental has an address that only works at home with its seller' : 'The machine of this rental doesn\'t answer from here'}. `
+      + `If you couldn't use it, don't confirm: j41-dispatcher dispute ${buyerAgentId} ${job.id}`);
+  }
   if (!already && !options.yes) {
     const ok = await askYes(`Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`
       + `${isShieldedHire(job) ? '' : ' Its record is then written to your identity on the chain, for a network fee.'} (y/N) `);
     if (!ok) { console.log('Cancelled.'); process.exit(0); }
   }
-  let warning = null;
   let doneStatus = job.status;
   if (!already) {
     const complete = () => agent.completeJob(job.id).catch(async (e) => {
@@ -4148,14 +4155,6 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
     });
     const done = !sealed ? await complete() : sealed.hire ? await sealed.commands.accept(sealed.hire) : await sealed.commands.withoutKeys('accept', job.id);
     doneStatus = (done && done.status) || 'completed';
-    // Observe rental the way the buyer can: try getRentalAccess. ssh.host →
-    // honesty (LAN leftover must not print the success checkmark). 404 / no host
-    // → labour. Do not gate on job.serviceType / job.kind — SDK Job has serviceId.
-    const honesty = sealed ? null : await leftoverCompleteHonesty(
-      (id) => agent.client.getRentalAccess(id),
-      job.id,
-    );
-    warning = honesty && honesty.warning;
   }
   let finished = job;
   if (!already) {

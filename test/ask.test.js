@@ -273,6 +273,24 @@ test('--json: one object on stdout, whatever Junction41 refuses', async (t) => {
   assert.deepEqual([plain.code, plain.last], [1, `❌ POST /v1/jobs/${JOB}/complete`]);
 });
 
+test('`complete` of a rental: that its machine can\'t be reached is said before the question, while Junction41 still names the machine', async (t) => {
+  const { s, run, writes } = await setUp(t);
+  /** As Junction41 answers: a machine is named as long as the hire runs, and 409 once it is completed. */
+  s.answers = ({ at, send }) => {
+    if (at === `POST /v1/jobs/${JOB}/complete`) { s.job = { status: 'completed' }; send(200, { data: { id: JOB, status: 'completed' } }); return true; }
+    if (at !== `GET /v1/jobs/${JOB}/rental-access`) return false;
+    if (s.job.status === 'delivered') send(200, { data: { ssh: { host: '192.168.1.50', port: 2222 } } });
+    else send(409, { error: { code: 'INVALID_STATUS', message: `Rental access is closed in status: ${s.job.status}` } });
+    return true;
+  };
+  s.job = { status: 'delivered' };
+  const asked = await run(['complete', 'agent-1', JOB], { terminal: true, typed: 'n\n' });
+  assert.match(asked.stdout, /at home[^]*j41-dispatcher dispute agent-1 [^]*Confirm that job /);
+  assert.deepEqual(writes().filter((at) => at.endsWith('/complete')), []);
+  const { stdout } = await run(['complete', 'agent-1', JOB, '--yes', '--json'], { env: { J41_BUYER_INBOX_TIMEOUT_MS: '0' } });
+  assert.equal(JSON.parse(stdout).warning, 'COMPLETE_LAN_ONLY', stdout);
+});
+
 test('the terminal closes at the question for a rating: no review, and `complete` still gets to its end', async (t) => {
   const { s, run } = await setUp(t);
   s.job = { status: 'completed' };
