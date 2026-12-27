@@ -212,6 +212,7 @@ const MESSAGE_POLL_MS = 8000; // poll interval for getChatMessages fallback
 const OVERLAP_MS = 60000; // overlap window: re-query the last 60s so late-appearing messages are re-included
 
 const J41_NETWORK = process.env.J41_NETWORK || 'verustest';
+const NATIVE_COIN = J41_NETWORK === 'verus' ? 'VRSC' : 'VRSCTEST';
 const KEYS_FILE = process.env.J41_KEYS_FILE || '/app/keys.json';
 const SOUL_FILE = process.env.J41_SOUL_FILE || '/app/SOUL.md';
 const JOB_DIR = process.env.J41_JOB_DIR || '/app/job';
@@ -1694,17 +1695,17 @@ async function askForExtension(job, agent, executor, usage, budget) {
       type: 'extension_needed',
       jobId: job.id,
       amount: pricing.amountVrsc,
-      currency: job.currency || 'VRSC',
+      currency: job.currency || NATIVE_COIN,
       reason,
       estimatedTokens: additionalTokens,
     });
-    console.log(`[BUDGET] Extension requested via host: ${pricing.amountVrsc} VRSC for ~${additionalTokens} tokens`);
+    console.log(`[BUDGET] Extension requested via host: ${pricing.amountVrsc} ${NATIVE_COIN} for ~${additionalTokens} tokens`);
   } else {
     // Docker mode — call the platform directly
     try {
       // The same rail as in local mode: this one keeps the number of tokens, and they come once it is paid. Signed where the hire has signed steps.
       await agent.requestMore(job.id, { what: 'time', amount: pricing.amountVrsc, reason, estimatedTokens: additionalTokens });
-      console.log(`[BUDGET] Extension requested: ${pricing.amountVrsc} VRSC for ~${additionalTokens} tokens`);
+      console.log(`[BUDGET] Extension requested: ${pricing.amountVrsc} ${NATIVE_COIN} for ~${additionalTokens} tokens`);
     } catch (e) {
       console.warn(`[BUDGET] Extension request failed: ${e.message}`);
       executor._extensionRequested = false; // the budget timer asks again
@@ -1824,7 +1825,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       log.info('Token budget used up — waiting for the buyer', { jobId: job.id, waitMin: BUDGET_EXTENSION_WAIT_MS / 60000 });
       agent.note?.('BUDGET_USED');
       Promise.resolve().then(() => agent.sendChatMessage(job.id, 'This hire has used up its token budget, so I pause here. I asked you for an '
-        + `extension of ${executor._extensionAmount} ${job.currency || 'VRSC'}. Once it is approved and paid, I go on where we are. If you refuse it, or if `
+        + `extension of ${executor._extensionAmount} ${job.currency || NATIVE_COIN}. Once it is approved and paid, I go on where we are. If you refuse it, or if `
         + `nobody answers within ${Math.round(BUDGET_EXTENSION_WAIT_MS / 60000)} minutes, I deliver the work so far. The pause costs nothing.`)).catch(() => {});
     },
     onGiveUp: (why) => {

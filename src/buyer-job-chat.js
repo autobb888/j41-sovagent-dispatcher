@@ -6,7 +6,7 @@
  * Backend verifies J41-CHAT from POST { content, signature, timestamp }.
  * SDK 2.16.1 sendChatMessage omits timestamp — wrap via client.request.
  */
-const crypto = require('crypto');
+const { buildChatMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { buyerOwnsJob } = require('./hire-pay');
 const { mayHaveArrived } = require('./post-outcome');
 const { promisedOf } = require('./promised-work');
@@ -21,13 +21,8 @@ const PAGE = 100;
 /** It takes a signed line for ten minutes. */
 const LINE_IS_GOOD_S = 540;
 
-function contentSha256(content) {
-  return crypto.createHash('sha256').update(String(content), 'utf8').digest('hex');
-}
-
 function buildJobChatMessage({ jobHash, timestamp, content } = {}) {
-  const ts = Number(timestamp);
-  return `J41-CHAT|Job:${jobHash}|Ts:${ts}|${contentSha256(content)}`;
+  return buildChatMessage(jobHash, String(content), Number(timestamp));
 }
 
 function isTerminalJobStatus(status) {

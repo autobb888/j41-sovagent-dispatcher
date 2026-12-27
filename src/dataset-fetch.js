@@ -1,6 +1,7 @@
 'use strict';
 
 const { assertSignature } = require('@junction41/sovagent-sdk/dist/index.js');
+const { buildDataOpenMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { datasetDoorOrigin, fetchHonouringRetryAfter } = require('./dataset-quote');
 
 /** Where the rows of a `default` dataset are. Data of a catalog is opened by dataset-sale-open.js. */
@@ -27,7 +28,7 @@ async function openDataset({ origin, jobId, keys, key, fetchImpl } = {}) {
   }
   const buyer = String(keys.identity).endsWith('@') ? keys.identity : `${keys.identity}@`;
   const timestamp = Math.floor(Date.now() / 1000);
-  const message = `J41-DATA-OPEN|Job:${jobId}|Ts:${timestamp}|Buyer:${buyer}`;
+  const message = buildDataOpenMessage({ jobId, timestamp, buyer });
   const signature = await key.signMessage(message);
   assertSignature(signature, 'POST /j41/datasets/open');
   let res;

@@ -125,7 +125,7 @@ function selectRefundableDisputes(jobs, disputeByJobId) {
 function buildDisputeRefundEntry(job, dispute, agentInfoId, target, nowIso, unanswered = 100) {
   dispute = unwrapDispute(dispute);
   const amount = Number(job.amount) || 0;
-  const currency = job.currency || 'VRSCTEST';
+  const currency = job.currency || null; // whoever shows it says the chain's own coin then
   const failing = Object.entries(target.checks || {}).filter(([, v]) => v === false).map(([k]) => k);
   const sellerAgreed = dispute && dispute.action === 'refund';
   // Honour the agreed percentage. Only the unanswered path has one of its own.

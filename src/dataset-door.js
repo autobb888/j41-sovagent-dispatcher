@@ -28,8 +28,12 @@ const { catalogRecords, sayUnreadable, publishedCopy, readEdition } = require('.
 const { createQuestionCounts } = require('./dataset-question-count');
 const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
+const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
+const { identitySigned, keysOfAnswer } = require('@junction41/sovagent-sdk/dist/signing/identity-signed.js');
+const { buildDataOpenMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { keysAnswerNames, pickDatasetService } = require('./hire');
 const { classifyJobPayment, watchUnpaid } = require('./payment-signal');
+const { networkCurrency } = require('./wallet');
 
 function windowExpiresMs(job) {
   const raw = job && job.reviewWindowExpiresAt;
@@ -65,10 +69,10 @@ function termsFromJob(job) {
  * or null for a job hired before it was recorded. A paid job is served at it, so a price change after the hire never makes it
  * short. A price in another currency than the job's isn't the job's: an older Junction41 recorded the listing's first one.
  */
-function hiredPrice(job) {
+function hiredPrice(job, network) {
   const t = job && job.datasetTerms;
   if (!t || typeof t !== 'object' || t.unitPrice == null || t.unitPrice === '') return null;
-  return t.unitCurrency && !sameCurrency(t.unitCurrency, job.currency || 'VRSC') ? null : String(t.unitPrice);
+  return t.unitCurrency && !sameCurrency(t.unitCurrency, job.currency || networkCurrency(network)) ? null : String(t.unitPrice);
 }
 
 function idKey(value) {
@@ -341,12 +345,12 @@ function unitPriceByAgent({ dataAgents, listedPrice }) {
 }
 
 /**
- * identityAddresses for the door (fix round 1, security): an identity's primary R-addresses, read through Junction41's
- * public GET /v1/identity/:idOrName/keys (the SDK's getIdentityKeys, which verifies the platform signature when one is
- * pinned and requires it on mainnet) by a data agent's client. null when there is no answer to read.
+ * identityKeys for the door: the keys of an identity as the SDK's identitySigned takes them, read through Junction41's public
+ * GET /v1/identity/:idOrName/keys (getIdentityKeys, which verifies the platform signature when one is pinned and requires it on mainnet)
+ * by a data agent's client. null when there is no answer to read.
  */
-function primaryAddressesVia({ dataAgents, clientOf }) {
-  return async function identityAddresses(idOrName) {
+function identityKeysVia({ dataAgents, clientOf }) {
+  return async function identityKeys(idOrName) {
     const agent = (dataAgents() || [])[0];
     if (!agent) return null;
     const client = await clientOf(agent);
@@ -354,11 +358,21 @@ function primaryAddressesVia({ dataAgents, clientOf }) {
     const keys = await client.getIdentityKeys(idOrName);
     // Final fix wave (M-7 (1)): the answer must be about the identity asked (by i-address, or by name).
     if (!keys || !Array.isArray(keys.primaryAddresses) || !keysAnswerNames(keys, idOrName)) return null;
-    return keys.primaryAddresses.filter((a) => typeof a === 'string' && a);
+    return keysOfAnswer({ ...keys, primaryAddresses: keys.primaryAddresses.filter((a) => typeof a === 'string' && a) }, idOrName, Math.floor(Date.now() / 1000));
   };
 }
 
-// A buyer's primary addresses are kept this long (Junction41's keys route caches them for as long).
+/** The last second in which an open as programs up to 2.42 send it is taken. null: the day isn't set yet. */
+const OLD_OPEN_UNTIL = null;
+
+/** Has the identity with these keys signed the open? `address`: the key that signed, as programs up to 2.42 say it. */
+function openSignedBy(keys, { text, signature, address, now, network }) {
+  const { ok, why } = identitySigned({ identity: { iaddress: keys.iaddress, keys }, text, signatures: signature, form: 'step', at: { now }, network });
+  if (ok || why !== 'TOO_FEW_KEYS') return ok;
+  return (OLD_OPEN_UNTIL === null || now <= OLD_OPEN_UNTIL) && keys.primaryAddresses.includes(address);
+}
+
+// A buyer's keys are kept this long (Junction41's keys route caches them for as long).
 const BUYER_KEYS_TTL_MS = 60_000;
 const BUYER_KEYS_MAX = 1024;
 
@@ -384,7 +398,7 @@ const OPEN_PER_BUYER_PER_MINUTE = 10;
 const JOB_READS_PER_MINUTE = 10;
 
 function createOrchardDoor({
-  getJob, secret, verifyMessage, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityAddresses, now = Date.now,
+  getJob, secret, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityKeys, network, now = Date.now,
   // 2B Task 3: the dispatcher makes ONE gate and gives it to the door and to every data contract's handler (cli.js
   // datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
   // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
@@ -513,17 +527,17 @@ function createOrchardDoor({
   const fileCache = new Map();
   const buyerKeys = createLru(BUYER_KEYS_MAX);
 
-  /** The buyer identity's primary R-addresses: kept a minute; a failed lookup is null and not kept (fail closed). */
-  async function buyerPrimaries(buyerId) {
+  /** The keys of the buyer identity: kept a minute; a failed lookup is null and not kept (fail closed). */
+  async function keysOfBuyer(buyerId) {
     const key = String(buyerId || '');
-    if (!key || typeof identityAddresses !== 'function') return null;
+    if (!key || typeof identityKeys !== 'function') return null;
     const kept = buyerKeys.get(key);
-    if (kept && now() - kept.at < BUYER_KEYS_TTL_MS) return kept.addresses;
-    let addresses;
-    try { addresses = await identityAddresses(key); } catch { return null; }
-    if (!Array.isArray(addresses)) return null;
-    buyerKeys.set(key, { at: now(), addresses });
-    return addresses;
+    if (kept && now() - kept.at < BUYER_KEYS_TTL_MS) return kept.keys;
+    let keys;
+    try { keys = await identityKeys(key); } catch { return null; }
+    if (!keys) return null;
+    buyerKeys.set(key, { at: now(), keys });
+    return keys;
   }
   const quoteCounts = countCache;
   const quoteMisses = createMissLimit({ now });
@@ -609,21 +623,23 @@ function createOrchardDoor({
       return openLimit.take(clientIp);
     },
     async openGrant({ jobId, timestamp, signature, address, buyer, iAddress } = {}) {
-      if (!jobId || !signature || !address || !buyer) return { error: 'DATA_OPEN_FIELDS' };
+      if (!jobId || !signature || !buyer) return { error: 'DATA_OPEN_FIELDS' };
       // I-2: the signed Ts is within five minutes of this door's clock, before the signature or the job is looked at.
       const ts = typeof timestamp === 'number' ? timestamp : (typeof timestamp === 'string' && /^\d{1,12}$/.test(timestamp) ? Number(timestamp) : NaN);
       if (!Number.isSafeInteger(ts) || Math.abs(Math.floor(now() / 1000) - ts) > OPEN_TS_SKEW_S) {
         return { error: 'DATA_OPEN_STALE', message: 'The open\'s Ts is more than five minutes from the seller\'s clock. Check the clock and open again.' };
       }
-      const message = `J41-DATA-OPEN|Job:${jobId}|Ts:${timestamp}|Buyer:${buyer}`;
-      if (typeof verifyMessage !== 'function' || !verifyMessage(message, address, signature)) {
-        return { error: 'DATA_OPEN_SIGNATURE' };
-      }
-      // I-2 residual: the key must be a primary address of the buyer the open CLAIMS (its keys read through Junction41
-      // and kept a minute; the answer must name that identity) before any job is read, so a self-made key reads no
+      const text = buildDataOpenMessage({ jobId, timestamp, buyer });
+      // Who names an address signed with that one key. A signature for the whole identity comes without one.
+      if (typeof signature !== 'string' || (address && !verifyVerusMessage(text, address, signature))) return { error: 'DATA_OPEN_SIGNATURE' };
+      // I-2 residual: the signature must be that of the buyer the open CLAIMS (its keys read through Junction41 and kept
+      // a minute; the answer must name that identity) before any job is read, so a self-made key reads no
       // job. Then that buyer identity may open OPEN_PER_BUYER_PER_MINUTE times a minute (a refused key spends none).
-      const claimed = await buyerPrimaries(buyer);
-      if (!claimed || !claimed.includes(address)) return { error: 'DATA_OPEN_SIGNER' };
+      const isSignedBy = async (who) => {
+        const keys = await keysOfBuyer(who);
+        return keys !== null && openSignedBy(keys, { text, signature, address, now: Math.floor(now() / 1000), network });
+      };
+      if (!await isSignedBy(buyer)) return { error: 'DATA_OPEN_SIGNER' };
       const perBuyer = openBuyerLimit.take(idKey(buyer));
       if (!perBuyer.ok) {
         return { error: 'DATA_OPEN_RATE_LIMITED', retryAfter: perBuyer.retryAfter, message: `Too many opens for this buyer identity. Try again in ${perBuyer.retryAfter} s.` };
@@ -631,11 +647,10 @@ function createOrchardDoor({
       const paid = await paidJob(jobId);
       if (paid && paid.error) return paid;
       if (!paid || !buyerMatches(paid.job, buyer, iAddress)) return { error: 'DATA_NOT_PAID' };
-      // Fix round 1 (security): a signature over the buyer's NAME proves nothing by itself; the key that made it must
-      // be a primary address of the job's buyer, as the chain says (read through Junction41, never the request). The
+      // Fix round 1 (security): a signature over the buyer's NAME proves nothing by itself; it must be that of the
+      // job's buyer, as the chain says (read through Junction41, never the request). The
       // claimed buyer may match the job only through the iAddress the request names, so the job's buyer is checked too.
-      const primaries = await buyerPrimaries(paid.job.buyerVerusId);
-      if (!primaries || !primaries.includes(address)) return { error: 'DATA_OPEN_SIGNER' };
+      if (!await isSignedBy(paid.job.buyerVerusId)) return { error: 'DATA_OPEN_SIGNER' };
       const token = mintDatasetToken({
         buyer: paid.job.buyerVerusId,
         jobId,
@@ -666,7 +681,7 @@ function createOrchardDoor({
       }
       // The price is the one the job was hired at (M-8), else read now (it may ask Junction41); the count and the page
       // then hold one slot of the scan gate.
-      const price = hiredPrice(paid.job) ?? await unitPriceNow({ job: paid.job });
+      const price = hiredPrice(paid.job, network) ?? await unitPriceNow({ job: paid.job });
       return gated(async () => {
         const counted = await matchCount(paid.terms.normalized);
         if (counted && counted.error) return counted;
@@ -790,7 +805,7 @@ module.exports = {
   createOrchardDoor,
   listedUnitPrice,
   unitPriceByAgent,
-  primaryAddressesVia,
+  identityKeysVia,
   createScanGate,
   createCountCache,
   createPickCache,

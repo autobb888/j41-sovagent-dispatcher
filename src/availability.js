@@ -26,6 +26,7 @@
  */
 
 const fs = require('fs');
+const { buildStatusMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const path = require('path');
 
 const VALUES = { on: 'active', off: 'inactive' };
@@ -103,9 +104,7 @@ function parseAvailabilityValue(v) {
  * The message J41 builds, field by field in this order. Used only to check the server's message before signing it;
  * never sent.
  */
-function expectedStatusMessage({ agent, status, timestamp, nonce }) {
-  return `J41-STATUS|Agent:${agent}|Status:${status}|Ts:${timestamp}|Nonce:${nonce}`;
-}
+const expectedStatusMessage = buildStatusMessage;
 
 function bareName(s) {
   return String(s || '').trim().toLowerCase().replace(/@$/, '');

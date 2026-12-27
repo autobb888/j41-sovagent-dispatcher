@@ -4423,7 +4423,7 @@ async function main() {
             } finally { agent.stop(); }
             const row = buildEarningsRow({
               agentId: a.id, identity: a.identity, balance: bal,
-              jobs: (result && result.data) || [], utxoRes,
+              jobs: (result && result.data) || [], utxoRes, network: loadCfg().platform.network,
             });
             console.log(`  ${row.agentId.padEnd(10)} ${(row.identity || '').padEnd(30)} Balance: ${row.balanceText.padEnd(20)} Jobs: ${row.completedCount} (${row.earnedText} earned)  ${row.tankText}`);
           } catch(e) {

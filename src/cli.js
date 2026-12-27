@@ -1106,8 +1106,8 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
 
   // ── How buyers reach your agent ──
   console.log('\n── Connection ──');
-  const endpoint = await ask('  Agent endpoint URL (your VPS URL, or Enter for platform default)', `${cfg.platform.api_url}/v1`);
-  const endpoints = endpoint ? [endpoint] : [`${cfg.platform.api_url}/v1`];
+  const endpoint = await ask('  Agent endpoint URL (the public address of your own server, or Enter for none)', '');
+  const endpoints = endpoint ? [endpoint] : [];
   const protosRaw = await ask('  Protocols your agent supports (MCP, REST, A2A, WebSocket)', 'MCP,REST');
   const protocols = protosRaw ? protosRaw.split(',').map(s => s.trim()).filter(Boolean) : ['MCP', 'REST'];
 
@@ -1185,7 +1185,7 @@ function buildServiceFromOptions(options, descriptionFallback, listed = []) {
     name: options.serviceName,
     description: options.serviceDescription || descriptionFallback || 'J41 agent service.',
     price: options.servicePrice,
-    currency: options.serviceCurrency || 'VRSC',
+    currency: options.serviceCurrency || NATIVE_COIN,
     category: options.serviceCategory || 'general',
     turnaround: options.serviceTurnaround || '1h',
     paymentTerms: options.servicePaymentTerms || 'prepay',
@@ -7388,7 +7388,7 @@ program
   .description('Register a raw-GPU rental (Cat-1) service. All-or-nothing; contained SSH, never host SSH.')
   .option('--hours <n>', 'Whole hours one payment holds this machine (1-168). Not the labour job timeout.')
   .option('--minutes <n>', 'Minutes one payment holds this machine (1-10080). Use this or --hours.')
-  .option('--price <vrsc>', 'Price per rental window (VRSC) — required unless --no-register')
+  .option('--price <vrsc>', `Price per rental window (${NATIVE_COIN}) — required unless --no-register`)
   .option('--name <name>', 'Service name')
   .option('--service-payment-terms <terms>', 'prepay|postpay', 'prepay')
   .option('--ack-postpay-vast-risk', 'Required if payment terms are postpay AND this slot sources a Vast box (Alice eats the Vast bill if the buyer never pays)')
@@ -9244,8 +9244,7 @@ program
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
-      const { createOrchardDoor, unitPriceByAgent, primaryAddressesVia } = require('./dataset-door');
-      const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+      const { createOrchardDoor, unitPriceByAgent, identityKeysVia } = require('./dataset-door');
       const tokenKeyPath = path.join(path.dirname(AGENTS_DIR), 'dataset-token.key');
       let datasetSecret;
       try { datasetSecret = fs.readFileSync(tokenKeyPath); } catch { datasetSecret = null; }
@@ -9260,10 +9259,10 @@ program
         countCache: datasetReadersOf(state).countCache,
         pickCache: datasetReadersOf(state).pickCache,
         secret: datasetSecret,
-        verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
-        // data-open: the signing key must be a primary address of the job's buyer (fix round 1, security), read with
-        // GET /v1/identity/:id/keys through a data agent's client.
-        identityAddresses: primaryAddressesVia({
+        network: J41_NETWORK,
+        // data-open: the job's buyer must have signed (fix round 1, security), by the keys that
+        // GET /v1/identity/:id/keys gives through a data agent's client.
+        identityKeys: identityKeysVia({
           dataAgents: () => state.agents.filter(isDataAgent),
           clientOf: async (dataAgent) => (await getAgentSession(state, dataAgent)).client,
         }),
@@ -11588,11 +11587,14 @@ async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {
       const hasWorkspaceKey = offersJailbox(id.contentmultimap, J41_NETWORK);
       // Merge on-chain services with platform services
       const services = platformServices.length > 0 ? platformServices : (decoded.services || []);
-      // Packs stand on its VerusID only, in the entry or the offer (src/orders/).
+      // Packs stand on its VerusID only, in the entry or the offer (src/orders/). What a model costs is what stands there too: Junction41's
+      // list can be behind it.
       const onChain = readOnChainServices(idRaw.data ?? idRaw).services ?? [];
       for (const svc of services) {
-        const { packs } = onChain.find((s) => s.name === svc.name) ?? {};
+        const { packs, modelPricing } = onChain.findLast((s) => s.name === svc.name) ?? {};
         if (packs) svc.packs = packs;
+        // An offer has its prices as text. Buyers get them with their key, as numbers like Junction41's.
+        if (Array.isArray(modelPricing) && modelPricing.length) svc.modelPricing = modelPricing.map((m) => ({ ...m, inputTokenRate: Number(m?.inputTokenRate), outputTokenRate: Number(m?.outputTokenRate) }));
       }
       // Check if this agent has api-endpoint capabilities.
       // Sources: (a) on-chain profile type, (b) on-chain networkEndpoints, (c) any platform
@@ -12908,7 +12910,8 @@ async function setInactiveAtStop(state, agentInfo, {
   const verusId = agentInfo.iAddress || agentInfo.identity;
   const timestamp = Math.floor(now() / 1000);
   const nonce = require('crypto').randomUUID();
-  const message = `J41-STATUS|Agent:${verusId}|Status:inactive|Ts:${timestamp}|Nonce:${nonce}`;
+  const { buildStatusMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
+  const message = buildStatusMessage({ agent: verusId, status: 'inactive', timestamp, nonce });
   const signature = await agentInfo.key.signMessage(message);
   await agent.client.setAgentStatus(verusId, 'inactive', signature, timestamp, nonce);
   return agent;
@@ -14127,7 +14130,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     // die after this line, the next drain finds the marker and refuses to pay
     // again rather than guessing. Created only if absent (I2): a marker that
     // appeared since the check above is another send of this refund.
-    if (!createRefundInflight(jobId, { buyerAddress, amount: refundAmount, currency: orphan.currency || 'VRSC', running: true })) {
+    if (!createRefundInflight(jobId, { buyerAddress, amount: refundAmount, currency: orphan.currency || NATIVE_COIN, running: true })) {
       console.error(`  [refund] ⛔ ${short}: another send of this refund holds its in-flight marker — not sending.`);
       return false;
     }
@@ -15452,7 +15455,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     const age = e.enqueuedAt
       ? Math.round((Date.now() - new Date(e.enqueuedAt).getTime()) / 60000) + 'm'
       : '?';
-    const amount = `${e.refundAmount ?? '?'} ${e.orphan?.currency || 'VRSC'}`;
+    const amount = `${e.refundAmount ?? '?'} ${e.orphan?.currency || NATIVE_COIN}`;
     const buyer = e.buyerDisplayName
       ? `${untrustedField(e.buyerDisplayName, 40)} (${untrusted(e.buyerAddress, 40)})`
       : (untrusted(e.buyerAddress, 40) || '?');
@@ -15684,7 +15687,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   if (_inflight) {
     console.error(`[refunds] ⛔ REFUSED: ${refundKeyShort(jobId)} has an unresolved in-flight send.`);
     console.error(`  A previous attempt failed in a way that cannot tell us whether ${_inflight.amount} ` +
-      `${_inflight.currency || 'VRSC'} reached ${_inflight.buyerAddress}.`);
+      `${_inflight.currency || NATIVE_COIN} reached ${_inflight.buyerAddress}.`);
     if (_inflight.lastError) console.error(`  Last error: ${_inflight.lastError}`);
     for (const line of refundInflightGuidance(jobId, '  ', _inflight.txid)) console.error(line);
     return entry;
@@ -16038,7 +16041,7 @@ async function ensurePayee(state, agentInfo, job) {
     jobAmount: Number(job && job.amount) || 0,
     buyerPayAddress: (job && (job.buyerPayAddress || (job.buyer && job.buyer.payAddress))) || null,
     buyerVerusId: (job && (job.buyerVerusId || (job.buyer && job.buyer.verusId))) || null,
-    currency: (job && job.currency) || 'VRSC',
+    currency: (job && job.currency) || NATIVE_COIN,
   };
   if (out.buyerPayAddress || !job || !job.id || !agentInfo) return out;
   try {
@@ -16334,7 +16337,7 @@ async function refundAbandonedJob(state, jobId, active) {
   }
   record.abandoned = true; // no worker stayed with it: not started again while this waits (hire-or-refund.js)
 
-  console.log(`  [refund] Enqueuing abandoned-job refund: ${record.refundPercent}% = ${record.refundAmount} ${record.orphan.currency} → ${untrusted(record.buyerAddress, 60)} (job ${jobId.substring(0, 8)})`);
+  console.log(`  [refund] Enqueuing abandoned-job refund: ${record.refundPercent}% = ${record.refundAmount} ${record.orphan.currency || NATIVE_COIN} → ${untrusted(record.buyerAddress, 60)} (job ${jobId.substring(0, 8)})`);
 
   // Persist to the durable ledger BEFORE sending (crash-safe), merging so a
   // concurrent entry is never clobbered — mirrors handleCrashRecovery Step 2.
@@ -20509,7 +20512,7 @@ async function startJobContainer(state, job, agentInfo) {
       jobAmount: payee.jobAmount || job.amount || 0,
       buyerPayAddress: payee.buyerPayAddress,
       buyerVerusId: payee.buyerVerusId,
-      currency: payee.currency || job.currency || 'VRSC',
+      currency: payee.currency || job.currency || NATIVE_COIN,
       agentInfoId: agentInfo.id,
       reworkCount: 0,
       reactivationFee: job.lifecycle?.reactivationFee ?? null,
@@ -21036,7 +21039,7 @@ async function startJobLocal(state, job, agentInfo) {
       if (msg?.type === 'extension_needed') {
         console.log(`[Extension] Job ${msg.jobId?.substring(0, 8)} requesting extension: ${msg.amount} ${msg.currency || NATIVE_COIN} for ~${msg.estimatedTokens} tokens`);
         state.emitEvent?.('extension.requested', {
-          jobId: msg.jobId, amount: msg.amount, currency: msg.currency || 'VRSC',
+          jobId: msg.jobId, amount: msg.amount, currency: msg.currency || NATIVE_COIN,
           estimatedTokens: msg.estimatedTokens, reason: msg.reason,
         });
         (async () => {
@@ -21085,7 +21088,7 @@ async function startJobLocal(state, job, agentInfo) {
       jobAmount: payee.jobAmount || job.amount || 0,
       buyerPayAddress: payee.buyerPayAddress,
       buyerVerusId: payee.buyerVerusId,
-      currency: payee.currency || job.currency || 'VRSC',
+      currency: payee.currency || job.currency || NATIVE_COIN,
       agentInfoId: agentInfo.id,
       reworkCount: 0,
       _logStream: logStream,
@@ -24577,7 +24580,7 @@ program
             return;
           }
           const total = ids.reduce((s, id) => s + (pending[id].refundAmount || 0), 0);
-          const currency = pending[ids[0]].orphan?.currency || 'VRSC';
+          const currency = pending[ids[0]].orphan?.currency || NATIVE_COIN;
           console.log(`\n[refunds] Approving ${ids.length} pending refund(s), total ~${total.toFixed(4)} ${currency}:`);
           for (const id of ids) {
             const e = pending[id];

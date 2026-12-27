@@ -18,6 +18,7 @@ const http = require('http');
 const { canonicalize } = require('json-canonicalize');
 const { startWebhookServer, setOrchardDoor } = require('../src/webhook-server');
 const { createOrchardDoor } = require('../src/dataset-door');
+const { keysOf, openAs } = require('./helpers/data-open');
 const { catalogPathFor } = require('../src/data-setup');
 const { buildLocalCatalog } = require('../src/datasets-cli');
 
@@ -128,10 +129,8 @@ function request(port, p, { method = 'GET', headers = {}, body } = {}) {
 
 // The open's Ts must be within five minutes of the door's clock (final fix wave, I-2).
 const nowTs = () => Math.floor(Date.now() / 1000);
-const OPEN_SIG = (jobId, ts = nowTs()) => `ok:J41-DATA-OPEN|Job:${jobId}|Ts:${ts}|Buyer:${BUYER}:Rbuyer`;
 async function open(port, jobId) {
-  const ts = nowTs();
-  const r = await request(port, '/j41/datasets/open', { method: 'POST', body: { jobId, timestamp: ts, signature: OPEN_SIG(jobId, ts), address: 'Rbuyer', buyer: BUYER } });
+  const r = await request(port, '/j41/datasets/open', { method: 'POST', body: openAs(BUYER, 'Rbuyer', jobId) });
   assert.equal(r.status, 200, `open ${jobId}: ${r.text}`);
   return r.json.token;
 }
@@ -156,16 +155,15 @@ async function fixture(jobs, opts = {}) {
     scanGate: opts.scanGate,
     countCache: opts.countCache,
     secret: SECRET,
-    verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
     getJob: async (jobId) => {
       getJobCalls.push(jobId);
       return jobs[jobId] || null;
     },
     sellers: () => [{ iAddress: IA, agentDir: a.dir }, { iAddress: IB, agentDir: b.dir }],
-    identityAddresses: async (id) => {
+    identityKeys: async (id) => {
       keysCalls.push(id);
       const known = opts.buyerKeys || { [BUYER]: ['Rbuyer'] };
-      return Object.prototype.hasOwnProperty.call(known, id) ? known[id] : [];
+      return keysOf(id, Object.prototype.hasOwnProperty.call(known, id) ? known[id] : []);
     },
     ...(opts.now ? { now: opts.now } : {}),
   });
@@ -362,7 +360,7 @@ test('POST /j41/datasets/open: a signature from a key that is not the buyer\'s i
     const ts = nowTs();
     const forged = await request(port, '/j41/datasets/open', {
       method: 'POST',
-      body: { jobId: 'job-o', timestamp: ts, signature: `ok:J41-DATA-OPEN|Job:job-o|Ts:${ts}|Buyer:${BUYER}:Rattacker`, address: 'Rattacker', buyer: BUYER },
+      body: openAs(BUYER, 'Rattacker', 'job-o', ts),
     });
     assert.equal(forged.status, 403);
     assert.equal(forged.json.error, 'DATA_OPEN_SIGNER');
@@ -536,10 +534,8 @@ test('I-1(a): a paid job is read from Junction41 once in 30 s, however many open
 
 const { JOB_MISS_TTL_MS, OPEN_PER_MINUTE, OPEN_TS_SKEW_S, DATA_OPEN_BODY_LIMIT } = require('../src/dataset-door');
 
-/** A signed open body for jobId at ts (seconds), by Rbuyer unless another address is named. */
-const openBody = (jobId, ts = nowTs(), address = 'Rbuyer') => ({
-  jobId, timestamp: ts, signature: `ok:J41-DATA-OPEN|Job:${jobId}|Ts:${ts}|Buyer:${BUYER}:${address}`, address, buyer: BUYER,
-});
+/** A signed open body for jobId at ts (seconds), by Rbuyer unless another key is named. */
+const openBody = (jobId, ts = nowTs(), by = 'Rbuyer') => openAs(BUYER, by, jobId, ts);
 
 test('I-2: an open whose Ts is more than five minutes from the door\'s clock is refused before the signature or the job', async () => {
   assert.equal(OPEN_TS_SKEW_S, 300);
@@ -635,10 +631,6 @@ test('I-2: POST /j41/datasets/open — 30 a minute per client before any work (4
 const { OPEN_PER_BUYER_PER_MINUTE, JOB_READS_PER_MINUTE } = require('../src/dataset-door');
 const BUYER2 = 'pippinbuyer.agentplatform@';
 const KEYS2 = { [BUYER]: ['Rbuyer'], [BUYER2]: ['Rbuyer2'] };
-/** An open of jobId, claiming buyer, signed by address (the test verifier accepts ok:<message>:<address>). */
-const openAs = (buyer, address, jobId, ts = nowTs()) => ({
-  jobId, timestamp: ts, signature: `ok:J41-DATA-OPEN|Job:${jobId}|Ts:${ts}|Buyer:${buyer}:${address}`, address, buyer,
-});
 
 test('I-2 residual: 30 opens a minute with made-up job ids from one self-made key read no job; the buyer still opens', async () => {
   let clock = Date.now();

@@ -7,6 +7,8 @@
 const path = require('path');
 const { parseListingKind, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
 const { httpUrlString } = require('./buyer-browse');
+const { loadDispatcherConfig } = require('./config-loader');
+const { networkCurrency } = require('./wallet');
 const { MEDIA_TYPES, STANDARD_FIELDS } = require('@junction41/sovagent-sdk/sovdata');
 const { descriptionHasEphemeralUrl, blockedDataHost, refuseDataListingDescriptions } = require('./listing-description');
 
@@ -58,7 +60,7 @@ function priceInOneForm(amount) {
 function readPrice(d, key) {
   const price = d[key];
   if (price === undefined) return {};
-  const refuse = (what) => ({ refusal: datasetsRefusal(`"${d.id}".${what}, for example {"currency": "VRSC", "amount": "0.0001"}.`) });
+  const refuse = (what) => ({ refusal: datasetsRefusal(`"${d.id}".${what}, for example {"currency": "${networkCurrency(loadDispatcherConfig().platform.network)}", "amount": "0.0001"}.`) });
   if (!price || typeof price !== 'object' || typeof price.currency !== 'string' || !price.currency) return refuse(`${key} needs a currency and an amount`);
   if (typeof price.amount !== 'string' && typeof price.amount !== 'number') return refuse(`${key}.amount must be a decimal`);
   return { price: { currency: price.currency, amount: priceInOneForm(price.amount) } };
