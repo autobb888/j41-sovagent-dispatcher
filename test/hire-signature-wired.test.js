@@ -225,6 +225,9 @@ for (const [name, hear] of Object.entries(ways)) {
       w.now += 10 * 60_000 + 1;
       await ways['the poll'](w);
       assert.deepEqual([w.asked, w.held().paid, w.started().length], [2, true, 0]);
+      w.now += 10 * 60_000 + 1;
+      await ways['the poll'](w);
+      assert.equal(w.asked, 3);
       assert.equal(w.events.filter((e) => e.type === 'job.held').length, 2, 'once, and once more as it was paid');
       w.takesIt();
       w.now += 10 * 60_000 + 1;
@@ -246,8 +249,16 @@ for (const [name, hear] of Object.entries(ways)) {
     w.now += 10 * 60_000 + 1;
     await ways['the poll'](w);
     assert.deepEqual([w.asked, w.held(), w.started().length, w.state.pendingPayment.has(w.id)], [1, undefined, 0, false], w.said.join('\n'));
+    assert.equal(w.events.some((e) => e.type === 'job.held'), false, 'the seller hears of nothing to do');
   });
 }
+
+test('a yes that Junction41 has already isn\'t a no: the hire is taken, and waits for its payment', async (t) => {
+  const w = refusing(t, { isWhole: true }, no(409, 'ALREADY_ACCEPTED', 'Job is already accepted'));
+  await ways['the poll'](w);
+  await ways['the poll'](w);
+  assert.deepEqual([w.asked, w.held(), w.state.pendingPayment.get(w.id)?.accepted], [1, undefined, true], w.said.join('\n'));
+});
 
 test('an order that Junction41 doesn\'t have any more isn\'t held either; one that it can\'t show now is', async (t) => {
   for (const [error, code] of [[no(404, 'NOT_FOUND', 'Job not found'), undefined], [no(503, 'BUSY', 'Later'), 'INVALID_TIMESTAMP']]) {
