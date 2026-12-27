@@ -89,8 +89,8 @@ for (const first of Object.keys(ways)) {
     await later(1);
     await Promise.all([taking, ways['a webhook'](w)]);
     assert.equal(w.accepted.length, 1, w.said.join('\n'));
-    // Where it is written down: an award starts at once, the others wait for the payment.
-    assert.deepEqual([w.state.seen.has(JOB), w.state.pendingPayment.get(JOB)?.accepted], first === 'an award' ? [true, undefined] : [false, true]);
+    // It waits for its payment, and whatever says that it is paid may start it.
+    assert.deepEqual([w.state.seen.has(JOB), w.state.pendingPayment.get(JOB)?.accepted], [false, true]);
   });
 }
 

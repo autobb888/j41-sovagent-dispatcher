@@ -37,6 +37,15 @@ test('a whole order for the listing as it is now is taken, whether its buyer sig
   }
 });
 
+test('the order of a bounty\'s winner names the bounty, and is taken like any other: with the price of the bounty, and the listing that the sovagent applied with', async (t) => {
+  const w = world(t);
+  const job = newJob({ buyer, bountyId: 'bounty-1', words: '[Bounty] A poem\n\nTen lines about the sea.', order: { bountyHash: 'ab'.repeat(32), amount: '5' } });
+  assert.deepEqual([await w.accept(job), await w.start({ ...job, status: 'accepted' })], [OK, OK]);
+  assert.equal(acceptText(job, 1765929700), buildHireAcceptV1({ ref: hireRef(job.hire.text), ts: 1765929700 }));
+  // Less than the listing asks isn't taken, as in every hire.
+  assert.equal(await codeOf(w.accept(newJob({ buyer, id: 'job-2', bountyId: 'bounty-1', order: { bountyHash: 'ab'.repeat(32), amount: '1' } }))), 'HIRE_ORDER_PRICE');
+});
+
 test('what Junction41 shows beside the order is what the order says, or nothing is taken', async (t) => {
   const w = world(t);
   const job = newJob({ buyer });
@@ -50,11 +59,12 @@ test('what Junction41 shows beside the order is what the order says, or nothing 
     fee: newJob({ buyer, order: { fee: '0.01' } }),
     'terms of the data': newJob({ buyer, order: { saleTermsHash: 'ab'.repeat(32) } }),
     bounty: newJob({ buyer, order: { bountyHash: 'ab'.repeat(32) } }),
+    'bounty ': { ...job, bountyId: 'bounty-1' },
     'job hash': { ...job, jobHash: 'ab'.repeat(32) },
   };
   for (const [name, its] of Object.entries(wrong)) {
     const is = await w.accept(its);
-    assert.deepEqual([is.code, /\((.*)\)/.exec(is.message)?.[1]], ['HIRE_NOT_AS_SIGNED', name]);
+    assert.deepEqual([is.code, /\((.*)\)/.exec(is.message)?.[1]], ['HIRE_NOT_AS_SIGNED', name.trim()]);
     if (name !== 'amount') assert.equal((await w.start(its)).code, 'HIRE_NOT_AS_SIGNED', `${name} at a start`);
   }
   assert.equal(w.shop.asked, 0, 'and nobody is asked about it');

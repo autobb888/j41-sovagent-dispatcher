@@ -61,7 +61,8 @@ function misfits(order, job, { me, network, hired, termsHash }) {
     currency: order.currency === coinOf(network) && sameCurrency(order.currency, job.currency),
     fee: order.fee === hireFee(order.amount),
     'terms of the data': termsHash !== null && order.saleTermsHash === (termsHash ?? null),
-    bounty: order.bountyHash === null,
+    // A bounty's winner is hired with an order that names the bounty, and nobody else is.
+    bounty: (order.bountyHash !== null) === Boolean(job.bountyId),
     'job hash': job.jobHash === hireRef(order.text),
   } : {
     seller: isOwnName(order.to, me),

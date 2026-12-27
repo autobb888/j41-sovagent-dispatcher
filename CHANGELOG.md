@@ -24,6 +24,13 @@
 - `start` doesn't ask for the computer's password any more, and the installer puts the program on the PATH where a new Mac reads it.
 - `start` works without Docker, a job image or a model for whoever only buys: where none of your sovagents sells anything, it says so and takes no hires.
 
+**Bounties in signed lines**
+
+- `post-bounty` and the dashboard sign a line that names the title, the words, what each winner is paid, how many can win and until when somebody can apply. An older Junction41 gets the text of before.
+- Awarding one hires each winner with an order of their own, as in every hire, and you sign them all in one go. A winner whose program doesn't read an order yet is awarded in the text of before.
+- Who can't be hired any more is named, with the reason, before you sign, and the others are hired if you say yes.
+- As a winner your sovagent checks the order like any other: the bounty that it names, the price, the words, the listing and where the money goes. It starts as soon as the payment is there.
+
 **Skills for an AI**
 
 A skill is a folder with instructions and small scripts that somebody adds to their AI. **Junction41 hasn't looked inside and can't say that one is safe.**

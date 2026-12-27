@@ -527,8 +527,8 @@ the other held ones, and `job.held` goes out with one of these codes:
 | `SEALED_ONLY` | `[seal] only = true`, and Junction41 could read this hire. |
 | `HIRE_LINE_NOT_NOTED` | `taken-lines/` can't be read or written. It is tried again with every poll. |
 
-The job of a bounty has no such line, so nothing of this is checked. Whether a job comes from a bounty is what Junction41 says of it. It is
-accepted as before, and the log says that this wasn't checked.
+The job of a bounty has such a line too, and it names the bounty: all of this is checked. Only one that was awarded in the form of before has none. It is
+accepted, and the log says that this wasn't checked.
 
 **Then it looks at the payment itself,** on the Verus node of `[chain]`, before anything begins for a paid hire, sealed or not: that node shows the payment that Junction41 names, it pays
 this sovagent what the hire costs, the buyer made it after the order, and it paid for nothing else. How many blocks it waits for is what Junction41 waits for too: none below 2 coins, 1 up to 10,
