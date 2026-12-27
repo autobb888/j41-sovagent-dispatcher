@@ -20,7 +20,7 @@ const ME = prim.Identity.fromJson(realIdentityData({}, mine).identity).getIdenti
 const me = () => ({ key: keyOf({ ...mine, iAddress: ME }), id: ME });
 
 /** Junction41 for one account here: what it answers, and what it was asked and given. */
-function world({ chain = movedChain([REVIEW], mine, { height: HEIGHT }), links = {}, effect = {}, keys = {}, inbox = [], page } = {}) {
+function world({ chain = movedChain([REVIEW], mine, { height: HEIGHT }), links = {}, effect = {}, keys = {}, inbox = [], page, noted = null } = {}) {
   const { key, id } = me();
   const w = { chain, offered: [], done: [], said: [], asked: [], key, id };
   const main = effect.main ?? { id, name: 'mine@' };
@@ -36,6 +36,7 @@ function world({ chain = movedChain([REVIEW], mine, { height: HEIGHT }), links =
     getInbox: async (status, limit, type) => { assert.deepEqual([status, type], ['pending', 'brand_link']); return { data: inbox }; },
     acceptInboxItem: async (...a) => { w.done.push(a); return { data: { success: true } }; },
     getBrand: async () => page,
+    getWarnings: async (accounts) => { if (!noted) throw new Error('WARNINGS_NOT_THERE'); return accounts.filter((a) => noted[a]).map((account) => ({ account, warning: noted[account] })); },
   });
   w.run = async (action, other, over = {}) => {
     w.said.length = 0; w.asked.length = 0; w.wrong = null;
@@ -170,6 +171,26 @@ test('show: the VerusID stands beside the name that a brand gives itself, with i
   const bare = await world({ page: { data: { ...page.data, profile: null, numbers: null, checked: null, state: 'part_of_another' }, nextCursor: null } }).run('show', 'theirs@');
   assert.match(bare.text, /^theirs@ \(iC6b[^]*belongs to another brand itself[^]*Not counted yet/);
   assert.ok(!/checked|looked at/i.test(bare.text));
+});
+
+test('show and links: every account has its mark after its name, and where one isn\'t known that is said', async () => {
+  const [OTHER, FORMER] = ['iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq'];
+  const its = (text) => [{ kind: 'stopped', times: 1, last: '2026-12-20T00:00:00.000Z', text }];
+  const page = (warning) => ({ data: { id: THEIRS, name: 'theirs@', state: 'active', profile: null, since: null, memberCount: 1, members: [{ id: OTHER, name: 'x@', from: '2026-12-02T00:00:00Z', ...(warning !== undefined && { warning }) }],
+    formerMembers: [{ id: FORMER, name: 'gone@', from: '2026-11-02T00:00:00Z', until: '2026-12-02T00:00:00Z' }] }, nextCursor: null });
+  const NOT_KNOWN = /Junction41 didn't say of each of these accounts/;
+  const noted = { [THEIRS]: its('The brand.'), [FORMER]: its('Who left.') };
+  const shown = (await world({ page: page(its('The member.')), noted }).run('show', 'theirs@')).text;
+  for (const line of [/^theirs@ \(iC6b\w+\) {2}\[!\] Warning: The brand\.$/m, /^ {2}x@ \(iP7b\w+\) {2}since 2026-12-02 {2}\[!\] Warning: The member\.$/m, /^ {2}gone@ .* {2}\[!\] Warning: Who left\.$/m]) assert.match(shown, line);
+  assert.doesNotMatch(shown, NOT_KNOWN);
+  assert.doesNotMatch((await world({ page: page(null), noted: {} }).run('show', 'theirs@')).text, /Warning|didn't say/);
+  assert.match((await world({ page: page(null) }).run('show', 'theirs@')).text, NOT_KNOWN);
+
+  const state = { state: 'counting', since: '2026-12-02T00:00:00Z', endsAtBlock: null, waitsFor: null, countsFromBlock: 40 };
+  const links = { brand: { id: THEIRS, name: 'theirs@', ...state }, members: [{ id: OTHER, name: 'x@', ...state }, { id: FORMER, name: 'y@', ...state }], open: { offersByYou: [{ id: 'o', member: FORMER, name: 'y@', createdAt: '', expiresAt: '2026-12-27' }] } };
+  const linked = (await world({ links, noted }).run('links')).text;
+  assert.deepEqual(linked.split('\n').map((l) => [l.replace(/ .*/, ''), /\[!\] Warning: (.*)/.exec(l)?.[1] ?? null]), [['Belongs', 'The brand.'], ['Belong', null], ['', null], ['', 'Who left.'], ['Waits', 'Who left.']]);
+  assert.match((await world({ links }).run('links')).text, NOT_KNOWN);
 });
 
 test('links: the brand it belongs to, who belongs to its own, and the offers that wait, each with its command', async () => {

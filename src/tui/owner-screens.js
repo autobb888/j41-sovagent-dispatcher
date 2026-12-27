@@ -41,7 +41,8 @@ function errorScreen(title, data) {
 
 /** @param {{approvals?: object[], error?: string}} data */
 function renderApprovals(data) {
-  const { purchaseLines, withWarnings } = require('../harness-approvals');
+  const { purchaseLines, reviewLines, withWarnings } = require('../harness-approvals');
+  const noted = new Map(Object.entries(data?.warnings ?? {}));
   if (data && data.error) return errorScreen('Approvals', data);
   const q = (data && data.approvals) || [];
   const seller = (id) => marked(`seller ${u(id)}`, data.warnings?.[id]);
@@ -62,8 +63,8 @@ function renderApprovals(data) {
     } else if (e.type === 'pause') {
       lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  ${about(e.seller && e.seller.id)}`);
       lines.push(`    ${DIM}resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${(e.choices || []).map((c) => u(c)).join('|')}${RESET}`);
-    } else if (e.asked?.mode === 'once') {
-      lines.push(...purchaseLines(withWarnings(e, new Map(Object.entries(data.warnings ?? {}))), u).map((line) => `  ${line}`), `    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
+    } else if (e.type === 'review' || e.asked?.mode === 'once') {
+      lines.push(...(e.type === 'review' ? reviewLines : purchaseLines)(withWarnings(e, noted), u).map((line) => `  ${line}`), `    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
     } else {
       const h = e.harness || {};
       const a = e.asked || {};

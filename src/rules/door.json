@@ -84,9 +84,20 @@
   "seller_busy": { "status": 503, "what": "The seller has to say the price and doesn't now. Nothing was kept: send the same again after `retryAfter` seconds." },
   "stopping": { "status": 503, "what": "The dispatcher is stopping. Send the same again once it runs." }
  },
+ "reviews": {
+  "waiting": { "isOver": false, "what": "It waits for the owner's yes, and nothing of it was sent. Another call puts a new one in its place." },
+  "sending": { "isOver": false, "what": "It may go out, and Junction41 doesn't have it yet. It is sent again by itself." },
+  "sent": { "isOver": true, "what": "Junction41 has it." },
+  "refused": { "isOver": true, "what": "The owner said no, and nothing was sent." },
+  "not_possible": { "isOver": true, "what": "There can't be one any more, and this one wasn't taken. `cause` says why, for a person." }
+ },
+ "settings": {
+  "reviews": { "value": "ask", "others": ["send"], "what": "A review that a program writes waits for the owner's yes. With `send` in the owner's config.toml, under `[door]`, it goes out at once." }
+ },
  "events": {
   "purchase.<state>": "The purchase is in this state now, or has another reason. There is one for each state.",
   "purchase.message": "The seller wrote.",
+  "purchase.review": "Something became of the review that the program wrote: see `review`.",
   "purchase.review_closing": "The time to accept or dispute is nearly over."
  },
  "numbers": {

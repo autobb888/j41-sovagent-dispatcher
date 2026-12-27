@@ -1,7 +1,7 @@
 'use strict';
 /** `j41-dispatcher purchases list|show|cancel|raise`: what the owner's programs bought through the local door, from the running dispatcher. */
 const { controlCall } = require('../control-client');
-const { untrusted } = require('../untrusted');
+const { untrusted, untrustedLines } = require('../untrusted');
 const { marked } = require('../warning-mark');
 
 const u = (v, max = 80) => untrusted(v == null ? '-' : String(v), max);
@@ -15,11 +15,14 @@ function lineOf(p) {
   return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.datasetId ? `${u(p.kind)} ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${WORDS[p.state] ?? u(p.state)}${why}`, p.warning)}`;
 }
 
+const REVIEW = { waiting: 'waits for your yes: j41-dispatcher approvals', sending: 'isn\'t with Junction41 yet, and is sent again by itself', sent: 'is with Junction41', refused: 'you said no', not_possible: 'wasn\'t taken, and there can\'t be one any more' };
+
 function detailsOf(p) {
   const rows = [
     ['asked by', `${u(p.harness.name || p.harness.id)}, paid by ${u(p.buyerAgent)}`], ['listing', `${u(p.listingName)} (${u(p.listingId)})`], ['job', u(p.jobId)],
     ['price', `${u(p.price)} + fee ${u(p.fee)} = ${u(p.total)} ${u(p.currency ?? '')}, spent ${u(p.spent)} of at most ${u(p.maxTotal)}`], ['who can read it', p.readers ? p.readers.join('. ') : '-'],
     ['check until', u(p.reviewUntil)], ...p.asks.map((a) => ['the seller asks', `${u(a.what)}, ${u(a.total)} ${u(a.currency)} with the fee`]), ...p.files.map((f) => ['file', `${u(f.name, 200)} (${f.size} bytes)`]),
+    ...(p.review ? [['review', `${u(p.review.rating)} of 5 stars, ${REVIEW[p.review.state] ?? u(p.review.state)}${p.review.cause ? ` (${u(p.review.cause)})` : ''}${p.review.text ? `  «${untrustedLines(p.review.text).replace(/\n/g, ' ')}»` : ''}`]] : []),
     ...p.paid.map((x) => ['paid', `${u(x.amount)} ${u(x.what)} ${u(x.txid)}`]), ['program\'s words', p.text ? `«${u(p.text, 2000)}»` : '-'],
   ];
   const wide = Math.max(...rows.map(([name]) => name.length));

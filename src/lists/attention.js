@@ -1,6 +1,6 @@
 'use strict';
 /**
- * What waits for the owner, from everywhere: purchases that programs of theirs want to make, refunds, hires that are held back, disputes,
+ * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
  * data that is paid and not opened, and wallets that are empty. Money that waits comes first, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
@@ -11,6 +11,7 @@ const { amount8 } = require('@junction41/sovagent-sdk/dist/packs/index.js');
 const { unopened, listPurchases } = require('../data-purchases');
 const { createBook } = require('../door/book');
 const { feeOn, fixed, satsOf } = require('../door/money');
+const { idOf: reviewIdOf } = require('../door/reviews');
 const { createRuleSpend } = require('../harness-buylist');
 const { doorTime } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
@@ -65,12 +66,20 @@ function aboutPurchase(p, now) {
   return null;
 }
 
+/** What of its review: whether it goes out is the owner's to say. */
+function aboutReview(p, now) {
+  const { state, rating, at } = p.review ?? {};
+  if (state === 'waiting') return { text: `A program of yours wrote a review of ${whatOf(p)}, with ${rating} of 5 stars. Everybody could read it, so it waits for your yes.`, do: 'j41-dispatcher approvals' };
+  if (state === 'sending' && now() - Date.parse(at) >= doorTime('unsure')) return { text: `A review of ${whatOf(p)} isn't with Junction41 yet. It is sent again by itself.`, do: `j41-dispatcher purchases show ${p.id}` };
+  return null;
+}
+
 /** @param {{book: () => object}|null} o.running - the running dispatcher has them all in memory; without it their files are read */
 function purchases({ dir, now, running }) {
   const book = running?.book?.() ?? createBook({ dir, now });
   const items = book.list().flatMap((p) => {
-    const is = aboutPurchase(p, now);
-    return is ? [item('purchase', p.id, { agentId: p.buyerAgent ?? null, since: p.updatedAt, amount: p.offer?.total ?? null, currency: p.offer?.currency ?? null, who: p.seller, ...is })] : [];
+    const [is, review] = [aboutPurchase(p, now), aboutReview(p, now)];
+    return [...(review ? [item('review', reviewIdOf(p), { agentId: p.buyerAgent ?? null, since: p.review.at, who: p.seller, ...review })] : []), ...(is ? [item('purchase', p.id, { agentId: p.buyerAgent ?? null, since: p.updatedAt, amount: p.offer?.total ?? null, currency: p.offer?.currency ?? null, who: p.seller, ...is })] : [])];
   });
   try { createRuleSpend({ dir }).today(''); } catch (e) { items.push(item('purchase', 'buylist-spend.json', { isMoney: true, text: e.message, do: null })); }
   for (const file of book.damaged()) {

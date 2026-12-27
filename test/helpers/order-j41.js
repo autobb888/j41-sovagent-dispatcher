@@ -162,7 +162,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       const isInPlace = who === buyer && job.dispute?.raised_by === seller && job.dispute.action === 'pending'; // the seller's own complaint keeps nobody out
       inStatus(job, 'in_progress', 'delivered', ...(isInPlace ? ['disputed'] : []));
       isBy(who, texts.buildDisputeMessage(job.jobHash, b.reason, b.timestamp), b.signature);
-      Object.assign(job, { status: 'disputed', dispute: { id: randomUUID(), job_id: job.id, raised_by: who, reason: b.reason, action: 'pending', dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, rework_cost: null, refund_percent: null, answer_text: null, response: null, response_signature: null } });
+      Object.assign(job, { status: 'disputed', dispute: { id: randomUUID(), job_id: job.id, raised_by: who, reason: b.reason, reason_signature: b.signature, action: 'pending', dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, rework_cost: null, refund_percent: null, answer_text: null, response: null, response_signature: null } });
     },
     'dispute/respond'(job, who, b) {
       only(who, seller);
@@ -202,6 +202,13 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       if (job.dispute.action !== 'rework') throw new No(400, 'NO_REWORK_OFFER');
       Object.assign(job.dispute, { action: 'pending', rework_cost: null, answer_text: null, response: null, response_signature: null });
       job.declined = (job.declined ?? 0) + 1;
+    },
+    'dispute/withdraw'(job, who, b) {
+      only(who, buyer);
+      if (job.status !== 'disputed') throw new No(400, 'NOT_DISPUTED');
+      if (job.dispute.action !== 'pending') throw new No(400, 'DISPUTE_ANSWERED');
+      isBy(who, texts.buildDisputeWithdrawMessage(job.jobHash, b.timestamp), b.signature);
+      job.status = 'resolved_rejected';
     },
     complete(job, who, b) {
       only(who, buyer);

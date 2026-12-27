@@ -4678,9 +4678,13 @@ program
       }
     }
     ivk.fill(0);
-    const result = { ok: true, code: 'CHAT_SEAL_READ', jobId, role: buyer ? 'buyer' : 'seller', opened, unread };
+    const other = buyer ? job.sellerVerusId : job.buyerVerusId;
+    const noted = (await accountWarnings().of([other])).get(other);
+    const result = { ok: true, code: 'CHAT_SEAL_READ', jobId, role: buyer ? 'buyer' : 'seller', ...warningFields(noted), opened, unread };
     if (options.json) console.log(JSON.stringify(result, null, 2));
     else {
+      const mark = markOrNotSaid(noted, buyer ? 'seller' : 'buyer');
+      if (mark) say(`${untrusted(other, 80)}: ${mark}`);
       for (const line of opened) say(quoted(`${untrusted(line.senderVerusId, 80)}:`, line.text));
       if (!opened.length) say(unread ? 'No sealed message on this job opened with this key.' : 'No sealed messages on this job.');
     }
@@ -18105,6 +18109,7 @@ function doorPartsOf(state) {
     tools, makeData: require('./door/data').createData, payMore: createPayMore({ tools, notesDir: PAYMENT_NOTES_DIR }), version: require('../package.json').version,
     paymentOnFile: ({ jobId, buyerAgent }) => paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: buyerAgent }),
     enter: () => (state.contractGate ? state.contractGate.enter({ always: true }) : () => {}),
+    reviews: () => loadDispatcherConfig().door.reviews,
     hasNews: (id) => Boolean(state.webhooksOn?.has(id) || state.chats?.get(id)?.isConnected),
     identityOf: (id) => { const { identity, iAddress } = infoOf(id) ?? {}; return { agentId: id, identity: identity ?? null, iAddress: iAddress ?? null }; },
   };
@@ -23930,7 +23935,7 @@ program
 // Stage 1D Task 4: the approval queue (src/harness-approvals.js), through the running dispatcher's owner routes.
 program
   .command('approvals [action] [args...]')
-  .description('Purchases waiting for you, paused contracts and unknown payments — actions: list (default) | approve <id> | deny <id> | '
+  .description('Purchases and reviews waiting for you, paused contracts and unknown payments — actions: list (default) | approve <id> | deny <id> | '
     + 'resolve <contract-id> resume|resume_accept_seller_count|resume_checkpoint [--accept-seller-count]|end|dispute|withdraw | payment <contract-id> <txid>|not-sent [--topup <n>]. '
     + 'Talks to the running dispatcher on loopback.')
   .option('--add-rule', 'approve: also allow this purchase from now on; deny: also deny it from now on')

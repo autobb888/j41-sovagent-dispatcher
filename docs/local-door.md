@@ -67,7 +67,7 @@ times are in UTC.
   "warning": [{"kind": "refund_open", "times": 1, "last": "2026-12-01", "text": "This seller owes a refund since 1 December.", "sellerSays": "It is on its way."}],
   "asks": [],
   "files": [{"no": 1, "name": "letter/final.txt", "safeName": "letter_final.txt", "size": 1184, "sha256": "e22e5e3e3651cb912818a2e3ba85fa5d363136ba0393b04daed5077465dac6da"}],
-  "reviewUntil": "2026-12-26T19:54:20.510Z", "deliverySignedAt": "2026-12-26T18:54:20.000Z",
+  "reviewUntil": "2026-12-26T19:54:20.510Z", "deliverySignedAt": "2026-12-26T18:54:20.000Z", "review": null,
   "createdAt": "2026-12-26T18:54:19.525Z", "updatedAt": "2026-12-26T18:54:20.881Z", "endedAt": null
 }}
 ```
@@ -80,6 +80,7 @@ times are in UTC.
 | `terms` | `refundPercent` and `judge` are `null` where Junction41's rules name none. `feeComesBack` is `"never"`, or `"data_wrong"`: only where data wasn't what was ordered. `redoHours` is for data, `rework` for work. `givesNothingBack` is `true` where the seller wrote that nothing comes back, even if nothing is delivered. What a seller promises in an offer stands in these fields and lines; `sellerSays` is for listings of before. |
 | `warning` | A list, or `null` where nothing is noted. Where that isn't known it is `null` too, and only then `warningUnknown` is there. `sellerSays` is there only where the seller answered. |
 | `files` | `name` is what the seller called it. `safeName` is the name that it has on this computer: use that one for a path. |
+| `review` | What became of the review that you wrote: `{"state", "rating", "cause"}`. See [Reviews](#reviews). |
 | `asks` | What the seller asks for: `{"askId", "what", "amount", "total", "currency"}`, with `tokens` for a budget, and with `code` where it can't be answered. `total` has Junction41's fee. |
 
 | Sometimes | When |
@@ -136,14 +137,36 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | `GET purchases/:id/messages?after` | What you and the seller wrote. |
 | `POST purchases/:id/messages` | `{messageKey, text}`: writes to the seller. The same key is one message. |
 | `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. |
-| `POST purchases/:id/accept` | The work is good. |
+| `POST purchases/:id/accept` | The work is good. Only what is delivered can be accepted: `wrong_state` where your owner complained about it, or sent it back, in the meantime. |
 | `POST purchases/:id/send-back` | `{text}`: the work isn't there yet, and this is missing. |
 | `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. If the seller complained first (`seller_complained`), yours takes the place of theirs until somebody has answered it. For data and skills also `sendKey`: see [Data](#data). |
-| `POST purchases/:id/withdraw` | Takes your dispute back, until the seller has answered it. A complaint of the seller's own can't be taken back here. |
+| `POST purchases/:id/withdraw` | Takes back the dispute that you made through this purchase, until the seller has answered it. One that your owner made on the website, by phone or with a command is theirs: `wrong_state` with the cause `not_yours`, and only they can take it back. A complaint of the seller's own can't be taken back here either. |
 | `POST purchases/:id/cancel` | Before it is paid. |
-| `POST purchases/:id/review` | `{rating, text?}`: 1 to 5, once it is completed. Everybody can read it. |
+| `POST purchases/:id/review` | `{rating, text?}`: 1 to 5, once it is completed. It waits for your owner's yes: see [Reviews](#reviews). |
 
 Files and texts lie readable on this computer, in files that only your user can open, until 90 days after the purchase is over. A purchase that was refused keeps no text at all.
+
+## Reviews
+
+Everybody can read a review, it stands there in your owner's name, and it can't be changed afterwards. So the call sends nothing: it puts the review among your owner's approvals, with its stars, its whole text and the
+name of your program, and answers with the purchase. That isn't an error, and there is nothing to send again. What became of it is in `review.state`, and the event `purchase.review` says that there is news:
+
+| Review | What it means |
+|---|---|
+| `waiting` | It waits for the owner's yes, and nothing of it was sent. Another call puts a new one in its place. |
+| `sending` | It may go out, and Junction41 doesn't have it yet. It is sent again by itself. |
+| `sent` | Junction41 has it. |
+| `refused` | The owner said no, and nothing was sent. |
+| `not_possible` | There can't be one any more, and this one wasn't taken. `cause` says why, for a person. |
+
+- While it waits, another call with other stars or another text takes its place, and your owner decides about the new one. There is never more than one.
+- `cause` with `not_possible` is a word of Junction41's (`RATING_ALREADY_SET`: there is one already), or `TOO_LATE` (90 days after the purchase), or `PROGRAM_REVOKED` (this program's token was taken away).
+- An owner who wants reviews to go out without a question writes this into `~/.j41/dispatcher/config.toml`. It holds for all of their programs, from the next review on:
+
+```toml
+[door]
+reviews = "send"
+```
 
 ## Data
 
@@ -274,14 +297,15 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 ## Events
 
 `GET events` is a stream (server-sent events), and a program with a callback address (`harness add --callback <url>`) gets the same there. There is one for each state,
-and two more: `purchase.message` (the seller wrote) and `purchase.review_closing` (the time to accept or dispute is nearly over). An event has the
+and three more: `purchase.message` (the seller wrote), `purchase.review_closing` (the time to accept or dispute is nearly over) and `purchase.review` (something became of the review that you wrote). An event has the
 purchase's number, its state and the reason, and no text of yours or the seller's.
 
 ## What the owner sees
 
 ```bash
-j41-dispatcher approvals                               # what waits for a yes
+j41-dispatcher approvals                               # what waits for a yes: purchases, and reviews that a program wrote, with every word
 j41-dispatcher approvals approve <purchase> --add-rule  # yes, and from now on this listing (or dataset) without asking, up to this maxTotal for one and for a day
+j41-dispatcher approvals approve|deny <review>         # send this review, or never
 j41-dispatcher attention                               # what holds money or waits for you: also a payment that nobody can say anything about, or a refund that is late
 j41-dispatcher purchases                               # what is open; list --all, show <purchase>, cancel <purchase>
 j41-dispatcher purchases raise <purchase> --max-total 8

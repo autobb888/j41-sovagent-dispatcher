@@ -27,6 +27,7 @@ const { runnerOf } = require('../hosting/who-runs');
 const { doorNumber } = require('../junction41-rules');
 const { factsFor, listingIn } = require('../order-facts');
 const { callError, isOver, reasonOf } = require('./codes');
+const { noting } = require('./hands');
 const { moneyOf } = require('./money');
 const { termsOf } = require('./terms');
 const { SOON_MS } = require('./work');
@@ -236,10 +237,10 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
   }
 
   /** With `sendKey` Junction41 gets the key of this one order, and can check the data. It can't be sent later. */
-  async function dispute(p, reason, { sendKey = false } = {}) {
+  async function dispute(p, reason, { sendKey = false, note } = {}) {
     const { keys, agent: { client } } = await buyerOf(p);
     const saleKey = sendKey === true ? await keyToSend(dirOf(p), keys.iAddress, p.jobId) : undefined;
-    const is = await disputeBuyerJob({ client, keys, key: keys.key, jobId: p.jobId, reason, saleKey });
+    const is = await disputeBuyerJob({ client, keys, key: noting(keys.key, note), jobId: p.jobId, reason, saleKey });
     if (!is.ok) throw Object.assign(new Error(is.message), { code: is.code, ...(is.retryable ? { laterMs: 30_000 } : {}) });
     await noteDispute(dirOf(p), p.jobId).catch(() => {}); // it is open, whatever this disk says
   }

@@ -42,10 +42,12 @@ const { CLOSE_AFTER_S } = require('./access-contract-seller');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
 const { soldModes, modeSold, soldText, notSoldCode, saysNotSold, modeNotSold } = require('./contract-modes');
+const { idOf: reviewIdOf, isReview } = require('./door/reviews');
 const { readersOfPurchase } = require('./door/terms');
 const { doorNumber, doorTime } = require('./junction41-rules');
 const { changeLines } = require('./order-facts');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
+const { marked: inFence } = require('./untrusted');
 const { markOf, markOrNotSaid, nowOr, runByWith, runnerLines, warningFields } = require('./warning-mark');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
@@ -118,6 +120,9 @@ function datasetTerms(q, d) {
 function escapeText(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+
+/** The same text again, for a screen that shows it as text and nothing else. */
+const unescapeText = (s) => String(s ?? '').replace(/&(?:lt|gt|quot|#39|amp);/g, (e) => ({ '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&amp;': '&' }[e]));
 
 function amount(satoshis) {
   const s = BigInt(satoshis);
@@ -579,6 +584,7 @@ function createApprovals({
    */
   async function approve(id, { addRule = false, by = 'owner' } = {}) {
     if (isPurchase(id)) return purchases().approve(id, { withRule: Boolean(addRule), by });
+    if (isReview(id) && purchases()) return purchases().reviews.approve(id, { withRule: Boolean(addRule), by });
     let r = pendingOrConflict(id);
     if (harnessRevoked(r.harnessId)) throw httpErr(409, 'harness_revoked', 'The harness that asked is revoked: deny the request');
     // It waited while its mode was switched off (contract-modes.js): nothing is recorded for a purchase 1C would refuse.
@@ -609,6 +615,7 @@ function createApprovals({
   /** The owner denies. `addDenyRule` puts a deny rule for this seller and listing first (every dataset on it: round 1). */
   async function deny(id, { addDenyRule = false, by = 'owner' } = {}) {
     if (isPurchase(id)) return purchases().deny(id, { withRule: addDenyRule, by });
+    if (isReview(id) && purchases()) return purchases().reviews.deny(id, { withRule: addDenyRule, by });
     let r = pendingOrConflict(id);
     let added = null;
     if (addDenyRule) {
@@ -853,14 +860,24 @@ function createApprovals({
     };
   }
 
-  /** The owner's queue: requests waiting for a decision, oldest first, then open pause cases, unknown payments and notices. */
+  /** A review that a program wrote about a purchase of the local door: all of its text, and who wrote it. */
+  function reviewEntry(p) {
+    const { sellerName, listingName, warning } = p.offer;
+    return {
+      id: reviewIdOf(p), type: 'review', state: p.review.state, harness: { id: p.harnessId, name: harnessName(p.harnessId) }, purchaseId: p.id, jobId: p.jobId, buyerAgent: p.buyerAgent,
+      asked: { kind: p.kind, ...(p.datasetId ? { datasetId: p.datasetId } : {}), seller: p.seller, listingId: p.listingId, listingName: escapeText(listingName ?? '') }, sellerName: escapeText(sellerName ?? ''),
+      rating: p.review.rating, text: escapeText(p.review.text), ...warningFields(warning), createdAt: p.review.at,
+    };
+  }
+
+  /** The owner's queue: requests waiting for a decision, oldest first, then reviews, open pause cases, unknown payments and notices. */
   function queue() {
     sweep();
     const waiting = [...reqs.values()].filter((r) => r.state === 'pending_approval').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     // Fable fix A3: a pause case whose contract is not live is never listed (its end closes it; this holds if that was missed).
     purchases()?.expireOld();
     const ofDoor = (purchases()?.list((p) => p.state === 'pending_approval') ?? []).reverse();
-    return [...waiting.map(entry), ...ofDoor.map(doorEntry), ...[...pauses.values()].filter((p) => p.state === 'open' && contractLive(p.localId)).map(pauseEntry), ...paymentEntries(), ...notices()];
+    return [...waiting.map(entry), ...ofDoor.map(doorEntry), ...(purchases()?.reviews.waiting() ?? []).map(reviewEntry), ...[...pauses.values()].filter((p) => p.state === 'open' && contractLive(p.localId)).map(pauseEntry), ...paymentEntries(), ...notices()];
   }
 
   return {
@@ -926,13 +943,14 @@ const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.d
 const namedIn = (e) => [e.asked?.seller ?? e.seller?.id ?? e.seller, ...(e.runBy ? [e.runBy.host, e.runBy.owner] : [])];
 /** A purchase of the local door as it is shown now. `noted`: account → its warning, or undefined where Junction41 didn't say. */
 const withWarnings = (e, noted) => ({ ...e, warning: nowOr(e.warning, noted, e.asked.seller), ...(e.runBy && { runBy: runByWith(e.runBy, noted) }) });
+const thingOf = ({ kind, datasetId }, rows, u) => (kind === 'skill' ? `a skill (${u(datasetId)})` : kind === 'data' ? `data (${u(datasetId)}${rows == null ? '' : `, ${u(rows)} rows`})` : 'work');
 /** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. */
 function purchaseLines(e, u) {
   const { currency } = e.price;
   const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', readable: 'Junction41 can read it, and no rule of yours allows that', price_changed: `its price, or who can read it, changed${e.before ? `, it was ${u(e.before.total)}` : ''}`, offer_changed: 'the listing says something else than when it was asked for' };
   const mark = markOrNotSaid(e.warning);
   return [
-    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'skill' ? `a skill (${u(e.asked.datasetId)})` : e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
+    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${thingOf(e.asked, e.rows, u)} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
     `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
     ...(mark ? [`    ${mark}`] : []),
     ...(e.changes ?? []).map((line) => `    CHANGED: ${u(line, 500)}`),
@@ -944,6 +962,19 @@ function purchaseLines(e, u) {
     `    ${ruleWords(e.rule, currency, u)}`,
   ];
 }
+
+/** A review that waits: whom it is about, and every line of it as somebody else's words. */
+function reviewLines(e, u) {
+  const mark = markOrNotSaid(e.warning);
+  return [
+    `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wrote a review of ${thingOf(e.asked, null, u)} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
+    ...(mark ? [`    ${mark}`] : []),
+    `    ${u(e.rating)} of 5 stars. After your yes everybody can read it, as the word of ${u(e.buyerAgent)}, and it can't be changed.`,
+    ...(e.text ? ['    What the program wrote, which may come from somebody else:', ...inFence(unescapeText(e.text)).split('\n').map((line) => `    ${line}`)] : ['    No text.']),
+  ];
+}
+/** What became of it after the owner's answer. */
+const reviewSaid = (r) => (r.state === 'not_possible' ? `there can't be a review of this purchase any more, and this one wasn't taken (${r.cause})` : { sent: 'Junction41 has it', sending: 'Junction41 doesn\'t have it yet, and it is sent again by itself', refused: 'nothing is sent' }[r.state]);
 
 /** `j41-dispatcher approvals list|approve|deny <id> [--add-rule]`: a client of the running dispatcher's owner routes. */
 async function runApprovalsCommand(action, args = [], o = {}, io = console, { warnings = null, ...opts } = {}) {
@@ -976,6 +1007,9 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
           for (const [c, label] of Object.entries(e.labels || {})) {
             io.log(`    ${u(c)}: ${u(label, 200)}${c === 'resume_checkpoint' ? ' — resolve with --accept-seller-count' : ''} (ending never co-signs the disputed totals)`);
           }
+        } else if (e.type === 'review') {
+          for (const line of reviewLines(withWarnings(e, noted), u)) io.log(line);
+          io.log(`    j41-dispatcher approvals approve|deny ${u(e.id)}`);
         } else if (e.asked.mode === ONCE) {
           for (const line of purchaseLines(withWarnings(e, noted), u)) io.log(line);
         } else {
@@ -985,7 +1019,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
           io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }
         const warning = noted?.get(namedIn(e)[0]);
-        const mark = e.asked?.mode !== ONCE && (e.type === 'notice' ? markOf(warning) : markOrNotSaid(warning)); // a purchase has it under its name, and a notice waits for nothing
+        const mark = e.asked?.mode !== ONCE && e.type !== 'review' && (e.type === 'notice' ? markOf(warning) : markOrNotSaid(warning)); // a purchase and a review have it under the name, and a notice waits for nothing
         if (mark) io.log(`    ${mark}`);
       }
       return q;
@@ -993,12 +1027,14 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
     case 'approve': {
       if (!id) throw new Error('Name the request: approvals approve <id> [--add-rule]');
       const r = await controlCall('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/approve`, { addRule: o.addRule === true }, opts);
+      if (isReview(id)) { io.log(`Approved ${id}: ${reviewSaid(r)}.`); return r; }
       io.log(`Approved ${id}: ${r.state}${o.addRule ? ' (a rule now allows this purchase)' : ''}.`);
       return r;
     }
     case 'deny': {
       if (!id) throw new Error('Name the request: approvals deny <id> [--add-rule]');
       const r = await controlCall('POST', `/v1/owner/approvals/${encodeURIComponent(id)}/deny`, { addDenyRule: o.addRule === true }, opts);
+      if (isReview(id)) { io.log(`Denied ${id}: ${reviewSaid(r)}.`); return r; }
       io.log(`Denied ${id}${o.addRule ? ' (a rule now denies this purchase)' : ''}.`);
       return r;
     }
@@ -1028,7 +1064,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
 }
 
 module.exports = {
-  namedIn, purchaseLines, withWarnings,
+  namedIn, purchaseLines, reviewLines, withWarnings,
   defaultAlias, listingRefusal, datasetTerms,
   createApprovals, unconfirmedWith, lastAnswered, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

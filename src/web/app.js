@@ -180,6 +180,11 @@
     btn('Approve and add rule', 'go', { 'data-do': 'approve-rule', 'data-id': id }),
     btn('Deny', 'stop', { 'data-do': 'deny', 'data-id': id }),
     btn('Deny and add rule', 'stop', { 'data-do': 'deny-rule', 'data-id': id })));
+  /** For what no rule can be made about. */
+  const yesOrNo = (id) => h('td', null, h('div', { class: 'actions' }, btn('Approve', 'go', { 'data-do': 'approve', 'data-id': id }), btn('Deny', 'stop', { 'data-do': 'deny', 'data-id': id })));
+  const plainAgain = (s) => String(s === null || s === undefined ? '' : s).replace(/&(?:lt|gt|quot|#39|amp);/g, (e) => ({ '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': '\'', '&amp;': '&' }[e])); // it is shown as text here
+  /** What became of a review after the answer; "Done." for all else. */
+  const saidOf = (r) => ({ sent: 'Junction41 has the review.', sending: 'Junction41 doesn\'t have the review yet. It is sent again by itself.', refused: 'Nothing is sent.', not_possible: `There can't be a review of this purchase any more, and this one wasn't taken (${fmt(obj(r).cause)}).` }[obj(r).purchaseId ? r.state : ''] || 'Done.');
   function renderApprovals(items, o = {}) {
     const warned = obj(o.warnings);
     /** Under a seller whom the owner decides about: what is noted now, else what was noted when it was asked for, else that Junction41 didn't say. */
@@ -218,6 +223,14 @@
       }
       const hn = obj(e.harness);
       const a = obj(e.asked);
+      if (e.type === 'review') {
+        return h('tr', null, cell('review'), cell(id), h('td', null, lines(
+          `${fmt(hn.name || hn.id)} wrote a review of ${a.kind === 'skill' ? `a skill (${fmt(a.datasetId)})` : a.kind === 'data' ? `data (${fmt(a.datasetId)})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
+          markNow(a.seller, e.warning),
+          `${fmt(e.rating)} of 5 stars. After your yes everybody can read it, as the word of ${fmt(e.buyerAgent)}, and it can't be changed.`,
+          e.text ? 'What the program wrote, which may come from somebody else:' : 'No text.',
+          ...(e.text ? plainAgain(e.text).split('\n').map((line) => `│ ${line ? fmt(line, 2000) : ''}`) : []))), yesOrNo(id));
+      }
       const p = obj(e.price);
       const sp = obj(e.spend);
       if (a.mode === 'once') { // through the local door: one purchase, and not a contract
@@ -645,7 +658,7 @@
         default: return;
       }
       const r = await go();
-      if ((what === 'rotate' || what === 'add-harness') && r && r.token) { showSecret(`${fmt(r.token, 400)}`); say('Done.'); } else if (what === 'answer-accept') say(`Done. ${ACCEPT_NOTE}`); else say('Done.');
+      if ((what === 'rotate' || what === 'add-harness') && r && r.token) { showSecret(`${fmt(r.token, 400)}`); say('Done.'); } else if (what === 'answer-accept') say(`Done. ${ACCEPT_NOTE}`); else say(saidOf(r));
       if (what === 'save-buylist') S.buylist = null;
       await load(false);
     }

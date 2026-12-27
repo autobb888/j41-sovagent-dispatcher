@@ -17,6 +17,7 @@ const { DOOR, callError, isOver, reasonOf } = require('./codes');
 const { createFiles } = require('./files');
 const { createFollower } = require('./follower');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
+const { createReviews, isReview } = require('./reviews');
 const { createPurchaseRunner } = require('./run');
 const { isLikeData } = require('./skills');
 const { withdrawnOf } = require('../skills/withdrawn');
@@ -92,9 +93,10 @@ function readRequest(body, { isPrice = false } = {}) {
  * @param {Function} o.payMore @param {Function} o.paymentOnFile - see work.js
  * @param {() => (() => void)|null} [o.enter] - counts a payment, so that a stop waits for it
  * @param {(agentId: string) => boolean} [o.hasNews] - does Junction41 tell this sovagent of changes by itself now?
+ * @param {() => string} [o.reviews] - `[door] reviews` of config.toml: see reviews.js
  */
 function createDoor({
-  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, enter, hasNews, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
+  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, enter, hasNews, reviews: setting, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
 }) {
   const book = createBook({ dir, now, log });
   const files = createFiles({ book, now });
@@ -142,7 +144,7 @@ function createDoor({
     const before = book.get(id);
     const isEnd = patch.state !== undefined && isOver(patch.state) && !before.endedAt;
     const back = isEnd && before.paid.length === 0 && !patch.paid?.length ? before.taken : [];
-    const p = book.change(id, { ...patch, ...(isEnd ? { endedAt: iso(), todo: null, more: null, held: null, stuck: null, ...(back.length ? { taken: [] } : {}) } : {}), ...(patch.state === 'refused' ? NO_WORDS : {}) });
+    const p = book.change(id, { ...patch, ...(before.complaint && ['working', 'delivered'].includes(patch.state) ? { complaint: null } : {}), ...(isEnd ? { endedAt: iso(), todo: null, more: null, held: null, stuck: null, ...(back.length ? { taken: [] } : {}) } : {}), ...(patch.state === 'refused' ? NO_WORDS : {}) });
     giveBack(p, back);
     if (p.state !== before.state || p.reason !== before.reason) tell(p);
     return p;
@@ -340,6 +342,8 @@ function createDoor({
   const names = ['buy', 'cancel', 'follow', 'more', 'rework', 'open'];
   runner = createPurchaseRunner({ book, steps: Object.fromEntries(names.map((n) => [n, of(n)])), money: new Set(['buy', 'more', 'rework']), enter, log, now, ...ofRunner });
   const follower = createFollower({ book, runner, tools, hasNews, now, log });
+  const buyerOf = (p) => tools.openBuyer(p.buyerAgent, (code, message) => { throw Object.assign(new Error(message), { code }); });
+  const reviews = createReviews({ book, inTurn: runner.inTurn, buyerOf, harnessRevoked, tell, audit, setting, now, log });
 
   function expire(p) {
     audit({ action: 'expire', by: 'system', requestId: p.id, harnessId: p.harnessId, decision: 'expire', reason: 'owner_silent' });
@@ -361,6 +365,7 @@ function createDoor({
       const all = Date.parse(p.reviewUntil) - Date.parse(p.updatedAt);
       if (left > 0 && left <= Math.min(Math.max(all / 4, REVIEW_NOTICE.least), REVIEW_NOTICE.most) && p.closingTold !== p.reviewUntil) tellClosing(p);
     }
+    reviews.tidy();
     files.sweep((p) => { if (isLikeData(p.kind)) data?.forget(p); });
   }
   function tellClosing(p) { tell(book.change(p.id, { closingTold: p.reviewUntil }), 'purchase.review_closing'); }
@@ -391,6 +396,7 @@ function createDoor({
 
   const owner = {
     ruleFor,
+    reviews: reviews.owner,
     /** Yes, to this price and these terms. `withRule`: from now on with the rule that `ruleFor` gives, which is shown before the yes. */
     approve: (id, { withRule = false, by = 'owner' } = {}) => runner.inTurn(String(id), async () => {
       const p = pending(id);
@@ -478,17 +484,29 @@ function createDoor({
     if (p.todo === 'follow') await runner.goOn(p.id);
     return book.get(p.id);
   });
+  /** Notes which complaint is this program's: whoever has made another one is the only one who can take that back. */
+  const noteComplaint = (p) => (signature) => { book.change(p.id, { complaint: signature }); };
   const program = {
-    accept: step(at('delivered'), 'accepted', (hire) => hire.accept()),
+    /** Only what is delivered now. A complaint or a "send it back" may have come from the owner, on the website or by phone, and stays as it is. */
+    accept: step(at('delivered'), 'accepted', (hire, p) => {
+      const { status } = hire.job;
+      if (status === 'completed') return undefined; // the answer to it got lost
+      if (status === 'delivered') return hire.accept();
+      runner.wake(p.id);
+      throw callError('wrong_state', status === 'disputed' ? 'There is an open complaint about it, and accepting the work would end that' : `At Junction41 it is ${status} by now, and not delivered`, { cause: status });
+    }),
     sendBack: step(at('delivered'), 'sent back', (hire, text, p) => {
       if (isLikeData(p.kind)) throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
       return hire.sendBack(text);
     }),
-    dispute: step((p) => isTheirs(p) || at('working', 'needs_answer', 'delivered', 'needs_owner')(p), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, body) : hire.dispute(text))),
+    dispute: step((p) => isTheirs(p) || at('working', 'needs_answer', 'delivered', 'needs_owner')(p), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : hire.dispute(text, noteComplaint(p)))),
     withdraw: (p) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       if (p.state !== 'disputed' || isTheirs(p)) throw wrong(p, 'taken out of a dispute');
-      await withHire(p, (hire) => hire.withdraw());
+      await withHire(p, async (hire) => {
+        if (!await hire.isComplaint(p.complaint)) throw callError('wrong_state', 'This complaint wasn\'t made through this purchase, so only its owner can take it back', { cause: 'not_yours' });
+        await hire.withdraw();
+      });
       book.change(p.id, { withdrawn: true });
       if (p.todo === 'follow') await runner.goOn(p.id);
       return book.get(p.id);
@@ -512,16 +530,10 @@ function createDoor({
       return book.get(p.id);
     }),
     /** @param {{rating: number, text?: string}} review */
-    review: (p, { rating, text }) => runner.inTurn(p.id, async () => {
+    review: (p, review) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       if (p.state !== 'completed') throw wrong(p, 'reviewed');
-      if (p.reviewed) return p;
-      const { submitBuyerJobReview } = require('../buyer-review');
-      await withHire(p, async ({ agent, keys }) => {
-        const is = await submitBuyerJobReview({ client: agent.client, keys, key: keys.key, jobId: p.jobId, rating, message: text });
-        if (!is.ok) throw Object.assign(new Error(is.message), { code: is.code });
-      });
-      return book.change(p.id, { reviewed: rating });
+      return reviews.write(p, review);
     }),
     messages: (p, after) => withHire(p, (hire) => hire.messages(after)),
     say: (p, key, text) => runner.inTurn(p.id, async () => {

@@ -14,6 +14,9 @@
   the rule before your yes: this listing or dataset, up to the most that you just allowed.
 - **Work that Junction41 can read waits for your yes**, also where a rule allows the purchase, unless that rule was added with `--readable`. A program's own word isn't enough.
 - **The seller complained first?** The reason of the purchase says it (`seller_complained`), and a program can put its own dispute in that place, until the seller's complaint is answered. It can take back only its own dispute.
+- **A review that a program writes waits for your yes.** It stands among your approvals, in the terminal, the dashboard and the browser, with its stars, every word of it and which program wrote it. `[door] reviews = "send"` in config.toml lets
+  them go out without a question. The purchase says what became of it (`review`).
+- **What you did yourself stays as it is:** a program takes back only the dispute that it made through its own purchase, and accepts no work that you complained about or sent back in the meantime.
 - What can't be ordered within 24 hours ends, and a program can ask for 60 new purchases an hour. If the file of what was spent today can't be read, nothing is bought, and `attention` names the file.
 - Every refusal of the control server has a `code`, also where no token, another address or another path is sent.
 - Texts and files of a purchase are deleted from this computer 90 days after it ended. One that was refused keeps no text.
@@ -91,6 +94,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **You read the mark of a seller before you say yes:** in the question of `hire`, `pay`, `extend`, `pay-rework` and `skill add`, and in `approvals`. Where Junction41 didn't say whether anything is noted, one line says that,
   also about a buyer in `accept-job` and `sealed show`. With `--json`, in the lists too, and at the local door, it is `"warningUnknown": true`. It stops nothing.
 - Only Junction41's mark looks like `[!]` here. In a name or a text that somebody else wrote, it is shown as `(!)`.
+- The same mark stands in `brand show` and `brand links`, beside every seller who answered a card of `wanted`, beside the owners in `guest list`, and in `seal-chat --read`.
 - **New for a seller:** the mark of the buyer, before you take their hire with `accept-job`, and in the log where the dispatcher takes hires by itself. It stops nothing and gives nobody points.
 - `brand` links accounts of one owner and shows their numbers together. Junction41 doesn't take the links themselves yet: the command says so, and signs nothing.
 - `wanted` shows data that somebody wants to buy, and posts, joins or answers a card.
@@ -146,6 +150,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   also after a crash. Where a payment is gone from the chain again, the pack waits until it is back.
 - When the dispatcher starts, it says which of your packs are gone from the chain although nobody took them off with `packs remove`, and the command that sells them again.
 - `packs stop <order>` ends one that runs, after it has shown what is left and what goes back by your listing's words.
+- A buyer who pays for a pack more than once gets back what was too much, also where one transaction pays it several times: each of these payments stands in `refunds list` by itself, and waits for your yes like any other.
 - **A pack goes on when its listing ends.** The chat then answers whoever bought one, until it is used up or its days are over, and nobody else. `offer retire` and `service-remove` name the packs that run.
 - **Money that goes back** comes to `refunds list` with the number of its order: an order that never began, one that was paid twice, or the unused share if your listing promises that. It leaves with your yes only, and to nobody but the address
   that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.

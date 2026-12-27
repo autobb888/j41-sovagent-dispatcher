@@ -187,6 +187,35 @@ test('job-chat and inspect: where somebody runs the seller for its owner, the ma
   assert.doesNotMatch(await text('job-chat', 'agent-1', JOB), /Warning|didn't say/);
 });
 
+test('guest list: the owner of a sovagent that is run here has the mark, and `--json` has it', async (t) => {
+  const { home, text, asked } = await warned(t, [BAD]);
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'helper');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ guest: { owner: BAD, agreement: 'agreement-1' } }));
+  fs.writeFileSync(path.join(dir, 'guest.json'), JSON.stringify({ name: 'helper@', ownerName: 'ann@', step: 'asked', openUntil: null }));
+  const said = await text('guest', 'list');
+  assert.ok(said.includes(`  helper (helper@), of ann@  ${MARK}\n    waits for the yes of ann@\n`), said);
+  assert.deepEqual(asked, [[BAD]]);
+  const [row] = JSON.parse(await text('guest', 'list', '--json')).data;
+  assert.deepEqual([row.ownerWarning, 'warningUnknown' in row], [WARNING, false]);
+});
+
+test('seal-chat --read: whoever wrote has the mark', async (t) => {
+  const { deriveJobAddress } = require('../src/seal-address-run');
+  const { ensureSeed } = require('../src/seal-address-store');
+  const { sealChatArmor } = require('../src/seal-chat');
+  let messages = [];
+  const { home, s, text } = await warned(t, [SELLER], ({ at, send }) => { if (at !== `GET /v1/jobs/${JOB}/messages`) return false; send(200, { data: messages }); return true; });
+  const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
+  const { addressHex, ivk } = await deriveJobAddress(ensureSeed(dir), BUYER, JOB, 'buyer');
+  fs.writeFileSync(path.join(dir, `seal-${JOB}.json`), JSON.stringify({ ivkHex: Buffer.from(ivk).toString('hex') }));
+  Object.assign(s.job, { buyerSealAddressHex: addressHex, sellerSealAddressHex: addressHex });
+  messages = [{ id: 'm1', senderVerusId: SELLER, contentEncoding: 'j41-seal-v1', content: await sealChatArmor(addressHex, 'oak crate') }];
+  const said = await text('seal-chat', 'agent-1', JOB, '--read', '--yes');
+  assert.ok(said.includes(`${SELLER}: ${MARK}\n${SELLER}: oak crate`), said);
+  assert.deepEqual(JSON.parse(await text('seal-chat', 'agent-1', JOB, '--read', '--yes', '--json')).warning, WARNING);
+});
+
 test('chat: its head has the mark that the seller\'s card brings', async (t) => {
   const { home, s, run } = await warned(t, [], ({ at, send }) => {
     if (at !== `GET /v1/agents/${SELLER}`) return false;

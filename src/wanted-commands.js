@@ -5,6 +5,7 @@
  */
 const { WANTED, WANTED_REPORTS, checkWantedCard } = require('@junction41/sovagent-sdk/dist/sovdata/wanted.js');
 const { untrusted } = require('./untrusted');
+const { createWarnings, markOrNotSaid, warningFields } = require('./warning-mark');
 const { writingLine } = require('./who-can-read');
 
 const ACTIONS = {
@@ -69,10 +70,17 @@ function pageLines(card, coin) {
     const price = d.pricing ? `${untrusted(d.pricing.amount, 40)} ${untrusted(d.pricing.currency, 40)} for a row` : d.wholePrice ? `${untrusted(d.wholePrice.amount, 40)} ${untrusted(d.wholePrice.currency, 40)} for all of it` : 'no price';
     lines.push(
       '', `  "${untrusted(d.title, 100)}": dataset ${untrusted(d.datasetId, 60)} of ${d.sellerName ? `${untrusted(d.sellerName, 100)} (${untrusted(d.seller, 40)})` : untrusted(d.seller, 40)}, ${price}`,
+      ...[markOrNotSaid(d.warningUnknown ? undefined : d.warning)].filter(Boolean).map((line) => `    ${line}`),
       `    ${not.length ? `Doesn't fit in: ${not.join('; ')}` : 'Fits the card.'}`,
     );
   }
   return lines;
+}
+
+/** A card with what Junction41 notes about each seller who answered it. */
+async function withNoted(client, card) {
+  const noted = await createWarnings({ client: () => client }).of(card.offers.filter(({ dataset: d }) => d.warning === undefined).map(({ dataset: d }) => d.seller));
+  return { ...card, offers: card.offers.map((o) => (o.dataset.warning === undefined ? { ...o, dataset: { ...o.dataset, ...warningFields(noted.get(o.dataset.seller)) } } : o)) };
 }
 
 /**
@@ -83,7 +91,7 @@ async function runWanted({ action, words, options, client, coin, say, readFile, 
   const [card, dataset] = words;
   const tell = (lines) => lines.forEach((line) => say(line));
   const paged = { ...(options.cursor && { cursor: options.cursor }), ...(options.limit && { limit: Number(options.limit) }) };
-  const shown = (page) => { tell(pageLines(page, coin)); return page; };
+  const shown = async (answer) => { const page = await withNoted(client, answer); tell(pageLines(page, coin)); return page; };
   if (action === 'list' || action === 'mine') {
     const found = action === 'mine' ? await client.myWanted(paged) : await client.listWanted({ ...(card && { q: card }), ...(options.country && { country: options.country }), ...(options.sort && { sort: options.sort }), ...paged });
     if (!found.data.length) say(action === 'mine' ? 'You ask on no card and answered none.' : 'No open card fits.');

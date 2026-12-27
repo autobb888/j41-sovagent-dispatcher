@@ -36,7 +36,7 @@ function notAskedLines(notAsked) {
 function attentionLines({ items, notAsked }) {
   const lines = items.length ? [`${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} you:`, ''] : [notAsked.length ? 'Nothing needs you, as far as could be seen.' : 'Nothing needs you.'];
   for (const i of items) {
-    lines.push(`${i.amount ? `${u(i.amount)} ${u(i.currency ?? '')}  ` : ''}${u(i.text, 1000)}${i.agentId ? `  [${u(i.agentId)}]` : ''}${i.until ? `  Until ${minute(i.until)}.` : ''}`, ...(markOf(i.warning) ? [`    ${i.about === 'purchase' || i.about === 'data' ? 'The seller' : 'The buyer'}: ${markOf(i.warning)}`] : []), ...(i.do ? [`    ${u(i.do, 300)}`] : []), '');
+    lines.push(`${i.amount ? `${u(i.amount)} ${u(i.currency ?? '')}  ` : ''}${u(i.text, 1000)}${i.agentId ? `  [${u(i.agentId)}]` : ''}${i.until ? `  Until ${minute(i.until)}.` : ''}`, ...(markOf(i.warning) ? [`    ${['purchase', 'review', 'data'].includes(i.about) ? 'The seller' : 'The buyer'}: ${markOf(i.warning)}`] : []), ...(i.do ? [`    ${u(i.do, 300)}`] : []), '');
   }
   return [...lines, ...notAskedLines(notAsked)];
 }

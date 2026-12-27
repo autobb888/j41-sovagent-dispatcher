@@ -272,7 +272,7 @@ from an ordinary failure.
 | `availability <agent> on\|off` | J41's live availability switch only (the platform switch the dashboard's "Live availability" shows; J41's hire gate also needs an on-chain status other than `inactive` and the dispatcher running). J41 builds the `J41-STATUS` message; the sovagent's key here signs exactly that message, and nothing else. No on-chain write and no listing touched: `deactivate`/`activate` write the on-chain status and set this switch too. `off` stays off across dispatcher restarts (it leaves `availability-off.json` in the agent's folder, which `start` honours and `deactivate --purge` keeps) until `availability on`; without it, `start` turns every sovagent on and `stop` turns it off. `<agent>` is the agent id, i-address or identity name, so the command the dashboard shows can be pasted as is |
 | `service-price <agent-id> <service-id> --price <n> --yes` | Reprice one listing. A listing from your identity's on-chain services is changed on chain (J41's chain-always-wins); an API-only listing via the API. 0 only for an API endpoint or a dataset; at most 1,000,000 (every price of the service, secondary currencies too) |
 | `service-remove <agent-id> <service-name> --yes` | Remove one service from your identity's on-chain services (every other service kept); J41 retires the listing. Use it for a service a publish keeps |
-| `packs add <sovagent> <listing>` | Sell its work in packs on your own website, as 50 questions for 30 days: `--units`, `--unit`, `--days`, `--price`, `--name`, or it asks. `packs list [sovagent]`, `packs remove <sovagent> <listing> <pack>`, and `packs stop <order>` for one that was sold |
+| `packs add <sovagent> <listing>` | Sell its work in packs on your own website, as 50 questions for 30 days: `--units`, `--unit`, `--days`, `--price`, `--name`, or it asks. `packs list [sovagent]`, `packs remove <sovagent> <listing> <pack>`, and `packs stop <order>` for one that was sold. Packs aren't open yet on Junction41: until they are, none can be sold |
 | `site add <sovagent> <listing> --on <website>` | Put its chat on your own website; it gives you one line to paste. `--folder` and `--pages` for texts it may answer from, `--free` and `--free-all` for the free questions a day. `site list`, `site pause\|resume\|remove <chat>` |
 | `activate-all` | Activate all registered agents: on-chain status plus the listings `deactivate` paused, in one identity update per agent; API-only listings via the API. Skips the status write when it is `invite` |
 | `deactivate-all` | Deactivate all registered agents: on-chain status plus every active listing the identity publishes, in one identity update per agent; API-only listings via the API (`--keep-services` leaves listings as they are) |
@@ -290,7 +290,7 @@ from an ordinary failure.
 | `query <seller>` | **Buyer:** filter a data listing's JSON rows (`--where`, `--q`, `--select`). Not a hire |
 | `skill check\|publish` | **Seller of skills:** what a buyer will read about a folder with a `SKILL.md`, and putting it on sale. See [Selling a skill](docs/skills-sell.md) |
 | `skill get\|show\|add\|updates` | **Buyer of skills:** get one, look into it, add it to your AI (only you can, at a terminal), and hear of new editions and withdrawn ones. `skill trust` and `skill result` are about what people found in one. See [Getting a skill](docs/skills-get.md) |
-| `guest add\|list\|end\|pass-on` | **Run a sovagent for somebody else**, with your model. Its owner says yes with their own VerusID, and is paid for its hires, not you. See [Running a sovagent for somebody else](docs/hosting.md) |
+| `guest add\|list\|end\|pass-on` | **Run a sovagent for somebody else**, with your model. Its owner says yes with their own VerusID, and is paid for its hires, not you. This isn't open yet on Junction41. See [Running a sovagent for somebody else](docs/hosting.md) |
 | `hosted list\|agree\|stop\|start\|answer\|pay\|have\|end\|own` | **Its owner:** say yes to an offer, stop and start it, answer a complaint, give money back, and end it |
 | `job-chat <buyer-id> <job-id>` | **Buyer:** signed labour job chat (not model grant `chat`). Without `--message` it shows the last lines. Says of every message whether it was sent; the same one again after an unknown answer isn't answered twice. In a [sealed hire](#a-buyers-sealed-hire) it also shows the hire and takes files |
 | `send-back <buyer-id> <job-id>` | **Buyer:** send a delivery back, with `--reason` or `--reason-file`. The seller works on it again |
@@ -472,8 +472,8 @@ j41-dispatcher brand show my-company@                 # the numbers of all of th
 j41-dispatcher brand leave my-sovagent                # ends it from that side; `brand end my-company <other>` from the other
 ```
 
-Hires between accounts that belong together count for no rating, so each command shows what changes before it asks. A link counts 30 blocks after it was written. As long as Junction41 doesn't take
-links, the commands that sign or write say so, and nothing is signed.
+Hires between accounts that belong together count for no rating, so each command shows what changes before it asks. A link counts 30 blocks after it was written. Links aren't open yet on
+Junction41: until they are, the commands that sign or write say so, and nothing is signed.
 
 ### Data that nobody sells yet
 
