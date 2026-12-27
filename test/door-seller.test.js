@@ -120,7 +120,7 @@ test('work that the seller promised after a complaint: it can be disputed anew o
   const { dispute } = x.job(jobId);
   assert.deepEqual([theirs.state, theirs.reason, theirs.next, theirs.disputeFrom], ['working', null, ['messages'], dispute.deadline_at]);
   const early = await x.call(`POST ${at}/dispute`, { text: 'Where is it?' });
-  assert.deepEqual([early.status, early.code, early.body.disputeFrom, x.job(jobId).status], [409, 'wrong_state', dispute.deadline_at, 'rework']);
+  assert.deepEqual([early.status, early.code, early.body.disputeFrom, x.job(jobId).status], [409, 'wrong_state', dispute.deadline_at, 'rework'], JSON.stringify([early.body, x.job(jobId).dispute]));
   assert.match(early.body.error, /does the work again/);
 
   dispute.deadline_at = new Date(Date.now() + 2500).toISOString(); // Junction41 says so with the next news, and none comes when it is over

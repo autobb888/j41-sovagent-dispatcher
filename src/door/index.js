@@ -145,7 +145,9 @@ function createDoor({
     const before = book.get(id);
     const isEnd = patch.state !== undefined && isOver(patch.state) && !before.endedAt;
     const back = isEnd && before.paid.length === 0 && !patch.paid?.length ? before.taken : [];
-    const p = book.change(id, { ...patch, ...(before.complaint && ['working', 'delivered'].includes(patch.state) ? { complaint: null } : {}), ...(isEnd ? { endedAt: iso(), todo: null, more: null, held: null, stuck: null, ...(back.length ? { taken: [] } : {}) } : {}), ...(patch.state === 'refused' ? NO_WORDS : {}) });
+    const { redo = before.redo } = patch;
+    const isSettled = before.complaint && ['working', 'delivered'].includes(patch.state) && !redo; // what the seller does again is for that complaint still
+    const p = book.change(id, { ...patch, ...(isSettled ? { complaint: null } : {}), ...(isEnd ? { endedAt: iso(), todo: null, more: null, held: null, stuck: null, ...(back.length ? { taken: [] } : {}) } : {}), ...(patch.state === 'refused' ? NO_WORDS : {}) });
     giveBack(p, back);
     if (p.state !== before.state || p.reason !== before.reason) tell(p);
     return p;
