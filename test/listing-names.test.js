@@ -64,9 +64,9 @@ test('the listings table spells out DUPLICATE_LISTING_NAME; other codes stay cod
 test('the dashboard add, API-add and edit screens check the name before they send it', () => {
   const DASH = fs.readFileSync(path.join(__dirname, '..', 'src', 'dashboard.js'), 'utf8');
   const cases = [
-    { prompt: "name: 'svcName'", call: 'warnNameInUse(inquirer, list, svcName)', send: 'agent.registerService(' },
-    { prompt: "name: 'apiName'", call: 'warnNameInUse(inquirer, list, apiName)', send: 'agent.registerService(' },
-    { prompt: "name: 'newName'", call: 'warnNameInUse(inquirer, list, newName, svc.id)', send: 'agent.client.updateService(svc.id' },
+    { prompt: "name: 'svcName'", call: 'warnNameInUse(inquirer, list, svcName)', send: 'registerListing(agent' },
+    { prompt: "name: 'apiName'", call: 'warnNameInUse(inquirer, list, apiName)', send: 'registerListing(agent' },
+    { prompt: "name: 'newName'", call: 'warnNameInUse(inquirer, list, newName, svc.id)', send: 'changeListing(agent.client' },
   ];
   for (const c of cases) {
     const at = DASH.indexOf(c.prompt);
