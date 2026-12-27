@@ -96,6 +96,7 @@ async function skillShop(t, folder, { price = '0.5', needs = {}, ...over } = {})
     if (what === 'agent') return { data: { id, verusId: id, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'skill', status: 'active' } };
     const { pathname, searchParams } = new URL(req.url, 'http://loopback');
     const parts = pathname.split('/').slice(1).map(decodeURIComponent);
+    if (parts[1] === 'datasets' && parts.length === 4 && skills.pages.has(`${parts[2]}/${parts[3]}`)) return { status: 404, code: 'DATASET_NOT_FOUND' }; // it gives skills apart
     if (parts[0] !== 'v1' || parts[1] !== 'skills') return undefined;
     try {
       if (parts.length === 2) return { data: [...skills.pages.values()].map((all) => { const { files: _, says: __, ...card } = all.at(-1); return card; }), nextCursor: null };

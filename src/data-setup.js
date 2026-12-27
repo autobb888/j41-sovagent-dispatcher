@@ -7,7 +7,7 @@
 const path = require('path');
 const { parseListingKind, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
 const { httpUrlString } = require('./buyer-browse');
-const { MEDIA_TYPES } = require('@junction41/sovagent-sdk/sovdata');
+const { MEDIA_TYPES, STANDARD_FIELDS } = require('@junction41/sovagent-sdk/sovdata');
 const { descriptionHasEphemeralUrl, blockedDataHost, refuseDataListingDescriptions } = require('./listing-description');
 
 // ── the agent's datasets (stage 2A Task 7, design 2026-12-15 §3.5; editions: stage 3) ─────────────────────────────
@@ -29,6 +29,9 @@ const DATASET_ID_RE = /^(?!-$)[a-z0-9-]{1,48}$/;
 // record of that name would read as the legacy dataset. Refused here (the shared catalog validator allows it).
 const RESERVED_DATASET_IDS = new Set(['default']);
 const DATASET_STATUSES = new Set(['active', 'retired']);
+
+/** The columns that mean the same in every dataset, for whoever writes the first `fields`: `source_url` and `observed_at`. */
+const STANDARD_FIELD_LINES = Object.entries(STANDARD_FIELDS).map(([name, { type, what }]) => `{"name": "${name}", "type": "${type}"}  ${what}`);
 
 /** Where `datasets publish` writes the catalog and the door serves it from: the exact bytes whose hash is on chain. */
 function catalogPathFor(agentDir) {
@@ -320,6 +323,7 @@ module.exports = {
   assertDataSetupDescription,
   dataSetupNextLines,
   planDataSetup,
+  STANDARD_FIELD_LINES,
   catalogPathFor,
   readDatasetsConfig,
 };

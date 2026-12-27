@@ -5,7 +5,7 @@
  */
 const { printableText } = require('../hire');
 const { door: { terms: WORDS }, editionId, hoursInWords, lastRefundHours, silent, timesInWords } = require('../junction41-rules');
-const { readersOf } = require('../sealed-hires/show');
+const { readersOf } = require('../who-can-read');
 const { isLikeData } = require('./skills');
 
 const SAID_MAX = 500;

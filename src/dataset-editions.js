@@ -19,7 +19,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseRow, rowLeaf, layerSizes, hashPair, treeRoot, toHex, MAX_ROW_BYTES, MAX_ROOT_ROWS } = require('@junction41/sovagent-sdk/sovdata');
+const { parseRow, rowLeaf, layerSizes, hashPair, treeRoot, toHex, isStandardField, standardFieldProblem, MAX_ROW_BYTES, MAX_ROOT_ROWS } = require('@junction41/sovagent-sdk/sovdata');
 const { hashes, treeHashes } = require('./sovdata-hashes');
 const { validateCatalog } = require('./dataset-catalog');
 const { catalogPathFor, DATASET_ID_RE, RESERVED_DATASET_IDS } = require('./data-setup');
@@ -352,8 +352,11 @@ function addLayers(file, rows, h) {
   }
 }
 
-/** The seller's rows into `dir`. The leaves go into tree.bin at once: how many there are is known only at the end. */
-async function copyRows({ source, dir, number, key, h, maxBytes }) {
+/**
+ * The seller's rows into `dir`. The leaves go into tree.bin at once: how many there are is known only at the end.
+ * `checked`: the columns whose values must be what they are in every dataset (`source_url`, `observed_at`), `at` in seconds.
+ */
+async function copyRows({ source, dir, number, key, h, maxBytes, checked, at: today }) {
   const rowsFile = writer(path.join(dir, 'rows.jsonl'), maxBytes);
   const tree = writer(path.join(dir, 'tree.bin'));
   const sha = crypto.createHash('sha256');
@@ -361,10 +364,15 @@ async function copyRows({ source, dir, number, key, h, maxBytes }) {
   let bytes = 0;
   try {
     for await (const { at, line } of sellersRows(source)) {
-      if (parseRow(line) === null) {
+      const row = parseRow(line);
+      if (row === null) {
         refuse('DATASET_LINE_UNREADABLE', `The dataset "${source.id}": ${at} of ${source.file} ${line.length > MAX_ROW_BYTES
           ? `is ${line.length > MAX_LINE_BYTES ? `over ${MAX_LINE_BYTES}` : line.length} bytes; a row is at most ${MAX_ROW_BYTES}. A longer text can be sold as a file.`
           : 'is not one JSON object in UTF-8.'}`);
+      }
+      for (const name of checked) {
+        const wrong = standardFieldProblem(name, Object.hasOwn(row, name) ? row[name] : undefined, today);
+        if (wrong) refuse('DATASET_FIELD_WRONG', `The dataset "${source.id}": in ${at} of ${source.file} the ${name} ${wrong}. Put it right, or leave it out of that row.`);
       }
       const ended = Buffer.concat([line, Buffer.from('\n')]);
       rowsFile.add(ended);
@@ -636,7 +644,7 @@ const sizeOf = (file) => {
 /**
  * The copy of an edition, or null when it is missing or clearly damaged. Throws when that can't be said. Only names and
  * sizes are looked at: this runs for each question to the door.
- * @returns {null|{v, datasetId, number, date, kind, sha256, rowsRoot?, treeSha256?, rows, bytes, fields, source, at, dir,
+ * @returns {null|{v, datasetId, number, date, kind, sha256, rowsRoot?, treeSha256?, rows, bytes, fields, checked?, source, at, dir,
  *   rowsFile?, file?, tree?, list?}} `rowsFile` and `tree` for rows, `file` for a file, and `file` and `list` for a skill's package
  */
 function readEdition(agentDir, datasetId, number) {
@@ -777,7 +785,7 @@ function copyWithoutFile(agentDir, { id, edition, status }, last, file) {
  * @param {number} [o.maxBytes] - a copy with more stops there, with .code DATASET_COPY_LIMIT; one that is there already is returned
  * @returns {Promise<object>} what readEdition gives
  * @throws {Error} with .code: DATASET_FILE_MISSING, _FILE_UNREADABLE, _FILE_CHANGED, _LINE_UNREADABLE, _EDITION_LOWER,
- *   _EDITION_CHANGED_FILE, _SKILL_REFUSED, and those of saltKeyFor
+ *   _EDITION_CHANGED_FILE, _FIELD_WRONG, _SKILL_REFUSED, and those of saltKeyFor
  */
 async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now = () => new Date(), published = publishedEditions(agentDir), maxBytes }) {
   const { id, kind, edition: number, fields } = dataset;
@@ -795,7 +803,9 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
   if (same && same.factsSha256 !== (kind === 'package' ? factsHash(dataset) : undefined)) {
     refuse('DATASET_EDITION_CHANGED_FILE', `What "${id}" says of its needs, its licence or its format changed since edition ${number} was published. ${useNext}`);
   }
-  const finished = { fields, date: same ? same.date : at.slice(0, 10) };
+  // Only a new edition is held to it: one that is published already stays for sale as it is.
+  const checked = same || kind !== 'rows' ? [] : fields.filter(isStandardField).map((f) => f.name);
+  const finished = { fields, date: same ? same.date : at.slice(0, 10), ...(checked.length > 0 && { checked }) };
 
   let fd;
   try { fd = fs.openSync(sourceFile, 'r'); } catch { fd = null; }
@@ -822,7 +832,9 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
       if (JSON.stringify({ ...next, at: meta.at }) !== JSON.stringify(meta)) writeMeta(dir, next);
       return readEdition(agentDir, id, number);
     };
-    if (usable && (!source || sameSource(there.source, source))) return use();
+    // A preview may have copied it before the fields were named that are looked at.
+    const isChecked = checked.every((name) => there?.checked?.includes(name));
+    if (usable && (!source || (isChecked && sameSource(there.source, source)))) return use();
     if (!source) {
       refuse('DATASET_FILE_MISSING', `The file of the retired dataset "${id}" (${sourceFile}) is gone, and its copy of edition ${number} is damaged or was made with another row-salt.key. `
         + 'Put the file back, or take the dataset out of agent-config.json.');
@@ -833,7 +845,7 @@ async function buildEdition({ agentDir, dataset, sourceFile = dataset.file, now 
     const h = await treeHashes();
     const copied = kind !== 'rows'
       ? await copyFile({ source: { fd }, dir: temp, maxBytes })
-      : await copyRows({ source: { id, file: sourceFile, fd, size: st.size }, dir: temp, number, key, h, maxBytes });
+      : await copyRows({ source: { id, file: sourceFile, fd, size: st.size }, dir: temp, number, key, h, maxBytes, checked, at: Math.floor(Date.parse(at) / 1000) });
     if (!sameSource(sourceOf(sourceFile, fs.fstatSync(fd)), source)) {
       refuse('DATASET_FILE_CHANGED', `The file of "${id}" (${sourceFile}) changed while it was read. Publish again when it is finished.`);
     }

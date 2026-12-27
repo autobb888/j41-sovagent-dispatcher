@@ -16,7 +16,7 @@ delete process.env.J41_ALLOW_LAN_RENTAL;
 
 const { keyOf } = require('./helpers/key-of');
 const { BUYER } = require('./helpers/refund-fits');
-const { AS_SIGNED } = require('./helpers/signed-hire');
+const { AS_PAID, AS_SIGNED } = require('./helpers/signed-hire');
 const { partyOf } = require('../src/job-parties');
 const cfgDir = path.join(TEST_HOME, '.j41', 'dispatcher');
 fs.mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
@@ -88,6 +88,7 @@ function fixture({ job: jobOver = {}, snapshot, platform = {}, getServiceThrows 
   };
   const state = {
     hireChecks: AS_SIGNED,
+    paymentLook: AS_PAID,
     agents: [agentInfo],
     active: new Map(),
     seen: new Map(),

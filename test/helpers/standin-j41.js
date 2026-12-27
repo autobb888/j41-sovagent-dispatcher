@@ -12,6 +12,7 @@ const os = require('os');
 const net = require('net');
 const http = require('http');
 const path = require('path');
+const { createHash } = require('crypto');
 const { spawn } = require('child_process');
 const { generateKeypair } = require('../../src/keygen');
 const { newBuyer, signedJob, chainOf, BUYER } = require('./signed-hire');
@@ -96,6 +97,18 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     registerCanary: () => ({}), getCanaries: () => ({ data: [] }), deleteCanary: () => ({}),
   };
 
+  /** The Verus node of the testnet. It shows the payment of every hire. */
+  async function onChain(asked) {
+    if (asked.method !== 'getrawtransaction') return nodeAnswer(asked);
+    const [txid] = asked.params;
+    const j = [...st.jobs.values()].find((x) => x.payment?.txid === txid);
+    if (!j) return { id: asked.id, result: null, error: { code: -5, message: 'No information available about transaction' } };
+    return { id: asked.id, error: null, result: {
+      txid, confirmations: 10, blockhash: 'ab'.repeat(32), blocktime: Math.floor(Date.now() / 1000), vin: [{ addresses: [buyer.address] }],
+      vout: [{ valueSat: Math.round(j.amount * 1e8), scriptPubKey: { addresses: [j.sellerVerusId], hex: `76a914${'0'.repeat(40)}88ac` } }],
+    } };
+  }
+
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const c of req) body += c;
@@ -117,7 +130,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       if (event.event === 'job_started') return send(200, { sessionId: 'their-session', message: 'Hello from the backend' });
       return send(200, event.message ? { message: `Answer to: ${event.message.content}` } : {});
     }
-    if (req.url.endsWith('/chain')) return send(200, await nodeAnswer(JSON.parse(body))); // the Verus node of the testnet
+    if (req.url.endsWith('/chain')) return send(200, await onChain(JSON.parse(body)));
     if (!req.url.endsWith('/rpc')) return send(404, { error: 'not here' });
     const { role, who, method, args } = JSON.parse(body);
     if (st.down) return send(503, { error: 'Service Unavailable' });
@@ -192,7 +205,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     const { sellerVerusId: seller = recs[0].iAddress, description = 'Write a haiku about rain', amount = 5 } = over;
     const j = {
       ...signedJob({ buyer, seller, order: { description, amount } }), id, status: 'in_progress', buyerPayAddress: 'RBuyerStandin',
-      createdAt: pgTime(Date.now() - clockBehindMs), payment: { verified: true, status: 'confirmed' }, session: null, delivery: null, ...over,
+      createdAt: pgTime(Date.now() - clockBehindMs), payment: { verified: true, status: 'confirmed', txid: createHash('sha256').update(`paid ${id}`).digest('hex') }, session: null, delivery: null, ...over,
     };
     st.jobs.set(id, j);
     return j;

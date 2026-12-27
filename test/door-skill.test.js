@@ -34,7 +34,7 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   assert.deepEqual([found.purchase.available, found.purchase.price, found.purchase.total, found.purchase.currency], [true, '0.50000000', '0.52500000', 'VRSCTEST']);
   const price = await x.does(`${POST}/price`, x.wish('a'));
   assert.deepEqual([price.state, price.total, price.edition, price.sovguard], ['placed', '0.52500000', 1, { toBuyer: null, toSeller: null }]);
-  assert.match(price.readers.join(' '), /can read the data/);
+  assert.match(price.readers.join(' '), /not its data/);
 
   const { id } = await x.does(POST, x.wish('a'));
   assert.equal((await x.does(POST, x.wish('a'))).id, id);
@@ -56,9 +56,10 @@ test('one that costs nothing isn\'t bought, and a question about a skill is none
   assert.deepEqual([found.free, found.purchase.available, found.purchase.reason], [true, false, 'not_for_sale']);
   const p = await x.does(POST, x.wish('a'));
   assert.deepEqual([p.state, p.reason, p.cause, x.jobs().length], ['refused', 'not_for_sale', 'SKILL_IS_FREE', 0]);
-  for (const other of [{ kind: 'data', whole: true }, { kind: 'agent', text: 'Write a letter', datasetId: undefined }, { kind: 'skill', listingId: 'svc-data', datasetId: 'apples' }]) {
+  const others = [[{ kind: 'data', whole: true }, 'not_for_sale'], [{ kind: 'agent', text: 'Write a letter', datasetId: undefined }, 'kind_not_available'], [{ listingId: 'svc-data', datasetId: 'apples' }, 'not_for_sale']];
+  for (const [other, why] of others) {
     const is = await x.does(POST, x.wish(`other-${other.kind}`, other));
-    assert.deepEqual([is.state, is.reason], ['refused', 'kind_not_available'], other.kind);
+    assert.deepEqual([is.state, is.reason], ['refused', why], other.kind);
   }
   assert.equal((await x.call(POST, x.wish('b', { question: { limit: 1 } }))).code, 'bad_request');
   assert.equal((await x.call(POST, x.wish('c', { text: 'hello' }))).code, 'bad_request');
@@ -95,7 +96,7 @@ test('in the catalog a skill is never work, its words are plain ones, and the re
   const work = { id: 'svc-1', verusId: 'iOther', name: 'Letters', serviceType: 'agent', price: 1, currency: 'VRSCTEST' };
   const asked = [];
   const client = {
-    getServices: async () => ({ data: [work, { ...work, id: 'svc-skill', serviceType: 'skill' }] }), getDatasets: async () => ({ data: [] }),
+    getServices: async () => ({ data: [work, { ...work, id: 'svc-skill', serviceType: 'dataset' }] }), getDatasets: async () => ({ data: [] }),
     getSkills: async (o) => { asked.push(o); return asked.length === 1 ? { data: [card], nextCursor: 'more' } : { data: [], nextCursor: null }; },
   };
   const [{ handler }] = harnessRoutes({ approvals: {}, fleet: {}, publicClient: client, idempotency: {}, purchaseOf: (e, l) => purchaseOf(e, l, { kinds: ['agent', 'data', 'skill'], coin: 'VRSCTEST' }) });

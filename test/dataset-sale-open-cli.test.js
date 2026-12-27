@@ -282,7 +282,7 @@ test('data-purchases: each with its step, its time, its file and the command tha
   fs.writeFileSync(path.join(world.buyerDir, 'data-purchases', other), '{');
   const human = await run(world, ['data-purchases', 'buyer-1']);
   assert.equal(human.code, 0, human.stderr);
-  assert.match(human.stdout, new RegExp(`^T \\(apples, edition 1\\): 13 rows, for 0\\.013 VRSCTEST and the fee\\n  Opened\\. You can open a dispute until .*\\n  It is in .*apples-edition-1\\.jsonl\\n  ${dataOpen}\\n.*${other} can't be read\\. Put it back from a backup\\.\\n$`));
+  assert.match(human.stdout, new RegExp(`^T \\(apples, edition 1\\): 13 rows, for 0\\.013 VRSCTEST and the fee\\n  Opened\\. You can open a dispute until .*\\n  It is in .*apples-edition-1\\.jsonl\\n  ${dataOpen}\\n.*${other} can't be read\\. Put it back from a backup\\.\\n\\nWho reads it: Junction41 can read this order, but not its data\\. .*\\n$`));
   const machine = said(await run(world, ['data-purchases', 'buyer-1', '--json']), 'json');
   assert.deepEqual([machine.ok, machine.code, machine.purchases[0].step, machine.purchases[0].jobId, machine.damaged.length], [true, 'DATA_PURCHASES', 'opened', id, 1]);
   const nobody = await run(world, ['data-purchases', 'nobody', '--json']);

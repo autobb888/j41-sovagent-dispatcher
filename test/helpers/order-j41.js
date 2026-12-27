@@ -305,6 +305,7 @@ async function serveOrders(t, o = {}) {
       send(is.status, is.body);
     });
   });
+  server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const w = { j, keys, BUYER, SELLER, url: `http://127.0.0.1:${server.address().port}` };

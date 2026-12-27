@@ -1,0 +1,80 @@
+'use strict';
+/** Who can read what, in the terminal: the SDK's words where somebody writes or orders, a line for each sovagent, and the table of `privacy`. */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { READERS_KINDS, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
+const { HERE, ofJob, ordersLine, readersOf, readersTable, writingLine } = require('../src/who-can-read');
+
+/** What nobody writes with this program: a card for wanted data, a pack, words about a review for the seller alone, and a report. */
+const NOT_HERE = ['wanted', 'pack', 'private-review', 'report'];
+
+test('the words are the SDK\'s, and each kind that it knows is in the table or is known not to be done here', () => {
+  assert.deepEqual([...HERE, ...NOT_HERE].sort(), [...READERS_KINDS].sort());
+  const table = readersTable().join('\n');
+  for (const kind of HERE) for (const said of [whoCanRead(kind).short, whoCanRead(kind).can, ...whoCanRead(kind).others]) assert.ok(table.includes(said), said);
+});
+
+test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of one\'s own is said beside it', () => {
+  const short = (kind, sovguard) => whoCanRead(kind, sovguard && { sovguard }).short;
+  assert.deepEqual(readersOf({ kind: 'agent', isSealed: false }), [short('hire')]);
+  assert.deepEqual(readersOf({ isSealed: false, sovguard: { mine: 'own' } }), [short('hire')], 'one\'s own reads sealed hires only');
+  assert.deepEqual(readersOf({ kind: 'gpu-rental' }), [short('computer')]);
+  assert.deepEqual(readersOf({ kind: 'api-endpoint' }), [short('model')]);
+  assert.deepEqual(readersOf({ kind: 'constructor' }), [short('hire')]);
+  assert.deepEqual(readersOf({ kind: 'dataset' }), readersOf({ kind: 'data', isSealed: false }));
+  assert.match(readersOf({ kind: 'data' }).join('. '), /^Junction41 can read this order, but not its data\. Junction41 reads the question .* key$/);
+  assert.deepEqual(readersOf({ kind: 'data', isSealed: true, sovguard: { mine: 'own' } }), readersOf({ kind: 'data' }), 'data is never a sealed hire');
+  assert.deepEqual([{}, { toBuyer: 'j41' }, { toSeller: 'j41' }, { toBuyer: 'j41', toSeller: 'j41' }].map((sovguard) => readersOf({ isSealed: true, sovguard })),
+    ['none', 'buyer', 'seller', 'both'].map((who) => [short('sealed-hire', who)]));
+  assert.deepEqual(readersOf({ isSealed: true, sovguard: { mine: 'own', theirs: 'own' } }), [short('sealed-hire'), 'Your own SovGuard reads what comes in to you', 'The seller\'s own SovGuard reads what you send']);
+  // A job as Junction41 shows it, also one whose keys aren't here.
+  assert.deepEqual(readersOf(ofJob({ sealed: { sovguard: { toBuyer: null, toSeller: 'j41' } } })), [short('sealed-hire', 'seller')]);
+  assert.deepEqual([{ sealed: null, serviceType: 'dataset' }, {}, null].map((job) => readersOf(ofJob(job))[0]), [short('data'), short('hire'), short('hire')]);
+  assert.equal(writingLine('bounty'), `Who reads it: ${short('bounty')}.`);
+});
+
+test('the orders of a sovagent: never "can\'t" where Junction41 can', () => {
+  for (const [type, kind] of [['agent', 'hire'], ['data', 'data'], ['compute', 'computer'], ['model', 'model'], [undefined, 'hire']]) {
+    assert.equal(whoCanRead(kind).junction41, 'yes');
+    assert.match(ordersLine('x', type), /^Buyers' orders to x: Junction41 can read them/, kind);
+  }
+  assert.equal(whoCanRead('sealed-hire').junction41, 'no');
+  assert.equal(ordersLine('x', 'agent', { isSealed: true, sovguard: 'off' }), 'Buyers\' orders to x: no server of Junction41 can read them. One that comes unsealed it can read.');
+  assert.equal(ordersLine('x', 'agent', { isSealed: true, sovguard: 'own', onlySealed: true }), 'Buyers\' orders to x: no server of Junction41 can read them.');
+  assert.match(ordersLine('x', 'agent', { isSealed: true, sovguard: 'j41', onlySealed: true }), /: Junction41's SovGuard reads them, and no other server of Junction41 can\.$/);
+});
+
+test('privacy: a line for each sovagent that sells, by what it sells and what its key said last, then the table', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-readers-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const base = path.join(home, '.j41', 'dispatcher');
+  const has = (id, kind, files = {}) => {
+    const dir = path.join(base, 'agents', id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ network: 'verustest', address: `R${id}`, iAddress: `i${id}`, identity: `${id}@`, kind, wif: 'x' }), { mode: 0o600 });
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), JSON.stringify(body), { mode: 0o600 });
+  };
+  const listed = { 'profile.json': { profile: { name: 'x' }, services: [{ name: 'Translate' }] } };
+  has('reads', 'agent', listed);
+  has('seals', 'agent', listed);
+  has('buys', 'agent');
+  has('rows', 'data');
+  has('gpu', 'compute');
+  const run = () => {
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'privacy'], { env: { PATH: process.env.PATH, HOME: home }, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  fs.writeFileSync(path.join(base, 'agents', 'seals', 'sovguard-said.json'), JSON.stringify({ said: 'off' }));
+  const said = run();
+  for (const line of ['Buyers\' orders to seals: no server of Junction41 can read them. One that comes unsealed it can read.', 'Buyers\' orders to reads: Junction41 can read them.', 'Buyers\' orders to rows: Junction41 can read them, but not the data.', 'Buyers\' orders to gpu: Junction41 can read them, and has the login to the computer.']) assert.ok(said.includes(line), said);
+  assert.doesNotMatch(said, /orders to buys/);
+  assert.ok(said.includes(whoCanRead('sealed-hire').short) && said.includes('Payments are on the public chain'), said);
+  fs.writeFileSync(path.join(base, 'config.toml'), '[seal]\nonly = true\n');
+  assert.match(run(), /orders to seals: no server of Junction41 can read them\.\n/);
+});

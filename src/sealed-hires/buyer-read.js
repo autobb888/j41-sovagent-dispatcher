@@ -94,14 +94,15 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   }
 
   /**
-   * The delivery that counts now: { hash, commit, no, at, text, files, flagged, check, code, why, held }. `code`: SovGuard holds its words or its
+   * The delivery that counts now: { hash, commit, no, at, signedAt, text, files, flagged, check, code, why, held }. `code`: SovGuard holds its words or its
    * files back, and they aren't here; `why` is its reason, and `held` the number of the message. Throws where Junction41 shows none, or one that the seller didn't sign and send for this hire, or one that was sent back.
    */
   async function delivery(hire, job) {
     const line = await signedDelivery(hire, job);
     const { hash, commit, no, at, text = null, about, flagged = false, check = null, code: stopped = null, why = null } = await named(hire, line.delivery, 'delivery', 'its message');
-    if (stopped) return { hash, commit, no, at, text, files: [], flagged, check, code: stopped, why, held: hash };
-    return { hash, commit, no, at, text, flagged, check, ...await filesOf(hire, about?.manifest) };
+    const signedAt = new Date(line.ts * 1000).toISOString();
+    if (stopped) return { hash, commit, no, at, signedAt, text, files: [], flagged, check, code: stopped, why, held: hash };
+    return { hash, commit, no, at, signedAt, text, flagged, check, ...await filesOf(hire, about?.manifest) };
   }
 
   /** The seller's signed line about the delivery that counts now. */

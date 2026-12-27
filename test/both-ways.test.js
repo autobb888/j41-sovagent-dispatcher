@@ -24,7 +24,7 @@ const { extensionGrantFromList, extensionGrantOnApproval, extensionGrantOnPaid, 
 const { keyOf } = require('./helpers/key-of');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/index.js');
 const { BUYER } = require('./helpers/refund-fits');
-const { AS_SIGNED } = require('./helpers/signed-hire');
+const { AS_PAID, AS_SIGNED } = require('./helpers/signed-hire');
 const KEYS = generateKeypair('verustest');
 
 function scene({ job, extensions = [], active }) {
@@ -37,7 +37,7 @@ function scene({ job, extensions = [], active }) {
     async getIdentityRaw() { return { identity: { contentmultimap: {} } }; }, async getService() { return null; },
   };
   const state = {
-    hireChecks: AS_SIGNED, agents: [agentInfo], available: [agentInfo], active: new Map(active ? [[job.id, { agentId: 'seller-1', agentInfo, job, ...active }]] : []),
+    hireChecks: AS_SIGNED, paymentLook: AS_PAID, agents: [agentInfo], available: [agentInfo], active: new Map(active ? [[job.id, { agentId: 'seller-1', agentInfo, job, ...active }]] : []),
     seen: new Map(), queue: [], pendingPayment: new Map(), retries: new Map(), reactivationQueue: [], agentSessions: new Map(),
     capabilities: new Map([['seller-1', { services: [{ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST', verusId: 'iSeller' }] }]]),
     emitEvent(type, data) { events.push({ type, ...data }); }, _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(),

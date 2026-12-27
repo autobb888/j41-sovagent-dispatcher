@@ -65,7 +65,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (!listing) return { refuse: 'not_for_sale' };
     const no = listingRefusal(q, listing);
     if (no) return { refuse: no };
-    if (KIND_OF_SERVICE[listing.serviceType] !== q.kind) return { refuse: 'kind_not_available' };
+    if (KIND_OF_SERVICE[listing.serviceType] !== 'data') return { refuse: 'kind_not_available' };
     if (listing.hireable === false) return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
     const { ok, code, record } = await readDataset(client, q.seller, q.datasetId, { isSkill: q.kind === 'skill' });
     if (!ok) return { refuse: reasonOf({ code }), cause: code };

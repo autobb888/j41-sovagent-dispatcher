@@ -10,7 +10,8 @@ const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { orderOf } = require('./order-check');
 const { heldSentence } = require('./look-at');
 const { saveFiles, savedLines } = require('./save-files');
-const { announcedLines, heldLines, plain, sealedLines, whoReads } = require('./show');
+const { whoReads } = require('../who-can-read');
+const { announcedLines, heldLines, plain, sealedLines } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
 const ACTIONS = ['list', 'show', 'allow', 'refuse', 'approve', 'reject', 'take-over', 'keys-lost'];

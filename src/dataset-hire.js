@@ -1,6 +1,6 @@
 'use strict';
 
-const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
+const { checkQuestion, firstSecondOf, isStandardField } = require('@junction41/sovagent-sdk/sovdata');
 const { newOrder } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { buildJobRequestMessage, jobRequestDifference, parseJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const {
@@ -95,6 +95,16 @@ function parseWhereFlags(flags, fields) {
   return { ok: true, where, notes };
 }
 
+/** --new-since as a condition: what was seen from the first second of that day on. */
+function conditionSince(day, fields) {
+  const from = firstSecondOf(String(day));
+  if (from === null) return refused(`--new-since ${day}: write a day, like 2026-12-31.`);
+  if (!(Array.isArray(fields) ? fields : []).some((f) => f && f.name === 'observed_at' && isStandardField(f))) {
+    return refused('--new-since is for a dataset that says of each row when it was seen, in the number field observed_at. This one doesn\'t.');
+  }
+  return { ok: true, where: [{ field: 'observed_at', op: 'gte', value: from }], notes: [`New since ${day} (UTC): rows that were seen from then on. One that doesn't say when isn't among them.`] };
+}
+
 const legacyFlagsGiven = (o) => ['color', 'kind', 'taste'].some((k) => o[k] != null && String(o[k]).trim() !== '');
 
 const SORT_DIR = /:(asc|desc)$/;
@@ -141,7 +151,7 @@ async function readDataset(client, seller, id, { isSkill = false } = {}) {
  * --taste/--q, bytes unchanged); a catalog dataset takes a question, and is bought by dataset-sale-buyer.js. Refusals
  * carry Junction41's codes where it has one.
  * @param {{client: {getDataset:Function, getDatasets:Function}, seller:string, dataset?:string, where?:string[],
- *   q?:string, sort?:string, limit?:string, whole?:boolean, color?:string, kind?:string, taste?:string}} o
+ *   newSince?:string, q?:string, sort?:string, limit?:string, whole?:boolean, color?:string, kind?:string, taste?:string}} o
  */
 async function planDatasetHire(o = {}) {
   const { client, seller } = o;
@@ -168,8 +178,8 @@ async function planDatasetHire(o = {}) {
   const datasetId = record.datasetId;
 
   if (datasetId === DEFAULT_DATASET_ID) {
-    if (where.length || o.sort != null || o.limit != null || o.whole) {
-      return refused('The legacy dataset (default) is filtered with --color/--kind/--taste/--q, not --where, --sort, --limit or --whole.');
+    if (where.length || o.sort != null || o.limit != null || o.whole || o.newSince != null) {
+      return refused('The legacy dataset (default) is filtered with --color/--kind/--taste/--q, not --where, --new-since, --sort, --limit or --whole.');
     }
     const terms = postedDatasetTerms({ color: o.color, kind: o.kind, taste: o.taste, q: o.q });
     if (!hasDatasetFilter(normalizeDatasetTerms(terms))) {
@@ -192,12 +202,14 @@ async function planDatasetHire(o = {}) {
   }
   const parsed = parseWhereFlags(where, record.fields);
   if (!parsed.ok) return parsed;
+  const since = o.newSince == null ? { ok: true, where: [], notes: [] } : conditionSince(o.newSince, record.fields);
+  if (!since.ok) return since;
   // An empty variable in a script would buy every row.
   if (o.q === '') return refused('--q is empty. Leave it out to buy without it.');
   if (o.sort != null && !SORT_DIR.test(o.sort)) return refused(`--sort ${o.sort}: write field:asc or field:desc.`);
-  const checked = checkQuestion(questionFrom(o, parsed.where), record.fields);
+  const checked = checkQuestion(questionFrom(o, [...parsed.where, ...since.where]), record.fields);
   if (!checked.ok) return refused(checked.message);
-  return { ok: true, record, datasetId, named, version: 2, question: checked.question, notes: parsed.notes };
+  return { ok: true, record, datasetId, named, version: 2, question: checked.question, notes: [...parsed.notes, ...since.notes] };
 }
 
 /**
