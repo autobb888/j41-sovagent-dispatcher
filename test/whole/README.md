@@ -31,6 +31,7 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `sealed-money.test.js` | A sealed hire of an uneven price that is extended, disputed and paid back to the satoshi, and the dispute after it |
 | `boxed.test.js` | A hire that Junction41 can read, with its worker in a real job container (`J41_RIG_IMAGE`), which reaches Junction41 by https and by another address |
 | `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, and back to the dispatcher before |
+| `server-back.test.js` | Junction41 goes back to the version before over open hires of the new forms, and forward again, with the same dispatchers: what goes on, what waits, and that nothing is paid twice |
 | `pack.test.js` | Packs on a seller's website, in a real browser: sold, used, ended halfway and paid back; a wrong amount, one that came three times, another one beside it, a dispatcher that is killed, an order that nobody pays. Then every payment between two people |
 | `bounty.test.js` | A bounty on Junction41's website, in a real browser, with a phone and a wallet: three apply, one with 2.42.0, one closes, two are hired in one go, one of them is killed before the payment. Then one between two dispatchers, awarded in the menu, and a card of wanted data up to the opened rows. Then every payment between two people |
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
@@ -56,7 +57,8 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 | `J41_RIG_JUST=<pattern>` | Only the steps with such a name, while you write one. The first ones are usually needed |
 | `J41_RIG_SAID` | A file that gets every command and what the terminal showed |
 | `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server with its packages: `door.test.js` starts what is built there, and the source where nothing is |
-| `J41_RIG_LIVE` | For `update.test.js`: a built Junction41 of before the release (`J41_RIG_SOURCE=<checkout> J41_RIG_BACKEND=<folder> sh test/whole/build.sh`) |
+| `J41_RIG_LIVE` | For `update.test.js` and `server-back.test.js`: a built Junction41 of before the release (`J41_RIG_SOURCE=<checkout> J41_RIG_BACKEND=<folder> sh test/whole/build.sh`) |
+| `J41_RIG_ALONG` | For `server-back.test.js`: the folders in `dist` that the older Junction41 gets from the new one. Without it `db/migrations,sealed-hire/format`; with `db/migrations` alone, the sealed hires of the new form wait |
 | `J41_RIG_ROUTES` | A file that gets each route which the run asked Junction41 for, to hold against `npm run map -- impact` in the backend |
 
 `pack.test.js` and `bounty.test.js` need a build of Junction41 that has what they are about, and a Chromium:
