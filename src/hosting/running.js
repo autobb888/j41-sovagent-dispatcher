@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { guestIn, isLately, readNote } = require('./guest');
 const { guestsIn, lookAfter } = require('./host');
+const { nameThem } = require('./pass-on');
 const { ownerName } = require('./refunds');
 const { untrusted } = require('../untrusted');
 
@@ -58,6 +59,9 @@ function createGuests({ state, agentsDir, parts, join, leave, log = console.log,
       }
       if (agentInfo && is.isOver) agentInfo.availabilityOff = true;
       if (agentInfo && !is.isIn) await leave(id, { isGone: note?.step === 'gone' });
+    }
+    for (const g of guestsIn(agentsDir).filter(({ note }) => note?.passedOn?.some((one) => !one.state))) {
+      try { await nameThem(g, (await p.signedIn(g.note.host)).client, { ...p, now, say: (line) => log(`[Guest] ${g.id}: ${line}`) }); } catch { /* at the next round */ }
     }
   }
   /** @param {boolean} [isNow] - Junction41 said that something happened */

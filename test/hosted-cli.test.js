@@ -162,6 +162,17 @@ test('the list of a host says it where the owner takes no new hires', async (t) 
   const note = path.join(host.agentsDir, 'tester', 'guest.json');
   fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), step: 'live' }));
   assert.match((await host.run(['guest', 'list'])).out, /^ {4}takes hires$/m);
+  // What buyers paid to the address of its key, and what has left for the owner.
+  const wait = { jobId: JOB, amount: '2.5', paidAt: '2026-12-26T08:00:00.000Z', atKey: true };
+  s.views[0].waits = [wait];
+  assert.match((await host.run(['guest', 'list'])).out, /^ {4}2\.5 VRSCTEST were paid to the address of its key and belong to ann\.agentplatform@: j41-dispatcher guest pass-on tester$/m);
+  const [open, done] = [{ txid: '55'.repeat(32), sats: 2.4999e8, at: '2026-12-27T08:00:00.000Z', waits: [`${JOB} ${wait.paidAt} 2.5`] }, { txid: '66'.repeat(32), sats: 1e8, at: '2026-12-20T08:00:00.000Z', waits: [], state: 'counts' }];
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), passedOn: [open, done] }));
+  const { out } = await host.run(['guest', 'list']);
+  assert.ok(out.includes(`    2.4999 VRSCTEST left for ann.agentplatform@ on 2026-12-27 (${open.txid}). Junction41 hasn't seen it on the chain yet.\n`), out);
+  assert.doesNotMatch(out, new RegExp(`${done.txid}|address of its key`));
+  const [row] = JSON.parse((await host.run(['guest', 'list', '--json'])).stdout).data;
+  assert.deepEqual([row.atKey, row.passedOn], ['0', [{ txid: open.txid, amount: '2.4999', at: open.at, state: 'waiting' }, { txid: done.txid, amount: '1', at: done.at, state: 'counts' }]]);
   s.blocked = 'OWNER_STOPPED';
   assert.match((await host.run(['guest', 'list'])).out, /^ {4}takes no new hires, because ann\.agentplatform@ stopped them\. Only they can start them again$/m);
   s.blocked = 'SELLER_SUSPENDED';

@@ -3,7 +3,7 @@
 const { untrusted } = require('../untrusted');
 const { guestCalled } = require('./commands');
 const { addGuest, endGuest, guestsIn, hostOf } = require('./host');
-const { coins, landed, passOn } = require('./pass-on');
+const { atItsKey, coins, landed, passOn } = require('./pass-on');
 const { ownerName } = require('./refunds');
 const { day, promiseLines, readersLines, runs } = require('./words');
 
@@ -98,14 +98,16 @@ function registerGuestCommands(program, d) {
         if (iAddress && g.note?.step !== 'gone') try { ({ sats } = await landed((await signedIn(g.id)).client, iAddress)); } catch { /* it isn't known */ }
         if (iAddress && g.note?.step === 'live') try { const is = await (await signedIn(g.id)).client.getAgent(iAddress); blocked = is.hireable === false ? is.hireBlockedReason ?? 'NOT_HIREABLE' : null; } catch { /* then by what the host's view says */ }
         rows.push({ id: g.id, name: g.note?.name ?? null, owner: g.guest.owner, ownerName: ownerName(g.dir), step: g.note?.step ?? null, agreement: g.guest.agreement, endedAt: g.guest.endedAt ?? null, says: standOf(g, view, blocked),
-          landed: sats === null ? null : coins(sats), waits: view?.waits ?? [] });
+          landed: sats === null ? null : coins(sats), atKey: coins(atItsKey(view, g.note).sats), waits: view?.waits ?? [], passedOn: (g.note?.passedOn ?? []).map((p) => ({ txid: p.txid, amount: coins(p.sats), at: p.at, state: p.state ?? 'waiting' })) });
       }
       if (options.json) { d.print({ ok: true, code: 'GUESTS', data: rows, ...(away && { junction41: away }) }); return; }
       for (const r of rows) {
         say(`\n  ${r.id}${r.name ? ` (${r.name})` : ''}, of ${untrusted(r.ownerName, 100)}`);
         say(`    ${r.says}`);
         if (Number(r.landed) > 0) say(`    ${r.landed} ${d.coin} landed at its address and belong to ${untrusted(r.ownerName, 100)}: j41-dispatcher guest pass-on ${r.id}`);
+        if (Number(r.atKey) > 0) say(`    ${r.atKey} ${d.coin} were paid to the address of its key and belong to ${untrusted(r.ownerName, 100)}: j41-dispatcher guest pass-on ${r.id}`);
         for (const w of r.waits) say(`      ${w.amount} ${d.coin} for hire ${untrusted(w.jobId, 60)}, since ${day(w.paidAt)}`);
+        for (const p of r.passedOn.filter((one) => one.state === 'waiting')) say(`    ${p.amount} ${d.coin} left for ${untrusted(r.ownerName, 100)} on ${day(p.at)} (${p.txid}). Junction41 hasn't seen it on the chain yet.`);
       }
       if (away) say(`\n  Junction41 didn't answer (${away}), so this is what this computer knows.`);
       say();
@@ -125,7 +127,7 @@ function registerGuestCommands(program, d) {
     }));
 
   guest.command('pass-on <name>')
-    .description('Send what landed at the address of a sovagent to its owner. Its hires are paid to the owner directly; this is for a payment that went to the sovagent')
+    .description('Send what buyers paid to a sovagent itself to its owner, also what lies at the address of its key. Its hires are paid to the owner directly; this is for a payment that went wrong')
     .option('--yes', 'don\'t ask')
     .action(run(async (typed, options) => {
       const g = theGuest(typed);

@@ -1,22 +1,45 @@
 'use strict';
 /**
- * Money that landed at the address of a guest. Its hires are paid to its owner, so this is the owner's: from a program that didn't know better, or from a
- * payment that was on its way when the agreement was made. The host can spend it, and passes all of it on after one yes. What lies at the address of the
- * key is the host's own, for the fees of what is written on the chain.
+ * Money that buyers paid to a guest. Its hires are paid to its owner, so this is the owner's: from a program that didn't know better, or from a payment
+ * that was on its way when the agreement was made. The host can spend it, and passes all of it on after one yes. What lies at its VerusID is the owner's.
+ * At the address of its key lie the host's own coins too, for the fees of what is written on the chain: from there goes what Junction41 says that buyers
+ * paid to it. Each payment is written to guest.json before it leaves, so none leaves twice, and Junction41 is told which ones they were until it has seen
+ * them on the chain.
  */
+const path = require('node:path');
+const { Transaction, networks } = require('../verus-utxo-lib');
 const { readRunner } = require('@junction41/sovagent-sdk/dist/guests/index.js');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
+const { amountSats } = require('../stranded-refunds');
+const { untrusted } = require('../untrusted');
+const { readNote, writeNote } = require('./guest');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 const coins = (sats) => (sats / 1e8).toFixed(8).replace(/\.?0+$/, '');
-/** So many payments go into one transaction. */
-const MOST = 100;
+/** So many payments go into one transaction. Junction41 sends none with more. */
+const MOST = 50;
+/** Junction41 forgets one that no block has after a day. One that it hasn't seen for so long won't come. */
+const TOLD_MS = 14 * 86_400_000;
+/** Saying it again changes nothing at these. */
+const NO = {
+  NOT_PASSED_ON: 'it says that this one passed nothing on to the owner', TXID_REUSED: 'it says that this one was used for something else',
+  INVALID_TXID: 'it can\'t read the number of it', GUEST_NOT_FOUND: 'it knows no such sovagent of yours',
+};
 
-/** What lies at its VerusID, in this chain's own coin: { utxos, sats }. */
-async function landed(client, iAddress) {
-  const { utxos } = await client.getUtxos();
-  const there = (utxos ?? []).filter((u) => u.address === iAddress && Number.isSafeInteger(u.satoshis) && u.satoshis > 0).slice(0, MOST);
-  return { utxos: there, sats: summarizeUtxos(there, null).sweepableSats };
+/** What lies at an address, in this chain's own coin, the largest first: { utxos, sats }, and `isMore` where one transaction can't take all of it. */
+function lyingAt(utxos, address) {
+  const all = (utxos ?? []).filter((u) => u.address === address && Number.isSafeInteger(u.satoshis) && u.satoshis > 0).sort((a, b) => b.satoshis - a.satoshis);
+  const there = all.slice(0, MOST);
+  return { utxos: there, sats: summarizeUtxos(there, null).sweepableSats, isMore: all.length > MOST };
+}
+const landed = async (client, iAddress) => lyingAt((await client.getUtxos()).utxos, iAddress);
+
+const nameOf = (w) => `${w.jobId} ${w.paidAt} ${w.amount}`;
+/** What buyers paid to the address of its key, and what hasn't been sent on from here: { waits, sats }. `view`: of `myGuests('host')`. */
+function atItsKey(view, note) {
+  const sent = new Set((note?.passedOn ?? []).flatMap((p) => p.waits ?? []));
+  const waits = (view?.waits ?? []).filter((w) => w.atKey === true && amountSats(w.amount) !== null && !sent.has(nameOf(w)));
+  return { waits, sats: waits.reduce((sum, w) => sum + amountSats(w.amount), 0) };
 }
 
 /** Who owns it: the one who signed the agreement, and the chain has to say the same. */
@@ -29,34 +52,103 @@ async function ownerNow({ id, guest, note }, iAddress, { chain, network }) {
   return guest.owner;
 }
 
+/** Writes what became of one payment, or a new one. `patch` null: it goes. */
+function keep(dir, txid, patch) {
+  const all = readNote(dir)?.passedOn ?? [];
+  const was = all.find((p) => p.txid === txid);
+  const others = all.filter((p) => p !== was);
+  writeNote(dir, { passedOn: patch === null ? others : [...others, { ...was, txid, ...patch }] });
+}
+
+const isSeen = (client, txid) => client.getTxStatus(txid).then((is) => Boolean(is?.txid || is?.confirmations != null), () => false);
+
+/** What was signed, and of which nobody knows whether it left: the same payment again, and never another one for the same money. */
+async function sendLeft(dir, client, { coin, say }) {
+  for (const { txid, rawhex, sats, waits } of (readNote(dir)?.passedOn ?? []).filter((p) => p.rawhex)) {
+    const no = await client.broadcast(rawhex).then(() => null, (e) => e); // it is refused too where the chain has it already
+    if (!no || await isSeen(client, txid)) {
+      keep(dir, txid, { rawhex: undefined });
+      say(`${coins(sats)} ${coin} left already as ${txid}. They aren't sent a second time.`);
+    } else if (!waits.length) keep(dir, txid, null); // all that lies at the VerusID is the owner's, however often it is sent
+    else {
+      throw refuse('PASS_ON_STUCK', `${coins(sats)} ${coin} were signed for the owner as ${txid}, and the network doesn't show it or take it now (${untrusted(no.message, 200)}). Try again later. No second payment is made for them: `
+        + `if you are sure that this one never left, take its entry out of "passedOn" in ${path.join(dir, 'guest.json')} and run the command again.`);
+    }
+  }
+}
+
+/** Tells Junction41 which payments passed money on, until it has seen each on the chain. What fails is said again at the next round, and is no failed payment. */
+async function nameThem({ dir, guest }, client, { coin, say, now = Date.now }) {
+  for (const { txid, sats } of (readNote(dir)?.passedOn ?? []).filter((p) => !p.state && now() - Date.parse(p.at) < TOLD_MS)) {
+    try {
+      const { state } = await client.passedOn(guest.agreement, txid);
+      if (state !== 'counts') continue;
+      keep(dir, txid, { state, rawhex: undefined });
+      say(`Junction41 has seen on the chain that ${coins(sats)} ${coin} went to the owner (${txid}). It is settled.`);
+    } catch (e) {
+      if (!Object.hasOwn(NO, String(e.code))) continue;
+      keep(dir, txid, { state: e.code });
+      say(`${coins(sats)} ${coin} left for the owner as ${txid}, and Junction41 doesn't count it: ${NO[e.code]}. The owner can say on their page that they have the money.`);
+    }
+  }
+}
+
+/** One payment to the owner. */
+async function send(g, { utxos, sats, waits }, { client, key, owner, held }, { coin, say, network, now = Date.now }) {
+  const amount = sats - FEE_SATS;
+  const outputs = [{ address: owner, amount: amount / 1e8 }];
+  const takeBack = key.permit?.({ by: 'typed', purpose: 'owner', outputs });
+  let rawhex;
+  try { ({ rawhex } = await key.buildPayment({ toAddress: owner, amount: amount / 1e8, utxos, fee: FEE_SATS })); } finally { takeBack?.(); }
+  const txid = Transaction.fromHex(rawhex, networks[network]).getId();
+  keep(g.dir, txid, { sats: amount, at: new Date(now()).toISOString(), waits: waits.map(nameOf), rawhex });
+  try { await client.broadcast(rawhex); } catch (e) {
+    held.stamp(txid);
+    throw refuse('PASS_ON_NOT_SENT', `Whether the payment ${txid} was taken isn't known (${untrusted(e.message, 200)}). Run the same command again: it sends that very payment, and no second one.`);
+  }
+  held.stamp(txid);
+  keep(g.dir, txid, { rawhex: undefined });
+  say(`✅ ${coins(amount)} ${coin} are on their way to ${untrusted(g.note?.ownerName ?? owner, 100)} (${txid}).`);
+  return { txid, sats: amount };
+}
+
 /**
- * @param {{id: string, guest: object, note: object}} g
+ * @param {{id: string, dir: string, guest: object, note: object}} g
  * @param {object} deps - `signedIn(id)`, `door`, `chain`, `network`, `coin`, `confirm(question)`, `say`, `hold(id, client)` (keeps other payments of this wallet away:
  *   { no } or { stamp(txid), release() })
- * @returns {Promise<{txid: string, sats: number}|null>} null: nothing was there, or the answer was no
+ * @returns {Promise<Array<{txid: string, sats: number}>|null>} null: nothing was there, or the answer was no
  */
 async function passOn(g, deps) {
   const { door, coin, say } = deps;
-  const { iAddress, key } = door.load(g.id);
+  const { iAddress, address, key } = door.load(g.id);
   if (!iAddress) { say(`${g.id} has no name yet, so nobody has paid it.`); return null; }
   const { client } = await deps.signedIn(g.id);
   const owner = await ownerNow(g, iAddress, deps);
+  await sendLeft(g.dir, client, deps);
+  let [host, view] = [null, null];
+  try {
+    host = (await deps.signedIn(g.note?.host)).client;
+    view = (await host.myGuests('host')).find((v) => v.id === g.guest.agreement) ?? null;
+  } catch (e) { say(`Junction41 doesn't say now whether buyers paid to the address of its key too (${untrusted(e.message, 200)}). Run this again later for that.`); }
   const held = await deps.hold(g.id, client);
   if (held.no) throw refuse('WALLET_BUSY', `A payment is leaving this wallet, or isn't confirmed yet. Nothing was sent. Try again in a few minutes.`);
   try {
-    const { utxos, sats } = await landed(client, iAddress);
-    if (sats <= FEE_SATS) { say(`Nothing lies at the address of ${g.id}.`); return null; }
-    const amount = sats - FEE_SATS;
-    if (!await deps.confirm(`Send ${coins(amount)} ${coin} that landed at ${g.id} to its owner ${g.note?.ownerName ?? ''} (${owner})? The network keeps ${coins(FEE_SATS)}.`)) return null;
-    const outputs = [{ address: owner, amount: amount / 1e8 }];
-    const takeBack = key.permit?.({ by: 'typed', purpose: 'owner', outputs });
-    let rawhex;
-    try { ({ rawhex } = await key.buildPayment({ toAddress: owner, amount: amount / 1e8, utxos, fee: FEE_SATS })); } finally { takeBack?.(); }
-    const { txid } = await client.broadcast(rawhex);
-    held.stamp(txid);
-    say(`✅ ${coins(amount)} ${coin} are on their way to ${g.note?.ownerName ?? owner} (${txid}). They note it on their page, and then it is settled.`);
-    return { txid, sats: amount };
+    const { utxos } = await client.getUtxos();
+    const [there, atKey, paid] = [lyingAt(utxos, iAddress), lyingAt(utxos, address), atItsKey(view, readNote(g.dir))];
+    const [isPaid, isShort] = [paid.sats > FEE_SATS, atKey.sats < paid.sats];
+    if (isPaid && isShort) say(`Buyers paid ${coins(paid.sats)} ${coin} to the address of its key, ${address}, and ${coins(atKey.sats)} are left there. They are its owner's: send what is missing to that address, and run this again.`);
+    const parts = [...(there.sats > FEE_SATS ? [{ ...there, waits: [] }] : []), ...(isPaid && !isShort ? [{ utxos: atKey.utxos, ...paid }] : [])];
+    if (!parts.length) { if (!isPaid) say(`Nothing of its owner's lies at ${g.id}.`); return null; }
+    const sum = parts.reduce((n, p) => n + p.sats - FEE_SATS, 0);
+    const hires = isPaid && !isShort ? ` ${coins(paid.sats)} of it lie at the address of its key, for ${paid.waits.map((w) => `hire ${untrusted(w.jobId, 60)}`).join(', ')}.` : '';
+    if (!await deps.confirm(`Send ${coins(sum)} ${coin} that buyers paid to ${g.id} to its owner ${untrusted(g.note?.ownerName ?? '', 100)} (${owner})?${hires} The network keeps ${coins(FEE_SATS * parts.length)}`)) return null;
+    const sent = [];
+    for (const part of parts) sent.push(await send(g, part, { client, key, owner, held }, deps));
+    say('Junction41 sees that on the chain by itself while your dispatcher runs, and then it is settled.');
+    if (there.isMore) say(`More lies there than one payment can take. Run this again when it is confirmed.`);
+    if (host) await nameThem(g, host, deps);
+    return sent;
   } finally { held.release(); }
 }
 
-module.exports = { passOn, landed, coins };
+module.exports = { atItsKey, coins, landed, nameThem, passOn };

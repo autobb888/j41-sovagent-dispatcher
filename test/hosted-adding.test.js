@@ -13,8 +13,9 @@ const { writeListingHost } = require('@junction41/sovagent-sdk/dist/index.js');
 const { offerHash } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { createDoor } = require('../src/signer');
 const { addGuest, endGuest, guestsIn, lookAfter } = require('../src/hosting/host');
-const { passOn } = require('../src/hosting/pass-on');
+const { nameThem, passOn } = require('../src/hosting/pass-on');
 const { createGuests } = require('../src/hosting/running');
+const { idOf } = require('./helpers/pay-scene');
 const { guestIn, readNote } = require('../src/hosting/guest');
 const { keyAddress } = require('../src/key-names');
 const prim = require('../src/verus-primitives');
@@ -62,7 +63,8 @@ async function scene(t, { hosting = true } = {}) {
   s.coins = (sats = 5_000_000) => { s.chain.client.getUtxos = async () => ({ utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: sats, address: door.facts(NAME).address }] }); };
   const hostClient = {
     endHosting: async (id) => { if (s.isAway) throw new Error('no answer'); s.ended = [...(s.ended ?? []), id]; return {}; },
-    myGuests: async (as) => { assert.equal(as, 'host'); s.asked = (s.asked ?? 0) + 1; return structuredClone(s.views); },
+    passedOn: async (id, txid) => { s.named = [...(s.named ?? []), [id, txid]]; if (s.noName) throw s.noName; return { txid, state: s.counts ? 'counts' : 'waiting', hires: [] }; },
+    myGuests: async (as) => { if (s.isMute) throw new Error('no answer'); assert.equal(as, 'host'); s.asked = (s.asked ?? 0) + 1; return structuredClone(s.views); },
     offerToRun: async (o) => {
       if (s.isAway) throw Object.assign(new Error('no answer'), { statusCode: 503 });
       s.offered.push(o);
@@ -87,7 +89,7 @@ async function scene(t, { hosting = true } = {}) {
       return structuredClone(node[who] ?? Object.values(node).find((n) => n.name === who) ?? null);
     } },
     bare: () => ({ client: bareClient }),
-    signedIn: async (id) => (id === 'mine' ? { client: hostClient } : { client: s.chain.client, registerWithJ41: async (profile) => { s.listed.push(profile); } }),
+    signedIn: async (id) => (id === 'mine' ? { client: s.host = hostClient } : { client: s.chain.client, registerWithJ41: async (profile) => { s.listed.push(profile); } }),
   };
   s.add = (over = {}) => addGuest({ name: NAME, owner: 'ann@', from, ...over }, s.deps);
   s.look = () => lookAfter(s.deps);
@@ -425,18 +427,21 @@ async function landedAt(t, sats = 2e8) {
   const s = await live(t);
   const { address } = s.door.facts(NAME);
   const script = `76a914${utxolib.address.fromBase58Check(address).hash.toString('hex')}88ac`;
-  Object.assign(s, { sent: [], yes: true, asked: [], released: 0 });
-  s.chain.client.getUtxos = async () => ({ utxos: [{ txid: '33'.repeat(32), vout: 0, satoshis: sats, address: s.iAddress, script }, { txid: '44'.repeat(32), vout: 1, satoshis: 7e8, address, script }] });
-  s.chain.client.broadcast = async (hex) => { s.sent.push(hex); return { txid: 'f'.repeat(64) }; };
-  s.pass = () => passOn(theOne(s), { ...s.deps, coin: 'VRSCTEST', confirm: async (q) => { s.asked.push(q); return s.yes; }, hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (id) => { s.stamp = id; }, release: () => { s.released += 1; } }) });
+  Object.assign(s, { sent: [], yes: true, questions: [], released: 0 });
+  s.lies = [{ txid: '33'.repeat(32), vout: 0, satoshis: sats, address: s.iAddress, script }, { txid: '44'.repeat(32), vout: 1, satoshis: 7e8, address, script }];
+  s.address = address;
+  s.chain.client.getUtxos = async () => ({ utxos: s.lies });
+  s.chain.client.broadcast = async (hex) => { s.onSend?.(); s.sent.push(hex); if (s.refuses) throw s.refuses; return { txid: idOf(hex) }; };
+  s.chain.client.getTxStatus = async (txid) => { if (s.isSeen) return { txid }; throw Object.assign(new Error('unknown'), { statusCode: 404 }); };
+  s.pass = () => passOn(theOne(s), { ...s.deps, coin: 'VRSCTEST', confirm: async (q) => { s.questions.push(q); return s.yes; }, hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (id) => { s.stamp = id; }, release: () => { s.released += 1; } }) });
   return s;
 }
 
 test('guest pass-on: all that landed at its address goes to its owner after one yes, and the host\'s own coins stay', async (t) => {
   const s = await landedAt(t);
   const is = await s.pass();
-  assert.deepEqual([is.sats, is.txid, s.stamp, s.released], [2e8 - 10_000, 'f'.repeat(64), 'f'.repeat(64), 1]);
-  assert.match(s.asked[0], new RegExp(`1\\.9999 VRSCTEST .*ann@ \\(${OWNER}\\)`));
+  assert.deepEqual([is, s.stamp, s.released], [[{ sats: 2e8 - 10_000, txid: idOf(s.sent[0]) }], idOf(s.sent[0]), 1]);
+  assert.match(s.questions[0], new RegExp(`1\\.9999 VRSCTEST .*ann@ \\(${OWNER}\\)`));
   const tx = utxolib.Transaction.fromHex(s.sent[0], utxolib.networks.verustest);
   assert.deepEqual(tx.ins.map((i) => Buffer.from(i.hash).reverse().toString('hex')), ['33'.repeat(32)]);
   assert.equal(tx.outs.length, 1);
@@ -464,7 +469,111 @@ test('guest pass-on sends nothing without a yes, to another owner on the chain, 
   assert.deepEqual(s.sent, []);
   const none = await landedAt(t, 5000);
   assert.equal(await none.pass(), null);
-  assert.deepEqual([none.sent, none.asked], [[], []]);
+  assert.deepEqual([none.sent, none.questions], [[], []]);
+});
+
+/** To whom a payment goes, and how much: [address, sats]. */
+const paidBy = (hex, s) => utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).outs.map((o) => [[OWNER, s.address].find((a) => o.script.toString('hex').includes(utxolib.address.fromBase58Check(a).hash.toString('hex'))), o.value]);
+const wait = (n, amount, more = {}) => ({ jobId: `job-${n}`, amount, paidAt: `2026-12-2${n}T10:00:00.000Z`, atKey: true, ...more });
+
+test('guest pass-on: what buyers paid to the address of its key goes to its owner too, once, and no more than that', async (t) => {
+  const s = await landedAt(t);
+  s.views[0].waits = [wait(1, '2'), wait(2, '0.5'), wait(3, '2', { atKey: false }), wait(4, '9', { atKey: undefined }), wait(5, 'all')];
+  const is = await s.pass();
+  assert.deepEqual(s.sent.map((hex) => paidBy(hex, s)), [[[OWNER, 2e8 - 10_000]], [[OWNER, 2.5e8 - 10_000], [s.address, 4.5e8]]], 'the rest is the host\'s');
+  assert.deepEqual([is.length, s.questions.length], [2, 1]);
+  assert.match(s.questions[0], /Send 4\.4998 VRSCTEST that buyers paid to tester to its owner ann@ .* 2\.5 of it lie at the address of its key, for hire job-1, hire job-2\. The network keeps 0\.0002/);
+  s.lies = [s.lies[1]];
+  assert.equal(await s.pass(), null, 'Junction41 still shows them, and they aren\'t sent again');
+  assert.deepEqual([s.sent.length, s.questions.length], [2, 1]);
+  s.views[0].waits.push(wait(6, '1'));
+  await s.pass();
+  assert.deepEqual(paidBy(s.sent[2], s), [[OWNER, 1e8 - 10_000], [s.address, 6e8]]);
+  s.views[0].waits = [wait(7, '7.1')];
+  assert.equal(await s.pass(), null);
+  assert.equal(s.sent.length, 3);
+  assert.match(s.said.join('\n'), /Buyers paid 7\.1 VRSCTEST to the address of its key, R\w+, and 7 are left there\. They are its owner's: send what is missing/);
+});
+
+test('guest pass-on: a payment is written down before it leaves, and one of which nobody knows whether it left is sent again as it is', async (t) => {
+  const s = await landedAt(t, 5000);
+  s.views[0].waits = [wait(1, '2')];
+  s.onSend = () => { s.written = s.note().passedOn; };
+  s.refuses = new Error('no answer');
+  await assert.rejects(s.pass(), { code: 'PASS_ON_NOT_SENT' });
+  const [first] = s.sent;
+  assert.deepEqual(s.written.map((p) => [p.txid, p.rawhex, p.sats]), [[idOf(first), first, 2e8 - 10_000]]);
+  assert.deepEqual([s.stamp, s.released], [idOf(first), 1]);
+  await assert.rejects(s.pass(), (e) => e.code === 'PASS_ON_STUCK' && e.message.includes(idOf(first)) && /No second payment is made/.test(e.message));
+  s.isSeen = true;
+  assert.equal(await s.pass(), null);
+  assert.deepEqual([new Set(s.sent).size, s.questions.length, s.note().passedOn.map((p) => p.rawhex)], [1, 1, [undefined]]);
+  // What lies at its VerusID is all its owner's: one that never left is made anew.
+  const other = await landedAt(t);
+  other.refuses = new Error('no answer');
+  await assert.rejects(other.pass(), { code: 'PASS_ON_NOT_SENT' });
+  await assert.rejects(other.pass(), { code: 'PASS_ON_NOT_SENT' });
+  other.refuses = null;
+  assert.equal((await other.pass()).length, 1);
+  assert.equal(other.note().passedOn.length, 1);
+});
+
+test('guest pass-on: Junction41 is told which payment it was until it has seen it on the chain, and never fails the payment', async (t) => {
+  const s = await landedAt(t);
+  s.noName = Object.assign(new Error('no answer'), { statusCode: 503 });
+  assert.equal((await s.pass()).length, 1);
+  const { txid } = s.note().passedOn[0];
+  const open = () => s.note().passedOn.map((p) => p.state);
+  const round = () => nameThem(theOne(s), s.host, { coin: 'VRSCTEST', say: (line) => s.said.push(line), now: () => s.time });
+  assert.deepEqual([s.named, open()], [[[s.views[0].id, txid]], [undefined]]);
+  s.noName = null;
+  await round();
+  assert.deepEqual([s.named.length, open()], [2, [undefined]]);
+  s.counts = true;
+  await round();
+  await round();
+  assert.deepEqual([s.named.length, open()], [3, ['counts']]);
+  assert.match(s.said.at(-1), /Junction41 has seen on the chain that 1\.9999 VRSCTEST went to the owner/);
+  for (const [code, asks] of [['NOT_PASSED_ON', 1], ['TXID_REUSED', 1], ['GUEST_NOT_FOUND', 1], ['INVALID_TXID', 1], ['PASSED_ON_WAITING', 2], ['HOSTING_NOT_THERE', 2]]) {
+    const one = await landedAt(t);
+    one.noName = Object.assign(new Error('no'), { code });
+    await one.pass();
+    await nameThem(theOne(one), one.host, { coin: 'VRSCTEST', say: () => {}, now: () => one.time });
+    assert.equal(one.named.length, asks, code);
+    one.time += 15 * 86_400_000;
+    await nameThem(theOne(one), one.host, { coin: 'VRSCTEST', say: () => {}, now: () => one.time });
+    assert.equal(one.named.length, asks, `${code}, two weeks later`);
+  }
+});
+
+test('a running dispatcher names it to Junction41 again at each look, until that has seen it', async (t) => {
+  const s = await landedAt(t);
+  await s.pass();
+  const guests = createGuests({ state: { agents: [{ id: NAME }] }, agentsDir: s.agentsDir, parts: () => s.deps, log: (line) => s.said.push(line), now: () => s.time, join: async () => {}, leave: async () => {} });
+  const look = async () => { await guests.look(); s.time += 10 * MINUTE; return [s.named.length, s.note().passedOn[0].state]; };
+  assert.deepEqual(await look(), [2, undefined]);
+  s.counts = true;
+  assert.deepEqual(await look(), [3, 'counts']);
+  assert.match(s.said.at(-1), /^\[Guest\] .*Junction41 has seen on the chain/);
+  assert.deepEqual(await look(), [3, 'counts']);
+});
+
+test('guest pass-on: Junction41 says nothing about the address of its key: what lies at its VerusID goes all the same', async (t) => {
+  const s = await landedAt(t);
+  s.isMute = true;
+  assert.equal((await s.pass()).length, 1);
+  assert.match(s.said.join('\n'), /doesn't say now whether buyers paid to the address of its key too/);
+});
+
+test('guest pass-on: no more than 50 payments in one transaction, the largest first, and it says that more lies there', async (t) => {
+  const s = await landedAt(t);
+  const { script } = s.lies[0];
+  s.lies = Array.from({ length: 60 }, (_, i) => ({ txid: String(i + 10).repeat(32), vout: 0, satoshis: 1e6 + i, address: s.iAddress, script }));
+  await s.pass();
+  const tx = utxolib.Transaction.fromHex(s.sent[0], utxolib.networks.verustest);
+  assert.equal(tx.ins.length, 50);
+  assert.equal(tx.outs[0].value, s.lies.slice(10).reduce((n, u) => n + u.satoshis, 0) - 10_000);
+  assert.match(s.said.join('\n'), /More lies there than one payment can take/);
 });
 
 test('guest pass-on: a payment that couldn\'t be built leaves no permit for one', async (t) => {
