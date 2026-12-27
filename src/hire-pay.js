@@ -98,7 +98,7 @@ function whyNotPayable(job, record) {
   if (isSealedSale(job)) return whySaleNotPayable(job.sale, record);
   const status = String(job.status || '');
   const p = job.payment || {};
-  if (job.declined) return { code: 'PAY_DECLINED', message: declinedLine(job.declined) };
+  if (job.declined) return { code: 'PAY_DECLINED', message: `${declinedLine(job.declined)}${p.txid ? ' You have paid for it, and the seller owes you that back.' : ''}` };
   if (NOT_PAYABLE.has(status)) return { code: 'PAY_NOT_PAYABLE', message: `Job status ${status} is not payable.` };
   if (status === 'failed' && (p.retryUsed || !RETRY_REASONS.has(job.failureReason))) return { code: 'PAY_NOT_PAYABLE', message: 'This job has failed and takes no payment any more.' };
   if (p.platformFeeTxid && !p.txid) return feeAlreadyPaid('job');

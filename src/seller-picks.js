@@ -1,7 +1,7 @@
 'use strict';
 /**
  * A seller who takes orders by invitation picks who can order (`invite` as the status on their VerusID, rule 2.14). A buyer reads that before the order, and
- * pays only once the seller has taken it: an order that is paid can't be declined any more, and the money would have to come back.
+ * pays only once the seller has taken it: after a no the seller would owe the money, and it takes days to come back.
  */
 const { door: { terms: WORDS } } = require('./junction41-rules');
 

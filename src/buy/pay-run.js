@@ -109,6 +109,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   }
   const replaces = Boolean(earlier && options.payAgain && earlier.mayPayAgain);
   if (earlier && !replaces) {
+    if (earlier.code === 'PAY_ALREADY_SENT' && job.declined) fail('PAY_DECLINED', whyNotPayable(job).message, { jobId: job.id, txid: earlier.txid }); // its fee isn't asked for either
     const feeMissing = earlier.code === 'PAY_ALREADY_SENT' && !(job.payment && job.payment.platformFeeTxid);
     fail(earlier.code, feeMissing ? `${earlier.message} Its platform fee is not recorded: pay that on the website.` : earlier.message,
       { jobId: job.id, txid: earlier.txid });

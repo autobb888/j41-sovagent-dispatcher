@@ -402,7 +402,8 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
         let status = 500;
         if (code === 'ACCESS_NOT_API_ENDPOINT' || code === 'ACCESS_SELLER_NOT_FOUND') status = 400;
         else if (['KEYS_UNSIGNED', 'KEYS_BAD_SIGNATURE', 'KEYS_TOO_OLD', 'IDENTITY_MISMATCH'].includes(code)) status = 502;
-        else if (code === 'ENVELOPE_NO_PUBLIC_URL' || code === 'ENVELOPE_UPSTREAM_URL' || code === 'ENVELOPE_BAD_PUBLIC_URL') status = 503;
+        else if (code === 'ENVELOPE_NO_PUBLIC_URL' || code === 'ENVELOPE_UPSTREAM_URL' || code === 'ENVELOPE_BAD_PUBLIC_URL' || code === 'ACCESS_CHECK_LATER') status = 503;
+        else if (code === 'ACCESS_NOT_INVITED') status = 403;
         res.writeHead(status, { 'Content-Type': 'application/json' });
         if (status === 500) {
           res.end(JSON.stringify({ error: 'Access request failed' }));

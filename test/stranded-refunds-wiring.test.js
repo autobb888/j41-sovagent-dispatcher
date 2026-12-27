@@ -46,7 +46,7 @@ function fakeJ41(legs) {
     legs: new Map(legs.map((l) => [l.legId, { claimId: null, status: 'owed', refundTxid: null, currency: NATIVE_COIN, kind: 'extension', buyerVerusId: BUYER_I, txid: TX('9'), createdAt: '2026-12-11T00:00:00.000Z', ...l }])),
     calls: [], chat: [], asked: [], down: false, reportAnswer: null, pageSizes: [],
     staleList: false,
-    view(l) { return { legId: l.legId, kind: l.kind, jobId: l.jobId, contractId: l.contractId ?? null, buyerVerusId: l.buyerVerusId, payAddress: l.payAddress, amount: l.amount, currency: l.currency, txid: l.txid, createdAt: l.createdAt, claimId: l.claimId }; },
+    view(l) { return { legId: l.legId, kind: l.kind, jobId: l.jobId, contractId: l.contractId ?? null, buyerVerusId: l.buyerVerusId, payAddress: l.payAddress, amount: l.amount, currency: l.currency, txid: l.txid, createdAt: l.createdAt, ...(l.why && { why: l.why }), claimId: l.claimId }; },
     client: {
       request: async (method, p, body) => {
         j.calls.push({ method, path: p, body });
@@ -1166,6 +1166,20 @@ test('W39e: many hires ended at once: who ended each is asked for a few at a tim
   assert.deepEqual(Object.keys(l), ids.map((id) => `stranded:hire:${id}`));
   assert.deepEqual(ids.filter((id) => /order that you declined/.test(l[`stranded:hire:${id}`].reason)), ['job-19']);
   assert.deepEqual(ids.filter((id) => /hire that ended before it began/.test(l[`stranded:hire:${id}`].reason)), ['job-07']);
+});
+
+test('W39f: a paid order that was declined by itself: the owner reads why before they approve it, and it goes out as every other', async () => {
+  for (const [job, why] of [[{ status: 'cancelled', declined: { reason: 'invite_only' } }, /order of somebody whom you hadn't picked, so it was declined: the buyer had paid 4 /], [undefined, /order that you declined: the buyer had paid 4 /]]) {
+    reset();
+    const j = fakeJ41([{ ...LEG_H, why: 'declined' }]); j.jobs = job ? { 'job-hhhh': job } : {}; const sends = []; const state = makeState(j, sends);
+    await quiet(() => sweepStrandedRefunds(state));
+    assert.deepEqual([ledger()[KEY_H].status, sends], ['pending_approval', []]);
+    assert.match(ledger()[KEY_H].reason, why);
+    _resetDispatcherRateLimit(false);
+    await quiet(() => refundsApprove(state, KEY_H, { yes: true }));
+    assert.deepEqual([ledger()[KEY_H].status, sends], ['refunded', [{ addr: PAYER_R, amt: 4 }]]);
+    assert.match(j.chat[0].text, /^Refund of your payment for the order that the seller declined: 4 /);
+  }
 });
 
 test('W39c: Junction41 doesn\'t say who ended the hire: it is filed all the same, and nobody is named', async () => {
