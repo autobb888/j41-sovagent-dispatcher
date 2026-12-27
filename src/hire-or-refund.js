@@ -40,7 +40,7 @@ function judgeEntry(entry) {
   if (!entry || !isCrashRefund(entry)) return { ok: true, withdraw: false };
   if (entry.refundTxid) return { ok: false, why: `its refund was sent (${entry.refundTxid})` };
   if (entry.status === 'rejected') return { ok: true, withdraw: false }; // the seller keeps the money, so the hire goes on
-  if (entry.status !== 'pending_approval' && entry.status !== 'needs_review') return { ok: false, why: `its refund is ${entry.status || 'in an unknown state'}` };
+  if (!['pending_approval', 'needs_review', 'owner_pays'].includes(entry.status)) return { ok: false, why: `its refund is ${entry.status || 'in an unknown state'}` };
   if (isAbandoned(entry)) return { ok: false, why: 'no worker could be kept running for it, and its refund waits for the seller' };
   return { ok: true, withdraw: true };
 }

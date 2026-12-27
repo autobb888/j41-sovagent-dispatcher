@@ -7,6 +7,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { guestIn } = require('../hosting/guest');
 const { generateKeypair } = require('../keygen');
 const { readKeysFile, writeKeysFile } = require('../keys-file');
 const { lightKey } = require('./light');
@@ -64,7 +65,7 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
     const file = fileOf(id);
     if (!file) return null;
     const { wif, iAddress, identity } = readingOf(file, () => readKeysFile(file));
-    return wif ? lightKey({ id, wif, network, iAddress, identity, newNames }) : null;
+    return wif ? lightKey({ id, wif, network, iAddress, identity, newNames, guestOf: () => guestIn(path.dirname(file)) }) : null;
   }
 
   return Object.freeze({

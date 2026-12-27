@@ -12,12 +12,15 @@ const kindOf = (type) => (Object.hasOwn(KINDS, type ?? '') ? KINDS[type] : 'hire
 
 /**
  * Who can read a purchase, as lines. `kind`: the listing's type. In a sealed hire `sovguard` says for which side Junction41's is on (`toBuyer`,
- * `toSeller`). Whoever has one of their own sees that too, `mine`, and before an order also that the seller has one, `theirs`.
+ * `toSeller`). Whoever has one of their own sees that too, `mine`, and before an order also that the seller has one, `theirs`. `runBy`: who runs the
+ * seller for its owner, where somebody does ({ hostName, ownerName }): they can read all of it, sealed or not.
  */
-function readersOf({ kind: type, isSealed, sovguard }) {
+function readersOf({ kind: type, isSealed, sovguard, runBy = null }) {
   const kind = isSealed && kindOf(type) === 'hire' ? 'sealed-hire' : kindOf(type); // data and the rest are never a sealed hire
   const { toBuyer, toSeller, mine, theirs } = (kind === 'sealed-hire' && sovguard) || {};
-  const { short, aside } = whoCanRead(kind, { sovguard: toBuyer && toSeller ? 'both' : toBuyer ? 'buyer' : toSeller ? 'seller' : 'none' });
+  const { short, aside } = whoCanRead(kind, {
+    sovguard: toBuyer && toSeller ? 'both' : toBuyer ? 'buyer' : toSeller ? 'seller' : 'none', runBy: runBy && { host: untrusted(runBy.hostName ?? runBy.host, 80), owner: untrusted(runBy.ownerName ?? runBy.owner, 80) },
+  });
   return [
     short, aside.replace(/\.$/, ''),
     mine === 'own' && 'Your own SovGuard reads what comes in to you', theirs === 'own' && 'The seller\'s own SovGuard reads what you send',
@@ -29,7 +32,7 @@ const readersLine = (purchase) => `Who reads it: ${whoReads(purchase)}.`;
 /** The same for what isn't a purchase: a kind of the SDK. */
 const writingLine = (kind) => `Who reads it: ${whoCanRead(kind).short}.`;
 /** What a job is, as Junction41 shows it. */
-const ofJob = (job) => ({ kind: job?.serviceType, isSealed: Boolean(job?.sealed), sovguard: job?.sealed?.sovguard });
+const ofJob = (job) => ({ kind: job?.serviceType, isSealed: Boolean(job?.sealed), sovguard: job?.sealed?.sovguard, runBy: job?.runBy });
 
 const ORDERS = {
   hire: 'Junction41 can read them', data: 'Junction41 can read them, but not the data', computer: 'Junction41 can read them, and has the login to the computer',

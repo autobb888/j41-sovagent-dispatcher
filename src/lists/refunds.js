@@ -8,10 +8,11 @@ const path = require('node:path');
 const { readRefundLedger } = require('../refund-ledger');
 const { loadDisputeReports, reportAgeMs: disputeAgeMs, STALE_DISPUTE_REPORT_MS } = require('../dispute-refund-reports');
 const { loadStrandedReports, reportAgeMs, STALE_REPORT_MS } = require('../stranded-refunds');
+const { ownerPaysText } = require('../hosting/refunds');
 const { untrusted } = require('../untrusted');
 
 const LOCKS = 'refund-locks';
-const OPEN = ['pending_approval', 'needs_review', 'approved'];
+const OPEN = ['pending_approval', 'needs_review', 'approved', 'owner_pays'];
 const TXID = /^[0-9a-f]{64}$/i;
 
 const markerPath = (dir, key) => path.join(dir, LOCKS, `${String(key).replace(/[^A-Za-z0-9._-]/g, '_')}.inflight.json`);
@@ -49,7 +50,7 @@ const run = (what) => `j41-dispatcher refunds ${what}`;
 const said = (v, most = 300) => untrusted(v ?? '', most);
 
 /** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
-function stepOf(state, key, { reason, txid, isByHand } = {}) {
+function stepOf(state, key, { reason, txid, isByHand, owner } = {}) {
   switch (state) {
     case 'blocked': return TXID.test(txid ?? '')
       ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. It is noted by itself once it does.`, do: run(`report ${key} <txid>`) }
@@ -57,6 +58,7 @@ function stepOf(state, key, { reason, txid, isByHand } = {}) {
     case 'pending_approval': return { isYours: true, text: `It waits for your yes.${reason ? ` ${said(reason)}` : ''}`, do: run(`approve ${key}`), or: run(`reject ${key}`) };
     case 'held': return { isYours: true, text: `It is held: ${said(reason, 400)}. It is asked about again by itself. Only if you know that you were paid, and that this address is the buyer's, send it anyway.`, do: run(`approve ${key} --pay-unconfirmed`), or: run(`reject ${key}`) };
     case 'needs_review': return { isYours: true, text: `This program can't send it.${reason ? ` ${said(reason)}` : ''} Pay it yourself, and report the transaction.`, do: run(`report ${key} <txid>`), or: run(`reject ${key}`) };
+    case 'owner_pays': return { isYours: false, text: `${ownerPaysText(said(owner || 'Its owner', 100))} There is nothing for you to pay. Take it off this list with: ${run(`reject ${key}`)}`, do: null, or: run(`reject ${key}`) };
     case 'approved': return { isYours: false, text: 'You said yes, and it goes out by itself.', do: null };
     case 'not_recorded': return { isYours: false, text: `It was sent as ${said(txid, 64)}, and Junction41 hasn't noted that yet. It is told again by itself.`, do: null };
     case 'not_found': return { isYours: true, text: `It was sent as ${said(txid, 64)}, and Junction41 still hasn't noted that. Look for the transaction on the chain: if it isn't there, the buyer wasn't paid. Then pay them, and report that transaction.`, do: run(`report ${key} <txid>`) };
@@ -96,7 +98,7 @@ function collect({ dir, all = false }) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
     items.push(itemOf(e.jobId, marker ? 'blocked' : e.held ? 'held' : e.status ?? 'unknown', {
       jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: marker?.txid ?? e.refundTxid,
-    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: marker?.txid }));
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: marker?.txid, owner: e.ownerName ?? e.owner }));
   }
   for (const key of markersWithout(dir, isBlocked)) {
     const m = markerOf(key) ?? {};

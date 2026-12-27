@@ -21,7 +21,7 @@ function createPayMore({ tools, notesDir }) {
     if (what === 'extension') {
       const its = extensionNotes(notesDir, jobId);
       if (isOnlyAsked) {
-        const no = await limitsRefuse({ client, job, amount: Number(amount), list: await client.getExtensions(jobId), notesDir: its, gate: gateExternalSend });
+        const no = await limitsRefuse({ payee: await common.payeeFor(job), client, job, amount: Number(amount), list: await client.getExtensions(jobId), notesDir: its, gate: gateExternalSend });
         return no ? { ok: false, ...no } : { ok: true };
       }
       return runBuyerExtend({ ...common, extensionId, amount: Number(amount), notesDir: its, resolvePending: (stamp) => tools.resolveWalletPending(agent.client, buyerAgentId, stamp) });
@@ -30,7 +30,7 @@ function createPayMore({ tools, notesDir }) {
       if (Number(amount) > 0) {
         const quote = await reworkQuote({ client, job });
         if (!quote.ok) return quote;
-        const may = await gateRework({ client, job, amount: quote.total, gate: gateExternalSend, isOnlyAsked: true });
+        const may = await gateRework({ payee: await common.payeeFor(job), client, job, amount: quote.total, gate: gateExternalSend, isOnlyAsked: true });
         if (!may.ok) return may;
       }
       keepPrice(tools.dir, jobId, { amount: Number(amount), invoice: null }); // before the yes goes out: no more than this is paid

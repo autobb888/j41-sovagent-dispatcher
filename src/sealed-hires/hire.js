@@ -77,7 +77,9 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       return folder.jobId;
     },
     about: () => ({ ref, jobId: folder.jobId, role, line, guard }),
-    sideOf: (iAddress) => ({ [line.from]: 'buyer', [line.to]: 'seller' }[iAddress] ?? null),
+    /** Whom the order pays where somebody runs the seller for them. What they answer to a dispute is the seller's answer. */
+    owner: line.payTo.startsWith('i') && line.payTo !== line.to ? line.payTo : null,
+    sideOf: (iAddress) => ({ [line.from]: 'buyer', ...(h.owner && { [h.owner]: 'seller' }), [line.to]: 'seller' }[iAddress] ?? null),
     /** What a message says, as a mark that tells nobody what it says. */
     mark: (what) => crypto.createHmac('sha256', bytes(folder.facts().kHire)).update(JSON.stringify(what)).digest('hex'),
     /** One change of the notes, with the messages: `work(frames, notes)`. */

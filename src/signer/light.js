@@ -24,14 +24,14 @@ const { createPermits } = require('./permits');
 const addressOfName = (identity, network) => (identity ? toIAddress(identity, network === 'verus' ? 'VRSC' : 'VRSCTEST') : undefined);
 
 /**
- * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, newNames?: () => Promise<boolean>}} o
+ * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, newNames?: () => Promise<boolean>, guestOf?: () => object|null}} o
  *   `newNames` says whether Junction41 reads the new names of the keys. It is asked before the first write on an identity that has
- *   none of them yet; without it, that identity gets the old names. Mainnet has new ones only.
+ *   none of them yet; without it, that identity gets the old names. Mainnet has new ones only. `guestOf`: as createPermits's
  * @returns {object} the key handle, frozen
  */
-function lightKey({ id, wif, network, iAddress, identity, newNames = async () => false }) {
+function lightKey({ id, wif, network, iAddress, identity, newNames = async () => false, guestOf }) {
   const holder = localKeyHolder(wif, network);
-  const permits = createPermits(() => [holder.address, iAddress]);
+  const permits = createPermits(() => [holder.address, iAddress], guestOf);
   const permitted = (outputs, build, isToOne = false) => async (p) => {
     const giveBack = permits.use(outputs(p), { changeAddress: p.changeAddress, isToOne });
     try { return await build(p); } catch (e) { giveBack(); throw e; }

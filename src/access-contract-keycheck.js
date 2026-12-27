@@ -28,6 +28,7 @@ const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { sinceNow } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { createChainRpc, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
 const { contentOf } = require('./offers');
+const { payeesOf } = require('./hosting/runner');
 
 const DAY = 86400;
 /** verusd's "No information available about transaction" (the same number as its "Identity not found"). */
@@ -367,7 +368,23 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
   /** The identity before the change at `height`, by the Verus node that this computer asks alone. Null if it had none. Throws when that doesn't answer. */
   const stateBefore = async (iaddr, height) => chainvue.getIdentityAt(iaddr, height - 1);
 
-  return { checkIdentity, stateBefore, checkSellerIntake };
+  /**
+   * May a payment go to this identity's own addresses? Not where somebody runs it for its owner (hosting/runner.js), who is paid then, and not where that
+   * can't be told. {ok: true}, or {ok: false, reason}. Where no node is named at all, which only mainnet allows, checkIdentity has refused before.
+   */
+  async function checkOwnPay(iaddr) {
+    if (typeof chainvue.getIdentityNow !== 'function') return refuse('chainvue_unreachable');
+    try {
+      const found = await chainvue.getIdentityNow(iaddr);
+      if (!found) return refuse('chain_mismatch');
+      const { pay, runs } = payeesOf(found, network);
+      return pay.length && !runs ? { ok: true } : refuse('hosted');
+    } catch (e) {
+      return refuse(sourceFailure(e));
+    }
+  }
+
+  return { checkIdentity, checkOwnPay, stateBefore, checkSellerIntake };
 }
 
 module.exports = {

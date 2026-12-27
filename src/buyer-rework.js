@@ -65,17 +65,18 @@ async function reworkQuote({ client, job }) {
  * { ok: true } or { ok: false, code: 'SPEND_DENIED'|'RECIPIENT_UNRESOLVED', message, retryable }.
  * amount: what leaves the wallet; the job's price for the value ceiling is what it already cost
  * plus this, and plus what `attempts` earlier payments of this same invoice may have cost. `isOnlyAsked`: nothing is paid now.
+ * `payee`: payeeOf's answer; the owner of a seller that somebody runs is the only one who may be paid.
  */
-async function gateRework({ client, job, amount, gate, attempts = 0, isOnlyAsked = false }) {
+async function gateRework({ client, job, amount, gate, attempts = 0, isOnlyAsked = false, payee = null }) {
   const sellerId = job.sellerVerusId || job.seller;
   let payInfo = null;
-  if (client && typeof client.getAgentPaymentAddress === 'function') {
+  if (!payee?.isOwner && client && typeof client.getAgentPaymentAddress === 'function') {
     try { payInfo = await client.getAgentPaymentAddress(sellerId); } catch (e) {
       return fail('RECIPIENT_UNRESOLVED', `Cannot resolve seller address: ${e.message}`, { jobId: job.id });
     }
   }
   const fallback = [sellerId, payInfo && payInfo.address, payInfo && payInfo.iAddress, job.payment && job.payment.address];
-  const expected = await loadSellerRecipientSet(client, sellerId, fallback.filter(Boolean));
+  const expected = payee?.isOwner ? [payee.address] : await loadSellerRecipientSet(client, sellerId, fallback.filter(Boolean));
   if (!expected.length) return fail('RECIPIENT_UNRESOLVED', 'No on-chain address for the seller.', { jobId: job.id });
   const g = (typeof gate === 'function' ? gate : require('./spend-policy').gateExternalSend)({
     jobId: job.id,
@@ -258,7 +259,7 @@ async function runBuyerPayRework({
   try { if (freeWallet) await freeWallet(); } catch (e) { return thrown(e, id, 'Nothing was sent: '); }
   let by = 'typed';
   if (autonomous) { // the last thing before the payment: a yes takes one of the hour's places
-    const g = await gateRework({ client, job, amount: plan.total, gate: gateExternalSend, attempts: attemptsOf(notesDir, id) });
+    const g = await gateRework({ client, job, amount: plan.total, gate: gateExternalSend, attempts: attemptsOf(notesDir, id), payee });
     if (!g.ok) return refuse(g, id);
     by = 'gate';
   }

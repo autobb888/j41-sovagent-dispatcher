@@ -11,6 +11,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const bs58check = require('bs58check');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { writeListingHost } = require('@junction41/sovagent-sdk/dist/index.js');
 const { paidByNow } = require('../src/hire-pay');
 const { coinsOf } = require('../src/tx-coins');
 const { RED, HOUR, READY_BY, setUp, jobsOf, hitsOf, filesOf, stateOf, buy, pay, paymentsOf } = require('./helpers/sale-buyer');
@@ -258,6 +260,21 @@ test('who is paid is the seller by the Verus node that this computer asks, whate
     assert.deepEqual([result.code, gates], ['PAID', [agent.iAddress, agent.address, ...primaryaddresses]], what);
     assert.ok(world.j41.network.broadcasts[0].includes(bs58check.decode(payment.address).subarray(1).toString('hex')), `${what} is paid`);
     assert.deepEqual(['address', 'keys'].map((h) => hitsOf(world, h)), [0, 0], 'Junction41 isn\'t asked who the seller is');
+  }
+});
+
+test('somebody runs the seller for its owner by now: nothing is paid, neither to the seller nor to the one whom Junction41 names', async (t) => {
+  const owner = newIdentity('owner');
+  for (const address of [null, owner.iAddress]) {
+    const { world, id, payment } = await ordered(t);
+    const { agent, identities } = world;
+    identities.add(owner);
+    identities.add(newIdentity('cloud'));
+    identities.add(agent, { revocationauthority: owner.iAddress, recoveryauthority: owner.iAddress, contentmultimap: { [keyAddress('listing.host', 'verustest')]: [writeListingHost(newIdentity('cloud').iAddress)] } });
+    if (address) payment.address = address;
+    const { result } = await pay(world, id);
+    assert.equal(result.code, 'HOSTED_NOT_HERE', result.message);
+    nothingSent(world);
   }
 });
 

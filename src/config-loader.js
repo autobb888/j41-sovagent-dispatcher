@@ -67,6 +67,9 @@ const DEFAULTS = Object.freeze({
   poll: { interval_ms: 0 },
   // Hires that Junction41 passes on and can't read. `only`: a hire that it can read is held, and none is taken.
   seal: { only: false },
+  // Sovagents that are run here for their owners (hosting/). `host`: which of your own runs them, needed where you have several; `at_once`: hires that one
+  // of them works on at the same time; `fees_from`: which of your own pays what they write on the chain.
+  guests: { host: '', at_once: 2, fees_from: '' },
   // M3 — the outbound-money rate limit the README has always promised. These were
   // hardcoded constants attached to two functions with ZERO callers, so none of it
   // existed. Configurable because an operator draining a large approved backlog

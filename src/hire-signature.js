@@ -115,11 +115,12 @@ function differs(order, agentInfo, job, { hired, network }) {
  * @param {() => object} o.chain - the chain source of the config (chainSourceFromConfig)
  * @param {(agentInfo: object) => object} o.client - Junction41's client, signed in as this sovagent
  * @param {() => object} [o.settings] - what is entered under [sovguard]
+ * @param {(agentInfo: object) => string|null} [o.ownerOf] - for whom this sovagent is run here, null for one's own
  * @returns {{atAccept, atStart, ofBuyer, signedBy, listed}} the first three: (agentInfo, job) => {ok: true} or {ok: false, code, message}.
  *   `listed` is createListingCheck's
  */
-function createHireChecks({ dir, network, chain, client, settings, log = (line) => console.log(line), now = () => Date.now() }) {
-  const listed = createListingCheck({ network, chain, client, settings, now });
+function createHireChecks({ dir, network, chain, client, settings, ownerOf, log = (line) => console.log(line), now = () => Date.now() }) {
+  const listed = createListingCheck({ network, chain, client, settings, ownerOf, now });
   const checkers = new Map(); // by sovagent
   const tried = new Map(); // by what was signed: {awaySince?, refusedAt?, end?}. `end` is what every later look gives
   const told = new Set();
