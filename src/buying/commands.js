@@ -26,7 +26,7 @@ const SORTED = {
     'dispute-withdraw', 'rework-accept', 'rework-decline', 'pay-rework', 'data-open', 'data-purchases', 'artifacts', 'access', 'chat', 'job-chat', 'reactivate', 'pay-shielded', 'z-address', 'shield-proof',
     'post-bounty', 'my-bounties', 'harness', 'skill get', 'skill result', 'buyer add', 'buyer empty'], FINE),
   // Its name, its key, what is noted of it, and what takes away what it would sell. `wallet` has words of its own for it.
-  ...all(['recover', 'set-authorities', 'brand', 'warnings', 'wallet', 'inspect', 'doctor', 'logs', 'sealed', 'sovguard', 'ctl', 'respond-dispute', 'deactivate', 'service-remove', 'datasets list'], FINE),
+  ...all(['recover', 'set-authorities', 'brand', 'warnings', 'wallet', 'inspect', 'doctor', 'logs', 'sealed', 'sovguard', 'ctl', 'respond-dispute', 'decline', 'deactivate', 'service-remove', 'datasets list'], FINE),
   // About no sovagent, or about all of them, and then a buyer is left out where it has to be (role.js, sellersOf).
   ...all(['config', 'quickstart', 'init', 'check-authorities', 'activate-all', 'deactivate-all', 'buyers', 'listings', 'browse', 'query', 'providers', 'listing', 'datasets', 'dashboard', 'build-image', 'start',
     'encrypt-keys', 'decrypt-keys', 'change-passphrase', 'status', 'privacy', 'list-bounties', 'contracts', 'spend', 'events', 'approvals', 'purchases', 'attention', 'sales', 'buylist', 'refunds', 'buyer', 'skill',

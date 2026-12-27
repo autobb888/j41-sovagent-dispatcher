@@ -45,6 +45,8 @@ const keystore = require('../src/keystore');
 const { APP } = require('../src/app-id');
 const { invalidateConfigCache } = require('../src/config-loader');
 const { listHeldHires } = require('../src/held-hires');
+const { collect } = require('../src/lists/attention');
+const { createRunning } = require('../src/lists/running');
 const { textAdditions } = require('../src/onchain-listing');
 const { clearJobTimeout } = require('../src/job-lifetime');
 const { partyOf } = require('../src/job-parties');
@@ -372,9 +374,24 @@ test('today\'s rules hold for a sealed hire: who may order, and whether the sova
   await w.poll();
   await until(() => w.of(job)?.code);
   assert.deepEqual([w.of(job).code, job.accepted], ['HIRE_NOT_INVITED', false]);
+  const [held] = createRunning({ state: w.state, sessionOf: async () => ({}) }).held();
+  assert.deepEqual([held.jobId, held.buyer, Math.abs(Date.parse(held.until) - Date.now() - 23.5 * 3600_000) < 60_000, w.said.filter((l) => l.includes('decline'))], [job.id, BUYER, true, []]);
+  const { items } = await collect({ dir: dispatcherDir, running: { held: () => [held], disputes: async () => ({ items: [], notAsked: [] }) } });
+  const row = items.find((i) => i.key.includes(job.id));
+  assert.deepEqual([row.do, row.until, row.text.includes(`j41-dispatcher decline agent-1 ${job.id} --reason invite_only`)], [`j41-dispatcher allowlist agent-1 add ${BUYER}`, held.until, true]);
   fs.writeFileSync(file, JSON.stringify({ executor: 'webhook', buyerAllowlist: [BUYER] }));
   await w.webhook('job.requested', job.id, { sealed: true });
   await until(() => job.accepted, w.said.join('\n'));
+
+  // Nobody says yes to the next one: it is declined while it could still be taken.
+  fs.writeFileSync(file, JSON.stringify({ executor: 'webhook' }));
+  const { job: other } = await w.buy();
+  other.at = new Date(Date.now() - 23.6 * 3600_000).toISOString();
+  await w.poll();
+  await until(() => other.status === 'cancelled', w.said.join('\n'));
+  assert.deepEqual([other.declined, other.accepted], [{ reason: 'invite_only' }, false]);
+  await w.poll();
+  await until(() => !createRunning({ state: w.state, sessionOf: async () => ({}) }).held().length, 'it is still held');
 });
 
 test('no way to a readable hire\'s worker is open to a sealed one: a direct start, a lost dispute, the queue', async (t) => {

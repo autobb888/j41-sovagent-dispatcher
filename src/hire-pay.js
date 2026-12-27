@@ -2,6 +2,7 @@
 
 const { SWEEP_PENDING_BACKSTOP_MS } = require('./fee-tank');
 const { isSealedSale } = require('./job-payment');
+const { untrusted } = require('./untrusted');
 
 /** Of a hire that Junction41 can't read, to every other way of paying: its numbers are in what both sides signed. */
 const PAY_SEALED = 'This is a sealed hire. It is paid with `j41-dispatcher pay <buyer> <job>`, which first checks what the seller signed. Nothing was paid.';
@@ -88,11 +89,15 @@ function whySaleNotPayable(sale) {
   }
 }
 
+/** Why the seller said no to a hire, in Junction41's words, and what they wrote beside it. */
+const declinedLine = ({ message, note }) => `${untrusted(message || 'The seller said no.', 300)}${note ? ` The seller's note: "${untrusted(note, 200)}"` : ''}`;
+
 /** Why this job takes no new payment of seller and fee, as { code, message }; null when it does. */
 function whyNotPayable(job) {
   if (isSealedSale(job)) return whySaleNotPayable(job.sale);
   const status = String(job.status || '');
   const p = job.payment || {};
+  if (job.declined) return { code: 'PAY_DECLINED', message: declinedLine(job.declined) };
   if (NOT_PAYABLE.has(status)) return { code: 'PAY_NOT_PAYABLE', message: `Job status ${status} is not payable.` };
   if (status === 'failed' && (p.retryUsed || !RETRY_REASONS.has(job.failureReason))) return { code: 'PAY_NOT_PAYABLE', message: 'This job has failed and takes no payment any more.' };
   if (p.platformFeeTxid && !p.txid) return feeAlreadyPaid('job');
@@ -133,4 +138,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };
+module.exports = { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, declinedLine, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };

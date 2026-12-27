@@ -187,6 +187,8 @@ test('a hire that ended without an answer isn\'t waited for', async (t) => {
   const { hire, job } = await s.orders();
   s.j41.jobs.get(job.id).status = 'cancelled';
   await assert.rejects(s.me.payable(hire, { waitMs: 120_000 }), { code: 'ACCEPT_NEVER' });
+  s.j41.jobs.get(job.id).declined = { reason: 'no_time' };
+  await assert.rejects(s.me.payable(hire, { waitMs: 120_000 }), { code: 'SELLER_DECLINED', message: 'The seller said no: no_time. Nothing is paid.' });
 });
 
 test('an answer that the seller didn\'t sign, or that nobody can check now, is none', async (t) => {

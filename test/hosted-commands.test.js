@@ -38,7 +38,7 @@ const REFUSED = [
 ];
 const FREE = [
   ['wallet', ['list']], ['wallet', ['show', 'guest']], ['wallet', ['send', 'mine', 'guest', '1']], ['offer', ['list', 'guest']], ['offer', ['show', 'guest', 'o']], ['packs', ['list', 'guest']], ['packs', ['stop', 'guest']], ['brand', ['links', 'guest']],
-  ['availability', ['guest', 'off']], ['accept-job', ['guest', 'job']], ['inspect', ['guest']], ['doctor', ['guest']], ['logs', ['job'], { agent: 'guest' }], ['sealed', ['list'], { agent: 'guest' }], ['respond-dispute', ['job'], { agent: 'guest', action: 'rejected', reworkCost: '0' }], ['respond-dispute', ['job'], { agent: 'guest', action: 'rework', reworkCost: '0' }],
+  ['availability', ['guest', 'off']], ['accept-job', ['guest', 'job']], ['decline', ['guest', 'job']], ['inspect', ['guest']], ['doctor', ['guest']], ['logs', ['job'], { agent: 'guest' }], ['sealed', ['list'], { agent: 'guest' }], ['respond-dispute', ['job'], { agent: 'guest', action: 'rejected', reworkCost: '0' }], ['respond-dispute', ['job'], { agent: 'guest', action: 'rework', reworkCost: '0' }],
   ['warnings', ['guest']], ['refunds', ['list']], ['skill add', ['guest']], ['skill get', ['guest', 's'], { as: 'mine' }], ['hire', ['mine', 'guest']], ['wanted', ['list', 'guest']], ['start', []], ['keys', ['move'], { all: true }],
 ];
 

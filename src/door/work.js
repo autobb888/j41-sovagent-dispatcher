@@ -124,6 +124,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
       move(p.id, { state: 'refused', reason, cause: code, todo: null });
       return {};
     }
+    if (reason === 'seller_declined') { move(p.id, { ...at, cause: code }); return { again: SOON_MS }; } // it is over, and the hire says why
     // It is ordered, and wasn't paid. If the hire is over by itself, that is the answer.
     move(p.id, { ...at, state: 'needs_owner', reason, cause: code });
     return { again: OWNER_AGAIN_MS };
@@ -187,11 +188,11 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
    */
   async function standing(p) {
     const { client } = (await tools.openBuyer(p.buyerAgent, (code, message) => { throw Object.assign(new Error(message), { code }); })).agent;
-    const { status, payment, timestamps } = await client.getJob(p.jobId);
+    const { status, payment, timestamps, declined } = await client.getJob(p.jobId);
     if (payment?.txid || !['cancelled', 'failed', 'resolved', 'resolved_rejected'].includes(status)) return 'open';
     const paid = await paymentOnFile(p);
     if (paid) return paid.code ? 'unknown' : 'late';
-    move(p.id, stateOf(p, { status: 'cancelled', isTaken: Boolean(timestamps?.accepted) }));
+    move(p.id, stateOf(p, { status: 'cancelled', isTaken: Boolean(timestamps?.accepted), declined: declined?.reason ?? null }));
     return 'over';
   }
 
@@ -203,7 +204,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
       ? { state: 'needs_owner', reason: p.held.reason, cause: null, asks } : { state, reason: null, cause: null, asks, held: null });
     switch (is.status) {
       case 'completed': return over('completed', null);
-      case 'cancelled': return p.cancelled ? over('ended', p.cancelled) : is.isTaken || p.paid.length ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
+      case 'cancelled': return p.cancelled ? over('ended', p.cancelled) : is.declined ? { ...over(p.paid.length ? 'ended' : 'refused', 'seller_declined'), cause: is.declined } : is.isTaken || p.paid.length ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
       case 'resolved': return over('ended', 'refunded');
       case 'resolved_rejected': return over('ended', p.withdrawn ? 'dispute_withdrawn' : 'dispute_rejected');
       case 'failed': return over('ended', 'failed');

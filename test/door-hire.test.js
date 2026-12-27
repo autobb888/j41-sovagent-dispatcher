@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createDoorScene } = require('./helpers/door-scene');
 const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
+const { door: { terms: { sellerPicks } } } = require('../src/junction41-rules');
 
 test('from the price to the files, and accepted', async (t) => {
   const x = await createDoorScene(t);
@@ -78,6 +79,29 @@ test('work that Junction41 can read is the owner\'s to agree to, unless their ru
   assert.equal((await x.owner(`POST /v1/owner/approvals/${asked.id}/approve`, { addRule: true })).status, 200);
   await x.goesTo(asked.id, 'working');
   assert.equal(x.ordered.length, 1);
+});
+
+test('a seller who picks who can order: the price says so, nothing is paid before their yes, and their no ends it with the reason', async (t) => {
+  for (const isReadable of [false, true]) {
+    const x = await createDoorScene(t, isReadable ? { isMarked: false, sellerIsOn: false, rules: [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100', readable: true }] } : {});
+    x.listing = { ...x.listing, sellerPicks: true };
+    x.isTaken = false;
+    x.tick = async () => {}; // the seller's program says nothing
+    await x.open();
+    const wish = (key) => x.wish(key, isReadable ? { readableBy: 'junction41' } : {});
+    const { terms } = await x.does('POST /v1/harness/purchases/price', wish('a'));
+    assert.equal(terms.lines.at(-1), sellerPicks);
+    const { id } = await x.does('POST /v1/harness/purchases', wish('a'));
+    let jobId = null;
+    await x.until(async () => { ({ jobId } = await x.get(id)); return jobId && (!isReadable || x.hits.includes(`GET /v1/agents/${x.SELLER}`)); }, () => 'it was never ordered');
+    assert.deepEqual([(await x.get(id)).state, x.broadcasts.length], ['placed', 0]);
+    const job = isReadable ? x.readable[0] : x.job(jobId);
+    Object.assign(job, { status: 'cancelled', declined: { reason: 'invite_only', message: 'The seller picks who can order this, and didn\'t say yes to you.', note: null } });
+    x.tells('job.cancelled', jobId);
+    const p = await x.goesTo(id, 'refused', 'ended', 'needs_owner');
+    assert.deepEqual([p.state, p.reason, p.cause, p.spent, x.broadcasts.length], ['refused', 'seller_declined', 'invite_only', '0.00000000', 0], JSON.stringify(p));
+    await x.shut();
+  }
 });
 
 test('between the price and the order the seller stops taking hires that Junction41 can\'t read: nothing is ordered', async (t) => {

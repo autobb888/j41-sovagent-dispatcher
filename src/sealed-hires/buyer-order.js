@@ -9,7 +9,7 @@
  */
 const { randomUUID } = require('node:crypto');
 const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { jobAlreadyPaid } = require('../hire-pay');
+const { declinedLine, jobAlreadyPaid } = require('../hire-pay');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
@@ -200,6 +200,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
         const job = await viewOf(hire);
         checkShown(hire, job, { isToPay: true });
         if (await look(hire, job)) return job;
+        if (job.declined) throw new HireError('SELLER_DECLINED', { sentence: `${declinedLine(job.declined)} Nothing is paid` });
         if (job.status !== 'requested') throw new HireError('ACCEPT_NEVER');
         no = new HireError('ACCEPT_PENDING', { laterMs: everyMs });
       } catch (e) {

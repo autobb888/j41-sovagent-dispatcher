@@ -17,6 +17,7 @@ const { createRuleSpend } = require('../harness-buylist');
 const { guestIn } = require('../hosting/guest');
 const { doorTime } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
+const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { complainWith } = require('../promised-work');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
@@ -157,6 +158,7 @@ function packs({ dir, now }) {
 }
 
 function heldHires(list) {
+  const picking = (h) => { const { text, yes } = choiceOf(h); return { text, do: yes }; };
   const payment = (h) => ({
     text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
     do: h.isData ? `j41-dispatcher ctl held-refund --job ${h.jobId}` : `j41-dispatcher ctl held-start --job ${h.jobId}`,
@@ -167,6 +169,7 @@ function heldHires(list) {
       text: `This hire is held back${h.paid ? ', and it is paid' : ''}: ${said(h.reason ?? h.code, 300)}.`,
       do: h.sealed ? `j41-dispatcher sealed show ${h.jobId} --agent ${h.agentId}` : h.refundKey ? `j41-dispatcher refunds approve ${h.refundKey}` : `j41-dispatcher ctl held-dismiss --job ${h.jobId}`,
       ...(isPaymentHold(h) && payment(h)),
+      ...(h.code === NOT_INVITED && picking(h)),
     })),
   };
 }

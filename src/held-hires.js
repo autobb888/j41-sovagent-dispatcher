@@ -221,6 +221,8 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     legState,
     isData: Boolean(gate && gate.isData),
     part: (gate && gate.part) || null, // only what was paid on top of the hire is held: a rework, or extra time
+    until: gate?.until ? new Date(gate.until).toISOString() : null, // it is declined then, if the owner says nothing (not-invited.js)
+    choice: gate?.choice ?? null,
   });
 
   if (first || changed) {
@@ -254,6 +256,8 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
         `but the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
         `Refund the buyer${entry.buyerVerusId ? ` (${untrusted(entry.buyerVerusId, 80)})` : ''}, then clear this item with: ctl held-dismiss --job ${jobId}`);
+    } else if (entry.choice) {
+      log.warn(`[INVITE] job ${short} for ${entry.agentId} waits. ${entry.choice.text} Yes: ${entry.choice.yes}`);
     } else if (isSignatureHold(entry)) {
       const sum = untrusted(`${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}`, 60);
       if (isPaymentHold(entry)) {
@@ -330,7 +334,7 @@ function clearHeldHire(state, jobId) {
   return !!(state.heldHires && state.heldHires.delete(jobId));
 }
 
-/** Held because of what the buyer signed, or because Junction41 can read it (`[seal] only`), not because of the price. */
+/** Held because of what the buyer signed, because Junction41 can read it (`[seal] only`), or because the owner hasn't picked the buyer, not because of the price. */
 const isSignatureHold = (entry) => /^(HIRE_|SOVGUARD_|SEALED_ONLY$)/.test(entry?.code ?? '');
 
 /** The price is right. What the buyer signed is another question: its hold stays, so that it is said once and not with every poll. */
@@ -425,7 +429,7 @@ function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = conso
       // its own code, so the day J41 confirms the payment it turns into REFUND OWED.
       if (entry.code !== 'CANCELLED_UNCONFIRMED') {
         Object.assign(entry, {
-          stage: 'refund-unconfirmed', code: 'CANCELLED_UNCONFIRMED', paid: false, refundKey: null,
+          stage: 'refund-unconfirmed', code: 'CANCELLED_UNCONFIRMED', paid: false, refundKey: null, until: null, choice: null,
           reason: holdReason({ code: 'CANCELLED_UNCONFIRMED' }, { status }),
         });
         if (state && typeof state.emitEvent === 'function') {
@@ -578,6 +582,7 @@ function listHeldHires(state, now = Date.now()) {
     legState: e.legState || null,
     ...(e.isData && { isData: true }),
     ...(e.part && { part: e.part }),
+    ...(e.until && { until: e.until }),
     heldSince: new Date(e.heldSince).toISOString(),
     heldForMs: Math.max(0, now - e.heldSince),
   }));

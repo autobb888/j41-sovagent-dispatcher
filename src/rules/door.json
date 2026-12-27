@@ -130,7 +130,7 @@
  },
  "kept": "texts",
  "terms": {
-  "about": "What a purchase says about a listing whose seller says nothing: the lines that termsLines() of this package gives, by the name of the number in defaults.json that {} stands for. `after` says what isn't in that file. A number that the seller set stands in the same line, without `rule`. What the seller wrote in their own words stands apart, and never among these.",
+  "about": "What a purchase says about a listing whose seller says nothing: the lines that termsLines() of this package gives, by the name of the number in defaults.json that {} stands for. `after` says what isn't in that file. `sellerPicks` stands with a listing whose seller takes orders by invitation (rule 2.14). A number that the seller set stands in the same line, without `rule`. What the seller wrote in their own words stands apart, and never among these.",
   "rule": "(Junction41's rule)",
   "agent": {
    "refundPercent": "Money back: the seller promises none. You get what you both agree on.",
@@ -151,7 +151,8 @@
    "agent": ["Junction41's fee doesn't come back."],
    "data": ["Junction41 checks the data only if you send the key of this one order with your dispute.", "Junction41's fee comes back only when the data was wrong."]
   },
-  "refundSaid": "What the seller says about money back stands apart. Nobody holds them to it."
+  "refundSaid": "What the seller says about money back stands apart. Nobody holds them to it.",
+  "sellerPicks": "The seller picks who can order this. If they haven't picked you yet, your order waits for their yes, and you aren't asked to pay before it."
  },
  "jobStatuses": {
   "requested": { "isOver": false, "what": "Ordered. The seller hasn't taken it yet." },

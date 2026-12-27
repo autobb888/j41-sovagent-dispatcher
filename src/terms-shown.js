@@ -8,6 +8,7 @@ const { termsOf } = require('./door/terms');
 const { printableText } = require('./hire');
 const { silent } = require('./junction41-rules');
 const { serviceTypeOf } = require('./onchain-listing');
+const { sellerPicks } = require('./seller-picks');
 const { markOf, NOT_SAID } = require('./warning-mark');
 
 const LONGEST = 500;
@@ -20,11 +21,12 @@ const warningsOf = (warning) => (Array.isArray(warning) ? warning : []).map((w) 
  * @param {object} o
  * @param {object|null} o.service - the listing as Junction41 shows it
  * @param {{form: string, service: string, termsHash: string|null, value: string|null}|null} o.facts - what the order will name of it (order-facts.js), or null where it names nothing
+ * @param {object|null} [o.seller] - the seller as Junction41 shows them, for an order that names no listing
  * @param {object[]|null} [o.warning] - Junction41's, about its seller; undefined where it didn't say
  * @returns {{lines: string[], terms: object}} `terms`: the same for a program
  */
-function readBefore({ service, facts, warning = facts?.warning ?? service?.warning, isData = serviceTypeOf(service ?? {}, null) === 'dataset' }) {
-  const { lines, ...numbers } = termsOf(service ?? {}, { isData, facts });
+function readBefore({ service, seller = null, facts, warning = facts?.warning ?? service?.warning, isData = serviceTypeOf(service ?? {}, null) === 'dataset' }) {
+  const { lines, ...numbers } = termsOf({ ...service, ...(sellerPicks(seller) && { sellerPicks: true }) }, { isData, facts });
   const warnings = warningsOf(warning);
   const [first, ...rest] = lines;
   return {

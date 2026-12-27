@@ -1,0 +1,113 @@
+'use strict';
+/** The seller's no by hand, and what a buyer reads and pays where the seller picks who can order: the real commands against a Junction41 that counts what leaves. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { scene, BUYER, JOB, SELLER } = require('./helpers/pay-scene');
+const { door: { terms: { sellerPicks } } } = require('../src/junction41-rules');
+
+const WORDS = 'The seller has no time for this now. Try again later, or look for another seller.';
+/** The sovagent of the scene sells here. `says`: what Junction41 answers to the no. */
+async function seller(t, { job = {}, says = ({ reason, note = null }) => [200, { data: { id: JOB, status: 'cancelled', sale: { stage: 'declined' }, declined: { reason, message: WORDS, note } } }] } = {}) {
+  const x = await scene(t);
+  Object.assign(x.s.job, { buyerVerusId: SELLER, sellerVerusId: BUYER, status: 'requested', ...job });
+  x.noes = [];
+  x.s.answers = ({ at, body, send }) => {
+    if (at !== `POST /v1/jobs/${JOB}/decline`) return false;
+    x.noes.push(body);
+    send(...says(body));
+    return true;
+  };
+  x.decline = (...args) => x.run(['decline', 'agent-1', JOB, ...args], { typed: '' });
+  return x;
+}
+const no = (status, code, message) => () => [status, { error: { code, message } }];
+
+test('decline: the reason and the sentence go to Junction41, and the seller reads what the buyer reads', async (t) => {
+  for (const status of ['requested', 'accepted']) {
+    const x = await seller(t, { job: { status } });
+    const r = await x.decline('--reason', 'no_time', '--note', 'Back in January.');
+    assert.deepEqual([r.status, x.noes], [0, [{ reason: 'no_time', note: 'Back in January.' }]], r.stderr);
+    assert.ok(r.stdout.includes(WORDS), r.stdout);
+  }
+  const x = await seller(t);
+  assert.equal((await x.decline()).status, 0);
+  assert.deepEqual(x.noes, [{ reason: 'other' }]);
+});
+
+test('decline: once a payment is seen it says no, and nothing is told as done', async (t) => {
+  const x = await seller(t, { says: no(409, 'PAYMENT_UNDER_WAY', 'A payment for this hire is on its way.') });
+  const r = await x.decline('--reason', 'no_time');
+  assert.deepEqual([r.status, r.stdout.includes('is declined')], [1, false]);
+  assert.match(r.stderr, /PAYMENT_UNDER_WAY: A payment for this hire is on its way\./);
+});
+
+test('decline: a Junction41 that can\'t take it yet, a reason that isn\'t one, and words for a sealed hire change nothing', async (t) => {
+  const old = await seller(t, { says: no(404, 'NOT_FOUND', 'No such sale') });
+  const r = await old.decline('--reason', 'no_time');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /DECLINE_NOT_THERE: .*Nothing has changed\./);
+  const x = await seller(t, { job: { sealed: { v: 2 } } });
+  for (const [args, code] of [[['--reason', 'bored'], 'BAD_REASON'], [['--note', 'x'.repeat(201)], 'NOTE_TOO_LONG'], [['--note', 'Secret'], 'SEALED_HIRE']]) {
+    const is = await x.decline(...args);
+    assert.equal(is.status, 1);
+    assert.ok(is.stderr.includes(`${code}: `) && is.stderr.includes('Nothing has changed.'), is.stderr);
+  }
+  assert.deepEqual(x.noes, []);
+});
+
+test('decline: data that is paid already is owed back, and it says so', async (t) => {
+  const sale = { sale: { stage: 'hired' }, serviceType: 'dataset' };
+  for (const [payment, isOwed] of [[{ txid: null, verified: false }, false], [{ txid: 'aa'.repeat(32), verified: true }, true]]) {
+    const x = await seller(t, { job: { ...sale, payment } });
+    const r = await x.decline('--reason', 'no_time');
+    assert.deepEqual([r.status, r.stdout.includes('refunds list')], [0, isOwed], r.stderr);
+  }
+});
+
+const HIRE = ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--pay'];
+/** A seller who picks who can order. `then`: the job once it has been read `after` times. */
+async function picky(t, { then = null, after = 1, status = 'invite' } = {}) {
+  const x = await scene(t); // whose listing says nothing of it, as with a Junction41 of before
+  x.s.job.status = 'requested';
+  let read = 0;
+  x.s.answers = ({ at, send }) => {
+    if (at === `GET /v1/agents/${SELLER}`) { send(200, { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status } }); return true; }
+    if (then && at === `GET /v1/jobs/${JOB}` && (read += 1) > after) Object.assign(x.s.job, then);
+    return false;
+  };
+  return x;
+}
+const SOON = { env: { J41_ACCEPT_WAIT_MS: '1' } };
+
+test('hire: the buyer reads that the seller picks, and nothing is paid before the seller\'s yes', async (t) => {
+  const x = await picky(t);
+  const r = await x.run(HIRE, SOON);
+  assert.deepEqual([r.status, r.out.code, r.out.jobId, r.out.retryable, x.s.ordered.length, x.s.broadcasts.length], [1, 'ACCEPT_PENDING', JOB, true, 1, 0], JSON.stringify(r.out));
+  const later = await x.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([later.status, later.out.code, later.out.retryable, x.s.broadcasts.length], [1, 'ACCEPT_PENDING', true, 0], JSON.stringify(later.out));
+  x.s.job.status = 'accepted';
+  const paid = await x.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([paid.status, x.s.broadcasts.length], [0, 1], JSON.stringify(paid.out));
+
+  const shown = await picky(t);
+  const { stdout } = await shown.run(HIRE, { ...SOON, typed: '' });
+  assert.ok(stdout.replace(/\s+/g, ' ').includes(sellerPicks), stdout);
+  const open = await picky(t, { status: 'active' });
+  const o = await open.run(HIRE, { typed: '' });
+  assert.ok(!o.stdout.replace(/\s+/g, ' ').includes(sellerPicks), o.stdout);
+});
+
+test('hire: a seller who picks says yes while the command waits, and then it is paid', async (t) => {
+  const x = await picky(t, { then: { status: 'accepted' } });
+  const r = await x.run(HIRE);
+  assert.deepEqual([r.status, x.s.broadcasts.length], [0, 1], JSON.stringify(r.out));
+});
+
+test('a hire that the seller declined takes no payment, and says why', async (t) => {
+  const declined = { reason: 'no_time', message: WORDS, note: 'Back in January.' };
+  const x = await picky(t, { then: { status: 'cancelled', declined } });
+  const r = await x.run(HIRE);
+  assert.deepEqual([r.status, r.out.code, x.s.broadcasts.length], [1, 'PAY_DECLINED', 0], JSON.stringify(r.out));
+  const p = await x.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([p.status, p.out.code, p.out.message, x.s.broadcasts.length], [1, 'PAY_DECLINED', `${WORDS} The seller's note: "Back in January."`, 0]);
+});

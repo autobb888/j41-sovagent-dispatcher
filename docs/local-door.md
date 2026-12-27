@@ -265,7 +265,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `price_changed` | Its price, or who can read it, is another than when the owner said yes. |
 | `offer_changed` | The listing says something else than when the program asked for it. No rule decides that, so the owner is asked. `changes` says what. |
 | `owner_silent` | The owner didn't answer within 24 hours. |
-| `seller_declined` | The seller said no. |
+| `seller_declined` | The seller said no. `cause` is the seller's reason, as `invite_only` or `no_time`. |
 | `seller_silent` | The seller didn't answer in time. |
 | `not_ordered` | It couldn't be ordered within 24 hours. `cause` was the last thing in the way. |
 | `expired_unpaid` | It wasn't paid in time. If `spent` isn't 0, the payment came too late, and the seller owes it back. |

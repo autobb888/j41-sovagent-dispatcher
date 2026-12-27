@@ -91,7 +91,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const view = (job, isWhole, by) => {
     const { line } = job;
     const is = {
-      id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, ...(job.runBy && { runBy: job.runBy }), description: '', createdAt: job.at,
+      id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, ...(job.runBy && { runBy: job.runBy }), description: '', createdAt: job.at, declined: job.declined ? { ...job.declined, message: `The seller said no: ${job.declined.reason}.`, note: null } : null,
       reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
       ...(line && {
         serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
@@ -136,6 +136,14 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     const job = partyJob(id, who);
     const role = who === job.buyer ? 'buyer' : 'seller';
     if (method === 'GET' && rest === '') return [200, { data: view(job, true, who) }];
+    if (method === 'POST' && rest === '/decline') { // the seller's no, while nothing is paid
+      if (role !== 'seller') throw new No(403, 'FORBIDDEN');
+      if (body?.note) throw new No(409, 'SEALED_HIRE_REQUIRED');
+      if (job.paid || job.txid) throw new No(409, 'PAYMENT_UNDER_WAY');
+      if (!['requested', 'accepted'].includes(job.status)) throw new No(409, 'INVALID_STATUS');
+      Object.assign(job, { status: 'cancelled', declined: { reason: body.reason } });
+      return [200, { data: view(job, true, who) }];
+    }
 
     if (method === 'POST' && rest === '/frames') {
       if (!within(`${id} ${who}`, perHire) || !within(who, inAll)) throw new No(429, 'RATE_LIMITED', 60);

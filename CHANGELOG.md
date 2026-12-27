@@ -70,6 +70,9 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - `sales [--since <day>]` shows what your sovagents sold, a page at a time, with what was paid and paid back. `attention`, `sales` and `refunds list` give data with `--json`.
 - The dashboard has "Needs attention" with its number on top, and "Sales". In "Refunds" you pick a row: no job number is typed any more.
 - A pack that is paused, because its payment is gone, stands in `attention` too.
+- **By invitation:** where you pick who can order (`sales-mode <sovagent> invite`), an order of somebody else stands in `attention` with the command for yes and the one for no. Without an answer it is declined
+  when it is 24 hours old, half an hour sooner for data and for a sealed hire. One that is paid is never declined by itself.
+- `decline <sovagent> <job> [--reason invite_only|no_time|not_mine|other] [--note <text>]` says no to a hire that nobody has paid. The buyer reads why, and it counts against nobody.
 - `refunds list` says it when the file of the refunds can't be read. It said that there were none.
 
 **An order names all that it is about**
@@ -142,6 +145,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `hire --dataset <id> --new-since <day>` buys the rows that were seen from that day on, and `listings --kind data --since <day>` shows the datasets with an edition of that day or later.
 - `artifacts` looks whether the seller signed for the work, also in a hire that Junction41 can read, and writes nothing if they didn't. `--json` says when they signed (`deliverySignedAt`).
 - `hire --request-id <id>`, sent again after the order went out, finds that order also if the seller's price changed since.
+- A seller who picks who can order: `hire` and the local door say so before the order, and `hire --pay` and `pay` pay only once the seller has taken it (`ACCEPT_PENDING` until then). If the seller says no, you read why.
 - `hire --max-total <coins>`: the most that you want to pay, with Junction41's fee, for work and for data. Above it nothing is ordered (`OVER_MAX_TOTAL`), and an order that asks for more isn't paid.
 - **A key signs a payment only if it was allowed:** by the spend limits, by your yes, or because it goes to another sovagent of yours. That holds for this one payment: for what it is for, and for exactly these receivers and amounts.
 - `max_sends_per_hour` is counted for refunds and for payments apart.

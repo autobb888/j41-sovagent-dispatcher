@@ -42,6 +42,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, isPaidDue, budgetMessage } = require('./extension-grant.js');
+const { clearStranger, HIRE_DECLINE_REASONS, holdStranger, isAnythingPaid, NOT_INVITED, sayNo } = require('./not-invited.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
@@ -3309,6 +3310,32 @@ async function acceptJobPriceLines({ job, client, agentInfo } = {}) {
   }
   return lines;
 }
+
+program
+  .command('decline <agent-id> <job-id>')
+  .description('Say no to a hire that nobody has paid, whether you took it or not. It ends, the buyer reads why, and it counts against nobody. Once it is paid, the way out is a refund')
+  .option('--reason <word>', 'invite_only: you pick who can order. no_time. not_mine: you don\'t do this. other', 'other')
+  .option('--note <text>', 'A sentence for the buyer, at most 200 characters. A sealed hire takes none, because Junction41 could read it')
+  .action(async (agentId, jobId, options) => {
+    const no = (code, message) => { console.error(`❌ ${code}: ${message}`); process.exit(1); };
+    if (!HIRE_DECLINE_REASONS.includes(options.reason)) no('BAD_REASON', `--reason is one of ${HIRE_DECLINE_REASONS.join(', ')}. Nothing has changed.`);
+    if (options.note !== undefined && [...options.note].length > 200) no('NOTE_TOO_LONG', '--note has at most 200 characters. Nothing has changed.');
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+    const keys = loadAgentKeys(agentId);
+    if (!keys?.identity || !keys.key) no('AGENT_NOT_FOUND', `${agentId} isn't here, or it isn't registered.`);
+    const agent = sessionOf(keys);
+    try {
+      await agent.authenticate();
+      const job = await agent.client.getJob(jobId);
+      if (job.sealed && options.note) no('SEALED_HIRE', 'A sealed hire takes no --note: Junction41 could read it. Say it without one. Nothing has changed.');
+      const after = await sayNo(agent.client, job, options);
+      console.log(`✅ ${jobId} is declined. The buyer reads: ${untrusted(after.declined?.message ?? options.reason, 300)}`);
+      if (isSealedSale(job) && isAnythingPaid(job)) console.log('   It was paid already, so you owe that back: j41-dispatcher refunds list');
+    } catch (e) {
+      no(untrusted(e.code ?? 'DECLINE_FAILED', 60), untrusted(e.message, 500));
+    }
+  });
 
 program
   .command('accept-job <agent-id> <job-id>')
@@ -16960,7 +16987,10 @@ async function sealedHireRules(state, agentInfo, job) {
     chainStatus: status, allowlist: [...allowlist, ...names], preferAllowlist: agentCfg.preferAllowlist === true, buyerVerusId: job.buyerVerusId,
     names: buyerNamesFromJob(job), resolved: [], hasAllowlistedSibling: false,
   });
-  if (action !== 'accept') return no('HIRE_NOT_INVITED', `This sovagent doesn't take this buyer's hires now (${reason}).`);
+  if (action !== 'accept') {
+    if (status === 'invite') await holdStranger({ state, agentInfo, job, client, isKept: true });
+    return no(NOT_INVITED, `This sovagent doesn't take this buyer's hires now (${reason}).`);
+  }
   let gate = require('./listing-price').acceptPriceGate({ job, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
   if (!gate.ok) gate = await recheckGateWithListing({ gate, job, client, agentInfo, state });
   return gate.ok ? null : no(gate.code, gate.message);
@@ -17245,19 +17275,21 @@ async function pollForJobs(state) {
                 hasAllowlistedSibling: hasAllowlistedRequestedSibling(jobs, job.id, [...allowlist, ...resolved]),
               });
               if (decision.action !== 'accept') {
+                if (chainStatus === 'invite') await holdStranger({ state, agentInfo, job: fullJob, client: agent.client });
                 if (decision.reason === 'empty allowlist') {
                   const emptyKey = `empty:${agentInfo.id}`;
                   if (!state._inviteHeld.has(emptyKey)) {
                     state._inviteHeld.add(emptyKey);
                     console.log(`[INVITE] ${agentInfo.id} is invite-only with an empty allowlist — accepting nobody`);
                   }
-                } else if (!state._inviteHeld.has(job.id)) {
+                } else if (chainStatus !== 'invite' && !state._inviteHeld.has(job.id)) {
                   state._inviteHeld.add(job.id);
                   const verb = decision.action === 'defer' ? 'deferring' : 'holding';
                   console.log(`[INVITE] ${verb} job ${String(job.id).substring(0, 8)} for ${agentInfo.id} (${decision.reason})`);
                 }
                 continue;
               }
+              clearStranger(state, job.id);
               // D2: one fail-closed price gate for every auto-accept path.
               {
                 const { acceptPriceGate } = require('./listing-price');
@@ -18442,19 +18474,21 @@ async function handleWebhookEvent(state, agentId, payload) {
             hasAllowlistedSibling: prefer,
           });
           if (decision.action !== 'accept') {
+            if (chainStatus === 'invite') await holdStranger({ state, agentInfo, job: fullJob, client: agent.client });
             if (decision.reason === 'empty allowlist') {
               const emptyKey = `empty:${agentInfo.id}`;
               if (!state._inviteHeld.has(emptyKey)) {
                 state._inviteHeld.add(emptyKey);
                 console.log(`[INVITE] ${agentInfo.id} is invite-only with an empty allowlist — accepting nobody`);
               }
-            } else if (!state._inviteHeld.has(jobId)) {
+            } else if (chainStatus !== 'invite' && !state._inviteHeld.has(jobId)) {
               state._inviteHeld.add(jobId);
               const verb = decision.action === 'defer' ? 'deferring' : 'holding';
               console.log(`[INVITE] ${verb} job ${String(jobId).substring(0, 8)} for ${agentInfo.id} (${decision.reason})`);
             }
             return;
           }
+          clearStranger(state, jobId);
           // D2: the webhook path had no price check at all. Same gate as the poll path.
           {
             const { acceptPriceGate } = require('./listing-price');
@@ -18621,6 +18655,13 @@ async function handleWebhookEvent(state, agentId, payload) {
         console.log(`[Sale] ${jobId}: ${how}. Nothing to do.`);
         return;
       }
+      if (data?.reason && data.cancelledBy === agentInfo.iAddress && !state.active.has(jobId)) {
+        // Our own no, from here or from the website, to a hire that nobody has paid: nothing was begun for it.
+        if (state.pendingPayment.get(jobId)?.agentInfo?.id === agentInfo.id) state.pendingPayment.delete(jobId);
+        if (state.heldHires?.get(jobId)?.agentId === agentInfo.id) clearHeldHire(state, jobId);
+        console.log(`[Webhook] ${agentInfo.id}: ${jobId} was declined. Nothing to do.`);
+        return;
+      }
       const cancelledJob = await closeOwnedModelSession(state, agentInfo, jobId, ['cancelled']);
       // T3 — bind lives here, not as a handleWebhookEvent preamble: job.requested
       // / job.started have no local job yet. A captured secret for agent-2 must
@@ -18631,8 +18672,11 @@ async function handleWebhookEvent(state, agentId, payload) {
       const ownsQueued = !!(queuedJob && queuedJob.assignedAgent?.id === agentInfo.id);
       if (!ownsActive && !ownsQueued) {
         if (cancelledJob && cancelledJob.buyerVerusId === agentInfo.iAddress && cancelledJob.sellerVerusId !== agentInfo.iAddress) {
-          const how = data?.reason === 'unpaid' ? `order ${jobId} ended, because it wasn't paid in full in time` : `the seller declined order ${jobId}${data?.reason ? ` (${untrusted(data.reason, 60)})` : ''}`;
-          console.log(`[Webhook] ${agentInfo.id}: ${how}. Whatever you paid for it is owed back to you.`);
+          const { message } = cancelledJob.declined ?? {};
+          const how = data?.reason === 'unpaid' ? `order ${jobId} ended, because it wasn't paid in full in time.`
+            : data?.cancelledBy === agentInfo.iAddress ? `you cancelled order ${jobId}.`
+              : `the seller declined order ${jobId}${message ? `. ${untrusted(message, 300)}` : `${data?.reason ? ` (${untrusted(data.reason, 60)})` : ''}.`}`;
+          console.log(`[Webhook] ${agentInfo.id}: ${how} Whatever you paid for it is owed back to you.`);
           return;
         }
         if (isSealedSale(cancelledJob)) {
