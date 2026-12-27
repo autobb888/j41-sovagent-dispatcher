@@ -177,6 +177,18 @@ test('a listing that has ended: a pack that runs goes on to its last question, o
   assert.deepEqual(codeOf(await ask('four', paid)), [404, 'SITE_OFF'], 'and with the last of them the chat is off');
 });
 
+test('a listing that has ended: the chat is on as long as a pack of that very listing runs, and off when its days are over', async (t) => {
+  const { w, call, ask } = await chat(t);
+  const pack = await w.begun();
+  w.publish(null);
+  assert.equal((await ask('one', pack)).status, 200);
+  assert.deepEqual([w.orders.isOwed(w.agent.id, 'Another listing'), w.orders.isOwed('somebody else', w.orders.store.all().find((o) => o.code === pack.code).listing)], [false, false]);
+  w.at.now = w.orders.store.all().find((o) => o.code === pack.code).endsAt - 1000;
+  assert.equal((await call('GET', 'state')).status, 200);
+  w.at.now += 61_000;
+  assert.deepEqual(codeOf(await call('GET', 'state')), [404, 'SITE_OFF']);
+});
+
 test('a listing that has ended: nothing is owed for what was never paid or whose time to begin is over, and listings that can\'t be read are no end', async (t) => {
   const { w, call } = await chat(t);
   const paid = w.j41.order();

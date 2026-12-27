@@ -113,7 +113,7 @@ async function runListingPause({
     });
     const { planned } = written;
     result.txid = written.written ? written.txid : null;
-    result.statusWritten = written.written && planned.statusWritten;
+    result.statusWritten = planned.statusWritten;
     result.chainChanged = planned.changed;
     result.leftPaused.push(...planned.leftAsIs);
     result.leftOpen = planned.leftOpen ?? [];

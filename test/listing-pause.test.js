@@ -215,12 +215,19 @@ test('pause of a seller whose listings don\'t fit into one update: the status al
     const { contentmultimap } = shown(identityOfTx(chain.waiting));
     assert.equal(valueText(contentmultimap[statusKey][0]), 'inactive');
     assert.equal((contentmultimap[offerKey] ?? []).length, isTooMuch ? 0 : 2);
-    assert.deepEqual([r.chainChanged, r.leftOpen], isTooMuch ? [[], ids] : [ids.slice(0, 2), []]);
+    assert.deepEqual([r.chainChanged, r.leftOpen, r.chainNotInIdentity], isTooMuch ? [[], ids, []] : [ids.slice(0, 2), [], []]);
     const said = [];
     assert.equal(printListingPauseResult(r, { paused: true, agentId: 'maple', log: (l) => said.push(l), warn: (l) => said.push(l) }), false);
     if (isTooMuch) assert.match(said.join('\n'), /Its listings stay as they are on its VerusID, because all of them don't fit into one update: one, two, three, four, five, six, seven\. Its own status closes them, so nobody can hire it\./);
     else assert.doesNotMatch(said.join('\n'), /stay as they are/);
   }
+  // Turning them on again is refused where they don't fit: with the status alone it would look on, and nobody could hire it.
+  const off = testKey();
+  const closed = movedChain(ids.map((id) => ({ ...TRANSLATE, id, name: id, status: 'inactive', text: 'y'.repeat(900) })), off);
+  closed.elsewhere((cmm) => { delete cmm[offerKey]; });
+  const again = harness({ key: off, over: { getIdentityRaw: closed.client.getIdentityRaw, broadcast: closed.client.broadcast } });
+  await assert.rejects(again.run({ paused: false, onChain: true }), { code: 'IDENTITY_TOO_LARGE' });
+  assert.deepEqual(closed.sent, []);
   // Whatever else is wrong isn't taken for that: here the coins would do for the status alone.
   const key = testKey();
   const chain = movedChain(ids.slice(0, 2).map((id) => ({ ...TRANSLATE, id, name: id, status: 'active', text: 'y'.repeat(900) })), key);

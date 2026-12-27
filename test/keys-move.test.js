@@ -747,11 +747,38 @@ test('a move that was cut off and whose note is gone: it says what is missing, a
   assert.equal(await n.run(), true, n.text());
   assert.deepEqual(n.asked, ['Finish the move of maple?']);
   assert.match(n.text(), /These listings aren't there yet[^]*texts {2}\{/);
-  assert.match(n.text(), /takes hires again/);
+  assert.match(n.text(), /takes hires again[^]*It takes 1 transaction and costs/);
   assert.deepEqual([chain.blocks.length, chain.content().since], [2, since], 'what counts already isn\'t written again');
   isAllThere(chain);
   assert.equal(await n.run(), true);
   assert.match(n.said.at(-1), /it has moved to offers already\. There is nothing to do/);
+});
+
+test('a move that was cut off, and whose listings came there by another way: it is still closed, so the rest is that it opens again', async (t) => {
+  const chain = chainOf(LONG);
+  const m = machine(t, chain, { deps: { sleep: async () => { chain.mine(); throw new Error('stopped'); } } });
+  await m.run();
+  const { goal } = JSON.parse(fs.readFileSync(m.note, 'utf8'));
+  chain.elsewhere((cmm) => { cmm[at('listing.offer')] = goal.offers.filter(({ id }) => !chain.offers()[id]).map(({ hex }) => hex); });
+  assert.equal(statusNow(chain), 'inactive');
+  const n = machine(t, chain);
+  assert.equal(await n.run(), true, n.text());
+  assert.deepEqual([n.asked, chain.sent.length], [['Finish the move of maple?'], 2]);
+  assert.match(n.text(), /It takes no hires since then/);
+  assert.doesNotMatch(n.text(), /aren't there yet/);
+  isAllThere(chain);
+});
+
+test('one that was closed before its move stays closed, and nothing is left to do', async (t) => {
+  for (const content of [BEFORE, LONG]) {
+    const chain = chainOf({ ...content, ...text('listing.status', 'inactive', 'before') });
+    assert.equal(await machine(t, chain).run(), true);
+    const n = chain.sent.length;
+    const m = machine(t, chain);
+    assert.equal(await m.run(), true, m.text());
+    assert.match(m.said.at(-1), /it has moved to offers already\. There is nothing to do/);
+    assert.deepEqual([m.asked, chain.sent.length, statusNow(chain)], [[], n, 'inactive']);
+  }
 });
 
 test('it has moved already: also where the seller closed it, ended a listing or renamed one, and not where their listings of before can\'t be read', async (t) => {
