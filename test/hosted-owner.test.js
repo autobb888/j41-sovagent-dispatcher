@@ -102,7 +102,7 @@ test('the answer to a complaint names what it costs, and is the owner\'s', async
   ]) assert.throws(() => O.answerFor(complaint(over), ask), { code });
 });
 
-const refund = (over = {}) => ({ jobId: JOB, why: 'agreed', amount: '1.25', to: BUYER, legId: null, by: null, ...over });
+const refund = (over = {}) => ({ jobId: JOB, why: 'agreed', amount: '1.25', to: BUYER, legId: null, by: null, view: { listing: LISTING }, ...over });
 
 test('a refund leaves once, to the address and with the amount that were shown', async (t) => {
   const s = scene(t);
@@ -149,7 +149,7 @@ test('nothing leaves without a yes, an address, an amount, the coins, a free wal
   s.yes = false;
   assert.equal(await O.payRefund(refund(), s.o), null);
   s.yes = true;
-  for (const [over, code] of [[{ to: null }, 'REFUND_NOBODY'], [{ to: 'someone@' }, 'REFUND_NOBODY'], [{ amount: '0' }, 'REFUND_AMOUNT'], [{ amount: 'all' }, 'REFUND_AMOUNT'], [{ amount: '2' }, 'REFUND_COINS']]) await assert.rejects(O.payRefund(refund(over), s.o), { code }, JSON.stringify(over));
+  for (const [over, code] of [[{ to: null }, 'REFUND_NOBODY'], [{ to: 'someone@' }, 'REFUND_NOBODY'], [{ amount: '0' }, 'REFUND_AMOUNT'], [{ amount: 'all' }, 'REFUND_AMOUNT'], [{ amount: '2' }, 'REFUND_COINS'], [{ view: { listing: LISTING.replace(Buffer.from('VRSCTEST').toString('hex'), Buffer.from('tOTHER').toString('hex')) } }, 'REFUND_COIN'], [{ view: {} }, 'REFUND_COIN']]) await assert.rejects(O.payRefund(refund(over), s.o), { code }, JSON.stringify(over));
   s.busy = true;
   await assert.rejects(O.payRefund(refund(), s.o), { code: 'WALLET_BUSY' });
   s.busy = false;

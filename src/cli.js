@@ -17767,6 +17767,23 @@ function chainSourceOf(state) {
   return state.chainSource;
 }
 
+/** What hosting (src/hosting/) works with: of the running dispatcher, or of one command. */
+function hostingParts(state) {
+  const config = loadDispatcherConfig();
+  const chain = chainSourceOf(state);
+  return {
+    network: J41_NETWORK, agentsDir: AGENTS_DIR, config, door, expiryForIdentity,
+    chain: { getIdentityNow: async (who) => { if (!chain.getIdentityNow) throw new Error(chain.describe().reason); return chain.getIdentityNow(who); } },
+    hasHosting: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'guests.v1'),
+    rentsOut: () => (config.compute.enabled ? '[compute] in config.toml' : ownSovagents().find((id) => door.facts(id)?.kind === 'compute') ?? null),
+    signedIn: (id) => {
+      const keys = loadAgentKeys(id);
+      return getAgentSession(state, state.agents?.find((a) => a.id === id) ?? { id, ...keys, key: keys.key });
+    },
+    bare: (keys) => sessionOf({ key: keys.key }),
+  };
+}
+
 /** 1D Task 5: one contract context (store + key checker) per agent, shared by its seller runtime and buyer engine. */
 function contractContextsOf(state) {
   if (!state.contractContexts) {
@@ -23350,6 +23367,15 @@ async function holdOffPayments(agentId, stamp, pendingReason, say = (why, then) 
   return { no: null, release: () => releaseFileLock(lockPath, token) };
 }
 
+/** The same for one payment out of a wallet, where the coins are counted after it: { no }, or { stamp(txid), release() }. */
+async function holdWallet(agentId, client) {
+  if (walletDaemonBlocks(await walletPendingWrites(), agentId)) return { no: 'daemon-write-pending' };
+  const stamp = await resolveWalletPending(client, agentId, loadWalletPending(agentId));
+  if (isPendingBlocked(stamp, Date.now(), SWEEP_PENDING_BACKSTOP_MS)) return { no: 'pending' };
+  const held = await holdOffPayments(agentId, stamp, 'pending', () => {});
+  return { ...held, stamp: (txid) => saveWalletPending(agentId, { txid, at: Date.now(), kind: 'sweep' }) };
+}
+
 async function walletSend(state, fromId, toId, amountStr, opts = {}) {
   const out = { sent: false, dryRun: false, txid: null, amountSats: 0, reason: null };
 
@@ -23693,6 +23719,22 @@ require('./skills/command').registerSkillCommands(program, {
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, network: J41_NETWORK, writeCost: WRITE_COST, unlock: ensureKeystoreUnlockedIfEncrypted, loadAgentKeys, sessionOf, expiryForIdentity,
   listRegisteredAgents: ownSovagents, forCommand, keyCheckerFor, publicClient: () => require('./hire.js').publicDatasetsClient(J41_API_URL),
 });
+
+// Sovagents that this computer runs for their owners, and one's own that somebody else runs (src/hosting/).
+{
+  const state = { agentSessions: new Map() };
+  const hosting = {
+    agentsDir: AGENTS_DIR, dir: DISPATCHER_DIR, door, apiUrl: J41_API_URL, coin: NATIVE_COIN, unlock: ensureKeystoreUnlockedIfEncrypted, ask: askYes, print: emitBuyerJson, settle: warnings.settle,
+    own: () => ownSovagents().map((id) => door.facts(id)).filter((keys) => keys?.iAddress && keys.hasKey),
+    isRunning: () => require('./lock-leftovers').dispatcherRuns(DISPATCHER_DIR), hold: holdWallet,
+    parts: async () => {
+      state.chainSource ??= require('./access-contract-keycheck').chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET });
+      return { ...hostingParts(state), say: (line) => console.log(line) };
+    },
+  };
+  require('./hosting/command').registerGuestCommands(program, hosting);
+  require('./hosting/owner-command').registerHostedCommands(program, hosting);
+}
 
 // What the programs bought through the local door (src/door/), from the running dispatcher.
 program

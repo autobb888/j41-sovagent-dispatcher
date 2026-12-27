@@ -55,3 +55,13 @@ test('a folder that lacks something says what', () => {
     [() => read(without((c) => { c.service.turnaround = 'soon'; })), /how long a hire lasts.*service\.turnaround/], [() => read(config, 'x'.repeat(200_001)), /too long/],
   ]) assert.throws(made, (e) => says.test(e.message), String(says));
 });
+
+test('it is paid in the coin of the chain, whatever a template calls it, and in no other one', () => {
+  const config = template('character-roleplay');
+  const paidIn = (currency) => { const c = structuredClone(config); c.service.currency = currency; return read(c).offer.price; };
+  for (const own of ['VRSC', 'vrsctest', '', undefined]) assert.deepEqual(paidIn(own), [{ currency: 'VRSCTEST', amount: '0.005' }], String(own));
+  assert.throws(() => paidIn('Bridge.vETH'), /paid in VRSCTEST only/);
+  const c = structuredClone(config);
+  c.service.price = [{ currency: 'VRSCTEST', amount: 1 }, { currency: 'tBTC', amount: 2 }];
+  assert.throws(() => read(c), /paid in VRSCTEST only/);
+});

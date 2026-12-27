@@ -60,9 +60,13 @@ function readOwnersFolder(folder, network) {
   const name = textOf(said.name);
   if (!name) throw refuse(`${file} doesn't say what the sovagent is called: profile.name.`);
   if (!textOf(sells.name) || isEmpty(sells.price)) throw refuse(`${file} has no listing: service.name and service.price are what a buyer sees first.`);
+  const coin = network === 'verus' ? 'VRSC' : 'VRSCTEST';
+  const prices = Array.isArray(sells.price) ? sells.price.map((p) => p?.currency) : [];
+  // What landed at the sovagent, and what a buyer gets back, are sent by this program and by the owner in this coin alone.
+  if (![sells.currency, ...prices].every((c) => ['', 'VRSC', 'VRSCTEST'].includes(textOf(c).toUpperCase()))) throw refuse(`${file}: a sovagent that somebody runs for its owner is paid in ${coin} only (service.currency).`);
   const entry = {
     name: textOf(sells.name), description: textOf(sells.description) || textOf(said.description), category: textOf(sells.category) || textOf(said.profile?.category), turnaround: textOf(sells.turnaround),
-    price: sells.price, currency: textOf(sells.currency) || (network === 'verus' ? 'VRSC' : 'VRSCTEST'), sovguard: sells.sovguard === true, serviceType: 'agent',
+    price: Array.isArray(sells.price) ? sells.price.map((p) => ({ ...p, currency: coin })) : sells.price, currency: coin, sovguard: sells.sovguard === true, serviceType: 'agent',
   };
   const wrong = sessionLengthError(entry);
   if (wrong) throw refuse(`${file}: ${wrong.message} (service.turnaround)`);

@@ -103,6 +103,9 @@ function readPaid(dir) {
   }
 }
 
+function pricesIn(listing) {
+  try { return JSON.parse(Buffer.from(listing, 'hex').toString('utf8')).price.map((p) => p.currency); } catch { return ['?']; }
+}
 const isSeen = (client, txid) => client.getTxStatus(txid).then((is) => Boolean(is?.txid || is?.confirmations != null), () => false);
 
 const WHY = {
@@ -132,6 +135,8 @@ async function payRefund(r, { client, key, id, dir, network, coin, confirm, say,
     await tell(left.txid);
     return { txid: left.txid };
   }
+  // The list of refunds names no coin. Where the listing sells for another one, it could be owed in that.
+  if (!pricesIn(r.view?.listing).every((c) => c === coin)) throw refuse('REFUND_COIN', `This sovagent isn't sold for ${coin} alone, and this command sends nothing else. Give the money back from a Verus wallet, and Junction41 is told on its website.`);
   const sats = satsOf(r.amount);
   if (!isIAddress(r.to) && !/^R[1-9A-HJ-NP-Za-km-z]{33}$/.test(r.to ?? '')) throw refuse('REFUND_NOBODY', 'Junction41 names no address that this refund can go to, so nothing was sent.');
   if (!(Number.isSafeInteger(sats) && sats > 0)) throw refuse('REFUND_AMOUNT', 'Junction41 names no amount for this refund, so nothing was sent.');

@@ -1,0 +1,151 @@
+'use strict';
+/** The commands of a host and of an owner, at two computers with one made-up Junction41 between them: what each says, and that both signed one text. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { readGuestText } = require('@junction41/sovagent-sdk/dist/guests/index.js');
+const { createDoor } = require('../src/signer');
+const { loginAnswer } = require('./helpers/signed-login');
+
+const CLI = path.join(__dirname, '..', 'src', 'cli.js');
+const [HOST, ANN, HELPER] = ['iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN', 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i', 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D'];
+const NAMES = { 'cloud.agentplatform@': HOST, 'ann.agentplatform@': ANN };
+const JOB = '1111111a-2222-4333-8444-000000000010';
+const CONFIG = { profile: { name: 'Tester', description: 'Checks texts.' }, service: { name: 'A check', description: 'One text', price: 2, turnaround: '1 hour' }, model: 'big-one' };
+
+/** One computer: its own home with one sovagent, and `run(args, typed)`. */
+async function computer(t, url, id, iAddress) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), `hosted-${id}-`));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const agentsDir = path.join(home, '.j41', 'dispatcher', 'agents');
+  fs.mkdirSync(agentsDir, { recursive: true });
+  const door = createDoor({ agentsDir, network: 'verustest' });
+  await door.create(id);
+  door.saveFacts(id, { iAddress, identity: `${id}.agentplatform@`, kind: 'agent' });
+  const run = (args, typed = null) => new Promise((resolve) => {
+    const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
+    const child = spawn(process.execPath, [CLI, ...args], {
+      env: { ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1' }, stdio: [typed === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    });
+    if (typed !== null) child.stdin.end(typed);
+    let [out, stdout] = ['', ''];
+    child.stdout.on('data', (c) => { out += c; stdout += c; });
+    child.stderr.on('data', (c) => { out += c; });
+    child.on('close', (status) => resolve({ status, out, stdout }));
+  });
+  return { home, agentsDir, door, run };
+}
+
+async function junction41(t, s) {
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+      const ok = (data) => send(200, { data });
+      const url = new URL(req.url, 'http://x');
+      const body = raw ? JSON.parse(raw) : null;
+      if (url.pathname === '/chain') {
+        const { id, method, params } = body;
+        if (method === 'getinfo') return send(200, { id, result: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, error: null });
+        if (method === 'getblockcount') return send(200, { id, result: 1000, error: null });
+        const who = NAMES[params[0]] ?? params[0];
+        const name = Object.keys(NAMES).find((n) => NAMES[n] === who);
+        if (!name) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
+        return send(200, { id, result: { status: 'active', blockheight: 900, fullyqualifiedname: name, identity: { identityaddress: who, primaryaddresses: ['RAnn'], minimumsignatures: 1, flags: 0, contentmultimap: {} } }, error: null });
+      }
+      const at = `${req.method} ${url.pathname}`;
+      const login = loginAnswer(req);
+      if (login) return ok(login);
+      if (at === 'POST /auth/consent/verify') { res.setHeader('Set-Cookie', 'verus_session=s1; Path=/'); return send(200, { data: { success: true } }); }
+      if (at === 'GET /v1/version') return send(200, { version: '1', commit: 'c', features: s.isOld ? [] : ['guests.v1'] });
+      s.calls.push([at, body]);
+      if (at === 'GET /v1/me/guests') return ok(s.views);
+      if (at === 'POST /v1/guests') {
+        const said = readGuestText(body.text);
+        const view = { id: 'agreement-1', state: 'asked', host: said.host, hostName: 'cloud.agentplatform@', owner: said.owner, ownerName: 'ann.agentplatform@', name: said.name, key: said.key, sovagent: null, text: body.text, listing: body.listing, hostSignature: body.signature,
+          openUntil: '2027-01-03T10:00:00.000Z', waits: [], stoppedAt: null, hires: { open: 0, done: 0, paid: '0', complaints: [], refunds: [] }, warnings: { sovagent: null, host: [{ kind: 'not_passed_on', times: 1, last: '2026-12-20', text: 'Kept money of an owner.' }] } };
+        s.views = [view];
+        return ok({ ...view, ownerNeedsTwoKeys: false });
+      }
+      if (at === 'POST /v1/guests/agreement-1/agree') { Object.assign(s.views[0], { state: 'agreed', ownerSignature: body.signature }); return ok(s.views[0]); }
+      if (at === 'POST /v1/guests/agreement-1/end') { Object.assign(s.views[0], { state: 'ended', endedBy: 'owner', endedAt: '2026-12-27T10:00:00.000Z' }); return ok(s.views[0]); }
+      if (at === `POST /v1/jobs/${JOB}/dispute/respond` || at === `POST /v1/jobs/${JOB}/settled`) return ok({ settledAt: '2026-12-27T10:00:00.000Z' });
+      return send(404, { error: { code: 'NOT_FOUND', message: `Route ${at}` } });
+    });
+  });
+  server.keepAliveTimeout = 600_000;
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function two(t, over = {}) {
+  const s = { calls: [], views: [], ...over };
+  const url = await junction41(t, s);
+  const host = await computer(t, url, 'cloud', HOST);
+  const ann = await computer(t, url, 'ann', ANN);
+  const from = path.join(ann.home, 'tester');
+  fs.mkdirSync(from);
+  fs.writeFileSync(path.join(from, 'SOUL.md'), 'You check texts.');
+  fs.writeFileSync(path.join(from, 'config.json'), JSON.stringify(CONFIG));
+  return { s, host, ann, from };
+}
+
+test('a host offers, the owner reads who that is and says yes, and both have signed one text', async (t) => {
+  const { s, host, ann, from } = await two(t);
+  const none = await host.run(['guest', 'list']);
+  assert.match(none.out, /You run no sovagent for anybody here/);
+  const added = await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from]);
+  assert.equal(added.status, 0, added.out);
+  for (const line of [/You offer to run tester\.agentplatform@ for ann\.agentplatform@/, /A check, 2 VRSCTEST\. ann\.agentplatform@ is paid/, /Not taken from config\.json.*: model/, /What buyers read before a hire of it:\s+Junction41 can read this hire\.\s+cloud\.agentplatform@ runs this sovagent for ann\.agentplatform@ and can read everything in this hire/, /hosted agree tester\.agentplatform@/, /j41-dispatcher start/]) assert.match(added.out, line);
+  const listed = await host.run(['guest', 'list']);
+  assert.match(listed.out, /tester \(tester\.agentplatform@\), of ann\.agentplatform@\s+waits for the yes of ann\.agentplatform@, until 2027-01-03/);
+
+  const seen = await ann.run(['hosted', 'list']);
+  assert.match(seen.out, /cloud\.agentplatform@ offers to run it for you/);
+  assert.match(seen.out, /cloud\.agentplatform@: \[!\] Warning: Kept money of an owner\./);
+  const no = await ann.run(['hosted', 'agree', 'tester'], 'n\n');
+  assert.match(no.out, /Nothing was signed/);
+  assert.equal(s.views[0].state, 'asked');
+  const agreed = await ann.run(['hosted', 'agree', 'tester'], 'y\n');
+  assert.equal(agreed.status, 0, agreed.out);
+  for (const line of [/\[!\] Warning: Kept money/, /It sells: A check, 2 VRSCTEST, a hire of/, new RegExp(`Buyers pay you, at ${ANN}`), /cloud\.agentplatform@ runs this sovagent for ann\.agentplatform@ and can read everything in this hire/, /You said yes/]) assert.match(agreed.out, line);
+  const { text, key, hostSignature, ownerSignature } = s.views[0];
+  assert.equal(readGuestText(text).key, key);
+  assert.equal(hostSignature, await host.door.load('cloud').key.signMessage(text));
+  assert.equal(ownerSignature, await ann.door.load('ann').key.signMessage(text));
+  const ended = await ann.run(['hosted', 'end', 'tester', '--yes']);
+  assert.match(ended.out, /cloud\.agentplatform@ runs tester\.agentplatform@ no more/);
+});
+
+test('an older Junction41, a guest that is somebody\'s, and an answer that costs the owner something', async (t) => {
+  const { s, host, ann, from } = await two(t, { isOld: true });
+  const old = await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from]);
+  assert.equal(old.status, 1);
+  assert.match(old.out, /doesn't have hosting yet/);
+  assert.equal(fs.existsSync(path.join(host.agentsDir, 'tester')), false);
+  s.isOld = false;
+  await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from]);
+  const cant = await host.run(['hire', 'tester', 'shop@', '--service', 'x']);
+  assert.match(cant.out, /tester is run here for ann\.agentplatform@\. It works, and buys nothing itself/);
+
+  Object.assign(s.views[0], { state: 'live', sovagent: HELPER, onChain: 'ok', waits: [{ jobId: JOB, amount: '2', paidAt: '2026-12-26T08:00:00.000Z' }],
+    hires: { open: 0, done: 3, paid: '6', complaints: [{ jobId: JOB, raisedBy: 'buyer', jobHash: 'ab'.repeat(32), amount: '2', currency: 'VRSCTEST', signedSteps: true, sealed: false, answerBy: '2026-12-29T08:00:00.000Z' }], refunds: [] } });
+  const list = await ann.run(['hosted', 'list']);
+  for (const line of [/takes hires/, /0 hire\(s\) running, 3 done, 6 VRSCTEST paid to you/, new RegExp(`complains about hire ${JOB} \\(2 VRSCTEST\\)\\. Answer until 2026-12-29`), new RegExp(`2 VRSCTEST for hire ${JOB} went to the sovagent`)]) assert.match(list.out, line);
+  const answered = await ann.run(['hosted', 'answer', JOB, '--action', 'refund', '--percent', '50', '--yes']);
+  assert.match(answered.out, new RegExp(`The buyer has your answer\\. Pay it now: j41-dispatcher hosted pay ${JOB}`));
+  const [, sent] = s.calls.find(([at]) => at.endsWith('/dispute/respond'));
+  assert.match(sent.text, /Action:refund\|Percent:50\|Amt:1 VRSCTEST/);
+  const have = await ann.run(['hosted', 'have', JOB]);
+  assert.match(have.out, /has noted that you have the money/);
+  const json = JSON.parse((await ann.run(['hosted', 'list', '--json'])).stdout);
+  assert.deepEqual([json.ok, json.code, json.data[0].name], [true, 'HOSTED', 'tester.agentplatform@']);
+  const mine = JSON.parse((await host.run(['guest', 'list', '--json'])).stdout);
+  assert.deepEqual([mine.ok, mine.data[0].id, mine.data[0].owner, mine.data[0].step, mine.data[0].waits.length], [true, 'tester', ANN, 'asked', 1]);
+});
