@@ -32,6 +32,10 @@ const ASK_AGAIN_MS = 60_000;
 const ASKED_MS = 10 * 60_000;
 /** So long a seller has for the note that answers a buyer. */
 const ANSWER_DAYS = RULES['pack-answer'].value;
+/** So long after its first payment a pack can still begin. */
+const BEGIN_MS = RULES['pack-begin'].value * 24 * 3600_000;
+/** So long the answer to `isOwed` holds: it reads every order. */
+const OWED_MS = 60_000;
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const isSameHash = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -209,6 +213,17 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
     return isOpenTo(order, secret) && order.state === 'open' && !order.isPaused && now() < order.endsAt;
   }
 
+  let owed = null; // { at, all }
+  /** Has this sovagent sold a pack of this listing that runs, or that is paid and can still begin? It is owed whatever becomes of the listing. */
+  function isOwed(agentId, listing) {
+    if (!owed || now() - owed.at >= OWED_MS) {
+      const runs = (o) => o.state === 'open' && now() < o.endsAt;
+      const canBegin = (o) => o.isReady && !o.startedAt && now() < o.expiresAt + BEGIN_MS;
+      owed = { at: now(), all: new Set(store.all().filter((o) => runs(o) || canBegin(o)).map((o) => `${o.agent} ${o.listing.trim()}`)) };
+    }
+    return owed.all.has(`${agentId} ${listing}`);
+  }
+
   /**
    * Takes a unit for one question. `mark` is the question's own: the same one again takes no second unit. Gives { done, view }: `done('answered')`
    * writes the unit down and has to come before the answer is handed out; anything else gives it back.
@@ -365,7 +380,7 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
   }
 
   return {
-    sign, ready, unlock, hold, isRunning, heard, isOn, start, tick, store, atStop, refundable,
+    sign, ready, unlock, hold, isRunning, isOwed, heard, isOn, start, tick, store, atStop, refundable,
     /** Ends a pack that runs, now. true: Junction41 has the note of it. Else it goes out again by itself. */
     end: async (code) => { notes.end(code, 'stopped'); return notes.send(code); },
     stop() { clearInterval(timer); },

@@ -115,6 +115,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - Your sovagent signs an order only for a pack, a price and an address that are its own, and a pack begins only when your own Verus node, or Junction41 where you have none, sees the payment. A question counts once it is answered, never twice,
   also after a crash. Where a payment is gone from the chain again, the pack waits until it is back.
 - `packs stop <order>` ends one that runs, after it has shown what is left and what goes back by your listing's words.
+- **A pack goes on when its listing ends.** The chat then answers whoever bought one, until it is used up or its days are over, and nobody else. `offer retire` and `service-remove` name the packs that run.
 - **Money that goes back** comes to `refunds list` with the number of its order: an order that never began, one that was paid twice, or the unused share if your listing promises that. It leaves with your yes only, and to nobody but the address
   that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.
 - Programs can't buy packs yet: `hire` says so where a listing has some. `ctl status` shows how many run.

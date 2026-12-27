@@ -6,7 +6,8 @@
  * What was asked and answered isn't kept: an answer stays in memory for ten minutes, for a page whose line broke, and is gone then.
  *
  * Where Junction41 sells packs, the page hands over an order that a visitor made in the frame around it (src/orders/). Such a pack answers when no
- * question is free any more.
+ * question is free any more. It goes on answering when its listing has ended: what was signed for it names units and days, and no other end. Then
+ * the chat is on for the packs that were bought, and for nobody else.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -71,7 +72,7 @@ const ORDER_NO = Object.fromEntries([
 /** Requests about orders that came to nothing: so many for one network address in ten minutes. Each may have cost a question to Junction41. */
 const MISSES = { most: 60, windowMs: 10 * 60_000 };
 /** Where no orders are taken, as in a dispatcher without them. */
-const NO_ORDERS = { isOn: async () => false, isRunning: () => false, hold: async () => { throw Object.assign(new Error(), { name: 'OrderNo', code: 'PACKS_OFF' }); } };
+const NO_ORDERS = { isOn: async () => false, isRunning: () => false, isOwed: () => false, hold: async () => { throw Object.assign(new Error(), { name: 'OrderNo', code: 'PACKS_OFF' }); } };
 
 const LATER = { 'retry-after': NUMBERS.againSeconds };
 
@@ -100,7 +101,7 @@ function questionOf(raw) {
  * @param {() => {id: string, identity: string}[]} o.agents   the sovagents that this dispatcher runs
  * @param {string} o.agentsDir
  * @param {(agentId: string) => object} o.settingsOf          its agent-config.json
- * @param {(agentId: string) => object[]} o.servicesOf        its listings, as they stand on chain
+ * @param {(agentId: string) => object[]|null} o.servicesOf   its listings, as they stand on chain; null while they can't be read
  * @param {object} [o.orders]                                 src/orders/, where packs can be sold
  * @param {'verus'|'verustest'} [o.network]
  */
@@ -146,8 +147,11 @@ function createSiteDoor({
     if (!site) return off(its.why);
     const agent = agents().find((a) => a.id === site.agent);
     if (!agent) return off(`${site.agent} doesn't run here`);
-    const listings = servicesOf(agent.id).filter((s) => s.name?.trim() === site.listing);
-    if (!listings.length) return off(`no listing "${site.listing}" of ${agent.id} is known here by that name`);
+    const all = servicesOf(agent.id);
+    if (!all) return off(`the listings of ${agent.id} can't be read just now`);
+    const listings = all.filter((s) => s.name?.trim() === site.listing);
+    const isOver = !listings.length && orders.isOwed(agent.id, site.listing);
+    if (!listings.length && !isOver) return off(`no listing "${site.listing}" of ${agent.id} is known here by that name`);
     if (listings.some(sovguardOn)) return off('its listing has SovGuard on, and a chat on a website can\'t say so before the first question yet');
     const cfg = config();
     const settings = settingsOf(agent.id);
@@ -157,9 +161,10 @@ function createSiteDoor({
     if (!llm) return off(`${agent.id} answers with a program of its own, and this chat needs a model`);
     const embed = originOf(cfg.site.embed_origin || site.frame || new URL(cfg.platform.api_url).origin);
     if (!embed) return off('embed_origin under [site] in config.toml isn\'t an address like https://api.junction41.io');
-    said.delete(`off ${placement}`);
+    if (isOver) say(placement, `"${site.listing}" isn't among its listings any more, so it answers only whoever bought a pack of it.`, `off ${placement}`);
+    else said.delete(`off ${placement}`);
     const packs = listings.length === 1 && readPacks(listings[0], coin).ok ? listings[0].packs ?? [] : [];
-    return { ...site, its: agent, packs, embed, sovagent: agent.identity, llm, maxTokens: labourMaxTokens({ J41_LLM_MAX_TOKENS: settings.llmMaxTokens ?? settings.llm_max_tokens }), frames: `${embed} ${site.origin}` };
+    return { ...site, ...(isOver && { free: 0, freeAll: 0 }), isOver, its: agent, packs, embed, sovagent: agent.identity, llm, maxTokens: labourMaxTokens({ J41_LLM_MAX_TOKENS: settings.llmMaxTokens ?? settings.llm_max_tokens }), frames: `${embed} ${site.origin}` };
   }
 
   function textsOf({ placement, folder, pages }) {
@@ -331,7 +336,7 @@ function createSiteDoor({
   function state({ req, site, address }) {
     const visitor = String(req.headers['x-j41-visitor'] ?? '');
     const carriedBy = req.headers['cf-ray'] || req.headers['cf-connecting-ip'] ? 'Cloudflare' : null; // it opens the line and closes it again, so it can read along
-    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: site.packs.length > 0, ...(site.packs.length ? { frame: site.embed } : {}), carriedBy } };
+    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: site.packs.length > 0, ...(site.packs.length || site.isOver ? { frame: site.embed } : {}), carriedBy } };
   }
 
   function chat({ res, site }) {

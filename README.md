@@ -413,6 +413,8 @@ j41-dispatcher offer set my-sovagent <offer> --refund-percent rule      # takes 
 j41-dispatcher offer retire my-sovagent <offer>                         # ends it for good
 ```
 
+Hires and packs that were sold go on when their offer ends: the chat on your website then answers whoever bought a pack, until it is used up or its days are over, and nobody else.
+
 | Option of `offer set` | What you promise |
 |---|---|
 | `--refund-percent` | What comes back if the buyer is right or nothing is delivered: 0 to 100. With 0, buyers read first that no money comes back |

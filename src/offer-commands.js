@@ -183,8 +183,11 @@ function setLines({ was, offer }) {
 
 // ── the command ────────────────────────────────────────────────────────────
 
-/** One run of `offer`. `cost` is what a write costs, in words; `ended(name)` makes this computer forget a listing. Throws what went wrong. */
-async function runOffer({ action, id, options = {}, sovagent, client, key, expiryForIdentity, cost, say, readFile, confirm, ended }) {
+/**
+ * One run of `offer`. `cost` is what a write costs, in words; `ended(name)` makes this computer forget a listing; `owed(names)` gives the lines
+ * about packs of it that run. Throws what went wrong.
+ */
+async function runOffer({ action, id, options = {}, sovagent, client, key, expiryForIdentity, cost, say, readFile, confirm, ended, owed = () => [] }) {
   const said = promisesIn(options);
   if (action !== 'set' && (options.file !== undefined || Object.keys(said).length)) throw refuse(`Only \`offer set\` takes ${options.file !== undefined ? '--file' : PROMISES[Object.keys(said)[0]].flag}.`);
   if (action === 'list' || action === 'show') {
@@ -212,6 +215,7 @@ async function runOffer({ action, id, options = {}, sovagent, client, key, expir
     async confirm() {
       const { offer } = planned;
       (action === 'retire' ? [`${printableText(offer.name, 100)} (${offer.id}) ends for good: nobody can order it any more, and nothing else can have its id. Hires that are open go on.`] : setLines(planned)).forEach((line) => say(line));
+      if (action === 'retire') owed([offer.name, offer.id]).forEach((line) => say(line));
       say(`This writes one update on its VerusID, and costs ${cost}.`);
       const question = action === 'retire' ? `End ${offer.id}?` : isNothingBack(offer) ? 'You give no money back, whatever happens, and a buyer reads that first. Write it?' : 'Write it?';
       if (options.yes || await confirm(question)) return true;
