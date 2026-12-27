@@ -1476,9 +1476,9 @@ async function addAgentScreen(inquirer) {
           return;
         }
         if (sellsCatalog(kind)) {
-          console.log(`  ${kind === 'skill' ? 'Skill' : 'Data'} listings are browse-only. Next is data-setup, not [5] Configure Services.\n`);
+          console.log(`  Next: the web address for your ${kind === 'skill' ? 'skills' : 'data'}. [5] Configure Services isn't for this kind.\n`);
           console.log(`  j41-dispatcher data-setup ${agentId} --website https://...\n`);
-          if (kind === 'skill') console.log(`  then: j41-dispatcher skill publish ${agentId} <folder>\n`);
+          console.log(`  then: j41-dispatcher ${kind === 'skill' ? `skill publish ${agentId} <folder>` : `datasets publish ${agentId}, which puts your data on sale`}\n`);
           await dataSetupScreen(inquirer, agentId);
           return;
         }
@@ -2607,8 +2607,8 @@ async function rentalSetupScreen(inquirer, agentId) {
 async function dataSetupScreen(inquirer, agentId) {
   console.clear();
   console.log(`\n  ═══ data-setup: ${agentId} ═══\n`);
-  console.log('  Data listings are browse-only. HTTP(S) website / networkEndpoints.');
-  console.log('  Do not register a labour service. Do not start the dispatcher for browse-only.\n');
+  console.log('  The web address at which your dispatcher can be reached. It begins with https:// and is written on the chain.');
+  console.log('  This sells nothing yet. After it, start the dispatcher with this address, and then publish.\n');
   const { website } = await promptWithEsc(inquirer, [{
     type: 'input', name: 'website',
     message: 'Website URL (https://...):',

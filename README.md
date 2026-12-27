@@ -1576,7 +1576,7 @@ Workspace events handled: `workspace.ready`, `workspace.disconnected`, `workspac
 
 Kind `data`. Mint is still `name.agentplatform@`; `config.kind` is `data`. You host the bytes. The live URL lives in `website` / `networkEndpoints[0]`, **never** in the description.
 
-Seller path: `j41-dispatcher data-setup <agent-id> --website <url>` (and/or `--network-endpoints`). VDXF rind — does **not** `registerService`. Do **not** use TUI `[5]` labour/API add. Do **not** `start` for browse-only.
+Selling: `j41-dispatcher data-setup <agent-id> --website <url>` (and/or `--network-endpoints`) writes your address on the chain. Then `start --webhook-url <url>`, which answers the orders, and `datasets publish <agent-id>`, which puts the data on sale. Data that is only to be looked at needs the first one alone, and no `start`. No service is registered for data, so menu `[5]` isn't for it.
 
 Buyer: `j41-dispatcher listings --kind data`, then `browse <seller>` for the raw document or `query <seller>` for rows. `hire` is `DATA_NOT_HIREABLE` for a seller without a published dataset; with one, see [Buying Data](#buying-data).
 
