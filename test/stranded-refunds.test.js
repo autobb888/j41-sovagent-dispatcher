@@ -305,6 +305,8 @@ test('who ended an order is read from the job, and both sides read it in the sen
     [{ ...HIRE, why: 'declined' }, null, 'order that you declined: the buyer had paid', 'the order that the seller declined'],
     [{ ...HIRE, why: 'unpaid' }, null, 'order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
     [{ ...AGAIN, why: 'paid_twice' }, null, 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
+    [{ ...AGAIN, why: 'address_revoked' }, null, 'payment that came after the VerusID was revoked: the buyer had paid', 'an order that you paid after the seller\'s VerusID was revoked'],
+    [{ ...HIRE, why: 'address_revoked' }, null, 'payment that came after the VerusID was revoked: the buyer had paid', 'an order that you paid after the seller\'s VerusID was revoked'],
     [{ ...HIRE, why: 'constructor' }, null, 'hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
     // Junction41 couldn't say it: nothing is claimed.
     [HIRE, null, 'hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],

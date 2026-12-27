@@ -44,6 +44,13 @@ async function paid(t, { world, pay } = {}) {
   return { w, code, secret, txid };
 }
 
+test('what was paid after the seller\'s VerusID was revoked goes back, and says so', async (t) => {
+  const { w, code } = await paid(t);
+  const { why, entry } = await may(w, rowOf(w, code, { why: 'address_revoked' }));
+  assert.equal(why, null);
+  assert.match(entry.reason, new RegExp(`order for a pack that was paid after the VerusID was revoked: .*order ${code}`));
+});
+
 test('an order that never began goes back to the address that paid, once', async (t) => {
   const { w, code, txid } = await paid(t);
   const row = rowOf(w, code);

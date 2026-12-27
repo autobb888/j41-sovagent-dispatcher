@@ -72,6 +72,7 @@ const ORDER_ENDS = {
   unpaid: 'order for a pack that never began, and was paid:',
   stopped: 'pack that you ended: the unused share is',
   paid_twice: 'order for a pack that was paid twice: the second payment is',
+  address_revoked: 'order for a pack that was paid after the VerusID was revoked:',
 };
 
 /** What the seller reads of a hire leg before "<amount> for job <id>", and what the buyer reads after "your payment for". */
@@ -83,17 +84,18 @@ const HIRE_ENDS = {
   bad_data: ['order whose data wasn\'t what was sold: the buyer had paid', 'the order whose data wasn\'t what you ordered'],
   unknown: ['hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
   again: ['order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
+  revoked: ['payment that came after the VerusID was revoked: the buyer had paid', 'an order that you paid after the seller\'s VerusID was revoked'],
 };
 
 /** What a leg's `why` is called here. It says it itself since Junction41 checks the data of a disputed sale. */
-const WHY = new Map([['cancelled', 'cancelled'], ['declined', 'declined'], ['unanswered', 'unanswered'], ['unpaid', 'unpaid'], ['bad_data', 'bad_data'], ['paid_twice', 'again']]);
+const WHY = new Map([['cancelled', 'cancelled'], ['declined', 'declined'], ['unanswered', 'unanswered'], ['unpaid', 'unpaid'], ['bad_data', 'bad_data'], ['paid_twice', 'again'], ['address_revoked', 'revoked']]);
 
 /**
  * Who or what ended the hire of a leg: as the leg says (`why`), or by the job as Junction41 has it.
  * Only an order for a dataset can end by anybody but its buyer. Without either: 'unknown'.
  */
 function hireEndOf(legId, job, why) {
-  if (HIRE_LEG_RE.exec(legId)[2]) return 'again';
+  if (HIRE_LEG_RE.exec(legId)[2] && why !== 'address_revoked') return 'again';
   if (WHY.has(why)) return WHY.get(why);
   if (!job) return 'unknown';
   if (!job.sale) return 'cancelled';
