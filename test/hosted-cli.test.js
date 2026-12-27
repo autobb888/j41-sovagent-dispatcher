@@ -8,11 +8,15 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { readGuestText } = require('@junction41/sovagent-sdk/dist/guests/index.js');
+const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
+const { outputScriptFor } = require('../src/shield-live');
 const { createDoor } = require('../src/signer');
+const { idOf } = require('./helpers/pay-scene');
 const { loginAnswer } = require('./helpers/signed-login');
 
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const [HOST, ANN, HELPER] = ['iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN', 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i', 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D'];
+const BUYER = 'i3sFLdgQdcSonsXzhaZBmd6TCktZaaQTk9';
 const NAMES = { 'cloud.agentplatform@': HOST, 'ann.agentplatform@': ANN };
 const JOB = '1111111a-2222-4333-8444-000000000010';
 const CONFIG = { profile: { name: 'Tester', description: 'Checks texts.' }, service: { name: 'A check', description: 'One text', price: 2, turnaround: '1 hour' }, model: 'big-one' };
@@ -53,6 +57,7 @@ async function junction41(t, s) {
         const { id, method, params } = body;
         if (method === 'getinfo') return send(200, { id, result: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, error: null });
         if (method === 'getblockcount') return send(200, { id, result: 1000, error: null });
+        if (method === 'getrawtransaction') return s.tx ? send(200, { id, result: { ...s.tx, txid: params[0] }, error: null }) : send(500, { id, result: null, error: { code: -5, message: 'No information available about transaction' } });
         const who = NAMES[params[0]] ?? params[0];
         const name = Object.keys(NAMES).find((n) => NAMES[n] === who);
         if (!name) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
@@ -65,6 +70,9 @@ async function junction41(t, s) {
       if (at === 'GET /v1/version') return send(200, { version: '1', commit: 'c', features: s.isOld ? [] : ['guests.v1'] });
       s.calls.push([at, body]);
       if (at === 'GET /v1/me/guests') return ok(s.views);
+      if (at === 'GET /v1/tx/utxos') return ok({ address: s.pays.address, iAddress: ANN, utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 5e8, address: s.pays.address, script: outputScriptFor(s.pays.address, 'verustest') }] });
+      if (at === 'POST /v1/tx/broadcast') return ok({ txid: idOf(body.rawhex) });
+      if (at === `POST /v1/jobs/${JOB}/dispute/refund-txid`) return ok({ ok: true });
       if (at === 'POST /v1/guests') {
         const said = readGuestText(body.text);
         const view = { id: 'agreement-1', state: 'asked', host: said.host, hostName: 'cloud.agentplatform@', owner: said.owner, ownerName: 'ann.agentplatform@', name: said.name, key: said.key, sovagent: null, text: body.text, listing: body.listing, hostSignature: body.signature,
@@ -148,4 +156,29 @@ test('an older Junction41, a guest that is somebody\'s, and an answer that costs
   assert.deepEqual([json.ok, json.code, json.data[0].name], [true, 'HOSTED', 'tester.agentplatform@']);
   const mine = JSON.parse((await host.run(['guest', 'list', '--json'])).stdout);
   assert.deepEqual([mine.ok, mine.data[0].id, mine.data[0].owner, mine.data[0].step, mine.data[0].waits.length], [true, 'tester', ANN, 'asked', 1]);
+});
+
+test('money back with --yes: without a payment that the owner\'s node shows it asks all the same, and with one it is paid', async (t) => {
+  const { s, host, ann, from } = await two(t);
+  await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from]);
+  s.pays = { address: ann.door.load('ann').address };
+  const refund = { jobId: JOB, why: 'agreed', amount: '1.5', to: BUYER, legId: null, by: null };
+  Object.assign(s.views[0], { state: 'live', sovagent: HELPER, onChain: 'ok', hires: { open: 0, done: 1, paid: '2', complaints: [], refunds: [refund] } });
+  const left = () => s.calls.filter(([at]) => at === 'POST /v1/tx/broadcast').length;
+  const pay = (typed) => ann.run(['hosted', 'pay', JOB, '--yes'], typed);
+  const alone = await pay();
+  assert.deepEqual([alone.status, left()], [1, 0], alone.out);
+  assert.match(alone.out, /--yes isn't enough here: Junction41 doesn't say with which payment this hire was paid\./);
+  assert.match(alone.out, /Nobody answered, so nothing was sent\.\s*$/, 'and it doesn\'t name --yes as the way');
+  await pay('n\n');
+  assert.equal(left(), 0);
+  refund.paidWith = ['a1'.repeat(32)];
+  s.tx = { confirmations: 9, vin: [{ txid: 'ee'.repeat(32), vout: 0, address: BUYER }], vout: [{ valueSat: 1e8, scriptPubKey: { addresses: [ANN], hex: buildP2IDScript(ANN).toString('hex') } }] };
+  const more = await pay('y\n');
+  assert.deepEqual([more.status, left()], [1, 0], more.out);
+  assert.match(more.out, /the buyer paid 1 VRSCTEST for hire .* 1\.5 is more than what is left, so nothing was sent/);
+  s.tx.vout[0].valueSat = 2e8;
+  const paid = await pay();
+  assert.deepEqual([paid.status, left()], [0, 1], paid.out);
+  assert.doesNotMatch(paid.out, /isn't enough|\(y\/N\)/);
 });

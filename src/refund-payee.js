@@ -252,4 +252,4 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
   }
 }
 
-module.exports = { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack };
+module.exports = { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, unnamedOf, wentBack };

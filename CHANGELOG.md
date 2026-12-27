@@ -36,6 +36,7 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - `guest add <name> --owner <VerusID> --from <folder>` offers somebody to run their sovagent on your computer, with your model. They say yes with their own VerusID, on a page or with `hosted agree`, and your running dispatcher does
   the rest. This starts once Junction41 has hosting; until then `guest add` and `hosted` say so and change nothing. How: [docs/hosting.md](docs/hosting.md).
 - **Its owner is paid, not you.** Orders name the owner's address, and a buyer's program pays no other. Money back, and work again for a price, are the owner's to promise and to pay: `hosted answer`, `hosted pay`.
+  `hosted pay --yes` is enough only where the owner's Verus node shows that the buyer paid for the hire. Otherwise it asks, and it never sends more than that node shows the buyer paid.
 - It uses nothing else of your computer: no tools, programs, folders or addresses from its owner's folder. Each setting that isn't taken is named. `[guests]` in `config.toml` says how many hires each one works on at once.
 - What landed at the sovagent's address is sent to its owner with `guest pass-on`. `guest end` and `hosted end` stop it, and the hires that are there are finished.
 - `hire` and the local door say who runs a seller and who can read the hire, and `hire --json` has it as `runBy`.

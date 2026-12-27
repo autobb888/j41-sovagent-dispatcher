@@ -9,6 +9,7 @@ const { buildGuestText, readGuestText } = require('@junction41/sovagent-sdk/dist
 const { offerHash } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { wordsHash } = require('@junction41/sovagent-sdk/dist/signing/hire-v1.js');
 const { readDisputeAnswerV1 } = require('@junction41/sovagent-sdk/dist/signing/steps-v1.js');
+const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { testKey } = require('./helpers/real-identity');
 const { keyOf } = require('./helpers/key-of');
 const O = require('../src/hosting/owner');
@@ -16,7 +17,7 @@ const utxolib = require('../src/verus-utxo-lib');
 
 const [ME, HOST, HELPER, BUYER] = ['iC6bdkugcFbRuPXFsFcK3utr7custBw52i', 'iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN', 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', 'i3sFLdgQdcSonsXzhaZBmd6TCktZaaQTk9'];
 const { wif, address } = testKey();
-const [HOSTS_KEY, OTHER_KEY] = [testKey().address, testKey().address];
+const [HOSTS_KEY, OTHER_KEY, BUYERS_KEY] = [testKey(), testKey(), testKey()].map((k) => k.address);
 const hash = (a) => utxolib.address.fromBase58Check(a).hash.toString('hex');
 /** Who gets what by this transaction, without what comes back to the one who pays. */
 const paidBy = (hex) => utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).outs.map((o) => [[BUYER, address].find((a) => o.script.toString('hex').includes(hash(a))), o.value]).filter(([who]) => who !== address);
@@ -30,7 +31,7 @@ const complaint = (over = {}) => ({ jobId: JOB, raisedBy: 'buyer', jobHash: HASH
 function scene(t, { coins = 5e8 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const s = { dir, calls: [], signed: [], said: [], asked: [], stamps: [], released: 0, yes: true, refuse: null };
+  const s = { dir, calls: [], signed: [], said: [], asked: [], must: [], stamps: [], released: 0, yes: true, refuse: null };
   const real = keyOf({ wif, id: 'ann', iAddress: ME });
   s.key = keyOf({ wif, id: 'ann', iAddress: ME }, { signMessage: async (m) => { s.signed.push(m); return real.signMessage(m); } });
   const noted = (name, answer) => async (...a) => { s.calls.push([name, ...a]); return answer; };
@@ -46,7 +47,10 @@ function scene(t, { coins = 5e8 } = {}) {
       return { data: { message: `J41-STATUS|Agent:${s.namesAgent ?? HELPER}|Status:${status}|Ts:${timestamp}|Nonce:n-1`, status, timestamp, nonce: 'n-1', signer: s.signer ?? ME } };
     },
   };
-  s.o = { client: s.client, key: s.key, me: ME, id: 'ann', dir, network: 'verustest', coin: 'VRSCTEST', say: (line) => s.said.push(line), confirm: async (q) => { s.asked.push(q); return s.yes; },
+  /** What a Verus node says of transactions: `s.chain[txid]`, and that the key of the buyer's VerusID is BUYERS_KEY. */
+  s.chain = {};
+  s.source = { describe: () => ({ state: 'configured' }), getHeight: async () => 1000, getTransaction: async (txid) => s.chain[txid] ?? null, getIdentityAt: async () => ({ primaryaddresses: [BUYERS_KEY] }) };
+  s.o = { source: s.source, client: s.client, key: s.key, me: ME, id: 'ann', dir, network: 'verustest', coin: 'VRSCTEST', say: (line) => s.said.push(line), confirm: async (q, { mustAsk }) => { s.asked.push(q); s.must.push(mustAsk !== null); return s.yes; },
     hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (txid) => s.stamps.push(txid), release: () => { s.released += 1; } }) };
   return s;
 }
@@ -118,6 +122,91 @@ test('a refund leaves once, to the address and with the amount that were shown',
   assert.equal(s.asked.length, 1);
   await O.payRefund(refund({ why: 'returned', legId: `hire:${JOB}` }), s.o);
   assert.deepEqual(s.calls.at(-1).slice(0, 2), ['POST', '/v1/me/stranded-refunds/refund-txid']);
+});
+
+const scriptOf = (a) => (a.startsWith('i') ? buildP2IDScript(a).toString('hex') : `76a914${hash(a)}88ac`);
+/** A payment as a node shows it: from one address, so much to each of these. */
+const [T1, T2] = ['a1'.repeat(32), 'b2'.repeat(32)];
+const payment = (txid, from, to, over = {}) => ({ [txid]: { txid, confirmations: 6, vin: [{ txid: 'ee'.repeat(32), vout: 0, address: from }], vout: Object.entries(to).map(([address, n]) => ({ value: n, valueSat: n * 1e8, scriptPubKey: { addresses: [address], hex: scriptOf(address) } })), ...over } });
+
+test('a yes from beforehand is enough only where the owner\'s own node shows that whoever gets it paid the owner at least that', async (t) => {
+  const paid = { paidWith: [T1] };
+  const cases = [
+    ['paid by the key of the buyer\'s VerusID', payment(T1, BUYERS_KEY, { [ME]: 2 }), paid, false],
+    ['paid from the very address', payment(T1, OTHER_KEY, { [ME]: 2 }), { ...paid, to: OTHER_KEY, why: 'returned', legId: `hire:${JOB}` }, false],
+    ['in two payments', { ...payment(T1, BUYERS_KEY, { [ME]: 1 }), ...payment(T2, BUYERS_KEY, { [ME]: 0.25 }) }, { paidWith: [T1, T2] }, false],
+    ['Junction41 names no payment', {}, {}, true],
+    ['nor one that can be read', {}, { paidWith: ['everything'] }, true],
+    ['the node doesn\'t know it', {}, paid, true],
+    ['somebody else paid', payment(T1, OTHER_KEY, { [ME]: 2 }), paid, true],
+    ['one of several who paid', payment(T1, OTHER_KEY, { [ME]: 2 }, { vin: [OTHER_KEY, HOSTS_KEY].map((address) => ({ txid: 'ee'.repeat(32), vout: 0, address })) }), { ...paid, to: OTHER_KEY }, true],
+    ['the sovagent got it, and not its owner', payment(T1, BUYERS_KEY, { [HELPER]: 2 }), paid, true],
+    ['it is too new', payment(T1, BUYERS_KEY, { [ME]: 2 }, { confirmations: 5 }), paid, true],
+    ['the node answers with another one', { [T1]: payment(T2, BUYERS_KEY, { [ME]: 2 })[T2] }, paid, true],
+  ];
+  for (const [what, chain, over, mustAsk] of cases) {
+    const s = scene(t);
+    s.chain = chain;
+    assert.ok(await O.payRefund(refund({ view: view(), ...over }), s.o), what);
+    assert.deepEqual([s.must, sent(s).length], [[mustAsk], 1], what);
+    assert.equal(/By what Junction41 says/.test(s.asked[0]), mustAsk, s.asked[0]);
+  }
+  for (const [what, change] of [['no node', { getTransaction: undefined }], ['one that doesn\'t answer', { getTransaction: async () => { throw new Error('no answer'); } }], ['no answer about the buyer', { getIdentityAt: async () => { throw new Error('no answer'); } }]]) {
+    const s = scene(t);
+    s.chain = payment(T1, BUYERS_KEY, { [ME]: 2 });
+    Object.assign(s.source, change);
+    await O.payRefund(refund(paid), s.o);
+    assert.deepEqual(s.must, [true], what);
+  }
+});
+
+test('a payment that was made for a hire of this computer\'s own shows nothing for another one, and what is no transaction isn\'t looked up or said', async (t) => {
+  const { refundShown } = require('../src/hosting/refund-shown');
+  const s = scene(t);
+  s.chain = payment(T1, BUYERS_KEY, { [ME]: 2 });
+  const look = (jobPaying, paidWith = [T1]) => refundShown(refund({ view: view(), paidWith }), { source: s.source, dir: s.dir, me: ME, name: 'x', sats: 125000000, jobPaying });
+  for (const [noted, isRight] of [[null, true], ['?', true], [JOB, true], ['1111111a-2222-4333-8444-000000000099', false]]) assert.equal((await look(() => noted)).why === null, isRight, noted);
+  assert.equal((await look(() => null, [T1, 'pay \u001b[2J'])).why, 'Junction41 doesn\'t say with which payment this hire was paid');
+});
+
+test('no yes sends more than the buyer paid, and one payment doesn\'t go back twice', async (t) => {
+  const s = scene(t);
+  const other = '1111111a-2222-4333-8444-000000000011';
+  for (const to of [ME, HELPER, HOSTS_KEY]) {
+    s.chain = payment(T1, BUYERS_KEY, { [to]: 2 });
+    await assert.rejects(O.payRefund(refund({ amount: '2.00000001', view: view(), paidWith: [T1] }), s.o), { code: 'REFUND_TOO_MUCH' }, to);
+  }
+  assert.deepEqual([sent(s), s.asked], [[], []]);
+  s.chain = payment(T1, BUYERS_KEY, { [ME]: 2 });
+  await O.payRefund(refund({ view: view(), paidWith: [T1] }), s.o);
+  await assert.rejects(O.payRefund(refund({ jobId: other, view: view(), paidWith: [T1] }), s.o), { code: 'REFUND_TOO_MUCH' }, 'the same payment, named for another hire');
+  await O.payRefund(refund({ jobId: other, amount: '0.75', view: view(), paidWith: [T1] }), s.o);
+  assert.deepEqual([sent(s).length, s.must], [2, [false, false]]);
+  // What the owner sent at their own word counts too, once its payment is named.
+  const s2 = scene(t);
+  s2.chain = s.chain;
+  await O.payRefund(refund({ view: view() }), s2.o);
+  await assert.rejects(O.payRefund(refund({ why: 'returned', legId: `hire:${JOB}`, view: view(), paidWith: [T1] }), s2.o), { code: 'REFUND_TOO_MUCH' });
+  // What went back already isn't there a second time: what came to the owner has to be enough for both.
+  const s4 = scene(t);
+  s4.chain = payment(T1, BUYERS_KEY, { [ME]: 2, [HELPER]: 1 });
+  await O.payRefund(refund({ amount: '1', view: view(), paidWith: [T1] }), s4.o);
+  await O.payRefund(refund({ why: 'returned', legId: `hire:${JOB}`, view: view(), paidWith: [T1] }), s4.o);
+  assert.deepEqual(s4.must, [false, true]);
+  // One that wasn't built went nowhere.
+  const s3 = scene(t);
+  s3.chain = s.chain;
+  await assert.rejects(O.payRefund(refund({ view: view(), paidWith: [T1] }), { ...s3.o, key: { buildPayment: async () => { throw new Error('it can\'t be built'); } } }), /be built/);
+  assert.equal(fs.existsSync(path.join(s3.dir, 'paid-back')) && fs.readdirSync(path.join(s3.dir, 'paid-back')).length > 0, false);
+});
+
+test('a second refund of one hire, with another sum, is another refund, and the question names the first', async (t) => {
+  const s = scene(t);
+  const first = await O.payRefund(refund(), s.o);
+  const { txid } = await O.payRefund(refund({ amount: '0.5' }), s.o);
+  assert.notEqual(txid, first.txid);
+  assert.deepEqual([sent(s).map((hex) => paidBy(hex)[0][1]), s.calls.at(-1)], [[1.25e8, 0.5e8], ['refund-txid', JOB, txid]]);
+  assert.match(s.asked[1], new RegExp(`^1\\.25 VRSCTEST went back for this hire before, as ${first.txid}\\. Give back 0\\.5 VRSCTEST`));
 });
 
 test('a refund that couldn\'t be built leaves no permit for one, and no note', async (t) => {

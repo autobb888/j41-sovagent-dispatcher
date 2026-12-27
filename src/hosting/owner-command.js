@@ -42,7 +42,12 @@ function registerHostedCommands(program, d) {
     const { client } = await parts.signedIn(id);
     return { ...parts, id, me, client, key: parts.door.load(id).key, views: await client.myGuests('owner'), dir: d.dir, coin: d.coin, hold: d.hold, say: (line) => say(`  ${line}`) };
   }
-  const yes = (options, undone) => async (question) => options.yes || d.ask(`\n  ${question} (y/N) `, { undone });
+  /** `mustAsk`: why --yes isn't enough for this one. */
+  const yes = (options, undone) => async (question, { mustAsk = null } = {}) => {
+    if (options.yes && !mustAsk) return true;
+    if (options.yes) say(`  --yes isn't enough here: ${mustAsk}.`);
+    return d.ask(`\n  ${question} (y/N) `, { undone, ...(mustAsk && { flag: null }) });
+  };
   const command = (name, about) => hosted.command(name).description(about).option('--as <sovagent>', WHO);
 
   const hosted = program.command('hosted')
@@ -114,7 +119,7 @@ function registerHostedCommands(program, d) {
     }));
 
   command('pay <job>', 'Give money back for a hire, from your wallet to its buyer. It is paid once, however often you run this')
-    .option('--yes', 'don\'t ask')
+    .option('--yes', 'don\'t ask, where your Verus node shows that the buyer paid you for this hire at least that much')
     .action(run(async (job, options) => {
       const o = await asOwner(options);
       const owed = O.refundsOf(o.views).filter((r) => r.jobId === job);

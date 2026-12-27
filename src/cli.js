@@ -17945,7 +17945,7 @@ function hostingParts(state) {
   const config = loadDispatcherConfig();
   const chain = chainSourceOf(state);
   return {
-    network: J41_NETWORK, agentsDir: AGENTS_DIR, config, door, expiryForIdentity,
+    network: J41_NETWORK, agentsDir: AGENTS_DIR, config, door, expiryForIdentity, source: chain,
     chain: { getIdentityNow: async (who) => { if (!chain.getIdentityNow) throw new Error(chain.describe().reason); return chain.getIdentityNow(who); } },
     hasHosting: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'guests.v1'),
     rentsOut,
