@@ -33,10 +33,11 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `pack.test.js` | Packs on a seller's website, in a real browser: sold, used, ended halfway and paid back; a wrong amount, one that came three times, another one beside it, a dispatcher that is killed, an order that nobody pays. Then every payment between two people |
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
 | `door.test.js` | An AI with the MCP server and no key (`mcp.js`), its person's dispatcher, two sellers: purchases with and without a yes, complaints of the program and of the person, data that is right and wrong, a dispatcher that is killed after it paid; then the same server with a key of its own |
+| `skill.test.js` | Skills, from the seller's folder into the folder of an AI: published, bought by a person, through the door and through MCP, killed while it pays, another package than the one on the list, a seller with a mark, one that is withdrawn, a new edition. Every script writes a line when it is started, so each step sees that nothing ran before a yes. It takes `J41_RIG_MCP` and `python3` |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
 skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.
-`opener.js` kills a buyer's dispatcher while it opens data in the background. `cheat.js` makes a seller's dispatcher send other data than was sold: `seller.cheat('wrong')`, until `seller.cheat(null)`.
+`opener.js` kills a buyer's dispatcher while it opens data in the background. `cheat.js` makes a seller's dispatcher send other data than was sold: `seller.cheat('wrong')`, or for a skill `seller.cheat('package')`, until `seller.cheat(null)`.
 
 `extended.test.js` takes the version before from `/dev/shm/j41-rig/dispatcher-before` (or `J41_RIG_BEFORE`), in the same way.
 

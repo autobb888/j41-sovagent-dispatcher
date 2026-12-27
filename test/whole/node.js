@@ -255,7 +255,7 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
   const listOf = (q) => (typeof q === 'string' ? [q] : q.addresses);
 
   const methods = {
-    getinfo: () => ({ version: 2000753, protocolversion: 170010, VRSCversion: '1.2.17', chainid: CHAIN_ID, name: 'VRSCTEST', testnet: true, blocks: tip(), longestchain: tip(), connections: 8, difficulty: 1, paytxfee: 0, relayfee: 0.000001, errors: '' }),
+    getinfo: () => ({ version: 2000753, protocolversion: 170010, VRSCversion: '1.2.17', chainid: CHAIN_ID, name: 'VRSCTEST', testnet: true, blocks: tip(), longestchain: tip(), tiptime: blocks[tip()].time, connections: 8, difficulty: 1, paytxfee: 0, relayfee: 0.000001, errors: '' }),
     getblockchaininfo: () => ({ chain: 'test', name: 'VRSCTEST', chainid: CHAIN_ID, blocks: tip(), headers: tip(), bestblockhash: blocks[tip()].hash }),
     getblockcount: () => tip(),
     getblockhash: (h) => { if (!blocks[h]) throw new RpcError(-8, 'Block height out of range'); return blocks[h].hash; },
