@@ -10,6 +10,7 @@ const net = require('net');
 const { findKeyOwner, recordUsage } = require('./api-key-manager');
 const { acquire: acquireInflight, release: releaseInflight } = require('./proxy-inflight.js');
 const { loadDispatcherConfig } = require('./config-loader.js');
+const { networkCurrency } = require('./wallet.js');
 const { completionText, settleTokenCounts } = require('./proxy-settle');
 const { jobPaymentReady } = require('./job-payment');
 const { LIMITS, startingForm, refusedField, isAboutName } = require('./executors/model-call');
@@ -1034,7 +1035,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         releaseOnce();
         const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
         const left = spent.remainingSats == null ? '—' : (spent.remainingSats / 1e8).toFixed(4);
-        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} VRSC, remaining ${left}`);
+        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} ${networkCurrency(cfg.platform.network)}, remaining ${left}`);
       };
 
       try {
@@ -1141,7 +1142,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
 
         const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
         const left = settled.remainingSats == null ? '—' : (settled.remainingSats / 1e8).toFixed(4);
-        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} VRSC, remaining ${left}`);
+        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} ${networkCurrency(cfg.platform.network)}, remaining ${left}`);
     }
   }
   }).finally(slot);

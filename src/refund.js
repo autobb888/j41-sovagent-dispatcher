@@ -58,7 +58,7 @@ function buildAbandonedJobRefund(job, jobId, refundPercent, refundedJobs, pendin
     orphan: {
       jobAmount,
       buyerPayAddress: buyerAddress,
-      currency: job.currency || 'VRSC',
+      currency: job.currency || null, // whoever shows it says the chain's own coin then
       agentInfoId: job.agentInfoId || null,
     },
     refundAmount,
@@ -92,7 +92,7 @@ function classifyCrashOrphan({ orphan, currentJob, fetchFailed = false, refundPe
   const buyerVerusId = (orphan && orphan.buyerVerusId)
     || (currentJob && currentJob.buyerVerusId)
     || null;
-  const currency = (orphan && orphan.currency) || (currentJob && currentJob.currency) || 'VRSC';
+  const currency = (orphan && orphan.currency) || (currentJob && currentJob.currency) || null;
   const agentInfoId = (orphan && orphan.agentInfoId) || null;
 
   if (!(jobAmount > 0)) {

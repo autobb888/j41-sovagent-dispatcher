@@ -33,6 +33,7 @@ const { identitySigned, keysOfAnswer } = require('@junction41/sovagent-sdk/dist/
 const { buildDataOpenMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { keysAnswerNames, pickDatasetService } = require('./hire');
 const { classifyJobPayment, watchUnpaid } = require('./payment-signal');
+const { networkCurrency } = require('./wallet');
 
 function windowExpiresMs(job) {
   const raw = job && job.reviewWindowExpiresAt;
@@ -68,10 +69,10 @@ function termsFromJob(job) {
  * or null for a job hired before it was recorded. A paid job is served at it, so a price change after the hire never makes it
  * short. A price in another currency than the job's isn't the job's: an older Junction41 recorded the listing's first one.
  */
-function hiredPrice(job) {
+function hiredPrice(job, network) {
   const t = job && job.datasetTerms;
   if (!t || typeof t !== 'object' || t.unitPrice == null || t.unitPrice === '') return null;
-  return t.unitCurrency && !sameCurrency(t.unitCurrency, job.currency || 'VRSC') ? null : String(t.unitPrice);
+  return t.unitCurrency && !sameCurrency(t.unitCurrency, job.currency || networkCurrency(network)) ? null : String(t.unitPrice);
 }
 
 function idKey(value) {
@@ -680,7 +681,7 @@ function createOrchardDoor({
       }
       // The price is the one the job was hired at (M-8), else read now (it may ask Junction41); the count and the page
       // then hold one slot of the scan gate.
-      const price = hiredPrice(paid.job) ?? await unitPriceNow({ job: paid.job });
+      const price = hiredPrice(paid.job, network) ?? await unitPriceNow({ job: paid.job });
       return gated(async () => {
         const counted = await matchCount(paid.terms.normalized);
         if (counted && counted.error) return counted;

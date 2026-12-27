@@ -342,3 +342,13 @@ test('at a terminal a question is answered by what is typed after it stands ther
   pipe.end('y\n');
   assert.equal(await askLine('Fifth? ', { input: pipe, output }), 'y');
 });
+
+test('finalize --interactive: Enter at the address writes none, and never one that isn\'t the seller\'s own', async (t) => {
+  const { dir, run } = await setUp(t);
+  const saved = () => JSON.parse(fs.readFileSync(path.join(dir, 'agents', 'agent-1', 'profile.json'), 'utf8')).profile.network.endpoints;
+  for (const [typed, endpoints] of [['', []], ['https://box.example/v1', ['https://box.example/v1']]]) {
+    const { stdout, stderr } = await run(['finalize', 'agent-1', '--interactive'], { terminal: true, typed: ['Ann', 'Writes.', '', '', '', '', typed, '', 'n', 'n', 'n'] });
+    assert.match(stdout, /Agent endpoint URL \([^)]*Enter for none\) \[\]: /, stderr);
+    assert.deepEqual(saved(), endpoints, stdout);
+  }
+});

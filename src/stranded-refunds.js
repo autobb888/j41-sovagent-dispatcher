@@ -238,7 +238,7 @@ async function walkStrandedLegs(client, opts = {}) {
  * dispatcher sends; otherwise needs_review, which `refunds approve` refuses.
  */
 function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date().toISOString()) {
-  const nativeCoin = ctx.nativeCoin || 'VRSC';
+  const nativeCoin = ctx.nativeCoin;
   const selfAddresses = ctx.selfAddresses || new Set();
   const currency = leg.currency || nativeCoin;
   let problem = null;
@@ -306,7 +306,7 @@ function strandedLegMismatch(entry, leg) {
 }
 
 /** What the buyer is told in the job chat once the refund is sent. */
-function strandedRefundChatText(entry, txid, nativeCoin = 'VRSC') {
+function strandedRefundChatText(entry, txid, nativeCoin) {
   const sum = `${entry.refundAmount} ${(entry.orphan && entry.orphan.currency) || nativeCoin}`;
   // One that was filed before a sale existed says nothing of its end: only a buyer could cancel then.
   if (isHireLegId(entry.legId)) return `Refund of your payment for ${(HIRE_ENDS[entry.hireEnd] || HIRE_ENDS.cancelled)[1]}: ${sum}. TX: ${txid}`;

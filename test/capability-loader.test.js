@@ -73,3 +73,31 @@ test('an endpoint that stands on the identity twice: the model is asked at the o
   await loadAgentCapabilities(state, { id: 'agent-e', iAddress: 'iE', identity: 'e@' });
   assert.equal(state.capabilities.get('agent-e').services[0].endpointUrl, 'https://new.example');
 });
+
+test('what a model costs: the seller\'s own VerusID first, by the listing\'s name, and only what it doesn\'t say from Junction41\'s list', async () => {
+  const { MODEL, movedData } = require('./helpers/offers');
+  const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const { keyAddress } = require('../src/key-names');
+  const { estimateCostSats } = require('../src/session-allowance');
+  const rate = (model, inputTokenRate) => [{ model, inputTokenRate, outputTokenRate: 0.000002 }];
+  const services = keyAddress('agent.services', 'verustest');
+  const entries = (...list) => ({ identity: { contentmultimap: { [services]: [makeSubDD(services, JSON.stringify(list))] } } });
+  const other = { name: 'other', serviceType: 'api-endpoint', modelPricing: rate('dusk-1', 0.9) };
+  const cases = [
+    ['an offer', movedData([MODEL]), 0.000001],
+    ['an entry', entries(other, { name: 'duskseek', serviceType: 'api-endpoint', modelPricing: rate('dusk-1', 0.000003) }), 0.000003],
+    ['the name stands there twice: the last counts, as at Junction41', entries({ name: 'duskseek', modelPricing: rate('dusk-1', 0.5) }, { name: 'duskseek', modelPricing: rate('dusk-1', 0.000004) }), 0.000004],
+    ['an entry without prices', entries(other, { name: 'duskseek', serviceType: 'api-endpoint', modelPricing: [] }), 0.7],
+    ['no such entry', entries(other), 0.7],
+  ];
+  for (const [what, data, costs] of cases) {
+    const state = mkState({ client: {
+      getIdentityRaw: async () => ({ data }),
+      getAgentServices: async () => ({ data: [{ name: 'duskseek', serviceType: 'api-endpoint', endpointUrl: 'https://llm.example', modelPricing: rate('dusk-1', 0.7) }] }),
+    } });
+    await loadAgentCapabilities(state, { id: 'agent-m', iAddress: 'iM', identity: 'm@' });
+    const [{ modelPricing }] = state.capabilities.get('agent-m').services;
+    assert.strictEqual(modelPricing[0].inputTokenRate, costs, what);
+    assert.equal(estimateCostSats({ modelPricing, model: 'dusk-1', inputTokens: 1000, outputTokens: 0 }).sats, Math.round(costs * 1000 * 1e8), what);
+  }
+});

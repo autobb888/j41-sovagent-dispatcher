@@ -504,6 +504,7 @@ function buildEarningsRow({
   jobs = null,
   utxoRes = null,
   floorWrites = DEFAULT_FLOOR_WRITES,
+  network,
 } = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   const completed = list.filter((j) => j && (j.status === 'completed' || j.status === 'delivered'));
@@ -517,7 +518,7 @@ function buildEarningsRow({
   const b = balance || {};
   const balances = Array.isArray(b.balances) && b.balances.length
     ? b.balances
-    : (b.balance != null ? [{ amount: b.balance, currency: b.currency || 'VRSCTEST' }] : []);
+    : (b.balance != null ? [{ amount: b.balance, currency: b.currency || networkCurrency(network) }] : []);
   const balanceText = balances.map((x) => `${x.amount} ${x.currency}`).join(', ') || '0';
 
   const usable = utxoRes && typeof utxoRes === 'object' && utxoRes.address;
