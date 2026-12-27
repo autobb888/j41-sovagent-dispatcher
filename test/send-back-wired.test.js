@@ -1,0 +1,304 @@
+'use strict';
+/**
+ * Work that its buyer sends back, in the dispatcher: the real handlers of cli.js for the poll, the webhook and the clean-up, with one
+ * sovagent and one hire. A worker is a program that never runs: here it counts how many are started and what each is told. (With real
+ * workers: send-back-worker.test.js.)
+ */
+process.env.NODE_ENV = 'test';
+process.env.J41_MAX_CONCURRENT = '1';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'send-back-wired-'));
+process.env.HOME = HOME;
+os.freemem = () => 64 * 1024 ** 3;
+const dispatcherDir = path.join(HOME, '.j41', 'dispatcher');
+fs.mkdirSync(path.join(dispatcherDir, 'agents', 'agent-1'), { recursive: true, mode: 0o700 });
+const settings = path.join(dispatcherDir, 'agents', 'agent-1', 'agent-config.json');
+fs.writeFileSync(settings, JSON.stringify({ executor: 'webhook', executorUrl: 'http://127.0.0.1:9/' })); // no model is asked whether it is up
+fs.writeFileSync(path.join(dispatcherDir, 'config.json'), JSON.stringify({ runtime: 'local' }));
+test.after(async () => {
+  await new Promise((r) => { setTimeout(r, 100); }); // a worker's log file may still be opening
+  fs.rmSync(HOME, { recursive: true, force: true });
+});
+
+const workers = [];
+const childProcess = require('node:child_process');
+const { spawn } = childProcess;
+childProcess.spawn = (command, args, options) => {
+  if (!String(args?.[0]).endsWith('job-agent.js')) return spawn(command, args, options);
+  const worker = Object.assign(new EventEmitter(), {
+    id: path.basename(options.env.J41_JOB_DIR), told: [], connected: true, stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 1, exitCode: null, signalCode: null, kill: () => true,
+    send(message) { worker.told.push(message); return true; },
+    leaves(code) { worker.connected = false; worker.exitCode = code; worker.emit('exit', code, null); },
+  });
+  workers.push(worker);
+  return worker;
+};
+
+const cli = require('../src/cli.js');
+const { listHeldHires } = require('../src/held-hires');
+const { clearJobTimeout } = require('../src/job-lifetime');
+const { parkLiveHires } = require('../src/set-aside');
+const { createHash } = require('node:crypto');
+const { keyOf } = require('./helpers/key-of');
+const { AS_PAID, AS_SIGNED, SELLER, BUYER } = require('./helpers/signed-hire');
+const g = require('./helpers/signing-goldens');
+
+let made = 0;
+const at = (minute) => `2026-12-27 10:${String(minute).padStart(2, '0')}:00.000000+00`;
+
+/** A dispatcher whose sovagent has one hire, delivered at minute 1 and sent back. */
+function world(t, change = {}) {
+  const id = `2222222a-2222-4333-8444-${String(made += 1).padStart(12, '0')}`;
+  const agentInfo = { id: 'agent-1', identity: 'shop.agentplatform@', address: g.GOLDEN_ADDRESS, iAddress: SELLER, key: keyOf({ wif: g.goldenWif(), id: 'agent-1', iAddress: SELLER, identity: 'shop.agentplatform@' }) };
+  const [said, events] = [[], []];
+  const w = { id, said, agentInfo, workers: () => workers.filter((x) => x.id === id), events };
+  w.job = {
+    id, status: 'in_progress', serviceType: 'agent', serviceId: 'svc-1', buyerVerusId: BUYER, sellerVerusId: SELLER, buyerPayAddress: 'RBuyer', description: 'Translate a page', amount: 3, currency: 'VRSCTEST',
+    jobHash: createHash('sha256').update(id).digest('hex'), payment: { verified: true, txid: 'ab'.repeat(32) }, delivery: { hash: 'aa' }, timestamps: { created: at(0), delivered: at(1) }, ...change,
+  };
+  w.state = {
+    agents: [agentInfo], active: new Map(), seen: new Map([[id, Date.now()]]), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
+    capabilities: new Map([['agent-1', { services: [{ id: 'svc-1', serviceType: w.job.serviceType, price: 3, verusId: SELLER }] }]]),
+    emitEvent: (type, data) => events.push({ type, ...data }), hireChecks: AS_SIGNED, paymentLook: AS_PAID, llmHealth: new Map(),
+    _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },
+    _devUnsafe: true, _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(),
+    _testAgentSession: { client: {
+      getJob: async () => { await new Promise((r) => { setImmediate(r); }); return structuredClone(w.job); },
+      getMyJobs: async ({ status } = {}) => ({ data: !status || status === w.job.status ? [structuredClone(w.job)] : [] }),
+      getExtensions: async () => [], getIdentityRaw: async () => ({ identity: { contentmultimap: {} } }), getService: async () => null, getWorkspaceStatus: async () => { throw new Error('none'); },
+    } },
+  };
+  t.after(() => { w.state.active.forEach(clearJobTimeout); });
+  for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => said.push(a.join(' ')));
+  w.poll = () => cli.pollForJobs(w.state);
+  w.webhook = (reason, event = 'job.delivery_rejected') => cli.handleWebhookEvent(w.state, 'agent-1', { event, data: { jobId: id, reason, buyerVerusId: BUYER } });
+  w.cleanUp = () => cli._cleanupCompletedJobs(w.state);
+  w.held = () => listHeldHires(w.state).find((h) => h.jobId === id);
+  w.told = (worker = w.workers().at(-1)) => worker.told.filter((m) => m.type === 'job.delivery_rejected').map((m) => m.data.reason);
+  w.again = (minute) => Object.assign(w.job, { status: 'in_progress', timestamps: { ...w.job.timestamps, delivered: at(minute) } });
+  /** The last worker leaves, and the clean-up finds it. */
+  w.leaves = async (code) => { w.workers().at(-1).leaves(code); await w.cleanUp(); };
+  return w;
+}
+/** The same with a worker that did the first work and waits. */
+async function waiting(t) {
+  const w = world(t, { delivery: null, timestamps: { created: at(0) } });
+  w.state.seen.clear();
+  await w.poll();
+  assert.equal(w.workers().length, 1, w.said.join('\n'));
+  Object.assign(w.job, { status: 'delivered', delivery: { hash: 'aa' }, timestamps: { created: at(0), delivered: at(1) } });
+  await w.poll();
+  w.job.status = 'in_progress';
+  return w;
+}
+
+test('a worker that waits is told once, by whichever comes first: the webhook with the buyer\'s words, or the poll', async (t) => {
+  const w = await waiting(t);
+  await Promise.all([w.webhook('it does not rhyme'), w.webhook('it does not rhyme')]);
+  await w.poll();
+  await w.webhook('it does not rhyme');
+  assert.deepEqual([w.told(), w.workers().length], [['it does not rhyme'], 1], w.said.join('\n'));
+  w.again(2);
+  await w.poll();
+  await w.webhook('too short');
+  await w.poll();
+  assert.deepEqual([w.told(), w.workers().length], [['it does not rhyme', undefined], 1], 'the next delivery that came back is told too');
+});
+
+test('without a worker one is started, though the webhook and the poll come at the same moment', async (t) => {
+  for (const both of [(w) => [w.webhook('a'), w.poll()], (w) => [w.poll(), w.webhook('a')], (w) => [w.webhook('a'), w.webhook('a'), w.poll()]]) {
+    const w = world(t);
+    await Promise.all(both(w));
+    await w.poll();
+    await w.webhook('a');
+    assert.deepEqual([w.workers().length, w.state.reactivationQueue, w.state._reconcileAttempts.get(w.id).times], [1, [], 1], w.said.join('\n'));
+    assert.deepEqual(w.told(), [], 'it was started for this, and needs no telling');
+  }
+});
+
+test('a hire that isn\'t sent back, or that no worker here does, gets none', async (t) => {
+  const nothing = (w, why) => assert.deepEqual([w.workers().length, w.state._reconcileAttempts?.has(w.id) ?? false, w.state.reactivationQueue], [0, false, []], `${why}\n${w.said.join('\n')}`);
+  for (const change of [{ status: 'delivered' }, { sealed: { round: 2 } }, { serviceType: 'gpu-rental' }, { serviceType: 'dataset', datasetTerms: {} }, { serviceType: 'api-endpoint' }]) {
+    const w = world(t, change);
+    await w.webhook('a');
+    nothing(w, JSON.stringify(change));
+  }
+  // An order that doesn't name its kind: what the sovagent sells says it.
+  const rental = world(t);
+  rental.job.serviceType = undefined;
+  rental.state.capabilities.get('agent-1').services[0].serviceType = 'gpu-rental';
+  await rental.webhook('a');
+  nothing(rental, 'a rented computer');
+  const data = world(t);
+  data.job.serviceType = undefined;
+  data.agentInfo.kind = 'data';
+  await data.webhook('a');
+  nothing(data, 'data');
+
+  const stops = world(t);
+  stops.state.shuttingDown = true;
+  await stops.webhook('a');
+  nothing(stops, 'the dispatcher stops: the poll after its next start does it');
+});
+
+test('its refund: one that the seller has approved keeps it from being started, one that only a crash filed is withdrawn', async (t) => {
+  const file = (w, more) => cli.updatePendingRefunds((m) => { m[w.id] = { status: 'pending_approval', reason: 'crash-recovery: killed', refundAmount: 3, orphan: {}, ...more }; });
+  const approved = world(t);
+  file(approved, { status: 'approved' });
+  for (let i = 0; i < 4; i += 1) await approved.poll();
+  assert.deepEqual([approved.workers().length, approved.held(), approved.state._reconcileAttempts.has(approved.id)], [0, undefined, false], approved.said.join('\n'));
+  const crashed = world(t);
+  file(crashed);
+  await crashed.poll();
+  assert.equal(crashed.workers().length, 1, crashed.said.join('\n'));
+  assert.equal(cli.loadPendingRefunds()[crashed.id], undefined);
+});
+
+test('it was handed in again before the start: no worker', async (t) => {
+  const w = world(t);
+  const { client } = w.state._testAgentSession;
+  const { getJob } = client;
+  client.getJob = async () => ({ ...await getJob(), status: 'delivered' }); // the poll's list is older
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.state.reactivationQueue], [0, []], w.said.join('\n'));
+});
+
+test('a worker that came while it was looked at isn\'t told of a dispute', async (t) => {
+  const w = await waiting(t);
+  const before = w.workers()[0].told.length;
+  assert.deepEqual(await cli.queueDisputedJobForRespawn(w.state, w.id, { agentId: 'agent-1', isSentBack: true }), { forwarded: false });
+  assert.equal(w.workers()[0].told.length, before);
+});
+
+test('it waits for a place as every other hire does, and is started once', async (t) => {
+  const w = world(t);
+  const other = { agentId: 'agent-1', agentInfo: w.agentInfo, job: { id: 'other', status: 'in_progress' }, startedAt: Date.now(), process: { connected: true, exitCode: null, send: () => true } };
+  w.state.active.set('other', other);
+  await w.poll();
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.state.reactivationQueue.map((e) => [e.job.id, e.sentBack, e.dispute])], [0, [[w.id, true, undefined]]], w.said.join('\n'));
+  assert.equal(w.state._reconcileAttempts.get(w.id).times, 1, 'to wait costs no start');
+  w.state.active.delete('other');
+  await cli.respawnReadyResumes(w.state, { maxAgents: 1 });
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.state.reactivationQueue], [1, []], w.said.join('\n'));
+});
+
+test('a hire that is held at its start isn\'t begun again either', async (t) => {
+  const w = world(t);
+  w.state.hireChecks = { ...AS_SIGNED, atStart: async () => ({ ok: false, code: 'HIRE_NOT_AS_SIGNED', message: 'it isn\'t what the buyer signed' }) };
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.held().code], [0, 'HIRE_NOT_AS_SIGNED'], w.said.join('\n'));
+});
+
+test('a worker that breaks down has no retry of its own and files no refund: three are started in all, then the seller is told', async (t) => {
+  const w = world(t);
+  for (const n of [1, 2, 3]) {
+    await w.poll();
+    assert.equal(w.workers().length, n, w.said.join('\n'));
+    await w.leaves(1);
+  }
+  assert.equal(w.held(), undefined);
+  await w.poll();
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.held().code, w.held().paid, cli.loadPendingRefunds()[w.id]], [3, 'SENT_BACK_NOT_DONE', true, undefined], w.said.join('\n'));
+  assert.match(w.held().reason, /^3 workers began it, and none handed it in \(the last one: its worker broke down \(exit 1\)\)$/);
+  assert.equal(w.said.filter((line) => /isn't done again: /.test(line)).length, 1, 'said once, not with every poll');
+  assert.equal(w.events.filter((e) => e.type === 'job.held').length, 1);
+
+  w.again(5);
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.held()], [4, undefined], 'the next delivery that comes back has three of its own');
+});
+
+test('a worker that waited, heard of it and broke down: the next one does it', async (t) => {
+  const w = await waiting(t);
+  await w.webhook('a');
+  await w.leaves(1);
+  assert.equal(w.workers().length, 1);
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.state._reconcileAttempts.get(w.id).times, cli.loadPendingRefunds()[w.id]], [2, 1, undefined], w.said.join('\n'));
+});
+
+test('over the budget: another worker would end the same way, so the seller is told at once', async (t) => {
+  const w = world(t);
+  await w.poll();
+  await w.leaves(61);
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.held().reason], [1, 'the model used up the part of the price that is set aside for doing it again'], w.said.join('\n'));
+});
+
+test('the model is away: no worker is started and no start is used up, and it begins once the model is there', async (t) => {
+  const w = world(t);
+  w.state.modelGone = new Map([['agent-1', { model: 'm-1', why: 'no such model', fix: 'set another' }]]);
+  for (let i = 0; i < 4; i += 1) await w.poll();
+  assert.deepEqual([w.workers().length, w.state._reconcileAttempts.has(w.id), w.held().code], [0, false, 'SENT_BACK_NOT_DONE'], w.said.join('\n'));
+  assert.match(w.held().reason, /its model m-1 doesn't work .*It begins by itself once that is well again/);
+  w.state.modelGone.clear();
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.held()], [1, undefined], w.said.join('\n'));
+  w.state.llmHealth.set('agent-1', { ok: true, at: Date.now() });
+  await w.leaves(62);
+  assert.equal(w.state.llmHealth.has('agent-1'), false, 'it is asked again before the next start');
+});
+
+test('the hire is closed by its time: it stays in the list, and only the money back is left. A complaint of the buyer takes its place', async (t) => {
+  const w = world(t);
+  await w.poll();
+  await w.leaves(61);
+  await w.poll();
+  Object.assign(w.job, { status: 'delivered', timestamps: { ...w.job.timestamps, delivered: at(9) } });
+  await w.poll();
+  assert.equal(w.held().isClosed, true);
+  assert.match((await cli.settleHeldPayment(w.state, w.id, 'start')).error, /time of this hire is over/);
+  w.job.status = 'disputed';
+  await w.poll();
+  assert.equal(w.held(), undefined);
+});
+
+test('the seller\'s word: three more workers, or the money back, and then none', async (t) => {
+  const w = world(t);
+  await w.poll();
+  await w.leaves(61);
+  await w.poll();
+  assert.deepEqual(await cli.settleHeldPayment(w.state, w.id, 'start'), { ok: true, jobId: w.id, way: 'start', isSentBack: true });
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.held()], [2, undefined], w.said.join('\n'));
+  await w.leaves(61);
+  await w.poll();
+  await cli.settleHeldPayment(w.state, w.id, 'refund');
+  const { status, refundAmount, reason } = cli.loadPendingRefunds()[w.id];
+  assert.deepEqual([status, refundAmount], ['pending_approval', 3]);
+  assert.match(reason, /its buyer sent the work back, and it wasn't done again/);
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.held()], [2, undefined]);
+  cli.updatePendingRefunds((m) => { m[w.id].status = 'rejected'; });
+  await w.poll();
+  assert.equal(w.workers().length, 3, 'the seller keeps the money, so the work goes on');
+});
+
+test('the dispatcher stopped in the middle: its hire goes on by the way of every hire that was set aside, and by no other', async (t) => {
+  const w = world(t);
+  await w.poll();
+  parkLiveHires(w.state, { persist() {}, mark() {}, clearJobTimeout });
+  w.state.active.clear();
+  assert.equal(w.state.reactivationQueue[0].setAside, true);
+  await w.webhook('a');
+  assert.deepEqual([w.workers().length, w.state.reactivationQueue.length], [1, 1], w.said.join('\n'));
+});
+
+test('a dispute after it is a dispute: its worker hears of that, and a breakdown then counts as before', async (t) => {
+  const w = await waiting(t);
+  await w.webhook('a');
+  Object.assign(w.job, { status: 'disputed', dispute: { action: 'pending', reason: 'b' } });
+  await w.poll();
+  assert.equal(w.workers()[0].told.filter((m) => m.type === 'dispute.filed').length, 1);
+  await w.leaves(1);
+  assert.equal(w.workers().length, 2, 'the retry of a worker that broke down');
+});

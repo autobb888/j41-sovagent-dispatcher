@@ -195,6 +195,113 @@ for (const [name, hear] of Object.entries(ways)) {
   });
 }
 
+const no = (statusCode, code, message = 'Timestamp too old') => Object.assign(new Error(message), { statusCode, code });
+/** A world whose Junction41 says no to each yes; `w.now` is the time. */
+function refusing(t, change, error) {
+  const w = world(t, change);
+  const { client } = w.state._testAgentSession;
+  const takes = { acceptJob: client.acceptJob, acceptHireV1: client.acceptHireV1 };
+  w.asked = 0;
+  client.acceptHireV1 = client.acceptJob = async () => { w.asked += 1; throw error; };
+  w.takesIt = () => Object.assign(client, takes);
+  w.now = Date.now();
+  t.mock.method(Date, 'now', () => w.now);
+  return w;
+}
+const award = (name) => (name === 'an award' ? { bountyId: 'bounty-1', order: { bountyHash: 'ab'.repeat(32) } } : {});
+
+for (const [name, hear] of Object.entries(ways)) {
+  for (const isWhole of [true, false]) {
+    test(`${name}: a yes that Junction41 refuses (${isWhole ? 'a whole order' : 'an order of before'}) is held for the seller with Junction41's reason, and said again after ten minutes; nothing is started, paid or not`, async (t) => {
+      const w = refusing(t, { isWhole, ...(isWhole && award(name)) }, no(400, 'INVALID_TIMESTAMP'));
+      await hear(w);
+      await ways['the poll'](w);
+      assert.deepEqual([w.held().code, w.held().stage, w.held().paid], ['INVALID_TIMESTAMP', 'accept', false], w.said.join('\n'));
+      assert.match(w.held().reason, /"Timestamp too old"/);
+      Object.assign(w.job, { payment: paid.payment });
+      await ways['the poll'](w);
+      await ways['the webhook'](w);
+      assert.deepEqual([w.asked, w.started().length, w.state.pendingPayment.has(w.id), w.state.seen.has(w.id)], [1, 0, false, false], w.said.join('\n'));
+      w.now += 10 * 60_000 + 1;
+      await ways['the poll'](w);
+      assert.deepEqual([w.asked, w.held().paid, w.started().length], [2, true, 0]);
+      w.now += 10 * 60_000 + 1;
+      await ways['the poll'](w);
+      assert.equal(w.asked, 3);
+      assert.equal(w.events.filter((e) => e.type === 'job.held').length, 2, 'once, and once more as it was paid');
+      w.takesIt();
+      w.now += 10 * 60_000 + 1;
+      await ways['the poll'](w);
+      assert.deepEqual([w.accepted, w.held()], [[w.id], undefined], w.said.join('\n'));
+      Object.assign(w.job, paid);
+      await ways['the poll'](w);
+      assert.equal(w.started().length, 1, w.said.join('\n'));
+    });
+  }
+
+  test(`${name}: a no that is final stays final: the order was cancelled meanwhile, so nothing is held or asked again`, async (t) => {
+    const w = refusing(t, { isWhole: true, ...award(name) }, no(400, 'INVALID_STATUS', 'Cannot accept job in status: cancelled'));
+    const { client } = w.state._testAgentSession;
+    const { acceptHireV1 } = client;
+    client.acceptHireV1 = async () => { w.job.status = 'cancelled'; return acceptHireV1(); };
+    await hear(w);
+    await ways['the poll'](w);
+    w.now += 10 * 60_000 + 1;
+    await ways['the poll'](w);
+    assert.deepEqual([w.asked, w.held(), w.started().length, w.state.pendingPayment.has(w.id)], [1, undefined, 0, false], w.said.join('\n'));
+    assert.equal(w.events.some((e) => e.type === 'job.held'), false, 'the seller hears of nothing to do');
+  });
+}
+
+test('a yes that Junction41 has already isn\'t a no: the hire is taken, and waits for its payment', async (t) => {
+  const w = refusing(t, { isWhole: true }, no(409, 'ALREADY_ACCEPTED', 'Job is already accepted'));
+  await ways['the poll'](w);
+  await ways['the poll'](w);
+  assert.deepEqual([w.asked, w.held(), w.state.pendingPayment.get(w.id)?.accepted], [1, undefined, true], w.said.join('\n'));
+});
+
+test('an order that Junction41 doesn\'t have any more isn\'t held either; one that it can\'t show now is', async (t) => {
+  for (const [error, code] of [[no(404, 'NOT_FOUND', 'Job not found'), undefined], [no(503, 'BUSY', 'Later'), 'INVALID_TIMESTAMP']]) {
+    const w = refusing(t, { isWhole: true }, no(400, 'INVALID_TIMESTAMP'));
+    const { client } = w.state._testAgentSession;
+    const { getJob, acceptHireV1 } = client;
+    client.acceptHireV1 = async () => { client.getJob = async () => { throw error; }; return acceptHireV1(); };
+    await ways['the webhook'](w);
+    client.getJob = getJob;
+    assert.deepEqual([w.asked, w.held()?.code, w.started().length], [1, code, 0], w.said.join('\n'));
+  }
+});
+
+test('one order whose yes is refused doesn\'t keep the next one of the same poll waiting', async (t) => {
+  const w = refusing(t, { isWhole: true }, no(409, 'HIRE_ACCEPT_OTHER_HIRE', 'This yes is for another hire'));
+  const next = world(t, { isWhole: true });
+  const { client } = w.state._testAgentSession;
+  client.getMyJobs = async () => ({ data: [structuredClone(w.job), structuredClone(next.job)] });
+  client.getJob = async (id) => structuredClone(id === w.id ? w.job : next.job);
+  const { acceptHireV1 } = client;
+  const taken = [];
+  client.acceptHireV1 = async (id) => (id === w.id ? acceptHireV1() : taken.push(id));
+  await ways['the poll'](w);
+  assert.deepEqual([w.asked, w.held().code, taken], [1, 'HIRE_ACCEPT_OTHER_HIRE', [next.id]], w.said.join('\n'));
+  w.now += 10 * 60_000 + 1;
+  await ways['the poll'](w);
+  assert.deepEqual([w.asked, w.events.filter((e) => e.type === 'job.held').length], [2, 1], 'the same hold, and not a new one with each yes');
+});
+
+test('a yes that Junction41 can\'t read for an hour stands in the list of what is held, with Junction41\'s own words', async (t) => {
+  const w = refusing(t, { isWhole: true }, no(400, 'VALIDATION_ERROR', 'Invalid acceptance data'));
+  for (let n = 1; n <= 6; n += 1) {
+    assert.equal(w.held(), undefined, `after ${n - 1}`);
+    await ways['the poll'](w);
+    w.now += 10 * 60_000 + 1;
+  }
+  assert.deepEqual([w.asked, w.held().code], [6, 'VALIDATION_ERROR'], w.said.join('\n'));
+  assert.match(w.held().reason, /"Invalid acceptance data"/);
+  w.takesIt();
+  await ways['the poll'](w);
+  assert.deepEqual([w.accepted, w.held()], [[w.id], undefined], w.said.join('\n'));
+});
+
 test('a hire without the text that was signed isn\'t taken. The job of a bounty that was awarded in the form of before is', async (t) => {
   const w = world(t, { hire: undefined });
   await ways['the poll'](w);

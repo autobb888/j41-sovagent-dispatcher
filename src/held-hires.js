@@ -14,6 +14,7 @@ const { untrusted } = require('./untrusted.js');
 const { isPaymentHold, wordsOf } = require('./work-payment-check');
 const { strandedKey, hireLegId } = require('./stranded-refunds.js');
 const { isSealedSale } = require('./job-payment.js');
+const { NOT_REDONE, adviceFor } = require('./send-back');
 const { refundKeyState, readRefundLedger: readDefaultRefundLedger, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH } = require('./refund-ledger.js');
 
 /** Gate results a fresh read of the listing could change. NO_LISTING and BAD_AMOUNT cannot. */
@@ -223,6 +224,9 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     part: (gate && gate.part) || null, // only what was paid on top of the hire is held: a rework, or extra time
     until: gate?.until ? new Date(gate.until).toISOString() : null, // it is declined then, if the owner says nothing (not-invited.js)
     choice: gate?.choice ?? null,
+    sentBack: gate?.sentBack ?? null, // the hash of the work that its buyer sent back (send-back.js)
+    isClosed: false,
+    isRefused: gate?.isRefused === true, // Junction41 said no to the yes: it is over once that is taken, and not as another check is passed
   });
 
   if (first || changed) {
@@ -256,9 +260,11 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       log.error(`[PRICE] REFUND OWED: job ${short} for ${entry.agentId} was never accepted here and is now ${(job && job.status) || 'cancelled'}, ` +
         `but the buyer had paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''} to this agent's address. ` +
         `Refund the buyer${entry.buyerVerusId ? ` (${untrusted(entry.buyerVerusId, 80)})` : ''}, then clear this item with: ctl held-dismiss --job ${jobId}`);
+    } else if (code === NOT_REDONE) {
+      log.error(`[Sent back] job ${short} for ${entry.agentId}. ${adviceFor(entry).text}`);
     } else if (entry.choice) {
       log.warn(`[INVITE] job ${short} for ${entry.agentId} waits. ${entry.choice.text} Yes: ${entry.choice.yes}`);
-    } else if (isSignatureHold(entry)) {
+    } else if (isSignatureHold(entry) || entry.isRefused) {
       const sum = untrusted(`${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}`, 60);
       if (isPaymentHold(entry)) {
         log.error(`[HIRE] job ${short} for ${entry.agentId}: ${entry.part ? `${wordsOf(entry.part)} hasn't begun` : 'nothing is started for it'} (${sum}). ${reason}. ${entry.isData ? '' : `To begin without the payment: j41-dispatcher ctl held-start --job ${jobId}   `}` +
@@ -338,10 +344,13 @@ function clearHeldHire(state, jobId) {
 const isSignatureHold = (entry) => /^(HIRE_|SOVGUARD_|SEALED_ONLY$)/.test(entry?.code ?? '');
 
 /** The price is right. What the buyer signed is another question: its hold stays, so that it is said once and not with every poll. */
-const clearPriceHold = (state, jobId) => !isSignatureHold(state?.heldHires?.get(jobId)) && clearHeldHire(state, jobId);
+const clearPriceHold = (state, jobId) => {
+  const entry = state?.heldHires?.get(jobId);
+  return !isSignatureHold(entry) && !entry?.isRefused && clearHeldHire(state, jobId);
+};
 const clearSignatureHold = (state, jobId) => {
   const entry = state?.heldHires?.get(jobId);
-  return isSignatureHold(entry) && !entry.part && clearHeldHire(state, jobId); // what is paid on top has a payment of its own
+  return isSignatureHold(entry) && !entry.part && !entry.isRefused && clearHeldHire(state, jobId); // what is paid on top has a payment of its own
 };
 
 /** `payment.sellerRefund` of a job: an object (J41 holds a `hire:` leg), null (nothing owed), or undefined (older J41). */
@@ -410,6 +419,13 @@ function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = conso
   if (entry.part) {
     // The hire itself goes on. A rework that isn't one any more, or a hire that is over, has nothing left to begin.
     if (entry.part.what === 'rework' ? status === 'rework' : status === 'delivered' || !TERMINAL.has(status)) return 'kept';
+    clearHeldHire(state, entry.jobId);
+    return 'cleared';
+  }
+  if (entry.code === NOT_REDONE) {
+    // Junction41's clock may close the hire as delivered: the work that lies there is still the one that came back.
+    entry.isClosed = status === 'delivered' && job.delivery?.hash === entry.sentBack;
+    if (entry.isClosed || status === 'in_progress' || status === 'paused') return 'kept';
     clearHeldHire(state, entry.jobId);
     return 'cleared';
   }
@@ -583,6 +599,7 @@ function listHeldHires(state, now = Date.now()) {
     ...(e.isData && { isData: true }),
     ...(e.part && { part: e.part }),
     ...(e.until && { until: e.until }),
+    ...(e.isClosed && { isClosed: true }),
     heldSince: new Date(e.heldSince).toISOString(),
     heldForMs: Math.max(0, now - e.heldSince),
   }));

@@ -10,17 +10,9 @@
  * write that lets the hire have a new worker; one that is approved, being sent, reported or paid
  * keeps the hire from being started. `refunds approve` writes its approval under the same lock.
  */
+const { isLabour } = require('./labour');
 const { classifyCrashOrphan } = require('./refund.js');
 const { isPayBack } = require('./warnings');
-
-const NOT_LABOUR = new Set(['gpu-rental', 'dataset', 'api-endpoint', 'data', 'model']);
-
-/** Work with a worker. A rental has its lease; data and model access have no worker at all. */
-function isLabour(job) {
-  if (!job || typeof job !== 'object') return false;
-  if (NOT_LABOUR.has(job.serviceType || job.service_type || '')) return false;
-  return !job.datasetTerms && !NOT_LABOUR.has(job.kind);
-}
 
 /** Filed because no worker could be kept running for the hire: it waits for the seller, not for a new worker. */
 function isAbandoned(entry) {

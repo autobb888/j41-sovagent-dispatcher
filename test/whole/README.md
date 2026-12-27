@@ -18,6 +18,7 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `late.test.js` | Never paid, paid within the extra day, and paid too late: the refund, once |
 | `dispute.test.js` | Wrong data: the buyer refuses it, Junction41 checks it with the key, a second delivery, a refund. A damaged copy at the seller |
 | `ordinary.test.js` | An ordinary hire with 2.38.0 and with this dispatcher as the seller, contracts on and off |
+| `send-back.test.js` | Work that its buyer sends back three times: while the worker waits, after it has left, and while the seller's dispatcher is started anew in the middle; the fourth time Junction41 says no. By webhook and by the poll |
 | `extended.test.js` | A hire that was extended and paid starts again after its dispatcher was killed, also one that the version before took |
 | `sealed.test.js` | A whole sealed hire, typed as the docs say it, with SovGuard off, at one side and at both; then the search for its words in all that is kept |
 | `lies.test.js` | A Junction41 that lies about keys, amounts, terms, frames, SovGuard and shown lines (`between.js` stands before the real one) |

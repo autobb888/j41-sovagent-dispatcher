@@ -250,7 +250,7 @@ for (const [what, error, asked] of [
   ['a line that broke', Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' }), 2],
   ['a refusal', failure(400, 'INVALID_STATUS'), 1],
 ]) {
-  test(`poll: after ${what}, the next poll ${asked === 2 ? 'accepts the hire' : "doesn't ask again"}`, async () => {
+  test(`poll: after ${what}, the next poll ${asked === 2 ? 'accepts the hire' : "doesn't ask again, and it is held"}`, async () => {
     const f = fixture();
     const { client } = f.state._testAgentSession;
     const { acceptJob } = client;
@@ -258,8 +258,10 @@ for (const [what, error, asked] of [
     const out = silence();
     try { await viaPoll(f); await viaPoll(f); await viaPoll(f); } finally { out.restore(); }
     assert.equal(f.accepted.length, asked, out.lines.join('\n'));
-    assert.equal(f.state.pendingPayment.get(f.job.id)?.accepted, true);
-    assert.equal(out.lines.filter(([, line]) => line.includes('Failed to accept job')).length, 1);
+    const isRefused = asked === 1; // it waits in the list of what is held (hire-signature-wired.test.js), and nobody waits for its payment
+    assert.equal(f.state.pendingPayment.get(f.job.id)?.accepted, isRefused ? undefined : true);
+    assert.equal(f.state.heldHires?.get(f.job.id)?.code, isRefused ? 'INVALID_STATUS' : undefined);
+    assert.equal(out.lines.filter(([, line]) => line.includes('Failed to accept job')).length, isRefused ? 0 : 1);
   });
 }
 

@@ -7,7 +7,7 @@
 // The generation is stamped on the container that owns the timer. A callback
 // whose generation is no longer on the live entry returns without killing.
 
-const { isLabour } = require('./hire-or-refund.js');
+const { isLabour } = require('./labour');
 
 const MAX_STRANDED_REVIVES = 3;
 
@@ -36,6 +36,10 @@ function clearJobTimeout(active) {
   return true;
 }
 
+/** `_lastSentStatus` of a hire whose work its buyer sent back begins with this, and which delivery it was comes after it (send-back.js). */
+const SENT_BACK = 'sent back';
+const isSentBackKey = (key) => String(key ?? '').startsWith(`${SENT_BACK} `);
+
 const MAX_DISPUTE_DEFERRALS = 12; // times the job clock and a minute: about half a day with an hour's clock
 
 /**
@@ -44,8 +48,9 @@ const MAX_DISPUTE_DEFERRALS = 12; // times the job clock and a minute: about hal
  * own hold (J41_DISPUTE_HOLD_MAX_MS) ends it before, as a rule.
  */
 function sparesDispute(state, active, jobId, log = console.log) {
-  const status = state._lastSentStatus?.get(jobId);
-  if (status !== 'disputed' && status !== 'rework') return false;
+  const told = state._lastSentStatus?.get(jobId);
+  const status = isSentBackKey(told) ? SENT_BACK : told;
+  if (!['disputed', 'rework', SENT_BACK].includes(status)) return false;
   active._disputeDeferrals = (active._disputeDeferrals || 0) + 1;
   const isSpared = active._disputeDeferrals <= MAX_DISPUTE_DEFERRALS;
   log(`⏰ Job ${jobId.substring(0, 8)} hit the dispatcher timeout but is ${status}: ${isSpared
@@ -106,6 +111,8 @@ module.exports = {
   assignJobTimeout,
   clearJobTimeout,
   sparesDispute,
+  SENT_BACK,
+  isSentBackKey,
   jobHasDelivery,
   deliveryFieldMissing,
   shouldReviveStrandedJob,
