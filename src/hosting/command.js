@@ -1,6 +1,7 @@
 'use strict';
 /** `j41-dispatcher guest add|list|end|pass-on`: sovagents that this computer runs for their owners. What happens between is host.js. */
 const { untrusted } = require('../untrusted');
+const { marked, markOrNotSaid, warningFields, warningsAt } = require('../warning-mark');
 const { guestCalled } = require('./commands');
 const { addGuest, endGuest, guestsIn, hostOf } = require('./host');
 const { atItsKey, coins, landed, passOn } = require('./pass-on');
@@ -89,6 +90,7 @@ function registerGuestCommands(program, d) {
       for (const host of new Set(all.map((g) => g.note?.host).filter(Boolean))) {
         try { for (const v of await (await signedIn(host)).client.myGuests('host')) views.set(v.id, v); } catch (e) { away = untrusted(e.message, 200); }
       }
+      const noted = await warningsAt(d.apiUrl).of(all.map((g) => g.guest.owner));
       const rows = [];
       for (const g of all) {
         const view = views.get(g.guest.agreement) ?? null;
@@ -97,13 +99,15 @@ function registerGuestCommands(program, d) {
         const { iAddress } = d.door.facts(g.id) ?? {};
         if (iAddress && g.note?.step !== 'gone') try { ({ sats } = await landed((await signedIn(g.id)).client, iAddress)); } catch { /* it isn't known */ }
         if (iAddress && g.note?.step === 'live') try { const is = await (await signedIn(g.id)).client.getAgent(iAddress); blocked = is.hireable === false ? is.hireBlockedReason ?? 'NOT_HIREABLE' : null; } catch { /* then by what the host's view says */ }
-        rows.push({ id: g.id, name: g.note?.name ?? null, owner: g.guest.owner, ownerName: ownerName(g.dir), step: g.note?.step ?? null, agreement: g.guest.agreement, endedAt: g.guest.endedAt ?? null, says: standOf(g, view, blocked),
+        const { warning, ...unknown } = warningFields(g.guest.owner ? noted.get(g.guest.owner) : null);
+        rows.push({ id: g.id, name: g.note?.name ?? null, owner: g.guest.owner, ownerName: ownerName(g.dir), ownerWarning: warning, ...unknown, step: g.note?.step ?? null, agreement: g.guest.agreement, endedAt: g.guest.endedAt ?? null, says: standOf(g, view, blocked),
           landed: sats === null ? null : coins(sats), atKey: coins(atItsKey(view, g.note).sats), waits: view?.waits ?? [], passedOn: (g.note?.passedOn ?? []).map((p) => ({ txid: p.txid, amount: coins(p.sats), at: p.at, state: p.state ?? 'waiting' })) });
       }
       if (options.json) { d.print({ ok: true, code: 'GUESTS', data: rows, ...(away && { junction41: away }) }); return; }
       for (const r of rows) {
-        say(`\n  ${r.id}${r.name ? ` (${r.name})` : ''}, of ${untrusted(r.ownerName, 100)}`);
+        say(marked(`\n  ${r.id}${r.name ? ` (${r.name})` : ''}, of ${untrusted(r.ownerName, 100)}`, r.ownerWarning));
         say(`    ${r.says}`);
+        if (r.warningUnknown) say(`    ${markOrNotSaid(undefined, 'owner')}`);
         if (Number(r.landed) > 0) say(`    ${r.landed} ${d.coin} landed at its address and belong to ${untrusted(r.ownerName, 100)}: j41-dispatcher guest pass-on ${r.id}`);
         if (Number(r.atKey) > 0) say(`    ${r.atKey} ${d.coin} were paid to the address of its key and belong to ${untrusted(r.ownerName, 100)}: j41-dispatcher guest pass-on ${r.id}`);
         for (const w of r.waits) say(`      ${w.amount} ${d.coin} for hire ${untrusted(w.jobId, 60)}, since ${day(w.paidAt)}`);

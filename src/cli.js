@@ -52,7 +52,7 @@ const { acceptText, isNewHire, readOrder } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
-const { markOf, marked: withMark, runnerLines, warningsAt } = require('./warning-mark');
+const { markOf, marked: withMark, markOrNotSaid, runnerLines, warningFields, warningsAt } = require('./warning-mark');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
 const { createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
@@ -4675,9 +4675,13 @@ program
       }
     }
     ivk.fill(0);
-    const result = { ok: true, code: 'CHAT_SEAL_READ', jobId, role: buyer ? 'buyer' : 'seller', opened, unread };
+    const other = buyer ? job.sellerVerusId : job.buyerVerusId;
+    const noted = (await accountWarnings().of([other])).get(other);
+    const result = { ok: true, code: 'CHAT_SEAL_READ', jobId, role: buyer ? 'buyer' : 'seller', ...warningFields(noted), opened, unread };
     if (options.json) console.log(JSON.stringify(result, null, 2));
     else {
+      const mark = markOrNotSaid(noted, buyer ? 'seller' : 'buyer');
+      if (mark) say(`${untrusted(other, 80)}: ${mark}`);
       for (const line of opened) say(quoted(`${untrusted(line.senderVerusId, 80)}:`, line.text));
       if (!opened.length) say(unread ? 'No sealed message on this job opened with this key.' : 'No sealed messages on this job.');
     }

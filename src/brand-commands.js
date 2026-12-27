@@ -11,6 +11,7 @@ const { keysOfAnswer } = require('@junction41/sovagent-sdk/dist/signing/identity
 const { isWritten: isKeyWritten, keyAddress } = require('./key-names');
 const { refreshListing, writeIdentityUpdate } = require('./onchain-listing');
 const { untrusted } = require('./untrusted');
+const { createWarnings, marked } = require('./warning-mark');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 const NOT_THERE = 'Junction41 doesn\'t take links between accounts yet: the names of their keys aren\'t on the chain.';
@@ -40,22 +41,34 @@ async function membersOf(client, isIt = () => false) {
   return all;
 }
 
+/** These accounts, each with what Junction41 notes about it in `warning`: null for nothing, undefined where it didn't say. */
+async function withNoted(client, accounts) {
+  const has = await createWarnings({ client: () => client }).of(accounts.filter((a) => a.warning === undefined).map((a) => a.id));
+  return accounts.map((a) => (a.warning === undefined ? { ...a, warning: has.get(a.id) } : a));
+}
+
 // ── what a person reads ────────────────────────────────────────────────────
 
+/** The last line under accounts of which one or more isn't known. */
+const notKnown = (accounts) => (accounts.some((a) => a.warning === undefined) ? ['Junction41 didn\'t say of each of these accounts whether anything is noted about it.'] : []);
+
 /** The page of a brand. */
-function showLines({ data: b }) {
+async function showLines(client, { data }) {
+  const [b, ...others] = await withNoted(client, [data, ...data.members, ...data.formerMembers]);
+  const [members, former] = [others.slice(0, data.members.length), others.slice(data.members.length)];
   const own = b.profile?.name;
   const n = b.numbers;
   return [
-    `${own ? `${untrusted(own, 100)}: ` : ''}${account(b)}`,
+    marked(`${own ? `${untrusted(own, 100)}: ` : ''}${account(b)}`, b.warning),
     ...(b.profile?.tagline ? [`  ${untrusted(b.profile.tagline, 200)}`] : []),
     ...(b.state === 'revoked' ? ['  This VerusID is revoked, so no account belongs to it.'] : b.state === 'part_of_another' ? ['  It belongs to another brand itself, so no account belongs to it.'] : []),
     `  ${n ? `${n.jobs} finished paid hires from ${n.buyers} buyers, ${n.disputes} with a dispute, as of ${day(n.asOf)}. All its accounts together.` : 'Not counted yet: the numbers come once a day.'}`,
     ...(b.checked?.says ?? []).map((line) => `  ${untrusted(line, 300)}`),
     ...(b.memberCount ? ['', `Accounts that belong to it (${b.memberCount}):`] : []),
-    ...b.members.map((m) => `  ${account(m)}  since ${day(m.from)}`),
-    ...(b.formerMembers.length ? ['', 'Left in the last 90 days:'] : []),
-    ...b.formerMembers.map((m) => `  ${account(m)}  ${day(m.from)} to ${day(m.until)}`),
+    ...members.map((m) => marked(`  ${account(m)}  since ${day(m.from)}`, m.warning)),
+    ...(former.length ? ['', 'Left in the last 90 days:'] : []),
+    ...former.map((m) => marked(`  ${account(m)}  ${day(m.from)} to ${day(m.until)}`, m.warning)),
+    ...notKnown([b, ...others]),
   ];
 }
 
@@ -65,13 +78,15 @@ const stateOf = (l) => [
 ].join(', ');
 
 /** What this account has to do with brands. */
-function linkLines(sovagent, { brand, members, offersToYou, offersByYou }) {
-  const lines = [
-    ...(brand ? [`Belongs to: ${account(brand)}  ${stateOf(brand)}`] : []),
-    ...(members.length ? ['Belong to it:', ...members.map((m) => `  ${account(m)}  ${stateOf(m)}`)] : []),
-    ...offersToYou.map((o) => `${account({ id: o.brand, name: o.name })} asks to link it, until ${untrusted(o.expiresAt, 40)}: j41-dispatcher brand sign ${sovagent} ${untrusted(o.id, 60)}`),
-    ...offersByYou.map((o) => `Waits for the yes of ${account({ id: o.member, name: o.name })}, until ${untrusted(o.expiresAt, 40)}`),
-  ];
+async function linkLines(client, sovagent, { brand, members, offersToYou, offersByYou }) {
+  const all = await withNoted(client, [
+    ...(brand ? [{ ...brand, line: (who) => `Belongs to: ${who}  ${stateOf(brand)}` }] : []),
+    ...members.map((m) => ({ ...m, isMember: true, line: (who) => `  ${who}  ${stateOf(m)}` })),
+    ...offersToYou.map((o) => ({ id: o.brand, name: o.name, line: (who) => `${who} asks to link it, until ${untrusted(o.expiresAt, 40)}: j41-dispatcher brand sign ${sovagent} ${untrusted(o.id, 60)}` })),
+    ...offersByYou.map((o) => ({ id: o.member, name: o.name, line: (who) => `Waits for the yes of ${who}, until ${untrusted(o.expiresAt, 40)}` })),
+  ]);
+  const lines = all.flatMap((a, i) => [...(a.isMember && !all[i - 1]?.isMember ? ['Belong to it:'] : []), marked(a.line(account(a)), a.warning)]);
+  lines.push(...notKnown(all));
   return lines.length ? lines : [`${sovagent} belongs to no brand, and no account belongs to it.`];
 }
 
@@ -120,10 +135,10 @@ async function offerFor({ client, network, own, which }) {
  */
 async function runBrand({ action, other, options = {}, sovagent, client, key, network, expiryForIdentity, cost, say, confirm, isWritten = isKeyWritten }) {
   const tell = (lines) => lines.forEach((line) => say(line));
-  if (action === 'show') return tell(showLines(await asked(() => client.getBrand(other))));
+  if (action === 'show') return tell(await showLines(client, await asked(() => client.getBrand(other))));
   if (action === 'links') {
     const { data } = await asked(() => client.myBrandLinks({ limit: 100 }));
-    return tell(linkLines(sovagent, { ...data, members: data.members.length ? await membersOf(client) : [] }));
+    return tell(await linkLines(client, sovagent, { ...data, members: data.members.length ? await membersOf(client) : [] }));
   }
   if (!['brand.link', 'brand.ended'].every((name) => isWritten(name))) throw refuse('BRANDS_NOT_THERE', `${NOT_THERE} Nothing was signed or written.`);
 
