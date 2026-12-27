@@ -672,7 +672,8 @@ test('cli.js registers datasets publish|list and serves every data agent through
   const door = src.slice(src.indexOf('createOrchardDoor({'), src.indexOf('}));', src.indexOf('createOrchardDoor({')));
   assert.match(door, /sellers:/, 'the door is told every data agent');
   assert.match(door, /getUnitPrice: unitPriceByAgent\(\{/, 'a legacy job is priced at its own agent\'s price (fix round 1, M3)');
-  assert.match(door, /identityAddresses: primaryAddressesVia\(\{/, 'data-open checks the signer is the buyer (fix round 1, security)');
+  assert.match(door, /identityKeys: identityKeysVia\(\{/, 'data-open checks the signer is the buyer (fix round 1, security)');
+  assert.match(door, /\n +network: J41_NETWORK,\n/, 'a signature is one of this network');
 });
 
 test('data-setup keeps the declared datasets when it rewrites agent-config.json', () => {

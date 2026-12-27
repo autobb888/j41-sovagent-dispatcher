@@ -4,6 +4,7 @@
  * One-note hire spend plan. No wasm, no disk, no network.
  * Change is a shielded output. The tag is only inside the nulldata script.
  */
+const { buildShieldedPayMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 
 const MINER_FEE_SATS = 10000;
 
@@ -78,7 +79,7 @@ function selectCoveringNote(notes, needSats) {
 }
 
 function shieldedPayLine({ jobHash, txid, sellerIAddress, labourSats, feeSats }) {
-  return `J41-SHIELDED-PAY|Job:${jobHash}|Tx:${txid}|Seller:${sellerIAddress}|LabourSats:${labourSats}|FeeSats:${feeSats}|I paid this job from a shielded note.`;
+  return buildShieldedPayMessage({ jobHash, txid, seller: sellerIAddress, labourSats, feeSats });
 }
 
 function payShieldedGate({ features, registeredHex, localHex, status, paymentVerified }) {

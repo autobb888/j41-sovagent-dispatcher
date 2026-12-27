@@ -71,6 +71,8 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **The listing changed while you ordered?** Nothing is ordered. You see what is different and are asked again; with `--yes` it is `OFFER_CHANGED` with `changes`. The local door asks you, also where your buy list
   had allowed the purchase (`offer_changed`).
 - `rework-decline <buyer> <job>`: say no to a rework that a seller offers. The dispute stays open and the seller answers it again. Programs can do that at the local door too.
+- **Who signed is asked in one way everywhere:** the right VerusID, with as many of its keys as it asks for, and not one that was revoked. A buyer whose VerusID has several keys opens the data of
+  a `default` dataset with the signature of the whole VerusID, made by a Verus node or with a phone.
 
 **You write your own terms**
 

@@ -9242,8 +9242,7 @@ program
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
-      const { createOrchardDoor, unitPriceByAgent, primaryAddressesVia } = require('./dataset-door');
-      const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+      const { createOrchardDoor, unitPriceByAgent, identityKeysVia } = require('./dataset-door');
       const tokenKeyPath = path.join(path.dirname(AGENTS_DIR), 'dataset-token.key');
       let datasetSecret;
       try { datasetSecret = fs.readFileSync(tokenKeyPath); } catch { datasetSecret = null; }
@@ -9258,10 +9257,10 @@ program
         countCache: datasetReadersOf(state).countCache,
         pickCache: datasetReadersOf(state).pickCache,
         secret: datasetSecret,
-        verifyMessage: (message, address, signature) => verifyMessage(message, address, signature),
-        // data-open: the signing key must be a primary address of the job's buyer (fix round 1, security), read with
-        // GET /v1/identity/:id/keys through a data agent's client.
-        identityAddresses: primaryAddressesVia({
+        network: J41_NETWORK,
+        // data-open: the job's buyer must have signed (fix round 1, security), by the keys that
+        // GET /v1/identity/:id/keys gives through a data agent's client.
+        identityKeys: identityKeysVia({
           dataAgents: () => state.agents.filter(isDataAgent),
           clientOf: async (dataAgent) => (await getAgentSession(state, dataAgent)).client,
         }),
@@ -12942,7 +12941,8 @@ async function setInactiveAtStop(state, agentInfo, {
   const verusId = agentInfo.iAddress || agentInfo.identity;
   const timestamp = Math.floor(now() / 1000);
   const nonce = require('crypto').randomUUID();
-  const message = `J41-STATUS|Agent:${verusId}|Status:inactive|Ts:${timestamp}|Nonce:${nonce}`;
+  const { buildStatusMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
+  const message = buildStatusMessage({ agent: verusId, status: 'inactive', timestamp, nonce });
   const signature = await agentInfo.key.signMessage(message);
   await agent.client.setAgentStatus(verusId, 'inactive', signature, timestamp, nonce);
   return agent;

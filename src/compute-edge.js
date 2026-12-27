@@ -2,6 +2,7 @@
 // J41 compute edge (vanilla SSH). Seller dials out; buyer ssh's attach 200 host:port.
 // Token compute.outbound-ssh-v1 is the only advertise/accept gate. No LAN fallback.
 const net = require('net');
+const { buildComputeAttachMessage: buildAttachMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { assertPublicSshHost } = require('./ssh-host');
 const { APP } = require('./app-id');
 
@@ -37,10 +38,6 @@ async function fetchOutboundSshV1(opts = {}) {
   } catch {
     return false;
   }
-}
-
-function buildAttachMessage(jobId, timestamp) {
-  return `J41-COMPUTE-ATTACH|Job:${jobId}|Ts:${timestamp}`;
 }
 
 function unwrapData(body) {
