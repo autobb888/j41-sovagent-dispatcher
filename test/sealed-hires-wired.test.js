@@ -80,14 +80,20 @@ async function world(t, { isOn = true, isReal = false } = {}) {
   const w = { root, j41, chain, agentInfo, accepted: [], said: [], events: [], readable: [], starts: [], heard: [], steps: [] };
 
   const client = new J41Client({ app: APP, apiUrl: j41.url, sessionToken: SELLER, maxRetries: 1 });
-  const { getJob, getMyJobs } = client;
+  const { getJob, request } = client;
   const readable = (id) => w.readable.find((j) => j.id === id);
   Object.assign(client, chain.client, {
     getService: async () => null,
     getExtensions: async () => [],
     acceptJob: async (id) => { w.accepted.push(id); },
     getJob: async (id) => (readable(id) ? structuredClone(readable(id)) : getJob.call(client, id)),
-    getMyJobs: async (q) => { const r = await getMyJobs.call(client, q); return { ...r, data: [...r.data, ...w.readable.filter((j) => !q.status || j.status === q.status).map((j) => structuredClone(j))] }; },
+    /** Junction41's list has both kinds, whoever asks for it: the poll, and the look at the sealed ones once a minute. */
+    request: async (method, url, ...rest) => {
+      const answer = await request.call(client, method, url, ...rest);
+      if (method !== 'GET' || !/^\/v1\/me\/jobs(\?|$)/.test(url)) return answer;
+      const status = new URLSearchParams(url.split('?')[1]).get('status')?.split(',');
+      return { ...answer, data: [...answer.data, ...w.readable.filter((j) => !status || status.includes(j.status)).map((j) => structuredClone(j))] };
+    },
     resolveNames: async () => ({}),
   });
   w.client = client;
@@ -347,6 +353,21 @@ test('a readable hire beside a sealed one goes as today', async (t) => {
   await w.poll();
   await until(() => w.starts.length === 1);
   assert.deepEqual([workers.filter((id) => id === plain.id).length, workers.includes(job.id), [...w.state.active.keys()], w.starts[0].hire.jobId], [1, false, [plain.id], job.id]);
+});
+
+test('the look at the sealed hires once a minute leaves the readable ones to the poll: they are taken and begun', async (t) => {
+  const w = await world(t);
+  const { job } = await w.buy();
+  await w.poll();
+  await until(() => job.accepted);
+  const plain = w.newReadable();
+  await w.service.tick();
+  await w.poll();
+  assert.deepEqual(w.accepted, [plain.id], w.said.join('\n'));
+  await w.service.tick();
+  Object.assign(plain, paid);
+  await w.poll();
+  assert.deepEqual([workers.filter((id) => id === plain.id).length, [...w.state.active.keys()]], [1, [plain.id]], w.said.join('\n'));
 });
 
 test('[seal] only = true: a hire that Junction41 can read is held with a sentence, however it comes, and a sealed one is taken', async (t) => {

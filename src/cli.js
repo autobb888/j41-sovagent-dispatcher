@@ -17205,6 +17205,17 @@ async function unseenExtraTime(state, job, agentInfo) {
   }
 }
 
+/** A Junction41 of before the order's form can't read the yes to it. It says so with this, and nothing has changed. */
+const isUnreadYes = (e) => e.statusCode === 400 && e.code === 'VALIDATION_ERROR';
+const YES_AGAIN_MS = 10 * 60_000;
+function yesAgain(state, jobId) {
+  const again = (state._yesAgain ??= new Map()); // the order's id -> when its yes is said again
+  for (const [id, at] of again) if (at <= Date.now()) again.delete(id);
+  again.set(jobId, Date.now() + YES_AGAIN_MS);
+}
+/** Until then it is neither taken nor started, whoever has paid what: the program that does the work takes no order. */
+const waitsForNewer = (state, jobId) => (state._yesAgain?.get(jobId) ?? 0) > Date.now();
+
 /**
  * Takes a hire: checks that it is what its buyer signed, signs that it is accepted and tells Junction41. A hire is heard of
  * more than once (the poll, `job.requested`, `bounty.awarded`), and signing takes time: the first one takes it, and what comes
@@ -17220,7 +17231,7 @@ async function acceptHire(state, agent, agentInfo, jobId, job) {
     return false;
   }
   const taking = (state._takingHires ??= new Set());
-  if (taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
+  if (waitsForNewer(state, jobId) || taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
   taking.add(jobId);
   try {
     const check = await hireChecksOf(state).atAccept(agentInfo, job);
@@ -17230,7 +17241,12 @@ async function acceptHire(state, agent, agentInfo, jobId, job) {
     }
     clearSignatureHold(state, jobId);
     sayMarkedBuyers(state, agentInfo, [job]).catch(() => {});
-    await signAndAccept(agent.client, agentInfo, job);
+    try { await signAndAccept(agent.client, agentInfo, job); } catch (e) {
+      if (!isNewHire(job) || !isUnreadYes(e)) throw e;
+      yesAgain(state, jobId);
+      console.warn(`[HIRE] Junction41 can't read the yes to job ${jobId}: it is older than this program. The order waits, and the yes is said again in ${YES_AGAIN_MS / 60_000} minutes. (${untrusted(e.message, 200)})`);
+      return false;
+    }
     state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true });
     return true;
   } finally { taking.delete(jobId); }
@@ -17331,6 +17347,7 @@ async function pollForJobs(state) {
         if (state.queue.some(j => j.id === job.id)) {
           continue;
         }
+        if (job.status === 'requested' && waitsForNewer(state, job.id)) continue;
         // Webhooks are best-effort. A job poll finds first is not proof the
         // platform missed the POST — the webhook may still be in flight.
         // pendingPayment means webhook (or an earlier poll) already accepted
@@ -18084,7 +18101,7 @@ const refusedAccept = (e) => e.statusCode >= 400 && e.statusCode < 500 && ![401,
 /** The orders among `jobs` that this poll doesn't look at, so that those before them have their turn. The others cost no question. */
 function waitTheirTurn(state, agentInfo, jobs) {
   const isAsked = (job) => job?.id && job.status === 'requested' && !state.seen.has(job.id) && !state.active.has(job.id)
-    && !state.pendingPayment.get(job.id)?.accepted && !state.queue.some((j) => j.id === job.id) && !datasetSalesOf(state).isOpen(job.id);
+    && !state.pendingPayment.get(job.id)?.accepted && !waitsForNewer(state, job.id) && !state.queue.some((j) => j.id === job.id) && !datasetSalesOf(state).isOpen(job.id);
   state.orderTurns ??= new Map();
   if (!state.orderTurns.has(agentInfo.id)) state.orderTurns.set(agentInfo.id, createTurns());
   return state.orderTurns.get(agentInfo.id).waitTheirTurn(jobs.filter(isAsked).map((job) => job.id));

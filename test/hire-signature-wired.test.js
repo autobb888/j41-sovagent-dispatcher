@@ -169,6 +169,32 @@ for (const [name, hear] of Object.entries(ways)) {
   });
 }
 
+for (const [name, hear] of Object.entries(ways)) {
+  test(`${name}: a yes that Junction41 can't read is given again after ten minutes, and nothing is started before it is read, paid or not`, async (t) => {
+    const w = world(t, { isWhole: true, ...(name === 'an award' ? { bountyId: 'bounty-1', order: { bountyHash: 'ab'.repeat(32) } } : {}) });
+    const { client } = w.state._testAgentSession;
+    const { acceptHireV1 } = client;
+    let asked = 0;
+    client.acceptHireV1 = async () => { asked += 1; throw Object.assign(new Error('Invalid acceptance data'), { statusCode: 400, code: 'VALIDATION_ERROR' }); };
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    await hear(w);
+    await ways['the poll'](w);
+    Object.assign(w.job, { payment: paid.payment }); // paid, and still not taken
+    await ways['the poll'](w);
+    await ways['the webhook'](w);
+    assert.deepEqual([asked, w.started().length, w.state.pendingPayment.has(w.id), w.state.seen.has(w.id)], [1, 0, false, false], w.said.join('\n'));
+    assert.equal(w.lines(/can't read the yes/).length, 1, w.said.join('\n'));
+    client.acceptHireV1 = acceptHireV1;
+    now += 10 * 60_000 + 1;
+    await ways['the poll'](w);
+    assert.deepEqual(w.accepted, [w.id], w.said.join('\n'));
+    Object.assign(w.job, paid);
+    await ways['the poll'](w);
+    assert.equal(w.started().length, 1, w.said.join('\n'));
+  });
+}
+
 test('a hire without the text that was signed isn\'t taken. The job of a bounty that was awarded in the form of before is', async (t) => {
   const w = world(t, { hire: undefined });
   await ways['the poll'](w);
