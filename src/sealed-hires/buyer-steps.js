@@ -38,7 +38,7 @@ const PLACES = {
   budget: { at: ['in_progress', 'paused', 'rework', 'delivered'], then: [] },
 };
 
-/** What is open is a complaint of the seller's own, and nobody has answered it: the buyer's takes its place. */
+/** What is open is a complaint of the seller's own, and nobody has answered it, or they offer the work again: the buyer's takes its place. */
 const isTheirsStill = ({ action, by }, seller) => ['pending', 'rework'].includes(action) && by === seller;
 
 /** The steps that createSteps of steps.js doesn't have by itself. */
