@@ -109,7 +109,7 @@ test('a worker that ends three times without its work: the hire ends as failed, 
   await s.goes(() => stateOf(s, h).stage === 'failed', 'it is never given up');
   await h.hears('three times');
   assert.match((await h.texts()).at(-1), /dispute/);
-  assert.ok(s.lines.some((x) => /HIRE_FAILED/.test(x)));
+  assert.ok(s.lines.some((x) => /HIRE_FAILED.*refunds list.*refunds reject/.test(x)));
   assert.equal(failed.length, 1);
   assert.deepEqual([failed[0].jobId, failed[0].code], [h.job.id, 'WORKER_ENDED']);
   for (let i = 0; i < 3; i++) { s.pass(31 * 60_000); await s.program.poll(); }
@@ -124,6 +124,21 @@ test('a worker that ends three times without its work: the hire ends as failed, 
   s.o.goesOnAfterFailing = () => true;
   s.pass(31 * 60_000);
   await s.goes(() => h.job.status === 'delivered', 'it never went on');
+});
+
+test('a hire that is given up for somebody else\'s sovagent: the log says whose the refund is, and names no command that pays it', async (t) => {
+  const OWNERS = 'Its owner gives the money back, and not you.';
+  const s = await createWorkScene(t, { env: { J41_EXECUTOR: 'webhook', J41_EXECUTOR_URL: 'http://127.0.0.1:1' }, onFailed: () => OWNERS });
+  const h = await s.works('Translate MARKER-ORDER.');
+  for (let i = 1; i <= 3; i++) {
+    await s.goes(() => s.boxes.length === i, `worker ${i} never began`);
+    await s.goes(() => s.boxes[i - 1].isEnded, `worker ${i} didn't end`);
+    if (i < 3) { await s.goes(() => stateOf(s, h).code === 'WORKER_ENDED'); s.pass(31 * 60_000); }
+  }
+  await s.goes(() => stateOf(s, h).stage === 'failed', 'it is never given up');
+  const line = s.lines.find((x) => /HIRE_FAILED/.test(x));
+  assert.ok(line.endsWith(OWNERS), line);
+  assert.doesNotMatch(line, /refunds/);
 });
 
 test('an outage of the model isn\'t counted: the hire is tried again however long it lasts', async (t) => {

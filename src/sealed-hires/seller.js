@@ -69,7 +69,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {() => boolean} o.hasRoom - may one more worker start now?
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<{message: Function, step: Function, stop: Function}>} o.startWork - see desk.js
- * @param {(o: {jobId: string, code: string, job: object}) => void} [o.onFailed] - the hire was given up
+ * @param {(o: {jobId: string, code: string, job: object}) => string|void} [o.onFailed] - the hire was given up. What it answers stands in the log: who gives the money back, where that isn't this seller
  * @param {(jobId: string) => boolean} [o.goesOnAfterFailing] - a person wants it to be tried again
  * @param {(o: {jobId: string, who: string, amount: string, line: string, offer?: string}) => void} [o.notePayer] - `offer`: the bytes of the one that was ordered. Throws where this job was another's before
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
@@ -316,9 +316,10 @@ function createSeller({
     const code = ends.why ?? ends.last;
     await hire.say({ id: `given-up-${round.no}${isTriedAnew ? '-again' : ''}`, kind: 'chat', text: GIVEN_UP(ends.why ? 'what I made couldn\'t be sent' : 'my program ended each time before anything was finished') })
       .catch((e) => say(s, `${codeOf(e)}: the buyer couldn't be told that nobody works on it any more.`));
-    onFailed({ jobId: s.jobId, code, job });
+    const refund = onFailed({ jobId: s.jobId, code, job });
     await hire.change((kept) => { kept.ends.isTold = true; });
-    say(s, `HIRE_FAILED (${code}): ${sentenceOf(new HireError('HIRE_FAILED'))} Its refund waits for your word: j41-dispatcher refunds list${isTriedAnew ? '' : `   To have it tried again instead: j41-dispatcher refunds reject ${s.jobId}`}`);
+    const itsRefund = refund ?? `Its refund waits for your word: j41-dispatcher refunds list${isTriedAnew ? '' : `   To have it tried again instead: j41-dispatcher refunds reject ${s.jobId}`}`;
+    say(s, `HIRE_FAILED (${code}): ${sentenceOf(new HireError('HIRE_FAILED'))} ${itsRefund}`);
     emit('job.failed', { jobId: s.jobId, agentId: me.id, code, sealed: true });
     return true;
   }

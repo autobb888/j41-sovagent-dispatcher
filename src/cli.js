@@ -16910,6 +16910,7 @@ function sealedHiresOf(state) {
         if (!(Number(amount) > 0)) return;
         const isFiled = fileHireForRefund(state, { job: { id: jobId, hire: job.hire, terms: job.terms }, agentId: agentInfo.id, payee: { jobAmount: Number(amount), buyerPayAddress: to, buyerVerusId: who, currency } }, `three workers ended without the work of this sealed hire (${code})`, { abandoned: true });
         if (!isFiled) throw Object.assign(new Error('the refund could not be filed'), { code: 'HIRE_DISK' });
+        return guestOf(agentInfo) ? 'Its owner gives the money back, and finds it at Junction41.' : undefined;
       },
       goesOnAfterFailing: (jobId) => loadPendingRefunds()[jobId]?.status === 'rejected',
       chatOf: (agentInfo) => state.chats?.get(agentInfo.id) ?? null,
