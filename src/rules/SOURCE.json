@@ -1,7 +1,7 @@
 {
   "from": "j41-sovagent-sdk/rules",
   "files": {
-    "defaults.json": "c6616e4c58873b3a19fa36e991e0afa56ce95550cb6de729fb0cabbc6e3a6ffe",
-    "door.json": "70a2a08c357d545244faf3495d14caf752186495c2cbafb31727ced41b4c9bd6"
+    "defaults.json": "87aa50dcac1560b847f4e1e24f61c56fda17918f98e6e2e20afc12df75b0f0a7",
+    "door.json": "dc0391d34f9dca554a6c167ac3c0d2dcf78c54589accb336cdf157bfa79d94be"
   }
 }

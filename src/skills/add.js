@@ -48,7 +48,7 @@ function linesFor({ about, pack, before, results, target, isTerminal }) {
  * @param {((question: string) => Promise<boolean>)|null} o.ask - asks the person at the terminal; null where there is none
  * @param {(line: string) => void} o.say
  */
-async function addSkill({ dir, what, to, edition, network, client, checkIdentity, ask, say, isTerminal = false }) {
+async function addSkill({ dir, what, to, edition, network, client, checkIdentity, chainTime, ask, say, isTerminal = false }) {
   if (!ask) return no('NEEDS_TERMINAL', `Only a person adds a skill to an AI, at a terminal. ${NOTHING} Run this yourself: j41-dispatcher skill add ${untrusted(what, 100)} --to ${untrusted(to, 300)}`);
   tidy(dir);
   const found = findSkill(dir, what, { edition });
@@ -67,7 +67,7 @@ async function addSkill({ dir, what, to, edition, network, client, checkIdentity
   const { before } = place;
   const answer = { sha256, id, seller: about.seller, edition: about.edition, folder: target };
 
-  const withdrawn = await askWithdrawn({ dir, client, checkIdentity, network });
+  const withdrawn = await askWithdrawn({ dir, client, checkIdentity, chainTime, network });
   if (!withdrawn.ok) return no(withdrawn.code, `${withdrawn.message} ${NOTHING}`);
   const hit = withdrawnOf(withdrawn, sha256);
   if (hit) return no('SKILL_WITHDRAWN', `This skill was withdrawn on ${hit.day}. ${hit.says} ${before?.sha256 === sha256 ? `It is in ${target}: look into it, and take it out yourself.` : NOTHING}`);

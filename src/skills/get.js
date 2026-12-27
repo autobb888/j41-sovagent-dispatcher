@@ -1,7 +1,8 @@
 'use strict';
 /**
- * Gets a skill: a free one from the seller's own computer, one that costs something the way data is bought. Either way it is held
- * against what its page says, and only then laid into a folder of ours. Nothing of it is started, and no AI hears of it.
+ * Gets a skill: a free one from the seller's own computer, one that costs something the way data is bought. A free one has to be the one in its
+ * seller's own catalog (seller-catalog.js). Either way it is held against what its page says, and only then laid into a folder of ours. Nothing of it
+ * is started, and no AI hears of it.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,6 +13,7 @@ const { DATASET_ID_RE } = require('../dataset-filter');
 const { readFailure } = require('../dataset-sale-buyer');
 const { untrusted } = require('../untrusted');
 const { SKILL_MD, checkNeeds, fitsList, hexOf, openPackage } = require('./package');
+const { checkSellers } = require('./seller-catalog');
 const { allSkills, folderOf, isWhole, keepSkill } = require('./store');
 
 const no = (code, message, more = {}) => ({ ok: false, code, message, ...more });
@@ -19,13 +21,13 @@ const no = (code, message, more = {}) => ({ ok: false, code, message, ...more })
 const SILENT_MS = 30_000;
 
 /**
- * The bytes at the address of a free one: at most `bytes` of them. Another computer names this address, so none in this computer's own
+ * The bytes at an address of the seller's computer: at most `bytes` of them. Another computer names this address, so none in this computer's own
  * network is asked, and none that sends one on. J41_ALLOW_INSECURE=1, which only somebody with a Junction41 of their own sets, lets that be.
  */
 async function fetchFree(address, bytes, { env = process.env } = {}) {
   let url;
   try { url = new URL(address); } catch { /* said below */ }
-  if (!['http:', 'https:'].includes(url?.protocol)) throw new Error('the seller\'s page names no address for it');
+  if (!['http:', 'https:'].includes(url?.protocol)) throw new Error('the seller\'s page names no address on the web');
   const isBlocked = env.J41_ALLOW_INSECURE === '1' ? null : await whyBlocked(url.href);
   if (isBlocked) throw new Error(`the seller's address isn't asked: ${untrusted(isBlocked, 200)}`);
   const stop = new AbortController();
@@ -40,7 +42,7 @@ async function fetchFree(address, bytes, { env = process.env } = {}) {
     for await (const part of res.body) {
       wait();
       size += part.length;
-      if (size > bytes) { stop.abort(); throw new Error(`the seller's computer sends more than the ${bytes} bytes that the page says`); }
+      if (size > bytes) { stop.abort(); throw new Error(`the seller's computer sends more than ${bytes} bytes`); }
       parts.push(part);
     }
     return Buffer.concat(parts);
@@ -119,8 +121,9 @@ function thereAlready(dir, { edition: { sha256 }, seller, datasetId }) {
  * @param {object} o.client - needs no sign-in
  * @param {string} o.seller - an i-address
  * @param {object} [o.page] - what askPage gave
+ * @param {object} o.chain - the Verus node that this computer asks
  */
-async function getFree({ dir, client, seller, id, page, say = () => {}, fetchBytes = fetchFree }) {
+async function getFree({ dir, client, seller, id, page, chain, say = () => {}, fetchBytes = fetchFree }) {
   if (!page) {
     const asked = await askPage(client, { seller, id });
     if (!asked.ok) return asked;
@@ -131,6 +134,8 @@ async function getFree({ dir, client, seller, id, page, say = () => {}, fetchByt
   if (!page.free) return no('SKILL_COSTS', 'This one costs something.');
   if (!page.freeAt) return no('SKILL_NOT_REACHABLE', 'The seller\'s listing names no address where this can be fetched. Try again later.');
   if (!(page.bytes > 0 && page.bytes <= LIMITS.packedBytes)) return no('RESPONSE_INVALID', 'What Junction41 says of the size of this skill can\'t be right, so nothing was fetched.');
+  const theirs = await checkSellers({ page, chain, fetchBytes });
+  if (!theirs.ok) return theirs;
   say(`  Fetching edition ${page.edition.number} from the seller's computer.`);
   let zip;
   try { zip = await fetchBytes(page.freeAt, page.bytes); } catch (e) {

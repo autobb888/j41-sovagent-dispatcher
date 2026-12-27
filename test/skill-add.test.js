@@ -26,7 +26,7 @@ function aiFolder(t) {
 }
 async function have(world, folder, over = {}) {
   const { zip, sha256, page } = world.sell('get-weather', folder, { needs, ...over });
-  const is = await getFree({ dir: world.dir, client: world.client, seller: SELLER, id: 'get-weather', fetchBytes: async () => zip });
+  const is = await getFree({ dir: world.dir, client: world.client, seller: SELLER, id: 'get-weather', chain: world.chain, fetchBytes: world.from(zip) });
   assert.equal(is.ok, true, is.message);
   return { sha256, page };
 }

@@ -157,7 +157,7 @@ function registerSkillCommands(program, d) {
       if (there) { say(there.message); nextLines(say, there.next); return there; }
       for (const line of W.pageLines(page)) say(line);
       if (page.free) {
-        const got = await getFree({ dir: d.dir, client, seller: who.who, id, page, say });
+        const got = await getFree({ dir: d.dir, client, seller: who.who, id, page, chain: require('../seller-address').ownChain(), say });
         if (got.ok) { say(`✅ ${got.message}`); nextLines(say, got.next); }
         return got;
       }
@@ -177,7 +177,8 @@ function registerSkillCommands(program, d) {
   /** What each of the commands about skills that are here gets. Nobody signs in for them. */
   const here = ({ options, say }) => {
     const client = d.publicClient();
-    return { dir: d.dir, network: d.network, client, checkIdentity: d.keyCheckerFor(client).checkIdentity, say, isTerminal: Boolean((options.json ? process.stderr : process.stdout).isTTY) };
+    const { checkIdentity, chainTime } = d.keyCheckerFor(client);
+    return { dir: d.dir, network: d.network, client, checkIdentity, chainTime, say, isTerminal: Boolean((options.json ? process.stderr : process.stdout).isTTY) };
   };
   const edition = ['--edition <n>', 'Which edition, if it isn\'t the newest one here', Number];
 

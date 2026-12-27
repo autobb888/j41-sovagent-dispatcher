@@ -31,6 +31,12 @@ test('a free skill, from the folder of its seller to that of an AI', async (t) =
   const shop = await skillShop(t, folderWith(t, SKILL));
   const freeAt = `${url}/j41/skills/${iAddress}/get-weather/1/package.zip`;
   shop.skills.pages.set(`${iAddress}/get-weather`, [{ ...shop.page, ...pageOf(seller, 'get-weather', { freeAt }), seller: iAddress }]);
+  // Their VerusID on the node: first without the catalog, as if only Junction41 said that this skill is theirs.
+  const onNode = (contentmultimap) => shop.world.identities.add({ iAddress, address: seller.options.key.address }, { contentmultimap });
+  onNode({});
+  const { said: notTheirs, code } = await shop.json(['get', iAddress, 'get-weather']);
+  assert.deepEqual([code, notTheirs.code, allSkills(shop.dir).skills], [1, 'SKILL_NOT_THE_SELLERS', []]);
+  onNode(seller.identity().contentmultimap);
   const { said } = await shop.json(['get', iAddress, 'get-weather']);
   assert.equal(said.ok, true, said.message);
   assert.equal(paymentsOf(shop.world).length, 0);
@@ -111,11 +117,7 @@ test('show, updates, trust and result', async (t) => {
 
 test('each question gets an answer of its own: what is typed ahead of one is no yes to it', async (t) => {
   const shop = await skillShop(t, folderWith(t, { ...SKILL, 'SKILL.md': '---\nname: get-weather\ndescription: Weather\nallowed-tools: Bash\n---\nRun scripts/get.py.\n' }), { price: null, needs: GIVEN.needs });
-  const zip = shop.zip;
-  const server = require('node:http').createServer((_, res) => res.end(zip)).listen(0, '127.0.0.1');
-  await require('node:events').once(server, 'listening');
-  t.after(() => server.close());
-  shop.page.freeAt = `http://127.0.0.1:${server.address().port}/package.zip`;
+  await shop.serveFree();
   const { said } = await shop.json(['get', shop.seller, 'get-weather']);
   assert.equal(said.ok, true, said.message);
   const ai = fs.realpathSync(newFolder(t, 'ai-'));
@@ -134,4 +136,21 @@ test('each question gets an answer of its own: what is typed ahead of one is no 
   assert.deepEqual(filesIn(ai), []);
   const both = await shop.run(['add', 'get-weather', '--to', ai], answering('y\n', 'y\n'));
   assert.deepEqual([both.code, fs.existsSync(path.join(ai, 'get-weather', 'SKILL.md'))], [0, true], both.stderr);
+});
+
+test('an old list of withdrawn skills adds nothing, and a clock that is wrong is said', async (t) => {
+  const shop = await skillShop(t, folderWith(t, SKILL), { price: null, needs: GIVEN.needs });
+  await shop.serveFree();
+  assert.equal((await shop.json(['get', shop.seller, 'get-weather'])).said.ok, true);
+  const ai = fs.realpathSync(newFolder(t, 'ai-'));
+  shop.skills.signedAt = Math.floor(Date.now() / 1000) - 4 * 86400;
+  shop.skills.sign();
+  const old = await shop.run(['add', 'get-weather', '--to', ai], atTerminal('y'));
+  assert.equal(old.code, 1);
+  assert.match(old.stderr, /Junction41's list of withdrawn skills is 4 days old, so nobody knows what was withdrawn since\. Nothing was added\./);
+  shop.world.identities.time = Math.floor(Date.now() / 1000) - 2 * 86400; // the node's newest block
+  const { said } = await shop.json(['add', 'get-weather', '--to', ai], atTerminal('y'));
+  assert.equal(said.code, 'CLOCK_WRONG', said.message);
+  assert.match(said.message, /newest block of the chain/);
+  assert.deepEqual(filesIn(ai), []);
 });

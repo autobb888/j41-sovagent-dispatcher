@@ -144,6 +144,11 @@ function rpcChainSource(opts) {
       if (!Number.isInteger(h) || h <= 0) throw bad('no chain height');
       return h;
     },
+    /** When the newest block was made, in seconds; null where the node doesn't say. */
+    async getTime() {
+      const { tiptime } = await rpc.call('getinfo', []);
+      return Number.isInteger(tiptime) && tiptime > 0 ? tiptime : null;
+    },
     async getIdentityAt(iaddr, height) {
       if (!Number.isInteger(height) || height <= 0) throw bad('no height to read at');
       const found = await readIdentity(iaddr, height);
@@ -367,7 +372,10 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
   /** The identity before the change at `height`, by the Verus node that this computer asks alone. Null if it had none. Throws when that doesn't answer. */
   const stateBefore = async (iaddr, height) => chainvue.getIdentityAt(iaddr, height - 1);
 
-  return { checkIdentity, stateBefore, checkSellerIntake };
+  /** The time of the newest block, by that node, in seconds. Null where it doesn't say. */
+  const chainTime = async () => await chainvue.getTime?.() ?? null;
+
+  return { checkIdentity, stateBefore, checkSellerIntake, chainTime };
 }
 
 module.exports = {
