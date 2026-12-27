@@ -84,7 +84,7 @@ kimi = ""                   # kimi-nvidia needs its own line: its key is one of 
 azure = ""
 
 [proxy]
-upstream_timeout_ms = 60000     # raise to 300000 for long local-LLM queries
+upstream_timeout_ms = 120000    # raise to 300000 for long local-LLM queries
 estimated_input_tokens = 4000   # fallback when token counter not available
 estimated_output_tokens = 2000  # fallback when no max_tokens in request body
 
@@ -113,7 +113,7 @@ rate_limit_backoff_multiplier = 3   # multiplier on baseDelayMs for HTTP 429 res
 # Token budget enforcement (WP-D4). Set vrsc_usd_rate — until it's > 0, jobs
 # run on fallback_token_budget and extensions are never auto-priced.
 vrsc_usd_rate = 0               # USD per VRSC (0 = unset → fail closed)
-rate_max_age_ms = 86400000      # a rate older than this counts as missing (24h)
+rate_max_age_ms = 1800000       # a rate older than this counts as missing (30 minutes)
 spend_fraction = 0.6            # share of job value spendable on LLM cost
 fallback_token_budget = 50000   # budget when the job can't be priced
 warning_percent = 80            # budget % that triggers an extension request
