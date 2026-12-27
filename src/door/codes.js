@@ -24,7 +24,7 @@ const REASON_OF = {
   LISTING_PRICE: 'price_changed', SELLER_PRICE: 'price_changed', AMOUNT_NOT_PRICE: 'price_changed', DATASET_PRICE_CHANGED: 'price_changed', OPEN_ORDER_COSTS_MORE: 'price_changed',
   CURRENCY_NOT_ACCEPTED: 'currency_not_taken', SELLER_LISTING: 'not_for_sale', DATASET_NOT_FOUND: 'not_for_sale', SKILL_NOT_FOUND: 'not_for_sale', SKILL_IS_FREE: 'not_for_sale',
   SELLER_REVOKED: 'seller_revoked', SELLER_DIFFERS: 'seller_mismatch', DATASET_UNAVAILABLE: 'seller_unavailable', PAY_NOBODY: 'seller_unavailable', HOSTED_NEEDS_PAYTO: 'seller_unavailable',
-  HOST_ENDED: 'seller_unavailable', HOST_NOT_READY: 'seller_unavailable', HOST_BROKEN: 'seller_unavailable', OWNER_STOPPED: 'seller_unavailable', SELLER_PROGRAM_TOO_OLD: 'seller_unavailable', HOSTED_NOT_HERE: 'kind_not_available',
+  HOST_ENDED: 'seller_unavailable', HOST_NOT_READY: 'seller_unavailable', HOST_BROKEN: 'seller_unavailable', OWNER_STOPPED: 'seller_unavailable', SELLER_PROGRAM_TOO_OLD: 'seller_unavailable', FORM_NOT_READ: 'invalid_request', HOSTED_NOT_HERE: 'kind_not_available',
   SELLER_DECLINED: 'seller_declined', PAY_DECLINED: 'seller_declined', ACCEPT_NEVER: 'seller_silent', SELLER_DIDNT_ANSWER: 'seller_silent', ORDER_EXPIRED: 'expired_unpaid', PAY_TOO_LATE: 'expired_unpaid', ORDER_CANCELLED: 'cancelled_elsewhere',
   SPEND_DENIED: 'gate_refused', RECIPIENT_UNRESOLVED: 'wrong_address', PAY_ADDRESS_MISMATCH: 'wrong_address', PAY_FEE_ADDRESS: 'wrong_address', PAY_UNKNOWN: 'payment_unknown', IDENTITY_REVOKED: 'identity_revoked',
   HIRE_DISK_FULL: 'files_dont_fit', DISK_FULL: 'files_dont_fit', ENOSPC: 'files_dont_fit', EDQUOT: 'files_dont_fit',
@@ -33,9 +33,12 @@ const REASON_OF = {
 };
 const NO_MONEY = /insufficient (?:funds|balance)|no spendable/i;
 
-/** The reason behind an answer of src/buy, or behind an error. Where Junction41 didn't take an order, `why` is what it said. */
-function reasonOf({ code: said, why, message, retryable } = {}) {
-  const code = said === 'HIRE_ORDER_NOT_TAKEN' && why ? why : said;
+/** The code of an answer of src/buy, or of an error. Where Junction41 didn't take an order, `why` is what it said. */
+const causeOf = ({ code, why } = {}) => (code === 'HIRE_ORDER_NOT_TAKEN' && why ? why : code);
+/** The reason behind it. */
+function reasonOf(said = {}) {
+  const { message, retryable } = said;
+  const code = causeOf(said);
   if (NO_MONEY.test(message ?? '')) return 'not_enough_money';
   if (code === 'SPEND_DENIED' && retryable && /Hourly global limit/.test(message ?? '')) return 'limit_of_the_hour';
   return Object.hasOwn(REASON_OF, String(code)) ? REASON_OF[code] : 'error';
@@ -46,4 +49,4 @@ const isOver = (state) => ENDS.includes(state);
 /** An answer of the door that isn't a purchase. `more` goes into its body: retryAfter in seconds, or `cause`. */
 const callError = (code, message, more = {}) => Object.assign(new Error(message), { status: CALL_CODES[code], code, more });
 
-module.exports = { DOOR: door.door, OPEN, ENDS, CALL_CODES, REASONS, EVENTS, reasonOf, isOver, callError };
+module.exports = { DOOR: door.door, OPEN, ENDS, CALL_CODES, REASONS, EVENTS, causeOf, reasonOf, isOver, callError };

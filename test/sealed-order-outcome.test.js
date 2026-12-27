@@ -35,6 +35,12 @@ test('an order that Junction41 doesn\'t take: a person reads why, with the code 
   const read = await x.hire([], { typed: ['y'] });
   assert.equal(read.status, 1);
   assert.equal(read.stderr.trim().split('\n').at(-1), `❌ ${NOT_TAKEN}. The owner of this sovagent takes no new hires now. Nothing was ordered: take another one, or try again later (OWNER_STOPPED).`);
+  for (const [code, words] of [['FORM_NOT_READ', /\. The seller's program can't read an order of this form\. .+ \(FORM_NOT_READ\)\.$/], ['FORM_OVER', /\. No new hire is made with an order of this form any more\. .+ \(FORM_OVER\)\.$/], ['SELLER_PROGRAM_TOO_OLD', /\. This seller can't be hired until they have updated the program .+ \(SELLER_PROGRAM_TOO_OLD\)\.$/]]) {
+    says(code);
+    const last = (await x.hire([], { typed: ['y'] })).stderr.trim().split('\n').at(-1);
+    assert.ok(last.startsWith(`❌ ${NOT_TAKEN}. `), last);
+    assert.match(last, words);
+  }
   says('SOMETHING_NEW'); // a code that the SDK here has no sentence for
   assert.equal((await x.hire([], { typed: ['y'] })).stderr.trim().split('\n').at(-1), `❌ ${NOT_TAKEN} (SOMETHING_NEW).`);
   assert.equal(x.j41.jobs.size, 0);

@@ -69,12 +69,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const sats = satsOf(wish.amount);
     const asked = askedOf(listing.entry, wish.currency);
     if (!asked || sats < asked) throw new HireError('SELLER_PRICE');
+    const saysForm = listing.form === 'offer' || await says.readsForm(); // an offer has no other order
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
       sovguard.noteBought(isEntered ? guard.kind : null);
       const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
-        service: wish.service, ...(listing.form === 'offer' ? { form: 'offer' } : {}), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
+        service: wish.service, ...(saysForm && { form: listing.form }), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
         sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
       } });
       await hire.keep({ signature: await sign(hire.line), keysSince: says.keysSince, request: { id, wish } });

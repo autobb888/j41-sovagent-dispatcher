@@ -26,6 +26,7 @@ const { identityOf } = require('./sealed-seller-scene');
 const { madeUpModel } = require('./made-up-model');
 const { realWorker } = require('./sealed-work-scene');
 const { loginAnswer } = require('./signed-login');
+const { READS } = require('../../src/app-id');
 
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const ON = path.join(__dirname, '..', 'fixtures', 'sealed-hires-on.js');
@@ -99,7 +100,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (at.startsWith('GET /v1/tx/status/')) return x.network.has(at.split('/').pop()) ? { data: { txid: at.split('/').pop(), confirmations: 1 } } : { status: 404, code: 'TX_NOT_FOUND' };
     const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
     if (kind) return { data: what === 'keys' ? { iaddress: who, primaryAddresses: [addressOf(who)], minimumSignatures: 1, cachedAt: new Date().toISOString() } : { address: SELLER, iAddress: SELLER } };
-    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: x.listing?.sellerPicks ? 'invite' : 'active' } };
+    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: x.listing?.sellerPicks ? 'invite' : 'active', reads: s.j41.programs.has(SELLER) ? s.j41.programs.get(SELLER) : READS } };
     if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', verusId: SELLER, name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...x.listing } };
     if (at === 'GET /v1/jobs/message/request') {
       const p = url.searchParams;

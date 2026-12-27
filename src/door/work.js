@@ -23,7 +23,7 @@ const { factsFor, listingIn, nameOnChain } = require('../order-facts');
 const { isLate } = require('../promised-work');
 const { fateOf } = require('../sealed-hires/junction41');
 const { runnerOf } = require('../hosting/who-runs');
-const { callError, reasonOf } = require('./codes');
+const { callError, causeOf, reasonOf } = require('./codes');
 const { bothRead, handsOn } = require('./hands');
 const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
 const { termsOf } = require('./terms');
@@ -121,7 +121,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
       // Nothing is ordered, and it isn't any more what somebody said yes to. The buyer's own node may be some seconds ahead of Junction41's, or behind it.
       if (reason === 'offer_changed') { move(p.id, { begun: false, judgedAt: 0, cause: code, rounds: (p.rounds ?? 0) + 1 }); return { again: Math.min(WALLET_AGAIN_MS * 2 ** (p.rounds ?? 0), OWNER_AGAIN_MS) }; }
       if (reason === 'not_enough_money') { move(p.id, { state: 'needs_owner', reason, cause: code }); return { again: OWNER_AGAIN_MS }; }
-      move(p.id, { state: 'refused', reason, cause: code, todo: null });
+      move(p.id, { state: 'refused', reason, cause: causeOf(out), todo: null });
       return {};
     }
     if (reason === 'seller_declined') { move(p.id, { ...at, cause: code }); return { again: SOON_MS }; } // it is over, and the hire says why

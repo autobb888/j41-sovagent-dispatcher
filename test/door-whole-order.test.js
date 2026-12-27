@@ -131,6 +131,18 @@ test('the same with a hire that Junction41 can\'t read, whose listing comes from
   assert.deepEqual([(await x.get(id)).state, x.j41.jobs.size], ['refused', 0]);
 });
 
+test('an order in a form that isn\'t taken: refused with what Junction41 said, sent once, and nothing is paid', async (t) => {
+  const x = await createDoorScene(t, { rules: [once] });
+  await x.open();
+  const orders = () => x.j41.seen.filter((s) => s.startsWith('POST /v1/jobs ')).length;
+  for (const [key, status, code, reason] of [['a', 409, 'FORM_NOT_READ', 'invalid_request'], ['b', 410, 'FORM_OVER', 'error'], ['c', 409, 'SELLER_PROGRAM_TOO_OLD', 'seller_unavailable']]) {
+    const before = orders();
+    x.j41.lie.answer = ({ path, stage }) => (path === '/v1/jobs' && stage === 'before' ? { status, code } : null);
+    const p = await x.goesTo((await x.does(POST, x.wish(key))).id, 'refused');
+    assert.deepEqual([p.reason, p.cause, p.spent, orders() - before, x.j41.jobs.size, x.broadcasts.length], [reason, code, '0.00000000', 1, 0, 0], JSON.stringify(p));
+  }
+});
+
 test('data: the order names the listing, and another listing asks the owner first', async (t) => {
   const x = await createDataScene(t);
   x.j41.reads = ['hire-1', 'steps-1'];

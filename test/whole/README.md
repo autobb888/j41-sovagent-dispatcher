@@ -24,6 +24,7 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `sealed-guard.test.js` | SovGuard goes away and comes back, refuses a pass, answers with an old answer; the day's share; broken files |
 | `sealed-killed.test.js` | Each program is killed once in the middle of a sealed hire; Junction41 changes its key |
 | `sealed-old-new.test.js` | The version before with this one, the MCP server, a buyer who comes back a day later, a lost folder |
+| `sealed-forms.test.js` | The two forms of a sealed order: with a dispatcher 2.42 as the seller and as the buyer (`J41_RIG_OLD242`), an order as evidence in a dispute, and the day on which the older form is over |
 | `places.js` | Where the words of a sealed hire must not be: the database, the logs, all requests, SovGuard, the homes. Every sealed run looks there at its end |
 | `no-room.test.js` | No room for the finished work: a full disk (`rig.diskIsFull(true)`), 50 files, a seller's or a hire's share of the sealed files |
 | `ordinary-more.test.js` | The limits of `--yes`, a program that dies while it pays, a message that SovGuard holds back, nobody pays or too late, a record that somebody else signed, ten starts, another address |
@@ -64,7 +65,7 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 |---|---|
 | `J41_TEST_BROWSER` | The program of a Chromium (`browser.js`). It opens no window and reaches nothing but the rig. `LD_LIBRARY_PATH`, if it needs libraries of its own |
 | `J41_RIG_WEBSITE` | A checkout of Junction41's website, with its packages. For packs, the seller's page is its page for that then; without it, a small one with the same rules. `bounty.test.js` is skipped without it |
-| `J41_RIG_OLD242` | For `bounty.test.js`: the folder of dispatcher 2.42.0 with its packages |
+| `J41_RIG_OLD242` | For `bounty.test.js` and `sealed-forms.test.js`: the folder of dispatcher 2.42.0 with its packages |
 | `J41_SHOTS` | A folder for pictures of what a buyer sees |
 
 With `createRig({ hasNames: true })` the parts of a run have https addresses, `https://amy.rig.test` for the dispatcher of amy: `names.js` leads there, with a certificate

@@ -17,6 +17,7 @@ const { createBuyerRoutes } = require('./sealed-j41-buyer');
 const { createShownRoutes } = require('./sealed-j41-shown');
 const { createSteps } = require('./sealed-j41-steps');
 const work = require('./promised-work');
+const { READS } = require('../../src/app-id');
 
 const FRAME_MAX = 32_768;
 /** Junction41's own address, for its fee. */
@@ -39,6 +40,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const seen = []; // everything that a request held, for the search for markers
   const lie = {};
   const minutes = new Map();
+  const programs = new Map(); // what a seller's program reads, where it is another than this one; null: it never said
+  const readsOf = (who) => (programs.has(who) ? programs.get(who) : READS);
   const at = () => new Date(now()).toISOString();
 
   const within = (key, max) => {
@@ -121,10 +124,13 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       const data = mine.filter((j) => !wanted.length || wanted.includes(j.status)).slice(offset, offset + limit).map((j) => view(j, false, who));
       return [200, { data, meta: { asBuyer: count('buyer'), asSeller: count('seller') } }];
     }
+    const [, agent] = /^\/v1\/agents\/(i\w+)$/.exec(p) ?? [];
+    if (method === 'GET' && agent) return [200, { data: { id: agent, ...(readsOf(agent) && { reads: readsOf(agent) }) } }];
     if (method === 'POST' && p === '/v1/jobs') { // a hire: the same line again is the same job (its other checks aren't this stand-in's)
       const { line, signature, v, ...order } = body;
       const ref = jobRef(line);
       const before = [...jobs.values()].find((j) => j.ref === ref);
+      if (!before && line.startsWith('J41-JOB|v:3|') && !readsOf(parseHireLine(line).to)?.includes('hire-1')) throw new No(409, 'FORM_NOT_READ');
       const job = before ?? api.addJob({ ref, buyer: who, seller: parseHireLine(line).to, order, text: line, signature });
       return [before ? 200 : 201, { data: { ...view(job, true, who), ...(before ? { existing: true } : {}) } }];
     }
@@ -319,6 +325,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     hits,
     seen,
     lie,
+    programs,
     bindings: steps.bindings,
     attestations: steps.attestations,
     identities: steps.identities,

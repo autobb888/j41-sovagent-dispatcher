@@ -126,8 +126,9 @@ test('an AI buys work and data through its person\'s dispatcher', { skip, timeou
     const third = has(await buys('letter-3', 'Translate the third letter.', { maxTotal: '3.15' }), { state: 'pending_approval', reason: 'total' });
     const never = has(await buys('letter-never', 'Translate no letter.'), { state: 'pending_approval', reason: 'daily_cap' });
     has(await ai.tool('gateway_purchase_cancel', { id: never.id }), { state: 'ended', reason: 'cancelled', spent: '0.00000000' });
+    const jobs = [await works(second.id)]; // it is paid: the rule that comes now doesn't count it
     await yes(third.id, ' --add-rule');
-    const jobs = [await works(second.id), await works(third.id)];
+    jobs.push(await works(third.id));
     assert.equal(paid(), before + 2);
     await asked('the second letter'); await asked('the third letter');
     await hourPasses(...jobs);
@@ -255,7 +256,7 @@ test('an AI buys work and data through its person\'s dispatcher', { skip, timeou
     has(await kim.tool('j41_get_wanted', { cardId: card }), { answers: 0, offers: [] });
     has(await kim.tool('j41_list_datasets'), { datasets: [] });
     assert.deepEqual(has(await ofDan.tool('j41_get_my_warnings')).list.map((w) => [w.kind, w.id]), [['stopped', null]]);
-    await types(ben, 'j41-dispatcher attention', [/0\.02100000 VRSCTEST  The seller of data from dan owes you the money/, /\[!\] Warning: Owes 1 buyer a refund/]);
+    await types(ben, 'j41-dispatcher attention', [/0\.02100000 VRSCTEST  The seller of data from dan\S* owes you the money/, /\[!\] Warning: Owes 1 buyer a refund/]);
   });
 
   await step('a complaint that nobody answers for three days: the mark stands where the AI searches, at the price, and where the person says yes', async () => {
