@@ -43,17 +43,19 @@ function cardOf(options, readFile) {
   return read.card;
 }
 
-const columnsOf = (card) => card.columns.map((c) => `${untrusted(c.name, WANTED.columnName)} (${c.type})`).join(', ');
-const placeOf = (card) => (card.placeHidden ? `${card.country}, and a place that is hidden` : [card.country, untrusted(card.place, WANTED.place)].filter(Boolean).join(', '));
+/** A number or one word of Junction41, which can be anything by the time it is here. */
+const plain = (v) => untrusted(v, 40);
+const columnsOf = (card) => card.columns.map((c) => `${untrusted(c.name, WANTED.columnName)} (${plain(c.type)})`).join(', ');
+const placeOf = (card) => (card.placeHidden ? `${plain(card.country)}, and a place that is hidden` : [plain(card.country), untrusted(card.place, WANTED.place)].filter(Boolean).join(', '));
 /** What a card asks for. */
 const cardLines = (card, coin) => [
   `  Where:    ${placeOf(card)}`,
   `  Columns:  ${columnsOf(card)}`,
-  `  Rows:     ${card.rows}${card.freshDays === null ? '' : `, no older than ${card.freshDays} days`}`,
+  `  Rows:     ${plain(card.rows)}${card.freshDays === null ? '' : `, no older than ${plain(card.freshDays)} days`}`,
   `  Pays:     up to ${untrusted(card.maxPrice, 40)} ${untrusted(card.currency ?? coin, 20)} for one row`,
 ];
-const asking = (card) => `${card.asked} ${card.asked === 1 ? 'asks' : 'ask'}${card.askedBought ? `, ${card.askedBought} of them bought here before` : ''}, ${card.answers} ${card.answers === 1 ? 'answer' : 'answers'}`;
-const headOf = (card) => `${untrusted(card.id, 60)}  "${untrusted(card.topic, WANTED.topic)}"  ${asking(card)}${card.state === 'open' ? `, until ${untrusted(card.endsOn, 10)}` : `, ${card.state}`}`;
+const asking = (card) => `${plain(card.asked)} ${card.asked === 1 ? 'asks' : 'ask'}${card.askedBought ? `, ${plain(card.askedBought)} of them bought here before` : ''}, ${plain(card.answers)} ${card.answers === 1 ? 'answer' : 'answers'}`;
+const headOf = (card) => `${untrusted(card.id, 60)}  "${untrusted(card.topic, WANTED.topic)}"  ${asking(card)}${card.state === 'open' ? `, until ${untrusted(card.endsOn, 10)}` : `, ${plain(card.state)}`}`;
 
 /** One card with its answers. */
 function pageLines(card, coin) {
@@ -62,7 +64,7 @@ function pageLines(card, coin) {
   for (const { fit, dataset: d } of card.offers) {
     const not = [
       ...(fit.missing.length ? [`without ${fit.missing.map((n) => untrusted(n, WANTED.columnName)).join(', ')}`] : []),
-      ...(fit.price === 'fits' ? [] : [`price: ${fit.price}`]), ...(fit.age === 'fits' ? [] : [`age: ${fit.age}`]), ...(fit.rows === 'fits' ? [] : ['fewer rows']),
+      ...(fit.price === 'fits' ? [] : [`price: ${plain(fit.price)}`]), ...(fit.age === 'fits' ? [] : [`age: ${plain(fit.age)}`]), ...(fit.rows === 'fits' ? [] : ['fewer rows']),
     ];
     const price = d.pricing ? `${untrusted(d.pricing.amount, 40)} ${untrusted(d.pricing.currency, 40)} for a row` : d.wholePrice ? `${untrusted(d.wholePrice.amount, 40)} ${untrusted(d.wholePrice.currency, 40)} for all of it` : 'no price';
     lines.push(

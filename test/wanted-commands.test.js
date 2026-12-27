@@ -48,6 +48,20 @@ test('what somebody else wrote is printed as text, and the answers say where the
   assert.match((await run('mine')).text, /You: ask/);
 });
 
+test('no field of a card or an answer can move the cursor, whatever Junction41 sends in it', async () => {
+  const hurt = (v) => (Array.isArray(v) ? v.map(hurt) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, one]) => [k, hurt(one)])) : ['string', 'number'].includes(typeof v) ? `${v}\u001b[2J\u0007` : v);
+  for (const page of [hurt({ ...PAGE, placeHidden: false }), hurt({ ...PAGE, placeHidden: true, state: 'gone' }), hurt({ ...PAGE, offers: [{ ...PAGE.offers[0], fit: { ...PAGE.offers[0].fit, age: 'older', rows: 'fewer' } }] })]) {
+    for (const action of ['show', 'list']) {
+      const said = [];
+      const client = { getWanted: async () => page, listWanted: async () => ({ data: [page] }) };
+      await runWanted({ action, words: ['card-1'], options: {}, client, coin: 'VRSCTEST', say: (l) => said.push(l), readFile: () => '', confirm: async () => true });
+      const text = said.join('\n');
+      assert.match(text, /500/);
+      assert.doesNotMatch(text, /[\u001b\u0007]/);
+    }
+  }
+});
+
 test('each other action is one call', async () => {
   assert.deepEqual((await run('me-too', ['card-1'])).got, [['meTooWanted', 'card-1']]);
   assert.deepEqual((await run('leave', ['card-1'])).got, [['leaveWanted', 'card-1']]);
