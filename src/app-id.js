@@ -10,7 +10,8 @@ const { version } = require('../package.json');
  * then gives it orders in that form. So every client that is signed in as a sovagent says the same.
  *   hire-1    the whole order, J41-HIRE
  *   steps-1   more time and money, the answer to a dispute, and the yes to each, with a text of their own
+ *   offers-1  what a seller sells, one value for each listing on their identity (listing.offer). Junction41 gives all of it only to a program that says this
  */
-const READS = Object.freeze(['hire-1', 'steps-1']);
+const READS = Object.freeze(['hire-1', 'steps-1', 'offers-1']);
 
 module.exports = { APP: Object.freeze({ name: 'dispatcher', version }), READS };

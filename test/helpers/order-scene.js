@@ -29,7 +29,7 @@ async function readableIn(x, { isOldSeller = false } = {}) {
   await agent.authenticate();
   if (!isOldSeller) { // their dispatcher asks for its work
     await agent.client.getMyJobs({ role: 'seller' });
-    assert.deepEqual(j.reads, ['hire-1', 'steps-1']);
+    assert.deepEqual(j.reads, ['hire-1', 'steps-1', 'offers-1']);
   }
   return { j, agent };
 }
