@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const path = require('node:path');
+const signing = require('@junction41/sovagent-sdk/dist/signing/identity-signed.js');
 const { buildDataOpenMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { createOrchardDoor, identityKeysVia } = require('../src/dataset-door');
 const { startWebhookServer, setOrchardDoor } = require('../src/webhook-server');
@@ -81,4 +82,14 @@ test('keys that were looked up more than ten minutes ago open nothing', async (t
   assert.equal(typeof (await (await doorWith(t, at(590))).open(openAs(NAME, 'one', 'job-1'))).token, 'string');
   assert.deepEqual(await (await doorWith(t, at(610))).open(openAs(NAME, 'one', 'job-1')), { status: 403, error: 'DATA_OPEN_SIGNER' });
   assert.deepEqual(await (await doorWith(t, keys(['one'], undefined))).open(openAs(NAME, 'one', 'job-1')), { status: 403, error: 'DATA_OPEN_SIGNER' }, 'nobody says how many keys it asks for');
+});
+
+test('after the day on which older signatures end, the whole VerusID and a buyer with one key open as before', async (t) => {
+  const day = signing.OLD_SIGNATURES_UNTIL;
+  t.after(() => { signing.OLD_SIGNATURES_UNTIL = day; });
+  signing.OLD_SIGNATURES_UNTIL = now() - 60;
+  const two = await doorWith(t, keys(['one', 'two'], 2));
+  for (const by of ['node', 'phone']) assert.equal(typeof (await two.open(whole(['one', 'two'], by))).token, 'string', by);
+  const one = await doorWith(t, keys(['one'], 1));
+  assert.equal(typeof (await one.open(openAs(NAME, 'one', 'job-1'))).token, 'string');
 });
