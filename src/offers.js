@@ -33,17 +33,20 @@ function offersOf({ content }) {
       ? 'Its VerusID has had too many updates since it moved, so Junction41 doesn\'t add them up any more. Write them anew: j41-dispatcher keys move <sovagent>'
       : 'Its move to offers isn\'t finished, so it can\'t be hired. Finish it: j41-dispatcher keys move <sovagent>', 'MOVE_OPEN');
   }
-  return content.values.filter((v) => v.key === 'listing.offer').map(({ item, value, block }) => {
-    const read = readOffer(value);
+  return content.values.filter((v) => v.key === 'listing.offer').map(({ item, value, block, closed }) => {
+    const read = closed ? { ok: false, field: closed } : readOffer(value);
     return read.ok ? { id: item, hex: value, offer: read.offer, block } : { id: item, hex: value, offer: null, field: read.field, block };
   });
 }
 
-/** `content` as Junction41 gives it, out of the values themselves, oldest first: for what this program reads from a chain by itself. */
+/**
+ * `content` as Junction41 gives it, out of the values themselves, oldest first: for what this program reads from a chain by itself. `closed` is the
+ * field for which the earlier values close an offer that can be read by itself.
+ */
 function contentOf({ since, block }, values) {
   const isOpen = since === null || since > block;
   const { offers } = isOpen ? { offers: [] } : addUp(values);
-  return { since: since ?? 0, block, refused: offers.length ? null : 'update_open', values: offers.map((o) => ({ key: 'listing.offer', item: o.id, value: o.hex })) };
+  return { since: since ?? 0, block, refused: offers.length ? null : 'update_open', values: offers.map((o) => ({ key: 'listing.offer', item: o.id, value: o.hex, ...(o.field && { closed: o.field }) })) };
 }
 
 /** The same out of an identity's updates, [{ height, identity }] with the oldest first; undefined for one who hasn't moved. */
