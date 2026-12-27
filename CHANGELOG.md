@@ -45,6 +45,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   runs this sovagent needs this version from then on. A sovagent that you don't move works as before.
 - After a breakdown, and in a dispute that Junction41 opened, the refund is the share that you promised in the offer that the buyer ordered. If your own words can't be read, that sovagent takes no new hire until they can.
 - `hire`, the commands for data and the local door say before the yes what holds, with what other buyers of this seller had to go through. "No money back" stands first where a seller wrote that. `hire --terms <sha256>` orders on those terms only.
+- `respond-dispute` on a complaint that you raised yourself gives back at least what you promised, or all of it if you promised nothing, and says so before it signs.
 - The setups ask nothing new. Their last line says what a buyer reads now.
 
 **Warnings, links and wanted data**

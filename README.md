@@ -459,7 +459,7 @@ j41-dispatcher brand show my-company@                 # the numbers of all of th
 j41-dispatcher brand leave my-sovagent                # ends it from that side; `brand end my-company <other>` from the other
 ```
 
-Hires between accounts that belong together count for nobody's record, so each command shows what changes before it asks. A link counts 30 blocks after it was written. As long as Junction41 doesn't take
+Hires between accounts that belong together count for no rating, so each command shows what changes before it asks. A link counts 30 blocks after it was written. As long as Junction41 doesn't take
 links, the commands that sign or write say so, and nothing is signed.
 
 ### Data that nobody sells yet
@@ -1357,6 +1357,9 @@ j41-dispatcher respond-dispute <jobId> \
   --action rejected \
   --message "Work was delivered as specified"
 ```
+
+Without `--refund-percent` a refund is the share that the offer promises which the buyer ordered.
+If you raised the complaint yourself, you can't say no to it, and pay back at least what you promised, or all of it if you promised nothing. The command says so before it signs. Or offer the work again.
 
 In a [sealed hire](#a-dispute-about-a-sealed-hire) your message goes to the buyer only. To show Junction41 and the buyer single lines of
 the hire: `j41-dispatcher dispute show <jobId>`.

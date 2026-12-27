@@ -23760,7 +23760,7 @@ const BRAND_USAGE = 'brand show <brand> | brand links <sovagent> | brand offer <
 program
   .command('brand <action> <who> [other]')
   .description(`Accounts of one owner that belong together — ${BRAND_USAGE}. The main account offers the link, and the other one signs by writing it on its VerusID. `
-    + 'Hires between the two count for nobody then, so what changes is shown first, and you are asked. `show` has the numbers of a brand')
+    + 'Hires between the two count for no rating then, so what changes is shown first, and you are asked. `show` has the numbers of a brand')
   .option('--all', 'end: every link')
   .option('--yes', 'don\'t ask')
   .action(async (action, who, other, options) => {

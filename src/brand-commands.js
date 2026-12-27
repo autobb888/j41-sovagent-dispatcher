@@ -1,7 +1,7 @@
 'use strict';
 /**
  * `j41-dispatcher brand`: accounts of one owner that belong together. The main account signs that another one belongs to it, and that one says yes
- * by writing the signature on its own VerusID. Hires between the two count for nobody from then on, so each side reads first what that changes.
+ * by writing the signature on its own VerusID. Hires between the two count for no rating from then on, so each side reads first what that changes.
  * Junction41 only carries the offer: the member checks the signature here, with the keys of the main account, before anything is written.
  */
 const { BRAND_LINK_LASTS, BRAND_LINK_NONE, buildBrandLinkText, readBrandLink, writeBrandEnded } = require('@junction41/sovagent-sdk/dist/brands/index.js');
