@@ -41,7 +41,7 @@ const {
   ntpBlock,
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
-const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, budgetMessage } = require('./extension-grant.js');
+const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, isPaidDue, budgetMessage } = require('./extension-grant.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
@@ -54,7 +54,7 @@ const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
-const { createPaymentLook, isPaymentHold } = require('./work-payment-check');
+const { createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
 
 async function deliverDatasetNotice(state, agent, agentInfo, job) {
   const full = await agent.client.getJob(job.id);
@@ -184,7 +184,7 @@ const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, removeLeftKeys } = require('./keys-migrate.js');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, isRentalExtensionApplied, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -387,6 +387,7 @@ function rentalLeaseHooks(state) {
       for (const ext of list) {
         if (!ext || !ext.id || ext.status !== 'paid' || isReworkExtension(ext)) continue;
         const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin });
+        if (grant && !lease.appliedExtensions?.includes(String(ext.id)) && !(await extraTimeMayBegin(state, agentInfo, session.client, lease.jobId, ext))) throw new Error('the payment for more time can\'t be seen yet');
         if (grant) out.push({ extensionId: ext.id, ms: grant.ms });
       }
       return out;
@@ -12111,6 +12112,7 @@ async function resumeReworkFromHold(state, jobId, depsIn = {}, ctx = {}) {
     if (job) console.log(`[Payment] Job ${jobId.substring(0, 8)} rework hold kept — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
     return false;
   }
+  if (!(await reworkMayBegin(state, ctx.agentInfo || state.agents.find((a) => a.id === e.agentId), job))) return false;
   delete e.reworkHold;
   state._reworkHireWait?.delete(jobId); // follow-up 7: a later wait is a new state, logged again
   return (deps.resumeJobFromPaymentHold || resumeJobFromPaymentHold)(state, jobId, deps);
@@ -12210,6 +12212,7 @@ async function startPaidRework(state, agentInfo, jobId, data, depsIn = {}, ctx =
     console.log(`[Webhook] Rework paid signal for job ${jobId.substring(0, 8)} ignored — job is ${job.status}${reworkAwaitingPayment(job) ? ', rework invoice still open' : ''}`);
     return { started: false, stale: true };
   }
+  if (state.active.get(jobId)?.kind !== 'gpu-rental' && !(await reworkMayBegin(state, agentInfo, job))) return { started: false, isHeld: true }; // the poll asks again
   if (rq.has(state.reactivationQueue, jobId)) {
     const held = state.reactivationQueue.find((x) => x && x.job && x.job.id === jobId && x.reworkHold);
     if (held) return { resumed: !!(await resumeReworkFromHold(state, jobId, deps, { agentInfo, job })) };
@@ -12408,11 +12411,11 @@ function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
 const termsFor = (state, agentId, jobId, job = null) => termsOfHire({ dir: DISPATCHER_DIR, jobId, job, policy: state.disputePolicy?.get(agentId) || null, markup: state.agentMarkup?.get(agentId) });
 
 /** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. `refundPercent`: where the hire never began, or its share is known already. */
-function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {} } = {}) {
+function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {}, key = job && job.id } = {}) {
   const jobId = job && job.id;
   if (!jobId) return false;
   if (isSale({ id: agentId }, job)) return true; // an order of data goes on from its own file, and its refund is that of its job
-  if (loadRefundedJobs().has(jobId)) return true;
+  if (loadRefundedJobs().has(key)) return true;
   const refundPercent = asked ?? termsFor(state, agentId, jobId, job).refundPercent;
   if (refundPercent === 0) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its terms give nothing back, so no refund is filed`);
@@ -12422,7 +12425,7 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
   if (!record) return false;
   Object.assign(record, more);
   let added = false;
-  if (!updatePendingRefunds((m) => { if (!m[jobId]) { m[jobId] = record; added = true; } })) return false;
+  if (!updatePendingRefunds((m) => { if (!m[key]) { m[key] = record; added = true; } })) return false;
   if (added) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its refund waits for you: j41-dispatcher refunds list`);
     state.emitEvent?.(record.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval', {
@@ -13172,6 +13175,11 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
         continue;
       }
 
+      if (job.status === 'rework' && !(await reworkMayBegin(state, agentInfo, job, (await getSession(state, agentInfo)).client))) {
+        summary.skipped++; // no worker for a rework whose payment can't be seen
+        continue;
+      }
+
       // Give up loudly on a job we cannot make progress on, rather than respawning
       // a container for it every poll cycle forever.
       // One that moved on since isn't stuck: the rework after a dispute of days gets its workers too.
@@ -13821,7 +13829,7 @@ async function tellBuyerRefunded(state, agent, key, entry, txid) {
       console.log(`  [refund] ⚠️  Could not announce the contract refund: ${e.message}`);
     }
   }
-  const jobId = stranded ? entry.strandedJobId : key;
+  const jobId = stranded ? entry.strandedJobId : entry.part?.jobId ?? key;
   if (!jobId) return;
   try {
     const job = await agent.client.getJob(jobId).catch(() => null);
@@ -13831,6 +13839,7 @@ async function tellBuyerRefunded(state, agent, key, entry, txid) {
     }
     await agent.client.sendChatMessage(jobId, stranded
       ? strandedRefundChatText(entry, txid, NATIVE_COIN)
+      : entry.part ? `You get back what you paid for ${wordsOf(entry.part)}: ${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN}. TX: ${txid}`
       : `System failure — ${entry.refundPercent}% refund issued. TX: ${txid}`);
   } catch (e) {
     console.log(`  [refund] ⚠️  Could not notify buyer: ${e.message}`);
@@ -15366,6 +15375,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     // A stranded entry's id is `stranded:<legId>`: the 10-character column cannot
     // tell two apart, so print the whole id (it is what approve/reject take).
     if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : e.strandedOrder ? `order ${e.strandedOrder}` : orderOfLeg(e.legId) ? `payment ${untrusted(e.strandedTxid, 64)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
+    if (e.part) console.log(`  id: ${e.jobId}   (${wordsOf(e.part)} of job ${untrusted(e.part.jobId, 40)})`);
     if (e.held) printRefundHold(e.jobId, e.held.reason, '  ');
     if (e.addressChecks) {
       for (const [check, result] of Object.entries(e.addressChecks)) {
@@ -16579,10 +16589,10 @@ function hireChecksOf(state) {
 function paymentLookOf(state) {
   state.paymentLook ??= createPaymentLook({
     dir: DISPATCHER_DIR, chain: () => chainSourceOf(state), records: (agentInfo) => paidRecordsOf(state, agentInfo),
-    refundOf: (jobId) => {
-      const refund = loadPendingRefunds()[jobId];
+    refundOf: (key) => {
+      const refund = loadPendingRefunds()[key];
       if (refund?.isForPayment) return refund.status === 'rejected' ? 'rejected' : 'waits';
-      return loadRefundedJobs().has(jobId) ? 'waits' : null;
+      return loadRefundedJobs().has(key) ? 'waits' : null;
     },
   });
   return state.paymentLook;
@@ -16601,14 +16611,14 @@ function orderedBy(job) {
 
 /**
  * The owner's word for a hire that is held because of its payment: `start`, it begins without it, or `refund`, its refund goes into
- * `refunds list` and nothing begins while it stands there.
+ * `refunds list` and nothing begins while it stands there. Where only a rework or extra time is held, it is for that, and the refund for what that cost.
  */
 async function settleHeldPayment(state, jobId, way) {
   const readable = state.heldHires?.get(jobId);
   const held = isPaymentHold(readable) ? readable : state.sealedHires?.list().find((h) => h.jobId === jobId && isPaymentHold(h));
   if (!held) return { error: `Job ${untrusted(jobId, 80)} isn't held because of its payment. What waits for you: j41-dispatcher attention` };
   if (way === 'start') {
-    if (!paymentLookOf(state).allow(jobId)) return { error: `This hire is for data, and data can't be taken back, so it isn't handed over before its payment can be seen. To give the money back: j41-dispatcher ctl held-refund --job ${jobId}` };
+    if (!paymentLookOf(state).allow(jobId, held.part)) return { error: `This hire is for data, and data can't be taken back, so it isn't handed over before its payment can be seen. To give the money back: j41-dispatcher ctl held-refund --job ${jobId}` };
     clearHeldHire(state, jobId);
     return { ok: true, jobId, way };
   }
@@ -16619,9 +16629,12 @@ async function settleHeldPayment(state, jobId, way) {
     const { buyer, price } = orderedBy(job);
     paid = { amount: price, currency: job.currency, who: buyer, to: job.buyerPayAddress || job.buyer?.payAddress || buyer };
   }
+  const { part } = held;
   const isFiled = fileHireForRefund(state, {
-    job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(paid.amount), buyerPayAddress: paid.to, buyerVerusId: paid.who, currency: paid.currency },
-  }, 'nothing was begun for this hire, because its payment couldn\'t be seen', { abandoned: true, refundPercent: 100, more: { isForPayment: true } });
+    job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(part ? part.price : paid.amount), buyerPayAddress: paid.to ?? (part && paid.who), buyerVerusId: paid.who, currency: paid.currency },
+  }, `${part ? `${wordsOf(part)} of this hire wasn't begun` : 'nothing was begun for this hire'}, because its payment couldn't be seen`, {
+    abandoned: true, refundPercent: 100, more: { isForPayment: true, ...(part && { part: { ...part, jobId } }) }, ...(part && { key: refundKeyOf(part) }),
+  });
   if (!isFiled) return { error: `The refund of ${jobId} couldn't be written down. Nothing was changed.` };
   clearHeldHire(state, jobId);
   return { ok: true, jobId, way };
@@ -16796,6 +16809,66 @@ async function heldAtStart(state, job, agentInfo, { isData = isDatasetJob(job) }
   if (check.isQuiet) return { skipped: check.code };
   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job, paid: true, stage: 'start' });
   return { skipped: check.code };
+}
+
+/**
+ * May what was paid on top of this hire begin (`part`, partOf)? Its payment is looked at as that of the hire was. If it can't be seen, the hire goes on, and
+ * only this is held, which says why. The next poll asks again.
+ */
+async function onTopMayBegin(state, agentInfo, job, part) {
+  const check = await paymentLookOf(state).atStart(agentInfo, job, { buyer: orderedBy(job).buyer, part });
+  const held = state.heldHires?.get(job.id);
+  const isIts = held?.part?.id === part.id;
+  if (isIts && (check.ok || check.isQuiet)) clearHeldHire(state, job.id);
+  // One at a time stands there: the next one is said when the first is settled.
+  if (!check.ok && !check.isQuiet && (!held || isIts)) noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job: { ...job, amount: part.price }, paid: true, stage: 'start' });
+  return check.ok;
+}
+
+/** A rework that costs something, once Junction41 calls it paid. One that is free begins at once. */
+async function reworkMayBegin(state, agentInfo, job, client = null) {
+  const price = reworkCostOf(job);
+  if (!(price > 0)) return true;
+  try {
+    client ??= (await getAgentSession(state, agentInfo)).client;
+    const [row = null] = (await client.getExtensions(job.id)).filter(isReworkExtension).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return await onTopMayBegin(state, agentInfo, job, partOf('rework', row, { price, no: reworkCyclesFor(job.id) }));
+  } catch (e) {
+    console.warn(`[Payment] ${job.id}: whether its rework is paid couldn't be looked up (${untrusted(e.message, 160)}). It is asked again with the next poll.`);
+    return false;
+  }
+}
+
+/** Extra time that Junction41 calls paid. `ext`: its line in the list of extensions, or only its id: then the list is read. */
+async function extraTimeMayBegin(state, agentInfo, client, jobId, ext) {
+  try {
+    client ??= (await getAgentSession(state, agentInfo)).client;
+    const row = ext.status ? ext : (await client.getExtensions(jobId)).find((e) => e.id === ext.id);
+    if (row?.status !== 'paid') return false;
+    const job = await client.getJob(jobId);
+    return !['completed', 'cancelled', 'resolved', 'resolved_rejected'].includes(job.status) && await onTopMayBegin(state, agentInfo, job, partOf('more', row));
+  } catch (e) {
+    console.warn(`[Payment] ${jobId}: whether its extra time is paid couldn't be looked up (${untrusted(e.message, 160)}). It is asked again with the next poll.`);
+    return false;
+  }
+}
+
+/** For a worker that starts now: which extra time has a payment that nobody here has seen, and what the job's amount is without it. Its share comes with the poll once it is seen. */
+async function unseenExtraTime(state, job, agentInfo) {
+  const none = { ids: new Set() };
+  if (!(Number(job.amount) > Number(orderedBy(job).price))) return none;
+  try {
+    const { client } = await getAgentSession(state, agentInfo);
+    if (typeof client.getExtensions !== 'function') return none;
+    const unseen = [];
+    for (const ext of await client.getExtensions(job.id)) if (ext.status === 'paid' && !isReworkExtension(ext) && !(await extraTimeMayBegin(state, agentInfo, client, job.id, ext))) unseen.push(ext);
+    if (!unseen.length) return none;
+    const amount = Number((await client.getJob(job.id)).amount) - unseen.reduce((sum, e) => sum + Number(e.amount), 0);
+    return { ids: new Set(unseen.map((e) => String(e.id))), amount: Math.min(Number(job.amount), Number(amount.toFixed(8))) };
+  } catch (e) {
+    console.warn(`[Payment] ${job.id}: what was paid beside its price couldn't be looked up (${untrusted(e.message, 160)}), so no worker starts for it yet`);
+    return { skipped: 'EXTENSIONS_UNREAD' };
+  }
 }
 
 /**
@@ -17237,6 +17310,7 @@ async function pollForJobs(state) {
         // Task 4b item 10: nor while its hire payment is dead / late / missing (re-checked here
         // every poll; _lastSentStatus stays unset so the next pass decides again).
         if (reworkWaitsOnHire(state, jobId, currentJob, 'poll')) continue;
+        if (activeInfo.kind !== 'gpu-rental' && !(await reworkMayBegin(state, activeInfo.agentInfo, currentJob, agentSession.client))) continue;
         // Fix round 2 (#5): the worker's onReworkRequested gets the cost here too.
         if (sendToJobAgent(activeInfo, { type: 'dispute.rework_accepted', data: { jobId, reworkCost: reworkCostOf(currentJob) } })) {
           state._lastSentStatus.set(jobId, currentJob.status);
@@ -17347,15 +17421,18 @@ async function pollForJobs(state) {
         if (!ext || !ext.id) continue;
         // WS5 fix round 1 (I6): a rework invoice is never a token or lease grant.
         if (isReworkExtension(ext)) continue;
+        if (ext.status !== 'paid' && state.heldHires?.get(jobId)?.part?.id === ext.id) clearHeldHire(state, jobId); // Junction41 took it back
         if (ext.status === 'unpaid' || ext.status === 'closed') {
           await reverseExtensionGrant(state, jobId, ext.id);
         } else if (activeInfo.kind !== 'gpu-rental') {
+          if (ext.status === 'paid' && isPaidDue(activeInfo, String(ext.id)) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
           const brings = extensionGrantFromList(activeInfo, ext);
           if (brings) sendToJobAgent(activeInfo, budgetMessage('budget_increased', brings, ext.id));
         }
       }
       if (activeInfo.kind === 'gpu-rental') {
         for (const ext of (extensions || []).filter((e) => e && e.status === 'paid' && !isReworkExtension(e))) {
+          if (!isRentalExtensionApplied({ state, jobId, extensionId: ext.id }) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
           const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount });
           if (r.extended && r.changed) {
             console.log(`[Extension] Rental lease extended by ${r.minutes} min (poll) — job ${jobId.substring(0, 8)}, expires ${new Date(r.expiresAt).toISOString()}`);
@@ -18458,6 +18535,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         }
         break;
       }
+      if (!(await reworkMayBegin(state, agentInfo, acceptedJob))) break; // the poll asks again
       // See dispute.resolved above — this one silently never reached a Docker
       // worker, so webhook-mode rework never ran at all.
       if (sendToJobAgent(reworkJob, { type: 'dispute.rework_accepted', data })) {
@@ -18792,6 +18870,9 @@ async function handleWebhookEvent(state, agentId, payload) {
         await startPaidRework(state, agentInfo, jobId, data);
         break;
       }
+      // Junction41 says that it is paid. It counts once its payment is seen here, and until then the poll asks again.
+      if (paidJob && data?.extensionId && (paidJob.kind === 'gpu-rental' ? !isRentalExtensionApplied({ state, jobId, extensionId: data.extensionId }) : isPaidDue(paidJob, String(data.extensionId)))
+        && !(await extraTimeMayBegin(state, paidJob.agentInfo, null, jobId, { id: data.extensionId }))) break;
       // D8: the money landed — release the tokens held at approval for this extension.
       // One that isn't held (the buyer asked, and its approval went to them) comes with the next poll.
       const brings = paidJob ? extensionGrantOnPaid(paidJob, data) : 0;
@@ -21006,19 +21087,22 @@ async function respawnAfterCrash(state, active, job, agentInfo, stop) {
 async function spawnJobWorker(state, job, agentInfo, claim = () => true) {
   const held = await heldAtStart(state, job, agentInfo);
   if (held) return held;
+  const unseen = await unseenExtraTime(state, job, agentInfo);
+  if (unseen.skipped) return unseen;
   if (!claim()) return;
+  if (unseen.ids.size) job = { ...job, amount: unseen.amount };
   if (RUNTIME === 'docker') {
     await startJobContainer(state, job, agentInfo);
   } else {
     await startJobLocal(state, job, agentInfo);
   }
-  await recordPaidAtSpawn(state, job, agentInfo);
+  await recordPaidAtSpawn(state, job, agentInfo, unseen.ids);
 }
 
 // Fix round 1 (M2): record on the new worker record the extensions its budget includes, so a
 // reversal with no record of its own takes back only those (extensionReverseGrant). Until it is
 // set, a reversal takes back nothing it did not grant itself.
-async function recordPaidAtSpawn(state, job, agentInfo) {
+async function recordPaidAtSpawn(state, job, agentInfo, unseen) {
   const active = state.active.get(job.id);
   if (!active || active.job !== job) return; // not placed (boot failed), or not this spawn
   let client = null;
@@ -21026,7 +21110,7 @@ async function recordPaidAtSpawn(state, job, agentInfo) {
     console.warn(`[Extension] ${job.id.substring(0, 8)}: paid extensions not recorded at spawn (${e.message})`);
     return;
   }
-  active.paidAtSpawn = await paidExtensionsAtSpawn(client, job);
+  active.paidAtSpawn = await paidExtensionsAtSpawn(client, job, unseen);
 }
 
 // Takes back the rentals that a restart left without a record. The boot does it, and (round 5, R3b) so
@@ -21126,6 +21210,7 @@ async function startRentalJobWired(state, job, agentInfo) {
     ackPostpayVastRisk: !!(agentCfg && agentCfg.rentalAckPostpayVastRisk),
     jobTimeoutMin: periodMin,
     periodPrice: listedPrice,
+    isSeen: (ext) => extraTimeMayBegin(state, agentInfo, agent.client, job.id, ext),
     now: Date.now(),
   };
   try {
@@ -24064,7 +24149,7 @@ program
       const led = loadPendingRefunds();
       if (!led[jobId]) {
         // A stranded payment has an id of its own. The list shows its job beside it, so that names it too.
-        const matches = Object.keys(led).filter(k => k.startsWith(jobId) || String(led[k].strandedJobId || '').startsWith(jobId));
+        const matches = Object.keys(led).filter(k => k.startsWith(jobId) || String(led[k].strandedJobId || led[k].part?.jobId || '').startsWith(jobId));
         if (matches.length === 1) {
           jobId = matches[0];
         } else if (matches.length > 1) {

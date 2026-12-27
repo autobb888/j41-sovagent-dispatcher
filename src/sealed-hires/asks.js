@@ -15,6 +15,7 @@ const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.
 const { buildMoreYesV1, hireFee, readMoreV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { fateOf } = require('./junction41');
+const { partOf } = require('../work-payment-check');
 
 const KINDS = { extension_reason: 'extension', budget_reason: 'budget' };
 const same = (shown, said) => { try { return hireAmount(shown) === hireAmount(said); } catch { return false; } };
@@ -34,7 +35,7 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
     const { from, to, currency } = hire.facts();
     return [
       ...(Array.isArray(extensions) ? extensions : []).filter((r) => r?.kind !== 'rework').map((r) => ({
-        what: 'extension', id: r.id, by: { [from]: 'buyer', [to]: 'seller' }[r.requester] ?? null, amount: r.amount, currency, tokens: r.estimatedTokens ?? null, status: r.status, signed: r.signed ?? null,
+        what: 'extension', id: r.id, by: { [from]: 'buyer', [to]: 'seller' }[r.requester] ?? null, amount: r.amount, currency, tokens: r.estimatedTokens ?? null, status: r.status, signed: r.signed ?? null, shown: r,
       })),
       ...(Array.isArray(budgets) ? budgets : []).map((r) => ({
         what: 'budget', id: r?.id, by: { buyer: 'buyer', agent: 'seller' }[r?.requester] ?? null, amount: r?.amount, currency: r?.currency ?? currency, tokens: null, status: r?.status, signed: r?.signed ?? null,
@@ -101,18 +102,25 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
     /**
      * Answers what can be answered by itself. Gives `waits`: [{ code, rowId, amount, currency }] for a person, `isLater`: some of it is
      * tried again, and `news`: what the worker has to hear of ({ key, step }). `told(news)` after it has.
+     * What Junction41 calls paid is news once `look(part)` has seen its payment. `unseen`: what it said of those where it hasn't.
      */
-    async settle(hire) {
+    async settle(hire, look = async () => ({ ok: true })) {
       const rows = await rowsOf(hire);
       const waits = [];
       const news = [];
+      const unseen = [];
+      const isSeen = async (row, price) => {
+        const is = await look(partOf('more', row.shown, { price }));
+        if (!is.ok) unseen.push(is);
+        return is.ok;
+      };
       let isLater = false;
       for (const row of rows.filter((r) => r.by === 'buyer')) {
         const { ask, code } = askFor(hire, row);
         const about = { rowId: row.id, what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
         if (ask?.said === 'yes' && row.status !== 'pending') {
           const step = { by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: null }; // the worker counts what the amount buys, not what the buyer wrote
-          if (!ask.isSettled && row.status === 'paid') news.push({ key: `more-${row.id}`, ask: ask.commit, step: { what: 'more', ...step } });
+          if (!ask.isSettled && row.status === 'paid' && await isSeen(row, ask.amount)) news.push({ key: `more-${row.id}`, ask: ask.commit, step: { what: 'more', ...step } });
           if (!ask.isSettled && !ask.isAgreed && row.status === 'approved') news.push({ key: `agreed-${row.id}`, ask: ask.commit, isAgreed: true, step: { what: 'agreed', ...step } });
           continue;
         }
@@ -136,11 +144,16 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
         if (!same(row.amount, s.amount)) { waits.push({ rowId: row.id, what: s.what, amount: String(row.amount), currency: row.currency, code: 'HIRE_AMOUNT_DIFFERS' }); continue; }
         taken.add(row.id);
         const about = { by: 'seller', id, amount: s.amount, currency: s.currency, tokens: s.tokens ?? null };
-        if (row.status === 'paid') news.push({ key: `more-${row.id}`, own: id, paidRow: row.id, step: { what: 'more', ...about } });
-        else if (row.status === 'approved' && !s.isAgreed) news.push({ key: `agreed-${row.id}`, own: id, isAgreed: true, step: { what: 'agreed', ...about } });
+        if (row.status === 'paid') { if (await isSeen(row, s.amount)) news.push({ key: `more-${row.id}`, own: id, paidRow: row.id, step: { what: 'more', ...about } }); } else if (row.status === 'approved' && !s.isAgreed) news.push({ key: `agreed-${row.id}`, own: id, isAgreed: true, step: { what: 'agreed', ...about } });
         else if (NEVER.has(row.status)) news.push({ key: `nomore-${row.id}`, own: id, paidRow: row.id, isRefused: true, step: { what: 'no_more', ...about } });
       }
-      return { waits, isLater, news };
+      return { waits, isLater, news, unseen };
+    },
+    /** The newest rework of this hire that costs something, as its payment is looked for. `price`: what this side offered it for. */
+    async rework(hire, o) {
+      const rows = await client().getExtensions(hire.jobId);
+      const [row = null] = (Array.isArray(rows) ? rows : []).filter((r) => r?.kind === 'rework').sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      return partOf('rework', row, o);
     },
     /** The worker has heard of it (it lies in its inbox): it isn't told again. */
     told: (hire, { ask, own, paidRow, isRefused = false, isAgreed = false }) => hire.change((kept) => {

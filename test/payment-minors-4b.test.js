@@ -105,6 +105,7 @@ function harness({ kind = 'labour', be, edge = null } = {}) {
       },
     },
   };
+  state.paymentLook = require('./helpers/signed-hire').AS_PAID;
   state._testAgentSession = { client: client(h), async requestMore(...a) { h.extensionRequests.push(a); return { id: null, status: 'paid' }; } };
   Object.assign(h, { state, jobId, agentInfo, lease, leases, proc });
   return h;
@@ -807,7 +808,7 @@ test('M2 / follow-up 6: wiring — EVERY labour spawn (startJob and the crash-re
   const spawn = bodyOf('async function spawnJobWorker(state, job, agentInfo, claim = () => true) {');
   assert.match(spawn.text, /await startJobContainer\(state, job, agentInfo\);/);
   assert.match(spawn.text, /await startJobLocal\(state, job, agentInfo\);/);
-  assert.match(spawn.text, /\}\s*await recordPaidAtSpawn\(state, job, agentInfo\);\s*$/, 'recorded after either runtime placed it');
+  assert.match(spawn.text, /\}\s*await recordPaidAtSpawn\(state, job, agentInfo, unseen\.ids\);\s*$/, 'recorded after either runtime placed it');
   // No other call site starts a labour worker directly.
   const calls = [...src.matchAll(/(?<!function )\bstartJob(Container|Local)\(/g)].map((m) => m.index);
   const outside = calls.filter((i) => i < spawn.start || i > spawn.end);

@@ -14,6 +14,8 @@
  *  - no more goes back than was paid. Each refund that is sent is noted with the payments it returns (`paid-back`), so a payment that
  *    is named for two refunds is only returned once.
  *
+ * What was paid on top of a hire, a rework or extra time, can go back alone (`entry.part`): then this is about that payment.
+ *
  * What doesn't fit holds the refund, with the reason. It is asked about again by itself, the seller sees it in `refunds list`, and
  * only their word for that one refund sends it (`refunds approve <id> --pay-unconfirmed`). A node that looks up no transactions
  * leaves the payment to Junction41's word, as for contracts, but only for a buyer who is noted here, and once.
@@ -131,8 +133,9 @@ const paymentsOf = (job, extensions) => [...new Set([job.payment?.txid, ...exten
  * @returns {Promise<string|null>} why it is held, or null
  */
 async function refundPayeeHold({ dir, source, client, height, key, entry, own, jobPaying, contractPaying, run = {}, seen = {} }) {
-  const isLeg = Boolean(entry.legId);
-  const jobId = isLeg ? entry.strandedJobId : key;
+  const { part } = entry;
+  const isLeg = Boolean(entry.legId || part);
+  const jobId = part ? part.jobId : isLeg ? entry.strandedJobId : key;
   seen.jobId = jobId;
   const ask = async (fn) => {
     if (run.down) hold(run.down);
@@ -163,7 +166,7 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
 
   async function decide() {
     const { job, paidWith } = isLeg ? { job: {} } : await wholeJob();
-    const txids = isLeg ? [String(entry.strandedTxid).toLowerCase()].filter((t) => HEX64.test(t)) : paidWith;
+    const txids = isLeg ? [String(part ? part.txid : entry.strandedTxid).toLowerCase()].filter((t) => HEX64.test(t)) : paidWith;
     seen.txids = txids;
 
     const noted = partyOf(dir, SIDE, jobId);

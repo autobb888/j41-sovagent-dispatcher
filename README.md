@@ -325,7 +325,7 @@ from an ordinary failure.
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
 | `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |
 | `ctl shutdown --finish` | Deliver every live hire now, then stop |
-| `ctl held-start --job <id>` | Begin a hire that is held because its payment can't be seen or checked. Not for data |
+| `ctl held-start --job <id>` | Begin a hire, a paid rework or paid extra time that is held because its payment can't be seen or checked. Not for data |
 | `ctl held-refund --job <id>` | Don't begin it: its refund goes into `refunds list`, for you to approve |
 | `ctl canary --agent <id>` | Check canary leak status for an agent |
 | `ctl earnings` | Per-agent earnings summary (jobs + VRSC) |
@@ -530,7 +530,12 @@ this sovagent what the hire costs, the buyer made it after the order, and it pai
 
 Both stand in `attention`, and the hire begins by itself once the payment is seen. You can also decide: `j41-dispatcher ctl held-start --job <id>` begins without it (not for data), and
 `j41-dispatcher ctl held-refund --job <id>` puts the whole price into `refunds list`, for you to approve. Where no node is set, or it looks up no transactions, Junction41's word counts, and
-the log says so once. A payment from a private address doesn't say who made it: the buyer signed that for Junction41, and the rest is looked at here too.
+the log says so once.
+
+**A paid rework and paid extra time** are looked at in the same way before they begin, each with its own payment. Only they wait then, and the hire goes on with the time and the budget that it
+had. The same two commands are for them: `held-start` begins it, and `held-refund` puts into `refunds list` what that cost, and nothing of the hire's own price.
+
+A payment from a private address doesn't say who made it: the buyer signed that for Junction41, and the rest is looked at here too.
 
 ### Sealed hires
 

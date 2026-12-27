@@ -17,6 +17,9 @@
  * The owner has two ways out of a hold: `ctl held-start` begins without the payment, and `ctl held-refund` puts its refund into `refunds list`.
  * While it stands there nothing begins; `refunds reject` lets the hire go on.
  *
+ * What is paid on top of a hire, a rework or extra time, is looked at in the same way before that begins, with its own price and its own
+ * payment. The hire itself goes on meanwhile, and only what was paid on top is held, begun or paid back.
+ *
  * Where no node is set, or it looks up no transactions, what Junction41 says counts, and the log says so once.
  */
 const fs = require('node:fs');
@@ -48,7 +51,25 @@ class NoAnswer extends Error {}
 class NoLookup extends Error {}
 const doesnt = (why) => { throw new Doesnt(why); };
 const onDay = (s) => `${new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-const txidOf = (job) => { const t = String(job.payment?.txid ?? '').toLowerCase(); return HEX64.test(t) ? t : null; };
+const hexOf = (txid) => { const t = String(txid ?? '').toLowerCase(); return HEX64.test(t) ? t : null; };
+const txidOf = (job) => hexOf(job.payment?.txid);
+
+/** What is paid on top of a hire, in words. */
+const ON_TOP = { rework: 'the rework', more: 'the extra time' };
+const wordsOf = (part) => (part ? ON_TOP[part.what] : 'the hire');
+/**
+ * One of them, by its line in Junction41's list of a job's extensions, null: there is none.
+ * @param {'rework'|'more'} what
+ * @param {{price?: number|string, no?: number}} [o] - `price`: what it costs, else what that line says; `no`: which rework of this hire, because the payment of
+ *   an earlier one is none for this
+ */
+function partOf(what, row, { price = row?.amount, no = null } = {}) {
+  const at = String(row?.createdAt ?? '');
+  const ms = Date.parse(/(?:Z|[+-]\d\d(?::?\d\d)?)$/.test(at) ? at : `${at.replace(' ', 'T')}Z`); // without a zone it is UTC
+  return { id: /^[\w-]{1,80}$/.test(row?.id ?? '') ? row.id : what, what, no, price, txid: hexOf(row?.agentTxid), orderedAt: Number.isFinite(ms) ? ms / 1000 : null };
+}
+/** Under this its refund stands in the list of refunds. It has a line of its own there, beside one of the whole hire. */
+const refundKeyOf = (part) => `extra:${part.id}`;
 
 const isFree = (price) => /^0+(\.0+)?$/.test(String(price));
 
@@ -71,9 +92,11 @@ function blocksFor(price, { isData }) {
  * @param {object} o.source - the chain source (access-contract-keycheck.js)
  * @param {(txid: string, since: number) => string|null} [o.jobPaying] - the job that a transaction paid for (job-payment-notes.js)
  * @param {(txid: string) => string|null} [o.contractPaying] - the access contract that it paid for
+ * @param {object} [o.part] - something that is paid on top of that hire (partOf): then `price` and `orderedAt` are its own
+ * @param {(txid: string) => string|null} [o.usedFor] - what else of this hire that transaction paid for, in words
  * @returns {Promise<{is: 'fits'|'doesnt'|'no_answer', why?: string, isJunction41?: true}>} `isJunction41`: no node says anything about payments here
  */
-async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isData = false, source, jobPaying = () => null, contractPaying = () => null }) {
+async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isData = false, source, jobPaying = () => null, contractPaying = () => null, part = null, usedFor = () => null }) {
   const ask = async (fn) => {
     try { return await fn(); } catch (e) {
       if (looksUpNothing(e)) throw new NoLookup();
@@ -81,14 +104,18 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
     }
   };
 
+  const it = wordsOf(part);
+
   async function decide() {
     if (isFree(price)) return;
     const cost = amountSats(price);
-    if (cost === null) doesnt('what the hire costs can\'t be read');
-    const txid = txidOf(job);
+    if (cost === null) doesnt(`what ${it} costs can't be read`);
+    const txid = part ? part.txid : txidOf(job);
     if (!txid) doesnt('Junction41 names no payment for it');
     const other = jobPaying(txid, orderedAt ?? 0);
     if (other && other !== '?' && other !== job.id) doesnt(`the payment ${txid} was made for job ${untrusted(other, 80)}`);
+    const twice = usedFor(txid);
+    if (twice) doesnt(`the payment ${txid} was made for ${twice}`);
     const contract = contractPaying(txid);
     if (contract) doesnt(`the payment ${txid} was made for the access contract ${untrusted(contract, 80)}`);
 
@@ -99,7 +126,7 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
     if (!tx || tx.txid !== txid || confirmations < 0 || (tx.blockhash && confirmations < 1)) doesnt(`${NODE} doesn't show the payment ${txid}`);
     const needed = blocksFor(price, { isData });
     if (confirmations < needed) doesnt(`${NODE} shows the payment ${txid} with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}, and it needs ${needed}`);
-    if (orderedAt !== null && Number.isFinite(tx.blocktime) && tx.blocktime < orderedAt - PREDATES_S) doesnt(`the payment ${txid} was made on ${onDay(tx.blocktime)}, and the hire was only ordered on ${onDay(orderedAt)}`);
+    if (orderedAt !== null && Number.isFinite(tx.blocktime) && tx.blocktime < orderedAt - PREDATES_S) doesnt(`the payment ${txid} was made on ${onDay(tx.blocktime)}, and ${it} was only ordered on ${onDay(orderedAt)}`);
     await isEnough(tx, txid, BigInt(cost));
     await isBuyers(tx, txid, confirmations);
   }
@@ -113,12 +140,12 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
       const is = await ask(() => source.getIdentityNow(seller.iAddress));
       if (is) sum = got([...own, ...payableAddresses(seller.iAddress, is.state)]);
     }
-    if (sum < cost) doesnt(`the payment ${txid} pays this sovagent ${coins(sum)}, and the hire costs ${coins(cost)}`);
+    if (sum < cost) doesnt(`the payment ${txid} pays this sovagent ${coins(sum)}, and ${it} costs ${coins(cost)}`);
   }
 
   async function isBuyers(tx, txid, confirmations) {
     const isFromNobody = !(Array.isArray(tx.vin) && tx.vin.length);
-    if (isFromNobody && job.payment.kind === 'shielded') return;
+    if (isFromNobody && !part && job.payment.kind === 'shielded') return; // what is paid on top never comes from there
     if (isFromNobody) doesnt(`the payment ${txid} doesn't say who made it`);
     const is = await paidFrom({ source, ask, tx, buyer, confirmations: Math.max(1, confirmations) });
     if (is === false) doesnt(`the payment ${txid} wasn't made by the buyer ${buyer}`);
@@ -141,10 +168,10 @@ const isPaymentHold = (held) => [NOT_CHECKED, NOT_THERE].includes(held?.code);
  * @param {string} o.dir - the dispatcher's folder
  * @param {() => object} o.chain - the chain source
  * @param {(seller: object) => {jobPaying: Function, contractPaying: Function}} o.records - this computer's own records of what was paid for
- * @param {(jobId: string) => 'waits'|'rejected'|null} o.refundOf - what became of the refund that the owner had filed instead of the work
+ * @param {(key: string) => 'waits'|'rejected'|null} o.refundOf - what became of the refund that the owner had filed instead of the work: under the hire's number, or refundKeyOf
  */
 function createPaymentLook({ dir, chain, records, refundOf, log = (line) => console.log(line), now = Date.now }) {
-  const waits = new Map(); // by hire: {txid, since, isNo, isData}. `isNo`: the node said that the payment doesn't fit
+  const waits = new Map(); // by hire, or by what is paid on top of one: {txid, since, isNo, isData}. `isNo`: the node said that the payment doesn't fit
   const told = new Set();
   let away = { until: 0, why: '' };
   const tell = (key, line) => {
@@ -155,67 +182,81 @@ function createPaymentLook({ dir, chain, records, refundOf, log = (line) => cons
   };
 
   const wordOf = (jobId) => { const text = ifThere(() => fs.readFileSync(fileOf(dir, SIDE, jobId), 'utf8')); try { return text && JSON.parse(text); } catch { return null; } };
-  function keep(jobId, is) {
+  /** One file for a hire with all that was paid on top of it, so that a transaction counts for one of them only. */
+  function keep(jobId, is, part = null) {
     const file = fileOf(dir, SIDE, jobId);
+    const { onTop = {}, ...hire } = wordOf(jobId) ?? {};
+    const word = { ...is, at: new Date(now()).toISOString() };
     makeFolder(path.dirname(file));
-    replace(file, JSON.stringify({ v: 1, ...is, at: new Date(now()).toISOString() }), { tmp: ownTmp(file) });
+    replace(file, JSON.stringify(part ? { v: 1, ...hire, onTop: { ...onTop, [part.id]: { ...word, what: part.what, no: part.no } } } : { v: 1, ...word, ...(Object.keys(onTop).length && { onTop }) }), { tmp: ownTmp(file) });
+  }
+  const keyOf = (jobId, part) => (part ? `${jobId} ${part.id}` : jobId);
+  /** What else of this hire that transaction paid for. */
+  function usedFor(job, part, txid) {
+    if (txidOf(job) === txid) return 'the hire itself';
+    const other = Object.entries(wordOf(job.id)?.onTop ?? {}).find(([id, w]) => w.txid === txid && (id !== part.id || w.no !== part.no));
+    return other ? `${other[1].what === 'rework' ? 'another rework' : 'other extra time'} of this hire` : null;
   }
   const no = (code, message, more = {}) => ({ ok: false, code, message, ...more });
 
   /**
    * @param {object} seller - the sovagent
    * @param {object} job
-   * @param {{buyer: string, price: number|string, orderedAt: number|null, isData: boolean}} hire
-   * @returns {Promise<{ok: true}|{ok: false, code: string, message: string, isQuiet?: true, isData?: true}>} `isQuiet`: nothing that the owner has to see yet, or
+   * @param {{buyer: string, price: number|string, orderedAt: number|null, isData: boolean} | {buyer: string, part: object}} hire - `part`: that is asked about, and not the hire (partOf)
+   * @returns {Promise<{ok: true}|{ok: false, code: string, message: string, isQuiet?: true, isData?: true, part?: object}>} `isQuiet`: nothing that the owner has to see yet, or
    *   they see it somewhere else
    */
   async function atStart(seller, job, hire) {
-    const txid = txidOf(job);
-    const word = wordOf(job.id);
-    if (word && word.txid === txid) return { ok: true };
-    const refund = refundOf(job.id);
+    const { part = null } = hire;
+    if (part) hire = { ...hire, price: part.price, orderedAt: part.orderedAt, isData: false };
+    const [key, txid] = [keyOf(job.id, part), part ? part.txid : txidOf(job)];
+    const word = part ? wordOf(job.id)?.onTop?.[part.id] : wordOf(job.id);
+    if (word && word.txid === txid && (!part || word.no === part.no)) return { ok: true };
+    const refund = refundOf(part ? refundKeyOf(part) : job.id);
     if (refund === 'rejected') return { ok: true }; // the owner keeps the money, so the hire goes on
     if (refund) return no('HIRE_REFUND_WAITS', 'its refund stands in your list: j41-dispatcher refunds list', { isQuiet: true });
 
-    let was = waits.get(job.id);
+    let was = waits.get(key);
     if (was && was.txid !== txid) was = null; // it was paid for once more
-    const look = now() < away.until ? { is: 'no_answer', why: away.why } : await lookAtPayment({ job, seller, source: chain(), ...records(seller), ...hire });
+    const look = now() < away.until ? { is: 'no_answer', why: away.why } : await lookAtPayment({ job, seller, source: chain(), ...records(seller), ...hire, ...(part && { usedFor: (t) => usedFor(job, part, t) }) });
     if (look.is === 'fits') {
-      waits.delete(job.id);
+      waits.delete(key);
       if (look.isJunction41) tell('alone', 'No Verus node here looks up payments ([chain] rpc_url). Whether a hire is paid is what Junction41 says.');
-      else keep(job.id, { txid, by: 'node' });
+      else keep(job.id, { txid, by: 'node' }, part);
       return { ok: true };
     }
     const isNo = look.is === 'doesnt';
+    const [it, named] = part ? [wordsOf(part), `${wordsOf(part)} of ${job.id}`] : ['it', job.id];
     if (!isNo && away.until <= now()) away = { until: now() + AWAY_MS, why: look.why };
     if (!isNo && !hire.isData && !was?.isNo && Number(hire.price) < paymentRules.atOnceBelow) {
-      tell(job.id, `${job.id}: ${look.why}. It costs less than ${paymentRules.atOnceBelow}, so it begins on Junction41's word.`);
+      tell(key, `${named}: ${look.why}. It costs less than ${paymentRules.atOnceBelow}, so it begins on Junction41's word.`);
       return { ok: true };
     }
     was ??= { txid, since: now(), isNo: false, isData: hire.isData };
     was.isNo ||= isNo;
-    waits.delete(job.id);
-    waits.set(job.id, was);
+    waits.delete(key);
+    waits.set(key, was);
     if (waits.size > MOST) waits.delete(waits.keys().next().value);
-    const more = hire.isData ? { isData: true } : {};
-    if (!was.isNo) return no(NOT_CHECKED, `whether it is paid can't be checked now: ${look.why}. It begins by itself once it can`, more);
+    const more = { ...(hire.isData && { isData: true }), ...(part && { part }) };
+    if (!was.isNo) return no(NOT_CHECKED, `whether ${it} is paid can't be checked now: ${look.why}. It begins by itself once it can`, more);
     if (now() - was.since < ASK_FOR_MS) {
-      tell(`${job.id} ${txid}`, `${job.id} hasn't begun yet: ${look.why}. It is looked for again.`);
+      tell(`${key} ${txid}`, `${named} hasn't begun yet: ${look.why}. It is looked for again.`);
       return no(NOT_THERE, look.why, { isQuiet: true });
     }
-    return no(NOT_THERE, `Junction41 says that it is paid, and that can't be seen: ${look.why}. It begins by itself once it can`, more);
+    return no(NOT_THERE, `Junction41 says that ${it} is paid, and that can't be seen: ${look.why}. It begins by itself once it can`, more);
   }
 
-  /** The owner has it begin without the payment. False for a hire that isn't held for its payment, and for data. */
-  function allow(jobId) {
-    const was = waits.get(jobId);
+  /** The owner has it begin without the payment. False for what isn't held for its payment, and for data. */
+  function allow(jobId, part = null) {
+    const key = keyOf(jobId, part);
+    const was = waits.get(key);
     if (!was || was.isData) return false;
-    keep(jobId, { txid: was.txid, by: 'owner' });
-    waits.delete(jobId);
+    keep(jobId, { txid: was.txid, by: 'owner' }, part);
+    waits.delete(key);
     return true;
   }
 
   return { atStart, allow, isData: (jobId) => Boolean(waits.get(jobId)?.isData) };
 }
 
-module.exports = { lookAtPayment, createPaymentLook, isPaymentHold, blocksFor };
+module.exports = { lookAtPayment, createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf, blocksFor };

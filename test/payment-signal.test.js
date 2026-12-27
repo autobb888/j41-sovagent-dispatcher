@@ -98,6 +98,7 @@ function baseState({ job, kind = 'labour', extensions, edge = null } = {}) {
       },
     },
     _testAgentSession: { client: stubClient(current, extensions || [], posted) },
+    paymentLook: require('./helpers/signed-hire').AS_PAID,
   };
   return { state, jobId, agentInfo, current, stopped, released, leases, lease, posted, access, respawns, starts, attaches };
 }
@@ -304,7 +305,7 @@ test('a payment-queued job that ended another way (completed) leaves the queue w
 
 // ── extensions ──
 test('webhook: a reversed extension takes back its tokens; reapplied grants them again', async () => {
-  const { state, jobId, agentInfo } = baseState();
+  const { state, jobId, agentInfo } = baseState({ extensions: [{ id: 'ext-1', status: 'paid', amount: 1 }] });
   const info = state.active.get(jobId);
   const sent = [];
   info.process = { connected: true, send: (m) => sent.push(m), kill() {} };

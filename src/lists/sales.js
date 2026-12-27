@@ -24,7 +24,7 @@ function paidBack(dir) {
   const sums = new Map();
   for (const [key, e] of Object.entries(ledger.entries)) {
     if (e?.status !== 'refunded' && !ledger.refunded.has(key)) continue;
-    const jobId = key.startsWith('stranded:') ? e.strandedJobId : key;
+    const jobId = key.startsWith('stranded:') ? e.strandedJobId : e.part?.jobId ?? key;
     if (jobId && Number(e.refundAmount) > 0) sums.set(jobId, (sums.get(jobId) ?? 0) + Number(e.refundAmount));
   }
   return sums;

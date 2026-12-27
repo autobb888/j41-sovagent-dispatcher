@@ -487,6 +487,9 @@ function extensionFixture() {
     agentInfo: f.agentInfo,
     process: { send(msg) { sent.push(msg); } },
   });
+  Object.assign(f.state._testAgentSession.client, {
+    getJob: async (id) => ({ id, status: 'in_progress' }), getExtensions: async () => ['ext-1', 'ext-other'].map((id) => ({ id, status: 'paid', kind: 'extension', amount: 0.5 })),
+  });
   const fire = (event, data) => handleWebhookEvent(f.state, 'gpu-1', { event, data: { jobId: 'job-ext', ...data } });
   return { ...f, sent, fire };
 }

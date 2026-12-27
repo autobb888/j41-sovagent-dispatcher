@@ -80,7 +80,7 @@ async function ensureComputeController(state, cfg) {
 async function startRentalJob(opts) {
   const {
     state, job, agentInfo, controller, provider, spec = {}, now = Date.now(),
-    client, signDeliver, signer, providerName, ackPostpayVastRisk, jobTimeoutMin, periodPrice,
+    client, signDeliver, signer, providerName, ackPostpayVastRisk, jobTimeoutMin, periodPrice, isSeen,
     startJobContainer: _startJobContainer,
   } = opts || {};
   // Injected in tests only to prove it is not called. Never invoke.
@@ -112,7 +112,7 @@ async function startRentalJob(opts) {
     : require('./listing-price').agreedPriceOf(job);
   const dataTerms = job.dataTerms && typeof job.dataTerms === 'object' ? { ...job.dataTerms } : null;
   // Item 23: the paid extensions the lease hours already count start on the lease as applied.
-  const counted = await paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin });
+  const counted = await paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin, isSeen });
   let { lease, deliverable } = await acquireRentalLease({
     controller,
     provider,
@@ -219,8 +219,9 @@ async function startRentalJob(opts) {
  * never settle, the lease starts from job.leaseHours with nothing recorded as applied (as before
  * this fix) and that is said: a paid extension may then be added to it a second time. A job with
  * no lease hours is leased for the listed period, which counts no extension: nothing is read.
+ * `isSeen(ext)`: has its payment been seen? Without that its time comes off, and the poll adds it once it has.
  */
-async function paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin }) {
+async function paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin, isSeen = async () => true }) {
   const asBefore = { leaseHours: job && job.leaseHours, paid: [] };
   const hours = (h) => (h != null && Number.isFinite(Number(h)) && Number(h) > 0 ? Number(h) : null);
   let base = hours(job && job.leaseHours);
@@ -247,13 +248,15 @@ async function paidExtensionsInLeaseHours({ client, job, periodAmount, periodMin
     if (now == null) { said('could not be read (the job read back has no lease hours)'); return asBefore; }
     if (now === base) {
       const paid = [];
+      let unseenMs = 0;
       for (const ext of list) {
         if (!ext || !ext.id || ext.status !== 'paid' || isReworkExtension(ext)) continue;
         // (one that buys no whole period was never lease time: no path adds it, so none is recorded)
         const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount, periodMin });
-        if (grant) paid.push({ extensionId: String(ext.id), ms: grant.ms });
+        if (!grant) continue;
+        if (await isSeen(ext)) paid.push({ extensionId: String(ext.id), ms: grant.ms }); else unseenMs += grant.ms;
       }
-      return { leaseHours: base, paid };
+      return { leaseHours: base - unseenMs / 3_600_000, paid };
     }
     base = now; // an extension was paid (or reversed) meanwhile: read again against the new hours
   }
@@ -329,6 +332,12 @@ function applyRentalExtension({ state, jobId, extensionId, amount, now = Date.no
     periods: decision.grant.periods,
     expiresAt: next.expiresAt,
   };
+}
+
+/** Has this extension moved the end of the lease already? */
+function isRentalExtensionApplied({ state, jobId, extensionId }) {
+  const lease = findRentalLease(resolveComputeController(state), state.active?.get(jobId), jobId);
+  return Boolean(lease?.appliedExtensions?.includes(String(extensionId)));
 }
 
 /**
@@ -1280,6 +1289,7 @@ module.exports = {
   YANK_RENTAL_STATUSES,
   decideRentalExtension,
   applyRentalExtension,
+  isRentalExtensionApplied,
   paidExtensionsInLeaseHours,
   rentalExpiryVerdict,
   revertRentalExtension,

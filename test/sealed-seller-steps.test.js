@@ -681,6 +681,93 @@ test('paid by Junction41\'s word, and the payment can\'t be seen yet: nothing be
   assert.deepEqual([s.worker.starts.length, asked.length], [2, last], 'work that began goes on without it');
 });
 
+/** The look at payments, by hand: what is paid on top of a hire can be seen once `is.ok`, and the hire itself always. */
+function lookByHand() {
+  const look = { asked: [], ok: false, isQuiet: false };
+  look.checkPayment = (_job, { part = null }) => {
+    if (!part || look.ok) return { ok: true };
+    look.asked.push(part);
+    return { ok: false, code: 'HIRE_PAYMENT_NOT_THERE', message: 'the node doesn\'t show it', part, ...(look.isQuiet && { isQuiet: true }) };
+  };
+  return look;
+}
+
+test('paid extra time that can\'t be seen: the work goes on with what it had, and the worker gets the rest once it can', async (t) => {
+  const look = lookByHand();
+  const s = await createSellerScene(t, { checkPayment: look.checkPayment });
+  const h = await s.hired();
+  const [first, longer] = [60, 90].map((min) => new Date(s.clock.at + min * MIN).toISOString());
+  let endsAt = first;
+  s.j41.lie.view = (v) => ({ ...v, session: { ...v.session, endsAt } });
+  const next = async () => { s.pass(31_000); await s.program.poll(); };
+  await next();
+  await h.buyer.say({ id: 'r', kind: 'extension_reason', text: 'More, please.', about: { amount: '2', currency: 'VRSCTEST', tokens: null } });
+  await s.asBuyer(h.job, 'extensions', { amount: 2 });
+  await next();
+  await s.program.seller.look(await s.program.client.getJob(h.job.id), { isForced: true, isAsked: true });
+  await s.worker.desk.askMore({ id: 'm', amount: '3', tokens: 7000, why: 'It is longer.' });
+  assert.deepEqual(h.job.extensions.map((r) => r.status), ['approved', 'pending'], 'the buyer says yes to the second below');
+  for (const [i, row] of h.job.extensions.entries()) { Object.assign(row, { agentTxid: `${i + 1}`.repeat(64) }); s.j41.pay(h.job.id, row); }
+  endsAt = longer;
+  look.isQuiet = true;
+  await next();
+  const got = (what) => s.worker.got.filter(([w, e]) => w === 'step' && e.what === what).map(([, e]) => e);
+  assert.deepEqual([got('more'), got('time').map((e) => e.endsAt), stateOf(s, h.job).code], [[], [first], null], 'it may be there in a moment');
+  assert.deepEqual([...new Set(look.asked.map((p) => `${p.what} ${p.price} ${p.txid.slice(0, 2)} ${p.id === h.job.extensions[Number(p.txid[0]) - 1].id}`))].sort(), ['more 2 11 true', 'more 3 22 true'], 'with what the two wrote');
+  look.isQuiet = false;
+  await next();
+  const { code, sentence, part, stage } = stateOf(s, h.job);
+  assert.deepEqual([code, sentence, part.what, stage], ['HIRE_PAYMENT_NOT_THERE', 'the node doesn\'t show it.', 'more', 'working']);
+  await next();
+  await next();
+  assert.equal(s.o.events.filter(([type]) => type === 'job.held').length, 1);
+  assert.deepEqual(s.program.seller.paidBeside(h.hire), [], 'a refund of the hire doesn\'t count it');
+
+  // A question of the buyer still gets to the worker, and one that starts anew has the end of before.
+  await h.buyer.say({ id: 'q', kind: 'chat', text: 'How far are you?' });
+  await s.program.poll();
+  await next();
+  assert.ok(s.worker.texts().includes('How far are you?'));
+  await s.restart();
+  await s.program.poll();
+  assert.deepEqual([s.worker.starts.length, s.worker.starts[1].session.endsAt], [2, first]);
+
+  look.ok = true;
+  await next();
+  await next();
+  assert.deepEqual([got('more').map((e) => e.amount).sort(), got('time').map((e) => e.endsAt), stateOf(s, h.job).code, stateOf(s, h.job).part], [['2', '3'], [first, longer], null, null]);
+  assert.deepEqual(s.program.seller.paidBeside(h.hire).sort(), ['2', '3']);
+});
+
+test('a paid rework begins once its payment can be seen, and a free one at once', async (t) => {
+  for (const cost of [0.5, 0]) {
+    const look = lookByHand();
+    const s = await createSellerScene(t, { checkPayment: look.checkPayment });
+    const h = await s.hired();
+    await s.worker.desk.deliver({ text: 'Done.' });
+    s.j41.dispute(h.job.id, BUYER, 'signed');
+    await s.program.poll();
+    await answerDispute({ seller: s.program.seller, job: await s.program.client.getJob(h.job.id), action: 'rework', reworkCost: cost, words: 'I do it again.' });
+    const ts = Math.floor(s.clock.at / 1000);
+    await s.asBuyer(h.job, 'dispute/rework-accept', { timestamp: ts, signature: signedBy(BUYER, `J41-REWORK-ACCEPT|Job:${h.buyer.ref}|Ts:${ts}`) });
+    if (cost) {
+      const row = h.job.extensions.find((r) => r.kind === 'rework');
+      h.job.extensions.unshift({ ...row, id: '00000000-0000-4000-8000-000000000009', createdAt: '2025-01-01T00:00:00Z' }); // the one of an earlier rework
+      s.j41.pay(h.job.id);
+      Object.assign(row, { status: 'paid', agentTxid: 'ab'.repeat(32), amount: '0.1' });
+      s.pass(31 * MIN);
+      await s.program.poll();
+      assert.deepEqual([s.worker.steps(), stateOf(s, h.job).code, stateOf(s, h.job).part?.what], [[], 'HIRE_PAYMENT_NOT_THERE', 'rework']);
+      assert.deepEqual([look.asked[0].id, look.asked[0].price, look.asked[0].txid, Number.isInteger(look.asked[0].no)], [row.id, 0.5, 'ab'.repeat(32), true], 'at the price that was offered here');
+      look.ok = true;
+      s.pass(31_000);
+    }
+    await s.program.poll();
+    await s.program.poll();
+    assert.deepEqual([s.worker.steps(), stateOf(s, h.job).code], [['again'], null], String(cost));
+  }
+});
+
 test('no room for a worker: it waits, and begins when there is some', async (t) => {
   let room = false;
   const s = await createSellerScene(t, { hasRoom: () => room });

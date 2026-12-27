@@ -512,6 +512,44 @@ test('what the hire cost when it was ordered has to be paid, whatever Junction41
   assert.deepEqual(less.started(), [], less.said.join('\n'));
 });
 
+test('a worker that starts while extra time is paid by Junction41\'s word alone has the budget of the hire, and gets that share once the node shows the payment', async (t) => {
+  const w = paidWorld(t);
+  const [seen, unseen] = ['cd', 'ef'].map((x) => x.repeat(32));
+  const { getTransaction } = w.chain.node;
+  w.isThere = true;
+  w.chain.node.getTransaction = async (txid) => (txid === unseen && !w.isPaid ? null : { ...await getTransaction(txid), txid });
+  w.pays = 3;
+  w.job.amount = 8.5; // 3 for the hire, 3 and 2.5 since
+  const row = { status: 'paid', kind: 'extension', requester: BUYER, createdAt: '2026-12-02T00:00:00Z' };
+  const { client } = w.state._testAgentSession;
+  client.getExtensions = async () => [{ ...row, id: 'e-seen', amount: 3, agentTxid: seen }, { ...row, id: 'e-unseen', amount: 2.5, agentTxid: unseen, createdAt: '2026-12-01T00:00:00Z' }, { ...row, id: 'e-rework', kind: 'rework', amount: 9, agentTxid: unseen }];
+  await ways['the poll'](w);
+  const active = w.state.active.get(w.id);
+  assert.deepEqual([w.started().length, fs.readFileSync(path.join(dispatcherDir, 'jobs', w.id, 'amount.txt'), 'utf8')], [1, '6'], w.said.join('\n'));
+  assert.deepEqual([...active.paidAtSpawn], ['e-seen']);
+  const sent = [];
+  active.process = { connected: true, send: (m) => sent.push(m), kill() {} };
+  await ways['the poll'](w);
+  assert.deepEqual(sent.filter((m) => m.type === 'budget_increased'), []);
+  w.isPaid = true;
+  await ways['the poll'](w);
+  await ways['the poll'](w);
+  assert.deepEqual(sent.filter((m) => m.type === 'budget_increased').map((m) => m.data), [{ amount: 2.5, extensionId: 'e-unseen' }], w.said.join('\n'));
+});
+
+test('what was paid beside the price can\'t be asked: no worker starts, and the next poll asks again', async (t) => {
+  const w = paidWorld(t);
+  Object.assign(w, { isThere: true, pays: 3 });
+  w.job.amount = 4.5;
+  const { client } = w.state._testAgentSession;
+  client.getExtensions = async () => { throw new Error('away'); };
+  await ways['the poll'](w);
+  assert.deepEqual(w.started(), [], w.said.join('\n'));
+  client.getExtensions = async () => [];
+  await ways['the poll'](w);
+  assert.equal(w.started().length, 1, w.said.join('\n'));
+});
+
 test('the owner\'s word: it begins without the payment, also after a restart; or its refund waits, and nothing begins until they refuse that', async (t) => {
   const w = paidWorld(t);
   assert.match((await w.word('held-start')).error, /isn't held because of its payment/);

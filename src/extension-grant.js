@@ -103,30 +103,35 @@ function extensionReverseGrant(job, data) {
  * spawn job (a reactivation-queue copy from pause time, an extension paid since) or an unreadable
  * API records none: the fallback then never takes back tokens the worker might not have had.
  * Rework invoices buy no tokens (and their signals never reach the token reversal).
+ * `unseen`: the ids of those whose payment nobody here has seen. `job.amount` is without them, and they get their tokens once it is.
  */
-async function paidExtensionsAtSpawn(client, job) {
+async function paidExtensionsAtSpawn(client, job, unseen = new Set()) {
   const id8 = String(job && job.id).substring(0, 8);
   try {
     const list = await client.getExtensions(job.id);
     const now = await client.getJob(job.id);
-    const paid = (list || []).filter((e) => e && e.status === 'paid' && e.kind !== 'rework' && e.id);
+    const all = (list || []).filter((e) => e && e.status === 'paid' && e.kind !== 'rework' && e.id);
+    const paid = all.filter((e) => !unseen.has(String(e.id)));
     // The job's copy may be older than its last payments (a hire that a stop set aside). The newest ones that make up the
     // difference aren't in the budget, and get their tokens from the next poll.
     const cents = (n) => Math.round(Number(n) * 1e8);
     paid.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
-    let since = now ? cents(now.amount) - cents(job.amount) : NaN;
+    let since = now ? cents(now.amount) - cents(job.amount) - all.filter((e) => unseen.has(String(e.id))).reduce((sum, e) => sum + cents(e.amount), 0) : NaN;
     while (since > 0 && paid.length) since -= cents(paid.pop().amount);
     if (since !== 0) {
       console.warn(`[Extension] ${id8}: paid extensions not recorded at spawn — the job amount moved since it was read (${job.amount} → ${now && now.amount}); a reversed extension's tokens are taken back only from this worker's own grants`);
       return null;
     }
-    if (cents(now.amount) !== cents(job.amount)) console.log(`[Extension] ${id8}: paid extensions that came after the job was read bring their tokens with the next poll`);
+    if (paid.length + unseen.size < all.length) console.log(`[Extension] ${id8}: paid extensions that came after the job was read bring their tokens with the next poll`);
     return new Set(paid.map((e) => String(e.id)));
   } catch (e) {
     console.warn(`[Extension] ${id8}: paid extensions not recorded at spawn (${(e && e.message) || e}); a reversed extension's tokens are taken back only from this worker's own grants`);
     return null;
   }
 }
+
+/** Would this extension, which is paid, bring its tokens now? Not where this worker has them already, or where nobody knows whether it has. */
+const isPaidDue = (job, id) => !job.grantedExtensionTokens?.has(id) && (job.heldExtensionTokens?.has(id) || (job.paidAtSpawn instanceof Set && !job.paidAtSpawn.has(id)));
 
 /**
  * The same from the list of the job's extensions, for a dispatcher that gets no webhooks, or missed one. Asked at each poll;
@@ -142,13 +147,9 @@ function extensionGrantFromList(job, ext) {
     if (job.seenExtensions?.has(id)) return 0;
     return extensionGrantOnApproval(job, { extensionId: id, amount: ext.amount }, tokens);
   }
-  if (ext.status !== 'paid' || job.grantedExtensionTokens?.has(id)) return 0;
-  if (!job.heldExtensionTokens?.has(id)) {
-    // Approved and paid since the last poll, or before this worker: then its budget has it already. Not known yet, or not known at all: nothing.
-    if (!(job.paidAtSpawn instanceof Set) || job.paidAtSpawn.has(id)) return 0;
-    extensionGrantOnApproval(job, { extensionId: id, amount: ext.amount }, tokens);
-  }
+  if (ext.status !== 'paid' || !isPaidDue(job, id)) return 0;
+  if (!job.heldExtensionTokens?.has(id)) extensionGrantOnApproval(job, { extensionId: id, amount: ext.amount }, tokens); // approved and paid since the last poll
   return extensionGrantOnPaid(job, { extensionId: id });
 }
 
-module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, budgetMessage };
+module.exports = { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, isPaidDue, budgetMessage };

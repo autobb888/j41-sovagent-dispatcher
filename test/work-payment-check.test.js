@@ -11,7 +11,7 @@ process.env.HOME = HOME;
 process.env.NODE_ENV = 'test';
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { blocksFor, createPaymentLook, isPaymentHold, lookAtPayment } = require('../src/work-payment-check');
+const { blocksFor, createPaymentLook, isPaymentHold, lookAtPayment, partOf, refundKeyOf } = require('../src/work-payment-check');
 
 after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
@@ -43,7 +43,7 @@ function scene({ price = 5, tx = payment(), job = {}, source = {}, seller = {}, 
   const records = () => ({ jobPaying: () => w.other, contractPaying: () => w.contract });
   w.look = () => lookAtPayment({ job: w.job, seller: w.seller, source: w.source, ...records(), ...w.hire });
   w.dir = path.join(HOME, w.job.id);
-  w.again = () => { w.gate = createPaymentLook({ dir: w.dir, chain: () => w.source, records, refundOf: () => w.refund, log: (line) => w.lines.push(line), now: () => w.at }); };
+  w.again = () => { w.gate = createPaymentLook({ dir: w.dir, chain: () => w.source, records, refundOf: (key) => { w.askedFor = key; return w.refund; }, log: (line) => w.lines.push(line), now: () => w.at }); };
   w.again();
   w.start = () => w.gate.atStart(w.seller, w.job, w.hire);
   w.pass = (minutes) => { w.at += minutes * 60_000; };
@@ -202,4 +202,72 @@ test('the owner\'s two ways out: it begins without the payment, or its refund wa
   await data.start();
   assert.equal(data.gate.allow(data.job.id), false, 'data can\'t be taken back');
   assert.equal((await data.start()).ok, false);
+});
+
+// ── what is paid on top of a hire: a rework, or extra time ──
+
+const T3 = '33'.repeat(32);
+const HOUR = 3600;
+const line = (over = {}) => ({ id: 'e-1', agentTxid: T2, createdAt: new Date((ORDERED + HOUR) * 1000).toISOString(), ...over });
+/** The hire is paid with T1 and has begun; for 5 more coins the node has `tx`. */
+function onTop({ what = 'rework', row = line(), no = null, price = 5, ...over } = {}) {
+  const part = partOf(what, row, { no, price });
+  return scene({ tx: payment({ txid: part.txid, blocktime: ORDERED + 2 * HOUR }), part, ...over });
+}
+
+test('a rework and extra time have a payment of their own: another price, another transaction, made after they were asked for', async () => {
+  assert.deepEqual(await onTop().start(), { ok: true });
+  assert.deepEqual(await onTop({ what: 'more' }).start(), { ok: true });
+  const w = onTop({ job: { payment: { txid: T1, kind: 'shielded' } } });
+  assert.deepEqual(await w.start(), { ok: true });
+  for (const [over, why] of [
+    [{ row: line({ agentTxid: null }) }, /names no payment/], [{ row: null }, /names no payment/],
+    [{ row: line({ agentTxid: T1 }) }, /made for the hire itself/],
+    [{ price: 6 }, /pays this sovagent 5, and the rework costs 6\./], [{ what: 'more', price: 6 }, /and the extra time costs 6\./],
+    [{ tx: payment({ txid: T2 }) }, /and the rework was only ordered on/],
+    [{ tx: payment({ txid: T2, blocktime: ORDERED + 2 * HOUR, vin: [] }), job: { payment: { txid: T1, kind: 'shielded' } } }, /doesn't say who made it/],
+  ]) {
+    const x = onTop(over);
+    await x.start();
+    x.pass(11);
+    const no = await x.start();
+    assert.equal(no.code, 'HIRE_PAYMENT_NOT_THERE', JSON.stringify(no));
+    assert.match(no.message, why);
+    assert.match(no.message, over.what === 'more' ? /^Junction41 says that the extra time is paid/ : /^Junction41 says that the rework is paid/);
+    assert.equal(no.part, x.hire.part);
+  }
+});
+
+test('one transaction counts for one of them only, and for each rework of a hire anew', async () => {
+  const w = onTop({ no: 1 });
+  assert.deepEqual(await w.start(), { ok: true });
+  w.asked = 0;
+  w.again();
+  assert.deepEqual([await w.start(), w.asked], [{ ok: true }, 0], 'it is noted');
+  const as = async (part) => { w.hire = { ...w.hire, part }; await w.start(); w.pass(11); return (await w.start()).message; };
+  assert.match(await as(partOf('more', line({ id: 'e-2', amount: 5 }))), /made for another rework of this hire/);
+  assert.match(await as(partOf('rework', line({ amount: 5 }), { no: 2 })), /made for another rework of this hire/, 'Junction41 names the first one again');
+  w.hire = { ...w.hire, part: null };
+  w.tx = payment();
+  assert.deepEqual(await w.start(), { ok: true });
+  w.hire = { ...w.hire, part: partOf('rework', line({ amount: 5 }), { no: 1 }) };
+  w.asked = 0;
+  assert.deepEqual([await w.start(), w.asked], [{ ok: true }, 0], 'the note of the hire leaves the others');
+});
+
+test('the owner\'s word is for the one that is held, and its refund has a line of its own', async () => {
+  const w = onTop({ tx: null });
+  await w.start();
+  assert.equal(w.askedFor, refundKeyOf(w.hire.part));
+  assert.deepEqual([w.gate.allow(w.job.id), w.gate.allow(w.job.id, w.hire.part)], [false, true], 'the hire itself isn\'t held');
+  assert.deepEqual(await w.start(), { ok: true });
+  w.refund = 'waits';
+  w.hire = { ...w.hire, part: partOf('more', line({ id: 'e-2', agentTxid: T3, amount: 5 })) };
+  assert.deepEqual([(await w.start()).code, w.askedFor], ['HIRE_REFUND_WAITS', 'extra:e-2']);
+});
+
+test('when it was asked for: a time without a zone is UTC, and an id that is none is not used', () => {
+  assert.equal(partOf('more', { id: 'e-1', createdAt: '2025-12-17 01:00:00.123' }).orderedAt, Date.parse('2025-12-17T01:00:00.123Z') / 1000);
+  assert.equal(partOf('more', { id: 'e-1', createdAt: '2025-12-17 03:00:00+02' }).orderedAt, Date.parse('2025-12-17T01:00:00Z') / 1000);
+  assert.deepEqual([partOf('more', { id: '../x', createdAt: 'soon' }).id, partOf('more', { id: 'e' }).orderedAt], ['more', null]);
 });

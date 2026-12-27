@@ -74,8 +74,8 @@ function itemOf(key, state, more, about) {
   };
 }
 
-/** The job that a refund is for. A stranded payment has a key of its own. */
-const jobOf = (key, e) => (String(key).startsWith('stranded:') ? e.strandedJobId ?? null : key);
+/** The job that a refund is for. A stranded payment has a key of its own, and so has what was paid on top of a hire. */
+const jobOf = (key, e) => (String(key).startsWith('stranded:') ? e.strandedJobId ?? null : e.part?.jobId ?? key);
 
 /**
  * @param {object} o

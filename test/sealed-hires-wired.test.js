@@ -74,7 +74,7 @@ async function world(t, { isOn = true, isReal = false } = {}) {
   j41.identities.set(SELLER, identity);
   const key = keyOf({ wif: g.goldenWif(), id: 'agent-1', iAddress: SELLER, identity: 'shop.agentplatform@' });
   const agentInfo = { id: 'agent-1', identity: 'shop.agentplatform@', address: g.GOLDEN_ADDRESS, iAddress: SELLER, key };
-  const w = { root, j41, chain, agentInfo, accepted: [], said: [], events: [], readable: [], starts: [], heard: [] };
+  const w = { root, j41, chain, agentInfo, accepted: [], said: [], events: [], readable: [], starts: [], heard: [], steps: [] };
 
   const client = new J41Client({ app: APP, apiUrl: j41.url, sessionToken: SELLER, maxRetries: 1 });
   const { getJob, getMyJobs } = client;
@@ -94,7 +94,7 @@ async function world(t, { isOn = true, isReal = false } = {}) {
     emitEvent: (type, data) => w.events.push({ type, ...data }), chainSource: chain.node,
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },
     _devUnsafe: true, _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client },
-    _sealedHiresOn: isOn, _startSealedWork: isReal ? undefined : async (hire, desk) => { w.starts.push({ hire, desk }); return { message: async (m) => { w.heard.push(m.text); }, step: async () => {}, stop: async () => {} }; },
+    _sealedHiresOn: isOn, _startSealedWork: isReal ? undefined : async (hire, desk) => { w.starts.push({ hire, desk }); return { message: async (m) => { w.heard.push(m.text); }, step: async (e) => { w.steps.push([hire.jobId, e.what]); }, stop: async () => {} }; },
   };
   for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => w.said.push(a.join(' ')));
   t.after(async () => {
@@ -279,6 +279,45 @@ test('a sealed hire begins only with a payment that the node shows, and the owne
   ahead.minutes = 13;
   await w.poll();
   await until(() => w.starts.length === 2, w.said.join('\n'));
+});
+
+test('extra time in a sealed hire counts once the node shows its payment, and the owner has both ways out for it alone', async (t) => {
+  const [real, ahead] = [Date.now, { minutes: 0 }];
+  t.mock.method(Date, 'now', () => real() + ahead.minutes * 60_000);
+  const w = await world(t);
+  w.chain.node.getTransaction = async (txid) => (/^e/.test(txid) ? null : { txid, confirmations: 20, blockhash: 'ab', blocktime: Math.floor(real() / 1000), vin: [{ addresses: [buyerKeys.address] }],
+    vout: [{ valueSat: 1e8, scriptPubKey: { addresses: [SELLER], hex: `76a914${'0'.repeat(40)}88ac` } }] });
+  w.client.getExtensions = async (id) => structuredClone(w.j41.jobs.get(id).extensions);
+  const [one, two] = [await w.buy(), await w.buy({ text: 'And this.' })];
+  await w.poll();
+  await until(() => one.job.accepted && two.job.accepted, w.said.join('\n'));
+  for (const [i, { job }] of [one, two].entries()) { w.j41.pay(job.id); job.txid = `${i + 1}`.repeat(64); }
+  await w.poll();
+  await until(() => w.starts.length === 2, w.said.join('\n'));
+  for (const [i, { job }] of [one, two].entries()) {
+    const { desk } = w.starts.find((s) => s.hire.jobId === job.id);
+    await desk.askMore({ id: 'm', amount: '0.5', tokens: null, why: 'It is longer.' });
+    const [row] = job.extensions;
+    row.agentTxid = `e${i}`.repeat(32);
+    w.j41.pay(job.id, row);
+  }
+  ahead.minutes = 6;
+  await w.poll();
+  await until(() => w.said.filter((l) => /the extra time of .* hasn't begun yet/.test(l)).length === 2, w.said.join('\n'));
+  ahead.minutes = 17;
+  await w.poll();
+  for (const { job } of [one, two]) await until(() => w.of(job).code === 'HIRE_PAYMENT_NOT_THERE', w.said.join('\n'));
+  assert.deepEqual([w.of(one.job).stage, w.of(one.job).part.what, w.steps], ['working', 'more', []]);
+
+  assert.deepEqual(await cli.settleHeldPayment(w.state, one.job.id, 'start'), { ok: true, jobId: one.job.id, way: 'start' });
+  assert.deepEqual(await cli.settleHeldPayment(w.state, two.job.id, 'refund'), { ok: true, jobId: two.job.id, way: 'refund' });
+  const refunds = cli.loadPendingRefunds();
+  const its = refunds[`extra:${two.job.extensions[0].id}`];
+  assert.deepEqual([refunds[two.job.id], its.status, its.refundAmount, its.buyerAddress, its.part.jobId], [undefined, 'pending_approval', 0.5, BUYER, two.job.id]);
+  ahead.minutes = 18;
+  await w.poll();
+  await until(() => w.of(two.job).code === null && w.steps.length, w.said.join('\n'));
+  assert.deepEqual(w.steps, [[one.job.id, 'more']]);
 });
 
 test('an order that somebody else signed isn\'t opened or answered, and says why', async (t) => {

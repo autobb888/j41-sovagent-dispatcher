@@ -11,7 +11,7 @@
 
 const { acceptPriceGate } = require('./listing-price');
 const { untrusted } = require('./untrusted.js');
-const { isPaymentHold } = require('./work-payment-check');
+const { isPaymentHold, wordsOf } = require('./work-payment-check');
 const { strandedKey, hireLegId } = require('./stranded-refunds.js');
 const { isSealedSale } = require('./job-payment.js');
 const { refundKeyState, readRefundLedger: readDefaultRefundLedger, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH } = require('./refund-ledger.js');
@@ -220,6 +220,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     refundKey,
     legState,
     isData: Boolean(gate && gate.isData),
+    part: (gate && gate.part) || null, // only what was paid on top of the hire is held: a rework, or extra time
   });
 
   if (first || changed) {
@@ -256,7 +257,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     } else if (isSignatureHold(entry)) {
       const sum = untrusted(`${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}`, 60);
       if (isPaymentHold(entry)) {
-        log.error(`[HIRE] job ${short} for ${entry.agentId}: nothing is started for it (${sum}). ${reason}. ${entry.isData ? '' : `To begin without the payment: j41-dispatcher ctl held-start --job ${jobId}   `}` +
+        log.error(`[HIRE] job ${short} for ${entry.agentId}: ${entry.part ? `${wordsOf(entry.part)} hasn't begun` : 'nothing is started for it'} (${sum}). ${reason}. ${entry.isData ? '' : `To begin without the payment: j41-dispatcher ctl held-start --job ${jobId}   `}` +
           `To give the money back: j41-dispatcher ctl held-refund --job ${jobId}`);
       } else if (stage === 'start') {
         log.error(`[HIRE] job ${short} for ${entry.agentId} is paid, and nothing is started for it: ${reason}. If this lasts, the buyer can dispute the job, ` +
@@ -334,7 +335,10 @@ const isSignatureHold = (entry) => /^(HIRE_|SOVGUARD_|SEALED_ONLY$)/.test(entry?
 
 /** The price is right. What the buyer signed is another question: its hold stays, so that it is said once and not with every poll. */
 const clearPriceHold = (state, jobId) => !isSignatureHold(state?.heldHires?.get(jobId)) && clearHeldHire(state, jobId);
-const clearSignatureHold = (state, jobId) => isSignatureHold(state?.heldHires?.get(jobId)) && clearHeldHire(state, jobId);
+const clearSignatureHold = (state, jobId) => {
+  const entry = state?.heldHires?.get(jobId);
+  return isSignatureHold(entry) && !entry.part && clearHeldHire(state, jobId); // what is paid on top has a payment of its own
+};
 
 /** `payment.sellerRefund` of a job: an object (J41 holds a `hire:` leg), null (nothing owed), or undefined (older J41). */
 function sellerRefundOf(job) {
@@ -399,6 +403,12 @@ function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = conso
   if (!entry || !job) return 'kept';
   const status = job.status;
   if (status === 'requested') return 'kept';
+  if (entry.part) {
+    // The hire itself goes on. A rework that isn't one any more, or a hire that is over, has nothing left to begin.
+    if (entry.part.what === 'rework' ? status === 'rework' : status === 'delivered' || !TERMINAL.has(status)) return 'kept';
+    clearHeldHire(state, entry.jobId);
+    return 'cleared';
+  }
   if (TERMINAL.has(status)) {
     const owed = NO_WORK_TERMINAL.has(status) ? cancelledRefundState(entry, job) : 'none';
     if (owed === 'owed-leg' || owed === 'owed-hand') {
@@ -566,6 +576,7 @@ function listHeldHires(state, now = Date.now()) {
     refundKey: e.refundKey || null,
     legState: e.legState || null,
     ...(e.isData && { isData: true }),
+    ...(e.part && { part: e.part }),
     heldSince: new Date(e.heldSince).toISOString(),
     heldForMs: Math.max(0, now - e.heldSince),
   }));

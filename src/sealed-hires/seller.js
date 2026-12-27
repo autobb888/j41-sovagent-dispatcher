@@ -63,8 +63,8 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {(job: object) => Promise<{ok: boolean, code?: string, message?: string, laterMs?: number}>} o.checkBuyer - the buyer's signature under
  *   the line, at both sources (hire-signature.js)
  * @param {(job: object, line: object) => Promise<{code: string, message: string}|null>} o.rules - today's rules for a hire
- * @param {(job: object, hire: {buyer: string, price: string, orderedAt: number}) => Promise<{ok: boolean, code?: string, message?: string, isQuiet?: boolean}>} o.checkPayment -
- *   before the work begins: is the hire paid, by the Verus node?
+ * @param {(job: object, hire: {buyer: string, price: string, orderedAt: number} | {buyer: string, part: object}) => Promise<{ok: boolean, code?: string, message?: string, isQuiet?: boolean, part?: object}>} o.checkPayment -
+ *   before the work begins: is the hire paid, by the Verus node? With `part`: is that, which came on top of it? (work-payment-check.js)
  * @param {() => boolean} o.hasRoom - may one more worker start now?
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<{message: Function, step: Function, stop: Function}>} o.startWork - see desk.js
@@ -91,7 +91,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, laters: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], toldAsks: new Set(), askAt: 0, payAt: 0, job: null, line: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, laters: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], unseen: [], part: null, toldAsks: new Set(), askAt: 0, payAt: 0, job: null, line: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -103,12 +103,14 @@ function createSeller({
   function later(s, e) {
     const code = codeOf(e);
     const wait = waitOf(e) ?? Math.min(s.wait ? s.wait * 2 : FIRST_WAIT_MS, LONGEST_WAIT_MS);
-    Object.assign(s, { code, sentence: sentenceOf(e), wait, until: now() + wait, since: s.code === code ? s.since : now(), laters: s.laters + 1 });
+    const { part = null } = e;
+    const isNew = s.code !== code || s.part?.id !== part?.id;
+    Object.assign(s, { code, sentence: sentenceOf(e), part, wait, until: now() + wait, since: isNew ? now() : s.since, laters: s.laters + 1 });
     if (code === 'HIRE_KEYS_LOST_HERE') s.stage = 'lost';
-    tell(s, code, `${code}: ${sentenceOf(e)}`);
-    emit('job.held', { jobId: s.jobId, agentId: me.id, code, sealed: true });
+    tell(s, part ? `${code} ${part.id}` : code, `${code}: ${sentenceOf(e)}`);
+    if (isNew || !part) emit('job.held', { jobId: s.jobId, agentId: me.id, code, sealed: true });
   }
-  const clear = (s) => { Object.assign(s, { code: null, sentence: null, wait: 0, until: 0, since: null }); };
+  const clear = (s) => { Object.assign(s, { code: null, sentence: null, part: null, wait: 0, until: 0, since: null }); };
 
   // ── a new order ─────────────────────────────────────────────────────────────
 
@@ -197,13 +199,16 @@ function createSeller({
 
   // ── a hire that is here ─────────────────────────────────────────────────────
 
-  /** False: it may be there in a moment, and is looked for again. Once the owner has to see it, it is thrown. */
-  async function isPaid(s, hire, job) {
+  /** What the owner has to see of a payment. `part`: it is for that, and the hire itself goes on. */
+  const unpaid = ({ code, message, part = null }) => Object.assign(new HireError(code, { sentence: message, laterMs: PAY_AGAIN_MS }), { part });
+
+  /** Of the hire, or of the `part` that came on top of it. False: it may be there in a moment, and is looked for again. Once the owner has to see it, it is thrown. */
+  async function isPaid(s, hire, job, part = null) {
     const { from, amount, ts } = hire.facts();
-    const is = await checkPayment(job, { buyer: from, price: amount, orderedAt: ts });
+    const is = await checkPayment(job, part ? { buyer: from, part } : { buyer: from, price: amount, orderedAt: ts });
     s.payAt = is.ok ? 0 : now() + PAY_AGAIN_MS;
     if (is.ok) return true;
-    if (!is.isQuiet) throw new HireError(is.code, { sentence: is.message, laterMs: PAY_AGAIN_MS });
+    if (!is.isQuiet) throw unpaid(is);
     return false;
   }
 
@@ -227,7 +232,9 @@ function createSeller({
       if (asked !== shown || Number(kept.reworkAccepted.amount ?? asked) !== asked) throw new HireError('HIRE_AMOUNT_DIFFERS');
       if (job.reworkInvoice && job.reworkInvoice.status !== 'paid') return null;
       if (watchUnpaid(job)) return null; // what was paid for the hire itself never came, or is late
-      return next(`rework ${kept.reworkAccepted.no}`);
+      const because = `rework ${kept.reworkAccepted.no}`;
+      if (asked > 0 && round.because !== because && !await isPaid(s, hire, job, await asks.rework(hire, { price: asked, no: kept.reworkAccepted.no }))) return null;
+      return next(because);
     }
     if (!jobPaymentReady(job)) return null;
     if (round.no === 0) return await isPaid(s, hire, job) ? next('paid') : null;
@@ -252,7 +259,7 @@ function createSeller({
     }).catch((e) => { throw new HireError('HIRE_NOT_HANDLED', { why: codeOf(e), laterMs: waitOf(e) ?? undefined }); });
   }
 
-  async function begin(s, hire, job, round) {
+  async function begin(s, hire, job, round, endsAt) {
     if (s.ends) return;
     if (!hasRoom()) { s.stage = 'queued'; tell(s, 'queued', 'paid. It begins when a place for a worker is free.'); return; }
     const facts = hire.facts();
@@ -267,11 +274,11 @@ function createSeller({
     try {
       s.ends = await startWork({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
-        buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ?? null,
+        buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ? { ...job.session, endsAt } : null,
         lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: round.reworks ?? 0, isAgain,
         flagged: Boolean(hire.kept().isUnsure), check: hire.kept().check ?? null,
       }, desk);
-      s.endsAt = job.session?.endsAt ?? null;
+      s.endsAt = endsAt;
     } catch (e) {
       // The buyer's refund hangs on it, so it is said, and only as a code: an error may hold the words of the order.
       if (!isAgain) await client().reportWorkerAttachFailed(s.jobId, 'WORKER_NOT_STARTED').catch(() => {});
@@ -323,10 +330,12 @@ function createSeller({
 
   /** Requests for more money, on both sides. */
   async function settleAsks(s, hire, job, isAsked) {
-    if (!isAsked && !asks.isOpen(hire)) { s.asks = []; s.askAt = 0; return; }
-    const { waits, isLater, news } = await asks.settle(hire);
+    if (!isAsked && !asks.isOpen(hire)) { s.asks = []; s.unseen = []; s.askAt = 0; return; }
+    const { waits, isLater, news, unseen } = await asks.settle(hire, (part) => checkPayment(job, { buyer: hire.facts().from, part }));
     for (const item of news) { await tellWorker(hire, job, item.key, item.step); await asks.told(hire, item); }
     s.asks = waits;
+    s.unseen = unseen;
+    if (unseen.length) s.payAt = now() + PAY_AGAIN_MS;
     // That a request was refused changes nothing in the list of jobs, so without webhooks only asking shows it.
     s.askAt = isLater ? now() : asks.isOpen(hire) || waits.length ? now() + ASK_AGAIN_MS : 0;
     for (const { code, what, amount, currency, rowId } of waits) {
@@ -334,6 +343,14 @@ function createSeller({
       s.toldAsks.add(`${rowId} ${code}`);
       say(s, `${code}: a request for ${amount} ${currency} (${what}) waits. ${sentenceOf(new HireError(code))} See it and answer: j41-dispatcher sealed list`);
     }
+  }
+
+  /** When its session ends. While something is paid for that can't be seen, it is the end of before: Junction41 has moved it for that already. */
+  async function sessionEnd(s, hire, job) {
+    const endsAt = job.session?.endsAt ?? null;
+    if (s.unseen.length) return hire.kept().endsAt ?? endsAt;
+    if (endsAt !== (hire.kept().endsAt ?? null)) await hire.keep({ endsAt });
+    return endsAt;
   }
 
   async function goOn(s, hire, job, { isAsked }) {
@@ -353,6 +370,7 @@ function createSeller({
     if (s.stage === null) s.stage = 'taken';
     const waiting = await steps.goOn(hire, status);
     await settleAsks(s, hire, job, isAsked);
+    const endsAt = await sessionEnd(s, hire, job);
     if (AT_WORK.has(status)) {
       const round = await dueRound(s, hire, job);
       if (round) {
@@ -361,14 +379,14 @@ function createSeller({
         }
         if (hire.kept().toldRound !== round.no) await hire.keep({ toldRound: round.no });
         if (!s.ends && await isGivenUp(s, hire, job, round)) return;
-        await begin(s, hire, job, round);
+        await begin(s, hire, job, round, endsAt);
         if (s.ends) s.stage = 'working';
       }
     } else s.stage = status;
     const isResting = status === 'paused';
     if (s.ends && isResting !== Boolean(s.isResting)) { await s.ends.step({ key: `${isResting ? 'rest' : 'go-on'}-${now()}`, what: isResting ? 'paused' : 'resumed' }); }
     s.isResting = isResting;
-    const { endsAt = null, minutes = null } = job.session ?? {};
+    const { minutes = null } = job.session ?? {};
     if (s.ends && endsAt !== s.endsAt && Number.isFinite(Date.parse(endsAt))) {
       await s.ends.step({ key: `time-${Date.parse(endsAt)}`, what: 'time', endsAt, minutes });
       s.endsAt = endsAt;
@@ -380,6 +398,8 @@ function createSeller({
     await drain(s, hire);
     const stuck = waiting.find((w) => w.code);
     if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined });
+    const held = s.unseen.find((is) => !is.isQuiet);
+    if (held) throw unpaid(held); // last, so that the hire itself went on
   }
 
   /** Its time is over, and the worker wasn't told. It has a timer of its own, which is late where the computer slept, and 10 minutes after the end Junction41 closes the hire. */
@@ -510,7 +530,7 @@ function createSeller({
     /** The hires that have a worker now. */
     workingOn: () => [...states.values()].filter((s) => s.ends).map((s) => s.jobId),
     /** What is known of each hire, for the lists: `line` is what the buyer signed, null before it was read. No text and no name of a file. */
-    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, until, since, asks: waits, job, line, guard = null }) => ({ ref, jobId, agentId: me.id, stage, code: code ?? (stage === 'failed' ? 'HIRE_FAILED' : null), sentence: sentence ?? (stage === 'failed' ? sentenceOf(new HireError('HIRE_FAILED')) : null), until, since, asks: waits, job, line, guard })),
+    list: () => [...states.values()].map(({ ref, jobId, stage, code, sentence = null, part, until, since, asks: waits, job, line, guard = null }) => ({ ref, jobId, agentId: me.id, stage, code: code ?? (stage === 'failed' ? 'HIRE_FAILED' : null), sentence: sentence ?? (stage === 'failed' ? sentenceOf(new HireError('HIRE_FAILED')) : null), part, until, since, asks: waits, job, line, guard })),
     /** `isFinish`: each worker brings its work first. Without it they leave, and the hires go on at the next start. `onWait`: called while that takes. */
     async stop({ isFinish = false, onWait } = {}) {
       isStopping = true;

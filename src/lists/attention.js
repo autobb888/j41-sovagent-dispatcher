@@ -13,7 +13,7 @@ const { feeOn, fixed, satsOf } = require('../door/money');
 const { createRuleSpend } = require('../harness-buylist');
 const { doorTime } = require('../junction41-rules');
 const { untrusted } = require('../untrusted');
-const { isPaymentHold } = require('../work-payment-check');
+const { isPaymentHold, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
 
 const said = (v, most = 200) => untrusted(v ?? '', most);
@@ -116,12 +116,12 @@ function feeWallets({ dir }) {
 
 function heldHires(list) {
   const payment = (h) => ({
-    text: `Nothing is begun for this hire: ${said(h.reason ?? h.sentence, 500)}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
+    text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
     do: h.isData ? `j41-dispatcher ctl held-refund --job ${h.jobId}` : `j41-dispatcher ctl held-start --job ${h.jobId}`,
   });
   return {
     items: list.map((h) => item('hire', h.jobId, {
-      agentId: h.agentId, since: h.since ?? h.heldSince ?? null, amount: h.amount == null ? null : String(h.amount), currency: h.currency ?? null, isMoney: h.paid === true, until: h.until ?? null,
+      agentId: h.agentId, since: h.since ?? h.heldSince ?? null, amount: (h.part?.price ?? h.amount) == null ? null : String(h.part?.price ?? h.amount), currency: h.currency ?? null, isMoney: h.paid === true, until: h.until ?? null,
       text: `This hire is held back${h.paid ? ', and it is paid' : ''}: ${said(h.reason ?? h.code, 300)}.`,
       do: h.sealed ? `j41-dispatcher sealed show ${h.jobId} --agent ${h.agentId}` : h.refundKey ? `j41-dispatcher refunds approve ${h.refundKey}` : `j41-dispatcher ctl held-dismiss --job ${h.jobId}`,
       ...(isPaymentHold(h) && payment(h)),
