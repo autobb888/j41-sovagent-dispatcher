@@ -31,8 +31,8 @@ async function chat(t, { free = 1, entry = ENTRY, ...o } = {}) {
   Object.assign(w.agent, { identity: 'pippin.agentplatform@' });
   const model = await madeUpModel(t);
   const door = createSiteDoor({
-    agents: () => [w.agent], agentsDir: AGENTS, settingsOf: () => ({ llmProvider: 'custom', llmBaseUrl: model.url, llmModel: 'made-up-1' }), servicesOf: () => (w.listing ? [w.listing.entry] : []),
-    orders: { isOn: () => w.orders.isOn(), isRunning: (...a) => w.orders.isRunning(...a), hold: (...a) => w.orders.hold(...a), sign: (...a) => w.orders.sign(...a), ready: (...a) => w.orders.ready(...a), unlock: (...a) => w.orders.unlock(...a), offerOf: (...a) => w.orders.offerOf(...a) },
+    agents: () => [w.agent], agentsDir: AGENTS, settingsOf: () => ({ llmProvider: 'custom', llmBaseUrl: model.url, llmModel: 'made-up-1' }), servicesOf: () => (w.isUnread ? null : w.listing ? [w.listing.entry] : []),
+    orders: { isOn: () => w.orders.isOn(), isRunning: (...a) => w.orders.isRunning(...a), isOwed: (...a) => w.orders.isOwed(...a), hold: (...a) => w.orders.hold(...a), sign: (...a) => w.orders.sign(...a), ready: (...a) => w.orders.ready(...a), unlock: (...a) => w.orders.unlock(...a), offerOf: (...a) => w.orders.offerOf(...a) },
     now: () => w.at.now, log: (line) => w.said.push(line), waitMs: 5000,
   });
   const server = startWebhookServer(0, new Map([['agent-1', { secret: 's', identity: 'pippin.agentplatform@' }]]), () => {}, null, { site: door });
@@ -144,4 +144,68 @@ test('a listing without packs, or a server that sells none, shows nothing of the
     assert.equal((await ask('x')).status, 200);
     assert.doesNotMatch(JSON.stringify(model.prompts), /What a visitor can buy here/);
   }
+});
+
+test('a listing that has ended: a pack that runs goes on to its last question, one that is paid can begin, and nobody else gets anything', async (t) => {
+  const { w, call, ask, state, model } = await chat(t, { free: 3, entry: { ...ENTRY, packs: [{ ...PACK, units: 2 }] } });
+  const pack = await w.begun();
+  const paid = w.j41.order(); // paid and said to be ready, and its buyer hasn't come back yet
+  await w.orders.sign(w.agent, paid.code);
+  w.pay(paid.code);
+  await w.orders.ready(w.agent, paid.code);
+  w.pay(paid.code, 'platform');
+  const late = w.j41.order(); // signed, and paid only after the end of the listing
+  await w.orders.sign(w.agent, late.code);
+  const fresh = w.j41.order();
+
+  w.publish(null);
+  const shown = await state();
+  assert.deepEqual([shown.packsOn, shown.packs, shown.free.most, shown.free.left, shown.frame], [false, [], 0, 0, 'https://api.junction41.io'], 'the frame can hand over a pack that was bought');
+  assert.deepEqual(codeOf(await ask('for free')), [403, 'NO_FREE_QUESTIONS']);
+  assert.deepEqual(codeOf(await call('POST', 'order', { code: fresh.code })), [409, 'ORDER_NOT_TAKEN']);
+  w.pay(late.code);
+  assert.deepEqual(codeOf(await call('POST', 'paid', { code: late.code })), [409, 'ORDER_NOT_TAKEN'], 'its money goes back');
+  assert.deepEqual([(await ask('one', pack)).json.pack.left, (await ask('two', pack)).json.pack.left], [1, 0]);
+  assert.doesNotMatch(JSON.stringify(model.prompts.at(-1)), /can buy here/);
+  assert.equal(w.said.filter((line) => /"Questions about apples" isn't among its listings any more, so it answers only whoever bought a pack of it/.test(line)).length, 1);
+
+  const begun = await call('POST', 'unlock', { code: paid.code, unlockSecret: paid.secret });
+  assert.deepEqual([begun.status, begun.json.pack.left], [200, 2]);
+  assert.equal((await ask('three', paid)).status, 200);
+  await w.orders.end(paid.code);
+  w.at.now += 61_000;
+  assert.deepEqual(codeOf(await ask('four', paid)), [404, 'SITE_OFF'], 'and with the last of them the chat is off');
+});
+
+test('a listing that has ended: the chat is on as long as a pack of that very listing runs, and off when its days are over', async (t) => {
+  const { w, call, ask } = await chat(t);
+  const pack = await w.begun();
+  w.publish(null);
+  assert.equal((await ask('one', pack)).status, 200);
+  assert.deepEqual([w.orders.isOwed(w.agent.id, 'Another listing'), w.orders.isOwed('somebody else', w.orders.store.all().find((o) => o.code === pack.code).listing)], [false, false]);
+  w.at.now = w.orders.store.all().find((o) => o.code === pack.code).endsAt - 1000;
+  assert.equal((await call('GET', 'state')).status, 200);
+  w.at.now += 61_000;
+  assert.deepEqual(codeOf(await call('GET', 'state')), [404, 'SITE_OFF']);
+});
+
+test('a listing that has ended: nothing is owed for what was never paid or whose time to begin is over, and listings that can\'t be read are no end', async (t) => {
+  const { w, call } = await chat(t);
+  const paid = w.j41.order();
+  await w.orders.sign(w.agent, paid.code);
+  const isOff = async () => codeOf(await call('GET', 'state'))[1] === 'SITE_OFF';
+  w.publish(null);
+  assert.equal(await isOff(), true, 'signed only');
+  w.publish(ENTRY);
+  w.pay(paid.code);
+  await w.orders.ready(w.agent, paid.code);
+  w.publish(null);
+  w.at.now += 61_000;
+  assert.equal(await isOff(), false);
+  w.isUnread = true;
+  assert.equal(await isOff(), true, 'whether SovGuard is on there isn\'t known');
+  w.isUnread = false;
+  assert.equal(await isOff(), false);
+  w.at.now += 14 * 24 * 3600_000;
+  assert.equal(await isOff(), true, 'who hasn\'t begun by then gets their money back');
 });

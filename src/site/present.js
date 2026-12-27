@@ -6,8 +6,13 @@
  */
 const { changeSites, originOf, readSites } = require('./sites');
 
-/** The address of Junction41's page, out of the line that a seller pastes into their website. */
-const frameIn = (line) => originOf(/\bsrc="(https:\/\/[^"/]+)/.exec(line ?? '')?.[1] ?? '');
+/** The line that a seller pastes into their website: one tag, which loads a program and names this place, and nothing else that runs. */
+const TAG = /^<script src="(https:\/\/[^"/]+)\/[\w./-]+"(?: (?!on|src)[a-z][a-z-]*(?:="[\w+/=.:-]*")?)*><\/script>$/;
+/** That line as Junction41 gave it, as { line, frame }, `frame` being the address of its page. Null for anything else. */
+function lineOf(line, id) {
+  const frame = typeof line === 'string' && line.includes(` data-placement="${id}"`) && originOf(TAG.exec(line)?.[1] ?? '');
+  return frame ? { line, frame } : null;
+}
 
 /**
  * @param {object} o
@@ -30,7 +35,7 @@ function createPresence({ publicUrl, agents, client, reread = async () => {}, lo
       let its = theirs.get(placement);
       if (!its) { log(`[Site] ${placement}: Junction41 doesn't know this website any more, so nobody sees its chat. Add it again: j41-dispatcher site add`); continue; }
       if (its.chatOrigin !== chatOrigin) its = await j41.changePlacement(placement, { chatOrigin });
-      const now = frameIn(its.line);
+      const now = lineOf(its.line, placement)?.frame;
       if (now && now !== frame) frames.set(placement, now);
     }
     if (frames.size) changeSites((all) => Object.fromEntries(Object.entries(all).map(([id, site]) => [id, frames.has(id) ? { ...site, frame: frames.get(id) } : site])));
@@ -62,4 +67,4 @@ function createPresence({ publicUrl, agents, client, reread = async () => {}, lo
   return { look };
 }
 
-module.exports = { createPresence, frameIn };
+module.exports = { createPresence, lineOf };

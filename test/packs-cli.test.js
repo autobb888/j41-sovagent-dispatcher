@@ -50,6 +50,29 @@ test('packs add, list, remove and stop: what is typed, one update each, and one 
   }
 });
 
+test('a listing that ends names the packs of it that run, and says that they go on: offer retire, and service-remove with and without --yes', async (t) => {
+  const home = homeOf(t);
+  const orders = path.join(home, '.j41', 'dispatcher', 'orders');
+  fs.mkdirSync(orders, { recursive: true });
+  const pack = { v: 1, agent: 'a', listing: REVIEW.name, unit: 'question', units: 50, used: 8, state: 'open', startedAt: 1, endsAt: Date.parse('2099-01-02'), isPaused: false };
+  for (const [code, more] of [['J41-7K2M9QXR', {}], ['J41-7K2M9QXS', { state: 'stopped' }], ['J41-7K2M9QXT', { listing: TRANSLATE.name }], ['J41-7K2M9QXV', { agent: 'b' }]]) {
+    fs.writeFileSync(path.join(orders, `${code}.json`), JSON.stringify({ ...pack, code, ...more }));
+  }
+  const says = new RegExp(`1 pack of this listing runs\\. It goes on until it is used up or its days are over: the chat on your website answers whoever bought it, and nobody else\\.\\n +J41-7K2M9QXR {2}a, "${REVIEW.name}": 42 of 50 questions left until 2099-01-02\\n *To end one: j41-dispatcher packs stop <order>`);
+  for (const [args, sent] of [[['offer', 'retire', 'a', 'code-review'], 0], [['offer', 'retire', 'a', 'code-review', '--yes'], 1], [['service-remove', 'a', REVIEW.name], 0], [['service-remove', 'a', REVIEW.name, '--yes'], 1]]) {
+    const r = await runWrites(home, args, { env: { HELD } });
+    assert.equal(r.sent.length, sent, r.said);
+    assert.match(r.said, says);
+    assert.doesNotMatch(r.said, /J41-7K2M9QX[STV]/);
+  }
+  for (const code of ['J41-7K2M9QXR', 'J41-7K2M9QXT']) fs.rmSync(path.join(orders, `${code}.json`));
+  for (const args of [['offer', 'retire', 'a', 'translate', '--yes'], ['service-remove', 'a', TRANSLATE.name, '--yes']]) {
+    const r = await runWrites(home, args, { env: { HELD } });
+    assert.equal(r.sent.length, 1, r.said);
+    assert.doesNotMatch(r.said, /packs? of this listing/);
+  }
+});
+
 test('site: what is there, and what a chat needs before it can be turned on', async (t) => {
   const home = homeOf(t);
   const go = (...args) => runWrites(home, ['site', ...args], { env: { HELD } });

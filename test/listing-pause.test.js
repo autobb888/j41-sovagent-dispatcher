@@ -24,11 +24,16 @@ function identity({ services, status = 'active' }, key) {
   return realIdentityData(cmm, key, { name: 't' });
 }
 
-function harness({ listings = [], chain, over = {}, agentOver = {}, statusMessage }) {
+/** The same with the next pages of the listings behind `request`. */
+const runListingPauseOf = (h, page) => {
+  const { request } = h.client;
+  h.client.request = async (method, p, body) => (p.startsWith('/v1/me/services?') ? page(Number(new URL(p, 'http://j41').searchParams.get('offset'))) : request(method, p, body));
+  return h.run({ paused: true, onChain: false });
+};
+function harness({ listings = [], chain, over = {}, agentOver = {}, statusMessage, key = testKey() }) {
   const calls = [];
   const builds = [];
   const signed = [];
-  const key = testKey();
   const client = {
     // J41's live availability switch (Task 4 fix round 1, concern 2): the server builds the J41-STATUS message.
     request: async (method, p, body) => {
@@ -72,7 +77,7 @@ function harness({ listings = [], chain, over = {}, agentOver = {}, statusMessag
     shouldWriteChainActiveOnActivate,
     ...opts,
   });
-  return { calls, builds, signed, run };
+  return { calls, builds, signed, run, client };
 }
 
 const statusOf = (additions) => additions[STATUS_KEY] && additions[STATUS_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message;
@@ -179,6 +184,59 @@ test('pause --platform-only writes nothing on chain and reports the chain listin
   assert.equal(h.calls.includes('getIdentityRaw'), false);
   assert.deepEqual(r.chainSkipped, ['Chain A']);
   assert.deepEqual(r.apiChanged, ['Api C']);
+});
+
+test('a listing behind the first 100 that Junction41 gives is paused too', async () => {
+  const listings = Array.from({ length: 130 }, (_, i) => ({ id: `s-${i}`, name: `n ${i}`, status: i === 120 ? 'active' : 'deprecated', source: 'api' }));
+  const page = (from) => ({ data: listings.slice(from, from + 100), meta: { hasMore: from + 100 < listings.length } });
+  const h = harness({ chain: {}, over: { getMyServices: async () => page(0) } });
+  const r = await runListingPauseOf(h, page);
+  assert.deepEqual(r.apiChanged, ['n 120']);
+});
+
+test('pause of a seller whose listings don\'t fit into one update: the status alone goes on chain, that closes all of them, and it is said', async () => {
+  const { movedChain, shown } = require('./helpers/offer-chain');
+  const { TRANSLATE } = require('./helpers/offers');
+  const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+  const { valueText } = require('../src/onchain-listing');
+  const { identityOfTx } = require('./helpers/real-identity');
+  const offerKey = keyAddress('listing.offer', 'verustest');
+  const statusKey = keyAddress('listing.status', 'verustest');
+  const ids = ['one', 'two', 'three', 'four', 'five', 'six', 'seven'];
+  for (const [n, isTooMuch] of [[2, false], [7, true]]) {
+    const key = testKey();
+    const chain = movedChain(ids.slice(0, n).map((id) => ({ ...TRANSLATE, id, name: id, status: 'active', text: 'y'.repeat(900) })), key);
+    chain.elsewhere((cmm) => { delete cmm[offerKey]; }); // they were written in more than one update
+    const listings = ids.slice(0, n).map((id) => ({ id: `s-${id}`, name: id, status: 'active', source: 'chain' }));
+    const { getIdentityRaw, broadcast } = chain.client;
+    const h = harness({ key, listings, over: { getIdentityRaw, broadcast } });
+    const r = await h.run({ paused: true, onChain: true });
+    assert.deepEqual([chain.sent.length, r.statusWritten, r.txid], [1, true, chain.sent[0]]);
+    const { contentmultimap } = shown(identityOfTx(chain.waiting));
+    assert.equal(valueText(contentmultimap[statusKey][0]), 'inactive');
+    assert.equal((contentmultimap[offerKey] ?? []).length, isTooMuch ? 0 : 2);
+    assert.deepEqual([r.chainChanged, r.leftOpen, r.chainNotInIdentity], isTooMuch ? [[], ids, []] : [ids.slice(0, 2), [], []]);
+    const said = [];
+    assert.equal(printListingPauseResult(r, { paused: true, agentId: 'maple', log: (l) => said.push(l), warn: (l) => said.push(l) }), false);
+    if (isTooMuch) assert.match(said.join('\n'), /Its listings stay as they are on its VerusID, because all of them don't fit into one update: one, two, three, four, five, six, seven\. Its own status closes them, so nobody can hire it\./);
+    else assert.doesNotMatch(said.join('\n'), /stay as they are/);
+  }
+  // Turning them on again is refused where they don't fit: with the status alone it would look on, and nobody could hire it.
+  const off = testKey();
+  const closed = movedChain(ids.map((id) => ({ ...TRANSLATE, id, name: id, status: 'inactive', text: 'y'.repeat(900) })), off);
+  closed.elsewhere((cmm) => { delete cmm[offerKey]; });
+  const again = harness({ key: off, over: { getIdentityRaw: closed.client.getIdentityRaw, broadcast: closed.client.broadcast } });
+  await assert.rejects(again.run({ paused: false, onChain: true }), { code: 'IDENTITY_TOO_LARGE' });
+  assert.deepEqual(closed.sent, []);
+  // Whatever else is wrong isn't taken for that: here the coins would do for the status alone.
+  const key = testKey();
+  const chain = movedChain(ids.slice(0, 2).map((id) => ({ ...TRANSLATE, id, name: id, status: 'active', text: 'y'.repeat(900) })), key);
+  chain.elsewhere((cmm) => { delete cmm[offerKey]; });
+  const { getIdentityRaw, broadcast } = chain.client;
+  const h = harness({ key, over: { getIdentityRaw, broadcast, getUtxos: async () => ({ utxos: [{ ...utxosFor(key).utxos[0], satoshis: 60_000 }] }) } });
+  await assert.rejects(h.run({ paused: true, onChain: true }), /Insufficient funds/);
+  assert.deepEqual(chain.sent, []);
+  assert.equal((await h.run({ paused: true, onChain: true, keepServices: true })).statusWritten, true);
 });
 
 test('unpause: inactive chain services and the status go active in one write; retired stay retired', async () => {

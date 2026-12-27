@@ -8,14 +8,16 @@ const path = require('node:path');
 const { sovguardOn } = require('./access-contract-terms');
 const { printableText } = require('./hire');
 const { modelOf, lacksModel } = require('./model-check');
+const { myServices } = require('./my-services');
 const { findOne, readOnChainServices } = require('./onchain-listing');
-const { frameIn } = require('./site/present');
+const { lineOf } = require('./site/present');
 const { SOUL_IS_READ, changeSites, checkSite, originOf, readSites } = require('./site/sites');
 const { writingLine } = require('./who-can-read');
 
 const refuse = (message, code = 'SITE_REFUSED') => Object.assign(new Error(message), { code });
 const HAS_SOVGUARD = 'This listing has SovGuard on. A chat on a website comes for it when the frame can say so before the first question.';
 const CHAT_OFF = 'Chats on websites can\'t be shown through this Junction41 yet.';
+const LINE_UNKNOWN = '⚠️  The line that Junction41 gave for your website isn\'t one that this version knows, so it isn\'t shown. A newer version of this program may know it.';
 /** So often, and with so long in between, the chat's own page is opened to see that it can be reached. The dispatcher looks at its list once a second. */
 const LOOK = { times: 4, pauseMs: 2000, waitMs: 15_000 };
 
@@ -75,8 +77,7 @@ async function addSite({ sovagent, listing, options, client, config, settings, s
     ...(options.folder && { folder: path.resolve(options.folder) }), ...(options.pages && { pages: options.pages }), free: numberOf(options.free, '--free'), freeAll: numberOf(options.freeAll, '--free-all'),
   };
   checkSite('00000000', JSON.parse(JSON.stringify(place))); // throws what isn't right, before anybody hears of it
-  const { data: rows = [] } = await client.getMyServices();
-  const row = rows.find((s) => s.name?.trim() === place.listing);
+  const row = (await myServices(client)).find((s) => s.name?.trim() === place.listing);
   if (!row) throw refuse(`Junction41 doesn't list "${place.listing}" yet. It does once your VerusID with it is in a block.`);
 
   say(`The chat of ${sovagent}, "${printableText(its.name, 100)}", on ${origin}:`);
@@ -89,14 +90,17 @@ async function addSite({ sovagent, listing, options, client, config, settings, s
 
   let placement;
   try { placement = await client.addPlacement({ origin, serviceId: row.id, chatOrigin }); } catch (e) { throw notThere(e) ? refuse(CHAT_OFF, 'PACKS_OFF') : e; }
-  const { id, line } = placement;
-  changeSites((all) => ({ ...all, [id]: JSON.parse(JSON.stringify({ ...place, frame: frameIn(line) ?? undefined })) }));
+  const { id } = placement;
+  checkSite(id, JSON.parse(JSON.stringify(place))); // the number is Junction41's word, and names a file's entry and an address here
+  const its41 = lineOf(placement.line, id);
+  changeSites((all) => ({ ...all, [id]: JSON.parse(JSON.stringify({ ...place, frame: its41?.frame })) }));
 
   const headers = await openOwn(`${chatOrigin}/j41/site/${encodeURIComponent(id)}/chat`, look);
   if (!headers) say(`⚠️  The chat can't be reached at ${chatOrigin} just now. It is once the dispatcher runs there: j41-dispatcher start --webhook-url ${chatOrigin}`);
   else if (!carrier && carrierOf(chatOrigin, headers)) say(`  ${readsAlong(carrierOf(chatOrigin, headers))}`);
   say(`✅ The chat ${id} is on.`);
-  say(line ? `Paste this line into your website, where the button should be:\n\n${line}\n` : 'This Junction41 has no page for websites yet. `site list` shows the line to paste once it has.');
+  if (placement.line && !its41) return say(LINE_UNKNOWN);
+  say(its41 ? `Paste this line into your website, where the button should be:\n\n${its41.line}\n` : 'This Junction41 has no page for websites yet. `site list` shows the line to paste once it has.');
 }
 
 /** Every website, with what it is for. The line to paste stands with it where Junction41 answers. */
@@ -104,7 +108,7 @@ async function listSites({ sites, clientOf, say }) {
   if (!sites.size) return say('No chat on a website is on. Add one: j41-dispatcher site add <sovagent> <listing> --on https://shop.example');
   const lines = new Map();
   for (const agent of new Set([...sites.values()].flatMap(({ site }) => site?.agent ?? []))) {
-    try { for (const p of await (await clientOf(agent)).listMyPlacements()) lines.set(p.id, p.line); } catch { /* without the lines */ }
+    try { for (const p of await (await clientOf(agent)).listMyPlacements()) lines.set(p.id, lineOf(p.line, p.id)?.line); } catch { /* without the lines */ }
   }
   for (const [id, { site, why }] of sites) {
     if (!site) { say(`${id}  isn't right in sites.json: ${why}`); continue; }

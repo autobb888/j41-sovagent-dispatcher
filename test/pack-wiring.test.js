@@ -14,7 +14,7 @@ test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 const DIR = path.join(HOME, '.j41', 'dispatcher');
 fs.mkdirSync(path.join(DIR, 'agents', 'agent-1'), { recursive: true });
 
-const { handleWebhookEvent, loadAgentCapabilities, packOrdersOf, rereadListings } = require('../src/cli.js');
+const { handleWebhookEvent, knownListings, loadAgentCapabilities, packOrdersOf, rereadListings } = require('../src/cli.js');
 const { textAdditions } = require('../src/onchain-listing');
 const { READS } = require('../src/app-id');
 const { keyOf } = require('./helpers/key-of');
@@ -105,6 +105,26 @@ test('the chat knows the packs of a listing from its VerusID, reads them again w
     await rereadListings(state, agentInfo);
     assert.deepEqual(state.capabilities.get('agent-1').services.map((s) => s.sovguard), [true]);
   }
+});
+
+test('the chat takes listings that couldn\'t be read for no answer, and none that were read for none', async (t) => {
+  const { state, agentInfo } = await dispatcher(t);
+  const { client } = state._testAgentSession;
+  const known = () => knownListings(state.capabilities.get('agent-1'));
+  assert.equal(known(), null, 'not read yet');
+  client.getIdentityRaw = async () => { throw new Error('away'); };
+  client.getAgentServices = async () => { throw new Error('away'); };
+  await loadAgentCapabilities(state, agentInfo);
+  assert.equal(known(), null);
+  client.getIdentityRaw = async () => ({ data: { identity: { identityaddress: SELLER, name: 'pippin', flags: 0, contentmultimap: textAdditions('agent.services', '[]', { network: 'verustest', form: 'new' }) } } });
+  await loadAgentCapabilities(state, agentInfo);
+  assert.equal(known(), null, 'the half that names them is missing');
+  client.getAgentServices = async () => ({ data: [] });
+  await loadAgentCapabilities(state, agentInfo);
+  assert.deepEqual(known(), []);
+  client.getAgentServices = async () => ({ data: [{ id: 'row-1', name: LISTING, serviceType: 'agent' }] });
+  await loadAgentCapabilities(state, agentInfo);
+  assert.deepEqual(known().map((s) => s.name), [LISTING]);
 });
 
 test('the owner sees how many packs run, as numbers', async (t) => {

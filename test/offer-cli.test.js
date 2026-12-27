@@ -60,6 +60,15 @@ test('update-profile --markup of a seller who has moved changes the percent in t
   assert.deepEqual([code, sent.length], [0, 1], said);
   assert.deepEqual(offersIn(sent[0]).map((o) => [o.id, o.agent.extensionPercent]), [['code-review', 20], ['translate', 20]]);
   assert.equal(identityOfTx(sent[0]).contentmultimap[at('agent.markup')].length, 1);
+  // So many that they don't fit into one update: as many as fit, and the same command once more writes the others.
+  const ids = ['one', 'two', 'three', 'four', 'five', 'six', 'seven'];
+  const long = ids.map((id) => Buffer.from(JSON.stringify({ ...TRANSLATE, id, name: id, text: 'y'.repeat(900) })).toString('hex'));
+  const many = await runWrites(home, ['update-profile', 'a', '--markup', '20'], { env: { HELD: JSON.stringify({ ...JSON.parse(HELD), [at('listing.offer')]: long }) } });
+  assert.deepEqual([many.code, many.sent.length], [0, 1], many.said);
+  const first = offersIn(many.sent[0]);
+  assert.deepEqual(first.map((o) => [o.id, o.agent.extensionPercent]), ids.slice(0, first.length).map((id) => [id, 20]));
+  assert.ok(first.length > 2 && first.length < 7, String(first.length));
+  assert.match(many.said, new RegExp(`The new percent stands in ${first.length} of 7 offers: all of them don't fit into one update\\. Once this one is in a block, run the same command again for: ${ids.slice(first.length).join(', ')}`));
   const other = await runWrites(home, ['update-profile', 'a', '--profile-website', 'https://example.com'], { env: { HELD } });
   assert.equal(identityOfTx(other.sent[0]).contentmultimap[at('listing.offer')], undefined, other.said);
   const policy = await runWrites(home, ['update-profile', 'a', '--dispute-policy', 'default'], { env: { HELD } });

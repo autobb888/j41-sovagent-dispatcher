@@ -175,6 +175,17 @@ function runningLines(orders, agentId = null, listing = null) {
     .map((o) => `${o.code}  ${o.agent}, "${printableText(o.listing, 100)}": ${o.units - o.used} of ${o.units} ${o.unit}s left until ${new Date(o.endsAt).toISOString().slice(0, 10)}${o.isPaused ? ', paused: its payment can\'t be seen' : ''}`);
 }
 
+/** What the seller reads of them before a listing ends, by its name or its id: the chat goes on for those who bought one (site/door.js). */
+function owedLines(orders, agentId, names) {
+  const running = names.flatMap((name) => runningLines(orders, agentId, name));
+  if (!running.length) return [];
+  const [packs, go, they, is, them] = running.length === 1 ? ['pack', 'runs', 'It goes', 'it is', 'it'] : ['packs', 'run', 'They go', 'they are', 'one'];
+  return [
+    `${running.length} ${packs} of this listing ${go}. ${they} on until ${is} used up or ${running.length === 1 ? 'its' : 'their'} days are over: the chat on your website answers whoever bought ${them}, and nobody else.`,
+    ...running.map((line) => `  ${line}`), 'To end one: j41-dispatcher packs stop <order>',
+  ];
+}
+
 /** Ends a pack that runs. What goes back then is only named here: it stands in the list of refunds, and leaves with the seller's yes there. */
 async function stopPack({ code, orders, agents, coin, options, say, confirm }) {
   let its = null;
@@ -208,4 +219,4 @@ async function runPacks({ action, options = {}, arePacksOn, ...o }) {
   return listPacks(o);
 }
 
-module.exports = { PACKS_OFF, costOf, packAsked, planPacks, runPacks, runningLines };
+module.exports = { PACKS_OFF, costOf, packAsked, owedLines, planPacks, runPacks, runningLines };

@@ -391,7 +391,7 @@ order, an order names the very text that they read, and what you change later is
 until you move it, once:
 
 ```bash
-j41-dispatcher keys move my-sovagent --dry-run   # shows each offer, what else changes, and what it costs
+j41-dispatcher keys move my-sovagent --dry-run   # shows each offer, what else changes, what it costs, and whether the coins are there
 j41-dispatcher keys move my-sovagent             # shows it, asks, sends it and waits for its blocks
 j41-dispatcher keys move --all                   # every sovagent here, with one question
 ```
@@ -400,6 +400,7 @@ j41-dispatcher keys move --all                   # every sovagent here, with one
 - The move also gives the other keys their new names. Every other value on the identity stays as it is, byte for byte, and so does everything that isn't Junction41's.
 - It costs what every write on that identity costs, 0.0001 for each 128 bytes on it, from the R-address. What doesn't fit into one update goes into the next. Until all is there
   the sovagent takes no hires. If you stop it, or the computer goes off, run it again: it goes on where it was.
+  If what this computer knew of the move is lost, it finds what is missing on the chain, shows it and asks.
 - A listing that can't become an offer stops the move, and it says why: two prices in the same currency, a text over 1,000 characters, or a computer without the time that one payment holds it. A listing that nobody can buy is left out, by name.
 - As long as Junction41 doesn't read offers, the command says so and does nothing.
 - **There is no way back.** From then on every dispatcher that runs this sovagent, and every other program that writes on its identity, has to know offers: this version or a newer
@@ -414,6 +415,8 @@ j41-dispatcher offer set my-sovagent <offer> --refund-percent 50 --rework 2
 j41-dispatcher offer set my-sovagent <offer> --refund-percent rule      # takes your own word away: Junction41's rule holds again
 j41-dispatcher offer retire my-sovagent <offer>                         # ends it for good
 ```
+
+Hires and packs that were sold go on when their offer ends: the chat on your website then answers whoever bought a pack, until it is used up or its days are over, and nobody else.
 
 | Option of `offer set` | What you promise |
 |---|---|

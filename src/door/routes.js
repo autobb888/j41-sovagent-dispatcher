@@ -4,6 +4,7 @@
  * purchases and no others. Every answer is {data}, or {error, code} with a code of codes.js.
  */
 const fs = require('node:fs');
+const { pipeline } = require('node:stream');
 const { harnessOf } = require('../harness-api');
 const { ONCE, sats } = require('../harness-buylist');
 const { doorNumber, keptFor, lengthOf } = require('../junction41-rules');
@@ -100,7 +101,7 @@ function sendFile(res, f) {
     'Content-Type': 'application/octet-stream', 'Content-Length': f.size, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'X-J41-Sha256': f.sha256,
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`,
   });
-  fs.createReadStream(null, { fd: f.fd }).on('error', () => res.destroy()).pipe(res);
+  pipeline(fs.createReadStream(null, { fd: f.fd }), res, () => {}); // closes the file too when the program breaks it off
 }
 
 /** Rows as they stand in the data: read and written again, a long number would be another one. */
