@@ -163,7 +163,7 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 
 ## Skills
 
-A skill is a folder with instructions and small scripts that one adds to an AI. `GET catalog?kind=skill` finds them, with what each needs by its seller's word (`needs`), and a purchase of one is a purchase of data without a question:
+A skill is a folder with instructions and small scripts that one adds to an AI. `GET catalog?kind=skill` finds them, with how many people said that they found nothing in one or warn about it (`found`), and a purchase of one is a purchase of data without a question:
 
 ```json
 {"idempotencyKey": "weather", "kind": "skill", "seller": "i…", "listingId": "…", "datasetId": "get-weather", "maxTotal": "2.5"}

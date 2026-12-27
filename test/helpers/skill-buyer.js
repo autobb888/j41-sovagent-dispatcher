@@ -99,7 +99,7 @@ async function skillShop(t, folder, { price = '0.5', needs = {}, ...over } = {})
     if (parts[1] === 'datasets' && parts.length === 4 && skills.pages.has(`${parts[2]}/${parts[3]}`)) return { status: 404, code: 'DATASET_NOT_FOUND' }; // it gives skills apart
     if (parts[0] !== 'v1' || parts[1] !== 'skills') return undefined;
     try {
-      if (parts.length === 2) return { data: [...skills.pages.values()].map((all) => { const { files: _, says: __, ...card } = all.at(-1); return card; }), nextCursor: null };
+      if (parts.length === 2) return { data: [...skills.pages.values()].map((all) => { const { needs: _, filesSha256, files, freeAt, results, warning, says, ...card } = all.at(-1); return card; }), nextCursor: null };
       if (parts[2] === 'withdrawn') return { data: await skills.client.getWithdrawnSkills() };
       if (parts[2] === 'results') return { data: await skills.client.postSkillResult(JSON.parse(body.toString())) };
       const edition = searchParams.get('edition');

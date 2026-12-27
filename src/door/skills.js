@@ -16,7 +16,7 @@ function entryOf(s) {
   const { amount = null, currency = null } = s.wholePrice ?? {};
   return {
     listingId: s.serviceId ?? null, datasetId: s.datasetId, name: s.title == null ? null : printableText(s.title, WORDS_MAX), description: printableText(s.description ?? '', WORDS_MAX),
-    seller: s.seller ?? null, sellerName: s.sellerName ?? null, kind: 'skill', format: s.format ?? null, licence: s.licence ?? null, needs: s.needs ?? null, edition: s.edition?.number ?? null, bytes: s.bytes ?? null,
+    seller: s.seller ?? null, sellerName: s.sellerName ?? null, kind: 'skill', format: s.format ?? null, licence: s.licence ?? null, found: s.found ?? null, edition: s.edition?.number ?? null, bytes: s.bytes ?? null,
     modes: [], terms: null, termsHash: null, free: s.free === true, price: amount, currency, sovguard: false, models: [], available: false,
   };
 }
