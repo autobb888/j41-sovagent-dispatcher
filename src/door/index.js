@@ -11,6 +11,7 @@ const { createHash } = require('node:crypto');
 const { matchRule, ONCE } = require('../harness-buylist');
 const { canonical } = require('../harness-api');
 const { changesOf, isOther } = require('../order-facts');
+const { dayOf, isLate } = require('../promised-work');
 const { createBook } = require('./book');
 const { doorNumber, doorTime, lengthOf } = require('../junction41-rules');
 const { DOOR, callError, isOver, reasonOf } = require('./codes');
@@ -488,6 +489,15 @@ function createDoor({
   });
   /** Notes which complaint is this program's: whoever has made another one is the only one who can take that back. */
   const noteComplaint = (p) => (signature) => { book.change(p.id, { complaint: signature }); };
+  /** While the seller does it again there is nothing to dispute yet: only once their time for that is over. */
+  async function complain(hire, text, p) {
+    const redo = hire.job.status === 'rework' ? (await hire.look()).redo : null;
+    if (redo && !isLate(redo.from, now())) {
+      runner.wake(p.id);
+      throw callError('wrong_state', `The seller does the work again${redo.from ? `, and has until ${dayOf(redo.from)} for it. If it isn't there then, it can be disputed anew` : '. Their time for it hasn\'t begun, because it isn\'t paid yet'}`, { disputeFrom: redo.from });
+    }
+    return hire.dispute(text, noteComplaint(p));
+  }
   const program = {
     /** Only what is delivered now. A complaint or a "send it back" may have come from the owner, on the website or by phone, and stays as it is. */
     accept: step(at('delivered'), 'accepted', (hire, p) => {
@@ -501,7 +511,7 @@ function createDoor({
       if (isLikeData(p.kind)) throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
       return hire.sendBack(text);
     }),
-    dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : hire.dispute(text, noteComplaint(p)))),
+    dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : complain(hire, text, p))),
     withdraw: (p) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       if (p.state !== 'disputed' || isTheirs(p)) throw wrong(p, 'taken out of a dispute');

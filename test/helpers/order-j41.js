@@ -160,7 +160,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
       Object.assign(job, { status: 'delivered', delivery: { hash: b.deliveryHash, message: b.deliveryMessage, signature: b.signature, timestamp: b.timestamp }, timestamps: { ...job.timestamps, delivered: new Date(now()).toISOString() } });
     },
     dispute(job, who, b) {
-      const isInPlace = who === buyer && job.dispute?.raised_by === seller && job.dispute.action === 'pending'; // the seller's own complaint keeps nobody out
+      const isInPlace = who === buyer && job.dispute?.raised_by === seller && ['pending', 'rework'].includes(job.dispute.action) && !job.dispute.rework_accepted; // the seller's own complaint keeps nobody out
       if (job.status === 'rework' && !work.isLate(job, now())) throw new No(409, 'INVALID_STATUS', { message: work.TELL.INVALID_STATUS });
       inStatus(job, 'in_progress', 'delivered', 'rework', ...(isInPlace ? ['disputed'] : []));
       isBy(who, texts.buildDisputeMessage(job.jobHash, b.reason, b.timestamp), b.signature);

@@ -8,6 +8,7 @@
  */
 const { buyerOwnsJob } = require('./hire-pay');
 const { isSealedSale } = require('./job-payment');
+const { isLate, promisedIn, promisedLine, promisedOf } = require('./promised-work');
 const { reviewUntil } = require('./review-window');
 const { ofJob, readersOf } = require('./who-can-read');
 
@@ -144,7 +145,8 @@ async function disputeBuyerJob({
     // Whoever answers may repeat what they were sent, and the key opens the data.
     const message = saleKey === undefined ? e.message || String(e) : (e.message || String(e)).replaceAll(saleKey, '...');
     if (KEY_REFUSALS.includes(e.code)) return fail(e.code, message, { jobId: job.id, ...(e.code === 'SALE_CHECK_UNAVAILABLE' && { retryable: true }) });
-    return fail('DISPUTE_FAILED', message, { jobId: job.id });
+    const { disputeFrom } = e.code === 'INVALID_STATUS' ? await promisedOf(client, job) : {};
+    return fail('DISPUTE_FAILED', disputeFrom === undefined || isLate(disputeFrom) ? message : `${message} ${promisedLine(disputeFrom)}`, { jobId: job.id });
   }
   return {
     ok: true,
@@ -281,6 +283,7 @@ async function inspectBuyerJob({ client, keys, jobId } = {}) {
     status: job.status,
     endsAt: Number.isFinite(endsAt) ? new Date(endsAt).toISOString() : null, // the session runs until then
     reviewUntil: reviewUntil(job),
+    ...promisedIn(job, dispute),
     isSale: isSealedSale(job),
     readers: readersOf(ofJob(job)),
     ...(job.runBy && { runBy: job.runBy }),

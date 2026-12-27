@@ -53,11 +53,26 @@ test('a purchase that Junction41 can read: the line names the listing; a no to a
   await x.does(`${POST}/${id}/answer`, { askId: first, yes: false });
   assert.deepEqual([j.jobs.get(p.jobId).declined, j.jobs.get(p.jobId).status, j.jobs.get(p.jobId).dispute.action], [1, 'disputed', 'pending']);
   const second = await offers(s, p, 0.25);
+  x.block();
   await x.does(`${POST}/${id}/answer`, { askId: second, yes: true });
   await x.until(async () => j.jobs.get(p.jobId).status === 'rework', () => JSON.stringify(j.jobs.get(p.jobId)));
   const answers = j.took.filter(([at]) => at === 'dispute/respond').map(([, b]) => b.text);
   const yes = readReworkYesV1(j.took.find(([at]) => at === 'dispute/rework-accept')[1].text);
   assert.deepEqual([yes.line, yes.amount, readDisputeAnswerV1(answers[1]).amount], [stepHash(answers[1]), '0.25', '0.25']);
+
+  // Its time for that is over, and nothing came: the program can complain anew, and not before.
+  const is = async (what) => { await x.until(async () => { p = await x.get(id); return what(p); }, () => JSON.stringify([p, j.jobs.get(p.jobId)])); return p; };
+  x.tells('job.rework_accepted', p.jobId);
+  await is((q) => q.state === 'working' && q.disputeFrom);
+  assert.deepEqual(p.next, ['messages']);
+  const early = await x.call(`${POST}/${id}/dispute`, { text: 'Where is it?' });
+  assert.deepEqual([early.code, early.body.disputeFrom], ['wrong_state', p.disputeFrom]);
+  j.late(p.jobId);
+  x.tells('hire.message', p.jobId);
+  await is((q) => q.reason === 'work_late');
+  assert.deepEqual([p.state, p.next], ['working', ['messages', 'dispute']]);
+  const anew = await x.does(`${POST}/${id}/dispute`, { text: 'Nothing came.' });
+  assert.deepEqual([anew.state, j.jobs.get(p.jobId).dispute.dispute_cycle, j.jobs.get(p.jobId).dispute.outcome], ['disputed', 2, 'work_missing']);
 });
 
 test('a purchase that Junction41 can read, and the seller complained first: the program\'s own complaint takes the place of theirs', async (t) => {
@@ -75,6 +90,11 @@ test('a purchase that Junction41 can read, and the seller complained first: the 
   const theirs = await x.goesTo(id, 'disputed');
   assert.deepEqual([theirs.reason, theirs.next], ['seller_complained', ['dispute', 'messages']]);
   assert.deepEqual([(await x.call(`${POST}/${id}/withdraw`)).code, job.status], ['wrong_state', 'disputed']);
+  // They offer the work again on it: a yes or a no, or a complaint of the program's own.
+  Object.assign(job.dispute, { action: 'rework', rework_cost: 0.25 });
+  x.tells('job.dispute.responded', p.jobId);
+  const offered = await x.goesTo(id, 'needs_answer');
+  assert.deepEqual([offered.next, 'isTheirs' in offered.asks[0]], [['answer', 'dispute', 'messages'], false]);
   const own = await x.does(`${POST}/${id}/dispute`, { text: 'It is in German.' });
   assert.deepEqual([own.state, own.reason, own.next, job.dispute.reason], ['disputed', null, ['withdraw', 'messages'], 'It is in German.']);
 });

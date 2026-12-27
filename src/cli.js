@@ -50,6 +50,7 @@ const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./j
 const { saleStandsAt, openSaleLines } = require('./dataset-sales');
 const { acceptText, isNewHire, readOrder } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
+const { complainWith, promisedLine, promisedOf } = require('./promised-work');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { deliveredOf, noteOffer, offeredOf, readReworks } = require('./rework-cycles');
 const { APP } = require('./app-id');
@@ -5713,6 +5714,7 @@ program
       for (const { from, text, createdAt } of chat.lines) say(quoted(`${untrusted(createdAt, 40)} ${from}:`, text));
       if (!chat.total) say('There is nothing in this chat yet.');
       if (chat.reviewUntil) say(reviewLine(chat.reviewUntil));
+      if (chat.disputeFrom !== undefined) say(promisedLine(chat.disputeFrom, { complain: complainWith(buyerAgentId, jobId) }));
       return;
     }
     if (isEmpty) fail('JOB_CHAT_EMPTY', '--message is required with --wait or --rating.');
@@ -5739,10 +5741,13 @@ program
     else if (options.wait && result.timedOut) say('⚠ No seller reply within 180s');
     let review = null;
     let until = null;
+    let promised = {};
     try {
       const job = await agent.client.getJob(result.jobId);
       until = reviewUntil(job);
       if (until) say(reviewLine(until));
+      promised = await promisedOf(agent.client, job);
+      if (promised.disputeFrom !== undefined) say(promisedLine(promised.disputeFrom, { complain: complainWith(buyerAgentId, result.jobId) }));
       const { reviewableJobStatus } = require('./buyer-review');
       if (job && reviewableJobStatus(job.status)) {
         review = await offerBuyerReview({
@@ -5775,6 +5780,7 @@ program
         timedOut: !!result.timedOut,
         ...(result.readError && { readError: result.readError }),
         ...(until && { reviewUntil: until }),
+        ...promised,
         ...(review && !review.skipped ? { review } : {}),
       });
     }
@@ -6012,6 +6018,7 @@ program
           ...(snap.runBy ? { runBy: snap.runBy } : {}),
           ...(snap.endsAt ? { ends_at: snap.endsAt } : {}),
           ...(snap.reviewUntil ? { review_until: snap.reviewUntil } : {}),
+          ...(snap.disputeFrom === undefined ? {} : { dispute_from: snap.disputeFrom }),
           ...(sealed ? { sealed: true, ...(state ? { state } : { why: sealed.why.code }) } : {}),
         });
         return;
@@ -6021,6 +6028,7 @@ program
       for (const line of runnerLines(snap.runBy)) console.log(`  ${line}`);
       console.log(`  status: ${untrusted(snap.status, 60)}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
+      if (snap.disputeFrom !== undefined && !state) console.log(`  ${promisedLine(snap.disputeFrom, { complain: complainWith(agentId, snap.jobId) })}`);
       if (snap.reviewUntil && !state) console.log(`  ${reviewLine(snap.reviewUntil, { isSale: snap.isSale })}`);
       if (snap.disputeAction) console.log(`  dispute: ${untrusted(snap.disputeAction, 60)}`);
       if (snap.refundTxid) console.log(`  refund_txid: ${untrusted(snap.refundTxid, 80)}`);

@@ -20,6 +20,7 @@ const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
 const { factsFor, listingIn, nameOnChain } = require('../order-facts');
+const { isLate } = require('../promised-work');
 const { fateOf } = require('../sealed-hires/junction41');
 const { runnerOf } = require('../hosting/who-runs');
 const { callError, reasonOf } = require('./codes');
@@ -32,6 +33,9 @@ const WALLET_AGAIN_MS = 20_000;
 const SOON_MS = 5000;
 const HOUR_AGAIN_MS = 5 * 60_000;
 const OWNER_AGAIN_MS = 10 * 60_000;
+const DAY_MS = 24 * 3600_000;
+/** They do it again, and until when isn't known yet. */
+const REDO = { from: null, isOver: false };
 
 /** Nobody could be asked: the same again later. Every other failure is an answer. */
 /** A revoked identity is an answer too, though Junction41 says it where it says that nobody is signed in. */
@@ -207,13 +211,14 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
         const { isTheirs, isOwners, action, cost, code } = is.dispute ?? {};
         const why = action === 'refund' && !code ? 'refund_waits' : action === 'pending' && isTheirs ? 'seller_complained' : null;
         if (action !== 'rework' || code || p.declined?.includes('rework')) return { state: 'disputed', reason: why, cause: code ?? null, asks: [] };
-        const asks = [{ id: 'rework', what: 'rework', amount: text(Number(cost) || 0), currency: p.offer.currency }];
+        const asks = [{ id: 'rework', what: 'rework', amount: text(Number(cost) || 0), currency: p.offer.currency, ...(isTheirs ? { isTheirs } : {}) }]; // on the seller's own complaint, which the program's can still replace
         return isOwners ? { state: 'needs_owner', reason: 'owners_complaint', cause: null, asks, held: null } : asking(asks, 'needs_answer');
       }
       default: {
         const asks = is.asks.filter((a) => !p.declined?.includes(a.id)).map(({ id, what, amount, currency, tokens, code }) => ({ id, what, amount: text(amount), currency, ...(tokens === null ? {} : { tokens }), ...(code ? { code } : {}) }));
         const at = is.status === 'delivered' ? 'delivered' : asks.some((a) => !a.code) ? 'needs_answer' : 'working';
-        return { ...asking(asks, at), cause: is.trouble };
+        const next = asking(asks, at);
+        return { ...next, ...(next.state === 'working' && is.redo && isLate(is.redo.from, now()) ? { reason: 'work_late' } : {}), cause: is.trouble };
       }
     }
   }
@@ -223,8 +228,9 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     const is = await hire.look();
     if (is.status === 'requested') return {};
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
-    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard };
-    let again;
+    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, ...(is.redo || p.redo ? { redo: is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()) } } : {}) };
+    // No news comes when the seller's time is over, and it may begin with a payment.
+    let again = !next.redo || next.redo.isOver ? undefined : next.redo.from === null ? HOUR_AGAIN_MS : Math.min(DAY_MS, Math.max(0, Date.parse(next.redo.from) - now()) + 500);
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
       if (is.delivery.code) {
         next = { ...next, state: next.state === 'delivered' ? 'needs_owner' : next.state, reason: reasonOf(is.delivery), cause: is.delivery.code };
@@ -282,9 +288,9 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
         if (!may.ok) return paidMore(p, may, 'rework');
         try { await hire.acceptRework(cost); } catch (e) { if (REWORK_CHANGED.includes(e.code)) return leftOut(p); throw e; }
       }
-      p = move(p.id, { more: { ...p.more, isAgreed: true } });
+      p = move(p.id, { more: { ...p.more, isAgreed: true }, redo: REDO });
     }
-    if (satsOf(p.more.amount) === 0n) { move(p.id, { more: null, todo: 'follow', state: 'working', asks: [] }); return {}; }
+    if (satsOf(p.more.amount) === 0n) { move(p.id, { more: null, todo: 'follow', state: 'working', asks: [], redo: REDO }); return {}; }
     return paidMore(p, await payMore({ what: 'rework', hire, buyerAgentId: p.buyerAgent, jobId: p.jobId, amount: p.more.amount }), 'rework');
   }
 

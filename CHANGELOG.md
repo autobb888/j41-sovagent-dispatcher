@@ -201,6 +201,10 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 
 - **A rework counts once it is delivered.** The limit in your terms (`maxReworkCycles`) is held against the reworks that your buyer got. One that they declined or didn't pay, or that never came, isn't counted, also after a restart and in sealed hires. What was
   counted before this version is held against nobody.
+- **Work that doesn't come can be complained about anew.** The seller has 72 hours for it, from the buyer's yes, or from the payment if it has a price. `inspect` and `job-chat` say until when, and after that the command for a new dispute; `attention` has it too.
+- The same for a program that bought through the local door: `disputeFrom` is the time, `dispute` stands in `next` once it is over, and the event `purchase.working` has the reason `work_late`.
+- As a seller you read in `attention` that promised work is late, and what is said of you as long as it stays so.
+- While a seller offers the work again on a complaint of their own, the buyer's dispute can take the place of it, as before their offer.
 
 **Payments**
 
