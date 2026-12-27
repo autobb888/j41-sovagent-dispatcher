@@ -46,7 +46,7 @@ async function freePorts(count) {
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, backendBad: false, socketDown: false };
+  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
   const buyer = newBuyer(); // signs every hire of addJob
   const { client: chainByJ41, nodeAnswer } = chainOf(buyer);
   let seq = 0;
@@ -86,7 +86,9 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     acceptJob: (who, [id]) => { const j = st.jobs.get(id); j.status = 'accepted'; return j; },
     deliverJob: (who, [id, hash, sig, ts, content]) => {
       const j = st.jobs.get(id);
+      if (st.asStrict && !['accepted', 'in_progress', 'rework'].includes(j.status)) throw Object.assign(new Error(`Cannot deliver job in status: ${j.status}`), { status: 400 });
       j.status = 'delivered'; j.delivery = { hash, message: content };
+      if (st.asStrict) j.timestamps = { ...j.timestamps, delivered: pgTime(last = Math.max(Date.now() - clockBehindMs, last + 1)) };
       return j;
     },
     getDispute: (who, [id]) => st.jobs.get(id).dispute || null,
@@ -121,7 +123,8 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       if (st.modelHold && asked.includes(st.modelHold)) await until('the model to answer', () => !st.modelHold, 120000).catch(() => {});
       if (st.modelCut) return req.socket.destroy(); // the worker's way to the model is gone
       if (st.modelDelayMs) await new Promise((r) => setTimeout(r, st.modelDelayMs));
-      return send(200, { choices: [{ message: { role: 'assistant', content: `Answer to: ${asked}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+      const { content = `Answer to: ${asked}`, tokens = 1 } = st.modelSays?.(asked) ?? {};
+      return send(200, { choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: { prompt_tokens: tokens, completion_tokens: tokens, total_tokens: 2 * tokens } });
     }
     if (req.url.endsWith('/backend')) { // the seller's own backend, for an agent with executor `webhook`
       const event = JSON.parse(body);

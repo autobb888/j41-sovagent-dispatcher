@@ -18,6 +18,7 @@ const { guestIn } = require('../hosting/guest');
 const { doorTime } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
 const { choiceOf, NOT_INVITED } = require('../not-invited');
+const { NOT_REDONE, adviceFor } = require('../send-back');
 const { complainWith } = require('../promised-work');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
@@ -170,6 +171,7 @@ function heldHires(list) {
       do: h.sealed ? `j41-dispatcher sealed show ${h.jobId} --agent ${h.agentId}` : h.refundKey ? `j41-dispatcher refunds approve ${h.refundKey}` : `j41-dispatcher ctl held-dismiss --job ${h.jobId}`,
       ...(isPaymentHold(h) && payment(h)),
       ...(h.code === NOT_INVITED && picking(h)),
+      ...(h.code === NOT_REDONE && adviceFor({ ...h, reason: said(h.reason, 500) })),
     })),
   };
 }

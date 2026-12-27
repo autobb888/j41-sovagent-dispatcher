@@ -23,6 +23,7 @@ const {
   purgeStaleCanaries,
 } = require('./job-agent-teardown.js');
 const { installSealedChatFallback, OUTBOX_NAME } = require('./chat-outbox');
+const sendBack = require('./send-back');
 const { isModelOutageText, isAnswer, isOwnLine, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
 const { hasWork, isOpen, tellNoWork } = require('./no-work');
 const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
@@ -870,6 +871,7 @@ let _disputePolicy = null;
 let _agentMarkup = 15;
 let _reworksDone = 0; // delivered
 let _rework = null; // while one runs
+const _sentBack = new Set(); // the rounds of send-back.js that this worker has taken up
 // Audit trail of budget extensions this session — included in the job
 // record + attestation sidecar so both sides see the same usage story.
 let _extensionLog = [];
@@ -1235,7 +1237,8 @@ async function main() {
     return j;
   }, 'getJob', { maxAttempts: 5, baseDelayMs: 3000 });
 
-  const _isPostDeliveryReconnect = isPostDeliveryReconnect(fullJob.status);
+  // Work that its buyer sent back is `in_progress` again. Its first work is done, so this worker goes to where that is waited for.
+  const _isPostDeliveryReconnect = isPostDeliveryReconnect(fullJob.status) || sendBack.isSentBack(fullJob);
 
   // Task 1.3 fix: the worker never accepts. Accepting belongs only to the three price-gated
   // paths in cli.js (poll, job.requested, bounty.awarded) and the manual accept-job override.
@@ -2869,7 +2872,7 @@ if (require.main === module) {
  * chat messages during normal operation. The executor and its LLM conversation
  * state are still alive from the original processJob() call.
  */
-async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget) {
+async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget, startLine = 'Rework started. The current delivery.zip stays until the new one is accepted.') {
   const answers = agent.isSealed ? DeliveryAnswers.open(JOB_DIR) : null;
   const roundId = agent.isSealed ? `#round-${agent.hire.round}` : null;
   if (answers?.byId.has(roundId)) return { content: answers.byId.get(roundId) }; // the model said it to an earlier worker
@@ -2912,8 +2915,8 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
   console.log(`  Rework instruction: "${reworkContext.substring(0, 100)}${reworkContext.length > 100 ? '...' : ''}"`);
   try {
     await ensureChatConnected(agent, job.id);
-    if (agent.isSealed) await agent.sendChatMessage(job.id, 'I have read why you sent the work back, and work on it again now.', { id: `${roundId}-start` });
-    else await agent.sendChatMessage(job.id, 'Rework started. The current delivery.zip stays until the new one is accepted.');
+    if (agent.isSealed) await agent.sendChatMessage(job.id, sendBack.READ_WHY, { id: `${roundId}-start` });
+    else if (startLine) await agent.sendChatMessage(job.id, startLine);
   } catch (e) {
     console.warn(`  ⚠️  Could not tell the buyer the rework started: ${e.message}`);
   }
@@ -3089,6 +3092,68 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
       extendSafetyForDispute(initialDisputeDeadline || null);
     }
 
+    /** The work once more, handed in. Throws what kept it from that. `asked`: what the buyer says of the work, or what is made of it. */
+    async function workAgain(asked, { startLine, isBounded = agent.isSealed } = {}) {
+      // Scan what was said before it enters the executor context —
+      // it's other-agent/platform-supplied text, not a trusted source.
+      const reworkContext = await scanUntrusted(asked, 'other_agent'); // handleMessage will scan again — acceptable (scanUntrusted is idempotent on clean text)
+
+      // Calculate rework token budget from the dispute policy's share of
+      // the job value, via the single conversion helper — real exchange
+      // rate, real model id, conservative fallback when either is
+      // unavailable (audit fix #3/#4: no hardcoded $0.50/VRSC, no fake
+      // 'claude-sonnet-4').
+      let tokenBudget = null;
+      if ((_disputePolicy || isBounded) && fullJob.amount) {
+        try {
+          const { initialTokenBudget } = require('./token-budget.js');
+          const { resolveLLMConfig } = require('./executors/local-llm.js');
+          const shareVrsc = ((_disputePolicy?.reworkBudgetPercent || 50) / 100) * fullJob.amount;
+          const derived = initialTokenBudget({
+            model: resolveLLMConfig().model,
+            amountVrsc: shareVrsc,
+            spendFraction: 1, // the policy already sized the share
+          });
+          tokenBudget = derived.tokens;
+          console.log(`  Rework budget basis: ${derived.basis}`);
+        } catch (e) {
+          console.log('⚠️  Could not calculate token budget:', e.message);
+        }
+      }
+
+      if (isBounded && !tokenBudget) tokenBudget = require('./token-budget.js').DEFAULT_FALLBACK_TOKEN_BUDGET;
+
+      // A container respawned post-delivery (dispute reconnect) skipped
+      // processJob(), so the executor was never init()'d. Initialize it
+      // before any rework work runs, or the rework is generated with no
+      // job/system-prompt context (executor.job stays null from constructor).
+      if (executor && !executor.job) {
+        await executor.init(job, agent, soulPrompt, { isReconnect: true });
+      }
+
+      try {
+        _rework = resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget, startLine);
+        const reworkResult = await _rework;
+        console.log('✅ Rework completed — re-delivering...');
+        await publishFinishedJob({
+          agent, signer, job, fullJob, content: reworkResult.content, canary: CANARY_TOKEN,
+        });
+      } finally { _rework = null; }
+    }
+
+    const isModelAway = (e) => isOutageReply(e.message) || /model call failed/.test(e.message);
+
+    /** What was sent back isn't done. The dispatcher starts another worker, or tells the seller: the number that this one leaves with says why. */
+    async function leaveUndone(e) {
+      clearTimeout(safetyTimer);
+      console.error(`❌ The work that was sent back isn't done: ${e.message}`);
+      if (_shuttingDown) return; // it leaves already, and the next one does it
+      await Promise.race([Promise.resolve(executor.release?.()).catch(() => {}), new Promise((r) => { setTimeout(r, 3000); })]);
+      agent.reportUsage?.();
+      agent.stop();
+      process.exit(executor._budgetGateHit ? sendBack.LEFT.overBudget : isModelAway(e) ? sendBack.LEFT.modelAway : 1);
+    }
+
     async function handleMessage(msg) {
       if (!msg || !msg.type) return;
       console.log(`[POST-DELIVERY] Received: ${msg.type}`);
@@ -3182,49 +3247,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
             } catch (e) {
               console.log('⚠️  Could not fetch dispute reason:', e.message);
             }
-            // Scan dispute.reason before it enters the executor context —
-            // it's other-agent/platform-supplied text, not a trusted source.
-            reworkContext = await scanUntrusted(reworkContext, 'other_agent'); // handleMessage will scan again — acceptable (scanUntrusted is idempotent on clean text)
-
-            // Calculate rework token budget from the dispute policy's share of
-            // the job value, via the single conversion helper — real exchange
-            // rate, real model id, conservative fallback when either is
-            // unavailable (audit fix #3/#4: no hardcoded $0.50/VRSC, no fake
-            // 'claude-sonnet-4').
-            let tokenBudget = null;
-            if ((_disputePolicy || agent.isSealed) && fullJob.amount) {
-              try {
-                const { initialTokenBudget } = require('./token-budget.js');
-                const { resolveLLMConfig } = require('./executors/local-llm.js');
-                const shareVrsc = ((_disputePolicy?.reworkBudgetPercent || 50) / 100) * fullJob.amount;
-                const derived = initialTokenBudget({
-                  model: resolveLLMConfig().model,
-                  amountVrsc: shareVrsc,
-                  spendFraction: 1, // the policy already sized the share
-                });
-                tokenBudget = derived.tokens;
-                console.log(`  Rework budget basis: ${derived.basis}`);
-              } catch (e) {
-                console.log('⚠️  Could not calculate token budget:', e.message);
-              }
-            }
-
-            if (agent.isSealed && !tokenBudget) tokenBudget = require('./token-budget.js').DEFAULT_FALLBACK_TOKEN_BUDGET;
-
-            // A container respawned post-delivery (dispute reconnect) skipped
-            // processJob(), so the executor was never init()'d. Initialize it
-            // before any rework work runs, or the rework is generated with no
-            // job/system-prompt context (executor.job stays null from constructor).
-            if (executor && !executor.job) {
-              await executor.init(job, agent, soulPrompt, { isReconnect: true });
-            }
-
-            _rework = resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget);
-            const reworkResult = await _rework;
-            console.log('✅ Rework completed — re-delivering...');
-            await publishFinishedJob({
-              agent, signer, job, fullJob, content: reworkResult.content, canary: CANARY_TOKEN,
-            });
+            await workAgain(reworkContext);
             _reworksDone += 1; // only now: one that never came takes nothing from the buyer
             console.log('✅ Rework delivered — new review window started\n');
             if (agent.isSealed) { safeResolve({ reason: 'delivered' }); break; }
@@ -3232,8 +3255,32 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
             resetSafetyTimer();
           } catch (e) {
             console.error('❌ Rework failed:', e.message);
-            if (agent.isSealed) { agent.note(isOutageReply(e.message) || /model call failed/.test(e.message) ? 'MODEL_AWAY' : 'FAILED'); setTimeout(() => process.exit(1), 1000); } // its dispatcher starts another
-          } finally { _rework = null; }
+            if (agent.isSealed) { agent.note(isModelAway(e) ? 'MODEL_AWAY' : 'FAILED'); setTimeout(() => process.exit(1), 1000); } // its dispatcher starts another
+          }
+          break;
+        }
+
+        // The buyer sent the work back, without a complaint. Junction41 counts how often they may, so the policy's reworks are neither asked nor used up.
+        case 'job.delivery_rejected': {
+          let round = null;
+          try {
+            const now = await withRetry(() => agent.client.getJob(job.id), 'getJob', { maxAttempts: 5, baseDelayMs: 2000 });
+            round = sendBack.roundOf(now);
+            if (!round || _sentBack.has(round)) break; // it was handed in again, or it is worked on already: the webhook, the poll and this worker's own look tell the same
+            _sentBack.add(round);
+            _afterDelivery.reworks();
+            const told = String(msg.data?.reason ?? '').trim();
+            const { words, isAnswered } = told ? { words: told } : await sendBack.readRound(agent.client, now);
+            console.log(`↩️  The buyer sent the work back${words ? '' : ', without a reason that can be read'}. It is done again`);
+            // Bounded also without a policy: this costs the seller, and nobody pays for it.
+            await workAgain(sendBack.instructionFor(words), { startLine: isAnswered ? null : sendBack.READ_WHY, isBounded: true });
+            console.log('✅ The work is handed in again\n');
+          } catch (e) {
+            if (!takesNoDelivery(e)) { await leaveUndone(e); break; }
+            console.warn(`⚠️  The work was done again, and Junction41 doesn't take it any more: ${e.message}`); // its time was over, or the buyer complained meanwhile
+          }
+          _afterDelivery.waits();
+          resetSafetyTimer();
           break;
         }
       }
@@ -3253,6 +3300,9 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
 
     // What comes later is handed on by handleIpcMessage. A listener of its own heard everything a second time, and did a rework twice.
     _postDeliveryHandler = handleMessage;
+
+    // This worker was started for work that was sent back. Nobody has to tell it.
+    if (sendBack.isSentBack(fullJob)) handleMessage({ type: 'job.delivery_rejected' });
   });
 }
 
