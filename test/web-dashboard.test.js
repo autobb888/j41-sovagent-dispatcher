@@ -510,6 +510,22 @@ test('the simple panels (spend, capacity, harness buy list) render from fixtures
   assert.ok(tagsOf(bl).includes('textarea'));
 });
 
+test('what a program, a seller or a listing wrote stands on the page as they wrote it, and is no page of its own', () => {
+  const [name, why, words, seller] = ['Tom &amp; Ann', 'if a &lt; b', '&lt;img src=x onerror=alert(1)&gt; &quot;q&quot; &#39;s&#39;', 'cloud &amp; co'];
+  const asked = { kind: 'agent', seller: 'iA', listingId: 'l', listingName: name };
+  for (const [what, e] of [
+    ['a contract', { type: 'purchase', asked: { ...asked, mode: 'monthly', term: 30 }, purpose: why }],
+    ['a purchase', { type: 'purchase', asked: { ...asked, mode: 'once' }, purpose: why, text: words, sellerName: seller }],
+    ['a review', { type: 'review', asked, rating: 5, text: words, sellerName: seller }],
+  ]) {
+    const d = app.toDom(fakeDoc(), app.renderApprovals([{ id: 'r1', harness: { id: 'h1', name: 'shop' }, price: {}, spend: {}, rule: {}, ...e }]));
+    const all = textsOf(d).join('\n');
+    assert.doesNotMatch(all, /&(?:amp|lt|gt|quot|#39);/, what);
+    for (const [has, plain] of [[true, 'Tom & Ann'], [e.purpose, 'if a < b'], [e.text, '<img src=x onerror=alert(1)> "q" \'s\''], [e.sellerName, 'cloud & co']]) if (has) assert.ok(all.includes(plain), `${what}: ${plain}`);
+    assert.ok(!tagsOf(d).includes('img'), what);
+  }
+});
+
 test('the mark of an account stands beside its name on the page: the accounts of a panel are asked about a hundred at a time, and no answer is no mark', async () => {
   const warning = [{ kind: 'made_up', text: 'Something <b>new</b>' }];
   const BAD = 'iBad';
