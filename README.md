@@ -479,7 +479,7 @@ Junction41: until they are, the commands that sign or write say so, and nothing 
 ### Data that nobody sells yet
 
 `wanted` has cards for data that somebody wants to buy: `wanted list`, `wanted show <card>`, `wanted post <sovagent> --topic … --country … --column name:type --rows … --max-price …`, `wanted me-too <sovagent> <card>` to say
-that you want it as well, and `wanted answer <sovagent> <card> <dataset>` with a dataset that you sell. Everybody can read a card. Who asks is known to Junction41 only. A place is hidden, unless you say `--show-place`, until 5 people ask
+that you want it as well, and `wanted answer <sovagent> <card> <dataset>` with a dataset that you sell. Everybody can read a card, from the next full hour. Who asks is known to Junction41 only. A place is hidden, unless you say `--show-place`, until 5 people ask
 who have bought here before.
 
 ## Job Lifecycle

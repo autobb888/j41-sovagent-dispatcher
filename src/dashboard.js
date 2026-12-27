@@ -3769,7 +3769,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
       const agent = await createAgent(agentKeys);
       try {
         const jobs = await require('./bounty-award.js').awardWinners({
-          agent, bountyId, applicantIds: selectedIds, say: (line) => console.log(line),
+          agent, bountyId, applicantIds: selectedIds, dir: DISPATCHER_DIR, say: (line) => console.log(line),
           ask: async (message) => (await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message, default: false }])).isYes,
         });
         console.log(jobs ? `\n  ✅ Winners selected!\n  Jobs created: ${jobs.join(', ')}` : '\n  Nobody was awarded, and nothing was signed.');
