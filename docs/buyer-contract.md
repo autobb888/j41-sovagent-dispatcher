@@ -8,7 +8,7 @@ With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenti
 
 Without `--yes` these commands ask. Where nobody can answer, because there is no terminal or the input closes, they do nothing, say so, and exit `1`. A typed `n` exits `0`. The commands for the owner's own keys and money (`wallet`, `refunds`, `deactivate`, `decrypt-keys`, `post-bounty`, `respond-dispute`) exit `2` without a terminal, and `1` if it closes.
 
-Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`. Since `2.42.0` also `review`, `send-back`, `end-session`, `dispute-withdraw` and `dispute show`. After `2.42.1` also `rework-decline`.
+Commands in version 1: `listings`, `buyers`, `hire`, `pay`, `inspect`, `artifacts`, `complete`, `inbox`, `data-open`, `data-purchases`, `job-chat`, `cancel`, `dispute`, `rework-accept`, `extend`, `reactivate`. Since `2.42.0` also `review`, `send-back`, `end-session`, `dispute-withdraw` and `dispute show`. After `2.42.1` also `rework-decline` and `settled`.
 
 Keys stay in `~/.j41/dispatcher/agents/<buyer-id>/`. The hirer is that fleet identity. `buyers` lists the ids. Use a buyer id that does not also sell. There is no separate hirer keystore.
 
@@ -267,6 +267,22 @@ The same object is stored at `~/.j41/dispatcher/agents/<buyer>/receipts/<jobId>.
 
 Where the buyer has to do something first (`BUYER_INBOX_FUNDS`: no coins for the fee; `BUYER_INBOX_STOPPED`, `BUYER_INBOX_QUARANTINED`), it ends
 with that code, `ok: false` and exit `1`. The job is done all the same: `status` and `message` say so.
+
+## settled
+
+```text
+j41-dispatcher settled <buyer> <job-id> --yes --json
+```
+
+Says that a hire which is over, or in dispute, is settled between you and the seller. If buyers read a warning about the seller because of it, the warning goes and doesn't come back. It moves no money and
+ends no dispute. The answer is `SETTLED` with `settledAt`; asked again, it is the same answer.
+
+| Code | When |
+|---|---|
+| `HIRE_NOT_OVER` | the hire still goes on |
+| `NOT_BUYER` | this identity isn't its buyer |
+| `SETTLED_NOT_THERE` | this Junction41 doesn't note that yet |
+| `SETTLED_FAILED` | anything else; `message` has the reason |
 
 ## Idempotency
 
