@@ -316,9 +316,11 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
         if ((!kind || kind === 'skill') && since === null && at.skills !== null && purchaseOf) {
           const skills = await catalogOfSkills(publicClient, { q: q.slice(0, DATASETS_Q_MAX), cursor: at.skills, isOnly: kind === 'skill' });
           ({ next: next.skills, isAway: skillsUnavailable } = skills);
-          const noted = await warnings?.of(skills.entries.map((s) => s.seller)); // the card of a skill has no `warning`
-          data = data.concat(skills.entries.map((s) => withPurchase({ ...s, ...warningFields(noted?.get(s.seller)) })));
+          data = data.concat(skills.entries.map((s) => withPurchase({ ...s, ...warningFields(s.warning) }))); // the card of a skill has none
         }
+        const notSaid = data.filter((e) => e.warningUnknown && e.seller);
+        const noted = notSaid.length ? await warnings?.of(notSaid.map((e) => e.seller)) : null; // one question for the whole page
+        data = data.map(({ warningUnknown, ...e }) => (warningUnknown ? { ...e, ...warningFields(e.seller ? noted?.get(e.seller) : null) } : e));
         const isMore = Object.values(next).some((c) => c !== null);
         return { status: 200, body: { data, next: isMore ? Buffer.from(JSON.stringify({ services: next.services ?? null, datasets: next.datasets ?? null, skills: next.skills ?? null })).toString('base64url') : null, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}), ...(skillsUnavailable ? { skillsUnavailable: true } : {}) } };
       }),
