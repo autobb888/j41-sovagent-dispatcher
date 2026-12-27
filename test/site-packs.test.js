@@ -134,13 +134,13 @@ test('only the page asks, and who sends one number after the other is not listen
   assert.deepEqual(codeOf(await call('POST', 'order', { code: 'J41-ZZZZZZZZ' })), [404, 'ORDER_UNKNOWN']);
 });
 
-test('a listing without packs, or a server that sells none, shows nothing of them', async (t) => {
+test('a listing without packs, or a server that sells none, offers none, and the page still hears the frame around it', async (t) => {
   const { packs: _none, ...bare } = ENTRY;
   for (const [o, isOn] of [[{ entry: bare }, true], [{ entry: { ...ENTRY, packs: [{ ...PACK, units: 0 }] } }, true], [{}, false]]) {
     const { w, state, ask, model } = await chat(t, o);
     w.isOn = isOn;
     const { packs, packsOn, frame } = await state();
-    assert.deepEqual([packs, packsOn, frame], [[], false, undefined]);
+    assert.deepEqual([packs, packsOn, frame], [[], false, 'https://api.junction41.io'], 'an order for a pack that isn\'t known here yet, or a pack that was bought before the last one was taken out');
     assert.equal((await ask('x')).status, 200);
     assert.doesNotMatch(JSON.stringify(model.prompts), /What a visitor can buy here/);
   }

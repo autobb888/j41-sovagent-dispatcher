@@ -336,7 +336,7 @@ function createSiteDoor({
   function state({ req, site, address }) {
     const visitor = String(req.headers['x-j41-visitor'] ?? '');
     const carriedBy = req.headers['cf-ray'] || req.headers['cf-connecting-ip'] ? 'Cloudflare' : null; // it opens the line and closes it again, so it can read along
-    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: site.packs.length > 0, ...(site.packs.length || site.isOver ? { frame: site.embed } : {}), carriedBy } };
+    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: site.packs.length > 0, frame: site.embed, carriedBy } };
   }
 
   function chat({ res, site }) {
