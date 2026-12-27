@@ -7,10 +7,17 @@ const { unwrapDispute } = require('../dispute-sweep');
 const { readPages } = require('../job-pages');
 const { isLate, promisedIn } = require('../promised-work');
 const { listHeldHires } = require('../held-hires');
+const { NOT_INVITED, saysNoAt } = require('../not-invited');
 const { untrusted } = require('../untrusted');
 
 const KEEP_MS = 60_000;
 const AT_ONCE = 5;
+
+/** Until when the owner can pick the buyer of a sealed hire. Then it is declined. */
+function untilOf({ code, orderedAt }) {
+  const at = code === NOT_INVITED ? saysNoAt(orderedAt, true) : null;
+  return at === null ? {} : { until: new Date(at).toISOString() };
+}
 
 /**
  * @param {object} o
@@ -75,7 +82,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     /** Paid ones say so. Those that Junction41 can't read are among them. */
     held: () => [
       ...listHeldHires(state, now()),
-      ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null })),
+      ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null, ...untilOf(h) })),
     ],
     disputes: () => {
       if (!kept || now() - kept.at > KEEP_MS) kept = { at: now(), is: lookAtDisputes() };
