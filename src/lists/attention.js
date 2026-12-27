@@ -177,7 +177,7 @@ function ofDispute({ is, jobId, agentId, isSealed }) {
 
 const disputes = ({ items, notAsked }) => ({
   items: items.map((d) => item('dispute', d.jobId, {
-    ...(d.is === 'missing' && { key: `dispute:${d.jobId}:buyer` }), who: d.who, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d),
+    ...(d.is === 'missing' && { key: `dispute:${d.jobId}:buyer` }), who: (d.is === 'missing' ? d.seller : d.buyer) ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d),
   })),
   notAsked,
 });

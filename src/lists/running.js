@@ -31,7 +31,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
   async function disputesOf(id) {
     const client = await clientOf(id);
     const found = [];
-    const add = (is, job, who, at) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, ...at, amount: job.amount, currency: job.currency, who: who ?? null, isSealed: Boolean(job.sealed) });
+    const add = (is, job, more) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, amount: job.amount, currency: job.currency, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, isSealed: Boolean(job.sealed), ...more });
     const lateSince = (job, d) => {
       const { disputeFrom = null } = promisedIn(job, d);
       return isLate(disputeFrom, now()) ? disputeFrom : null;
@@ -42,15 +42,15 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
       const [owner, until] = [answer?.deadline_owner ?? d?.deadline_owner, answer?.deadline_at ?? d?.deadline_at ?? null];
       if (job.status === 'rework') {
         const late = lateSince(job, { deadline_owner: owner, deadline_at: until });
-        if (late) add('late', job, job.buyerVerusId, { since: late });
-      } else if (d && (d.action ?? 'pending') === 'pending' && owner !== 'buyer') add('answer', job, job.buyerVerusId, { until, since: d.created_at ?? null }); // else it was answered, or the buyer is to answer
+        if (late) add('late', job, { since: late });
+      } else if (d && (d.action ?? 'pending') === 'pending' && owner !== 'buyer') add('answer', job, { until, since: d.created_at ?? null }); // else it was answered, or the buyer is to answer
     }
     const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
     for (const job of await allOf(id, { role: 'buyer', status: 'rework' })) {
       if (programs.has(job.id)) continue;
       const d = await client.getDispute(job.id);
       const late = lateSince(job, d);
-      if (late) add('missing', job, job.sellerVerusId, { since: late });
+      if (late) add('missing', job, { since: late });
     }
     return found;
   }
