@@ -113,7 +113,7 @@ async function startBrowser({ port }) {
     newVisitor: async () => (await send('Target.createBrowserContext')).browserContextId,
     async close() {
       if (child.exitCode === null) { const gone = new Promise((r) => { child.once('exit', r); }); child.kill(); await gone; }
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }); // its helpers write a moment longer
     },
   };
 }
