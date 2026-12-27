@@ -46,6 +46,22 @@ test('it answers no hires, so nobody asks after its model', async (t) => {
   assert.deepEqual([...r.state.modelGone.keys()], [], 'it isn\'t held back for want of one');
 });
 
+test('who can take it back is noted as the chain has it, and nothing of a profile is sent', async (t) => {
+  const r = await start(t, [BUYS]);
+  assert.equal(r.agentFile('shop', 'keys.json').takenBackBy, undefined);
+  const { identityRaw } = r.chain;
+  let map = {};
+  r.chain.identityRaw = (...args) => {
+    const is = identityRaw.apply(r.chain, args);
+    Object.assign(is.data.identity, { revocationauthority: 'iBob', recoveryauthority: 'iBob', contentmultimap: map });
+    return is;
+  };
+  for (const next of [{}, { iKey: ['00'] }]) { map = next; r.clock.advance(300_000); for (let i = 0; i < 200; i++) await new Promise((go) => { setImmediate(go); }); }
+  const { revoker, recoverer } = r.agentFile('shop', 'keys.json').takenBackBy;
+  assert.deepEqual([revoker, recoverer], ['iBob', 'iBob']);
+  assert.ok(!callsOf(r, 'shop').some((call) => /updateAgent|refreshAgent/.test(call)));
+});
+
 test('a stop turns off nothing of it', () => { // `start` runs until the process ends, so the line itself is read here
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   const stop = src.slice(src.indexOf('async function gracefulShutdown(signal, '));

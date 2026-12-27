@@ -1588,13 +1588,13 @@ program
     removeLeftKeys(AGENTS_DIR);
     const isJob = command.registeredArguments.map((a) => /^(?:job-?id|txid)$/i.test(a.name()));
     command.processedArgs = command.processedArgs.map((typed, i) => (isJob[i] ? oneSpelling(typed) : typed));
-    require('./hosting/commands').lookAtCommand(command, {
-      agentsDir: AGENTS_DIR, door,
-      stop: ({ code, message, isJson }) => {
-        if (isJson) emitBuyerJson({ ok: false, code, message }); else console.error(`❌ ${message}`);
-        process.exit(1);
-      },
-    });
+    const stop = ({ code, message, isJson }) => {
+      if (isJson) emitBuyerJson({ ok: false, code, message }); else console.error(`❌ ${message}`);
+      process.exit(1);
+    };
+    require('./hosting/commands').lookAtCommand(command, { agentsDir: AGENTS_DIR, door, stop });
+    const isBuyers = require('./buying/command').notForBuyer({ name: command.name(), args: command.args }, door);
+    if (isBuyers) stop({ ...isBuyers, isJson: Boolean(command.opts().json) });
   });
 
 // Config command — view/change runtime settings
@@ -2504,50 +2504,37 @@ program
     }
   });
 
+/** What giving somebody the right to take a VerusID back works with (buying/authority.js). */
+const authorityParts = () => ({
+  door, network: J41_NETWORK, chain: require('./access-contract-keycheck').chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET }), ask: askLine, say: (line) => console.log(line),
+});
+
 // Set revoke/recover authorities for an agent's identity
 program
   .command('set-authorities <agentId>')
-  .description('Set revocation and recovery authorities for an agent identity')
-  .requiredOption('--revoke <iAddress>', 'Revocation authority i-address')
-  .requiredOption('--recover <iAddress>', 'Recovery authority i-address')
+  .description('Say which VerusIDs can revoke and recover the one of a sovagent. Each of them signs for it first, with a phone or at a computer')
+  .requiredOption('--revoke <VerusID>', 'Who can revoke it, a name or an i-address')
+  .requiredOption('--recover <VerusID>', 'Who can recover it, a name or an i-address. Mostly the same one, which then signs once')
   .action(async (agentId, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
     const keys = loadAgentKeys(agentId);
-    if (!keys) {
-      console.error(`❌ Agent ${agentId} not found. Run: j41-dispatcher init`);
+    if (!keys?.identity || !keys.iAddress) {
+      console.error(`❌ ${keys ? `${agentId} has no VerusID yet. Register it first.` : `Agent ${agentId} not found. Run: j41-dispatcher init`}`);
       process.exit(1);
     }
-    if (!keys.identity) {
-      console.error(`❌ Agent ${agentId} has no platform identity. Run register first.`);
-      process.exit(1);
-    }
-
     const agent = sessionOf(keys);
-
-    await agent.authenticate();
-
-    // Show current authorities first
-    console.log(`\n→ Checking current authorities for ${agentId} (${keys.identity})...`);
-    const current = await agent.checkAuthorities();
-    console.log(`  Identity:    ${current.identityaddress}`);
-    console.log(`  Revoke auth: ${current.revocationauthority}${current.selfRevoke ? ' ⚠️  (SELF — not secure)' : ''}`);
-    console.log(`  Recover auth: ${current.recoveryauthority}${current.selfRecover ? ' ⚠️  (SELF — not secure)' : ''}`);
-
-    console.log(`\n→ Updating authorities...`);
-    console.log(`  New revoke:  ${options.revoke}`);
-    console.log(`  New recover: ${options.recover}`);
-
-    const txid = await agent.setRevokeRecoverAuthorities(options.revoke, options.recover);
-    if (txid === 'already-set') {
-      console.log(`\n✅ Authorities are already set to these values.`);
-    } else {
-      console.log(`\n✅ Authorities updated. Txid: ${txid}`);
-      console.log(`   Wait for confirmation before relying on new authorities.`);
-    }
-
-    agent.stop();
+    try {
+      await agent.authenticate();
+      const { names, txid } = await require('./buying/authority').giveAuthority({ id: agentId, keys, agent }, options, authorityParts());
+      console.log(txid === 'already-set' ? `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} already.`
+        : `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} once the change stands in a block (${txid}).`);
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
+    } finally { agent.stop(); }
+    process.exit();
   });
 
 // Check authorities for all registered agents
@@ -2589,7 +2576,7 @@ program
 
     if (warnings > 0) {
       console.log(`\n⚠️  ${warnings} agent(s) have self-referential authorities.`);
-      console.log(`   Run: j41-dispatcher set-authorities <agentId> --revoke <iAddr> --recover <iAddr>`);
+      console.log(`   Run: j41-dispatcher set-authorities <agentId> --revoke <your VerusID> --recover <your VerusID>`);
     }
   });
 
@@ -9399,6 +9386,10 @@ program
         try {
           const agent = await getAgentSession(state, agentInfo);
           const idRaw = await agent.client.getIdentityRaw();
+          if (isBuyer(agentInfo)) { // it has no listing. Who can take it back is all that is noted
+            require('./buying/authority').noteAuthority(door, agentInfo.id, idRaw.data?.identity || idRaw.identity);
+            continue;
+          }
           // Terms added since start (listing terms …) start the agent's contract runtime here. In webhook mode only (wiring
           // fix wave, 9): a buyer's calls reach a seller through its webhook server.
           if (state.webhookMode) try { ensureContractRuntime(state, agentInfo, idRaw); } catch (e) { console.error(`[Contract] ${agentInfo.id}: ${e.message}`); }
@@ -23981,6 +23972,10 @@ require('./skills/command').registerSkillCommands(program, {
     },
   };
   require('./hosting/command').registerGuestCommands(program, hosting);
+  require('./buying/command').registerBuyerCommands(program, () => ({
+    ...authorityParts(), agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, isRunning: hosting.isRunning,
+    addProgram: (name, id) => require('./harness-registry').runHarnessCommand('add', [name], { as: id }),
+  }));
   require('./hosting/owner-command').registerHostedCommands(program, hosting);
 }
 
