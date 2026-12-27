@@ -10,6 +10,7 @@ const { createIntakeStore } = require('../access-contract-intake');
 const { j41Source } = require('../access-contract-keycheck');
 const { guestIn } = require('../hosting/guest');
 const { createIntakeSigner, createSealedHireSigner } = require('../sign-broker');
+const { isBuyer } = require('../buying/role');
 const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
 const { paidForFailed } = require('./disputes');
@@ -255,7 +256,7 @@ function createSealedService({
     async announce(agentInfo = null) {
       for (const p of agentInfo ? [of(agentInfo)].filter(Boolean) : all()) {
         if (agentInfo) p.published.forget();
-        if (!isOn && !needsContracts(p.agentInfo)) continue;
+        if ((!isOn && !needsContracts(p.agentInfo)) || isBuyer(p.agentInfo)) continue; // one that only buys has nothing to announce
         await p.announcer.tick().catch((e) => log(`[Sealed hire] ${p.agentInfo.id} ${codeOf(e)}: its key for orders isn't up to date at Junction41. It is tried again.`));
       }
     },

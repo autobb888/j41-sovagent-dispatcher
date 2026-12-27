@@ -93,6 +93,7 @@ const setAside = require('./set-aside.js');
 const hireOrRefund = require('./hire-or-refund.js');
 const warnings = require('./warnings');
 const guestsRunning = require('./hosting/running');
+const { isBuyer, sellersOf } = require('./buying/role');
 const { SET_ASIDE_MARK } = require('./answer-journal.js');
 const {
   isDeadLettered,
@@ -2831,7 +2832,7 @@ program
     const agents = allAgentIds.filter(id => {
       try {
         const k = loadAgentKeys(id);
-        return k && k.identity && k.iAddress && k.key;
+        return k && k.identity && k.iAddress && k.key && !isBuyer(k);
       } catch { return false; }
     });
 
@@ -2999,7 +3000,7 @@ program
     const agents = allAgentIds.filter(id => {
       try {
         const k = loadAgentKeys(id);
-        return k && k.identity && k.iAddress && k.key;
+        return k && k.identity && k.iAddress && k.key && !isBuyer(k);
       } catch { return false; }
     });
 
@@ -8289,6 +8290,11 @@ program
         _unregisteredAgents.push(agentId);
         continue;
       }
+      if (isBuyer(keys)) { // nothing is published for it, and there is no switch to turn on
+        console.log(`🛒 ${agentId} (${keys.identity}): buys only`);
+        readyAgents.push({ id: agentId, ...keys, key: keys.key, platformStatus: 'unknown', chainStatus: 'unknown', availabilityOff: true });
+        continue;
+      }
 
       {
         const refuse = listingAdvertiseRefusal({
@@ -8739,15 +8745,15 @@ program
 
     // ── Load on-chain capabilities for VDXF policy enforcement ──
     console.log('→ Loading on-chain agent capabilities...\n');
-    for (let i = 0; i < readyAgents.length; i++) {
+    for (const [i, agentInfo] of sellersOf(readyAgents).entries()) {
       // Stagger 2s between agents to avoid rate limiting
       if (i > 0) await new Promise(r => setTimeout(r, 2000));
-      await loadAgentCapabilities(state, readyAgents[i]);
+      await loadAgentCapabilities(state, agentInfo);
     }
     console.log('');
 
     // Cache dispute policy and markup per agent from VDXF. One whose terms can't be read is asked again by the same retry
-    for (const agentInfo of readyAgents) await loadAgentDisputePolicy(state, agentInfo);
+    for (const agentInfo of sellersOf(readyAgents)) await loadAgentDisputePolicy(state, agentInfo);
     console.log('');
 
     // Self-healing retry: re-run full capability load for failed agents every 60s
@@ -9652,7 +9658,7 @@ program
 
     // ── The model of each sovagent that answers hires ──
     const modelCheck = require('./model-check.js');
-    const startModels = readyAgents
+    const startModels = sellersOf(readyAgents)
       .filter((a) => !buysOnly && modelCheck.answersWithModel(a, servicesForAgent(state, a, loadAgentConfig)))
       .map((a) => ({ id: a.id, model: modelCheck.modelOf(loadAgentConfig(a.id), loadDispatcherConfig()) }));
     for (const line of modelCheck.modelsWithoutPriceLines(startModels, cfg.budget.fallback_token_budget)) console.log(line);
@@ -9665,7 +9671,7 @@ program
     }
     const servicesOf = (a) => servicesForAgent(state, a, loadAgentConfig);
     // Whoever sells nothing needs no model. A hire that comes all the same is only taken with one (modelAllowsAccept).
-    const sellsNothing = (a) => buysOnly || (state.capabilities.get(a.id)?.services?.length === 0 && !stillFailed(state, [a]).length && !listedServices(a.id).length);
+    const sellsNothing = (a) => buysOnly || isBuyer(a) || (state.capabilities.get(a.id)?.services?.length === 0 && !stillFailed(state, [a]).length && !listedServices(a.id).length);
     const needsOne = (a) => !sellsNothing(a) && modelCheck.answersWithModel(a, servicesOf(a));
     state.modelWatch = modelCheck.createModelWatch({
       state,
@@ -9679,7 +9685,7 @@ program
     await state.modelWatch.checkAll();
 
     // One without a model that its job containers can use isn't ready (said above). It can still sell what needs none.
-    const live = readyAgents.filter((a) => state.modelGone.get(a.id)?.isPart !== false);
+    const live = sellersOf(readyAgents).filter((a) => state.modelGone.get(a.id)?.isPart !== false);
     console.log(`Ready agents: ${live.length}\n`);
 
     // What a newcomer needs between "started" and their first job: proof the
@@ -9687,7 +9693,7 @@ program
     // honest expectation. Without this, "running with no demand" and "silently
     // broken" look identical for hours on a system whose failure mode IS
     // silence.
-    if (buysOnly) {
+    if (buysOnly || (readyAgents.length > 0 && readyAgents.every(isBuyer))) {
       console.log('  Programs can buy through this dispatcher now. This has to keep running for that. What waits for your yes:  j41-dispatcher approvals\n');
     } else if (live.length > 0) {
       console.log('\n─── Your fleet is live ───\n');
@@ -9876,8 +9882,7 @@ program
             'Any rejected activate is reported below; re-run `j41-dispatcher activate <id>` for those.');
         }
       }
-      for (let i = 0; i < readyAgents.length; i++) {
-        const agentInfo = readyAgents[i];
+      for (const [i, agentInfo] of sellersOf(readyAgents).entries()) {
         // Stagger activation — 1s between agents to avoid rate limits at scale
         if (i > 0) await new Promise(r => setTimeout(r, 1000));
         let _errorRecordedThisPass = false;
@@ -10133,7 +10138,7 @@ program
       const _skipStatusToggle = process.env.J41_NO_STATUS_TOGGLE === '1';
       const _deactivatedByShutdown = [];
       const _deactivateTxids = {};
-      for (const agentInfo of state.agents) {
+      for (const agentInfo of sellersOf(state.agents)) {
         if (_skipStatusToggle) {
           console.log(`   ⏭️  ${agentInfo.id}: skipping deactivate (J41_NO_STATUS_TOGGLE=1)`);
           continue;
@@ -11366,8 +11371,7 @@ function startPlatformStatusPoller(state) {
 
   async function poll() {
     if (!state.platformStatus) state.platformStatus = new Map();
-    for (let i = 0; i < state.agents.length; i++) {
-      const agentInfo = state.agents[i];
+    for (const [i, agentInfo] of sellersOf(state.agents).entries()) {
       if (i > 0) await new Promise((r) => setTimeout(r, 1500));
       try {
         await readPlatformStatusOnce(state, agentInfo);
@@ -13253,7 +13257,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
   }
   const summary = { checked: 0, orphaned: 0, respawned: 0, skipped: 0, deferred: 0, stuck: 0, failed: 0, unheard: [] }; // unheard: the agents of whom not all is known
 
-  for (const agentInfo of state.agents || []) {
+  for (const agentInfo of sellersOf(state.agents)) {
     let jobs = [];
     try {
       const session = await getSession(state, agentInfo);
@@ -14435,7 +14439,7 @@ async function sweepDisputesForRefund(state) {
     if (a.iAddress) selfAddresses.add(a.iAddress);
   }
 
-  for (const agentInfo of state.agents) {
+  for (const agentInfo of sellersOf(state.agents)) {
     if (guestOf(agentInfo)) continue; // only its owner may promise money back
     try {
       const agent = await getAgentSession(state, agentInfo);
@@ -15092,7 +15096,7 @@ async function sweepStrandedRefunds(state, opts = {}) {
   if (!state._strandedResume) state._strandedResume = {};
   const resume = state._strandedResume;
 
-  for (const agentInfo of state.agents) {
+  for (const agentInfo of sellersOf(state.agents)) {
     if (guestOf(agentInfo)) continue; // its owner pays it back
     try {
       const agent = await getAgentSession(state, agentInfo);
@@ -17144,8 +17148,7 @@ async function pollForJobs(state) {
     try { await continueSetAsideHires(state); } catch (e) { console.error(`[Set aside] ${e.message}`); }
   }
   let revivedStrandedThisPoll = false;
-  for (let i = 0; i < state.agents.length; i++) {
-    const agentInfo = state.agents[i];
+  for (const [i, agentInfo] of sellersOf(state.agents).entries()) {
     // Stagger API calls — 500ms between agents to avoid rate limits at scale
     if (i > 0) await new Promise(r => setTimeout(r, 500));
     try {
@@ -19636,6 +19639,11 @@ async function checkFeeTanks(state) {
         if (guestOf(agentInfo)) { // what was paid to its address is its owner's
           state._feeTankLast.set(agentInfo.id, { feeSats: s.feeSats, writes: writesAffordable(s.feeSats), sweepableSats: 0, reason: 'guest', at: now });
           await require('./hosting/fees').topUp(state, agentInfo, writesAffordable(s.feeSats), { feesFrom: loadDispatcherConfig().guests.fees_from, isGuest: (id) => Boolean(guestOf({ id })), send: (from, amount) => walletSend(state, from, agentInfo.id, amount, { yes: true }) });
+          continue;
+        }
+
+        if (isBuyer(agentInfo)) { // its money stays at its i-address (buying/role.js)
+          state._feeTankLast.set(agentInfo.id, { feeSats: s.feeSats, writes: writesAffordable(s.feeSats), sweepableSats: 0, reason: 'buyer', at: now });
           continue;
         }
 
@@ -23522,7 +23530,7 @@ async function walletSweep(state, agentId, opts = {}) {
   const targets = [];
 
   if (opts.all) {
-    targets.push(...state.agents.filter((a) => walletIsRegistered(a) && !guestOf(a)));
+    targets.push(...sellersOf(state.agents).filter((a) => walletIsRegistered(a) && !guestOf(a)));
     if (targets.length === 0) {
       console.error('❌ No registered agents to sweep.');
       return { results: [] };
@@ -23537,6 +23545,10 @@ async function walletSweep(state, agentId, opts = {}) {
     }
     if (guestOf(a)) {
       console.error(`❌ What was paid to ${a.id} is its owner's: j41-dispatcher guest pass-on ${a.id}`);
+      return { results: [] };
+    }
+    if (isBuyer(a)) {
+      console.error(`❌ ${a.id} only buys, and pays from its i-address. Its money stays there: at its key's own address nobody could take it back if the key was stolen.`);
       return { results: [] };
     }
     targets.push(a);

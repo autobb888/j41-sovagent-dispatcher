@@ -19,19 +19,21 @@ const { namesToWrite } = require('../key-names');
 const saplingSign = require('../sapling-sign');
 const { toIAddress } = require('../verus-primitives');
 const { createPermits } = require('./permits');
+const { isBuyer } = require('../buying/role');
 
 /** Which identity a write goes to, when only the name is saved: Verus makes the i-address out of the name. */
 const addressOfName = (identity, network) => (identity ? toIAddress(identity, network === 'verus' ? 'VRSC' : 'VRSCTEST') : undefined);
 
 /**
- * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, newNames?: () => Promise<boolean>, guestOf?: () => object|null}} o
+ * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, role?: string, newNames?: () => Promise<boolean>, guestOf?: () => object|null}} o
  *   `newNames` says whether Junction41 reads the new names of the keys. It is asked before the first write on an identity that has
  *   none of them yet; without it, that identity gets the old names. Mainnet has new ones only. `guestOf`: as createPermits's
  * @returns {object} the key handle, frozen
  */
-function lightKey({ id, wif, network, iAddress, identity, newNames = async () => false, guestOf }) {
+function lightKey({ id, wif, network, iAddress, identity, role, newNames = async () => false, guestOf }) {
   const holder = localKeyHolder(wif, network);
-  const permits = createPermits(() => [holder.address, iAddress], guestOf);
+  // A buyer's own address is the i-address alone: nothing of a payment stays at the other one (buying/role.js).
+  const permits = createPermits(() => (isBuyer({ role }) ? [iAddress] : [holder.address, iAddress]), guestOf);
   const permitted = (outputs, build, isToOne = false) => async (p) => {
     const giveBack = permits.use(outputs(p), { changeAddress: p.changeAddress, isToOne });
     try { return await build(p); } catch (e) { giveBack(); throw e; }
@@ -40,6 +42,7 @@ function lightKey({ id, wif, network, iAddress, identity, newNames = async () =>
     id,
     iAddress,
     identity,
+    role,
     /** Notes that this one payment may be built: {by, purpose, outputs: [{address, amount}]}. The answer takes it back if it wasn't used. */
     permit: (p) => permits.note(p),
     /** Uses up a permit for a payment that another key signs: one from a private address of this sovagent. */

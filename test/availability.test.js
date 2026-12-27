@@ -447,7 +447,7 @@ test('I-1 stop: releaseStaleAvailabilityOff removes the marker only after a late
   // inside the shutdown loop (so `false && ...` or a removed call fails here).
   const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   const g = src.indexOf('async function gracefulShutdown(signal, ');
-  const loop = src.indexOf('for (const agentInfo of state.agents) {', g);
+  const loop = src.indexOf('for (const agentInfo of sellersOf(state.agents)) {', g);
   const body = src.slice(loop, src.indexOf('writeShutdownDeactivated(_deactivatedByShutdown', loop));
   assert.ok(g > 0 && loop > g);
   assert.match(body, /\n {8}try \{\n {10}\/\/ [^\n]*\n {10}const agent = await setInactiveAtStop\(state, agentInfo\);\n/);

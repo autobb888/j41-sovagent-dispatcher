@@ -57,5 +57,5 @@ test('start has the proxy, and has tried it, before anything can take up a hire'
   assert.ok(only('state.gatewayIp = isolatedGatewayIp();') < tried);
   const first = (text) => { const at = cli.indexOf(text, cli.indexOf(".command('start')")); assert.ok(at > 0, text); return at; };
   for (const taker of ["safeInterval(() => pollForJobs(state)", 'await handleCrashRecovery(state);', 'await finishBootRecovery(state);', 'await pollForJobs(state);',
-    'await loadAgentCapabilities(state, readyAgents[i]);', 'await bootRefundDrain(state);']) assert.ok(tried < first(taker), taker);
+    'await loadAgentCapabilities(state, agentInfo);', 'await bootRefundDrain(state);']) assert.ok(tried < first(taker), taker);
 });
