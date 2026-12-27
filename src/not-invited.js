@@ -28,8 +28,10 @@ function saysNoAt(came, isSooner) {
 /** Has the seller something to give back after a no, as far as Junction41 knows? A payment that waits for its confirmations counts. The fee isn't theirs. */
 const isOwedBack = (job) => Boolean(job?.payment?.txid || job?.payment?.verified);
 
-/** Junction41 is older than the seller's no to such an order: it has no sale with that number, or doesn't know the reason. */
-const isTooOld = (e) => (e?.statusCode === 404 && e.code === 'NOT_FOUND') || (e?.statusCode === 400 && e.code === 'VALIDATION_ERROR');
+/** What Junction41 found wrong with the answer itself: which part of it, and why. */
+const faultsOf = (e) => (e?.statusCode === 400 && e.code === 'VALIDATION_ERROR' && Array.isArray(e.details) ? e.details : []);
+/** Junction41 is older than the seller's no to such an order: it doesn't have this way at all, or doesn't know the reason. */
+const isTooOld = (e) => (e?.statusCode === 404 && /^Route /.test(e.message)) || faultsOf(e).some((f) => f?.path?.[0] === 'reason');
 
 /** Gives the job as it is then. Throws what Junction41 said, and DECLINE_NOT_THERE where it can't do that yet. */
 async function sayNo(client, job, { reason, note }) {
@@ -38,7 +40,8 @@ async function sayNo(client, job, { reason, note }) {
     return await (isSealedSale(job) ? client.declineSale(job.id, body) : client.declineJob(job.id, body));
   } catch (e) {
     if (isTooOld(e)) throw Object.assign(new Error('This Junction41 can\'t take a no to this order yet. Nothing has changed.', { cause: e }), { code: 'DECLINE_NOT_THERE' });
-    throw e;
+    const why = faultsOf(e).flatMap((f) => (typeof f?.message === 'string' ? [f.message] : [])).join(' ');
+    throw why ? Object.assign(new Error(why, { cause: e }), { code: e.code, statusCode: e.statusCode }) : e;
   }
 }
 

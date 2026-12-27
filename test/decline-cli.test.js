@@ -20,7 +20,7 @@ async function seller(t, { job = {}, says = ({ reason, note = null }) => [200, {
   x.decline = (...args) => x.run(['decline', 'agent-1', JOB, ...args], { typed: '' });
   return x;
 }
-const no = (status, code, message) => () => [status, { error: { code, message } }];
+const no = (status, code, message, details) => () => [status, { error: { code, message, ...(details && { details }) } }];
 
 test('decline: the reason and the sentence go to Junction41, and the seller reads what the buyer reads', async (t) => {
   for (const status of ['requested', 'accepted']) {
@@ -42,17 +42,35 @@ test('decline: once it is taken and a payment is seen it says no, and nothing is
 });
 
 test('decline: a Junction41 that can\'t take it yet, a reason that isn\'t one, and words for a sealed hire change nothing', async (t) => {
-  const old = await seller(t, { says: no(404, 'NOT_FOUND', 'No such sale') });
-  const r = await old.decline('--reason', 'no_time');
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /DECLINE_NOT_THERE: .*Nothing has changed\./);
+  for (const says of [
+    no(400, 'VALIDATION_ERROR', 'Invalid answer', [{ path: ['reason'], message: "Invalid enum value. Expected 'SOLD_OUT', received 'no_time'" }]),
+    no(404, 'NOT_FOUND', `Route POST /v1/jobs/${JOB}/decline not found`),
+  ]) {
+    const old = await seller(t, { says });
+    const r = await old.decline('--reason', 'no_time');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /DECLINE_NOT_THERE: .*Nothing has changed\./);
+  }
   const x = await seller(t, { job: { sealed: { v: 2 } } });
-  for (const [args, code] of [[['--reason', 'bored'], 'BAD_REASON'], [['--note', 'x'.repeat(201)], 'NOTE_TOO_LONG'], [['--note', 'Secret'], 'SEALED_HIRE']]) {
+  for (const [args, code] of [[['--reason', 'bored'], 'BAD_REASON'], [['--note', 'x'.repeat(201)], 'NOTE_TOO_LONG'], [['--note', '👋'.repeat(101)], 'NOTE_TOO_LONG'], [['--note', 'Secret'], 'SEALED_HIRE_REQUIRED']]) {
     const is = await x.decline(...args);
     assert.equal(is.status, 1);
     assert.ok(is.stderr.includes(`${code}: `) && is.stderr.includes('Nothing has changed.'), is.stderr);
   }
   assert.deepEqual(x.noes, []);
+});
+
+test('decline: anything else that Junction41 refuses is said in Junction41\'s own words', async (t) => {
+  const HIDDEN = 'The note has characters in it that can\'t be seen. Write it as plain text.';
+  for (const [says, words] of [
+    [no(400, 'VALIDATION_ERROR', 'Invalid answer', [{ path: ['note'], message: HIDDEN }]), `VALIDATION_ERROR: ${HIDDEN}`],
+    [no(400, 'VALIDATION_ERROR', 'Something is wrong with it.'), 'VALIDATION_ERROR: Something is wrong with it.'],
+    [no(404, 'NOT_FOUND', 'You have no hire with this job id.'), 'NOT_FOUND: You have no hire with this job id.'],
+  ]) {
+    const x = await seller(t, { says });
+    const r = await x.decline('--reason', 'no_time', '--note', '👋'.repeat(100));
+    assert.deepEqual([r.status, x.noes.length, r.stderr.includes(words), r.stderr.includes('DECLINE_NOT_THERE')], [1, 1, true, false], r.stderr);
+  }
 });
 
 test('decline: what is paid already is owed back, for work and for data, and it says so', async (t) => {
