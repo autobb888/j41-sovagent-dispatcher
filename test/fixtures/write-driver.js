@@ -4,7 +4,8 @@
  * agent is a stand-in: it has the Junction41 of test/helpers/write-scenes.js, and what is broadcast goes to the file SENT.
  * Started by test/identity-writes-cli.test.js, with the arguments of cli.js, or `screen <name> <answers>`, or `function <name>`:
  * what a running dispatcher calls. HELD is what stands on the identity, if not what stands there in all scenes. With MINES what
- * is broadcast is in a block at once.
+ * is broadcast is in a block at once. ANSWERS has what other calls of the client give, as { name: answer }; for `request` by method and
+ * path. What they were asked goes to the file ASKED, a line for each.
  */
 const fs = require('node:fs');
 const { keyOf } = require('../helpers/key-of');
@@ -22,6 +23,13 @@ class J41Agent {
       getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [TALLY]: '7b2276223a317d', [PROSE]: '7b2270223a317d' } }] }),
       getAgent: async () => ({ status: 'active', kind: 'agent' }), getAgentServices: async () => ({ data: [] }), checkMyDatasetCatalog: async () => ({ ok: true }),
     });
+    const answers = JSON.parse(process.env.ANSWERS ?? '{}');
+    for (const [method, answer] of Object.entries(answers)) {
+      this.client[method] = async (...asked) => {
+        fs.appendFileSync(process.env.ASKED, `${JSON.stringify([method, ...asked])}\n`);
+        return method === 'request' ? answer[`${asked[0]} ${asked[1]}`] : answer;
+      };
+    }
   }
 
   async authenticate() {}

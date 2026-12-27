@@ -18532,6 +18532,13 @@ async function handleWebhookEvent(state, agentId, payload) {
       break;
     }
 
+    case 'wanted.answered': {
+      const card = untrusted(data?.cardId, 60);
+      console.log(`[Wanted] ${agentId}: a seller (${untrusted(data?.seller, 60)}) answered your card "${untrusted(data?.topic, 80)}". Look at it: j41-dispatcher wanted show ${card}`);
+      state.emitEvent?.('wanted.answered', { agentId, cardId: data?.cardId, seller: data?.seller, answers: data?.answers });
+      break;
+    }
+
     case 'bounty.awarded': {
       console.log(`[Webhook] Bounty awarded — treating as new job request`);
       const bountyJobId = data?.jobId || jobId;
@@ -23726,6 +23733,93 @@ function buildRefundsState() {
   }
   return { agents, agentSessions: new Map() };
 }
+
+/** Signs in as a registered sovagent, does `work(agent, keys)` and signs out. What went wrong is said, and the command ends with 1. */
+async function asSovagent(sovagent, work) {
+  await ensureKeystoreUnlockedIfEncrypted();
+  const keys = loadAgentKeys(sovagent);
+  let agent;
+  try {
+    if (!keys?.identity || !keys.key) throw new Error(`No sovagent '${untrusted(sovagent, 60)}' is registered here.`);
+    agent = sessionOf(keys);
+    await agent.authenticate();
+    await work(agent, keys);
+  } finally {
+    agent?.stop?.();
+  }
+}
+
+const BRAND_ACTIONS = { show: 'brand', links: 'sovagent', offer: 'sovagent', sign: 'sovagent', leave: 'sovagent', end: 'sovagent' };
+const BRAND_USAGE = 'brand show <brand> | brand links <sovagent> | brand offer <sovagent> <account> | brand sign <sovagent> [offer] | brand leave <sovagent> | brand end <sovagent> <account>|--all';
+program
+  .command('brand <action> <who> [other]')
+  .description(`Accounts of one owner that belong together — ${BRAND_USAGE}. The main account offers the link, and the other one signs by writing it on its VerusID. `
+    + 'Hires between the two count for nobody then, so what changes is shown first, and you are asked. `show` has the numbers of a brand')
+  .option('--all', 'end: every link')
+  .option('--yes', 'don\'t ask')
+  .action(async (action, who, other, options) => {
+    if (!Object.hasOwn(BRAND_ACTIONS, action) || (action === 'offer' && !other) || (['show', 'links', 'leave'].includes(action) && other)) {
+      console.error(`❌ Usage: ${BRAND_USAGE}`);
+      process.exit(1);
+    }
+    const { runBrand } = require('./brand-commands');
+    const say = (line) => console.log(line);
+    try {
+      if (action === 'show') {
+        const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+        return await runBrand({ action, other: who, client: new J41Client({ app: APP, apiUrl: J41_API_URL }), say });
+      }
+      await asSovagent(who, (agent, keys) => runBrand({
+        action, other, options, sovagent: who, client: agent.client, key: keys.key, network: J41_NETWORK, expiryForIdentity, cost: WRITE_COST, say,
+        confirm: async (question) => options.yes || askYes(`\n${question} (y/N) `, { undone: 'nothing was signed or written' }),
+      }));
+    } catch (e) {
+      console.error(`❌ ${untrusted(e.message, 800)}`);
+      process.exitCode = 1;
+    }
+  });
+
+const wantedCommands = require('./wanted-commands');
+program
+  .command('wanted <action> [words...]')
+  .description(`Data that nobody sells yet: ask for it, say that you want it too, or answer with a dataset that you have — ${wantedCommands.USAGE}. Everybody can read a card, and nobody but Junction41 sees who asks`)
+  .option('--topic <text>', 'post: what it is about')
+  .option('--country <code>', 'post, list: two capital letters, or world')
+  .option('--place <text>', 'post: where in it. It stays hidden until 5 people ask who have bought here before')
+  .option('--show-place', 'post: everybody sees the place at once')
+  .option('--column <name:type>', 'post: a column that it needs, repeatable: string, number or boolean', (value, all) => [...all, value], [])
+  .option('--rows <n>', 'post: how many rows')
+  .option('--fresh-days <n>', 'post: no row older than this')
+  .option('--max-price <amount>', 'post: the most for one row')
+  .option('--file <card.json>', 'post: the whole card from a file')
+  .option('--sort <how>', 'list: new or asked')
+  .option('--limit <n>', 'list, mine: how many')
+  .option('--cursor <text>', 'list, mine: go on from here')
+  .option('--reason <why>', 'report: unlawful, private_person, advertising or dishonest')
+  .option('--yes', 'post: don\'t ask')
+  .option('--json', 'One JSON object on stdout. post requires --yes with it')
+  .action(async (action, words, options) => {
+    const { PUBLIC, USAGE, fits, runWanted } = wantedCommands;
+    try {
+      if (!fits(action, words)) throw Object.assign(new Error(`Usage: ${USAGE}`), { code: 'WANTED_USAGE' });
+      if (options.json && action === 'post' && !options.yes) throw Object.assign(new Error('--json requires --yes.'), { code: 'JSON_REQUIRES_YES' });
+      const run = async (client, rest) => {
+        const answer = await runWanted({
+          action, words: rest, options, client, coin: NATIVE_COIN, say: (line) => { if (!options.json) console.log(line); }, readFile: (name) => fs.readFileSync(name, 'utf8'),
+          confirm: async (question) => options.yes || askYes(`\n${question} (y/N) `, { undone: 'nothing was sent' }),
+        });
+        if (options.json) emitBuyerJson({ ok: true, code: 'WANTED', ...(Array.isArray(answer.data) ? { cards: answer.data, nextCursor: answer.nextCursor } : { card: answer }) });
+      };
+      if (PUBLIC.includes(action)) {
+        const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+        await run(new J41Client({ app: APP, apiUrl: J41_API_URL }), words);
+      } else await asSovagent(words[0], (agent) => run(agent.client, words.slice(1)));
+    } catch (e) {
+      if (options.json) emitBuyerJson({ ok: false, code: e.code || 'WANTED_FAILED', message: untrusted(e.message, 800) });
+      else console.error(`❌ ${untrusted(e.message, 800)}`);
+      process.exitCode = 1;
+    }
+  });
 
 const WARNINGS_USAGE = 'warnings <sovagent> | warnings answer <id> "…" | warnings pay <id>';
 program

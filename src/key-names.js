@@ -80,6 +80,9 @@ const holdsOne = (address, network) => KEY_ROWS.find((row) => row[network] === a
  */
 const isRepeated = (address, network) => Object.hasOwn(keysToRepeat({ [address]: [] }, network), address);
 
+/** Whether programs write this key by now. One that isn't there yet has its address, and its name isn't on the chain. */
+const isWritten = (name) => KEY_ROWS.some((row) => row.name === name && row.used !== false);
+
 /** Whether this Junction41 reads the new names. No answer is a no. */
 const hasNewNames = (apiUrl) => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(apiUrl, FEATURE);
 
@@ -104,5 +107,5 @@ const REPLACED = ['agent.services', 'terms.dispute', 'terms.policy'];
 const hasMoved = (identityData) => Boolean(identityData?.content) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
 
 module.exports = {
-  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isRepeated, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
+  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isRepeated, isWritten, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
 };
