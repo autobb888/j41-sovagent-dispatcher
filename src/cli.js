@@ -6716,15 +6716,9 @@ program
 
     const modelPricing = [];
     for (const spec of options.model) {
-      const parts = spec.split(':');
-      if (parts.length !== 3) { console.error(`✗ bad --model "${spec}" — expected name:inputPer1M:outputPer1M`); process.exit(1); }
-      const [model, inp, out] = parts;
-      const inputTokenRate = parseFloat(inp) / 1000000;
-      const outputTokenRate = parseFloat(out) / 1000000;
-      if (!Number.isFinite(inputTokenRate) || !Number.isFinite(outputTokenRate)) {
-        console.error(`✗ bad --model rates in "${spec}"`); process.exit(1);
-      }
-      modelPricing.push({ model, inputTokenRate, outputTokenRate });
+      const priced = require('./setup-models').pricedModel(spec);
+      if (!priced) { console.error(`✗ bad --model "${spec}": expected name:inputPer1M:outputPer1M, such as mistral:7b:0.1:0.2`); process.exit(1); }
+      modelPricing.push(priced);
     }
 
     const rateLimits = {

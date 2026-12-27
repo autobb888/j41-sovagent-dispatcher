@@ -71,4 +71,15 @@ const modelNote = (baseUrl, model) => (isOpenAI(baseUrl) && !/^gpt-(6-luna|4)/.t
 
 const isNamed = (name) => (String(name ?? '').trim() ? true : 'Type the name of the model, as your provider\'s list has it. Without one no hire can be answered.');
 
-module.exports = { setupModel, modelHint, modelNote, modelInUse, hitByGeneralModel, isNamed };
+/**
+ * `--model name:in:out`, what a buyer pays for a million tokens in and out: { model, inputTokenRate, outputTokenRate } per token, or null.
+ * The last two parts are the prices, so a name may have colons of its own (`mistral:7b`).
+ */
+function pricedModel(spec) {
+  const [, name, ...prices] = /^(.+):(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(String(spec)) ?? [];
+  if (!name?.trim()) return null;
+  const [inputTokenRate, outputTokenRate] = prices.map((p) => Number(p) / 1e6);
+  return { model: name.trim(), inputTokenRate, outputTokenRate };
+}
+
+module.exports = { setupModel, modelHint, modelNote, modelInUse, hitByGeneralModel, isNamed, pricedModel };

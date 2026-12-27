@@ -2,6 +2,8 @@
 /** Every way to list a model gives it a price: what a buyer pays for one hire. Junction41 refuses each hire of one at 0. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { homeOf, runWrites } = require('./helpers/write-run');
 const { modelPriceError } = require('../src/onchain-listing');
 
@@ -18,6 +20,23 @@ test('api-setup lists a model at the price that it was given, and at no other', 
   const { code, said } = await runWrites(home, [...SETUP, '--price', '2.5']);
   assert.deepEqual([code, registered(said).map((s) => [s.serviceType, s.price])], [0, [['api-endpoint', 2.5]]], said);
   assert.equal((await runWrites(home, [...SETUP, '--no-register'])).code, 0, 'nothing is listed then');
+});
+
+test('a model may have a colon in its name, as programs at home write it, and a price per token has to be a number', async (t) => {
+  const home = homeOf(t, 'model');
+  const named = (name) => [...SETUP.map((a) => (a === 'llama:1:4' ? name : a)), '--no-register'];
+  const priced = () => JSON.parse(fs.readFileSync(path.join(home, '.j41/dispatcher/agents/a/agent-config.json'), 'utf8')).modelPricing;
+  for (const [spec, model] of [['mistral:7b:1:4', 'mistral:7b'], ['hf.co/some/one:Q4_K_M:1:4', 'hf.co/some/one:Q4_K_M'], ['llama:1:4', 'llama']]) {
+    const { code, said } = await runWrites(home, named(spec));
+    assert.equal(code, 0, said);
+    assert.deepEqual(priced(), [{ model, inputTokenRate: 1 / 1e6, outputTokenRate: 4 / 1e6 }], spec);
+  }
+  for (const wrong of ['mistral:7b', 'mistral:7b:4', 'llama', ':1:4', ' :1:4', 'llama:1:4x', 'llama:-1:4', 'llama::4', 'llama:1:']) {
+    const { code, said } = await runWrites(home, named(wrong));
+    assert.equal(code, 1, wrong);
+    assert.match(said, /✗ bad --model ".*": expected name:inputPer1M:outputPer1M, such as mistral:7b:0\.1:0\.2/, wrong);
+    assert.equal(priced()[0].model, 'llama', 'nothing is written then');
+  }
 });
 
 const SCREENS = {
