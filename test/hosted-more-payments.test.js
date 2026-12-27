@@ -13,6 +13,7 @@ const { limitsRefuse } = require('../src/buyer-extend');
 const { gateRework } = require('../src/buyer-rework');
 const { createPayMore } = require('../src/door/pay-more');
 const { createKeyChecker } = require('../src/access-contract-keycheck');
+const { createContractContexts } = require('../src/access-contract-runtime');
 const { HELPER, OWNER, SHOP, HELPER_KEY, HOST_AT, OTHER, hosted, identityOf, hostedChain } = require('./helpers/hosted-chain');
 const { buyerWorld, ask } = require('./helpers/buyer-world');
 
@@ -63,6 +64,18 @@ test('the node says whether somebody runs it, or whether that can\'t be told', a
   assert.deepEqual(await checks(hostedChain({ [HELPER]: identityOf(HELPER, { contentmultimap: { [HOST_AT]: ['00ff'] } }) })).checkOwnPay(HELPER), { ok: false, reason: 'hosted' });
   assert.deepEqual(await checks(hostedChain({}, { down: true })).checkOwnPay(HELPER), { ok: false, reason: 'chainvue_unreachable' });
   assert.deepEqual(await checks(hostedChain({ [HELPER]: identityOf(HELPER, { contentmultimap: { [HOST_AT]: [writeListingHost(HELPER)] } }) })).checkOwnPay(HELPER), { ok: false, reason: 'hosted' });
+});
+
+test('the running dispatcher\'s own check of a contract\'s seller reaches the node too', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-hosted-contexts-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const contexts = (chainvue) => createContractContexts({ agentDir: (id) => path.join(dir, id), keystore: {}, network: 'verustest', client: () => ({}), chainvue: () => chainvue });
+  const { keyChecker, store } = contexts(hostedChain().chain).for('agent-1');
+  t.after(() => store.stop?.());
+  assert.deepEqual([await keyChecker.checkOwnPay(SHOP), await keyChecker.checkOwnPay(HELPER)], [{ ok: true }, { ok: false, reason: 'hosted' }]);
+  const none = contexts({}).for('agent-2');
+  t.after(() => none.store.stop?.());
+  assert.deepEqual(await none.keyChecker.checkOwnPay(SHOP), { ok: false, reason: 'chainvue_unreachable' }, 'where no node is named nobody is paid');
 });
 
 test('a contract with one that somebody runs: nothing is signed, and nothing is paid', async () => {

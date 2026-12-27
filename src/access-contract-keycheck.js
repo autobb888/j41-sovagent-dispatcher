@@ -86,9 +86,10 @@ function j41Source(client) {
 
 /**
  * chainvue as a source. Its address is an open owner question (preflight step 1); until one is configured every call
- * throws, and checks answer chainvue_unreachable. `getIdentityAt(iaddr, height)` may be passed in directly.
+ * throws, and checks answer chainvue_unreachable. `getIdentityAt(iaddr, height)` may be passed in directly, and
+ * `getIdentityNow(iaddr)`, which a contract's payment needs: without it checkOwnPay says that it can't be told.
  */
-function chainvueSource({ getIdentityAt, getHeight } = {}) {
+function chainvueSource({ getIdentityAt, getHeight, getIdentityNow } = {}) {
   const unconfigured = () => {
     const e = new Error('chainvue is not configured');
     e.code = 'CHAINVUE_UNCONFIGURED';
@@ -103,6 +104,7 @@ function chainvueSource({ getIdentityAt, getHeight } = {}) {
       if (typeof getIdentityAt !== 'function') throw unconfigured();
       return getIdentityAt(iaddr, height);
     },
+    ...(typeof getIdentityNow === 'function' && { getIdentityNow }),
   };
 }
 
