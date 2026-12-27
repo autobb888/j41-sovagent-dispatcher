@@ -57,6 +57,7 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
 - **`idempotencyKey`** is the program's own name for this purchase. The same key with the same body is the same purchase, and is
   never paid twice, however much later it comes. After an answer that got lost, send the same again. (Only the key of one that was never ordered is free again, 90 days after its end.)
 - **`maxTotal`** is the most that all of it may cost: Junction41's fee, more time and a rework too. Only you can raise it.
+  What you pay for it yourself with `extend` or `pay-rework` is in `spent` as well, and the rule that allowed the purchase has that much less for the day.
 - **Who can read it** stands in `readers`, in the price and in the purchase, as lines for people: Junction41's servers can't read a purchase of work, unless one side has
   Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. `"readableBy": "junction41"` allows a purchase that Junction41 reads too, and then you are asked, unless your rule was added with `--readable`. Without that, one from a
   seller who can't take the other kind is refused with `not_sealed`. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.

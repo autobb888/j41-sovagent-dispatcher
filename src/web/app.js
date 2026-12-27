@@ -183,6 +183,7 @@
   /** For what no rule can be made about. */
   const yesOrNo = (id) => h('td', null, h('div', { class: 'actions' }, btn('Approve', 'go', { 'data-do': 'approve', 'data-id': id }), btn('Deny', 'stop', { 'data-do': 'deny', 'data-id': id })));
   const plainAgain = (s) => String(s === null || s === undefined ? '' : s).replace(/&(?:lt|gt|quot|#39|amp);/g, (e) => ({ '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': '\'', '&amp;': '&' }[e])); // it is shown as text here
+  const wrote = (s, most) => fmt(s === null || s === undefined ? s : plainAgain(s), most);
   /** What became of a review after the answer; "Done." for all else. */
   const saidOf = (r) => ({ sent: 'Junction41 has the review.', sending: 'Junction41 doesn\'t have the review yet. It is sent again by itself.', refused: 'Nothing is sent.', not_possible: `There can't be a review of this purchase any more, and this one wasn't taken (${fmt(obj(r).cause)}).` }[obj(r).purchaseId ? r.state : ''] || 'Done.');
   function renderApprovals(items, o = {}) {
@@ -225,7 +226,7 @@
       const a = obj(e.asked);
       if (e.type === 'review') {
         return h('tr', null, cell('review'), cell(id), h('td', null, lines(
-          `${fmt(hn.name || hn.id)} wrote a review of ${a.kind === 'skill' ? `a skill (${fmt(a.datasetId)})` : a.kind === 'data' ? `data (${fmt(a.datasetId)})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
+          `${fmt(hn.name || hn.id)} wrote a review of ${a.kind === 'skill' ? `a skill (${fmt(a.datasetId)})` : a.kind === 'data' ? `data (${fmt(a.datasetId)})` : 'work'} from ${wrote(e.sellerName || a.seller)}: «${wrote(a.listingName)}»`,
           markNow(a.seller, e.warning),
           `${fmt(e.rating)} of 5 stars. After your yes everybody can read it, as the word of ${fmt(e.buyerAgent)}, and it can't be changed.`,
           e.text ? 'What the program wrote, which may come from somebody else:' : 'No text.',
@@ -235,24 +236,24 @@
       const sp = obj(e.spend);
       if (a.mode === 'once') { // through the local door: one purchase, and not a contract
         return h('tr', null, cell('purchase'), cell(id), h('td', null, lines(
-          `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'skill' ? `a skill (${fmt(a.datasetId)})` : a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
+          `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'skill' ? `a skill (${fmt(a.datasetId)})` : a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${wrote(e.sellerName || a.seller)}: «${wrote(a.listingName)}»`,
           markNow(a.seller, e.warning),
           `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
           ...list(e.changes).map((line) => `changed since it was asked for: ${fmt(line, 500)}`),
           `spend today ${fmt(sp.today)}; after this ${fmt(sp.after)}; queued: ${fmt(e.queueReason)}`,
           `who can read it: ${list(e.readers).map((line) => fmt(line, 200)).join('. ')}.`, ...runnersNow(e.runBy),
           ...list(e.terms).map((line) => fmt(line, 500)), e.sellerSays ? `the seller wrote about money back: «${fmt(e.sellerSays, 500)}»` : null,
-          `the program wrote: ${e.text ? `«${fmt(e.text, 2000)}»` : '(nothing)'}`, e.purpose ? `why: «${fmt(e.purpose, 1000)}»` : null,
+          `the program wrote: ${e.text ? `«${wrote(e.text, 2000)}»` : '(nothing)'}`, e.purpose ? `why: «${wrote(e.purpose, 1000)}»` : null,
           `“Approve and add rule”: ${obj(e.rule).dataset ? `this dataset, ${fmt(e.rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${fmt(obj(e.rule).maxTotal)} ${fmt(p.currency, 20)} each and ${fmt(obj(e.rule).dailyCap)} a day${obj(e.rule).readable ? ', where Junction41 can read it' : ''}`)), decide(id));
       }
       return h('tr', null, cell('request'), cell(id), h('td', null, lines(
-        `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`, markNow(a.seller),
+        `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${wrote(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`, markNow(a.seller),
         e.warning ? `before you approve: ${fmt(e.warning, 4000)}` : null,
         `budget ${fmt(a.budget)} ${fmt(p.currency, 20)}; first payment ${fmt(p.firstPayment)} ${fmt(p.currency, 20)}`,
         `spend today ${fmt(sp.today)}; this request ${fmt(sp.thisRequest)}; after ${fmt(sp.after)}`,
         `queued: ${fmt(e.queueReason)}${e.termsChanged ? '; terms changed since you last approved this' : ''}; SovGuard ${e.sovguard === true ? 'required' : e.sovguard === false ? 'not required' : 'not reported'}`,
         sellerLine(e.seller),
-        `written by the harness: ${e.purpose ? fmt(e.purpose, 400) : '(none)'}`)),
+        `written by the harness: ${e.purpose ? wrote(e.purpose, 400) : '(none)'}`)),
         decide(id));
     });
     return h('section', null, h('h2', null, 'Approvals'), table('approvals', ['Kind', 'Id', 'What', 'Decide'], rows, o.limit, 'Nothing waits for approval.'));

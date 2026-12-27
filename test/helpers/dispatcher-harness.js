@@ -566,6 +566,8 @@ async function runStart(scenario = {}) {
        * This one reads the live buffer so post-return output is searchable.
        */
       logged: (needle) => output.some((o) => o.text.includes(needle)),
+      /** All of it, up to now. */
+      said: () => output.map((o) => o.text),
       /** Contents of an agent's file after the run, or null (e.g. 'availability-off.json'). */
       agentFile(agentId, name) {
         const p = path.join(home, '.j41', 'dispatcher', 'agents', agentId, name);

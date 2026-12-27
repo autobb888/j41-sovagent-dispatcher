@@ -48,12 +48,13 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {(id: string, patch: object) => object} o.move - changes a purchase, and tells of it
  * @param {(o: object) => Promise<object>} o.payMore - pays an extension or a rework. With `isOnlyAsked` it says whether that could be paid
  * @param {(purchase: object) => Promise<object|null>} o.paymentOnFile - what this computer noted of its payment (hire-payment.js)
+ * @param {(purchase: object) => {what: string, txid: string, amount: number, at: number}[]} o.paidOnTop - what it noted of payments for more time and reworks
  * @param {(purchase: object, delivery: object, hire: object) => Promise<object|null>} o.saveFiles
  * @param {(purchase: object, hire: object) => Promise<void>} o.tellMessage
- * @param {{back: (purchase: object) => void}} o.takeMore - the day's sum of the rule that a further payment was counted in
+ * @param {{back: (purchase: object) => void, byHand: (purchase: object, amount: string, at: number) => object}} o.takeMore - the day's sum of the rule that a further payment is counted in
  * @param {(purchase: object) => boolean} o.isStuck - its step hasn't got on for a while
  */
-function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
+function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: p.kind === 'agent' && p.offer.sealed } });
@@ -229,10 +230,23 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     return bill && bill.status !== 'paid' && !bill.awaitingConfirmation ? text(Number(bill.amount)) : null;
   }
 
+  /** What the owner paid with a command, `extend` or `pay-rework`, is in the purchase as well, once. What the program said yes to is noted where it is paid. */
+  function noteByHand(p) {
+    if (p.more) return p;
+    for (const { what, txid, amount, at } of paidOnTop(p)) {
+      if (p.paid.some((is) => is.txid === txid)) continue;
+      const cost = text(amount);
+      const taken = takeMore.byHand(p, cost, at); // first the day's sum: cut off in between, it is counted twice for that day, and never not at all
+      p = move(p.id, { spent: fixed(satsOf(p.spent) + satsOf(cost)), paid: [...p.paid, { what, amount: cost, txid, at: new Date(at).toISOString() }], taken: [...p.taken, taken] });
+    }
+    return p;
+  }
+
   async function follow(p) {
     const hire = await hands(p);
     const is = await hire.look();
     if (is.status === 'requested') return {};
+    p = noteByHand(p);
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
     const redo = is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()), isOwners: await hire.isOwners(p.complaint) }; // on whose complaint they do it again
     let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };

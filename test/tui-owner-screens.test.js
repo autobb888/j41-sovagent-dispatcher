@@ -35,6 +35,8 @@ test('Approvals: empty, error, and harness text cannot repaint the screen', () =
   const evil = plain(renderApprovals({ approvals: [{ ...PURCHASE, purpose: 'x\x1b[2J\x1b[Hgotcha\nFAKE LINE', harness: { id: 'h', name: '\x1b[31mred' } }] }));
   assert.ok(!evil.includes('\x1b'));
   assert.ok(!/^FAKE LINE/m.test(evil));
+  const asWritten = plain(renderApprovals({ approvals: [{ ...PURCHASE, purpose: 'rows &lt; 5 &amp; &quot;&amp;lt;&quot;, it&#39;s\x1b[2J' }] })); // as the dispatcher gives it, escaped for a page
+  assert.match(asWritten, /purpose: «harness-supplied: rows < 5 & "&lt;", it's \[2J»/);
 });
 
 test('the mark of a seller and of a buyer stands after their name, and an older dispatcher without the address changes nothing', async () => {

@@ -32,6 +32,12 @@ test('it is there to buy, and nobody looks for its jobs, its listing or its swit
   assert.doesNotMatch(r.stdout + r.stderr, /shop: (not finalized|its model|availability|takes no)/);
 });
 
+test('a command hears from it that it runs with this one, and not with another', async (t) => {
+  const r = await start(t, [SELLS, BUYS]);
+  const { agents } = require('../src/control').buildAgents(r.state);
+  assert.deepEqual(agents.map((a) => a.id), ['agent-1', 'shop']);
+});
+
 test('alone it is enough to start, and what is said then is for a buyer', async (t) => {
   const r = await start(t, [BUYS]);
   assert.match(r.stdout, /Programs can buy through this dispatcher now/);

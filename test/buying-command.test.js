@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const { world, BOB, EVE, I } = require('./helpers/buying-world');
 const { own } = require('./helpers/onboarding-j41');
@@ -53,6 +54,29 @@ test('later: without an owner it works, says what that means, and the same comma
   assert.match(third.out, new RegExp(`${BOB}|bob`));
   assert.doesNotMatch(third.out, /[Nn]obody can take it back/);
   assert.equal(w.asked.length, 1);
+});
+
+test('of a restart it says something only where one is needed', async (t) => {
+  const w = await world(t);
+  const last = async () => {
+    const { code, out } = await w.run('buyer', 'add', 'newbie');
+    assert.equal(code, 0, out);
+    return out.trim().split('\n').at(-1).trim();
+  };
+  /** A dispatcher that answers on its control socket as src/control.js does. */
+  const beside = async (answer) => {
+    const server = net.createServer((c) => { c.on('error', () => {}); c.on('data', (asked) => c.end(answer && JSON.parse(asked).action === 'agents' ? `${JSON.stringify(answer)}\n` : undefined)); });
+    await new Promise((resolve) => { server.listen(path.join(w.rig.home, '.j41', 'dispatcher', 'control.sock'), resolve); });
+    try { return await last(); } finally { await new Promise((resolve) => { server.close(resolve); }); }
+  };
+  const needed = 'Your dispatcher runs without newbie. Stop it and start it again, and your programs can buy.';
+  assert.equal(await last(), 'Your programs can buy while the dispatcher runs: j41-dispatcher start');
+  assert.equal(await beside({ agents: [{ id: 'other' }] }), needed);
+  assert.equal(await beside({ agents: [] }), needed);
+  assert.equal(await beside({ agents: [{ id: 'other' }, { id: 'newbie' }] }), 'Your dispatcher runs with newbie, so your programs can buy.');
+  for (const answer of [{ error: 'dispatcher is starting' }, null]) {
+    assert.equal(await beside(answer), 'Your programs can buy once your dispatcher runs with newbie. If it started before newbie was there, stop it and start it again.');
+  }
 });
 
 test('an owner that couldn\'t take it back is refused, and nothing is written', async (t) => {

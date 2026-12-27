@@ -70,7 +70,7 @@ async function ownerFor(id, { owner, d }) {
   return false;
 }
 
-/** @param {object} d - this computer, from cli.js: { agentsDir, door, network, coin, chain, sessionOf(keys), unlock(), ask(question), say(line), isRunning(), addProgram(name, id) } */
+/** @param {object} d - this computer, from cli.js: { agentsDir, door, network, coin, chain, sessionOf(keys), unlock(), ask(question), say(line), runsWith(id), addProgram(name, id) } */
 async function addBuyer(name, { owner }, d) {
   await d.unlock();
   const { id, identity, iAddress } = await registered(name, d);
@@ -80,7 +80,11 @@ async function addBuyer(name, { owner }, d) {
   const program = String(await d.ask('\n  What is the program called that buys with it? Enter: later. ') ?? '').trim();
   if (program) await d.addProgram(program, id);
   else d.say(`  To give a program a token: j41-dispatcher harness add <program> --as ${id}`);
-  d.say(await d.isRunning() ? `\n  Your dispatcher runs without ${id}. Stop it and start it again, and your programs can buy.` : '\n  Your programs can buy while the dispatcher runs: j41-dispatcher start');
+  const { runs, has } = await d.runsWith(id);
+  if (!runs) d.say('\n  Your programs can buy while the dispatcher runs: j41-dispatcher start');
+  else if (has) d.say(`\n  Your dispatcher runs with ${id}, so your programs can buy.`);
+  else if (has === false) d.say(`\n  Your dispatcher runs without ${id}. Stop it and start it again, and your programs can buy.`);
+  else d.say(`\n  Your programs can buy once your dispatcher runs with ${id}. If it started before ${id} was there, stop it and start it again.`);
 }
 
 /** @param {import('commander').Command} program */

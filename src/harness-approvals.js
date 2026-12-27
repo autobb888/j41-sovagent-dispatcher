@@ -975,6 +975,8 @@ function reviewLines(e, shown) {
     ...(e.text ? ['    What the program wrote, which may come from somebody else:', ...inFence(unescapeText(e.text)).split('\n').map((line) => `    ${line}`)] : ['    No text.']),
   ];
 }
+/** Why a program asks for a contract, in its own words: escaped for a page, and here as it wrote them. */
+const purposeOf = ({ purpose }, shown, max) => `purpose: ${purpose ? `«harness-supplied: ${shown(unescapeText(purpose), max)}»` : '(none)'}`;
 /** What became of it after the owner's answer. */
 const reviewSaid = (r) => (r.state === 'not_possible' ? `there can't be a review of this purchase any more, and this one wasn't taken (${r.cause})` : { sent: 'Junction41 has it', sending: 'Junction41 doesn\'t have it yet, and it is sent again by itself', refused: 'nothing is sent' }[r.state]);
 
@@ -1017,7 +1019,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)}${e.asked.datasetId ? ` dataset ${u(e.asked.datasetId)}` : ''} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           if (e.warning) io.log(`    BEFORE YOU APPROVE: ${u(e.warning, 4000)}`);
-          io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
+          io.log(`    ${purposeOf(e, u, 1000)}`);
           io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }
         const warning = noted?.get(namedIn(e)[0]);
@@ -1066,7 +1068,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
 }
 
 module.exports = {
-  namedIn, purchaseLines, reviewLines, withWarnings,
+  namedIn, purchaseLines, purposeOf, reviewLines, withWarnings,
   defaultAlias, listingRefusal, datasetTerms,
   createApprovals, unconfirmedWith, lastAnswered, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

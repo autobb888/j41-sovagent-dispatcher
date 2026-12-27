@@ -11,4 +11,6 @@ function stillFailed(state, agents) {
     return !!cap && (cap._fetchFailed === true || cap._servicesFetchFailed === true);
   });
 }
-module.exports = { stillFailed };
+/** Nothing failed: Junction41 has no listing of it yet. That is said once, and it is looked for without a word. */
+const isOnlyUnlisted = (state, { id }) => state.capabilities.get(id)?._notListed === true && !state.termsUnread?.has(id);
+module.exports = { stillFailed, isOnlyUnlisted };
