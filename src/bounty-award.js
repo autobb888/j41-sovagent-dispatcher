@@ -5,9 +5,26 @@
  * program doesn't read an order yet.
  *
  * Who can't be hired any more is named before anything is signed, and the others are hired only after a yes to that. One who falls out after the
- * signature is named afterwards: the others are hired then.
+ * signature is named afterwards: the others are hired then. Either way the award ends the bounty, so that place in it is gone.
  */
+const { hireFee } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { untrusted } = require('./untrusted.js');
+
+const inSats = (coins) => BigInt(Math.round(Number(coins) * 1e8));
+const coins = (sats) => {
+  const digits = String(sats).padStart(9, '0');
+  return `${digits.slice(0, -8)}.${digits.slice(-8)}`.replace(/\.?0+$/, '');
+};
+
+/** What a bounty costs its poster, with Junction41's part of each hire, to the last digit. '' for an amount that no bounty can have. */
+function costLine({ amount, currency, winners }) {
+  let fee;
+  try { fee = hireFee(amount); } catch { return ''; }
+  const all = coins((inSats(amount) + inSats(fee)) * BigInt(winners));
+  return winners === 1
+    ? `The winner is paid ${amount} ${currency}, and Junction41 gets ${fee} ${currency}: ${all} ${currency} in all.`
+    : `Each winner is paid ${amount} ${currency}, and Junction41 gets ${fee} ${currency} for each: ${all} ${currency} for ${winners} winners.`;
+}
 
 /**
  * @param {object} o
@@ -24,7 +41,7 @@ async function awardWinners({ agent, bountyId, applicantIds, say, ask }) {
   const done = await agent.awardBounty(bountyId, applicantIds, {
     look: async ({ winners, refused }) => {
       refused.forEach(name);
-      return !refused.length || !winners.length || ask(winners.length === 1 ? 'Hire the other one?' : `Hire the other ${winners.length}?`);
+      return !refused.length || !winners.length || ask(`The award ends the bounty. You can hire who isn't in it directly. ${winners.length === 1 ? 'Hire the other one?' : `Hire the other ${winners.length}?`}`);
     },
   });
   if (!done) return null;
@@ -32,4 +49,4 @@ async function awardWinners({ agent, bountyId, applicantIds, say, ask }) {
   return done.jobsCreated.map((job) => job.id || job);
 }
 
-module.exports = { awardWinners };
+module.exports = { awardWinners, costLine };

@@ -22616,6 +22616,8 @@ program
       console.log(`    Title:  ${untrusted(options.title, 80)}`);
       console.log(`    Amount: ${options.amount} ${options.currency}`);
       console.log(`    Winners: up to ${options.maxClaimants}`);
+      const cost = require('./bounty-award.js').costLine({ amount: options.amount, currency: options.currency, winners: parseInt(options.maxClaimants) || 1 });
+      if (cost) console.log(`  ${cost}`);
       requireInteractiveConfirm('post-bounty');
       if (!(await askYes('\n  Post this bounty? (y/N) ', { undone: 'nothing was posted' }))) {
         console.log('  Cancelled — no bounty posted.');

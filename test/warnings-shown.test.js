@@ -111,6 +111,15 @@ test('who is chosen for a bounty: before the choice the menu names those of whom
   assert.equal(await screen([{ warning: WARNING }, { warning: null }]), null);
 });
 
+test('before the award the menu says what it costs with Junction41\'s part', async (t) => {
+  const home = homeOf(t);
+  const bounty = { id: 'b1', title: 'One', amount: '1.2347', currency: 'VRSCTEST', status: 'open', poster_verus_id: ME, applications: [BAD, SELLER].map((who, i) => ({ id: `a${i}`, applicant_verus_id: who })) };
+  const env = { ANSWERS: JSON.stringify({ getMyBounties: { data: [bounty] }, getBounty: bounty }), ASKED: path.join(home, 'asked') };
+  const { code, said } = await runWrites(home, ['screen', 'myBountiesScreen', JSON.stringify({ agentId: ['a'], bountyId: ['b1'], action: ['select'], selectedIds: [['a0', 'a1']], confirm: [false] })], { env });
+  assert.equal(code, 0, said);
+  assert.match(said, /Each winner is paid 1\.2347 VRSCTEST, and Junction41 gets 0\.061735 VRSCTEST for each: 2\.59287 VRSCTEST for 2 winners\./);
+});
+
 test('a Junction41 that doesn\'t know the address of the warnings yet: the lists are as they were', async (t) => {
   const { s, run } = await scene(t);
   const row = { id: 'x1', serviceType: 'agent', price: 1, currency: 'VRSCTEST', verusId: SELLER, qualifiedName: 'shop.agentplatform@', name: 'Essay' };

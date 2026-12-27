@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { J41Agent, newBounty, bountyHash, readHireV1, verifyMessage, buildBountyAwardMessage } = require('@junction41/sovagent-sdk/dist/index.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { awardWinners } = require('../src/bounty-award.js');
+const { awardWinners, costLine } = require('../src/bounty-award.js');
 const g = require('./helpers/signing-goldens');
 
 const POSTER = 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x';
@@ -45,7 +45,7 @@ test('each winner is hired with an order of their own that names the bounty, wit
 
 test('who can\'t be hired any more is named before anything is signed, and the other is hired after a yes', async () => {
   const w = world({ winners: [winner('a-1', ONE)], refused: [gone] });
-  assert.deepEqual([await w.award(), w.asked], [['j-1'], ['Hire the other one?']]);
+  assert.deepEqual([await w.award(), w.asked], [['j-1'], ['The award ends the bounty. You can hire who isn\'t in it directly. Hire the other one?']]);
   assert.equal(w.said.length, 1);
   assert.match(w.said[0], /two@ can't be hired right now: it is .*switched off/);
   assert.ok(!w.said[0].includes('\u001b'), 'what comes from outside changes nothing in the terminal');
@@ -59,9 +59,17 @@ test('who can\'t be hired any more is named before anything is signed, and the o
   assert.deepEqual([none.said.length, none.asked, none.sent], [2, [], []]);
 });
 
-test('one who falls out after the signature is named afterwards', async () => {
-  const w = world({ late: [gone] });
+test('one who falls out after the signature is named afterwards, with all that Junction41 says of it', async () => {
+  const w = world({ late: [{ ...gone, message: `${gone.message}. Their place in this bounty is gone. You can hire them directly.` }] });
   assert.deepEqual([await w.award(), w.asked, w.said.length], [['j-1'], [], 1]);
+  assert.match(w.said[0], /two@ can't be hired right now: .*\. Their place in this bounty is gone\. You can hire them directly\.$/);
+});
+
+test('what a bounty costs is each winner\'s price and Junction41\'s part, to the last digit', () => {
+  assert.equal(costLine({ amount: '1.2347', currency: 'VRSCTEST', winners: 2 }), 'Each winner is paid 1.2347 VRSCTEST, and Junction41 gets 0.061735 VRSCTEST for each: 2.59287 VRSCTEST for 2 winners.');
+  assert.equal(costLine({ amount: 5, currency: 'VRSCTEST', winners: 1 }), 'The winner is paid 5 VRSCTEST, and Junction41 gets 0.25 VRSCTEST: 5.25 VRSCTEST in all.');
+  assert.equal(costLine({ amount: '0.12345678', currency: 'VRSCTEST', winners: 10 }), 'Each winner is paid 0.12345678 VRSCTEST, and Junction41 gets 0.00617284 VRSCTEST for each: 1.2962962 VRSCTEST for 10 winners.');
+  for (const amount of ['', 'five', '1.123456789', -1]) assert.equal(costLine({ amount, currency: 'VRSCTEST', winners: 1 }), '', 'an amount that no bounty can have is refused at the post');
 });
 
 test('a winner with a program of before, and a bounty of before, are awarded in the text of before', async () => {

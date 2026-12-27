@@ -3597,6 +3597,8 @@ async function postBountyScreen(inquirer) {
   console.log(`  Max winners: ${maxClaimants}`);
   if (deadline) console.log(`  Deadline:  ${deadline}`);
   if (description) console.log(`  Description: ${description.substring(0, 80)}`);
+  const cost = require('./bounty-award.js').costLine({ amount, currency, winners: parseInt(maxClaimants) || 1 });
+  if (cost) console.log(`  ${cost}`);
   console.log('');
 
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Post this bounty?', default: false }]);
@@ -3759,6 +3761,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
       return;
     }
 
+    console.log(`\n  ${untrusted(require('./bounty-award.js').costLine({ amount: bounty.amount, currency: bounty.currency || NATIVE_COIN, winners: selectedIds.length }), 300)}`);
     const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Select ${selectedIds.length} winner(s)? This creates jobs for each.`, default: false }]);
     if (!confirm) return;
 
