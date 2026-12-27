@@ -6,6 +6,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { createStandin, until, BUYER } = require('./helpers/standin-j41');
 const { tokensForMore, initialTokenBudget } = require('../src/token-budget.js');
 
@@ -21,7 +22,7 @@ async function running(t) {
   const d = await s.start();
   await until('the first answer', () => s.seller(JOB).some((l) => l.startsWith('Answer to:')));
   const asks = (id, o) => { const e = { id, jobId: JOB, requester: BUYER, status: 'pending', kind: 'extension', estimatedTokens: null, createdAt: new Date().toISOString(), ...o }; job.extensions.push(e); return e; };
-  const pays = (e) => { e.status = 'paid'; job.amount += e.amount; };
+  const pays = (e) => { e.status = 'paid'; e.agentTxid = createHash('sha256').update(`paid ${e.id}`).digest('hex'); job.amount += e.amount; };
   return { s, d, job, asks, pays };
 }
 

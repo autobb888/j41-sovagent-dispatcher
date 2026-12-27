@@ -180,7 +180,12 @@
   "brand-offers-day": { "value": 20, "unit": "offers", "rule": "18.3" },
   "brand-offers-waiting": { "value": 20, "unit": "offers", "rule": "18.4" },
   "brand-after-leaving": { "value": 90, "unit": "days", "rule": "18.6" },
-  "brand-check": { "value": 525600, "unit": "blocks", "rule": "18.10" }
+  "brand-check": { "value": 525600, "unit": "blocks", "rule": "18.10" },
+  "guest-answer": { "value": 7, "unit": "days", "rule": "19.3" },
+  "guest-offers-day": { "value": 20, "unit": "offers", "rule": "19.3" },
+  "guest-pass-on": { "value": 72, "unit": "hours", "rule": "19.10" },
+  "guest-pass-on-block": { "value": 24, "unit": "hours", "rule": "19.10" },
+  "guest-pass-on-fee": { "value": 0.0001, "unit": "VRSCTEST", "rule": "19.10" }
  },
  "dataColumns": {
   "source_url": { "type": "string", "what": "Where the row comes from: an address on the web.", "rule": "4.7" },

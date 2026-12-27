@@ -131,6 +131,7 @@ test('the number of tokens counts only in the sovagent\'s own request; in any ot
   const w = working(list);
   w.state.agents.push({ id: 'buyer-1', identity: 'buyer-1@', iAddress: BUYER });
   await handleWebhookEvent(w.state, 'buyer-1', { event: 'job.extension_approved', data: { jobId: 'job-both-1111', extensionId: 'e1', amount: 0.5, estimatedTokens: 1e9 } });
+  list.push(ext({ requester: BUYER, estimatedTokens: 1e9, status: 'paid' })); // what the payment is held against
   await handleWebhookEvent(w.state, 'seller-1', { event: 'job.extension_paid', data: { jobId: 'job-both-1111', extensionId: 'e1', amount: 0.5 } });
   assert.deepEqual(w.told(), [{ amount: 0.5, extensionId: 'e1' }]);
 });
