@@ -834,13 +834,15 @@ async function jobsScreen(inquirer, keys, agentId) {
   console.clear();
   console.log(`\n  ═══ Recent Jobs: ${keys.identity} ═══\n`);
 
+  let all = [];
   try {
     const agent = await createAgent(keys);
     let result;
     try { result = await agent.client.getMyJobs({ role: 'seller' }); } finally { agent.stop(); }
     require('./seller-notices').createNotices({ log: (line) => console.log(`  ${line}\n`) }).heard({ id: agentId }, result.meta);
 
-    const jobs = await accountWarnings().add((result.data || []).slice(0, 15), (j) => j.buyerVerusId);
+    all = await accountWarnings().add(result.data || [], (j) => j.buyerVerusId);
+    const jobs = all.slice(0, 15);
     if (jobs.length === 0) {
       console.log('  (no jobs)\n');
     } else {
@@ -863,12 +865,14 @@ async function jobsScreen(inquirer, keys, agentId) {
     type: 'list', name: 'action', message: 'Jobs:',
     choices: [
       { name: '  Accept stacked job', value: 'accept' },
+      { name: '  Say no to a hire', value: 'decline' },
       { name: '  Respond to a dispute', value: 'dispute' },
       new inquirer.Separator(),
       { name: '  ← Back', value: '__back' },
     ],
   }]);
   if (action === 'accept') await acceptJobScreen(inquirer, agentId);
+  if (action === 'decline') await require('./tui/decline-screen').declineScreen({ prompt: (question) => promptWithEsc(inquirer, [question]), run: runDispatcherCli, agentId, jobs: all });
   if (action === 'dispute') await respondDisputeScreen(inquirer, agentId);
 }
 

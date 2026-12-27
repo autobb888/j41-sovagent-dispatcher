@@ -1,11 +1,11 @@
 {
  "about": "What holds where a seller says nothing, and Junction41's own numbers. A hire keeps the edition that was in force when it was made. A default is Junction41's rule and never a promise of the seller, so it never names money. `rule` is the rule in RULES.md that says it. A number that a seller can change stands in the editions alone, and `termRules` has its unit and its rule. A program with numbers of its own holds them against this file in a test. `currencies` is the one table of names and addresses: an offer and a signed text have the name, a payment on the chain the address. The own coin is the only one that is taken; `also` is what older listings call it. `dataColumns` are the columns that mean the same in every dataset.",
- "inForce": "0",
+ "inForce": "2026-12-28",
  "editions": [
   {
    "id": "0",
    "date": null,
-   "what": "What counts today.",
+   "what": "What counted before the first edition with a date.",
    "terms": {
     "refundPercent": null,
     "refundHours": 72,
@@ -33,9 +33,9 @@
    ]
   },
   {
-   "id": null,
-   "date": null,
-   "what": "The next edition. It gets its date, which is its id as well, on the day Junction41 keeps to it. Until then no hire is made under it.",
+   "id": "2026-12-28",
+   "date": "2026-12-28",
+   "what": "A buyer has 24 hours to look at the work, where it was one.",
    "terms": {
     "refundPercent": null,
     "refundHours": 72,
@@ -57,7 +57,7 @@
     "judge": null
    },
    "notes": [
-    "sovguard: silence is no, on a listing and in an order.",
+    "sovguard: a listing that says nothing asks for no checker. The order says it in words. In the older readable form (`J41-JOB`) a word that is left out counts as yes, so send it always.",
     "rework: both ways together, sent back while looking at it or done again out of a dispute.",
     "refundPercent: null means that nothing is promised."
    ]

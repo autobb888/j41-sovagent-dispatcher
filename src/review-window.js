@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Until when the buyer can do something about a delivery. Junction41 sets it with the delivery (`reviewWindowExpiresAt` of the job):
- * an hour, a day where its own clock ended the hire, and the rest of the lease for a rental. After it the hire becomes completed by
+ * a day or what the offer says, an hour in a hire from before 28 December 2026, and the rest of the lease for a rental. After it the hire becomes completed by
  * itself, and that can't be undone.
  */
 

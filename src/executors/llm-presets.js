@@ -44,7 +44,7 @@ const LLM_PRESETS = {
 
 const takesKey = (name, envKey) => Boolean(envKey) && LLM_PRESETS[name]?.envKey === envKey;
 
-/** Names that no provider on the list has. The move from an old .env wrote them before 2.42.1, and our pages named them. */
+/** Names that no provider on the list has. The move from an old .env wrote them before 2.43.0, and our pages named them. */
 const OLD_NAMES = { GOOGLE_API_KEY: 'google', XAI_API_KEY: 'xai' };
 
 /** Where a key of this provider may stand besides its own name: the old name, and the providers with the same key at the same address. */

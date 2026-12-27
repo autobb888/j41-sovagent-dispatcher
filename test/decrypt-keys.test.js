@@ -463,7 +463,7 @@ test('a backup from before is read with the kept master key, in a folder of its 
   const backup = w.files.map((f) => [path.relative(w.dir, f), fs.readFileSync(f, 'utf8')]);
   assert.equal((await w.run()).code, 0);
   const kept = path.join(w.dir, w.oldMasters()[0]);
-  // Locked again since then with another master key, as before 2.42.1. With the old one in its place, nothing is changed or lost.
+  // Locked again since then with another master key, as before 2.43.0. With the old one in its place, nothing is changed or lost.
   fs.rmSync(w.plainKey);
   assert.equal((await atTerminal(w)).code, 0);
   const now = fs.readFileSync(w.master, 'utf8');

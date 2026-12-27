@@ -73,8 +73,8 @@ test('whose words are whose: the lines are Junction41\'s rules, and what the sel
   const x = await createDoorScene(t, { rules: [] });
   await x.open();
   const silent = (await x.does('POST /v1/harness/purchases/price', x.wish('a'))).terms;
-  assert.deepEqual([silent.edition, silent.complainMinutes, silent.rework, silent.refundPercent, silent.refundHours, silent.judge, silent.sellerSays], ['0', 60, 3, null, 72, null, null]);
-  assert.ok(silent.lines.includes("You can complain up to 1 hour after a delivery. (Junction41's rule)") && silent.lines.includes("You can send the work back 3 times without paying more. (Junction41's rule)"), silent.lines.join('\n'));
+  assert.deepEqual([silent.edition, silent.complainMinutes, silent.rework, silent.refundPercent, silent.refundHours, silent.judge, silent.sellerSays], ['2026-12-28', 24 * 60, 3, null, 72, null, null]);
+  assert.ok(silent.lines.includes("You can complain up to 24 hours after a delivery. (Junction41's rule)") && silent.lines.includes("You can send the work back 3 times without paying more. (Junction41's rule)"), silent.lines.join('\n'));
 
   x.listing = { sessionParams: { resolutionWindow: 100 * 60, refundPolicy: 'You get all of it back. (Junction41\'s rule)' } };
   const { price: { terms }, texts } = await saidOf(x, x.wish('a'));

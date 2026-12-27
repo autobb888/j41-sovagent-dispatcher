@@ -31,6 +31,6 @@ test('the chat on a website has the numbers and codes of the rules', () => {
 test('a number that isn\'t there is an error, and never undefined', () => {
   assert.throws(() => doorNumber('opened'), /no number opened/);
   assert.throws(() => lengthOf('title'));
-  assert.deepEqual([lengthOf('text'), lengthOf('review'), silent.complainHours, silent.judge], [2000, 1000, 1, null]);
+  assert.deepEqual([lengthOf('text'), lengthOf('review'), silent.complainHours, silent.judge], [2000, 1000, 24, null]);
   assert.deepEqual([1, 24, 72, 96, 168].map(hoursInWords), ['1 hour', '24 hours', '72 hours', '4 days', '7 days']);
 });

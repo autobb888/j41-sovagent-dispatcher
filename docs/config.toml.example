@@ -59,7 +59,7 @@ api_key = ""                # the key of this provider, if it has no line under 
 #
 # Without either, the line of another name with the same key at the same address
 # is read: openai for openai-mini and openai-o3, openrouter for claude-*, gemini
-# for gemini-flash. The names that the move from an old .env wrote before 2.42.1
+# for gemini-flash. The names that the move from an old .env wrote before 2.43.0
 # are read too: google for gemini*, xai for grok. A key of Anthropic's own
 # (anthropic) is read by nothing: claude-* are asked through OpenRouter.
 #

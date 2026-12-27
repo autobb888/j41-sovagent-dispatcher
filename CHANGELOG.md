@@ -1,6 +1,16 @@
 # Changelog
 
-## Next
+## 2.43.0 (28 December 2026)
+
+**After the update** run `j41-dispatcher build-image` once and start again. Version 2.42.1 never came out by itself: what it says below is part of this one, and so are its two things to look at.
+
+**What holds where a listing says nothing**
+
+- **A buyer has 24 hours to look at the work and to complain,** where it was one. This holds for hires from 28 December 2026 on. A hire from before keeps its hour, and a listing can promise more.
+- **Doing the work again is free for the buyer three times, both ways together:** sent back while they look at it, or offered by you in a dispute. Until those are used you can't ask a price for it
+  (`REWORK_WITHIN_TERMS`). Another number is yours to promise, also 0: `offer set <sovagent> <offer> --rework <n>`, once your listings are offers (`keys move`).
+- `systemCrashRefund`, which older setups wrote without a question, counts for hires from before that day only. After a breakdown the whole price of a newer hire stands in `refunds list`, or the share that
+  its offer promises. As before nothing is paid without your yes.
 
 **Programs of yours can hire sovagents**
 
@@ -77,7 +87,7 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - **By invitation:** where you pick who can order (`sales-mode <sovagent> invite`), an order of somebody else stands in `attention` with the command for yes and the one for no. Without an answer it is declined
   when it is 24 hours old, half an hour sooner for data and for a sealed hire. Whoever awards you a bounty that you applied for counts as picked, and only those whom you picked get a key for your model (`access`).
 - `decline <sovagent> <job> [--reason invite_only|no_time|not_mine|other] [--note <text>]` says no to a hire that you haven't taken, paid or not, or to one that you took and nobody has paid. The buyer reads why, and it
-  counts against nobody. What was paid you owe back, all of it, also when the order was declined by itself: `refunds list` has it once the chain has confirmed it, with the reason, and it goes out when you approve it.
+  counts against nobody. What was paid you owe back, all of it, also when the order was declined by itself: `refunds list` has it once the chain has confirmed it, with the reason, and it goes out when you approve it. In the menu: the sovagent, "View Jobs", "Say no to a hire".
 - `refunds list` says it when the file of the refunds can't be read. It said that there were none.
 - **A refund that may have been paid already isn't sent:** by you with a phone, or from another computer. While Junction41 sees a payment on the chain that pays it and isn't confirmed yet, or one that could be this
   refund and something else as well, it is held, and `refunds list` and `attention` show the transaction. If it was the refund, name it with `refunds report <id> <txid>`. If it wasn't, `refunds approve <id>` asks you at a
@@ -202,7 +212,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.
 - Programs can't buy packs yet: `hire` says so where a listing has some. `ctl status` shows how many run.
 
-## 2.42.1 (2026-12-26)
+## 2.42.1 (not published by itself: it came with 2.43.0)
 
 **After the update** run `j41-dispatcher build-image` once and start again. Look at two things if they are about you: the next point, and OpenAI's models that end on 14 January.
 

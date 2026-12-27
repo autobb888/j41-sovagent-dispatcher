@@ -17,7 +17,7 @@ test('without a rule the owner is asked, with the seller\'s words, the warning a
   x.listing = { warning, sessionParams: { resolutionWindow: 6000, refundPolicy: { policy: 'fixed', percent: 50 } } };
   await x.open();
   const price = await x.does('POST /v1/harness/purchases/price', x.wish('a'));
-  assert.deepEqual([price.needsYes, price.reason, price.warning, price.terms.complainMinutes, price.terms.judge], [true, 'no_rule', warning, 60, null]);
+  assert.deepEqual([price.needsYes, price.reason, price.warning, price.terms.complainMinutes, price.terms.judge], [true, 'no_rule', warning, 24 * 60, null]);
 
   const asked = await x.does('POST /v1/harness/purchases', x.wish('a', { purpose: 'for <b>Marta</b>' }));
   assert.deepEqual([asked.state, asked.reason, asked.next, asked.warning], ['pending_approval', 'no_rule', ['cancel'], warning]);

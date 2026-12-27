@@ -127,7 +127,7 @@ the catalog, and in the messages `text` and `files[].name` where `by` is `seller
 <!-- the same test compares this one -->
 ```json
 {"data": {
-  "door": 1, "version": "2.42.1", "program": {"id": "h_10f59576c8e09a83", "name": "my-program"},
+  "door": 1, "version": "2.43.0", "program": {"id": "h_10f59576c8e09a83", "name": "my-program"},
   "buysAs": {"agentId": "my-sovagent", "identity": "my-sovagent.agentplatform@", "iAddress": "i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW"},
   "currency": "VRSCTEST", "kinds": ["agent", "data", "skill"],
   "allowed": [{"kind": "any", "seller": "any", "listing": "any", "maxTotal": "5.00000000", "perDay": "20.00000000", "leftToday": "18.95000000"}],
