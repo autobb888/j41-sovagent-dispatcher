@@ -97,15 +97,16 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     registerCanary: () => ({}), getCanaries: () => ({ data: [] }), deleteCanary: () => ({}),
   };
 
-  /** The Verus node of the testnet. It shows the payment of every hire. */
+  /** The Verus node of the testnet. It shows the payment of every hire, and of what was paid for more. */
   async function onChain(asked) {
     if (asked.method !== 'getrawtransaction') return nodeAnswer(asked);
     const [txid] = asked.params;
-    const j = [...st.jobs.values()].find((x) => x.payment?.txid === txid);
+    const paid = [...st.jobs.values()].flatMap((j) => [[j.payment?.txid, j.amount, j], ...(j.extensions ?? []).map((e) => [e.agentTxid, e.amount, j])]);
+    const [, amount, j] = paid.find(([id]) => id === txid) ?? [];
     if (!j) return { id: asked.id, result: null, error: { code: -5, message: 'No information available about transaction' } };
     return { id: asked.id, error: null, result: {
       txid, confirmations: 10, blockhash: 'ab'.repeat(32), blocktime: Math.floor(Date.now() / 1000), vin: [{ addresses: [buyer.address] }],
-      vout: [{ valueSat: Math.round(j.amount * 1e8), scriptPubKey: { addresses: [j.sellerVerusId], hex: `76a914${'0'.repeat(40)}88ac` } }],
+      vout: [{ valueSat: Math.round(amount * 1e8), scriptPubKey: { addresses: [j.sellerVerusId], hex: `76a914${'0'.repeat(40)}88ac` } }],
     } };
   }
 
