@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { declineScreen, canBeDeclined } = require('../src/tui/decline-screen');
+const { canBeDeclined, declineScreen, openHires } = require('../src/tui/decline-screen');
 
 const job = (over) => ({ id: 'aaaaaaaa-1111-4111-8111-111111111111', status: 'requested', amount: 2, currency: 'VRSCTEST', description: 'Translate a page', ...over });
 /** Answers the questions in turn, by the name of the answer. */
@@ -41,6 +41,15 @@ test('what is noted about the buyer stands above the question', async () => {
   assert.match(marked.said, /The buyer: .*Owes a refund\./);
   assert.match((await screen([job({ warningUnknown: true })], [job().id, '__back'])).said, /didn't say whether anything is noted about this buyer/);
   assert.doesNotMatch((await screen([job({ warning: null })], [job().id, '__back'])).said, /buyer:/);
+});
+
+test('an older hire is found too: those that aren\'t begun are asked for, and without an answer the known ones stay', async () => {
+  const asked = [];
+  const client = (answer) => ({ getMyJobs: async (o) => { asked.push(o); return answer(); } });
+  assert.deepEqual(await openHires(client(() => ({ data: [job({ id: 'old' })] })), [job()]), [job({ id: 'old' })]);
+  assert.deepEqual(asked, [{ role: 'seller', status: 'requested,accepted', limit: 100 }]);
+  assert.deepEqual(await openHires(client(() => { throw new Error('away'); }), [job()]), [job()]);
+  assert.deepEqual(await openHires(client(() => ({})), [job()]), [job()]);
 });
 
 test('nothing to decline is said, and Back asks nothing more', async () => {

@@ -830,6 +830,12 @@ async function soulScreen(inquirer, agentDir) {
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
+/** What `ask` gets from Junction41 for this sovagent, else `otherwise`. */
+async function askedOf(keys, ask, otherwise) {
+  let agent;
+  try { agent = await createAgent(keys); return await ask(agent.client); } catch { return otherwise; } finally { agent?.stop(); }
+}
+
 async function jobsScreen(inquirer, keys, agentId) {
   console.clear();
   console.log(`\n  ═══ Recent Jobs: ${keys.identity} ═══\n`);
@@ -872,7 +878,12 @@ async function jobsScreen(inquirer, keys, agentId) {
     ],
   }]);
   if (action === 'accept') await acceptJobScreen(inquirer, agentId);
-  if (action === 'decline') await require('./tui/decline-screen').declineScreen({ prompt: (question) => promptWithEsc(inquirer, [question]), run: runDispatcherCli, agentId, jobs: all });
+  if (action === 'decline') {
+    const { declineScreen, openHires } = require('./tui/decline-screen');
+    const open = await askedOf(keys, (client) => openHires(client, all), all);
+    const jobs = await accountWarnings().add(open, (j) => j.buyerVerusId);
+    await declineScreen({ prompt: (question) => promptWithEsc(inquirer, [question]), run: runDispatcherCli, agentId, jobs });
+  }
   if (action === 'dispute') await respondDisputeScreen(inquirer, agentId);
 }
 

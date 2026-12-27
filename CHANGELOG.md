@@ -6,7 +6,8 @@
 
 **What holds where a listing says nothing**
 
-- **A buyer has 24 hours to look at the work and to complain,** where it was one. This holds for hires from 28 December 2026 on. A hire from before keeps its hour, and a listing can promise more.
+- **A buyer has 24 hours to look at the work and to complain,** where it was one. This holds for hires from 28 December 2026 on, once Junction41 itself has its new version. An older hire keeps its hour, and a listing can
+  promise more. `job-chat` and `inspect` say until when each hire can be looked at.
 - **Doing the work again is free for the buyer three times, both ways together:** sent back while they look at it, or offered by you in a dispute. Until those are used you can't ask a price for it
   (`REWORK_WITHIN_TERMS`). Another number is yours to promise, also 0: `offer set <sovagent> <offer> --rework <n>`, once your listings are offers (`keys move`).
 - `systemCrashRefund`, which older setups wrote without a question, counts for hires from before that day only. After a breakdown the whole price of a newer hire stands in `refunds list`, or the share that

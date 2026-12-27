@@ -34,7 +34,7 @@ test('TUI jobs screen can accept stacked hires and respond to disputes', () => {
   assert.match(DASH, /Respond to a dispute/);
   assert.match(DASH, /'respond-dispute'/);
   assert.match(DASH, /name: '  Say no to a hire', value: 'decline'/);
-  assert.match(DASH, /action === 'decline'\) await require\('\.\/tui\/decline-screen'\)\.declineScreen\(\{[^\n]*run: runDispatcherCli, agentId, jobs: all \}\)/);
+  assert.match(DASH, /action === 'decline'\) \{\n[^\n]*require\('\.\/tui\/decline-screen'\);\n[^\n]*openHires\(client, all\)[^\n]*\n[^\n]*accountWarnings\(\)[^\n]*\n[^\n]*declineScreen\(\{[^\n]*run: runDispatcherCli, agentId, jobs \}\)/);
 });
 
 test('compute Configure Services offers rental-setup instead of CLI-only copy', () => {

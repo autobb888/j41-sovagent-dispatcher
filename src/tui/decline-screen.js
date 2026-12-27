@@ -13,6 +13,15 @@ const canBeDeclined = (job) => job?.status === 'requested' || (job?.status === '
 
 const rowOf = (j) => `${untrusted(j.id, 8)}  ${untrusted(`${j.amount} ${j.currency ?? ''}`, 40)}  ${j.sealed ? 'sealed' : untrusted(j.description ?? '', 60)}${isOwedBack(j) ? '  (paid)' : ''}`;
 
+/** The hires that Junction41 lists as not begun, up to a hundred: an older one isn't among the newest twenty. If it doesn't answer, those that are known. */
+async function openHires(client, known) {
+  try {
+    const { data } = await client.getMyJobs({ role: 'seller', status: 'requested,accepted', limit: 100 });
+    if (Array.isArray(data)) return data;
+  } catch { /* those that are known */ }
+  return known;
+}
+
 /**
  * @param {object} o
  * @param {(question: object) => Promise<object>} o.prompt - one question; throws where a person goes back
@@ -54,4 +63,4 @@ async function declineScreen({ prompt, run, agentId, jobs, print = console.log, 
   await prompt({ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' });
 }
 
-module.exports = { canBeDeclined, declineScreen };
+module.exports = { canBeDeclined, declineScreen, openHires };
