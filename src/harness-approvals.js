@@ -46,7 +46,7 @@ const { readersOfPurchase } = require('./door/terms');
 const { doorNumber, doorTime } = require('./junction41-rules');
 const { changeLines } = require('./order-facts');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
-const { markOf, markOrNotSaid, nowOr } = require('./warning-mark');
+const { markOf, markOrNotSaid, nowOr, runByWith, runnerLines, warningFields } = require('./warning-mark');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const EXPIRE_MS = doorTime('yes'); // the same for a contract as for a single purchase
@@ -842,14 +842,14 @@ function createApprovals({
   function doorEntry(p) {
     const today = spendToday(p.harnessId);
     const mine = sats(p.offer.total);
-    const { price, fee, total, currency, sealed, terms, warning, listingName, sellerName, rows, seller_ = null } = p.offer;
+    const { price, fee, total, currency, sealed, terms, warning, listingName, sellerName, rows, runBy, seller_ = null } = p.offer;
     return {
       id: p.id, type: 'purchase', state: p.state, harness: { id: p.harnessId, name: harnessName(p.harnessId) },
       asked: { kind: p.kind, ...(p.datasetId ? { datasetId: p.datasetId } : {}), seller: p.seller, listingId: p.listingId, listingName: escapeText(listingName ?? ''), mode: ONCE, term: null, budget: p.maxTotal },
       purpose: escapeText(p.purpose), text: escapeText(p.text ?? (p.whole ? '' : JSON.stringify(p.question))), sellerName: escapeText(sellerName ?? ''),
       price: { firstPayment: total, unitPrice: null, currency, price, fee, total }, maxTotal: p.maxTotal, rows, sealed, readers: readersOfPurchase(p), rule: purchases().ruleFor(p), terms: terms?.lines ?? [], sellerSays: escapeText(terms?.sellerSays ?? ''), seller: seller_,
       spend: { today: amount(today), thisRequest: amount(mine), after: amount(today + mine) },
-      warning, queueReason: p.reason, termsChanged: null, ...(p.before ? { before: { total: p.before.total } } : {}), ...(p.changes?.length ? { changes: changeLines(p.changes) } : {}), createdAt: p.createdAt, expiresAt: p.expiresAt,
+      ...warningFields(warning), ...(runBy && { runBy }), queueReason: p.reason, termsChanged: null, ...(p.before ? { before: { total: p.before.total } } : {}), ...(p.changes?.length ? { changes: changeLines(p.changes) } : {}), createdAt: p.createdAt, expiresAt: p.expiresAt,
     };
   }
 
@@ -922,6 +922,10 @@ function approvalRoutes(ap) {
 /** What `approve --add-rule` would allow from then on, before anybody says yes to it. */
 const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.dataset ? `this ${rule.kind === 'skill' ? 'skill' : 'dataset'}, ${u(rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${u(rule.maxTotal)} ${u(currency)} each and ${u(rule.dailyCap)} a day${rule.readable ? ', where Junction41 can read it' : ''}`;
 
+/** Whose names an entry of the queue shows: the seller, and who runs it for its owner. */
+const namedIn = (e) => [e.asked?.seller ?? e.seller?.id ?? e.seller, ...(e.runBy ? [e.runBy.host, e.runBy.owner] : [])];
+/** A purchase of the local door as it is shown now. `noted`: account → its warning, or undefined where Junction41 didn't say. */
+const withWarnings = (e, noted) => ({ ...e, warning: nowOr(e.warning, noted, e.asked.seller), ...(e.runBy && { runBy: runByWith(e.runBy, noted) }) });
 /** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. */
 function purchaseLines(e, u) {
   const { currency } = e.price;
@@ -932,7 +936,7 @@ function purchaseLines(e, u) {
     `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
     ...(mark ? [`    ${mark}`] : []),
     ...(e.changes ?? []).map((line) => `    CHANGED: ${u(line, 500)}`),
-    `    who can read it: ${e.readers.join('. ')}.`,
+    `    who can read it: ${e.readers.join('. ')}.`, ...runnerLines(e.runBy).map((line) => `    ${line}`),
     ...e.terms.map((line) => `    ${u(line, 500)}`),
     ...(e.sellerSays ? [`    the seller wrote about money back: «${u(e.sellerSays, 500)}»`] : []),
     `    the program wrote: ${e.text ? `«${u(e.text, 2000)}»` : '(nothing)'}${e.purpose ? `  why: «${u(e.purpose, 1000)}»` : ''}`,
@@ -952,8 +956,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
     case 'list': {
       const q = await controlCall('GET', '/v1/owner/approvals', null, opts);
       if (!q.length) io.log('Nothing waits for approval.');
-      const sellerOf = (e) => e.asked?.seller ?? e.seller?.id ?? e.seller;
-      const noted = await warnings?.of(q.map(sellerOf));
+      const noted = await warnings?.of(q.flatMap(namedIn));
       for (const e of q) {
         if (e.type === 'payment') {
           const what = e.kind === 'topup' ? `top-up #${u(e.topup)}` : 'first payment';
@@ -974,14 +977,14 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
             io.log(`    ${u(c)}: ${u(label, 200)}${c === 'resume_checkpoint' ? ' — resolve with --accept-seller-count' : ''} (ending never co-signs the disputed totals)`);
           }
         } else if (e.asked.mode === ONCE) {
-          for (const line of purchaseLines({ ...e, warning: nowOr(e.warning, noted, sellerOf(e)) }, u)) io.log(line);
+          for (const line of purchaseLines(withWarnings(e, noted), u)) io.log(line);
         } else {
           io.log(`${u(e.id)}  ${u(e.harness.name || e.harness.id)}  ${u(e.asked.kind)}${e.asked.datasetId ? ` dataset ${u(e.asked.datasetId)}` : ''} ${u(e.asked.mode)} ${u(e.asked.term ?? '-')}d  budget ${u(e.asked.budget)}  first ${u(e.price.firstPayment)} ${u(e.price.currency || '')}  seller ${u(e.asked.seller)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})`);
           if (e.warning) io.log(`    BEFORE YOU APPROVE: ${u(e.warning, 4000)}`);
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
           io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }
-        const warning = noted?.get(sellerOf(e));
+        const warning = noted?.get(namedIn(e)[0]);
         const mark = e.asked?.mode !== ONCE && (e.type === 'notice' ? markOf(warning) : markOrNotSaid(warning)); // a purchase has it under its name, and a notice waits for nothing
         if (mark) io.log(`    ${mark}`);
       }
@@ -1025,7 +1028,7 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
 }
 
 module.exports = {
-  purchaseLines,
+  namedIn, purchaseLines, withWarnings,
   defaultAlias, listingRefusal, datasetTerms,
   createApprovals, unconfirmedWith, lastAnswered, verifyAuditLog, approvalRoutes, runApprovalsCommand, escapeText, PENDING_MAX, EXPIRE_MS, RESOLUTIONS,
 };

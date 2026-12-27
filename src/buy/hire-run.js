@@ -17,6 +17,7 @@ const { gateExternalSend } = require('../spend-policy');
 const { readBefore, whyOtherTerms } = require('../terms-shown');
 const { textOption } = require('../text-option');
 const { untrusted } = require('../untrusted');
+const { runByWith, runnerLines } = require('../warning-mark');
 const { readersLine } = require('../who-can-read');
 const { LATER_CODES, end, isEnd, ending, isUnwatched } = require('./ending');
 const { withFee, sumOf, whyOver } = require('./max-total');
@@ -296,6 +297,9 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     }
     if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
     else say(`  ${readersLine({ kind: serviceType || sellerKind, runBy })}`);
+    // That line names whoever runs it and its owner, so what is noted about them comes next.
+    const by = runBy && runByWith(runBy, await tools.warnings.of([runBy.host, runBy.owner]));
+    for (const line of runnerLines(by)) say(`  ${line}`);
     const sellerVerusId = typed.ok ? typed.who : listed || seller;
     /** The listing as it is ordered now. Null: it was ordered before, or it goes in the form that doesn't name it. */
     const readListing = async () => {
@@ -569,7 +573,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         name: (typed.ok && typed.name) || listing.qualifiedName || listing.name || null,
         kind: sellerKind || 'agent',
       },
-      ...(runBy ? { runBy } : {}),
+      ...(by ? { runBy: by } : {}),
       serviceId: options.service || null,
       ...(datasetPlan ? { datasetId: datasetPlan.datasetId, termsHash: datasetPlan.built.hash } : {}),
       amount,

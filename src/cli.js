@@ -52,7 +52,7 @@ const { acceptText, isNewHire, readOrder } = require('./signed-order');
 const { jobsOfPoll, createTurns } = require('./job-pages');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { APP } = require('./app-id');
-const { markOf, marked: withMark, warningsAt } = require('./warning-mark');
+const { markOf, marked: withMark, runnerLines, warningsAt } = require('./warning-mark');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
 const { createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
@@ -5700,6 +5700,7 @@ program
       if (options.json) emitBuyerJson({ ok, code: 'JOB_CHAT_LINES', ...chat, warning });
       if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
       say(`Who reads this chat: ${chat.readers.join('. ')}.`);
+      runnerLines(chat.runBy).forEach((line) => say(line));
       if (chat.total > chat.lines.length) say(`The last ${chat.lines.length} of ${chat.total} lines:`);
       for (const { from, text, createdAt } of chat.lines) say(quoted(`${untrusted(createdAt, 40)} ${from}:`, text));
       if (!chat.total) say('There is nothing in this chat yet.');
@@ -5723,6 +5724,7 @@ program
     if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
     say(result.alreadySent ? `✅ This message is in the chat of ${result.jobId} already. It isn't sent twice` : `✅ Sent signed job-chat on ${result.jobId}`);
     say(`   Who reads this chat: ${result.readers.join('. ')}.`);
+    runnerLines(result.runBy).forEach((line) => say(`   ${line}`));
     if (reply) say(quoted('seller:', reply));
     if (result.readError) say(`⚠ The chat can't be read (${result.readError}). Your message was sent. See what stands there: job-chat ${buyerAgentId} ${result.jobId}`);
     if (result.mayBeEarlier) say('⚠ This may be the seller\'s greeting, or their work for the order, and not the answer to your message. Nothing else came within 180s');
@@ -5760,6 +5762,7 @@ program
         sent: result.sent,
         ...(result.alreadySent && { alreadySent: true }),
         readers: result.readers,
+        ...(result.runBy && { runBy: result.runBy }),
         sellerReply: result.sellerReply || null,
         timedOut: !!result.timedOut,
         ...(result.readError && { readError: result.readError }),
@@ -5998,6 +6001,7 @@ program
           dispute: snap.disputeAction,
           refund_txid: snap.refundTxid,
           ...(sealed ? {} : { readers: snap.readers }),
+          ...(snap.runBy ? { runBy: snap.runBy } : {}),
           ...(snap.endsAt ? { ends_at: snap.endsAt } : {}),
           ...(snap.reviewUntil ? { review_until: snap.reviewUntil } : {}),
           ...(sealed ? { sealed: true, ...(state ? { state } : { why: sealed.why.code }) } : {}),
@@ -6006,6 +6010,7 @@ program
       }
       if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
       if (!state) console.log(`  Who reads it: ${snap.readers.join('. ')}.`); // else said above, by the hire's own signed line
+      for (const line of runnerLines(snap.runBy)) console.log(`  ${line}`);
       console.log(`  status: ${untrusted(snap.status, 60)}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
       if (snap.reviewUntil && !state) console.log(`  ${reviewLine(snap.reviewUntil, { isSale: snap.isSale })}`);

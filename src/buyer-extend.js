@@ -310,7 +310,7 @@ async function runBuyerExtend({
     if (payee.note && say) say(payee.note);
     job = payee.job; // with the address that is paid
   }
-  await tellOf?.(payee?.who ?? job.sellerVerusId);
+  await tellOf?.(payee?.who ?? job.sellerVerusId, undefined, payee?.runBy);
   if (!yes && typeof confirm === 'function') {
     const ok = await confirm({ amountText: String(ext ? Number(ext.amount) : amt), pay: Boolean(pay), payee });
     if (!ok) return { ok: true, cancelled: true };

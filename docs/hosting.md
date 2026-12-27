@@ -92,4 +92,4 @@ Where the buyer paid the sovagent itself, `hosted pay` asks even with `--yes`: y
 
 ## For its buyers
 
-`hire` says before the yes who runs the seller, who can read the hire, and that its owner is paid. `hire --json` has it as `runBy`. The order names the owner's address, and this program pays no other. A promise of money back, or an offer to do the work again for a price, counts only with the owner's signature: without it you are told that the answer isn't proven, and nothing is agreed to.
+`hire` says before the yes who runs the seller, who can read the hire, and that its owner is paid. `hire --json` has it as `runBy`. What Junction41 notes about either of the two stands beside their name. The order names the owner's address, and this program pays no other. A promise of money back, or an offer to do the work again for a price, counts only with the owner's signature: without it you are told that the answer isn't proven, and nothing is agreed to.

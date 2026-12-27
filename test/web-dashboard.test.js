@@ -515,9 +515,10 @@ test('the mark of an account stands beside its name on the page: the accounts of
   const BAD = 'iBad';
   const asked = [];
   let isThere = true;
+  let isHostKnown = false;
   const contracts = Array.from({ length: 150 }, (_, i) => ({ ...FIXTURES.buyer(i), seller: i ? `iSeller${i}` : BAD }));
   const data = {
-    '/v1/owner/approvals': [{ id: 'p', type: 'pause', reason: 'x', seller: { id: BAD }, choices: [] }, { id: 'q', type: 'purchase', asked: { mode: 'once', seller: BAD }, price: {}, warning }, { ...FIXTURES.approvals(1), asked: { seller: 'iGood' } }],
+    '/v1/owner/approvals': [{ id: 'p', type: 'pause', reason: 'x', seller: { id: BAD }, choices: [] }, { id: 'q', type: 'purchase', asked: { mode: 'once', seller: BAD }, price: {}, warning, runBy: { host: 'iHost', hostName: 'cloud@', owner: 'iOwner', ownerName: 'maria@' } }, { ...FIXTURES.approvals(1), asked: { seller: 'iGood' } }],
     '/v1/owner/contracts': contracts, '/v1/owner/seller/contracts': [{ ...FIXTURES.seller(1), buyer: BAD }],
     '/v1/jobs': { active: [{ ...FIXTURES.jobs(1), buyer: BAD }], sealed: [{ jobId: 's', stage: 'working', buyer: BAD }], queue: 0 },
   };
@@ -525,14 +526,19 @@ test('the mark of an account stands beside its name on the page: the accounts of
     stored: 'a'.repeat(64), fetch: async (p) => {
       if (!p.startsWith('/v1/owner/warnings?accounts=')) return jsonRes(200, p === '/v1/jobs' ? data[p] : { data: data[p] ?? [] });
       asked.push(p.split('=')[1].split(','));
-      return isThere ? jsonRes(200, { data: asked.at(-1).map((account) => ({ account, warning: account === BAD ? warning : null })) }) : jsonRes(404, { error: { message: 'no such route' } });
+      return isThere ? jsonRes(200, { data: asked.at(-1).map((account) => ({ account, warning: account === BAD || (account === 'iHost' && isHostKnown) ? warning : null })) }) : jsonRes(404, { error: { message: 'no such route' } });
     },
   });
   const c = app.boot(pg.doc, pg.win);
   await c.ready;
   const marks = async (panel) => { asked.length = 0; c.state.panel = panel; await c.load(false); return pg.els.root.textContent.split('[!] Warning: Something <b>new</b>').length - 1; };
   assert.equal(await marks('approvals'), 2);
-  assert.deepEqual(asked, [[BAD, 'iGood']]);
+  assert.deepEqual(asked, [[BAD, 'iHost', 'iOwner', 'iGood']]);
+  isHostKnown = true;
+  c.state.warnings = {};
+  assert.equal(await marks('approvals'), 3);
+  assert.match(pg.els.root.textContent, /cloud@  \[!\] Warning: Something/);
+  assert.doesNotMatch(pg.els.root.textContent, /maria@  |didn't say/);
   assert.equal(await marks('contracts'), 2);
   assert.deepEqual(asked.map((a) => a.length), [100, 50]);
   assert.equal(await marks('jobs'), 2);
@@ -544,6 +550,7 @@ test('the mark of an account stands beside its name on the page: the accounts of
   assert.doesNotMatch(pg.els.root.textContent, /didn't say/, 'beside a name in a list nothing is said');
   assert.equal(await marks('approvals'), 1, 'what was noted when it was asked for still stands');
   assert.equal(pg.els.root.textContent.split(NOT_SAID).length, 3, 'where the owner decides, it says that it doesn\'t know');
+  assert.equal(pg.els.root.textContent.split('Junction41 didn\'t say whether anything is noted about cloud@ or maria@.').length, 2);
   c.stopEvents();
 });
 

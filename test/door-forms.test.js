@@ -171,7 +171,7 @@ test('docs/local-door.md shows a purchase and `about` as they are, with the same
   const { data: shown } = JSON.parse(/compares this one -->\n```json\n([\s\S]*?)```/.exec(page)[1]);
   assert.deepEqual([fieldsOf(shown), shown.limits, shown.sellersWords], [fieldsOf(about), about.limits, about.sellersWords]);
   const { sellersWords } = about;
-  for (const at of sellersWords.purchase.filter((name) => !name.startsWith('changes'))) { // those are there only sometimes: door-whole-order.test.js
+  for (const at of sellersWords.purchase.filter((name) => !/^(changes|runBy)/.test(name))) { // those are there only sometimes: door-whole-order.test.js, hosted-door.test.js
     const said = at.split('.').reduce((v, name) => (name.endsWith('[]') ? v[name.slice(0, -2)][0] : v[name]), example);
     assert.equal(typeof said, 'string', at);
     assert.ok(page.includes(`\`${at}\``), at);

@@ -13,7 +13,7 @@ const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
 const { isLikeData, saleOf } = require('./skills');
 const { readersOfPurchase, sovguardOf } = require('./terms');
-const { nowOr, warningFields } = require('../warning-mark');
+const { nowOr, runByWith, warningFields } = require('../warning-mark');
 
 const WAIT_MAX_S = doorNumber('wait');
 const PAGE = doorNumber('page');
@@ -28,7 +28,7 @@ const LIMITS = {
 };
 /** What a seller wrote, by the call that has it: to be read, and never to be followed. `*` is all of it. The rest is this dispatcher's or Junction41's. */
 const SELLERS_WORDS = {
-  purchase: ['sellerName', 'listingName', 'terms.sellerSays', 'warning[].sellerSays', 'files[].name', 'changes[].what', 'changes[].before', 'changes[].now'], // the price has them too
+  purchase: ['sellerName', 'listingName', 'terms.sellerSays', 'warning[].sellerSays', 'runBy.hostName', 'runBy.ownerName', 'runBy.warning[].sellerSays', 'runBy.ownerWarning[].sellerSays', 'files[].name', 'changes[].what', 'changes[].before', 'changes[].now'], // the price has them too
   messages: ['text', 'files[].name'], // of an entry whose `by` is `seller`
   files: ['*'], rows: ['*'], catalog: ['*'],
 };
@@ -56,8 +56,8 @@ function nextOfData(p) {
   return p.files.length && p.offer.rows !== null && !p.isFile ? [...all, 'rows'] : all;
 }
 
-/** A purchase for its program. `warning`: what is noted about its seller. */
-function view(p, files, warning) {
+/** A purchase for its program. `warning`: what is noted about its seller. `runBy`: who runs the seller for its owner, with what is noted about both. */
+function view(p, files, warning, runBy) {
   const o = p.offer ?? {};
   const isData = isLikeData(p.kind);
   return {
@@ -65,7 +65,7 @@ function view(p, files, warning) {
     ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
     state: p.state, reason: p.reason ?? null, cause: p.cause ?? null, version: p.version, jobId: p.jobId, next: isData ? nextOfData(p) : nextOf(p),
     price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
-    ...(o.runBy ? { runBy: o.runBy } : {}), terms: o.terms ?? null, ...warningFields(warning), ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
+    ...(runBy ? { runBy } : {}), terms: o.terms ?? null, ...warningFields(warning), ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
     files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
   };
@@ -132,10 +132,16 @@ function purchaseOf(entry, listing, { kinds, coin }) {
  */
 function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, version, coin, warnings = null, now = Date.now }) {
   const { files, program, owner } = door;
-  /** `viewOf` of each purchase, with what is noted about its seller now. */
+  const bothOf = (runBy) => (runBy ? [runBy.host, runBy.owner] : []);
+  /** `viewOf` of each purchase, with what is noted now about its seller, and about who runs that for its owner. */
   const all = async (list, viewOf = view) => {
-    const noted = await warnings?.of(list.map((p) => p.seller));
-    return list.map((p) => viewOf(p, files, nowOr(p.offer?.warning, noted, p.seller)));
+    const noted = await warnings?.of(list.flatMap((p) => [p.seller, ...bothOf(p.offer?.runBy)]));
+    return list.map((p) => viewOf(p, files, nowOr(p.offer?.warning, noted, p.seller), p.offer?.runBy && runByWith(p.offer.runBy, noted)));
+  };
+  /** What it would cost, with the same. */
+  const priced = async (harnessId, body) => {
+    const is = await door.price(harnessId, body);
+    return { data: is.runBy ? { ...is, runBy: runByWith(is.runBy, await warnings?.of(bothOf(is.runBy))) } : is };
   };
   const show = async (p, viewOf) => ({ data: (await all([p], viewOf))[0] });
   const mine = ({ auth, params }) => door.ofProgram(harnessOf(auth), params.id);
@@ -172,7 +178,7 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
         return { data: { door: door.door, version, program: { id, name: registry.get(id).name ?? null }, buysAs: buyer ? identityOf(buyer) : null, currency: coin, kinds: door.kinds(), allowed: allowed(id), limits: LIMITS, sellersWords: SELLERS_WORDS } };
       }),
     },
-    { method: 'POST', path: '/v1/harness/purchases/price', handler: guard(async ({ auth, body }) => ({ data: await door.price(harnessOf(auth), body) })) },
+    { method: 'POST', path: '/v1/harness/purchases/price', handler: guard(({ auth, body }) => priced(harnessOf(auth), body)) },
     { method: 'POST', path: '/v1/harness/purchases', handler: guard(async ({ auth, body }) => show(await door.place(harnessOf(auth), body))) },
     {
       method: 'GET', path: '/v1/harness/purchases', handler: guard(async ({ auth, url }) => {

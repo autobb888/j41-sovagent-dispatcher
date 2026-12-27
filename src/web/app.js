@@ -123,7 +123,7 @@
   const sellerOf = (e) => obj(e.asked).seller || obj(e.seller).id || e.seller;
   const noted = (accounts, o) => { const asked = accounts.map(enc).join(); return controlCall('GET', `/v1/owner/warnings?accounts=${asked}`, undefined, o); };
   const accountsOf = {
-    approvals: (d) => list(d.approvals).map(sellerOf),
+    approvals: (d) => list(d.approvals).flatMap((e) => [sellerOf(e), obj(e.runBy).host, obj(e.runBy).owner]),
     contracts: (d) => [...list(d.contracts).map((c) => c.seller), ...list(d.sellerContracts).map((c) => c.buyer)],
     jobs: (d) => Object.values(obj(d.jobs)).flatMap(list).map((x) => obj(x).buyer),
   };
@@ -184,6 +184,13 @@
     const warned = obj(o.warnings);
     /** Under a seller whom the owner decides about: what is noted now, else what was noted when it was asked for, else that Junction41 didn't say. */
     const markNow = (account, then) => (warned[account] === undefined ? mark(then) || NOT_SAID : mark(warned[account]));
+    /** Whoever runs the seller for its owner, and the owner: what is noted about them now. */
+    const runnersNow = (runBy) => {
+      if (!runBy) return [];
+      const both = [[runBy.host, fmt(runBy.hostName)], [runBy.owner, fmt(runBy.ownerName)]];
+      const isKnown = both.every(([account]) => warned[account] !== undefined);
+      return [...both.map(([account, name]) => mark(warned[account], `${name}  `)), isKnown ? null : `Junction41 didn't say whether anything is noted about ${both[0][1]} or ${both[1][1]}.`];
+    };
     const rows = list(items).map((e) => {
       const id = e.id;
       if (e.type === 'payment') {
@@ -220,7 +227,7 @@
           `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
           ...list(e.changes).map((line) => `changed since it was asked for: ${fmt(line, 500)}`),
           `spend today ${fmt(sp.today)}; after this ${fmt(sp.after)}; queued: ${fmt(e.queueReason)}`,
-          `who can read it: ${list(e.readers).map((line) => fmt(line, 200)).join('. ')}.`,
+          `who can read it: ${list(e.readers).map((line) => fmt(line, 200)).join('. ')}.`, ...runnersNow(e.runBy),
           ...list(e.terms).map((line) => fmt(line, 500)), e.sellerSays ? `the seller wrote about money back: «${fmt(e.sellerSays, 500)}»` : null,
           `the program wrote: ${e.text ? `«${fmt(e.text, 2000)}»` : '(nothing)'}`, e.purpose ? `why: «${fmt(e.purpose, 1000)}»` : null,
           `“Approve and add rule”: ${obj(e.rule).dataset ? `this dataset, ${fmt(e.rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${fmt(obj(e.rule).maxTotal)} ${fmt(p.currency, 20)} each and ${fmt(obj(e.rule).dailyCap)} a day${obj(e.rule).readable ? ', where Junction41 can read it' : ''}`)), decide(id));

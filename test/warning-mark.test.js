@@ -2,7 +2,7 @@
 /** The mark `[!] Warning: …` after the name of an account (src/warning-mark.js), and who asks Junction41 for it. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createWarnings, markOf, marked, markOrNotSaid, NOT_SAID, nowOr, warningFields } = require('../src/warning-mark');
+const { createWarnings, markOf, marked, markOrNotSaid, NOT_SAID, nowOr, warningFields, runByWith, runnerLines } = require('../src/warning-mark');
 
 const iOf = (n) => `i${String(n).padStart(33, 'A').replace(/0/g, 'z')}`;
 const [BAD, GOOD] = [iOf(1), iOf(2)];
@@ -61,14 +61,14 @@ test('a Junction41 that doesn\'t know it, is away, answers nonsense or takes lon
 test('where somebody pays or decides, not knowing is said, and is never "nothing noted"', async () => {
   assert.equal(NOT_SAID, 'Junction41 didn\'t say whether anything is noted about this seller.');
   assert.deepEqual([markOrNotSaid(undefined), markOrNotSaid(null), markOrNotSaid([]), markOrNotSaid(OWES)], [NOT_SAID, '', '', markOf(OWES)]);
-  assert.deepEqual([warningFields(undefined), warningFields(null), warningFields(OWES)], [{ warning: null, warningUnknown: NOT_SAID }, { warning: null }, { warning: OWES }]);
+  assert.deepEqual([warningFields(undefined), warningFields(null), warningFields(OWES)], [{ warning: null, warningUnknown: true }, { warning: null }, { warning: OWES }]);
   // What is known now comes first. What was noted before stands where that isn't known, and "nothing" of then says nothing about now.
   const noted = new Map([[BAD, undefined], [GOOD, null]]);
   assert.deepEqual([nowOr(OWES, noted, BAD), nowOr(null, noted, BAD), nowOr(OWES, noted, GOOD), nowOr(null, { [BAD]: OWES }, BAD), nowOr(null, undefined, BAD)], [OWES, undefined, null, OWES, undefined]);
 });
 
 test('a run that pays says it once, before its question, and its answer has the same', async () => {
-  for (const [account, lines, fields] of [[BAD, ['The seller: [!] Warning: Owes 1 buyer a refund since 20 December'], { warning: OWES }], [GOOD, [], { warning: null }], ['shop@', [NOT_SAID], { warning: null, warningUnknown: NOT_SAID }]]) {
+  for (const [account, lines, fields] of [[BAD, ['The seller: [!] Warning: Owes 1 buyer a refund since 20 December'], { warning: OWES }], [GOOD, [], { warning: null }], ['shop@', [NOT_SAID], { warning: null, warningUnknown: true }]]) {
     const said = [];
     const w = world();
     const about = w.warnings.aboutSeller((line) => said.push(line));
@@ -83,7 +83,31 @@ test('a run that pays says it once, before its question, and its answer has the 
   assert.deepEqual([said.length, w.asked], [1, []], 'what the listing brings isn\'t asked for');
   const away = world({ answer: () => { throw new Error('x'); } }).warnings.aboutSeller((line) => said.push(line));
   await away.tell(BAD);
-  assert.deepEqual([said[1], away.fields()], [NOT_SAID, { warning: null, warningUnknown: NOT_SAID }]);
+  assert.deepEqual([said[1], away.fields()], [NOT_SAID, { warning: null, warningUnknown: true }]);
+});
+
+test('who runs a seller for its owner, and the owner, have their marks too, each beside their own name', async () => {
+  const runBy = { host: BAD, hostName: 'cloud@', owner: GOOD, ownerName: 'maria@', says: 'cloud@ runs it.' };
+  const noted = (host, owner) => new Map([[BAD, host], [GOOD, owner]]);
+  assert.deepEqual(runByWith(runBy, noted(OWES, null)), { ...runBy, warning: OWES, ownerWarning: null });
+  assert.deepEqual(runByWith(runBy, noted(null, undefined)), { ...runBy, warning: null, ownerWarning: null, warningUnknown: true });
+  assert.deepEqual(runnerLines(runByWith(runBy, noted(OWES, null))), [`cloud@  ${markOf(OWES)}`]);
+  assert.deepEqual(runnerLines(runByWith(runBy, noted(null, OWES))), [`maria@  ${markOf(OWES)}`]);
+  assert.deepEqual(runnerLines(runByWith(runBy, noted(null, null))), []);
+  assert.deepEqual(runnerLines(runByWith(runBy, noted(undefined, OWES))), [`maria@  ${markOf(OWES)}`, 'Junction41 didn\'t say whether anything is noted about cloud@ or maria@.']);
+  // As a job of Junction41 brings it. An older one says nothing of the owner, and beside a name in a chat that is left out.
+  assert.deepEqual(runnerLines({ ...runBy, hostName: 'cl[!]oud@', warning: OWES }), [`cl(!)oud@  ${markOf(OWES)}`]);
+  assert.deepEqual([runnerLines(undefined), runnerLines(null)], [[], []]);
+  // Two of one kind, once as the host and once as the owner: both stand there.
+  const twice = [{ kind: 'not_delivered', as: 'host', text: 'As the host of a@: x' }, { kind: 'not_delivered', as: 'owner', text: 'As the owner of b@: y' }];
+  assert.equal(markOf(twice), '[!] Warning: As the host of a@: x; As the owner of b@: y');
+
+  const said = [];
+  const w = world();
+  const about = w.warnings.aboutSeller((line) => said.push(line));
+  await about.tell(GOOD, undefined, { ...runBy, owner: 'iUnknown' });
+  assert.deepEqual([said, w.asked], [[`cloud@  ${markOf(OWES)}`, 'Junction41 didn\'t say whether anything is noted about cloud@ or maria@.'], [[GOOD, BAD]]], 'one question for all of them');
+  assert.deepEqual(about.fields(), { warning: null, runBy: { ...runBy, owner: 'iUnknown', warning: OWES, ownerWarning: null, warningUnknown: true } });
 });
 
 test('rows get `warning`; one that brings its own keeps it and isn\'t asked about', async () => {

@@ -36,7 +36,7 @@ function readBefore({ service, facts, warning = facts?.warning ?? service?.warni
       ...(numbers.sellerSays ? [`    The seller about money back, in their own words: ${numbers.sellerSays}`] : []),
       ...(sellsPacks(facts) ? ['  It sells packs too, on its seller\'s own website. Programs can\'t buy those yet: this is a hire.'] : []),
     ],
-    terms: { form: facts?.form ?? null, id: facts?.form === 'offer' ? facts.service : null, sha256: facts?.termsHash ?? null, ...numbers, lines, warning: warnings.length ? warnings : null, ...(warning === undefined && { warningUnknown: NOT_SAID }) },
+    terms: { form: facts?.form ?? null, id: facts?.form === 'offer' ? facts.service : null, sha256: facts?.termsHash ?? null, ...numbers, lines, warning: warnings.length ? warnings : null, ...(warning === undefined && { warningUnknown: true }) },
   };
 }
 

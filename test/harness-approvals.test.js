@@ -423,7 +423,12 @@ test('the owner routes answer the owner and refuse a harness token', async () =>
     const r3 = await t.ap.submit('h1', ask({ seller: 'iSecondSeLLerxxxxxxxxxxxxxxxxxxxxx', listingId: 'svc-model-2', purpose: '<b>x</b>\u001b[1A\u001b[2K\nbudget 0.01  first 0.01\r' }));
     const out = [];
     const io = { log: (l) => out.push(String(l)) };
-    await runApprovalsCommand('list', [], {}, io, { port, token: api.token });
+    const { NOT_SAID } = require('../src/warning-mark');
+    for (const [noted, times] of [[undefined, 2], [null, 1]]) { // once for the request, where Junction41 didn't say
+      out.length = 0;
+      await runApprovalsCommand('list', [], {}, io, { port, token: api.token, warnings: { of: async (all) => new Map(all.map((a) => [a, noted])) } });
+      assert.equal(out.join('\n').split(NOT_SAID).length, times, out.join('\n'));
+    }
     assert.match(out.join('\n'), new RegExp(r3.requestId));
     assert.match(out.join('\n'), /&lt;b&gt;x&lt;\/b&gt;/);
     // Review I5: what a harness wrote cannot move the cursor or add a line above the purpose, and is fenced first.

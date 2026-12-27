@@ -183,6 +183,14 @@ const asked = (client) => client.calls.filter((c) => c.fn === 'requestExtension'
 const reports = (client) => client.calls.filter((c) => c.fn === 'payExtension');
 const unclear = (txid) => async () => { throw Object.assign(new Error('socket hang up'), { broadcastAmbiguous: true, txid }); };
 
+test('before it asks or pays it says who the seller is, and who runs them for whom, to whoever knows what is noted about them', async () => {
+  const runBy = { host: 'iHost', owner: 'iOwner' };
+  const said = [];
+  const p = { ...payer(), payeeFor: async (job) => ({ ok: true, who: 'iShop', runBy, job, text: 'the owner', keep: () => {} }) };
+  const { r, sent } = await extend({ p, yes: false, tellOf: async (...a) => { said.push(a); }, confirm: async () => { assert.equal(said.length, 1); return false; } });
+  assert.deepEqual([r.cancelled, sent.length, said], [true, 0, [['iShop', undefined, runBy]]]);
+});
+
 test('an extension whose broadcast ended unclear is not reported as paid, and the next extend neither pays nor asks for a second one', async () => {
   for (const txid of [TX, undefined]) {
     const a = await extend({ sendMultiPayment: unclear(txid) });

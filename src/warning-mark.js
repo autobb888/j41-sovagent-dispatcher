@@ -4,7 +4,7 @@
  * Junction41's, also for a kind that this program doesn't know. It stops nothing and sorts nothing.
  *
  * `undefined` is another answer than null: Junction41 didn't say. Beside a name in a list that is left out; where somebody orders, pays
- * or decides they read NOT_SAID, and a program gets it as `warningUnknown`.
+ * or decides they read NOT_SAID, and a program gets `warningUnknown: true`.
  */
 const { APP } = require('./app-id');
 const { untrusted } = require('./untrusted');
@@ -30,7 +30,22 @@ const NOT_SAID = 'Junction41 didn\'t say whether anything is noted about this se
 /** For somebody who orders, pays or decides: the mark, NOT_SAID, or nothing where nothing is noted. */
 const markOrNotSaid = (warning) => (warning === undefined ? NOT_SAID : markOf(warning));
 /** The same for a program. */
-const warningFields = (warning) => ({ warning: warning ?? null, ...(warning === undefined && { warningUnknown: NOT_SAID }) });
+const warningFields = (warning) => ({ warning: warning ?? null, ...(warning === undefined && { warningUnknown: true }) });
+
+/** `runBy` of a seller with what is noted about both: `warning` for whoever runs it, `ownerWarning` for its owner. `noted`: account → warning. */
+function runByWith(runBy, noted) {
+  const [host, owner] = [noted?.get(runBy.host), noted?.get(runBy.owner)];
+  return { ...runBy, warning: host ?? null, ownerWarning: owner ?? null, ...((host === undefined || owner === undefined) && { warningUnknown: true }) };
+}
+/** The same for a person, after the line that names the two: nothing where nothing is noted, or nobody runs it. */
+function runnerLines(runBy) {
+  if (!runBy) return [];
+  const [host, owner] = [untrusted(runBy.hostName ?? runBy.host, 80), untrusted(runBy.ownerName ?? runBy.owner, 80)];
+  return [
+    markOf(runBy.warning) && marked(host, runBy.warning), markOf(runBy.ownerWarning) && marked(owner, runBy.ownerWarning),
+    runBy.warningUnknown && `Junction41 didn't say whether anything is noted about ${host} or ${owner}.`,
+  ].filter(Boolean);
+}
 
 /** What is noted now, or, where that isn't known, what was noted when something was asked for. `noted`: account → warning, as a Map or an object. */
 const nowOr = (then, noted, account) => { const now = noted?.get ? noted.get(account) : noted?.[account]; return now === undefined && markOf(then) ? then : now; };
@@ -71,15 +86,18 @@ function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
     return rows.map((row) => ({ ...row, warning: (row.warning === undefined ? has.get(accountOf(row)) : row.warning) ?? null }));
   }
 
-  /** For a run that orders or pays: `tell` says what is noted about the seller once, before its question, and `fields` is the same for its answer. `known`: Junction41 has said it already. */
+  /** For a run that orders or pays: `tell` says what is noted about the seller once, before its question, and `fields` is the same for its answer. `known`: Junction41 has said it already. `runBy`: who runs the seller for its owner, where somebody does. */
   function aboutSeller(say) {
     let told = null;
-    const tell = async (seller, known) => {
+    const tell = async (seller, known, runBy = null) => {
       if (told) return;
-      const warning = known === undefined ? (await of([seller])).get(seller) : known;
-      told = warningFields(warning);
+      const noted = await of([...(known === undefined ? [seller] : []), ...(runBy ? [runBy.host, runBy.owner] : [])]);
+      const warning = known === undefined ? noted.get(seller) : known;
+      const by = runBy && runByWith(runBy, noted);
+      told = { ...warningFields(warning), ...(by && { runBy: by }) };
       if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
       else if (warning === undefined) say(NOT_SAID);
+      runnerLines(by).forEach((line) => say(line));
     };
     return { tell, fields: () => ({ ...told }) };
   }
@@ -93,4 +111,4 @@ const warningsAt = (apiUrl) => (ofProgram ??= createWarnings({
   client: () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl }); },
 }));
 
-module.exports = { createWarnings, markOf, marked, markOrNotSaid, NOT_SAID, nowOr, warningFields, warningsAt };
+module.exports = { createWarnings, markOf, marked, markOrNotSaid, NOT_SAID, nowOr, runByWith, runnerLines, warningFields, warningsAt };

@@ -75,7 +75,7 @@ test('pay --json: one object, and one payment; the same again says the same', as
   const first = await run(world, args);
   const out = said(first, 'first');
   const txid = paidOnce(world, 'first');
-  assert.deepEqual([out.warning, out.warningUnknown], [null, NOT_SAID]);
+  assert.deepEqual([out.warning, out.warningUnknown], [null, true]);
   assert.deepEqual([first.code, out.ok, out.code, out.step, out.jobId, out.txid, out.next], [0, true, 'PAID', 'released', id, txid, `j41-dispatcher data-open buyer-1 ${id}`]);
   const history = JSON.parse(fs.readFileSync(path.join(world.home, '.j41/dispatcher/send-history.json'), 'utf8'));
   assert.equal(history.perJob[`payment:${id}`].length, 1, 'the spend limits know it');
@@ -172,7 +172,7 @@ test('hire --pay: orders, waits, pays and ends with the data; a person is asked 
   const world = await sceneWithData(t);
   const out = await run(world, [...hireArgs(world), '--json', '--yes']);
   const { ok, code, step, txid, file, warning, warningUnknown } = said(out, 'hire --pay');
-  assert.deepEqual([warning, warningUnknown], [null, NOT_SAID]);
+  assert.deepEqual([warning, warningUnknown], [null, true]);
   assert.deepEqual([out.code, ok, code, step, txid], [0, true, 'DATA_OPENED', 'opened', paidOnce(world, 'hire --pay')]);
   assert.equal(fs.readFileSync(file, 'utf8'), ROWS);
   // The same again pays nothing: it is bought. The data can go to another folder.

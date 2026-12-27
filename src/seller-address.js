@@ -107,8 +107,12 @@ async function sellerTyped({ typed, withKeys = false, height = null, chain = own
   if (!owner) return nobody(is);
   const ownerIs = await askOwner(chain, owner, is, height);
   if (!ownerIs.ok) return { ...ownerIs, runs: is.runs };
+  return { ...is, runBy: await runnerNamed(chain, is, owner, ownerIs) };
+}
+/** `runBy` of one that somebody runs. A host that the node can't name now stands there as an i-address. */
+async function runnerNamed(chain, is, owner, ownerIs) {
   const hostIs = await askNode(chain, is.runs.host, `Who runs ${shown(is)}`);
-  return { ...is, runBy: runByOf({ host: is.runs.host, hostName: hostIs.name, owner, ownerName: ownerIs.name }) };
+  return runByOf({ host: is.runs.host, hostName: hostIs.name, owner, ownerName: ownerIs.name });
 }
 
 /** It can't be told who is to be paid for this one. */
@@ -144,7 +148,7 @@ function notSure(is, job) {
  * @param {boolean} [o.onlyKeys] - only an address of a key will do (a shielded payment)
  * @param {object} [o.who] - whom `hire` has just settled: sellerTyped's answer with their keys
  * @param {() => Promise<number>} [o.height] - the chain's height by Junction41
- * @returns {Promise<{ok: true, who, name, address, job, text: string, note: string|null, isOwner?: true, keep: () => void} | {ok: false, code, message, retryable?: true}>}
+ * @returns {Promise<{ok: true, who, name, address, job, text: string, note: string|null, isOwner?: true, runBy?: object, keep: () => void} | {ok: false, code, message, retryable?: true}>}
  *   `job` has the address to pay in it, and `note` says if that is another one than Junction41's. `isOwner`: the address is that of the seller's
  *   owner, and no other one will do. `keep` is for after the yes, before the
  *   money: from then on this seller is the job's. It throws if that can't be written. The rest never throws
@@ -187,6 +191,7 @@ async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false
   let address = payTo;
   let note = null;
   let owner = null;
+  let runBy = null;
   const isAsked = !seller || onlyKeys || payTo !== seller.who;
   // Somebody may run this seller for its owner. That is only known to be otherwise where the node was asked when it was ordered.
   const isUnseen = Boolean(settled ? settled.runs : noted ? noted.payTo || noted.isUnseen : said);
@@ -202,6 +207,7 @@ async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false
       if (owner.ok === false) return owner;
       if (onlyKeys) return no('PAY_OWNER_OPENLY', `Somebody runs ${shown(is)} for its owner, who is paid at their own identity ${to}. A payment from a private address can't reach it. ${NOTHING} Pay it with: j41-dispatcher pay`);
       if (payTo !== to) return no('PAY_ADDRESS_MISMATCH', `Somebody runs ${shown(is)} for its owner, and only the owner is paid for it, at ${to}. Junction41 names another address. ${NOTHING} ${DIFFERS}`);
+      runBy = settled?.runBy ?? (is.runs ? await runnerNamed(chain, is, to, owner) : null);
     } else {
       const unsure = notSure(is, job);
       if (unsure) return unsure;
@@ -215,7 +221,7 @@ async function payeeOf({ dir, jobId, job, named, mayAsk = false, isWhole = false
   }
   const { who, name } = seller;
   return {
-    ok: true, who, name, address, job: { ...job, payment: { ...job.payment, address } }, note, ...(owner && { isOwner: true }),
+    ok: true, who, name, address, job: { ...job, payment: { ...job.payment, address } }, note, ...(owner && { isOwner: true }), ...(runBy && { runBy }),
     text: owner ? `${shown({ who: address, name: owner.name === address ? null : owner.name })}, who owns ${shown({ who, name })}` : shown({ who, name }),
     keep: () => {
       if (settled || noted) return;

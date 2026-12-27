@@ -137,7 +137,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   const asksMore = whyOver(sumOf(outputs), options.maxTotal, job.currency);
   if (asksMore) fail(asksMore.code, `${asksMore.message} Nothing was paid.`, { jobId: job.id, total: asksMore.total });
   const about = tools.warnings.aboutSeller(say);
-  await about.tell(payee.who);
+  await about.tell(payee.who, undefined, payee.runBy);
   if (!options.yes) {
     const coins = (n) => n.toFixed(8).replace(/\.?0+$/, '');
     const [price, fee = 0] = outputs.map((o) => o.amount);

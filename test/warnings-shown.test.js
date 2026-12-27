@@ -68,6 +68,24 @@ test('job-chat: its head has the seller\'s mark, when it is read and when someth
   assert.deepEqual(JSON.parse(await text('job-chat', 'agent-1', JOB, '--message', 'more', '--json')).warning, WARNING);
 });
 
+test('job-chat and inspect: where somebody runs the seller for its owner, the marks of both stand after the line that names them', async (t) => {
+  const { s, text } = await warned(t, [], ({ at, send }) => {
+    if (at !== `GET /v1/jobs/${JOB}/messages` && at !== `POST /v1/jobs/${JOB}/messages`) return false;
+    send(200, { data: at.startsWith('GET') ? [] : { id: 'm1' } });
+    return true;
+  });
+  const its = (as) => [{ kind: 'refund_open', times: 1, last: '2026-12-01', text: `As the ${as} of a@: it owes a refund`, as }];
+  const runBy = { host: 'iHost', hostName: 'cloud@', owner: 'iOwner', ownerName: 'maria@', says: 'x', warning: its('host'), ownerWarning: its('owner') };
+  Object.assign(s.job, { status: 'in_progress', runBy });
+  for (const command of [['job-chat', 'agent-1', JOB], ['job-chat', 'agent-1', JOB, '--message', 'hello'], ['inspect', 'agent-1', JOB]]) {
+    const said = await text(...command);
+    assert.match(said, /cloud@ runs this sovagent for maria@[^\n]*\n *cloud@  \[!\] Warning: As the host of a@: it owes a refund\n *maria@  \[!\] Warning: As the owner of a@/, command.join(' '));
+    assert.deepEqual(JSON.parse(await text(...command, '--json')).runBy, runBy, command.join(' '));
+  }
+  s.job.runBy = { ...runBy, warning: null, ownerWarning: undefined };
+  assert.doesNotMatch(await text('job-chat', 'agent-1', JOB), /Warning|didn't say/);
+});
+
 test('chat: its head has the mark that the seller\'s card brings', async (t) => {
   const { home, s, run } = await warned(t, [], ({ at, send }) => {
     if (at !== `GET /v1/agents/${SELLER}`) return false;
@@ -105,7 +123,7 @@ test('hire, pay, extend and pay-rework: the mark stands before the question and 
       s.extensions.push({ id: 'rw-1', kind: 'rework', amount: 1, status: 'approved', requester: BUYER, agentTxid: null, feeTxid: null });
     }],
   ];
-  const answers = [[{ [SELLER]: WARNING }, MARK, { warning: WARNING }], [undefined, NOT_SAID, { warning: null, warningUnknown: NOT_SAID }], [{}, null, { warning: null }]];
+  const answers = [[{ [SELLER]: WARNING }, MARK, { warning: WARNING }], [undefined, NOT_SAID, { warning: null, warningUnknown: true }], [{}, null, { warning: null }]];
   await Promise.all(each.map(async ([command, prepare]) => {
     for (const [noted, line, fields] of answers) {
       const what = `${command[0]}${command.includes('--no-pay') ? ' --no-pay' : ''}: ${line}`;

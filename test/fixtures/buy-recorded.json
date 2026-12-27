@@ -716,10 +716,10 @@
       "Junction41's fee doesn't come back."
      ],
      "warning": null,
-     "warningUnknown": "Junction41 didn't say whether anything is noted about this seller."
+     "warningUnknown": true
     },
     "warning": null,
-    "warningUnknown": "Junction41 didn't say whether anything is noted about this seller.",
+    "warningUnknown": true,
     "paid": true,
     "txid": "<tx1>",
     "outputs": [
@@ -2332,7 +2332,7 @@
      }
     ],
     "warning": null,
-    "warningUnknown": "Junction41 didn't say whether anything is noted about this seller.",
+    "warningUnknown": true,
     "contractVersion": 1
    },
    "stderr": [

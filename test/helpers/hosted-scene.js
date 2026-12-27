@@ -12,6 +12,11 @@ const [HOST, OWNER, OTHER] = [31, 32, 33].map(iAddress);
 const [HOST_NAME, OWNER_NAME] = ['cloud.agentplatform.VRSCTEST@', 'maria.VRSCTEST@'];
 const SAYS = `${HOST_NAME} runs this sovagent for ${OWNER_NAME} and can read everything in this hire. Your payment goes straight to ${OWNER_NAME}.`;
 const RUN_BY = { host: HOST, hostName: HOST_NAME, owner: OWNER, ownerName: OWNER_NAME, says: SAYS };
+/** As a program gets it where Junction41 doesn't say what is noted about the two. */
+const RUN_BY_NOT_SAID = { ...RUN_BY, warning: null, ownerWarning: null, warningUnknown: true };
+/** For `front` of a scene: Junction41 says what it notes. `noted`: account → its warning; nothing is noted about anybody else. */
+const noting = (noted) => async ({ at, url }) => (at === 'GET /v1/warnings'
+  ? { status: 200, body: { data: url.searchParams.get('accounts').split(',').map((account) => ({ account, warning: noted[account] ?? null })) } } : undefined);
 
 function hostedIn(x, j = null) {
   const own = x.s.chain[SELLER];
@@ -27,4 +32,4 @@ function hostedIn(x, j = null) {
   return x;
 }
 
-module.exports = { hostedIn, HOST, OWNER, OTHER, HOST_NAME, OWNER_NAME, SAYS, RUN_BY };
+module.exports = { hostedIn, HOST, OWNER, OTHER, HOST_NAME, OWNER_NAME, SAYS, RUN_BY, RUN_BY_NOT_SAID, noting };

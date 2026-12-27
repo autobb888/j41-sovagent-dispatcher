@@ -255,6 +255,15 @@ function unit({ rows, send = async () => TX }) {
   };
 }
 
+test('before it asks or pays it says who the seller is, and who runs them for whom, to whoever knows what is noted about them', async () => {
+  const w = unit({ rows: [{}] });
+  const runBy = { host: 'iHost', owner: 'iOwner' };
+  const said = [];
+  const payeeFor = async (job) => ({ ok: true, who: 'iShop', runBy, job, text: 'the owner', keep: () => {} });
+  const r = await w.pay({ payeeFor, yes: false, tellOf: async (...a) => { said.push(a); }, confirm: async () => { assert.equal(said.length, 1); return false; } });
+  assert.deepEqual([r.cancelled, w.calls, said], [true, [], [['iShop', undefined, runBy]]], JSON.stringify(r));
+});
+
 test('I7: a leg recorded between the first read and the send: nothing is sent, and the next run pays the other one', async () => {
   const w = unit({ rows: [{}, { agentTxid: TX2 }] });
   const r = await w.pay();

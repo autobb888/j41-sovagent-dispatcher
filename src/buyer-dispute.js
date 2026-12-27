@@ -283,6 +283,7 @@ async function inspectBuyerJob({ client, keys, jobId } = {}) {
     reviewUntil: reviewUntil(job),
     isSale: isSealedSale(job),
     readers: readersOf(ofJob(job)),
+    ...(job.runBy && { runBy: job.runBy }),
     disputeAction: pickDisputeAction(job, dispute),
     refundTxid: pickRefundTxid(job, dispute),
     dispute,

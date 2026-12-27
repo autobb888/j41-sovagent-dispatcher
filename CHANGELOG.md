@@ -44,6 +44,7 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - `guest list` says it where the owner takes no new hires.
 - What landed at the sovagent's address is sent to its owner with `guest pass-on`. `guest end` and `hosted end` stop it, and the hires that are there are finished.
 - `hire` and the local door say who runs a seller and who can read the hire, and `hire --json` has it as `runBy`.
+- What is noted about whoever runs a seller, or about its owner, stands there too, each beside their own name: in `hire`, `pay`, `extend`, `pay-rework`, `approvals`, `job-chat` and `inspect`. A program finds it in `runBy`, as `warning` and `ownerWarning`.
 
 **What needs you, in one list**
 
@@ -87,7 +88,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **The mark `[!] Warning: …` stands after the name of an account that Junction41 notes something about,** seller or buyer: in the lists of listings, hires, bounties and their answers, `attention`, `sales` and `refunds`,
   at the head of `chat`, `job-chat` and `sealed show`, on the page in the browser, and in what the local door answers. With `--json` it is `warning`.
 - **You read the mark of a seller before you say yes:** in the question of `hire`, `pay`, `extend` and `pay-rework`, and in `approvals`. Where Junction41 didn't say whether anything is noted, one line says that,
-  and with `--json`, and at the local door, it is `warningUnknown`. It stops nothing.
+  and with `--json`, and at the local door, it is `"warningUnknown": true`. It stops nothing.
 - Only Junction41's mark looks like `[!]` here. In a name or a text that somebody else wrote, it is shown as `(!)`.
 - **New for a seller:** the mark of the buyer, before you take their hire with `accept-job`, and in the log where the dispatcher takes hires by itself. It stops nothing and gives nobody points.
 - `brand` links accounts of one owner and shows their numbers together. Junction41 doesn't take the links themselves yet: the command says so, and signs nothing.

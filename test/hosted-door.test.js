@@ -5,21 +5,60 @@ process.env.J41_ALLOW_INSECURE = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createDoorScene, once } = require('./helpers/door-scene');
-const { hostedIn, OWNER, OTHER, RUN_BY, SAYS } = require('./helpers/hosted-scene');
+const { hostedIn, noting, HOST, HOST_NAME, OWNER, OWNER_NAME, OTHER, RUN_BY, RUN_BY_NOT_SAID, SAYS } = require('./helpers/hosted-scene');
 const { READABLE, readableIn } = require('./helpers/order-scene');
 const { pays } = require('./helpers/pay-scene');
+const { runApprovalsCommand } = require('../src/harness-approvals');
+const { fetchApprovals, renderApprovals } = require('../src/tui/owner-screens');
 
 test('a program hears who runs it before it buys, and the owner is paid', async (t) => {
   const x = hostedIn(await createDoorScene(t));
   x.delivers = null;
   await x.open();
   const price = await x.does('POST /v1/harness/purchases/price', { ...x.wish('a'), idempotencyKey: undefined });
-  assert.deepEqual(price.runBy, RUN_BY);
+  assert.deepEqual(price.runBy, RUN_BY_NOT_SAID);
   assert.ok(price.readers.some((line) => `${line}.`.startsWith(SAYS)), JSON.stringify(price.readers));
   const { id, runBy } = await x.does('POST /v1/harness/purchases', x.wish('a'));
-  assert.deepEqual(runBy, RUN_BY);
+  assert.deepEqual(runBy, RUN_BY_NOT_SAID);
   await x.goesTo(id, 'working');
   assert.deepEqual([x.broadcasts.length, pays(x.broadcasts[0], OWNER), pays(x.broadcasts[0], x.SELLER)], [1, true, false]);
+});
+
+test('what is noted about whoever runs it, and about its owner: the program gets it with a price and with the purchase, and the owner reads it before their yes', async (t) => {
+  const x = hostedIn(await createDoorScene(t, { rules: [] }));
+  x.delivers = null;
+  const [host, owner] = ['host', 'owner'].map((as) => [{ kind: 'data_wrong', times: 1, last: '2026-12-01', text: `As the ${as} of a@: data that failed its check`, sellerSays: 'It is mended.', as }]);
+  x.front = noting({ [HOST]: host, [OWNER]: owner });
+  const both = { ...RUN_BY, warning: host, ownerWarning: owner };
+  await x.open();
+  const price = await x.does('POST /v1/harness/purchases/price', { ...x.wish('a'), idempotencyKey: undefined });
+  assert.deepEqual([price.warning, price.runBy], [null, both]);
+  const p = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  assert.deepEqual([p.state, p.runBy], ['pending_approval', both]);
+  const { data: [listed] } = await x.call('GET /v1/harness/purchases');
+  assert.deepEqual(listed.runBy, p.runBy);
+
+  // What the owner reads: approvals and the menu. The page in the browser is in web-dashboard.test.js.
+  const [e] = (await x.owner('GET /v1/owner/approvals')).data;
+  assert.deepEqual(e.runBy, RUN_BY, 'the offer itself has no marks, so a new one doesn\'t make it another offer');
+  const lines = [`${HOST_NAME}  [!] Warning: ${host[0].text}`, `${OWNER_NAME}  [!] Warning: ${owner[0].text}`, `Junction41 didn't say whether anything is noted about ${HOST_NAME} or ${OWNER_NAME}.`];
+  const reads = (text, is) => assert.deepEqual(lines.map((line) => text.split(line).length - 1), is, text);
+  for (const [says, is] of [[{ [HOST]: host, [OWNER]: owner, [x.SELLER]: null }, [1, 1, 0]], [{ [HOST]: null, [OWNER]: null, [x.SELLER]: null }, [0, 0, 0]], [{ [x.SELLER]: null }, [0, 0, 1]]]) {
+    const out = [];
+    await runApprovalsCommand('list', [], {}, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token, warnings: { of: async (all) => new Map(all.map((a) => [a, says[a]])) } });
+    reads(out.join('\n'), is);
+    const asked = [];
+    const menu = await fetchApprovals(async (path) => (path === '/v1/owner/approvals' ? [e] : (asked.push(...path.split('=')[1].split(',')), asked.map((account) => ({ account, warning: says[account] })))));
+    assert.deepEqual(asked, [x.SELLER, HOST, OWNER]);
+    reads(renderApprovals(menu), is);
+  }
+
+  await x.owner(`POST /v1/owner/approvals/${p.id}/approve`);
+  const works = await x.goesTo(p.id, 'working');
+  // What isn't this program's or Junction41's own is named.
+  const { sellersWords } = await x.does('GET /v1/harness/about');
+  const others = sellersWords.purchase.filter((name) => name.startsWith('runBy'));
+  assert.deepEqual(others.map((name) => name.split('.').reduce((v, part) => (part.endsWith('[]') ? v[part.slice(0, -2)][0] : v[part]), works)), [HOST_NAME, OWNER_NAME, 'It is mended.', 'It is mended.']);
 });
 
 test('somebody runs it by the time of the owner\'s yes: it is asked about again, and nothing is ordered', async (t) => {
@@ -32,7 +71,7 @@ test('somebody runs it by the time of the owner\'s yes: it is asked about again,
   await x.owner(`POST /v1/owner/approvals/${id}/approve`);
   await x.until(async () => (await x.get(id)).runBy, () => 'it never said who runs it');
   const p = await x.get(id);
-  assert.deepEqual([p.state, p.runBy, p.jobId, x.broadcasts.length], ['pending_approval', RUN_BY, null, 0]);
+  assert.deepEqual([p.state, p.runBy, p.jobId, x.broadcasts.length], ['pending_approval', RUN_BY_NOT_SAID, null, 0]);
 });
 
 test('nobody can say who owns it: it isn\'t bought', async (t) => {
@@ -77,7 +116,7 @@ test('somebody runs it between the look at its price and the order: nothing is o
   const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
   await x.until(async () => (await x.get(id)).runBy, () => 'it never said who runs it');
   const p = await x.get(id);
-  assert.deepEqual([p.runBy, x.hits.filter((at) => at === 'POST /v1/jobs').length <= 1], [RUN_BY, true]);
+  assert.deepEqual([p.runBy, x.hits.filter((at) => at === 'POST /v1/jobs').length <= 1], [RUN_BY_NOT_SAID, true]);
   assert.equal(x.broadcasts.some((raw) => pays(raw, x.SELLER)), false);
 });
 

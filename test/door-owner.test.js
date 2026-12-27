@@ -199,10 +199,11 @@ test('where Junction41 doesn\'t say whether anything is noted about a seller, th
   x.front = ({ at }) => (at === 'GET /v1/warnings' ? { status: 500, data: null } : undefined);
   await x.open();
   const price = await x.does('POST /v1/harness/purchases/price', x.wish('a'));
-  assert.deepEqual([price.needsYes, price.warning, price.warningUnknown, price.terms.warningUnknown], [true, null, NOT_SAID, undefined]);
+  assert.deepEqual([price.needsYes, price.warning, price.warningUnknown, price.terms.warningUnknown], [true, null, true, undefined]);
   const p = await x.does('POST /v1/harness/purchases', x.wish('a'));
   const { data: list } = await x.call('GET /v1/harness/purchases');
-  for (const is of [p, list[0]]) assert.deepEqual([is.state, is.warning, is.warningUnknown], ['pending_approval', null, NOT_SAID]);
+  const [waits] = (await x.owner('GET /v1/owner/approvals')).data;
+  for (const is of [p, list[0], waits]) assert.deepEqual([is.state, is.warning, is.warningUnknown], ['pending_approval', null, true]);
   const out = [];
   const lists = (warnings) => { out.length = 0; return runApprovalsCommand('list', [], {}, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token, warnings }); };
   await lists({ of: async (all) => new Map(all.map((a) => [a, undefined])) });

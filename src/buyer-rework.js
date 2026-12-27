@@ -251,7 +251,7 @@ async function runBuyerPayRework({
     const badFee = feeAddressProblem(job.payment.platformFeeAddress);
     if (badFee) return refuse({ code: 'PAY_FEE_ADDRESS', message: `${badFee} Nothing was paid.` }, id);
   }
-  await tellOf?.(payee?.who ?? job.sellerVerusId);
+  await tellOf?.(payee?.who ?? job.sellerVerusId, undefined, payee?.runBy);
   if (!yes && confirm) {
     const ok = await confirm({ amount: plan.amount, fee: plan.fee, total: plan.total, legs, extensionId: id, outputs: plan.outputs, payee });
     if (!ok) return { ok: true, cancelled: true };
