@@ -90,6 +90,7 @@ async function wholeHire(t, { name, buying, selling, reads, inList, guard = null
     return /✅ Job (\S+) created/.exec(out)[1];
   };
   const job = await step('the buyer orders and pays', () => order(4711, `Translate this letter into Dutch. ${w('the order')}`));
+  assert.match((await (await buyer.client()).getJob(job)).hire.text, /^J41-JOB\|v:3\|.*\|Form:entry\|/, 'the form that both programs read');
 
   const chat = (more = '') => `j41-dispatcher job-chat ben ${job}${more}`;
   /** What SovGuard held back, and a person then let through with the line that the terminal showed. */
