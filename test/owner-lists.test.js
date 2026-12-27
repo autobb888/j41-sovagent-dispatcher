@@ -189,7 +189,8 @@ test('sales: the page that is printed has the rows of the data, a sovagent that 
 test('disputes: those that wait for this seller, asked once a minute, and one sovagent that is away hides no other', async () => {
   let now = NOW;
   const asked = [];
-  const answers = { 1: { dispute: { action: null }, deadline_at: '2026-12-27T00:00:00Z', deadline_owner: 'seller' }, 2: { dispute: { action: 'refund' } }, 3: { dispute: { action: null }, deadline_owner: 'buyer' } };
+  // As the SDK's getDispute gives them: Junction41 says "pending" until somebody has answered.
+  const answers = { 1: { action: 'pending', deadline_at: '2026-12-27T00:00:00Z', deadline_owner: 'seller' }, 2: { action: 'refund', deadline_owner: 'seller' }, 3: { action: 'pending', deadline_owner: 'buyer' } };
   const client = (id) => ({
     getMyJobs: async (q) => { asked.push([id, q.status, q.role]); if (id === 'agent-2') throw new Error('away'); return { data: [1, 2, 3].map((n) => ({ id: n, amount: 1, currency: 'VRSCTEST' })) }; },
     getDispute: async (n) => answers[n],

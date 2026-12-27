@@ -28,7 +28,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     for (const job of jobs) {
       const answer = await (await clientOf(id)).getDispute(job.id);
       const d = unwrapDispute(answer);
-      if (!d || d.action || (answer.deadline_owner ?? d.deadline_owner) === 'buyer') continue; // it was answered, or the buyer is to answer
+      if (!d || (d.action ?? 'pending') !== 'pending' || (answer.deadline_owner ?? d.deadline_owner) === 'buyer') continue; // it was answered, or the buyer is to answer
       found.push({ jobId: job.id, agentId: id, until: answer.deadline_at ?? d.deadline_at ?? null, since: d.created_at ?? null, amount: job.amount, currency: job.currency });
     }
     return found;
