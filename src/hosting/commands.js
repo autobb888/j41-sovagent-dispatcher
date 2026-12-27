@@ -1,0 +1,85 @@
+'use strict';
+/**
+ * What the commands of this program do for a guest, a sovagent that is run here for its owner. Its host lets it work, answers for it and looks at it.
+ * Everything else is its owner's, or was signed by both, so it says no before it does anything. A command that isn't in the list says no as well.
+ */
+const path = require('node:path');
+const { untrusted } = require('../untrusted');
+const { guestIn, readNote } = require('./guest');
+
+const BUYS = 'It works, and buys nothing itself.';
+const BOUNTIES = 'It takes part in no bounties.';
+const SIGNED = 'What it sells was signed by its owner and you, so it isn\'t changed from here. For another offer end the hosting, and offer it to the owner anew: j41-dispatcher guest add <name>';
+const BY_ITSELF = 'Its name and its listing come by themselves once its owner has said yes. To see how far it is: j41-dispatcher guest list';
+const PAUSE = 'For a while without hires: j41-dispatcher availability <name> off. To end the hosting: j41-dispatcher guest end <name>';
+const NO_PACKS = 'A sovagent that is run for somebody sells no packs yet.';
+const NO_SITE = 'A sovagent that is run for somebody has no chat on a website yet.';
+const NAME = 'Its name, and whom that belongs to, are its owner\'s.';
+const COINS = 'What lies there isn\'t yours to move. What landed at its address goes to its owner: j41-dispatcher guest pass-on <name>';
+
+/** Also for a guest, or not about one sovagent. */
+const FREE = null;
+/** Not for the sovagent that is named at these places of what was typed, or in --agent, --as or --buyer. */
+const not = (why, ...places) => ({ why, places: places.length ? places : [0] });
+const by = (actions, then) => ([action]) => (actions.includes(action) ? then : FREE);
+
+const SORTED = {
+  ...Object.fromEntries(['config', 'quickstart', 'init', 'check-authorities', 'activate-all', 'deactivate-all', 'buyers', 'listings', 'browse', 'query', 'providers', 'listing', 'datasets', 'dashboard', 'build-image', 'start', 'encrypt-keys', 'decrypt-keys',
+    'change-passphrase', 'status', 'privacy', 'ctl', 'list-bounties', 'contracts', 'spend', 'events', 'approvals', 'purchases', 'attention', 'sales', 'buylist', 'refunds'].map((name) => [name, FREE])),
+  ...Object.fromEntries(['availability', 'accept-job', 'inbox', 'seller-seal-address', 'seal-chat', 'seal-open', 'dispute show', 'inspect', 'doctor', 'logs', 'respond-dispute', 'sealed', 'sovguard', 'warnings', 'datasets list'].map((name) => [name, FREE])),
+  ...Object.fromEntries(['hire', 'pay', 'rental-access', 'complete', 'review', 'review-session', 'seal-address', 'extend', 'cancel', 'settled', 'dispute', 'send-back', 'end-session', 'dispute-withdraw', 'rework-accept', 'rework-decline', 'pay-rework', 'data-open',
+    'data-purchases', 'artifacts', 'access', 'chat', 'job-chat', 'reactivate', 'pay-shielded', 'harness'].map((name) => [name, not(BUYS)])),
+  ...Object.fromEntries(['post-bounty', 'apply-bounty', 'my-bounties'].map((name) => [name, not(BOUNTIES)])),
+  ...Object.fromEntries(['allowlist', 'sales-mode', 'update-profile', 'api-setup', 'service-price', 'listing terms', 'service-remove', 'data-setup', 'datasets publish', 'rental-setup', 'tunnel-setup'].map((name) => [name, not(SIGNED)])),
+  ...Object.fromEntries(['register', 'finalize', 'recover', 'setup'].map((name) => [name, not(BY_ITSELF)])),
+  ...Object.fromEntries(['set-authorities', 'shield-proof', 'z-address'].map((name) => [name, not(NAME)])),
+  ...Object.fromEntries(['activate', 'deactivate'].map((name) => [name, not(PAUSE)])),
+  wanted: ([action]) => (['list', 'show'].includes(action) ? FREE : not(BUYS, 1)),
+  offer: ([action]) => (['list', 'show'].includes(action) ? FREE : not(SIGNED, 1)),
+  packs: ([action]) => (['list', 'stop'].includes(action) ? FREE : not(NO_PACKS, 1)),
+  site: by(['add'], not(NO_SITE, 1)),
+  keys: by(['move'], not(NAME, 1)),
+  brand: ([action]) => (['show', 'links'].includes(action) ? FREE : not(NAME, 1, 2)),
+  wallet: by(['sweep', 'send'], not(COINS, 1)),
+};
+
+const spelled = (name) => String(name ?? '').trim().toLowerCase().replace(/@$/, '');
+
+/** The guest that is called so here, by the name of its folder, its VerusID or its i-address. */
+function guestCalled(typed, { agentsDir, door }) {
+  const it = spelled(typed);
+  if (!it) return null;
+  const id = door.list().find((one) => guestIn(path.join(agentsDir, one)) && [one, door.facts(one)?.identity, door.facts(one)?.iAddress].some((name) => name && spelled(name) === it));
+  return id ?? null;
+}
+
+function ownerCalled(dir) {
+  try { return untrusted(readNote(dir)?.ownerName ?? '', 100) || guestIn(dir)?.owner; } catch { return guestIn(dir)?.owner; }
+}
+
+/**
+ * Null, or why this command isn't for the sovagent that it names: { code, message }.
+ * @param {{name: string, args: string[], options: object}} typed - `name` with the commands above it, as `listing terms`
+ */
+function refusal({ name, args, options }, { agentsDir, door }) {
+  const is = Object.hasOwn(SORTED, name) ? SORTED[name] : { why: 'This isn\'t for the one that runs it.', places: args.map((_, i) => i) };
+  const rule = typeof is === 'function' ? is(args) : is;
+  if (!rule) return null;
+  const named = [...rule.places.map((i) => args[i]), options.agent, options.as, options.buyer].filter((v) => typeof v === 'string');
+  const id = named.map((typed) => guestCalled(typed, { agentsDir, door })).find(Boolean);
+  if (!id) return null;
+  return { code: 'GUEST_CANT', message: `${id} is run here for ${ownerCalled(path.join(agentsDir, id)) ?? 'its owner'}. ${rule.why.replace('<name>', id)}${/[.]$/.test(rule.why) ? '' : '.'}` };
+}
+
+/** One's own sovagents among these, by the names of their folders. */
+const onlyOwn = (ids, agentsDir) => ids.filter((id) => !guestIn(path.join(agentsDir, id)));
+
+/** Before a command does anything. `stop(refusal)` ends the program. */
+function lookAtCommand(command, { agentsDir, door, stop }) {
+  const names = [];
+  for (let c = command; c.parent; c = c.parent) names.unshift(c.name());
+  const is = refusal({ name: names.join(' '), args: command.args, options: command.opts() }, { agentsDir, door });
+  if (is) stop({ ...is, isJson: Boolean(command.opts().json) });
+}
+
+module.exports = { SORTED, refusal, onlyOwn, guestCalled, ownerCalled, lookAtCommand };

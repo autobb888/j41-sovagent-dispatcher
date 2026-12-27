@@ -1562,6 +1562,13 @@ program
     removeLeftKeys(AGENTS_DIR);
     const isJob = command.registeredArguments.map((a) => /^(?:job-?id|txid)$/i.test(a.name()));
     command.processedArgs = command.processedArgs.map((typed, i) => (isJob[i] ? oneSpelling(typed) : typed));
+    require('./hosting/commands').lookAtCommand(command, {
+      agentsDir: AGENTS_DIR, door,
+      stop: ({ code, message, isJson }) => {
+        if (isJson) emitBuyerJson({ ok: false, code, message }); else console.error(`❌ ${message}`);
+        process.exit(1);
+      },
+    });
   });
 
 // Config command — view/change runtime settings
@@ -2780,7 +2787,7 @@ program
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
-    const allAgentIds = listRegisteredAgents(); // returns string[] of dir names
+    const allAgentIds = require('./hosting/commands').onlyOwn(listRegisteredAgents(), AGENTS_DIR);
     const agents = allAgentIds.filter(id => {
       try {
         const k = loadAgentKeys(id);
@@ -2948,7 +2955,7 @@ program
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
-    const allAgentIds = listRegisteredAgents();
+    const allAgentIds = require('./hosting/commands').onlyOwn(listRegisteredAgents(), AGENTS_DIR);
     const agents = allAgentIds.filter(id => {
       try {
         const k = loadAgentKeys(id);
@@ -16677,10 +16684,11 @@ function packOrdersOf(state) {
   const network = IS_MAINNET ? 'verus' : J41_NETWORK;
   const published = new Map();
   state.packOrders = require('./orders').createOrders({
-    dir: path.join(DISPATCHER_DIR, 'orders'), network, node: () => chainSourceOf(state), agents: () => state.agents, isSoldHere: (...a) => Boolean(state.site?.isOnFor(...a)),
+    dir: path.join(DISPATCHER_DIR, 'orders'), network, node: () => chainSourceOf(state), agents: () => state.agents.filter((a) => !guestOf(a)), isSoldHere: (id, listing) => !guestOf({ id }) && Boolean(state.site?.isOnFor(id, listing)),
     client: async (agentInfo) => (await getAgentSession(state, agentInfo)).client,
     signer: async (agentInfo) => {
       const { iAddress, address } = agentInfo;
+      if (guestOf(agentInfo)) throw new Error('A sovagent that is run for somebody sells no packs yet, so no order for one is signed');
       const isOwn = async (text, signature) => { try { return verifyIdentitySig({ primaryaddresses: [address], minimumsignatures: 1 }, text, signature, 'signmessage', { signerIAddress: iAddress, network }); } catch { return false; } };
       return { ...createPackSigner({ key: agentInfo, seller: iAddress }), isOwn };
     },
@@ -17522,7 +17530,7 @@ const WEBHOOK_EVENT_MAP = {
 function ensureContractRuntime(state, agentInfo, idRaw) {
   const { createContractRuntime, sellsByContract, sellsDataByContract } = require('./access-contract-runtime');
   if (!state.contractRuntimes) state.contractRuntimes = new Map();
-  if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.key || !agentInfo.iAddress || !agentInfo.address) return false;
+  if (state.contractRuntimes.has(agentInfo.id) || !agentInfo.key || !agentInfo.iAddress || !agentInfo.address || guestOf(agentInfo)) return false;
   // 2B Task 3: a data seller's contract terms are in its published catalog's records, not on its services entry.
   // Wiring fix wave (7): a contract sold earlier is served, or ended, whatever the agent sells now.
   if (!sellsByContract((idRaw && idRaw.data) || idRaw) && !sellsDataByContract(path.join(AGENTS_DIR, agentInfo.id))
@@ -17873,6 +17881,7 @@ function createHarnessFrontDoor(state, busEmit) {
     // The front door records its own events; it only needs the bus.
     emit: bus,
     buying: doorPartsOf(state),
+    mayBuyAs: (id) => !guestOf({ id }),
     log: (line) => console.log(line),
   });
   frontDoor.routes.push(...listRoutesOf(state, frontDoor));
@@ -19340,6 +19349,11 @@ async function checkFeeTanks(state) {
         }
         const rAddress = own.rAddress;
         const s = summarizeUtxos(u.utxos, rAddress);
+        if (guestOf(agentInfo)) { // what was paid to its address is its owner's
+          state._feeTankLast.set(agentInfo.id, { feeSats: s.feeSats, writes: writesAffordable(s.feeSats), sweepableSats: 0, reason: 'guest', at: now });
+          await require('./hosting/fees').topUp(state, agentInfo, writesAffordable(s.feeSats), { feesFrom: loadDispatcherConfig().guests.fees_from, isGuest: (id) => Boolean(guestOf({ id })), send: (from, amount) => walletSend(state, from, agentInfo.id, amount, { yes: true }) });
+          continue;
+        }
 
         const plan = planFeeSweep({
           feeSats: s.feeSats,
@@ -23226,7 +23240,7 @@ async function walletSweep(state, agentId, opts = {}) {
   const targets = [];
 
   if (opts.all) {
-    targets.push(...state.agents.filter(walletIsRegistered));
+    targets.push(...state.agents.filter((a) => walletIsRegistered(a) && !guestOf(a)));
     if (targets.length === 0) {
       console.error('❌ No registered agents to sweep.');
       return { results: [] };
@@ -23237,6 +23251,10 @@ async function walletSweep(state, agentId, opts = {}) {
     if (!walletIsRegistered(a)) {
       console.error(`❌ ${a.id} is not registered — it has no session to broadcast with, and nothing has ever been paid to it.`);
       console.error(`   Fund ${a.address || 'its R-address'} externally instead.`);
+      return { results: [] };
+    }
+    if (guestOf(a)) {
+      console.error(`❌ What was paid to ${a.id} is its owner's: j41-dispatcher guest pass-on ${a.id}`);
       return { results: [] };
     }
     targets.push(a);
@@ -23762,7 +23780,7 @@ program
       // shape as `refunds approve --all`.
       let yes = options.yes || false;
       if (options.all && !yes && !options.dryRun) {
-        const ids = state.agents.filter(walletIsRegistered).map(a => a.id);
+        const ids = state.agents.filter((a) => walletIsRegistered(a) && !guestOf(a)).map(a => a.id);
         console.log(`\n[wallet] Sweeping every registered agent with a sweepable balance: ${ids.join(', ') || '(none)'}`);
         console.log('  Each sweep sends an agent\'s own earnings to its own fee address; funds cannot leave the agent.');
         if (!(await walletConfirm({ question: 'Sweep all?' }))) {
@@ -23901,7 +23919,7 @@ program
     ensureDirs();
     const state = buildWalletState();
     const registered = state.agents.filter(walletIsRegistered);
-    const agents = options.all ? registered : registered.filter((a) => [a.id, a.identity, a.iAddress].includes(sovagent));
+    const agents = options.all ? registered.filter((a) => !guestOf(a)) : registered.filter((a) => [a.id, a.identity, a.iAddress].includes(sovagent));
     if (agents.length === 0) {
       const names = registered.map((a) => a.id).join(', ');
       console.error(`❌ ${options.all ? 'No sovagent is registered here yet.' : `No sovagent '${sovagent}' is registered here.${names ? ` There are: ${names}` : ''}`}`);
