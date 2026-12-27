@@ -1,7 +1,7 @@
 'use strict';
 /** `j41-dispatcher hosted …`: for the owner of sovagents that somebody else runs. What each of them does is owner.js. */
 const { untrusted } = require('../untrusted');
-const { day, readersLines, runs, warnings } = require('./words');
+const { day, promiseLines, readersLines, runs, warnings } = require('./words');
 const O = require('./owner');
 
 const said = (text, most = 100) => untrusted(text, most);
@@ -42,10 +42,10 @@ function registerHostedCommands(program, d) {
     const { client } = await parts.signedIn(id);
     return { ...parts, id, me, client, key: parts.door.load(id).key, views: await client.myGuests('owner'), dir: d.dir, coin: d.coin, hold: d.hold, say: (line) => say(`  ${line}`) };
   }
-  /** `mustAsk`: why --yes isn't enough for this one. */
+  /** `mustAsk`: why --yes isn't enough for this one. Whoever is asked reads it, with --yes or without. */
   const yes = (options, undone) => async (question, { mustAsk = null } = {}) => {
     if (options.yes && !mustAsk) return true;
-    if (options.yes) say(`  --yes isn't enough here: ${mustAsk}.`);
+    if (mustAsk) say(options.yes ? `  --yes isn't enough here: ${mustAsk}.` : `\n  ${mustAsk[0].toUpperCase()}${mustAsk.slice(1)}.`);
     return d.ask(`\n  ${question} (y/N) `, { undone, ...(mustAsk && { flag: null }) });
   };
   const command = (name, about) => hosted.command(name).description(about).option('--as <sovagent>', WHO);
@@ -87,6 +87,7 @@ function registerHostedCommands(program, d) {
       say(`  It sells: ${said(offer.name, 120)}, ${offer.price.map((p) => `${said(p.amount, 40)} ${said(p.currency, 40)}`).join(' or ')}${offer.agent?.length ? `, a hire of ${said(offer.agent.length, 40)}` : ''}. Buyers pay you, at ${o.me}. ${host} gets nothing of it by Junction41: what you pay them is between you two.`);
       if (offer.description) say(`    ${said(offer.description, 600)}`);
       for (const line of readersLines(host, said(view.ownerName), offer.sovguard !== undefined && offer.sovguard !== 'none')) say(line);
+      for (const line of promiseLines(offer, { host, forOwner: true })) say(line);
       say(`  ${host} has its key and does the work. You can stop new hires, end this, and take the name back with your VerusID, all without ${host}. Money back to a buyer is paid by you, and only you can promise it.`);
       if (!await yes(options, 'nothing was signed')(`Say yes to ${host}?`)) { say('  Nothing was signed.'); return; }
       await O.agree(view, o);
@@ -104,7 +105,7 @@ function registerHostedCommands(program, d) {
 
   command('answer <job>', 'Answer a complaint about a hire. A refund, and work again for a price, are yours alone to promise')
     .option('--action <answer>', 'refund, rework or rejected')
-    .option('--percent <n>', 'refund: how much of the price goes back, 1 to 100')
+    .option('--percent <n>', 'refund: how much of the price goes back, 1 to 100. Without it, what the listing promises')
     .option('--cost <coins>', 'rework: what the buyer pays you for it. Without it nothing')
     .option('--message <text>', 'What you say to the buyer. Whoever runs the sovagent can read it, and Junction41 too. Not in a sealed hire')
     .option('--yes', 'don\'t ask')

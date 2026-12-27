@@ -25,14 +25,14 @@ const PROMISES = {
 /** Typed in place of a promise: it goes, and Junction41's rule holds again. */
 const RULE = 'rule';
 
-/** The promises in these options, or a refusal that says what each takes. null: that one goes. */
-function promisesIn(options) {
+/** The promises in these options, or a refusal that says what each takes. null: that one goes. `calledAs`: how whoever wrote them calls one. */
+function promisesIn(options, calledAs = (name) => PROMISES[name].flag) {
   const said = {};
-  for (const [name, { flag, words, read }] of Object.entries(PROMISES)) {
+  for (const [name, { words, read }] of Object.entries(PROMISES)) {
     if (options[name] === undefined) continue;
     const typed = String(options[name]).trim().toLowerCase();
     said[name] = typed === RULE ? null : read(typed);
-    if (said[name] === null && typed !== RULE) throw refuse(`${flag} takes ${words}, or "${RULE}" for what Junction41's rules say.`);
+    if (said[name] === null && typed !== RULE) throw refuse(`${calledAs(name)} takes ${words}, or "${RULE}" for what Junction41's rules say.`);
   }
   return said;
 }
@@ -229,4 +229,4 @@ async function runOffer({ action, id, options = {}, sovagent, client, key, expir
   return undefined;
 }
 
-module.exports = { PROMISES, buyerLines, changeListing, priceWords, registerListing, runOffer };
+module.exports = { PROMISES, buyerLines, changeListing, priceWords, promisesIn, registerListing, runOffer, withPromises };

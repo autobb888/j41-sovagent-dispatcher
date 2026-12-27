@@ -36,8 +36,12 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - `guest add <name> --owner <VerusID> --from <folder>` offers somebody to run their sovagent on your computer, with your model. They say yes with their own VerusID, on a page or with `hosted agree`, and your running dispatcher does
   the rest. This starts once Junction41 has hosting; until then `guest add` and `hosted` say so and change nothing. How: [docs/hosting.md](docs/hosting.md).
 - **Its owner is paid, not you.** Orders name the owner's address, and a buyer's program pays no other. Money back, and work again for a price, are the owner's to promise and to pay: `hosted answer`, `hosted pay`.
-  `hosted pay --yes` is enough only where the owner's Verus node shows that the buyer paid for the hire. Otherwise it asks, and it never sends more than that node shows the buyer paid.
+  `hosted pay --yes` is enough only where the owner's Verus node shows that the buyer paid for the hire. Otherwise it asks, and says what that node shows.
 - It uses nothing else of your computer: no tools, programs, folders or addresses from its owner's folder. Each setting that isn't taken is named. `[guests]` in `config.toml` says how many hires each one works on at once.
+- **What the listing promises to buyers is the owner's word, and the owner pays it.** It stands in their `config.json` as `service.terms`, in the words and limits of an offer. You see it when you offer, and the owner before they say yes.
+- A hire that your computer couldn't do: the sovagent says so at Junction41, and its owner finds it with what is to be given back.
+- The owner has taken the name back: after a second look at the chain the work on its hires stops, and its folder stays on your disk. If your key counts again later, it goes on by itself.
+- `guest list` says it where the owner takes no new hires.
 - What landed at the sovagent's address is sent to its owner with `guest pass-on`. `guest end` and `hosted end` stop it, and the hires that are there are finished.
 - `hire` and the local door say who runs a seller and who can read the hire, and `hire --json` has it as `runBy`.
 

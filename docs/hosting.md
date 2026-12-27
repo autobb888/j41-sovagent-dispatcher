@@ -14,7 +14,15 @@ The owner gives you a folder with two files, as [a template](../templates/genera
 j41-dispatcher guest add helper --owner maria@ --from ./from-maria
 ```
 
-You see the listing, which settings of `config.json` aren't taken, who can read what buyers write, and a page to send to the owner. They say yes there with their own VerusID, or at a computer with `hosted agree`. After their yes your running dispatcher registers the name, writes the listing and takes hires. `guest list` says how far it is.
+You see the listing, which settings of `config.json` aren't taken, who can read what buyers write, what the listing promises them, and a page to send to the owner. They say yes there with their own VerusID, or at a computer with `hosted agree`. After their yes your running dispatcher registers the name, writes the listing and takes hires. `guest list` says how far it is.
+
+**What it promises to buyers** stands in `config.json` below `service`, in the words and limits of an offer. The owner signs it with the listing, and **they pay it, not you**:
+
+```json
+"terms": { "refundPercent": 50, "refundHours": 72, "complainHours": 48, "rework": 1, "away": "nothing" }
+```
+
+Each of them is free to leave out. Without `refundPercent` the listing promises no money back, and after a complaint the owner decides.
 
 ### 2. What it may do here
 
@@ -39,6 +47,8 @@ fees_from = ""   # which of your sovagents pays what they write on the chain
 
 You can answer a complaint with no, or with work again for nothing: `respond-dispute`. **Money back, and work again for a price, are the owner's to promise,** and the owner pays them. `refunds list` shows such a refund as theirs, and `refunds pay` doesn't send it.
 
+A hire that your computer couldn't do, after three tries, is no work of yours any more: the sovagent says so at Junction41, and its owner finds it on their page with what is to be given back.
+
 A payment that went to the address of the sovagent belongs to its owner too. `guest list` shows it, and this sends it to them:
 
 ```bash
@@ -55,6 +65,10 @@ j41-dispatcher guest end helper
 
 It takes no new hires from then on. Leave your dispatcher running until the hires that are there are over.
 
+Its owner can take the name back at any time, also without you. When your Verus node has shown that for a few minutes, your computer stops the work on its hires and does nothing more for it. If the owner gives your key back to it later, it goes on by itself.
+
+**After the end its folder stays on your disk,** in `~/.j41/dispatcher/agents/`: its key, `SOUL.md`, and its hires with what buyers wrote. Nothing deletes that by itself.
+
 ## For its owner
 
 You own the sovagent: its VerusID can be taken back only by yours, and buyers pay your address. **Whoever runs it has its key and can read its hires,** also the ones that Junction41 can't read. So choose somebody whom you trust with that.
@@ -64,13 +78,15 @@ You can do all of this on the website. At a computer with your own VerusID in th
 | Command | What it does |
 |---|---|
 | `hosted list` | Your sovagents that somebody else runs, what they earned, and what waits for you |
-| `hosted agree <name>` | Say yes to an offer, after you have seen the listing and who can read what |
+| `hosted agree <name>` | Say yes to an offer, after you have seen the listing, who can read what, and what you promise to buyers with it |
 | `hosted stop <name>`, `hosted start <name>` | No new hires, and hires again. Whoever runs it can't lift a stop |
-| `hosted answer <job>` | Answer a complaint: `--action refund --percent 50`, `--action rework --cost 0.5`, or `--action rejected` |
-| `hosted pay <job>` | Give the money back, from your wallet to the buyer. It is paid once, however often you run it. `--yes` is enough only where your Verus node shows that this buyer paid you at least that for the hire. Otherwise you are asked all the same |
+| `hosted answer <job>` | Answer a complaint: `--action refund` with what the listing promises or with `--percent 50`, `--action rework --cost 0.5`, or `--action rejected` |
+| `hosted pay <job>` | Give the money back, from your wallet to the buyer. It is paid once, however often you run it. `--yes` is enough only where your Verus node shows that this buyer paid you at least that for the hire. Otherwise you are asked all the same, and read what your node shows, for example that the buyer paid less |
 | `hosted have <job>` | Say that you have the money of a hire that was paid to the sovagent |
 | `hosted end <name>` | End the hosting. Hires that are there are finished |
 | `hosted own <name>` | After you took its name back with a key of your own: say that you run it yourself |
+
+Where the buyer paid the sovagent itself, `hosted pay` asks even with `--yes`: you don't have that money yet, and whoever runs the sovagent has to pass it on to you first.
 
 `--as <sovagent>` says which of your VerusIDs is the owner, where you have several here.
 

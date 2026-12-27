@@ -1,10 +1,11 @@
 'use strict';
 /**
  * What the owner of a guest gives its host: a folder with the two files that a template has, SOUL.md and config.json. Only texts are taken out of them:
- * how the sovagent behaves, what is said of it, and its one listing. Whatever else stands there (tools, addresses, a model) isn't, and is named.
+ * how the sovagent behaves, what is said of it, and its one listing, with what it promises (`service.terms`, as in an offer). Whatever else stands there (tools, addresses, a model) isn't, and is named.
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { promisesIn, withPromises } = require('../offer-commands');
 const offers = require('../offers');
 const { sessionLengthError } = require('../session-length');
 
@@ -14,7 +15,7 @@ const refuse = (message) => Object.assign(new Error(message), { code: 'GUEST_FIL
 
 const TAKEN = {
   profile: { name: 1, type: 1, description: 1, markup: 1, profile: { category: 1, tags: 1 } },
-  service: { name: 1, description: 1, price: 1, currency: 1, category: 1, turnaround: 1, sovguard: 1 },
+  service: { name: 1, description: 1, price: 1, currency: 1, category: 1, turnaround: 1, sovguard: 1, terms: { refundPercent: 1, refundHours: 1, complainHours: 1, rework: 1, away: 1 } },
 };
 /** The template's own name, and the only way of paying that there is. */
 const SAYS_NOTHING = (at, value) => at === 'template' || (at === 'service.paymentTerms' && value === 'prepay');
@@ -41,6 +42,12 @@ function readText(file, name) {
 }
 
 const textOf = (value) => (typeof value === 'string' ? value.trim() : '');
+
+/** What the listing promises. Its owner signs it with the listing, and pays it. */
+function promisesOf(terms, file) {
+  const known = Object.fromEntries(Object.entries(isObject(terms) ? terms : {}).filter(([name, value]) => Object.hasOwn(TAKEN.service.terms, name) && !isEmpty(value)));
+  try { return promisesIn(known, (name) => `service.terms.${name}`); } catch (e) { throw refuse(`${file}: ${e.message}`); }
+}
 
 /**
  * @param {string} folder
@@ -71,7 +78,8 @@ function readOwnersFolder(folder, network) {
   const wrong = sessionLengthError(entry);
   if (wrong) throw refuse(`${file}: ${wrong.message} (service.turnaround)`);
   const markup = Number.isInteger(said.markup) && said.markup >= 1 && said.markup <= 50 ? said.markup : undefined;
-  const { offer } = offers.offerOfEntry(entry, { id: offers.idFor(entry.name, []), network, percent: markup ?? null });
+  const { offer: bare } = offers.offerOfEntry(entry, { id: offers.idFor(entry.name, []), network, percent: markup ?? null });
+  const offer = withPromises(bare, promisesOf(sells.terms, file));
   const tags = (Array.isArray(said.profile?.tags) ? said.profile.tags : []).map(textOf).filter(Boolean);
   return {
     soul, offer, listing: offers.hexOf(offer), notTaken: notTaken(config),

@@ -39,6 +39,21 @@ test('tools, addresses, models and everything unknown are named, and stand nowhe
   assert.doesNotMatch(JSON.stringify({ profile: got.profile, offer: got.offer }), /owner\.test|gpt|write_file|"R1"|packs/);
 });
 
+test('what the listing promises: the names, words and limits of an offer, and what an offer of its kind doesn\'t have is named', () => {
+  const with_ = (terms) => { const c = template('character-roleplay'); c.service.terms = terms; return read(c); };
+  assert.equal(with_(undefined).offer.terms, undefined, 'none, where the owner\'s folder has none');
+  const terms = { refundPercent: 50, refundHours: 96, complainHours: 48, rework: 2, away: 'time' };
+  const got = with_(terms);
+  assert.deepEqual([got.offer.terms, readOffer(got.listing).offer.terms], [terms, terms]);
+  assert.deepEqual(with_({ refundPercent: '0', rework: '' }).offer.terms, { refundPercent: 0 }, 'no money back is a promise too, and an empty one is none');
+  assert.deepEqual(with_({ refundPercent: 50, stopped: 'unused', redoHours: 3, refund: 50 }).notTaken.sort(), ['profile.network', 'service.terms.redoHours', 'service.terms.refund', 'service.terms.stopped']);
+  assert.deepEqual(with_('all of it').notTaken, ['profile.network', 'service.terms']);
+  for (const [wrong, says] of [
+    [{ refundPercent: 101 }, /service\.terms\.refundPercent takes 0 to 100/], [{ refundPercent: '50%' }, /service\.terms\.refundPercent takes/], [{ refundPercent: 12.5 }, /refundPercent takes/], [{ refundHours: 24 }, /service\.terms\.refundHours takes 72 to 168/],
+    [{ complainHours: 1 }, /complainHours takes 24 to 168/], [{ rework: 11 }, /rework takes 0 to 10/], [{ away: 'all' }, /away takes nothing or time/],
+  ]) assert.throws(() => with_(wrong), (e) => e.code === 'GUEST_FILES' && says.test(e.message) && /config\.json/.test(e.message), JSON.stringify(wrong));
+});
+
 test('what is off or empty asks for nothing', () => {
   const config = template('character-roleplay');
   config.profile.network = { capabilities: [], endpoints: [] };

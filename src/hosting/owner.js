@@ -9,12 +9,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { buildGuestText, readGuestText } = require('@junction41/sovagent-sdk/dist/guests/index.js');
 const { stepWords } = require('@junction41/sovagent-sdk/dist/hires/steps.js');
-const { offerHash } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { offerHash, readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { buildDisputeRespondMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { buildDisputeAnswerV1, refundOf } = require('@junction41/sovagent-sdk/dist/signing/steps-v1.js');
 const { switchAvailability } = require('../availability');
 const { replace } = require('../disk-files');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
+const { shareToGive } = require('../hire-terms');
 const { isIAddress } = require('../job-parties');
 const { dropPaidBack, notePaidBack } = require('../refund-payee');
 const { untrusted } = require('../untrusted');
@@ -23,7 +24,6 @@ const { refundShown } = require('./refund-shown');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 const satsOf = (amount) => Math.round(Number(amount) * 1e8);
-const coins = (sats) => String(Number(sats) / 1e8);
 const nowS = () => Math.floor(Date.now() / 1000);
 
 /** The one of these that is called so: by the name of the sovagent, its i-address, or the number of the agreement. */
@@ -46,7 +46,9 @@ function readAgreement(view, { me, network }) {
   if (said.name !== view.name || said.key !== view.key) throw differs('it names another sovagent');
   if (said.network !== network) throw differs('it is for another network');
   if (!view.listing || said.listing !== offerHash(view.listing)) throw differs('its listing is another one');
-  return JSON.parse(Buffer.from(view.listing, 'hex').toString('utf8'));
+  const { ok, offer } = readOffer(view.listing);
+  if (!ok) throw differs('its listing can\'t be read');
+  return offer;
 }
 
 /** @param {object} o - `client` signed in as the owner, `key` theirs, `me` their i-address */
@@ -64,6 +66,15 @@ async function takeHires(view, isOn, { client, key, me }) {
 const complaintsOf = (views) => views.flatMap((v) => (v.hires?.complaints ?? []).map((c) => ({ ...c, view: v })));
 const refundsOf = (views) => views.flatMap((v) => (v.hires?.refunds ?? []).map((r) => ({ ...r, view: v })));
 
+/** The share of the price that goes back: what was typed, or else what the listing promises. The sovagent's own complaint gets no less than that, or all of it. */
+function shareOf(c, typed) {
+  const listing = c.view?.listing ? readOffer(c.view.listing) : {};
+  const promised = listing.ok ? listing.offer.terms?.refundPercent ?? null : null;
+  if (typed === null && promised === null) return { no: '--percent says how much of the price goes back: 1 to 100' };
+  const is = shareToGive(promised, typed ?? undefined, c.raisedBy === 'sovagent' ? promised || 100 : null);
+  return is.no ? { no: `${is.no.replaceAll('--refund-percent', '--percent')}. Nothing was signed.` } : is;
+}
+
 /**
  * What the owner would sign as the answer to a complaint: { answer, says }. A refund, or work again that costs something, is theirs alone to promise.
  * @param {object} c - a complaint of `GET /v1/me/guests?as=owner`
@@ -72,11 +83,11 @@ function answerFor(c, { action, percent = null, cost = null, words = null }) {
   if (!['refund', 'rework', 'rejected'].includes(action)) throw refuse('ANSWER_ACTION', '--action is refund, rework or rejected');
   if (action === 'rejected' && c.raisedBy === 'sovagent') throw refuse('OWN_COMPLAINT', 'The sovagent itself said that this hire can\'t be done, so there is nothing to say no to. Give money back, or offer the work again.');
   if (c.sealed && words) throw refuse('SEALED_HIRE_REQUIRED', 'This hire is sealed, and Junction41 could read what you write here. Answer without --message; the host can write to the buyer.');
-  const share = action === 'refund' ? Number(percent) : null;
-  if (action === 'refund' && !(Number.isInteger(share) && share >= 1 && share <= 100)) throw refuse('ANSWER_PERCENT', '--percent says how much of the price goes back: 1 to 100');
+  const { percent: share = null, no, warning } = action === 'refund' ? shareOf(c, percent) : {};
+  if (no) throw refuse('ANSWER_PERCENT', no);
   if (cost !== null && !/^\d{1,10}(\.\d{1,8})?$/.test(String(cost))) throw refuse('ANSWER_COST', '--cost is an amount, as 0.5');
   const amount = action === 'refund' ? refundOf(c.amount, share) : action === 'rework' ? String(cost ?? 0) : null;
-  const says = action === 'refund' ? `You give back ${share} % of the price: ${amount} ${c.currency}. You pay it from your own wallet afterwards.`
+  const says = action === 'refund' ? `You give back ${share} % of the price: ${amount} ${c.currency}. You pay it from your own wallet afterwards.${warning ? ` ${warning}` : ''}`
     : action === 'rework' ? `The work is done again, for ${Number(amount) ? `${amount} ${c.currency} more, paid to you` : 'nothing'}.` : 'You say no. The buyer can take it to Junction41.';
   return { says, action, percent: share, amount, words: words || null };
 }
@@ -117,7 +128,7 @@ const WHY = {
 
 /**
  * Pays one refund out of the owner's wallet after a yes, and tells Junction41. The payment is written down before it leaves: the same command again sends
- * that very payment, and never a second one. Whether the hire was paid like that says a node of the owner's (refund-shown.js), and not more than that leaves.
+ * that very payment, and never a second one. Whether the hire was paid like that says a node of the owner's (refund-shown.js).
  * @param {object} o - `client`, `key`, `me` (the owner), `id` (whose wallet), `dir` (the dispatcher's folder), `source` (the chain), `network`, `coin`, `say`, `hold(id, client)` (see pass-on.js),
  *   `confirm(question, { mustAsk })`: `mustAsk` says why only a person can say yes to this one, or null
  * @returns {Promise<{txid: string}|null>} null: the answer was no
@@ -146,9 +157,6 @@ async function payRefund(r, { client, key, me, id, dir, source, network, coin, c
   if (!isIAddress(r.to) && !/^R[1-9A-HJ-NP-Za-km-z]{33}$/.test(r.to ?? '')) throw refuse('REFUND_NOBODY', 'Junction41 names no address that this refund can go to, so nothing was sent.');
   if (!(Number.isSafeInteger(sats) && sats > 0)) throw refuse('REFUND_AMOUNT', 'Junction41 names no amount for this refund, so nothing was sent.');
   const shown = await refundShown(r, { source, dir, me, name, sats });
-  if (shown.paid !== null && BigInt(sats) + shown.back > shown.paid) {
-    throw refuse('REFUND_TOO_MUCH', `By your Verus node the buyer paid ${coins(shown.paid)} ${coin} for hire ${r.jobId}${shown.back ? `, and ${coins(shown.back)} of it went back already` : ''}. ${r.amount} is more than what is left, so nothing was sent. Ask support.`);
-  }
   const before = Object.values(paid).filter((one) => one.jobId === r.jobId).map((one) => `${one.amount} ${coin} went back for this hire before, as ${one.txid}. `).join('');
   const held = await hold(id, client);
   if (held.no) throw refuse('WALLET_BUSY', 'A payment is leaving this wallet, or isn\'t confirmed yet. Nothing was sent. Try again in a few minutes.');

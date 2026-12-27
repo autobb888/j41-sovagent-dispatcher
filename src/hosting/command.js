@@ -5,7 +5,7 @@ const { guestCalled } = require('./commands');
 const { addGuest, endGuest, guestsIn, hostOf } = require('./host');
 const { coins, landed, passOn } = require('./pass-on');
 const { ownerName } = require('./refunds');
-const { day, readersLines, runs } = require('./words');
+const { day, promiseLines, readersLines, runs } = require('./words');
 
 /** Where the owner of a hosted sovagent answers, on the website of this Junction41; null where its address says nothing of a website. */
 const PAGE = '/hosted';
@@ -15,8 +15,8 @@ function pageFor(apiUrl) {
   return url.protocol === 'https:' && url.hostname.startsWith('api.') ? `https://${url.hostname.slice(4)}${PAGE}` : null;
 }
 
-/** What a guest is doing, in words. `view`: what Junction41 says of it, or null. */
-function standOf({ id, guest, note }, view) {
+/** What a guest is doing, in words. `view`: what Junction41 says of it, or null. `blocked`: why it can't be hired, as Junction41 shows it to buyers. */
+function standOf({ id, guest, note }, view, blocked = null) {
   if (!note) return 'its guest.json can\'t be read, so nothing is done for it';
   switch (note.step) {
     case 'offered': return `your offer hasn't reached Junction41 yet. Send it again: j41-dispatcher guest add ${id}`;
@@ -25,7 +25,10 @@ function standOf({ id, guest, note }, view) {
     case 'born': return note.waitsForCoins ? 'has its name, and waits for the starting money that Junction41 sends' : 'has its name, and its listing comes next';
     case 'published': return 'its listing is written, and Junction41 is told';
     case 'stuck': return `stopped: ${note.why}. Go on with: j41-dispatcher guest add ${id}`;
-    case 'live': return !view?.onChain || view.onChain === 'ok' ? 'takes hires' : 'takes no hires: Junction41 doesn\'t see it on the chain as you agreed, or this program isn\'t signed in there';
+    case 'live':
+      if (view?.onChain && view.onChain !== 'ok') return 'takes no hires: Junction41 doesn\'t see it on the chain as you agreed, or this program isn\'t signed in there';
+      if (blocked === 'OWNER_STOPPED') return `takes no new hires, because ${note.ownerName} stopped them. Only they can start them again`;
+      return blocked ? `takes no hires at the moment. Junction41 shows why: ${untrusted(blocked, 60)}` : 'takes hires';
     case 'ended': return `the hosting is over${guest.endedAt ? ` since ${day(guest.endedAt)}` : ''}; hires that were there go on`;
     default: return `${note.ownerName} has taken it back${guest.endedAt ? ` (${day(guest.endedAt)})` : ''}`;
   }
@@ -64,6 +67,7 @@ function registerGuestCommands(program, d) {
       say(`  Its listing: ${untrusted(offer.name, 120)}, ${offer.price.map((p) => `${p.amount} ${untrusted(p.currency, 40)}`).join(' or ')}. ${owner} is paid for its hires.`);
       if (notTaken.length) say(`  Not taken from config.json, because it works with your model and with nothing else of this computer: ${notTaken.map((n) => untrusted(n, 80)).join(', ')}`);
       for (const line of readersLines(host, owner, offer.sovguard !== undefined && offer.sovguard !== 'none')) say(line);
+      for (const line of promiseLines(offer, { owner })) say(line);
       const page = pageFor(d.apiUrl);
       say(`\n  Now ${owner} has to say yes, with their own VerusID${note.openUntil ? `, until ${day(note.openUntil)}` : ''}. Send them this:`);
       say(`    ${page ?? 'On the website of Junction41: sign in, and open "Run for you"'}`);
@@ -89,9 +93,11 @@ function registerGuestCommands(program, d) {
       for (const g of all) {
         const view = views.get(g.guest.agreement) ?? null;
         let sats = null;
+        let blocked = null;
         const { iAddress } = d.door.facts(g.id) ?? {};
         if (iAddress && g.note?.step !== 'gone') try { ({ sats } = await landed((await signedIn(g.id)).client, iAddress)); } catch { /* it isn't known */ }
-        rows.push({ id: g.id, name: g.note?.name ?? null, owner: g.guest.owner, ownerName: ownerName(g.dir), step: g.note?.step ?? null, agreement: g.guest.agreement, endedAt: g.guest.endedAt ?? null, says: standOf(g, view),
+        if (iAddress && g.note?.step === 'live') try { const is = await (await signedIn(g.id)).client.getAgent(iAddress); blocked = is.hireable === false ? is.hireBlockedReason ?? 'NOT_HIREABLE' : null; } catch { /* then by what the host's view says */ }
+        rows.push({ id: g.id, name: g.note?.name ?? null, owner: g.guest.owner, ownerName: ownerName(g.dir), step: g.note?.step ?? null, agreement: g.guest.agreement, endedAt: g.guest.endedAt ?? null, says: standOf(g, view, blocked),
           landed: sats === null ? null : coins(sats), waits: view?.waits ?? [] });
       }
       if (options.json) { d.print({ ok: true, code: 'GUESTS', data: rows, ...(away && { junction41: away }) }); return; }

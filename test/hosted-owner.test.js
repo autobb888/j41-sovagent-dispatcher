@@ -23,7 +23,8 @@ const hash = (a) => utxolib.address.fromBase58Check(a).hash.toString('hex');
 const paidBy = (hex) => utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).outs.map((o) => [[BUYER, address].find((a) => o.script.toString('hex').includes(hash(a))), o.value]).filter(([who]) => who !== address);
 const JOB = '1111111a-2222-4333-8444-000000000010';
 const HASH = 'ab'.repeat(32);
-const LISTING = Buffer.from(JSON.stringify({ v: 1, id: 'check', name: 'A check', price: [{ currency: 'VRSCTEST', amount: '2' }], agent: {} })).toString('hex');
+const listing = (over = {}) => Buffer.from(JSON.stringify({ v: 1, id: 'check', status: 'active', name: 'A check', price: [{ currency: 'VRSCTEST', amount: '2' }], agent: {}, ...over })).toString('hex');
+const LISTING = listing();
 const text = (over = {}) => buildGuestText({ network: 'verustest', host: HOST, owner: ME, name: 'tester.agentplatform@', key: HOSTS_KEY, listing: offerHash(LISTING), nonce: 'cd'.repeat(32), ts: 1_798_000_000, ...over });
 const view = (over = {}) => ({ id: 'agreement-1', state: 'live', host: HOST, hostName: 'cloud', owner: ME, name: 'tester.agentplatform@', key: HOSTS_KEY, sovagent: HELPER, text: text(), listing: LISTING, hires: { open: 1, done: 0, paid: '2', complaints: [], refunds: [] }, ...over });
 const complaint = (over = {}) => ({ jobId: JOB, raisedBy: 'buyer', jobHash: HASH, amount: '2.5', currency: 'VRSCTEST', signedSteps: true, sealed: false, answerBy: null, ...over });
@@ -31,7 +32,7 @@ const complaint = (over = {}) => ({ jobId: JOB, raisedBy: 'buyer', jobHash: HASH
 function scene(t, { coins = 5e8 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const s = { dir, calls: [], signed: [], said: [], asked: [], must: [], stamps: [], released: 0, yes: true, refuse: null };
+  const s = { dir, calls: [], signed: [], said: [], asked: [], must: [], why: [], stamps: [], released: 0, yes: true, refuse: null };
   const real = keyOf({ wif, id: 'ann', iAddress: ME });
   s.key = keyOf({ wif, id: 'ann', iAddress: ME }, { signMessage: async (m) => { s.signed.push(m); return real.signMessage(m); } });
   const noted = (name, answer) => async (...a) => { s.calls.push([name, ...a]); return answer; };
@@ -50,7 +51,7 @@ function scene(t, { coins = 5e8 } = {}) {
   /** What a Verus node says of transactions: `s.chain[txid]`, and that the key of the buyer's VerusID is BUYERS_KEY. */
   s.chain = {};
   s.source = { describe: () => ({ state: 'configured' }), getHeight: async () => 1000, getTransaction: async (txid) => s.chain[txid] ?? null, getIdentityAt: async () => ({ primaryaddresses: [BUYERS_KEY] }) };
-  s.o = { source: s.source, client: s.client, key: s.key, me: ME, id: 'ann', dir, network: 'verustest', coin: 'VRSCTEST', say: (line) => s.said.push(line), confirm: async (q, { mustAsk }) => { s.asked.push(q); s.must.push(mustAsk !== null); return s.yes; },
+  s.o = { source: s.source, client: s.client, key: s.key, me: ME, id: 'ann', dir, network: 'verustest', coin: 'VRSCTEST', say: (line) => s.said.push(line), confirm: async (q, { mustAsk }) => { s.asked.push(q); s.must.push(mustAsk !== null); s.why.push(mustAsk); return s.yes; },
     hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (txid) => s.stamps.push(txid), release: () => { s.released += 1; } }) };
   return s;
 }
@@ -65,7 +66,7 @@ test('the yes: the text is held against what Junction41 shows, and signed as it 
   assert.deepEqual([s.calls[0][0], s.calls[0][1]], ['agree', 'agreement-1']);
   const wrong = {
     'another owner': { text: text({ owner: HELPER }) }, 'another host': { text: text({ host: BUYER }) }, 'yourself as the host': { text: text({ host: ME, listing: null }), host: ME }, 'another key': { text: text({ key: OTHER_KEY }) }, 'another name': { text: text({ name: 'other.agentplatform@' }) },
-    'another listing': { listing: LISTING.replace('32', '39') }, 'no listing': { listing: null }, 'another network': { text: text({ network: 'verus' }) }, 'no text': { text: 'J41-GUEST|v:9' },
+    'another listing': { listing: listing({ price: [{ currency: 'VRSCTEST', amount: '9' }] }) }, 'another promise': { listing: listing({ terms: { refundPercent: 100 } }) }, 'no listing': { listing: null }, 'a listing that nobody can read': { listing: '7b7d', text: text({ listing: offerHash('7b7d') }) }, 'another network': { text: text({ network: 'verus' }) }, 'no text': { text: 'J41-GUEST|v:9' },
   };
   for (const [what, over] of Object.entries(wrong)) assert.throws(() => O.readAgreement(view(over), s.o), { code: 'GUEST_TEXT' }, what);
 });
@@ -104,6 +105,23 @@ test('the answer to a complaint names what it costs, and is the owner\'s', async
     [{}, { action: 'refund' }, 'ANSWER_PERCENT'], [{}, { action: 'refund', percent: 0 }, 'ANSWER_PERCENT'], [{}, { action: 'refund', percent: 101 }, 'ANSWER_PERCENT'], [{}, { action: 'rework', cost: '-1' }, 'ANSWER_COST'],
     [{ raisedBy: 'sovagent' }, { action: 'rejected' }, 'OWN_COMPLAINT'], [{ sealed: true }, { action: 'rejected', words: 'no' }, 'SEALED_HIRE_REQUIRED'], [{}, { action: 'pay' }, 'ANSWER_ACTION'],
   ]) assert.throws(() => O.answerFor(complaint(over), ask), { code });
+});
+
+test('money back without --percent is what the listing promises, and where it promises none the owner says how much', () => {
+  const answer = (terms, percent, over = {}) => { const is = O.answerFor(complaint({ view: { listing: listing({ terms }) }, ...over }), { action: 'refund', percent }); return [is.percent, is.amount, is.says]; };
+  assert.deepEqual(answer({ refundPercent: 40 }).slice(0, 2), [40, '1']);
+  assert.deepEqual(answer({ refundPercent: 40 }, '100').slice(0, 2), [100, '2.5']);
+  assert.match(answer({ refundPercent: 40 }, '10')[2], /10 % of the price: 0\.25 VRSCTEST.*You promised 40 %\. With 10 % your listing gets a warning/);
+  assert.doesNotMatch(answer({ refundPercent: 40 }, '40')[2], /warning/);
+  for (const terms of [undefined, { refundPercent: 0 }, { rework: 1 }]) {
+    assert.throws(() => answer(terms), { code: 'ANSWER_PERCENT' }, JSON.stringify(terms));
+    assert.equal(answer(terms, '30')[0], 30);
+  }
+  const own = { raisedBy: 'sovagent' };
+  assert.equal(answer({ refundPercent: 40 }, undefined, own)[0], 40);
+  assert.throws(() => answer({ refundPercent: 40 }, '39', own), (e) => e.code === 'ANSWER_PERCENT' && /at least that with --percent/.test(e.message) && /Nothing was signed/.test(e.message));
+  assert.throws(() => answer(undefined, '99', own), { code: 'ANSWER_PERCENT' });
+  assert.equal(answer(undefined, '100', own)[0], 100);
 });
 
 const refund = (over = {}) => ({ jobId: JOB, why: 'agreed', amount: '1.25', to: BUYER, legId: null, by: null, view: { listing: LISTING }, ...over });
@@ -169,24 +187,33 @@ test('a payment that was made for a hire of this computer\'s own shows nothing f
   assert.equal((await look(() => null, [T1, 'pay \u001b[2J'])).why, 'Junction41 doesn\'t say with which payment this hire was paid');
 });
 
-test('no yes sends more than the buyer paid, and one payment doesn\'t go back twice', async (t) => {
+test('more than the buyer paid, and what went back already, needs a yes from somebody who has read that', async (t) => {
   const s = scene(t);
   const other = '1111111a-2222-4333-8444-000000000011';
-  for (const to of [ME, HELPER, HOSTS_KEY]) {
+  s.yes = false;
+  for (const [to, amount, says] of [[ME, '2.00000001', /^by your Verus node the buyer paid 2 for this hire, and this is more than what is left$/], [HELPER, '2.00000001', /the buyer paid 2 for this hire/], [HOSTS_KEY, '2.00000001', /the buyer paid 2 for this hire/],
+    [HELPER, '2', /^by your Verus node 0 came to you for this hire\. 2 went to the sovagent itself, and whoever runs it has to pass that on to you$/], [HOSTS_KEY, '1', /0 came to you for this hire\. 2 went to the sovagent itself/]]) {
     s.chain = payment(T1, BUYERS_KEY, { [to]: 2 });
-    await assert.rejects(O.payRefund(refund({ amount: '2.00000001', view: view(), paidWith: [T1] }), s.o), { code: 'REFUND_TOO_MUCH' }, to);
+    assert.equal(await O.payRefund(refund({ amount, view: view(), paidWith: [T1] }), s.o), null);
+    assert.match(s.why.pop(), says, to);
   }
-  assert.deepEqual([sent(s), s.asked], [[], []]);
+  assert.deepEqual([sent(s), s.must.length], [[], 5]);
+  Object.assign(s, { yes: true, must: [], why: [] });
   s.chain = payment(T1, BUYERS_KEY, { [ME]: 2 });
   await O.payRefund(refund({ view: view(), paidWith: [T1] }), s.o);
-  await assert.rejects(O.payRefund(refund({ jobId: other, view: view(), paidWith: [T1] }), s.o), { code: 'REFUND_TOO_MUCH' }, 'the same payment, named for another hire');
+  s.yes = false;
+  assert.equal(await O.payRefund(refund({ jobId: other, view: view(), paidWith: [T1] }), s.o), null, 'the same payment, named for another hire');
+  assert.match(s.why.pop(), /the buyer paid 2 for this hire, and 1\.25 went back already, and this is more than what is left/);
+  s.yes = true;
   await O.payRefund(refund({ jobId: other, amount: '0.75', view: view(), paidWith: [T1] }), s.o);
-  assert.deepEqual([sent(s).length, s.must], [2, [false, false]]);
+  assert.deepEqual([sent(s).length, s.must], [2, [false, true, false]]);
   // What the owner sent at their own word counts too, once its payment is named.
   const s2 = scene(t);
   s2.chain = s.chain;
   await O.payRefund(refund({ view: view() }), s2.o);
-  await assert.rejects(O.payRefund(refund({ why: 'returned', legId: `hire:${JOB}`, view: view(), paidWith: [T1] }), s2.o), { code: 'REFUND_TOO_MUCH' });
+  await O.payRefund(refund({ why: 'returned', legId: `hire:${JOB}`, view: view(), paidWith: [T1] }), s2.o);
+  assert.deepEqual(s2.must, [true, true]);
+  assert.match(s2.why[1], /1\.25 went back already/);
   // What went back already isn't there a second time: what came to the owner has to be enough for both.
   const s4 = scene(t);
   s4.chain = payment(T1, BUYERS_KEY, { [ME]: 2, [HELPER]: 1 });

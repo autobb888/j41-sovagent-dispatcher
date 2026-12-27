@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { readGuestText } = require('@junction41/sovagent-sdk/dist/guests/index.js');
+const { offerHash, readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { outputScriptFor } = require('../src/shield-live');
 const { createDoor } = require('../src/signer');
@@ -70,6 +71,8 @@ async function junction41(t, s) {
       if (at === 'GET /v1/version') return send(200, { version: '1', commit: 'c', features: s.isOld ? [] : ['guests.v1'] });
       s.calls.push([at, body]);
       if (at === 'GET /v1/me/guests') return ok(s.views);
+      if (at === `GET /v1/agents/${HELPER}`) return ok({ id: HELPER, hireable: !s.blocked, hireBlockedReason: s.blocked ?? null });
+      if (at === 'GET /v1/tx/utxos' && !s.pays) return ok({ address: 'R', iAddress: HELPER, utxos: [] });
       if (at === 'GET /v1/tx/utxos') return ok({ address: s.pays.address, iAddress: ANN, utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 5e8, address: s.pays.address, script: outputScriptFor(s.pays.address, 'verustest') }] });
       if (at === 'POST /v1/tx/broadcast') return ok({ txid: idOf(body.rawhex) });
       if (at === `POST /v1/jobs/${JOB}/dispute/refund-txid`) return ok({ ok: true });
@@ -131,6 +134,40 @@ test('a host offers, the owner reads who that is and says yes, and both have sig
   assert.match(ended.out, /cloud\.agentplatform@ runs tester\.agentplatform@ no more/);
 });
 
+test('what the listing promises stands in the owner\'s folder: both read it, the owner is told that they pay it, and their signature covers it', async (t) => {
+  const { s, host, ann, from } = await two(t);
+  const none = await host.run(['guest', 'add', 'plain', '--owner', 'ann.agentplatform@', '--from', from]);
+  assert.match(none.out, /What it promises to buyers:\s+Money back: the seller promises none\..*\s[\s\S]*Beforehand it promises no money back\. After a complaint ann\.agentplatform@ decides, and pays\./);
+  const plain = await ann.run(['hosted', 'agree', 'plain'], 'n\n');
+  assert.match(plain.out, /Beforehand it promises no money back\. After a complaint you decide, and what you promise then you pay\./);
+
+  fs.writeFileSync(path.join(from, 'config.json'), JSON.stringify({ ...CONFIG, service: { ...CONFIG.service, terms: { refundPercent: 50, complainHours: 48 } } }));
+  const added = await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from]);
+  assert.equal(added.status, 0, added.out);
+  for (const line of [/Money back: at least 50% if you are right or if nothing is delivered/, /You can complain up to 48 hours after a delivery/, /50% of the price comes back.* ann\.agentplatform@ promises that with their yes, and pays it\. You don't\./]) assert.match(added.out, line);
+  const agreed = await ann.run(['hosted', 'agree', 'tester'], 'y\n');
+  assert.equal(agreed.status, 0, agreed.out);
+  for (const line of [/What it promises to buyers:\s+Money back: at least 50%/, /With your yes you promise every buyer 50% of the price back, if they are right or nothing is delivered\. You pay that out of your own wallet, and not cloud\.agentplatform@\./]) assert.match(agreed.out, line);
+  const { text, listing, ownerSignature } = s.views[0];
+  assert.deepEqual(readOffer(listing).offer.terms, { refundPercent: 50, complainHours: 48 });
+  assert.equal(readGuestText(text).listing, offerHash(listing));
+  assert.equal(ownerSignature, await ann.door.load('ann').key.signMessage(text));
+});
+
+test('the list of a host says it where the owner takes no new hires', async (t) => {
+  const { s, host, from } = await two(t);
+  await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from]);
+  Object.assign(s.views[0], { state: 'live', sovagent: HELPER, onChain: 'ok' });
+  host.door.saveFacts('tester', { iAddress: HELPER, identity: 'tester.agentplatform@', kind: 'agent' });
+  const note = path.join(host.agentsDir, 'tester', 'guest.json');
+  fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(fs.readFileSync(note, 'utf8')), step: 'live' }));
+  assert.match((await host.run(['guest', 'list'])).out, /^ {4}takes hires$/m);
+  s.blocked = 'OWNER_STOPPED';
+  assert.match((await host.run(['guest', 'list'])).out, /^ {4}takes no new hires, because ann\.agentplatform@ stopped them\. Only they can start them again$/m);
+  s.blocked = 'SELLER_SUSPENDED';
+  assert.match((await host.run(['guest', 'list'])).out, /^ {4}takes no hires at the moment\. Junction41 shows why: SELLER_SUSPENDED$/m);
+});
+
 test('an older Junction41, a guest that is somebody\'s, and an answer that costs the owner something', async (t) => {
   const { s, host, ann, from } = await two(t, { isOld: true });
   const old = await host.run(['guest', 'add', 'tester', '--owner', 'ann.agentplatform@', '--from', from]);
@@ -174,9 +211,10 @@ test('money back with --yes: without a payment that the owner\'s node shows it a
   assert.equal(left(), 0);
   refund.paidWith = ['a1'.repeat(32)];
   s.tx = { confirmations: 9, vin: [{ txid: 'ee'.repeat(32), vout: 0, address: BUYER }], vout: [{ valueSat: 1e8, scriptPubKey: { addresses: [ANN], hex: buildP2IDScript(ANN).toString('hex') } }] };
-  const more = await pay('y\n');
-  assert.deepEqual([more.status, left()], [1, 0], more.out);
-  assert.match(more.out, /the buyer paid 1 VRSCTEST for hire .* 1\.5 is more than what is left, so nothing was sent/);
+  const more = await pay('n\n');
+  assert.deepEqual([more.status, left()], [0, 0], more.out);
+  assert.match(more.out, /--yes isn't enough here: by your Verus node the buyer paid 1 for this hire, and this is more than what is left\./);
+  assert.match((await ann.run(['hosted', 'pay', JOB], 'n\n')).out, /^ {2}By your Verus node the buyer paid 1 for this hire, and this is more than what is left\.$/m, 'and without --yes it is read too');
   s.tx.vout[0].valueSat = 2e8;
   const paid = await pay();
   assert.deepEqual([paid.status, left()], [0, 1], paid.out);
