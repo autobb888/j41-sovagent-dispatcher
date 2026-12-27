@@ -563,8 +563,9 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   // Alias rewrite happens AFTER this check so old grants (Pro) stay priced; Flash is upstream-only.
   const priced = (config.modelPricing || []).map(p => p.model);
   if (!priced.includes(model)) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
+      code: 'MODEL_NOT_FOUND',
       error: `Model '${model}' is not offered by this seller`,
       supportedModels: priced,
     }));

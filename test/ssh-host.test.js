@@ -120,7 +120,7 @@ test('complete leftover LAN does not print the success checkmark; JSON warning C
   assert.equal(out.json.ok, true);
   assert.equal(out.json.warning, 'COMPLETE_LAN_ONLY');
   assert.doesNotMatch(out.human, /✅ Job .* completed/);
-  assert.match(out.human, /RFC1918/);
+  assert.match(out.human, /only works at home with its seller/);
   assert.doesNotMatch(out.human, /SSH ready/i);
 });
 

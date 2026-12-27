@@ -174,7 +174,7 @@ test('the coins of the first hold another currency too: they are never spent, an
   await w.untilDead();
   w.j41.takes = () => {};
   const { send } = w.parts();
-  const mixedOnly = async (onBuilt, how = {}) => { // as the SDK answers it (test/plain-coins.test.ts there)
+  const mixedOnly = async (onBuilt, how = {}) => { // as the SDK answers it
     if (how.spendOneOf) { w.asked.push('one of the first'); throw Object.assign(new Error('This payment has to spend 1 output that holds another currency too'), { code: 'COIN_NOT_PLAIN' }); }
     return send(onBuilt, how);
   };

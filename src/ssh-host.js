@@ -187,18 +187,23 @@ async function leftoverCompleteHonesty(getRentalAccess, jobId, opts) {
   return completeRentalHonesty(access, opts);
 }
 
+const COMPLETED_ALTHOUGH = {
+  COMPLETE_LAN_ONLY: 'Job completed, although the address of its machine only works at home with its seller.',
+  COMPLETE_HOST_UNREACHABLE: 'Job completed, although its machine didn\'t answer from here.',
+};
+
 async function completeRentalHonesty(access, { probe = probeSshHost } = {}) {
   if (!access || typeof access !== 'object') {
     return {
       warning: 'COMPLETE_HOST_UNREACHABLE',
-      message: 'Job completed. Sealed SSH host is not reachable.',
+      message: COMPLETED_ALTHOUGH.COMPLETE_HOST_UNREACHABLE,
     };
   }
   const { host, port } = rentalSshFromAccess(access);
   if (isLanSshHost(host)) {
     return {
       warning: 'COMPLETE_LAN_ONLY',
-      message: 'Job completed. Sealed SSH host is RFC1918 — not reachable off the seller LAN.',
+      message: COMPLETED_ALTHOUGH.COMPLETE_LAN_ONLY,
     };
   }
   let ok = false;
@@ -210,25 +215,14 @@ async function completeRentalHonesty(access, { probe = probeSshHost } = {}) {
   if (!ok) {
     return {
       warning: 'COMPLETE_HOST_UNREACHABLE',
-      message: 'Job completed. Sealed SSH host is not reachable.',
+      message: COMPLETED_ALTHOUGH.COMPLETE_HOST_UNREACHABLE,
     };
   }
   return { warning: null, message: null, host, port };
 }
 
 function formatBuyerCompleteOutput({ jobId, status, warning, witness } = {}) {
-  if (warning === 'COMPLETE_LAN_ONLY') {
-    return {
-      human: 'Job completed. Sealed SSH host is RFC1918 — not reachable off the seller LAN.',
-      json: { ok: true, jobId, status, warning, witness },
-    };
-  }
-  if (warning === 'COMPLETE_HOST_UNREACHABLE') {
-    return {
-      human: 'Job completed. Sealed SSH host is not reachable.',
-      json: { ok: true, jobId, status, warning, witness },
-    };
-  }
+  if (COMPLETED_ALTHOUGH[warning]) return { human: COMPLETED_ALTHOUGH[warning], json: { ok: true, jobId, status, warning, witness } };
   return {
     human: `✅ Job ${jobId} completed (status=${status || 'completed'})`,
     json: { ok: true, jobId, status, witness },

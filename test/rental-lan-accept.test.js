@@ -264,7 +264,7 @@ test('complete leftover getJob without serviceType still honesty-checks LAN getR
     await runBuyerComplete(keys, agent, job.id, { yes: true }, 'buyer');
     const human = logs.join('\n');
     assert.doesNotMatch(human, /✅ Job .* completed/);
-    assert.match(human, /RFC1918/);
+    assert.match(human, /Job completed, although the address of its machine only works at home with its seller\./);
     assert.doesNotMatch(human, /SSH ready/i);
 
     // With --json it prints nothing itself: the command puts the warning into its one object.

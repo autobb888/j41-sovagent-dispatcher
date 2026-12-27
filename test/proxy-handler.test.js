@@ -636,13 +636,14 @@ test('a non-streaming RST refunds the reservation ONCE, not twice', async () => 
     `the reservation should be refunded exactly once; deposited=${deposit} remaining=${remaining}`);
 });
 
-test('an unknown model is 400 before a job id is required', async () => {
+test('an unknown model is 404 before a job id is required, and the answer names those that are there', async () => {
   inflight._reset();
   const agentId = 'agent-unknown-model';
   const key = mintApiKey(agentId, 'iBuyerUnknown').key;
   const out = await runProxy(agentId, key, { model: 'no-such-model', messages: [{ role: 'user', content: 'hi' }] });
-  assert.equal(out.statusCode, 400);
+  assert.equal(out.statusCode, 404, out.body); // as OpenAI answers. Junction41 passed a 400 on as "the dispatcher failed, try again"
   assert.match(out.body, /not offered/);
+  assert.deepEqual(JSON.parse(out.body).supportedModels, PRICING.map((p) => p.model));
   assert.doesNotMatch(out.body, /SESSION_JOB_ID/);
 });
 
