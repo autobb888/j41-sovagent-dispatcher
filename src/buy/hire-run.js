@@ -194,7 +194,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       let agreed = false;
       const { buyData } = require('../dataset-sale-buyer');
       const { record, question, notes } = datasetPlan;
-      say(`  ${readersLine({ kind: 'data' })}`);
+      say(`  ${readersLine({ kind: record.kind === 'package' ? 'skill' : 'data' })}`);
       const { ok, code, message, ...more } = await buyData({
         client: agent.client, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
         amount: options.amount, currency: options.currency, description: options.description, maxTotal: options.maxTotal, terms: options.terms, say,

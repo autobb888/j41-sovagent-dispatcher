@@ -315,7 +315,7 @@ test('doctor: what is paid and not opened, with the days that are left, and what
     change();
     const { status, detail } = await at(3);
     assert.equal(status, 'fail');
-    assert.match(detail, /^Data that was paid for can't be opened here: apples for buyer-1, because .*seal-seed\.json .*\. Put the right file back from a backup\. Paid and not opened: /);
+    assert.match(detail, /^What was paid for can't be opened here: apples for buyer-1, because .*seal-seed\.json .*\. Put the right file back from a backup\. Paid and not opened: /);
   }
   // Nothing of this asks anybody: no Docker, and no clock but ours.
   const { checks } = await runDoctor({ homedir: world.home, execSync: () => { throw Object.assign(new Error('no Docker here'), { code: 'ENOENT' }); }, dockerSockExists: () => false, fetchDateHeader: new Date().toUTCString() });

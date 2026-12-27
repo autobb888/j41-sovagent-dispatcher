@@ -134,7 +134,7 @@ test('skills are sold, bought, checked and added, and nothing of one runs before
     assert.deepEqual([await jobs(), paidTo(amy)], [0, []]);
     rig.node.holdBlocks = true;
     const buying = types(ben, `j41-dispatcher skill get ${amy.identity} weather`, [
-      /Get weather, edition 1, from .*amy/, /It costs 0\.5 VRSCTEST, and the fee/, /The seller says: Says the weather of a place/, /Programs.*: python3/, /Total: 0\.525/, /Who reads it: Junction41 can read this order, but not its data\./,
+      /Get weather, edition 1, from .*amy/, /It costs 0\.5 VRSCTEST, and the fee/, /The seller says: Says the weather of a place/, /Programs.*: python3/, /Total: 0\.525/, /Who reads it: Junction41 can read this order, but not the skill\./,
       /It is in \S*\/skills\/[0-9a-f]{64}\/files\. Nothing of it was started, and no AI has it\./, /j41-dispatcher skill add weather --to/,
     ], [PAY]);
     await Promise.race([pays(amy, 0), buying.then(() => { throw new Error('it ended, and nothing was paid'); })]);
@@ -231,10 +231,10 @@ test('skills are sold, bought, checked and added, and nothing of one runs before
       ['stars', 'skill', null, true, '0.63000000', null], ['tides', 'skill', null, true, '0.31500000', null], ['weather', 'skill', null, true, '0.52500000', null],
     ]);
     const price = well(await ai.tool('gateway_price', wish(amy, 'weather')), { price: '0.50000000', fee: '0.02500000', total: '0.52500000', needsYes: true, warning: null });
-    assert.match(price.readers.join(' '), /Junction41 can read this order, but not its data/);
+    assert.match(price.readers.join(' '), /Junction41 can read this order, but not the skill/);
     const [before, had] = [paidTo(amy).length, await jobs()];
     const { id } = well(await ai.tool('gateway_purchase', { ...wish(amy, 'weather'), idempotencyKey: 'weather-1', purpose: 'For the trip' }), { state: 'pending_approval', reason: 'no_rule' });
-    await types(ben, 'j41-dispatcher approvals', [new RegExp(id), /wants to buy a skill \(weather\)/, /= 0\.52500000 VRSCTEST/, /For the trip/, /but not its data/]);
+    await types(ben, 'j41-dispatcher approvals', [new RegExp(id), /wants to buy a skill \(weather\)/, /= 0\.52500000 VRSCTEST/, /For the trip/, /but not the skill/]);
     assert.equal(paidTo(amy).length, before);
     await yes(id);
     well(await goes(id, 'delivered'), { spent: '0.52500000', next: ['accept', 'dispute'] });
@@ -288,7 +288,7 @@ test('skills are sold, bought, checked and added, and nothing of one runs before
     await types(ben, `${line} "${COMPLAINED}"`, /Dispute opened/, [[/\(y\/N\)/, 'y']]);
     const client = await ben.client();
     await until('Junction41 to have found it wrong, and the seller to have sent it again', async () => { const { status, sale } = await client.getJob(jobId); if (sale.deliveryNumber !== 2) throw new Error(JSON.stringify({ status, sale }).slice(0, 700)); return true; }, 300_000);
-    await types(ben, `j41-dispatcher data-open ben ${jobId}`, /The seller sent your data again/);
+    await types(ben, `j41-dispatcher data-open ben ${jobId}`, /The seller sent your skill again/);
     assert.deepEqual([store().find((s) => s.id === 'clouds')?.sha256, paidTo(cyn)], [packed.clouds, [0.4e8]]);
     nothingRan('after the right one');
   });

@@ -35,7 +35,9 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   assert.deepEqual([found.purchase.available, found.purchase.price, found.purchase.total, found.purchase.currency], [true, '0.50000000', '0.52500000', 'VRSCTEST']);
   const price = await x.does(`${POST}/price`, x.wish('a'));
   assert.deepEqual([price.state, price.total, price.edition, price.sovguard], ['placed', '0.52500000', 1, { toBuyer: null, toSeller: null }]);
-  assert.match(price.readers.join(' '), /not its data/);
+  assert.match(price.readers.join(' '), /^Junction41 can read this order, but not the skill /);
+  assert.match(price.terms.lines.join(' '), /If the skill fails its check, the seller has 24 hours for a second try\..* Junction41 checks the skill only if you send the key/);
+  assert.doesNotMatch([...price.readers, ...price.terms.lines].join(' '), /\bdata\b/);
 
   const { id } = await x.does(POST, x.wish('a'));
   assert.equal((await x.does(POST, x.wish('a'))).id, id);
@@ -47,7 +49,10 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   const [about] = allSkills(x.dir).skills;
   assert.deepEqual([about.id, about.sha256, about.jobId, about.added ?? []], ['get-weather', x.shop.sha256, p.jobId, []]);
   for (const call of ['add', 'skill/add', 'install']) assert.equal((await x.call(`${POST}/${id}/${call}`, { to: '/tmp' })).status, 404, call);
-  assert.equal((await x.call(`${POST}/${id}/send-back`, { text: 'no' })).code, 'wrong_state');
+  for (const [call, body] of [['send-back', { text: 'no' }], ['messages', { messageKey: 'a', text: 'hello' }]]) {
+    const no = await x.call(`${POST}/${id}/${call}`, body);
+    assert.deepEqual([no.code, no.body.error.slice(0, 8)], ['wrong_state', 'A skill '], call);
+  }
   assert.equal((await x.does(`${POST}/${id}/accept`)).state, 'completed');
 });
 

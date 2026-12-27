@@ -207,7 +207,7 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
     {
       method: 'GET', path: '/v1/harness/purchases/:id/messages', handler: guard(async (ctx) => {
         const p = mine(ctx);
-        if (isLikeData(p.kind)) throw callError('wrong_state', 'Data has no chat');
+        if (isLikeData(p.kind)) throw callError('wrong_state', `${p.kind === 'skill' ? 'A skill' : 'Data'} has no chat`);
         return { data: await program.messages(p, numberOf(ctx.url, 'after', { or: 0 })) };
       }),
     },
@@ -215,7 +215,7 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
       method: 'POST', path: '/v1/harness/purchases/:id/messages', handler: guard(async (ctx) => {
         const p = mine(ctx);
         if (!MESSAGE_KEY.test(String(ctx.body?.messageKey ?? ''))) throw callError('bad_request', 'messageKey is 1 to 100 letters, digits, dots, colons, dashes or underscores');
-        if (isLikeData(p.kind)) throw callError('wrong_state', 'Data has no chat');
+        if (isLikeData(p.kind)) throw callError('wrong_state', `${p.kind === 'skill' ? 'A skill' : 'Data'} has no chat`);
         return { data: await program.say(p, ctx.body.messageKey, wordsOf(ctx.body, p.offer?.sealed ? 'sealedMessage' : 'message')) };
       }),
     },

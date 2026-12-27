@@ -514,7 +514,7 @@ function createDoor({
       throw callError('wrong_state', status === 'disputed' ? 'There is an open complaint about it, and accepting the work would end that' : `At Junction41 it is ${status} by now, and not delivered`, { cause: status });
     }),
     sendBack: step(at('delivered'), 'sent back', (hire, text, p) => {
-      if (isLikeData(p.kind)) throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
+      if (isLikeData(p.kind)) throw callError('wrong_state', `${p.kind === 'skill' ? 'A skill' : 'Data'} can't be sent back: it is one fixed edition. If it isn't what you ordered, dispute it`);
       return hire.sendBack(text);
     }),
     dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : complain(hire, text, p))),

@@ -7,7 +7,7 @@ const { ALWAYS_SEEN, READERS_PAGE, whoCanRead } = require('@junction41/sovagent-
 const { untrusted } = require('./untrusted');
 
 /** By the type of a listing, or the kind of a sovagent. Every other is work. */
-const KINDS = { dataset: 'data', data: 'data', 'gpu-rental': 'computer', compute: 'computer', 'api-endpoint': 'model', model: 'model' };
+const KINDS = { dataset: 'data', data: 'data', skill: 'skill', 'gpu-rental': 'computer', compute: 'computer', 'api-endpoint': 'model', model: 'model' };
 const kindOf = (type) => (Object.hasOwn(KINDS, type ?? '') ? KINDS[type] : 'hire');
 
 /**
@@ -49,7 +49,7 @@ function ordersLine(agentId, type, { isSealed = false, sovguard = null, onlySeal
 }
 
 /** What `privacy` shows, in this order. */
-const HERE = ['hire', 'sealed-hire', 'bounty', 'application', 'bounty-hire', 'data', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words'];
+const HERE = ['hire', 'sealed-hire', 'bounty', 'application', 'bounty-hire', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words'];
 
 /** The whole table, each with everything that is known of it. */
 function readersTable() {

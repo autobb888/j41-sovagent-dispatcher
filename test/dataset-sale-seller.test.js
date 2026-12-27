@@ -34,6 +34,7 @@ const { questionKey } = require('../src/dataset-question-count');
 const { readEdition, recordsOnSale } = require('../src/dataset-editions');
 const { isSealedSale } = require('../src/job-payment');
 const { hashes } = require('../src/sovdata-hashes');
+const { SKILL, folderWith, needsOf, skillSeller } = require('./helpers/skills');
 const { createWorld, publish, hire, again, askAgain, sentAgain, release, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, DATA_LISTING, FIELDS } = require('./helpers/sale-world');
 const HIRES = require('./fixtures/sale-hire-vectors.json');
 
@@ -1878,6 +1879,21 @@ test('rows that a price was asked for a minute ago aren\'t looked for again', as
   const few = createPickCache();
   for (const n of numbers) few.set(n, { n });
   assert.deepEqual(numbers.filter((n) => few.get(n)), numbers.slice(1));
+});
+
+test('a skill is sealed only when its package is the one of the seller\'s own list', async (t) => {
+  const world = await setUp(t);
+  const { jobHash, termsHash, terms } = (await hire(world, { question: WHOLE })).expected;
+  const seller = skillSeller(t);
+  const said = await seller.publish(folderWith(t, SKILL), { id: 'get-weather', title: 'Get weather', description: 'Says the weather.', price: '0.5', licence: 'MIT', needs: needsOf({ websites: ['api.example.com'] }) });
+  assert.equal(said.ok, true, said.message);
+  const { record } = seller.onSale('get-weather');
+  const order = { jobHash, termsHash, terms: { ...terms, dataset: 'get-weather', edition: 1, editionSha256: record.edition.sha256 }, rows: 0, bytes: record.bytes };
+  const task = { what: 'seal', folder: path.join(world.agentDir, 'parts'), agentDir: seller.dir, copy: seller.copy('get-weather', 1), order, record };
+  assert.equal((await inThread(task)).answer?.parts.length, 1);
+  const { failed } = await inThread({ ...task, record: { ...record, filesSha256: 'cd'.repeat(32) } });
+  assert.deepEqual([failed.code, failed.check], ['SALE_SELF_CHECK_FAILED', 'PACKAGE_DIFFERS']);
+  assert.deepEqual(fs.readdirSync(task.folder), []);
 });
 
 test('a price that was counted while the copy was damaged: declined when the copy is whole again', async (t) => {
