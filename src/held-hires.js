@@ -226,6 +226,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     choice: gate?.choice ?? null,
     sentBack: gate?.sentBack ?? null, // the hash of the work that its buyer sent back (send-back.js)
     isClosed: false,
+    isRefused: gate?.isRefused === true, // Junction41 said no to the yes: it is over once that is taken, and not as another check is passed
   });
 
   if (first || changed) {
@@ -263,7 +264,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       log.error(`[Sent back] job ${short} for ${entry.agentId}. ${adviceFor(entry).text}`);
     } else if (entry.choice) {
       log.warn(`[INVITE] job ${short} for ${entry.agentId} waits. ${entry.choice.text} Yes: ${entry.choice.yes}`);
-    } else if (isSignatureHold(entry)) {
+    } else if (isSignatureHold(entry) || entry.isRefused) {
       const sum = untrusted(`${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}`, 60);
       if (isPaymentHold(entry)) {
         log.error(`[HIRE] job ${short} for ${entry.agentId}: ${entry.part ? `${wordsOf(entry.part)} hasn't begun` : 'nothing is started for it'} (${sum}). ${reason}. ${entry.isData ? '' : `To begin without the payment: j41-dispatcher ctl held-start --job ${jobId}   `}` +
@@ -343,10 +344,13 @@ function clearHeldHire(state, jobId) {
 const isSignatureHold = (entry) => /^(HIRE_|SOVGUARD_|SEALED_ONLY$)/.test(entry?.code ?? '');
 
 /** The price is right. What the buyer signed is another question: its hold stays, so that it is said once and not with every poll. */
-const clearPriceHold = (state, jobId) => !isSignatureHold(state?.heldHires?.get(jobId)) && clearHeldHire(state, jobId);
+const clearPriceHold = (state, jobId) => {
+  const entry = state?.heldHires?.get(jobId);
+  return !isSignatureHold(entry) && !entry?.isRefused && clearHeldHire(state, jobId);
+};
 const clearSignatureHold = (state, jobId) => {
   const entry = state?.heldHires?.get(jobId);
-  return isSignatureHold(entry) && !entry.part && clearHeldHire(state, jobId); // what is paid on top has a payment of its own
+  return isSignatureHold(entry) && !entry.part && !entry.isRefused && clearHeldHire(state, jobId); // what is paid on top has a payment of its own
 };
 
 /** `payment.sellerRefund` of a job: an object (J41 holds a `hire:` leg), null (nothing owed), or undefined (older J41). */

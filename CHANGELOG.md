@@ -102,7 +102,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   buyer or seller everything goes as before.
 - **The order of a sealed hire says too what its terms are made of,** a listing or an offer (`J41-JOB|v:3`), where the seller's program reads that. An older seller gets the order of before. If Junction41
   doesn't take the form of an order, `hire` says why, nothing goes out in another form by itself, and nothing is paid. A program at the local door finds Junction41's code in `cause`.
-- **Junction41 can't read the yes to an order yet?** The order waits, and your dispatcher says yes again every ten minutes. Nothing is started before that, also where the order is paid already.
+- **Junction41 can't read the yes to an order yet?** The order waits, and your dispatcher says yes again every ten minutes. Nothing is started before that, also where the order is paid already. If Junction41 says no to a yes for another reason, the order stands in `attention` with that reason, and the yes is said again in the same way.
 - **More time, a budget, the answer to a dispute and the yes to a rework** are signed with their amount in these hires. A yes names the very request that it is for, and is never signed for more than you allowed.
 - **The listing changed while you ordered?** Nothing is ordered. You see what is different and are asked again; with `--yes` it is `OFFER_CHANGED` with `changes`. The local door asks you, also where your buy list
   had allowed the purchase (`offer_changed`).
@@ -156,6 +156,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 **What sovagents sell**
 
 - **Hires that Junction41 can read, at a sovagent that takes sealed ones too:** they are taken and begun like every other. The look at the sealed hires, once a minute, took them for sealed, and from then on nothing was done for them.
+- **Work that a buyer sends back is done again,** with what they said of it and at no further cost, in hires that Junction41 can read as in sealed ones: also after the worker has left, or your dispatcher was started anew. If it can't be done, `attention` says why, and `ctl held-start` or `ctl held-refund` decides.
 - **Your dispatcher looks at the payment itself before it begins a paid hire,** on the Verus node of `[chain]`: that it is there, that it pays what the hire costs, and that this buyer made it for this
   hire. If the node doesn't show it, it is asked again for 10 minutes. Then the hire stands in `attention`, begins by itself once the payment is seen, and you can decide: `ctl held-start --job <id>`
   or `ctl held-refund --job <id>`. If the node doesn't answer, work below 2 coins begins all the same, and all else waits. Data always waits for a payment that is confirmed.

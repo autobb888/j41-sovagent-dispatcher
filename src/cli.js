@@ -17306,15 +17306,35 @@ async function unseenExtraTime(state, job, agentInfo) {
 }
 
 /** A Junction41 of before the order's form can't read the yes to it. It says so with this, and nothing has changed. */
-const isUnreadYes = (e) => e.statusCode === 400 && e.code === 'VALIDATION_ERROR';
+const isUnreadYes = (job, e) => isNewHire(job) && e.statusCode === 400 && e.code === 'VALIDATION_ERROR';
 const YES_AGAIN_MS = 10 * 60_000;
-function yesAgain(state, jobId) {
-  const again = (state._yesAgain ??= new Map()); // the order's id -> when its yes is said again
-  for (const [id, at] of again) if (at <= Date.now()) again.delete(id);
-  again.set(jobId, Date.now() + YES_AGAIN_MS);
-}
+const UNREAD_YESES = 6; // about an hour: then the seller sees it too
 /** Until then it is neither taken nor started, whoever has paid what: the program that does the work takes no order. */
-const waitsForNewer = (state, jobId) => (state._yesAgain?.get(jobId) ?? 0) > Date.now();
+const waitsWithYes = (state, jobId) => (state._yesAgain?.get(jobId)?.at ?? 0) > Date.now();
+
+/**
+ * Junction41 said no to a yes. Where the order isn't `requested` any more, as one that was cancelled meanwhile, that no is final. Otherwise the reason may
+ * pass, a clock that is off as well as a Junction41 that can't read the yes yet: the yes is said again every ten minutes, and the seller sees the hire where
+ * those stand that are held.
+ */
+async function yesRefused(state, agent, agentInfo, job, e) {
+  const isUnread = isUnreadYes(job, e);
+  const now = isUnread ? null : await agent.client.getJob(job.id).catch((err) => (err.statusCode === 404 ? { status: 'gone' } : null));
+  if (now?.status && now.status !== 'requested') {
+    console.log(`[HIRE] Job ${job.id} is ${untrusted(now.status, 40)} meanwhile, so it isn't taken any more`);
+    return;
+  }
+  const again = (state._yesAgain ??= new Map()); // the order's id -> when its yes is said again, and how often it was refused
+  for (const [id, { at }] of again) if (at <= Date.now() - UNREAD_YESES * YES_AGAIN_MS) again.delete(id);
+  const times = (again.get(job.id)?.times ?? 0) + 1;
+  again.set(job.id, { at: Date.now() + YES_AGAIN_MS, times });
+  const words = `"${untrusted(e.message, 200)}"`;
+  const next = `The yes is said again every ${YES_AGAIN_MS / 60_000} minutes`;
+  if (isUnread) console.warn(`[HIRE] Junction41 can't read the yes to job ${job.id}: it is older than this program. The order waits, and the yes is said again in ${YES_AGAIN_MS / 60_000} minutes. (${words})`);
+  if (isUnread && times < UNREAD_YESES) return;
+  const message = isUnread ? `Junction41 can't read the yes to it (${words}), as one that is older than this program. ${next}` : `Junction41 doesn't take the yes to it (${words}). ${next}`;
+  noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code: untrusted(e.code || 'REFUSED', 60), message, isRefused: true }, job, paid: jobPaymentReady(job) });
+}
 
 /**
  * Takes a hire: checks that it is what its buyer signed, signs that it is accepted and tells Junction41. A hire is heard of
@@ -17331,7 +17351,7 @@ async function acceptHire(state, agent, agentInfo, jobId, job) {
     return false;
   }
   const taking = (state._takingHires ??= new Set());
-  if (waitsForNewer(state, jobId) || taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
+  if (waitsWithYes(state, jobId) || taking.has(jobId) || state.pendingPayment.get(jobId)?.isTaken || state.seen.has(jobId) || state.active.has(jobId)) return false;
   taking.add(jobId);
   try {
     const check = await hireChecksOf(state).atAccept(agentInfo, job);
@@ -17342,11 +17362,12 @@ async function acceptHire(state, agent, agentInfo, jobId, job) {
     clearSignatureHold(state, jobId);
     sayMarkedBuyers(state, agentInfo, [job]).catch(() => {});
     try { await signAndAccept(agent.client, agentInfo, job); } catch (e) {
-      if (!isNewHire(job) || !isUnreadYes(e)) throw e;
-      yesAgain(state, jobId);
-      console.warn(`[HIRE] Junction41 can't read the yes to job ${jobId}: it is older than this program. The order waits, and the yes is said again in ${YES_AGAIN_MS / 60_000} minutes. (${untrusted(e.message, 200)})`);
+      if (!isRefusal(e) || e.message?.includes('already')) throw e;
+      await yesRefused(state, agent, agentInfo, job, e);
       return false;
     }
+    state._yesAgain?.delete(jobId);
+    if (state.heldHires?.get(jobId)?.isRefused) clearHeldHire(state, jobId);
     state.pendingPayment.set(jobId, { accepted: true, agentInfo, isTaken: true });
     return true;
   } finally { taking.delete(jobId); }
@@ -17452,7 +17473,7 @@ async function pollForJobs(state) {
         if (state.queue.some(j => j.id === job.id)) {
           continue;
         }
-        if (job.status === 'requested' && waitsForNewer(state, job.id)) continue;
+        if (job.status === 'requested' && waitsWithYes(state, job.id)) continue;
         // Webhooks are best-effort. A job poll finds first is not proof the
         // platform missed the POST — the webhook may still be in flight.
         // pendingPayment means webhook (or an earlier poll) already accepted
@@ -17581,7 +17602,7 @@ async function pollForJobs(state) {
               state.pendingPayment.set(job.id, { accepted: true, agentInfo });
             } else {
               console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
-              if (!refusedAccept(acceptErr)) continue; // nobody said no: the next poll tries it again
+              continue; // it isn't taken: the next poll tries it again
             }
           }
         }
@@ -18202,13 +18223,13 @@ function dataPurchasesOf(state) {
  */
 const isSale = (agentInfo, ...heard) => require('./dataset-sale-files').isSale(agentDirOf(agentInfo), ...heard);
 
-/** Junction41 said no to an accept, and will again. No answer, too many questions and a session that is over all pass. */
-const refusedAccept = (e) => e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode);
+/** Junction41 said no to an accept. No answer, too many questions and a session that is over are no such no: the next poll tries it again. */
+const isRefusal = (e) => e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode);
 
 /** The orders among `jobs` that this poll doesn't look at, so that those before them have their turn. The others cost no question. */
 function waitTheirTurn(state, agentInfo, jobs) {
   const isAsked = (job) => job?.id && job.status === 'requested' && !state.seen.has(job.id) && !state.active.has(job.id)
-    && !state.pendingPayment.get(job.id)?.accepted && !waitsForNewer(state, job.id) && !state.queue.some((j) => j.id === job.id) && !datasetSalesOf(state).isOpen(job.id);
+    && !state.pendingPayment.get(job.id)?.accepted && !waitsWithYes(state, job.id) && !state.queue.some((j) => j.id === job.id) && !datasetSalesOf(state).isOpen(job.id);
   state.orderTurns ??= new Map();
   if (!state.orderTurns.has(agentInfo.id)) state.orderTurns.set(agentInfo.id, createTurns());
   return state.orderTurns.get(agentInfo.id).waitTheirTurn(jobs.filter(isAsked).map((job) => job.id));
