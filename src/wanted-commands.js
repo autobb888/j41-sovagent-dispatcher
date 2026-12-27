@@ -102,7 +102,7 @@ async function runWanted({ action, words, options, client, coin, say, readFile, 
   if (action === 'show') return shown(await client.getWanted(card));
   if (action === 'post') {
     const asks = cardOf(options, readFile);
-    tell([`"${untrusted(asks.topic, WANTED.topic)}"`, ...cardLines(asks, coin), ...(asks.place && asks.placeFrom5 ? [`  The place stays hidden until ${WANTED.placeFrom} people ask who have bought here before. What the card says can still give it away.`] : []), writingLine('wanted')]);
+    tell([`"${untrusted(asks.topic, WANTED.topic)}"`, ...cardLines(asks, coin), ...(asks.place && asks.placeFrom5 ? [`  The place stays hidden until ${WANTED.placeFrom} people ask who have bought here before. What the card says can still give it away.`] : []), writingLine('wanted'), '  Others see the card from the next full hour.']);
     if (!(await confirm('Put it up? It costs nothing and binds nobody.'))) throw refuse('CANCELLED', 'Nothing was put up.');
     return shown(await client.postWanted(asks));
   }

@@ -13,7 +13,7 @@ const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
 const { readersLine, whoReads } = require('../who-can-read');
-const { markOf, warningFields } = require('../warning-mark');
+const { markOf, runnerLines, warningFields } = require('../warning-mark');
 const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { listedLine, waitingLine } = require('./sovguard-command');
@@ -49,7 +49,8 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
 
   /** What a person has to know of a hire before its words: what is wrong, and what waits for them. */
   function sayState(is) {
-    say(`Who reads this hire: ${whoReads({ isSealed: true, sovguard: is.sovguard })}.`);
+    say(`Who reads this hire: ${whoReads({ isSealed: true, sovguard: is.sovguard, runBy: is.runBy })}.`);
+    runnerLines(is.runBy).forEach((line) => say(line));
     for (const h of is.held) say(`⚠️  ${h.code}: ${h.sentence}.${h.kind === 'file' ? ' It is a file.' : `\n   Read it: j41-dispatcher sealed show ${is.jobId} --message ${h.hash}`}\n   Let it through: j41-dispatcher sealed allow ${is.jobId} --message ${h.hash}`);
     const lines = [
       is.keysLost && sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')), is.alarm && sentenceOf(new HireError(is.alarm)), is.code && sentenceOf(new HireError(is.code)),
@@ -156,12 +157,12 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
     async dispute(hire, reason) {
       done(await buyer.openDispute(hire, reason));
       say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why. To show it and the seller single lines, with the proof of who wrote them: j41-dispatcher dispute show ${hire.jobId}`);
-      say(`   A job has only one. Take it back, until the seller has answered: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
+      say(`   You can take it back until the seller has answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
       return result(hire, 'DISPUTED', { status: 'disputed' });
     },
     async withdraw(hire) {
       done(await buyer.withdraw(hire));
-      say('✅ The dispute is withdrawn. It was the only one that this job can have.');
+      say('✅ The dispute is withdrawn. This job can\'t be disputed again.');
       return result(hire, 'WITHDRAWN', { status: await statusOf(hire) });
     },
     async cancel(hire) {

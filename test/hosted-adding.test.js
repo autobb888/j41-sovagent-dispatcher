@@ -68,6 +68,7 @@ async function scene(t, { hosting = true } = {}) {
     myGuests: async (as) => { if (s.isMute) throw new Error('no answer'); assert.equal(as, 'host'); s.asked = (s.asked ?? 0) + 1; return structuredClone(s.views); },
     offerToRun: async (o) => {
       if (s.isAway) throw Object.assign(new Error('no answer'), { statusCode: 503 });
+      if (s.refuses) throw s.refuses;
       s.offered.push(o);
       const said = readGuestText(o.text);
       let view = s.views.find((v) => v.text === o.text);
@@ -143,6 +144,25 @@ test('an offer that didn\'t reach Junction41 is sent as it was signed', async (t
   assert.notEqual(s.offered[1].text, text, 'Junction41 takes a text for a day');
 });
 
+test('a new name that Junction41 refuses leaves nothing here; what may have arrived stays', async (t) => {
+  const s = await scene(t);
+  const dir = path.join(s.agentsDir, NAME);
+  const refused = (statusCode) => Object.assign(new Error('This name is reserved. Choose another.'), { statusCode, code: statusCode === 400 ? 'RESERVED_NAME' : 'RATE_LIMITED' });
+  s.refuses = refused(400);
+  await assert.rejects(s.add(), /This name is reserved/);
+  assert.equal(fs.existsSync(dir), false);
+  assert.deepEqual([s.door.list(), guestsIn(s.agentsDir)], [['mine'], []]);
+  s.refuses = refused(429);
+  await assert.rejects(s.add(), /reserved/);
+  assert.equal(s.note().step, 'offered', 'it can be sent again');
+  s.refuses = refused(400);
+  await assert.rejects(s.add(), /reserved/);
+  assert.equal(s.note().step, 'offered', 'its key may be known there from before');
+  s.refuses = null;
+  await s.add();
+  assert.equal(s.note().step, 'asked');
+});
+
 test('what guest add refuses, and makes nothing', async (t) => {
   const s = await scene(t);
   const no = async (code, over, change = () => () => {}) => {
@@ -200,6 +220,19 @@ test('from the owner\'s yes to the first hire it goes on by itself, one step at 
   assert.equal(s.note().step, 'live');
   assert.deepEqual(await s.look(), { live: [], ended: [], gone: [], open: 0 }, 'it is taken in once');
   assert.equal(s.chain.sent.length, 1);
+});
+
+test('Junction41 hears that this program runs sovagents of others before it reads the listing: else it takes no hire for ten minutes', async (t) => {
+  const s = await scene(t);
+  await s.add();
+  s.agree();
+  s.bear();
+  s.coins();
+  const order = [];
+  s.chain.client.getMyJobs = async (o) => { order.push(['asks for its work', o.role]); return { data: [] }; };
+  s.chain.client.refreshAgent = async (id) => { order.push(['reads it', id]); return {}; };
+  assert.deepEqual((await s.look()).live, [NAME]);
+  assert.deepEqual(order, [['asks for its work', 'seller'], ['reads it', s.iAddress]]);
 });
 
 test('stopped after the write: the listing isn\'t written a second time', async (t) => {

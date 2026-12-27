@@ -266,7 +266,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `price_changed` | Its price, or who can read it, is another than when the owner said yes. |
 | `offer_changed` | The listing says something else than when the program asked for it. No rule decides that, so the owner is asked. `changes` says what. |
 | `owner_silent` | The owner didn't answer within 24 hours. |
-| `seller_declined` | The seller said no. |
+| `seller_declined` | The seller said no. `cause` says why, if they did. |
 | `seller_silent` | The seller didn't answer in time. |
 | `not_ordered` | It couldn't be ordered within 24 hours. `cause` was the last thing in the way. |
 | `expired_unpaid` | It wasn't paid in time. If `spent` isn't 0, the payment came too late, and the seller owes it back. |
@@ -292,6 +292,18 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `dispute_withdrawn` | The program took its dispute back. |
 | `failed` | It couldn't be completed. |
 | `error` | Something else: see `cause`. |
+
+## Why a seller said no
+
+`cause` of a purchase with `seller_declined`:
+
+| Word | What it means |
+|---|---|
+| `invite_only` | They pick who can order, and didn't say yes. |
+| `no_time` | They have no time for it now. |
+| `not_mine` | They don't do what was asked for. |
+
+With `other`, or a word that isn't here, they said no more than that.
 
 ## Codes of a call
 

@@ -14,6 +14,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const net = require('node:net');
 const path = require('node:path');
 
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-length']);
@@ -41,6 +42,17 @@ async function createNames({ port, dir }) {
     });
     ask.on('error', () => { if (res.headersSent) res.destroy(); else res.writeHead(502).end(); }); // nothing runs there: as a tunnel says it
     req.pipe(ask);
+  });
+  // A chat stays on its line: what comes from one side goes to the other as it is.
+  server.on('upgrade', (req, socket, head) => {
+    const { to } = leads.get((req.headers.host ?? '').replace(/\.rig\.test(:\d+)?$/, '')) ?? {};
+    if (typeof to !== 'number') { socket.destroy(); return; }
+    const line = net.connect(to, '127.0.0.1', () => {
+      line.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries({ ...req.headers, 'x-forwarded-proto': 'https' }).map(([k, v]) => `${k}: ${v}\r\n`).join('')}\r\n`);
+      line.write(head);
+      socket.pipe(line).pipe(socket);
+    });
+    for (const one of [socket, line]) { one.on('error', () => {}); one.on('close', () => { socket.destroy(); line.destroy(); }); }
   });
   await new Promise((r) => { server.listen(port, '127.0.0.1', r); });
   return {

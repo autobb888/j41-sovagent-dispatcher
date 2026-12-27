@@ -618,7 +618,7 @@ test('a clash only among services carried from chain is not refused; the summary
   assert.deepEqual(p.nameClashes, [['Old', 'old']]);
   const lines = publishSummaryLines(p, { agentId: 'agent-1' }).join('\n');
   assert.match(lines, /share a name: "Old", "old"/);
-  assert.match(lines, /\[refused: DUPLICATE_LISTING_NAME\]/);
+  assert.match(lines, /the other one stands there as refused \(DUPLICATE_LISTING_NAME\)/);
   assert.match(lines, /j41-dispatcher service-remove agent-1/);
 });
 

@@ -131,7 +131,7 @@ const AT_A_TERMINAL = [
   [['deactivate', 'agent-1'], 'nothing was changed. Without a terminal, pass --yes.', /Cancelled\./, 0],
   [['decrypt-keys'], 'the keys stay encrypted. Without a terminal, pass --yes.', /Cancelled\. Keys remain encrypted\./, 0],
   [['respond-dispute', JOB, '--agent', 'agent-1', '--action', 'refund', '--refund-percent', '10', '--message', 'sorry'], 'nothing was submitted. Without a terminal, pass --yes.', /Cancelled\. Nothing was submitted\./, 0],
-  [['post-bounty', 'agent-1', '--title', 'T', '--description', 'D', '--amount', '5'], 'nothing was posted. Without a terminal, pass --yes.', /Who reads it: Everybody can read this bounty, Junction41's server too\.[^]*Cancelled — no bounty posted\./, 0],
+  [['post-bounty', 'agent-1', '--title', 'T', '--description', 'D', '--amount', '5'], 'nothing was posted. Without a terminal, pass --yes.', /Who reads it: Everybody can read this bounty, Junction41's server too\.[^]*The winner is paid 5 VRSCTEST, and Junction41 gets 0\.25 VRSCTEST: 5\.25 VRSCTEST in all\.[^]*Cancelled — no bounty posted\./, 0],
   [['wallet', 'sweep', 'agent-1'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 1],
   [['wallet', 'sweep', '--all'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 0],
   [['wallet', 'send', 'agent-1', 'agent-2', '1'], 'nothing was sent. Without a terminal, pass --yes.', /Cancelled — nothing broadcast\./, 1],

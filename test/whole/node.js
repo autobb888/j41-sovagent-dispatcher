@@ -8,7 +8,8 @@
  * (secp256k1 over the node's own hashes, both forms of an identity signature).
  *
  * Not like the real one: no proof of work, no fees asked, no scripts run but P2PKH (an identity output is spent by whoever
- * says so), nothing shielded, no currencies but the native one, and `getinfo` says only what our programs read.
+ * says so, as long as the identity isn't revoked), nothing shielded, no currencies but the native one, and `getinfo` says only what our
+ * programs read. So who may revoke and recover an identity isn't checked here: `revoke` and `recover` are its owner's, by their name.
  */
 const crypto = require('node:crypto');
 const http = require('node:http');
@@ -23,6 +24,7 @@ const PLATFORM = 'agentplatform';
 const COIN = 1e8;
 const MINUTE = 60_000;
 const EVAL_IDENTITY_PRIMARY = 14;
+const REVOKED = 0x8000;
 const DATA_DESCRIPTOR = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
 
 // ── signatures ──────────────────────────────────────────────────────────────
@@ -67,7 +69,7 @@ function partsOf(b) {
 }
 function identityAccepts(identity, hash, signature) {
   const p = partsOf(Buffer.from(signature, 'base64'));
-  if (!p) return false;
+  if (!p || Number(identity.flags) & REVOKED) return false;
   const signers = p.sigs.map((s) => signerOf(identityHash(p.version, identity.identityaddress, p.height, hash), s));
   return signers.every((s) => s !== null && identity.primaryaddresses.includes(s)) && new Set(signers).size >= identity.minimumsignatures;
 }
@@ -125,7 +127,11 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
       const tx = txs.get(txid);
       Object.assign(tx, { height, time });
       for (const { n } of tx.vout) { const c = coins.get(outpoint(txid, n)); if (c) c.height = height; }
-      for (const id of tx.identities) history.set(id.identity.identityaddress, [...(history.get(id.identity.identityaddress) ?? []), { ...id, height, txid, blockhash: block.hash }]);
+      for (const id of tx.identities) {
+        const { identityaddress, name, parent } = id.identity;
+        names.set(fullName(name, parent).toLowerCase(), identityaddress);
+        history.set(identityaddress, [...(history.get(identityaddress) ?? []), { ...id, height, txid, blockhash: block.hash }]);
+      }
     }
     waiting.clear();
     return block;
@@ -167,7 +173,8 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
         const from = outpoint(Buffer.from(input.hash).reverse().toString('hex'), input.index);
         const c = coins.get(from);
         if (!c || spent.has(from)) throw new RpcError(-25, spent.has(from) && !waiting.has(spent.get(from).txid) ? 'bad-txns-inputs-spent' : '16: bad-txns-inputs-missingorspent');
-        if (c.address.startsWith('R') && !isSigned(tx, i, c)) throw new RpcError(-26, '16: mandatory-script-verify-flag-failed (Script evaluated without error but finished with a false/empty top stack element)');
+        const isTaken = !c.address.startsWith('R') && Boolean(Number(history.get(c.address)?.at(-1).identity.flags) & REVOKED);
+        if (isTaken || (c.address.startsWith('R') && !isSigned(tx, i, c))) throw new RpcError(-26, '16: mandatory-script-verify-flag-failed (Script evaluated without error but finished with a false/empty top stack element)');
         sum += c.satoshis;
         vin.push({ txid: from.slice(0, 64), vout: input.index, address: c.address, addresses: [c.address], value: c.satoshis / COIN, valueSat: c.satoshis, sequence: input.sequence });
       }
@@ -204,9 +211,10 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
 
   // ── identities ──
   const fullName = (name, parent) => (parent === CHAIN_ID ? name : `${name}.${PLATFORM}`);
+  const spelled = (who) => String(who).replace(/@$/, '').replace(/\.vrsctest$/i, '').toLowerCase();
   function find(who) {
     const text = String(who ?? '');
-    const iAddress = names.get(text.replace(/@$/, '').replace(/\.vrsctest$/i, '').toLowerCase()) ?? (history.has(text) ? text : null);
+    const iAddress = names.get(spelled(text)) ?? (history.has(text) ? text : null);
     if (!iAddress) throw new RpcError(-5, 'Identity not found');
     return iAddress;
   }
@@ -219,7 +227,7 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
     const { name, parent } = state.identity;
     return {
       friendlyname: `${fullName(name, parent)}.VRSCTEST@`, fullyqualifiedname: `${fullName(name, parent)}.VRSCTEST@`,
-      identity: { ...state.identity, contentmultimap }, status: Number(state.identity.flags) & 0x8000 ? 'revoked' : 'active',
+      identity: { ...state.identity, contentmultimap }, status: Number(state.identity.flags) & REVOKED ? 'revoked' : 'active',
       canspendfor: wallet.has(iAddress), cansignfor: wallet.has(iAddress), blockheight: state.height, txid: state.txid, vout: state.vout,
     };
   }
@@ -227,17 +235,28 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
    * A new identity with one key. Its first transaction is a block of its own.
    * @returns {{identity: string, iAddress: string, address: string, wif: string}}
    */
-  node.addIdentity = (name, { contentmultimap = {}, key = newKey(), root = false, isOurs = false } = {}) => {
+  node.addIdentity = (name, { contentmultimap = {}, key = newKey(), root = false, isOurs = false, flags = 0 } = {}) => {
     const parent = root ? CHAIN_ID : prim.toIAddress(`${PLATFORM}.VRSCTEST@`, 'VRSCTEST');
-    const at = { version: 3, flags: 0, minimumsignatures: 1, primaryaddresses: [key.address], parent, name, contentmap: {}, contentmultimap, systemid: CHAIN_ID, timelock: 0 };
-    const iAddress = prim.Identity.fromJson({ ...at, revocationauthority: parent, recoveryauthority: parent }).getIdentityAddress();
-    const script = prim.IdentityScript.fromIdentity(prim.Identity.fromJson({ ...at, revocationauthority: iAddress, recoveryauthority: iAddress })).toBuffer();
-    names.set(fullName(name, parent).toLowerCase(), iAddress);
-    mint([{ script, value: 0 }]);
+    const { iAddress } = bear({ name, parent, primaryaddresses: [key.address], contentmultimap, flags });
     addBlock(seconds());
     if (isOurs) { wallet.set(iAddress, key.wif); wallet.set(key.address, key.wif); }
     return { identity: `${fullName(name, parent)}@`, iAddress, ...key };
   };
+  const write = (identity) => mint([{ script: prim.IdentityScript.fromIdentity(prim.Identity.fromJson(identity)).toBuffer(), value: 0 }]);
+  /** The first transaction of an identity, for the next block. Nobody else named: it revokes and recovers itself. */
+  function bear({ name, parent, primaryaddresses, contentmultimap = {}, revocationauthority, recoveryauthority, flags = 0 }) {
+    const at = { version: 3, flags, minimumsignatures: 1, primaryaddresses, parent, name, contentmap: {}, contentmultimap, systemid: CHAIN_ID, timelock: 0 };
+    const iAddress = prim.Identity.fromJson({ ...at, revocationauthority: parent, recoveryauthority: parent }).getIdentityAddress();
+    return { iAddress, txid: write({ ...at, revocationauthority: revocationauthority ?? iAddress, recoveryauthority: recoveryauthority ?? iAddress }) };
+  }
+  /** As the wallet of `by` sends it, who has to be named for it on the chain: for the next block. Both empty the content map, and recovering keeps both authorities. */
+  const taken = (what, change) => (who, by, ...more) => {
+    const { identity } = stateOf(find(who));
+    if (identity[`${what}authority`] !== by.iAddress) throw new Error(`${by.identity} isn't the ${what} authority of ${who}`);
+    return write({ ...identity, contentmultimap: {}, ...change(...more) });
+  };
+  node.revoke = taken('revocation', () => ({ flags: REVOKED }));
+  node.recover = taken('recovery', (address) => ({ flags: 0, primaryaddresses: [address], minimumsignatures: 1 }));
 
   const signWith = (who) => {
     const address = String(who).startsWith('R') ? who : find(who);
@@ -302,7 +321,14 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
       return { received, balance: methods.getaddressutxos(q).reduce((s, c) => s + c.satoshis, 0) };
     },
     validateaddress: (a) => ({ isvalid: /^[Ri][1-9A-HJ-NP-Za-km-z]{33}$/.test(a), address: a, ismine: wallet.has(a) }),
-    getidentity: (who, height = 0) => { const id = find(who); return answerFor(id, stateOf(id, height > 0 ? height : Infinity)); },
+    // -1: with what waits for a block. The real one's height of such a state wasn't looked up; here it is 0.
+    getidentity: (who, height = 0) => {
+      const isIt = ({ identityaddress, name, parent }) => who === identityaddress || spelled(who) === fullName(name, parent).toLowerCase();
+      const soon = height === -1 && [...waiting].flatMap((txid) => txs.get(txid).identities.map((id) => ({ ...id, txid, height: 0 }))).findLast(({ identity }) => isIt(identity));
+      if (soon) return answerFor(soon.identity.identityaddress, soon);
+      const id = find(who);
+      return answerFor(id, stateOf(id, height > 0 ? height : Infinity));
+    },
     getidentitycontent: (who, from = 0, to = 0) => {
       const id = find(who);
       const states = history.get(id).filter((e) => e.height >= from && (to <= 0 || e.height <= to));
@@ -315,14 +341,15 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
       const { identity, ...rest } = answerFor(id, stateOf(id));
       return { ...rest, history: history.get(id).filter((e) => e.height >= from && (to <= 0 || e.height <= to)).map((e) => ({ identity: e.identity, blockhash: e.blockhash, height: e.height, output: { txid: e.txid, voutnum: e.vout } })) };
     },
-    verifymessage: (who, signature, message) => {
+    // With the keys at the signature's block, or today's with `checklatest`. Of a revoked identity nothing holds (tried on 1.3.0).
+    verifymessage: (who, signature, message, checklatest = false) => {
       const b = Buffer.from(String(signature), 'base64');
       if (String(who).startsWith('R')) {
         if (b.length !== 65) throw new RpcError(-5, 'Malformed base64 encoding');
         return signerOf(sha256(PREFIX, messageHash(message)), b) === who;
       }
-      const { identity } = stateOf(find(who));
       if (b.length === 0) throw new RpcError(-8, 'Invalid signature');
+      const { identity } = stateOf(find(who), checklatest ? Infinity : partsOf(b)?.height);
       return identityAccepts(identity, messageHash(message), signature);
     },
     // With the keys that the identity had at the signature's block, as a real node does without `checklatest`.
@@ -344,6 +371,23 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
     },
   };
 
+  // ── a new name, as Junction41 registers one ──
+  const paysOf = (amount, address) => mint([{ script: utxolib.address.toOutputScript(address, NET), value: Math.round(amount * COIN) }]);
+  Object.assign(methods, {
+    registernamecommitment: (name, address, referral = '', parent = CHAIN_ID) => {
+      const txid = paysOf(0.0001, address);
+      return { txid, namereservation: { version: 1, name, parent, salt: crypto.randomBytes(32).toString('hex'), referral, nameid: '' } };
+    },
+    registeridentity: ({ txid, namereservation, identity }) => {
+      const tx = txs.get(txid);
+      if (!tx || tx.height === null) throw new RpcError(-5, 'Invalid or unconfirmed commitment transaction id');
+      if (namereservation.name !== identity.name) throw new RpcError(-8, 'Mismatched name in reservation and identity');
+      if (names.has(fullName(identity.name, namereservation.parent).toLowerCase())) throw new RpcError(-8, 'Identity already exists');
+      return bear({ ...identity, parent: namereservation.parent }).txid;
+    },
+    sendtoaddress: (address, amount) => paysOf(amount, address),
+  });
+
   // ── what a run does with it ──
   /** The next block, or more of them, with everything that waits in the first. */
   node.mine = (n = 1, time = seconds()) => { for (let i = 0; i < n; i++) addBlock(time); return tip(); };
@@ -358,7 +402,7 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
   node.identity = (who) => stateOf(find(who)).identity;
 
   for (let h = 0; h <= startHeight; h++) addBlock(seconds() - (startHeight - h) * 60);
-  node.platform = node.addIdentity(PLATFORM, { root: true, isOurs: true });
+  node.platform = node.addIdentity(PLATFORM, { root: true, isOurs: true, flags: 1 }); // a currency of its own: so it can have names under it
 
   const auth = { user: 'rig', password: crypto.randomBytes(12).toString('hex') };
   const wanted = `Basic ${Buffer.from(`${auth.user}:${auth.password}`).toString('base64')}`;

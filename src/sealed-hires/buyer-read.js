@@ -178,7 +178,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     const until = reviewUntil(job);
     const open = isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null;
     return {
-      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, accepted: isAnswered,
+      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
       delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: !isAnswered ? null
         : open ? open

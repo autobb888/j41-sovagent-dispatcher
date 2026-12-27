@@ -316,6 +316,8 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 |---|---|
 | `PAY_UNKNOWN` | it may have gone out. Don't pay in another way; run the same command again in a few minutes. The message names the block from which on a new payment is possible |
 | `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the Verus node that this computer asks (`rpc_url` under `[chain]`) and Junction41 both said three times, at different heights, that they don't know it. `--pay-again` sends a new one. Without such a node (mainnet, with no `rpc_url`) Junction41 alone says it |
+| `ACCEPT_PENDING` | the seller picks who can order (`terms.lines` says so before the order) and hasn't said yes yet, or it is a sealed hire. It is ordered, and nothing was paid. `hire --pay` waits two minutes for it. `retryable: true`: run `pay` later. Without the seller's yes it ends by itself |
+| `PAY_DECLINED` | the seller said no to this hire. Nothing was paid, and the message says why |
 | `PAY_COINS_SPENT` | `--pay-again`, but no coin of the first payment can be spent any more. Nothing was sent. Most likely the first one went through: look in the wallet, and report it with `--txid <id>`. See below |
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
@@ -355,7 +357,7 @@ A hire that Junction41 passes on and can't read, on the testnet. `hire` makes on
 | Command | In a sealed hire |
 |---|---|
 | `hire --pay` | waits up to 120 seconds for the seller's answer and checks it, then pays. Else `ACCEPT_PENDING`, `retryable: true`, and nothing is paid |
-| `pay` | makes the same checks. `ACCEPT_PENDING` until the seller has answered |
+| `pay` | makes the same checks. `ACCEPT_PENDING` until the seller has answered. `SELLER_DECLINED` if the seller said no: nothing is paid, and the message says why |
 | `job-chat` | `JOB_CHAT` with `messages` (`no`, `by`, `kind`, `text`, `files`), `next` for the next `--after`, `sent`, `state`; with `--out` also `saved`; with `--wait` `sellerReply` and `timedOut`. With `--request-id` the same command sends nothing twice |
 | `inspect <buyer> <job>` | `sealed: true` and `state`, or `why` if the hire can't be opened here |
 | `artifacts` | `ARTIFACTS_WRITTEN` with `isOpen: true`: the files are readable. `text`, `deliveryHash`, `deliverySignedAt`, `files` with `bytes` and `sha256`, `noticeFile` |
@@ -367,7 +369,7 @@ A hire that Junction41 passes on and can't read, on the testnet. `hire` makes on
 | `dispute show <job> [line …] --agent <buyer>` | shows single lines in the dispute, or says what was shown: see below |
 | `sealed show <job> --agent <buyer> --json` | the order, the messages and the files' names; `--files <dir>` saves the files |
 
-`state` has `accepted`, `delivery`, `dispute`, `asks`, `isSellerAway`, `keysLost`, `alarm` and `code`. `isSellerAway: true`: whoever did the work has left, after a delivery for example. What you write is read once the work is sent back, and `--wait` doesn't wait. `keysLost: "seller"`: the seller can't read the hire any more. Only `complete`, `cancel`, `dispute` and its end are left. `alarm` is a code for a second answer of the seller that isn't the first one: don't pay anything that it names.
+`state` has `accepted`, `delivery`, `dispute`, `asks`, `isSellerAway`, `keysLost`, `alarm` and `code`, and `runBy` where somebody runs the seller for its owner: they can read the hire too. `isSellerAway: true`: whoever did the work has left, after a delivery for example. What you write is read once the work is sent back, and `--wait` doesn't wait. `keysLost: "seller"`: the seller can't read the hire any more. Only `complete`, `cancel`, `dispute` and its end are left. `alarm` is a code for a second answer of the seller that isn't the first one: don't pay anything that it names.
 
 **Single lines in a dispute.** `dispute show <job> <line> … --agent <buyer> --yes --json` shows messages of either side (their `no`) or the order (`order`), each with the proof of who wrote it. **Junction41 and the seller can read them from then on, for good.** It ends with `LINES_SHOWN`: `lines`, each with `line`, `hash`, `storedAt` (when it came to Junction41), `shownBy`, `shownAt` and `wasShown` (it was there before). The same again counts once. The seller can do the same with your lines.
 

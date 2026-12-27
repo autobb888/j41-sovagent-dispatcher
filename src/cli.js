@@ -42,6 +42,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, isPaidDue, budgetMessage } = require('./extension-grant.js');
+const { clearStranger, HIRE_DECLINE_REASONS, holdStranger, isAnythingPaid, NOT_INVITED, sayNo } = require('./not-invited.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
@@ -3311,6 +3312,32 @@ async function acceptJobPriceLines({ job, client, agentInfo } = {}) {
 }
 
 program
+  .command('decline <agent-id> <job-id>')
+  .description('Say no to a hire that nobody has paid, whether you took it or not. It ends, the buyer reads why, and it counts against nobody. Once it is paid, the way out is a refund')
+  .option('--reason <word>', 'invite_only: you pick who can order. no_time. not_mine: you don\'t do this. other', 'other')
+  .option('--note <text>', 'A sentence for the buyer, at most 200 characters. A sealed hire takes none, because Junction41 could read it')
+  .action(async (agentId, jobId, options) => {
+    const no = (code, message) => { console.error(`❌ ${code}: ${message}`); process.exit(1); };
+    if (!HIRE_DECLINE_REASONS.includes(options.reason)) no('BAD_REASON', `--reason is one of ${HIRE_DECLINE_REASONS.join(', ')}. Nothing has changed.`);
+    if (options.note !== undefined && [...options.note].length > 200) no('NOTE_TOO_LONG', '--note has at most 200 characters. Nothing has changed.');
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+    const keys = loadAgentKeys(agentId);
+    if (!keys?.identity || !keys.key) no('AGENT_NOT_FOUND', `${agentId} isn't here, or it isn't registered.`);
+    const agent = sessionOf(keys);
+    try {
+      await agent.authenticate();
+      const job = await agent.client.getJob(jobId);
+      if (job.sealed && options.note) no('SEALED_HIRE', 'A sealed hire takes no --note: Junction41 could read it. Say it without one. Nothing has changed.');
+      const after = await sayNo(agent.client, job, options);
+      console.log(`✅ ${jobId} is declined. The buyer reads: ${untrusted(after.declined?.message ?? options.reason, 300)}`);
+      if (isSealedSale(job) && isAnythingPaid(job)) console.log('   It was paid already, so you owe that back: j41-dispatcher refunds list');
+    } catch (e) {
+      no(untrusted(e.code ?? 'DECLINE_FAILED', 60), untrusted(e.message, 500));
+    }
+  });
+
+program
   .command('accept-job <agent-id> <job-id>')
   .description('One-shot accept a stacked hire without changing sales-mode or preferAllowlist')
   .action(async (agentId, jobId) => {
@@ -3552,6 +3579,13 @@ function buyerAction(code, run) {
   };
 }
 
+/** The words of an answer for a person. Where Junction41 didn't take a sealed order they end in its bare code: its sentence comes before that. */
+function whyNotTaken({ code, why, message }) {
+  if (code !== 'HIRE_ORDER_NOT_TAKEN' || !why || !message.endsWith(` (${why}).`)) return message;
+  const { sentenceOfCode, codeInWords } = require('./junction41-rules');
+  return sentenceOfCode(why) ? `${message.slice(0, -` (${why}).`.length)}. ${codeInWords(why)}.` : message;
+}
+
 /** The end of a command that is a run of src/buy: its answer under --json, else its words, unless they were said on the way. */
 function endOfRun(options, answer, asLine = (message) => quoted('❌', message)) { // it may have words of the other side in it
   if (answer.code === 'CANCELLED') {
@@ -3559,7 +3593,7 @@ function endOfRun(options, answer, asLine = (message) => quoted('❌', message))
     process.exit(0);
   }
   if (options.json) emitBuyerJson(answer);
-  else if (!answer.ok) console.error(asLine(answer.message));
+  else if (!answer.ok) console.error(asLine(whyNotTaken(answer)));
   if (!answer.ok) {
     process.exitCode = 1;
     process.exit(1);
@@ -4974,7 +5008,7 @@ const disputeCommand = program
     const isChecked = Boolean(saleKey) && !saleCheck;
     if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
     else if (isChecked) say(`   Junction41 is checking the ${bought} now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
-    say(`   A job has only one. Take it back, until the seller has answered: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
+    say(`   You can take it back until the seller has answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
@@ -5048,7 +5082,7 @@ program
 
 program
   .command('dispute-withdraw <buyer-agent-id> <job-id>')
-  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. A job has only one, so it can\'t be disputed again.')
+  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. After that the job can\'t be disputed again.')
   .option('--without-keys', WITHOUT_KEYS)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
@@ -6013,8 +6047,8 @@ program
         return;
       }
       if (sealed && !sealed.hire) console.log(`  ${sealed.why.message}`);
-      if (!state) console.log(`  Who reads it: ${snap.readers.join('. ')}.`); // else said above, by the hire's own signed line
-      for (const line of runnerLines(snap.runBy)) console.log(`  ${line}`);
+      // Of a sealed hire that opens here both are said above, by its own signed line.
+      if (!state) for (const line of [`Who reads it: ${snap.readers.join('. ')}.`, ...runnerLines(snap.runBy)]) console.log(`  ${line}`);
       console.log(`  status: ${untrusted(snap.status, 60)}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
       if (snap.disputeFrom !== undefined && !state) console.log(`  ${promisedLine(snap.disputeFrom, { complain: complainWith(agentId, snap.jobId) })}`);
@@ -16714,7 +16748,7 @@ async function joinOne(state, id) {
   state.agents.push(agentInfo);
   returnAgentToPool(state, agentInfo);
   try { await state.hearFrom?.(agentInfo); } catch (e) { await leaveGuest(state, id); throw e; } // else it would be there without its messages, and never join again
-  sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
+  sealedHiresOf(state).announce(agentInfo, { isListingNew: true }).catch((e) => console.error(`[SealedKeys] ${e.message}`));
   return agentInfo;
 }
 /** The owner of a guest hears of each hire that couldn't be done here (hosting/broken-hires.js). */
@@ -16961,7 +16995,10 @@ async function sealedHireRules(state, agentInfo, job) {
     chainStatus: status, allowlist: [...allowlist, ...names], preferAllowlist: agentCfg.preferAllowlist === true, buyerVerusId: job.buyerVerusId,
     names: buyerNamesFromJob(job), resolved: [], hasAllowlistedSibling: false,
   });
-  if (action !== 'accept') return no('HIRE_NOT_INVITED', `This sovagent doesn't take this buyer's hires now (${reason}).`);
+  if (action !== 'accept') {
+    if (status === 'invite') await holdStranger({ state, agentInfo, job, client, isKept: true });
+    return no(NOT_INVITED, `This sovagent doesn't take this buyer's hires now (${reason}).`);
+  }
   let gate = require('./listing-price').acceptPriceGate({ job, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
   if (!gate.ok) gate = await recheckGateWithListing({ gate, job, client, agentInfo, state });
   return gate.ok ? null : no(gate.code, gate.message);
@@ -17246,19 +17283,21 @@ async function pollForJobs(state) {
                 hasAllowlistedSibling: hasAllowlistedRequestedSibling(jobs, job.id, [...allowlist, ...resolved]),
               });
               if (decision.action !== 'accept') {
+                if (chainStatus === 'invite') await holdStranger({ state, agentInfo, job: fullJob, client: agent.client });
                 if (decision.reason === 'empty allowlist') {
                   const emptyKey = `empty:${agentInfo.id}`;
                   if (!state._inviteHeld.has(emptyKey)) {
                     state._inviteHeld.add(emptyKey);
                     console.log(`[INVITE] ${agentInfo.id} is invite-only with an empty allowlist — accepting nobody`);
                   }
-                } else if (!state._inviteHeld.has(job.id)) {
+                } else if (chainStatus !== 'invite' && !state._inviteHeld.has(job.id)) {
                   state._inviteHeld.add(job.id);
                   const verb = decision.action === 'defer' ? 'deferring' : 'holding';
                   console.log(`[INVITE] ${verb} job ${String(job.id).substring(0, 8)} for ${agentInfo.id} (${decision.reason})`);
                 }
                 continue;
               }
+              clearStranger(state, job.id);
               // D2: one fail-closed price gate for every auto-accept path.
               {
                 const { acceptPriceGate } = require('./listing-price');
@@ -18443,19 +18482,21 @@ async function handleWebhookEvent(state, agentId, payload) {
             hasAllowlistedSibling: prefer,
           });
           if (decision.action !== 'accept') {
+            if (chainStatus === 'invite') await holdStranger({ state, agentInfo, job: fullJob, client: agent.client });
             if (decision.reason === 'empty allowlist') {
               const emptyKey = `empty:${agentInfo.id}`;
               if (!state._inviteHeld.has(emptyKey)) {
                 state._inviteHeld.add(emptyKey);
                 console.log(`[INVITE] ${agentInfo.id} is invite-only with an empty allowlist — accepting nobody`);
               }
-            } else if (!state._inviteHeld.has(jobId)) {
+            } else if (chainStatus !== 'invite' && !state._inviteHeld.has(jobId)) {
               state._inviteHeld.add(jobId);
               const verb = decision.action === 'defer' ? 'deferring' : 'holding';
               console.log(`[INVITE] ${verb} job ${String(jobId).substring(0, 8)} for ${agentInfo.id} (${decision.reason})`);
             }
             return;
           }
+          clearStranger(state, jobId);
           // D2: the webhook path had no price check at all. Same gate as the poll path.
           {
             const { acceptPriceGate } = require('./listing-price');
@@ -18622,6 +18663,13 @@ async function handleWebhookEvent(state, agentId, payload) {
         console.log(`[Sale] ${jobId}: ${how}. Nothing to do.`);
         return;
       }
+      if (data?.reason && data.cancelledBy === agentInfo.iAddress && !state.active.has(jobId)) {
+        // Our own no, from here or from the website, to a hire that nobody has paid: nothing was begun for it.
+        if (state.pendingPayment.get(jobId)?.agentInfo?.id === agentInfo.id) state.pendingPayment.delete(jobId);
+        if (state.heldHires?.get(jobId)?.agentId === agentInfo.id) clearHeldHire(state, jobId);
+        console.log(`[Webhook] ${agentInfo.id}: ${jobId} was declined. Nothing to do.`);
+        return;
+      }
       const cancelledJob = await closeOwnedModelSession(state, agentInfo, jobId, ['cancelled']);
       // T3 — bind lives here, not as a handleWebhookEvent preamble: job.requested
       // / job.started have no local job yet. A captured secret for agent-2 must
@@ -18632,8 +18680,11 @@ async function handleWebhookEvent(state, agentId, payload) {
       const ownsQueued = !!(queuedJob && queuedJob.assignedAgent?.id === agentInfo.id);
       if (!ownsActive && !ownsQueued) {
         if (cancelledJob && cancelledJob.buyerVerusId === agentInfo.iAddress && cancelledJob.sellerVerusId !== agentInfo.iAddress) {
-          const how = data?.reason === 'unpaid' ? `order ${jobId} ended, because it wasn't paid in full in time` : `the seller declined order ${jobId}${data?.reason ? ` (${untrusted(data.reason, 60)})` : ''}`;
-          console.log(`[Webhook] ${agentInfo.id}: ${how}. Whatever you paid for it is owed back to you.`);
+          const { message } = cancelledJob.declined ?? {};
+          const how = data?.reason === 'unpaid' ? `order ${jobId} ended, because it wasn't paid in full in time.`
+            : data?.cancelledBy === agentInfo.iAddress ? `you cancelled order ${jobId}.`
+              : `the seller declined order ${jobId}${message ? `. ${untrusted(message, 300)}` : `${data?.reason ? ` (${untrusted(data.reason, 60)})` : ''}.`}`;
+          console.log(`[Webhook] ${agentInfo.id}: ${how} Whatever you paid for it is owed back to you.`);
           return;
         }
         if (isSealedSale(cancelledJob)) {
@@ -22603,6 +22654,8 @@ program
       console.log(`    Title:  ${untrusted(options.title, 80)}`);
       console.log(`    Amount: ${options.amount} ${options.currency}`);
       console.log(`    Winners: up to ${options.maxClaimants}`);
+      const cost = require('./bounty-award.js').costLine({ amount: options.amount, currency: options.currency, winners: parseInt(options.maxClaimants) || 1 });
+      if (cost) console.log(`  ${cost}`);
       requireInteractiveConfirm('post-bounty');
       if (!(await askYes('\n  Post this bounty? (y/N) ', { undone: 'nothing was posted' }))) {
         console.log('  Cancelled — no bounty posted.');
@@ -22737,7 +22790,7 @@ program
       const params = { limit: 30 };
       if (options.role) params.role = options.role;
       const result = await agent.client.getMyBounties(params);
-      const { applicantLines, posterLines, withWarnings } = require('./bounty-apply');
+      const { applicantsText, posterLines, withWarnings } = require('./bounty-apply');
       const bounties = await withWarnings(result.data || result || [], accountWarnings());
 
       if (options.json) {
@@ -22751,9 +22804,9 @@ program
       }
 
       for (const b of bounties) {
-        const apps = b.applications?.length || 0;
-        console.log(`  ${untrusted(b.title || b.id, 200).padEnd(30)} ${untrusted(`${b.amount} ${b.currency || NATIVE_COIN}  (${b.status}`, 120)}, ${apps} applicants)`);
-        for (const line of [...posterLines(b), ...applicantLines(b)]) console.log(`  ${line}`);
+        const state = [untrusted(b.status, 30), applicantsText(b)].filter(Boolean).join(', ');
+        console.log(`  ${untrusted(b.title || b.id, 200).padEnd(30)} ${untrusted(`${b.amount} ${b.currency || NATIVE_COIN}`, 80)}  (${state})`);
+        for (const line of posterLines(b)) console.log(`  ${line}`);
       }
       console.log(`\nTotal: ${bounties.length}`);
     } catch (e) {

@@ -44,8 +44,11 @@ test('one whose owner said yes begins without a restart, and one that was taken 
   assert.deepEqual(r.state.agents.map((a) => a.id), ['agent-1', 'agent-3']);
   const write = (id, more) => { const file = noteOf(r.home, id); fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), ...more })); };
   write('agent-2', { step: 'live' });
+  const announced = [];
+  r.state.sealedHires.announce = async (a, o) => { announced.push([a?.id, o]); };
   await r.state.guests.look(true);
   assert.deepEqual([r.state.agents.map((a) => a.id), r.state.available.map((a) => a.id)], [['agent-1', 'agent-3', 'agent-2'], ['agent-1', 'agent-3', 'agent-2']]);
+  assert.deepEqual(announced, [['agent-2', { isListingNew: true }]], 'its listing is there a block later, and is looked for');
   assert.equal(r.sdk.byAgent('activate').get('agent-2'), 1);
   assert.deepEqual(r.sdk.calls('activate').at(-1).args, [{ onChain: false }]);
   assert.ok(r.state.capabilities.has('agent-2'));

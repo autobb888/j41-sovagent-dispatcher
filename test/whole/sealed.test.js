@@ -312,7 +312,7 @@ async function looksForWords(is) {
     const control = words.of('a readable hire');
     // An order that Junction41 can read, as the website makes it, and a word in an address.
     const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js');
-    const agent = new J41Agent({ apiUrl: rig.j41.url, wif: buyer.wif, identityName: buyer.identity, iAddress: buyer.iAddress });
+    const agent = new J41Agent({ apiUrl: rig.j41.url, reads: ['hire-1'], wif: buyer.wif, identityName: buyer.identity, iAddress: buyer.iAddress });
     const real = Date.now;
     Date.now = rig.now; // the hire's time has passed, and the SDK writes the time into what it signs
     try {

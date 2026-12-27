@@ -476,9 +476,9 @@ const LISTING_TABLE_HEADER = `  ${'KIND'.padEnd(8)} ${'HIRE'.padEnd(6)} ${'NEXT'
 
 /**
  * One row of the `listings` text table. A row that cannot be hired never shows NEXT `hire`,
- * and says why at the end of the line: the same `refuseCode` the --json output carries.
+ * and says why at the end of the line: Junction41's sentence for the `refuseCode` that the --json output carries, and the code.
  */
-const { REFUSE_CODE_TEXT } = require('./listing-names');
+const { codeInWords } = require('./junction41-rules');
 
 /** `  packs from 5 VRSCTEST, sold on https://shop.example`, or nothing for a listing without. */
 function packsOf({ packs = [], soldOn = [] }) {
@@ -491,9 +491,8 @@ function listingTableLine(r) {
   const name = [printable(r.qualifiedName, 80), markOf(r.warning)].filter(Boolean).map((x) => `  ${x}`).join('');
   const next = !r.hireable && r.next === 'hire' ? 'refused' : (r.next || '');
   const code = !r.hireable && r.refuseCode ? String(r.refuseCode).replace(/[^A-Za-z0-9_-]/g, '?').slice(0, 60) : '';
-  // A code that needs words says them too (backend change B: the duplicate-name mark).
-  const words = code && Object.prototype.hasOwnProperty.call(REFUSE_CODE_TEXT, code) ? `, ${REFUSE_CODE_TEXT[code]}` : '';
-  const why = code ? `  [refused: ${code}${words}]` : '';
+  const how = code === 'SOLD_BY_DATASET' ? ': listings --kind data, then hire --dataset <id>' : ''; // Junction41's sentence can't name this program's commands
+  const why = code ? `  [refused: ${codeInWords(code)}${how}]` : '';
   const sealed = r.hireable && r.takesSealedHires ? '  sealed' : '';
   return `  ${printable(r.kind, 20).padEnd(8)} ${String(r.hireable ? 'yes' : 'no').padEnd(6)} ${printable(next, 20).padEnd(8)} ${printable(r.seller, 60).padEnd(38)} ${printable(r.serviceId || '—', 60).padEnd(38)} ${printable(r.serviceType || '—', 40).padEnd(12)} ${price}${name}${why}${sealed}${packsOf(r)}`;
 }

@@ -14,8 +14,10 @@ const { createBook } = require('../door/book');
 const { feeOn, fixed, satsOf } = require('../door/money');
 const { idOf: reviewIdOf } = require('../door/reviews');
 const { createRuleSpend } = require('../harness-buylist');
+const { guestIn } = require('../hosting/guest');
 const { doorTime } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
+const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { complainWith } = require('../promised-work');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
@@ -156,6 +158,7 @@ function packs({ dir, now }) {
 }
 
 function heldHires(list) {
+  const picking = (h) => { const { text, yes } = choiceOf(h); return { text, do: yes }; };
   const payment = (h) => ({
     text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
     do: h.isData ? `j41-dispatcher ctl held-refund --job ${h.jobId}` : `j41-dispatcher ctl held-start --job ${h.jobId}`,
@@ -166,25 +169,29 @@ function heldHires(list) {
       text: `This hire is held back${h.paid ? ', and it is paid' : ''}: ${said(h.reason ?? h.code, 300)}.`,
       do: h.sealed ? `j41-dispatcher sealed show ${h.jobId} --agent ${h.agentId}` : h.refundKey ? `j41-dispatcher refunds approve ${h.refundKey}` : `j41-dispatcher ctl held-dismiss --job ${h.jobId}`,
       ...(isPaymentHold(h) && payment(h)),
+      ...(h.code === NOT_INVITED && picking(h)),
     })),
   };
 }
 
-/** What a dispute asks of this sovagent's owner: see running.js for `is`. */
-function ofDispute({ is, jobId, agentId, isSealed }) {
+/** What a dispute asks of whoever runs this sovagent: see running.js for `is`. `isGuest`: they run it for somebody else, who alone can give money back (hosting/commands.js). */
+function ofDispute({ is, jobId, agentId, isSealed }, isGuest) {
   if (is === 'late') {
     return {
-      text: 'The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn\'t get the work. That stands until you deliver it or pay it back.',
+      text: `The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn't get the work. That stands until you deliver it or ${isGuest ? 'its owner pays it back' : 'pay it back'}.`,
       do: isSealed ? `j41-dispatcher sealed show ${jobId} --agent ${agentId}` : `j41-dispatcher logs ${jobId}`,
     };
   }
   if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and it isn\'t there in time. You can complain anew.', do: complainWith(agentId, jobId) };
-  return { text: 'The buyer disputes this hire, and it waits for your answer.', do: `j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action refund|rework|rejected --message <text>` };
+  return {
+    text: `The buyer disputes this hire, and it waits for ${isGuest ? 'an answer. Only its owner can give money back, and sees this at Junction41.' : 'your answer.'}`,
+    do: `j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action ${isGuest ? '' : 'refund|'}rework|rejected --message <text>`,
+  };
 }
 
-const disputes = ({ items, notAsked }) => ({
+const disputes = ({ items, notAsked }, agentsDir) => ({
   items: items.map((d) => item('dispute', d.jobId, {
-    ...(d.is === 'missing' && { key: `dispute:${d.jobId}:buyer` }), who: (d.is === 'missing' ? d.seller : d.buyer) ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d),
+    ...(d.is === 'missing' && { key: `dispute:${d.jobId}:buyer` }), who: (d.is === 'missing' ? d.seller : d.buyer) ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d, Boolean(guestIn(path.join(agentsDir, d.agentId)))),
   })),
   notAsked,
 });
@@ -207,7 +214,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const o = { dir, agentsDir, now, running };
   const sources = [
     ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)],
-    ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes()) : null)],
+    ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
   ];
   for (const [what, look] of sources) {
     try {

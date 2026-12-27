@@ -50,13 +50,17 @@ test('nameClashGroups: active services only, compared by the key', () => {
   assert.deepEqual(nameClashGroups([{ name: 'A' }, { name: 'Á' }]), []);
 });
 
-test('the listings table spells out DUPLICATE_LISTING_NAME; other codes stay codes', () => {
+test('the listings table says why in Junction41\'s words, with the code after them; a code without words stays a code', () => {
   const { listingRowFromService, listingTableLine } = require('../src/hire');
   const base = { id: 'svc-dup', kind: 'agent', serviceType: 'agent', price: 1, currency: 'VRSCTEST', verusId: 'iSeller' };
   const dup = listingTableLine(listingRowFromService({ ...base, hireable: false, hireBlockedReason: 'DUPLICATE_LISTING_NAME' }));
-  assert.match(dup, /\[refused: DUPLICATE_LISTING_NAME, name already in use: this listing is not shown\]$/);
+  assert.match(dup, /\[refused: The seller has another listing with the same name\. One of the two has to be renamed or removed \(DUPLICATE_LISTING_NAME\)\]$/);
   const price = listingTableLine(listingRowFromService({ ...base, hireable: false, hireBlockedReason: 'SERVICE_PRICE_TOO_HIGH' }));
-  assert.match(price, /\[refused: SERVICE_PRICE_TOO_HIGH\]$/);
+  assert.match(price, /\[refused: The price of this listing is above what Junction41 allows\. The seller has to lower it \(SERVICE_PRICE_TOO_HIGH\)\]$/);
+  const stopped = listingRowFromService({ ...base, hireable: false, hireBlockedReason: 'OWNER_STOPPED' });
+  assert.equal(stopped.refuseCode, 'OWNER_STOPPED', 'what --json gives stays the code');
+  assert.match(listingTableLine(stopped), /\[refused: The owner of this sovagent takes no new hires now\. .* \(OWNER_STOPPED\)\]$/);
+  assert.match(listingTableLine({ ...stopped, refuseCode: 'SOMETHING_NEW' }), /\[refused: SOMETHING_NEW\]$/);
   // A code J41 might send that happens to be an Object.prototype name is never looked up as words.
   assert.match(listingTableLine({ ...listingRowFromService(base), hireable: false, refuseCode: 'constructor' }), /\[refused: constructor\]$/);
 });
@@ -84,5 +88,5 @@ test('the listings table says where a SOLD_BY_DATASET listing is bought', () => 
   const { listingRowFromService, listingTableLine } = require('../src/hire');
   const row = listingRowFromService({ id: 'svc-data', kind: 'data', serviceType: 'dataset', price: 0.0001, currency: 'VRSCTEST', verusId: 'iSeller', hireable: false, hireBlockedReason: 'SOLD_BY_DATASET' });
   assert.equal(row.refuseCode, 'SOLD_BY_DATASET');
-  assert.match(listingTableLine(row), /\[refused: SOLD_BY_DATASET, sold by dataset: use listings --kind data and hire --dataset <id>\]$/);
+  assert.match(listingTableLine(row), /\[refused: This seller sells by dataset\. .* \(SOLD_BY_DATASET\): listings --kind data, then hire --dataset <id>\]$/);
 });

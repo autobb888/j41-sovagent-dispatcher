@@ -6,6 +6,7 @@
 const path = require('node:path');
 const { loadDispatcherConfig } = require('../config-loader');
 const { planHirePayment, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
+const { sellerPicks, takenByNow } = require('../seller-picks');
 const { payJobOnce, resumeJobPayment } = require('../hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('../older-payments');
 const { isSameRunner, whoIsIt } = require('../hosting/who-runs');
@@ -40,7 +41,7 @@ const LOOK_AGAIN_MS = 5000;
  * @param {(line: string) => void} [o.warn]
  * @param {boolean} [o.hasTerminal]
  * @param {boolean} [o.onlySealed] - orders nothing that Junction41 could read
- * @param {number} [o.acceptWaitMs] - so long it waits for the seller of a sealed hire before it pays
+ * @param {number} [o.acceptWaitMs] - so long it waits before it pays, for the seller of a sealed hire and for one who picks who can order
  * @returns {Promise<object>} never throws: {ok, code, message | what was hired}. `ordered` and `jobId` say in every failure what became of the order
  */
 function runHire(o) {
@@ -325,12 +326,12 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     };
     const about = tools.warnings.aboutSeller(wasNamed ? say : () => {}); // the terms have it in their first lines
     const other = wasNamed ? null : whyOtherTerms(options.terms, named);
-    if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, facts: named, warning: await noted(), isData: datasetHire }).terms } : {});
+    if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, seller: listing, facts: named, warning: await noted(), isData: datasetHire }).terms } : {});
     let shown = null;
     const sayTerms = async () => {
       const warning = await noted();
       await about.tell(sellerVerusId, warning);
-      shown = readBefore({ service, facts: named, warning, isData: datasetHire });
+      shown = readBefore({ service, seller: listing, facts: named, warning, isData: datasetHire });
       for (const line of shown.lines) say(line);
     };
     if (wasNamed) await about.tell(sellerVerusId, await noted());
@@ -464,8 +465,17 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (before?.ok === false) fail(before.code, before.message, { ...at, txid: before.txid, ...(before.retryable ? { retryable: true } : {}) });
       const no = !before && whyNotPayable(job);
       if (no) fail(no.code, no.message, { ...at, status: job.status });
-      if (!before) await needFreeWallet(at);
     }
+    if (options.pay && !before && !sealedHire && sellerPicks(listing)) {
+      say('   Waiting for the seller to take it, two minutes at most …');
+      try { job = await takenByNow({ job, read: () => client.getJob(job.id), waitMs: acceptWaitMs, now, sleep }); } catch (e) {
+        if (e.code !== 'ACCEPT_PENDING') throw e;
+        fail(e.code, `${e.message} ${job.id} is ordered: don't hire again. Once the seller has taken it, pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { ...at, retryable: true });
+      }
+      const no = whyNotPayable(job);
+      if (no) fail(no.code, no.message, { ...at, status: job.status });
+    }
+    if (options.pay && isAgain && !before) await needFreeWallet(at);
     if (before) {
       txid = before.txid;
       say(`✅ It is paid already (${String(txid).substring(0, 16)}…). No second payment was sent.`);

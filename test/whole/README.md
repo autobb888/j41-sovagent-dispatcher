@@ -31,7 +31,9 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `boxed.test.js` | A hire that Junction41 can read, with its worker in a real job container (`J41_RIG_IMAGE`), which reaches Junction41 by https and by another address |
 | `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, and back to the dispatcher before |
 | `pack.test.js` | Packs on a seller's website, in a real browser: sold, used, ended halfway and paid back; a wrong amount, one that came three times, another one beside it, a dispatcher that is killed, an order that nobody pays. Then every payment between two people |
+| `bounty.test.js` | A bounty on Junction41's website, in a real browser, with a phone and a wallet: three apply, one with 2.42.0, one closes, two are hired in one go, one of them is killed before the payment. Then one between two dispatchers, awarded in the menu, and a card of wanted data up to the opened rows. Then every payment between two people |
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
+| `hosted.test.js` | A sovagent that a host runs for its owner, who has only a phone: agreed, hired, complained about, paid back by the owner, taken back without the host. Three of its hires are sealed: one is done, one its host's computer can't do, one is promised again and never comes; then the warnings of that, at the host and at the owner (a build of Junction41 from 27 December 2026 on). The stand-in node checks no script: who may revoke or recover a name isn't proved here |
 | `door.test.js` | An AI with the MCP server and no key (`mcp.js`), its person's dispatcher, two sellers: purchases with and without a yes, complaints of the program and of the person, data that is right and wrong, a dispatcher that is killed after it paid; then the same server with a key of its own |
 | `skill.test.js` | Skills, from the seller's folder into the folder of an AI: published, bought by a person, through the door and through MCP, killed while it pays, another package than the one that was sold, one that isn't the one of the seller's list, a seller with a mark, one that is withdrawn, a new edition. Every script writes a line when it is started, so each step sees that nothing ran before a yes. It takes `J41_RIG_MCP` and `python3` |
 
@@ -56,16 +58,17 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 | `J41_RIG_LIVE` | For `update.test.js`: a built Junction41 of before the release (`J41_RIG_SOURCE=<checkout> J41_RIG_BACKEND=<folder> sh test/whole/build.sh`) |
 | `J41_RIG_ROUTES` | A file that gets each route which the run asked Junction41 for, to hold against `npm run map -- impact` in the backend |
 
-`pack.test.js` needs a build of Junction41 that sells packs, and a Chromium:
+`pack.test.js` and `bounty.test.js` need a build of Junction41 that has what they are about, and a Chromium:
 
 | Set | What it is |
 |---|---|
 | `J41_TEST_BROWSER` | The program of a Chromium (`browser.js`). It opens no window and reaches nothing but the rig. `LD_LIBRARY_PATH`, if it needs libraries of its own |
-| `J41_RIG_WEBSITE` | A checkout of Junction41's website: the seller's page is its page for that then. Without it, a small one with the same rules |
+| `J41_RIG_WEBSITE` | A checkout of Junction41's website, with its packages. For packs, the seller's page is its page for that then; without it, a small one with the same rules. `bounty.test.js` is skipped without it |
+| `J41_RIG_OLD242` | For `bounty.test.js`: the folder of dispatcher 2.42.0 with its packages |
 | `J41_SHOTS` | A folder for pictures of what a buyer sees |
 
 With `createRig({ hasNames: true })` the parts of a run have https addresses, `https://amy.rig.test` for the dispatcher of amy: `names.js` leads there, with a certificate
-of its own. Only the programs of the rig know these names.
+of its own, also for WebSockets. Only the programs of the rig know these names.
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 

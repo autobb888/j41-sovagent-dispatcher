@@ -5,6 +5,7 @@
  */
 const path = require('node:path');
 const { planHirePayment, buyerOwnsJob, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
+const { sellerPicks, takenByNow } = require('../seller-picks');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, besides, othersOf } = require('../hire-payment');
 const { isSealedSale } = require('../job-payment');
 const { isTxid } = require('../money-outcome');
@@ -114,6 +115,9 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   }
   const no = whyNotPayable(job);
   if (no) fail(no.code, no.message, { jobId: job.id, status: job.status });
+  if (!sealed && job.status === 'requested' && sellerPicks(await agent.client.getAgent(job.sellerVerusId))) {
+    await takenByNow({ job }).catch((e) => fail(e.code, `${e.message} Pay it once the seller has taken it.`, { jobId: job.id, retryable: true }));
+  }
   // The stamp of the payment that --pay-again replaces does not hold it up; any other one does.
   const pendingNow = () => { const p = tools.loadWalletPending(buyerAgentId); return replaces && p && p.jobId === job.id ? null : p; };
   if (!options.force && pendingNow()) await tools.resolveWalletPending(agent.client, buyerAgentId, tools.loadWalletPending(buyerAgentId));

@@ -201,7 +201,7 @@ function createSealedService({
   const isKeyBack = (p) => /^KEYSTORE_/.test(p.announcer.state().code ?? '') && p.sealed.canKeep({ isNew: true }) === null;
 
   /** What the listing says was written from here, and the chain doesn't show it yet: looked for every minute, for an hour. Until then the two don't differ by anybody's doing. */
-  const isListingOnWay = (p) => p.wroteListing > now() - HOUR && p.announcer.isListingOther();
+  const isListingOnWay = (p) => p.wroteListing > now() - HOUR && (p.announcer.state().code === 'NOTHING_FOR_SALE' || p.announcer.isListingOther());
 
   const rows = () => [...parts.values()].flatMap((p) => p.seller.list().map((h) => shown(p, h)));
 
@@ -252,9 +252,10 @@ function createSealedService({
     async tick() {
       await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale() || isMarkDue(p) || isListingOnWay(p) || isKeyBack(p)).map((p) => this.announce(p.agentInfo))]);
     },
-    /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. */
-    async announce(agentInfo = null) {
+    /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. `isListingNew`: this one's was written just now. */
+    async announce(agentInfo = null, { isListingNew = false } = {}) {
       for (const p of agentInfo ? [of(agentInfo)].filter(Boolean) : all()) {
+        if (isListingNew) p.wroteListing = now();
         if (agentInfo) p.published.forget();
         if ((!isOn && !needsContracts(p.agentInfo)) || isBuyer(p.agentInfo)) continue; // one that only buys has nothing to announce
         await p.announcer.tick().catch((e) => log(`[Sealed hire] ${p.agentInfo.id} ${codeOf(e)}: its key for orders isn't up to date at Junction41. It is tried again.`));

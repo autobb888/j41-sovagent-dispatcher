@@ -4,7 +4,7 @@
  *  - J41's API refuses a second listing, or a rename or reactivation onto a name another active or paused listing of the
  *    sovagent uses: 409 DUPLICATE_LISTING_NAME;
  *  - the chain cannot be refused, so when the identity's services list two entries of one name, J41 lists the most
- *    recently published and marks the other `[refused: DUPLICATE_LISTING_NAME]` (not shown for hire).
+ *    recently published and marks the other as refused, DUPLICATE_LISTING_NAME (not shown for hire).
  * Names compare by listingNameKey: leading and trailing spaces dropped, ASCII letters A-Z folded to a-z, every other
  * character as written. The same rule as the backend's listingNameKey and SQL j41_listing_name_key, so this warns about
  * exactly what J41 refuses.
@@ -59,11 +59,4 @@ function nameClashGroups(services) {
   return [...groups.values()].filter((g) => g.length > 1);
 }
 
-/** The `listings` table's words for a refuse code that needs more than the code. */
-const REFUSE_CODE_TEXT = {
-  DUPLICATE_LISTING_NAME: 'name already in use: this listing is not shown',
-  // Final fix wave (I-4): J41 "Sold by dataset — use the dataset list" (a seller with a verified catalog).
-  SOLD_BY_DATASET: 'sold by dataset: use listings --kind data and hire --dataset <id>',
-};
-
-module.exports = { listingNameKey, listingHoldingName, nameInUseLines, nameClashGroups, REFUSE_CODE_TEXT };
+module.exports = { listingNameKey, listingHoldingName, nameInUseLines, nameClashGroups };

@@ -197,6 +197,7 @@ test('docs/local-door.md has each word of the door with its sentence in the rule
   const linesOf = (title) => page.split(`\n## ${title}\n`)[1].split('\n## ')[0].split('\n').filter((l) => l.startsWith('| `'));
   assert.deepEqual(linesOf('States'), Object.entries(door.states).map(([name, { what }]) => `| \`${name}\` | ${what} |`));
   assert.deepEqual(linesOf('Reasons'), Object.entries(door.reasons).map(([name, what]) => `| \`${name}\` | ${what} |`));
+  assert.deepEqual(linesOf('Why a seller said no'), Object.entries(door.causes).map(([name, what]) => `| \`${name}\` | ${what} |`));
   assert.deepEqual(linesOf('Reviews'), Object.entries(door.reviews).map(([name, { what }]) => `| \`${name}\` | ${what} |`));
   assert.deepEqual(linesOf('Codes of a call'), Object.entries(door.callCodes).map(([name, { status, what }]) => `| \`${name}\` | ${status} | ${what} |`));
 });

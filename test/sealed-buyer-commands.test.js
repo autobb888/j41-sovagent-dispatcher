@@ -67,6 +67,18 @@ test('job-chat: what is noted about the seller, and a program is told where that
   }
 });
 
+test('job-chat with a sovagent that somebody runs for its owner: who runs it can read it too, and what is noted about them', async (t) => {
+  const { s, hire, job } = await hired(t);
+  const { state } = await s.commands.chat(hire, {});
+  assert.ok(s.said.includes('Who reads this hire: No server of Junction41 can read this hire.') && !('runBy' in state));
+  s.said.length = 0;
+  job.runBy = { host: 'iHost', hostName: 'cloud@', owner: 'iOwner', ownerName: 'ann@', warning: [{ kind: 'not_passed_on', text: 'Kept what was the owner\'s' }], ownerWarning: null };
+  const is = await s.commands.chat(hire, {});
+  assert.match(s.said[0], /^Who reads this hire: No server of Junction41 can read this hire\. cloud@ runs this sovagent for ann@ and can read everything in this hire\./);
+  assert.match(s.said[1], /cloud@.*\[!\] Warning: Kept what was the owner's/);
+  assert.equal(is.state.runBy.host, 'iHost');
+});
+
 test('job-chat before the hire is paid: the words go, the file waits here and goes by itself after that', async (t) => {
   const { s, hire, job } = await hired(t);
   job.status = 'accepted';
@@ -257,7 +269,7 @@ test('a step that Junction41 hasn\'t taken yet isn\'t said to be done, and the s
 test('a dispute: opened, answered, and what the seller asks for is shown', async (t) => {
   const { s, hire, job } = await hired(t);
   await s.commands.dispute(hire, 'It is in German.');
-  assert.match(s.said.at(-1), new RegExp(`^ *A job has only one\\. Take it back, until the seller has answered: j41-dispatcher dispute-withdraw one ${hire.jobId}$`));
+  assert.match(s.said.at(-1), new RegExp(`^ *You can take it back until the seller has answered\\. After that this job can't be disputed again: j41-dispatcher dispute-withdraw one ${hire.jobId}$`));
   assert.ok(!s.said.join('\n').includes('German'));
   await s.program.poll();
   await answerDispute({ seller: s.program.seller, job: await s.program.core.junction41().job(job.id), words: 'You are right.', action: 'refund', refundPercent: 60 });

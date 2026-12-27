@@ -99,7 +99,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (at.startsWith('GET /v1/tx/status/')) return x.network.has(at.split('/').pop()) ? { data: { txid: at.split('/').pop(), confirmations: 1 } } : { status: 404, code: 'TX_NOT_FOUND' };
     const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
     if (kind) return { data: what === 'keys' ? { iaddress: who, primaryAddresses: [addressOf(who)], minimumSignatures: 1, cachedAt: new Date().toISOString() } : { address: SELLER, iAddress: SELLER } };
-    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' } };
+    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: x.listing?.sellerPicks ? 'invite' : 'active' } };
     if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', verusId: SELLER, name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...x.listing } };
     if (at === 'GET /v1/jobs/message/request') {
       const p = url.searchParams;
@@ -108,7 +108,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (at === 'POST /v1/jobs' && !JSON.parse(raw).line) {
       const order = JSON.parse(raw);
       x.ordered.push(order);
-      const job = { id: `1111111a-2222-4333-8444-0000000000${10 + x.readable.length}`, jobHash: 'cd'.repeat(16), buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', description: order.description, amount: Number(order.amount), currency: order.currency, serviceId: order.serviceId,
+      const job = { id: `1111111a-2222-4333-8444-0000000000${10 + x.readable.length}`, jobHash: 'cd'.repeat(16), buyerVerusId: BUYER, sellerVerusId: SELLER, status: x.isTaken === false ? 'requested' : 'accepted', description: order.description, amount: Number(order.amount), currency: order.currency, serviceId: order.serviceId,
         payment: { address: SELLER, platformFeeAddress: me.address, feeAmount: Number(order.amount) * 0.05, verified: false, txid: null } };
       x.readable.push(job);
       return { status: 201, data: job };

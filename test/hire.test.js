@@ -257,7 +257,7 @@ test('a listing J41 refuses: the row does not say hire, and the table shows the 
   assert.equal(refused.refuseCode, 'SERVICE_PRICE_TOO_HIGH');
   assert.notEqual(refused.next, 'hire');
   const line = listingTableLine(refused);
-  assert.match(line, /\[refused: SERVICE_PRICE_TOO_HIGH\]/);
+  assert.match(line, /\[refused: The price .* \(SERVICE_PRICE_TOO_HIGH\)\]$/);
   assert.match(line, /^\s+agent\s+no\s+browse\s+iSeller/);
   assert.doesNotMatch(line, /\bhire\b/);
 
@@ -272,7 +272,7 @@ test('a listing J41 refuses: the row does not say hire, and the table shows the 
   // A row from an older build that still carries next:'hire' while refused is not printed as hire either.
   const stale = listingTableLine({ ...refused, next: 'hire' });
   assert.match(stale, /^\s+agent\s+no\s+refused\s+/);
-  assert.match(stale, /\[refused: SERVICE_PRICE_TOO_HIGH\]/);
+  assert.match(stale, /\(SERVICE_PRICE_TOO_HIGH\)\]$/);
 
   // The columns still line up with the header.
   assert.equal(line.indexOf('iSeller'), LISTING_TABLE_HEADER.indexOf('SELLER-ID'));
