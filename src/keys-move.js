@@ -21,12 +21,14 @@ const { Transaction, networks } = require('./verus-utxo-lib');
 const { formOf, fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { addUp, readSince } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { MAX_IDENTITY_BYTES, makeSubDD, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { summarizeUtxos } = require('./fee-tank');
 const { keepPolicyBefore } = require('./hire-terms');
 const { decodeIdentityScriptHex, identityInTx, openValue, sizeWith, verifyIdentityWrite, MULTIMAPREMOVE_KEY } = require('./identity-update');
 const { isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
 const { myServices } = require('./my-services');
 const { printableText } = require('./hire');
 const offers = require('./offers');
+const { leftInWords } = require('./plain-coins');
 const { readOnChainServices, serviceStatusOf, valueText } = require('./onchain-listing');
 
 const WAIT_MS = 20 * 60 * 1000;
@@ -311,9 +313,10 @@ function restLines(agent, { missing, isClosed, updates }, network) {
 /** What a look says of the coins that pay for it, or null where they are enough. `total`: what all updates cost together, and the change of one pays the next. */
 async function coinsLine(client, { id, key }, total, network) {
   const { utxos } = await client.getUtxos();
-  const has = (utxos ?? []).filter((u) => u.satoshis > 0 && (!u.address || u.address === key.address)).reduce((sum, u) => sum + u.satoshis, 0);
+  const { feeSats: has, left } = summarizeUtxos((utxos ?? []).filter((u) => !u.address || u.address === key.address), key.address);
   if (has >= total) return null;
-  return `⚠️  ${id}: ${has ? `it has ${inCoins(has)} ${coin(network)}, and that doesn't pay for it` : 'it has no coins to pay for it with'}. Send at least ${inCoins(total - has)} ${coin(network)} to ${key.address} first.`;
+  const stays = leftInWords(left, coin(network));
+  return `⚠️  ${id}: ${has ? `it has ${inCoins(has)} ${coin(network)}, and that doesn't pay for it` : 'it has no coins to pay for it with'}. Send at least ${inCoins(total - has)} ${coin(network)} to ${key.address} first.${stays ? ` ${stays}` : ''}`;
 }
 
 const LOOK_ONLY = `

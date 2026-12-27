@@ -17,6 +17,7 @@ const { replace } = require('../disk-files');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { shareToGive } = require('../hire-terms');
 const { isIAddress } = require('../job-parties');
+const { leftInWords } = require('../plain-coins');
 const { dropPaidBack, notePaidBack } = require('../refund-payee');
 const { seenFor, whyNot } = require('../refund-seen');
 const { untrusted } = require('../untrusted');
@@ -169,8 +170,9 @@ async function payRefund(r, { client, key, me, id, dir, source, network, coin, c
   if (held.no) throw refuse('WALLET_BUSY', 'A payment is leaving this wallet, or isn\'t confirmed yet. Nothing was sent. Try again in a few minutes.');
   try {
     const { utxos } = await client.getUtxos();
-    const has = summarizeUtxos(utxos ?? [], null).sweepableSats;
-    if (has < sats + FEE_SATS) throw refuse('REFUND_COINS', `There are ${(has / 1e8).toFixed(8)} ${coin} in the wallet of ${id}, and this refund needs ${((sats + FEE_SATS) / 1e8).toFixed(8)}. Nothing was sent.`);
+    const { sweepableSats: has, left } = summarizeUtxos(utxos ?? [], null);
+    const stays = leftInWords(left, coin);
+    if (has < sats + FEE_SATS) throw refuse('REFUND_COINS', `There are ${(has / 1e8).toFixed(8)} ${coin} in the wallet of ${id}, and this refund needs ${((sats + FEE_SATS) / 1e8).toFixed(8)}. Nothing was sent.${stays ? ` ${stays}` : ''}`);
     const whose = shown.why ? `By what Junction41 says it goes to the buyer at ${r.to}` : `It goes to ${r.to}, who paid you for it by your Verus node`;
     if (!await confirm(`${before}Give back ${r.amount} ${coin} for hire ${r.jobId}, because ${WHY[r.why] ?? 'it is owed'}? ${whose}, and it leaves the wallet of ${id}`, { mustAsk: [maybe, shown.why].filter(Boolean).join('. And ') || null, byHand: Boolean(maybe) })) return null;
     const outputs = [{ address: r.to, amount: sats / 1e8 }];

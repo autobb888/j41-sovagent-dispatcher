@@ -15,6 +15,7 @@ const { createDoor } = require('../src/signer');
 const { addGuest, endGuest, guestsIn, lookAfter } = require('../src/hosting/host');
 const { nameThem, passOn } = require('../src/hosting/pass-on');
 const { createGuests } = require('../src/hosting/running');
+const { mixed } = require('./helpers/mixed-coins');
 const { idOf } = require('./helpers/pay-scene');
 const { guestIn, readNote } = require('../src/hosting/guest');
 const { keyAddress } = require('../src/key-names');
@@ -218,6 +219,8 @@ test('from the owner\'s yes to the first hire it goes on by itself, one step at 
   assert.equal(s.chain.sent.length, 0, 'it waits for the starting money');
   await s.look();
   assert.equal(s.said.filter((line) => /starting money/.test(line)).length, 1);
+  s.chain.client.getUtxos = async () => ({ utxos: [mixed(s.door.facts(NAME).address, 9e8)] });
+  assert.equal((await s.look()).open, 1, 'what holds another currency too pays for nothing');
   s.coins();
   assert.deepEqual(await s.look(), { live: [NAME], ended: [], gone: [], open: 0 });
   s.chain.mine();
@@ -499,6 +502,19 @@ test('guest pass-on: all that landed at its address goes to its owner after one 
   assert.equal(tx.outs.length, 1);
   assert.equal(tx.outs[0].value, 2e8 - 10_000);
   assert.ok(tx.outs[0].script.toString('hex').includes(utxolib.address.fromBase58Check(OWNER).hash.toString('hex')));
+});
+
+test('guest pass-on: a piece of money that holds another currency too stays, and it says so, also where nothing else is there', async (t) => {
+  const s = await landedAt(t);
+  s.lies.unshift(mixed(s.iAddress, 9e8));
+  const says = (line) => /9 VRSCTEST stay where they are, in 1 piece of money that holds another currency too \(10 bridge\)/.test(line);
+  assert.equal((await s.pass())[0].sats, 2e8 - 10_000);
+  assert.deepEqual(utxolib.Transaction.fromHex(s.sent[0], utxolib.networks.verustest).ins.map((i) => Buffer.from(i.hash).reverse().toString('hex')), ['33'.repeat(32)]);
+  assert.ok(s.said.some(says));
+  const only = await landedAt(t);
+  only.lies.splice(0, 1, mixed(only.iAddress, 9e8));
+  assert.equal(await only.pass(), null);
+  assert.deepEqual([only.sent, only.questions, only.said.some(says)], [[], [], true]);
 });
 
 test('guest pass-on sends nothing without a yes, to another owner on the chain, or where the owner has it back', async (t) => {

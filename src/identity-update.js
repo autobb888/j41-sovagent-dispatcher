@@ -28,6 +28,7 @@ const utxolib = require('./verus-utxo-lib');
 const { Identity, IdentityScript, VdxfUniValue, fromBase58Check } = require('./verus-primitives');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { formOf } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { isPlainCoin, coinsLeftAlone, leftInWords } = require('./plain-coins');
 const { REPLACED, addressesOf, hasMoved, inNamesOf, isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
 
 const MULTIMAPREMOVE_KEY = 'i5Zkx5Z7tEfh42xtKfwbJ5LgEWE9rEgpFY'; // vrsc::identity.multimapremove
@@ -237,8 +238,14 @@ const isMovedSeller = (identityData, prev, network) => (hasMoved({ content: iden
 
 const inCoins = (satoshis, network) => `${satoshis / SATS_PER_COIN} ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}`;
 
+/** What lies beside another currency pays for nothing here, and an error about too little money names it. */
+const andLeft = (utxos, network) => {
+  const left = leftInWords(coinsLeftAlone(utxos), network === 'verus' ? 'VRSC' : 'VRSCTEST');
+  return left ? `. ${left}` : '';
+};
+
 function selectUtxos(utxos, target, network) {
-  const sorted = [...utxos].sort((a, b) => b.satoshis - a.satoshis);
+  const sorted = utxos.filter(isPlainCoin).sort((a, b) => b.satoshis - a.satoshis);
   const selected = [];
   let total = 0;
   for (const u of sorted) {
@@ -246,7 +253,7 @@ function selectUtxos(utxos, target, network) {
     total += u.satoshis;
     if (total >= target) break;
   }
-  if (total < target) throw new Error(`Insufficient funds: this identity update costs ${inCoins(target, network)}, and the address that pays has ${inCoins(total, network)}`);
+  if (total < target) throw new Error(`Insufficient funds: this identity update costs ${inCoins(target, network)}, and the address that pays has ${inCoins(total, network)}${andLeft(utxos, network)}`);
   return { selected, total };
 }
 
@@ -333,8 +340,8 @@ function buildIdentityUpdateTx(params) {
       throw refuse('Refusing to build identity update: signing key is not a primary address of the identity being spent.');
     }
     const rUtxos = utxos.filter((u) => u.satoshis > 0 && (!u.address || u.address === agentAddress));
-    if (rUtxos.length === 0) {
-      throw new Error(`No spendable R-address UTXOs for fee. Fund ${agentAddress} with at least ${inCoins(fee, network)}.`);
+    if (!rUtxos.some(isPlainCoin)) {
+      throw new Error(`No spendable R-address UTXOs for fee. Fund ${agentAddress} with at least ${inCoins(fee, network)}${andLeft(rUtxos, network) || '.'}`);
     }
     const { selected, total } = selectUtxos(rUtxos, fee, network);
 

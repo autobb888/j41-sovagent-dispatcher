@@ -713,10 +713,12 @@ function toShutOut(p, file) {
   ];
 }
 
-const isNotSpendable = (e) => Boolean(e) && e.code === 'COIN_NOT_SPENDABLE';
+/** No coin of the earlier payment can be spent again: most likely they are spent, or they hold another currency too, which a payment would lose. */
+const isNotPlain = (e) => e?.code === 'COIN_NOT_PLAIN';
+const isNotSpendable = (e) => e?.code === 'COIN_NOT_SPENDABLE' || isNotPlain(e);
 
 /** No coin of an earlier payment can be spent again. What that means for the buyer's money, and what the other way risks. */
-function cannotReplace(p, { txid, note }) {
+function cannotReplace(p, { txid, note, failure }) {
   const t = told(p);
   const no = (why) => ({
     ok: false, code: 'PAY_COINS_SPENT', txid: txid || null, mayPayAgain: false,
@@ -726,6 +728,7 @@ function cannotReplace(p, { txid, note }) {
   if (Boolean(note.isShielded) !== Boolean(p.isShielded)) {
     return no(`that one was paid ${note.isShielded ? 'from a shielded note' : 'from the wallet'}. Nothing was sent now. Send the new one the same way: ${ownWay(p, note)} --pay-again. To pay in this way all the same: ${risk}`);
   }
+  if (isNotPlain(failure)) return no(`they hold another currency too, which a payment would lose. Nothing was sent now. By what Junction41 says they aren't spent, so the first one hasn't gone through. To pay from your other coins: ${risk}`);
   const why = note.coins.length === 0 ? 'this computer can\'t read which coins it spent.' : p.isShielded ? 'its shielded note isn\'t the one that would be spent now.' : 'Junction41 says that they are spent.';
   return no(`${why} Nothing was sent now. Most likely the first payment went through. Look at your wallet's transactions: if it is there, or another one that paid for this, run: ${t.report} --txid <id>. `
     + `If there is none, the coins were spent on something else, and the first payment can never go through. Only then: ${risk}`);
@@ -816,7 +819,7 @@ async function send(p, file, replaces) {
     sent = sendOutcome(null, e);
     if (!sent) {
       undo();
-      if (coins && !hasLeft && isNotSpendable(e)) return { refused: cannotReplace(p, { txid: theirs[0], note: others[0].note }) };
+      if (coins && !hasLeft && isNotSpendable(e)) return { refused: cannotReplace(p, { txid: theirs[0], note: others[0].note, failure: e }) };
       throw e;
     }
     failure = e;

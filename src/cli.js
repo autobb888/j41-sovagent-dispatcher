@@ -121,6 +121,7 @@ const {
   FEE_SATS,
   SWEEP_PENDING_BACKSTOP_MS,
 } = require('./fee-tank.js');
+const { coinsLeftAlone, leftInWords } = require('./plain-coins.js');
 // Operator-side counterpart of fee-tank.js, behind the `wallet` command. Every
 // decision about whether money may move lives there or in fee-tank.js; this file
 // only parses arguments, loads keys, prompts, renders and records.
@@ -23403,7 +23404,7 @@ function walletStatusText(r) {
       return `EMPTY — earnings are at the i-address; run: j41-dispatcher wallet sweep ${r.agentId}`;
     case 'empty-unfunded':
       // Full address, not a truncation: this line exists to be copied.
-      return `EMPTY — never earned; fund ${r.rAddress || '(no address)'} externally`;
+      return `EMPTY — ${r.left?.count ? 'nothing there is money to spend' : 'never earned'}; fund ${r.rAddress || '(no address)'} externally`;
     case 'unregistered':
       return `unregistered — never queried; fund ${r.rAddress || '(no address)'} externally`;
     case 'error':
@@ -23423,6 +23424,7 @@ function walletRowJson(r) {
     writesAffordable: r.writes,
     sweepableSats: r.sweepableSats,
     sweepableCount: r.sweepableCount,
+    leftAlone: r.left?.count ? r.left : null, // what holds another currency too, and stays where it is
     status: r.status,
     error: r.error || null,
   };
@@ -23487,6 +23489,7 @@ async function walletList(state, opts = {}) {
   if (rows.some(r => r.feeSats === null)) {
     console.log('  — means never queried, NOT zero. Those totals exclude it.');
   }
+  for (const r of rows) if (r.left?.count) console.log(`  ${r.agentId}: ${leftInWords(r.left, coin)}`);
   console.log('');
   return { rows, totals };
 }
@@ -23515,7 +23518,7 @@ async function walletShow(state, agentId, opts = {}) {
   const split = summarizeUtxos(r.utxos, r.rAddress);
   const feeSet = new Set(split.feeUtxos);
   const sweepSet = new Set(split.sweepableUtxos);
-  const utxoClass = (u) => (feeSet.has(u) ? 'R (fee)' : sweepSet.has(u) ? 'i (sweepable)' : 'ignored — no spendable value');
+  const utxoClass = (u) => (feeSet.has(u) ? 'R (fee)' : sweepSet.has(u) ? 'i (sweepable)' : coinsLeftAlone([u]).count ? 'holds more than the coin — stays' : 'ignored — no spendable value');
 
   if (opts.json) {
     console.log(JSON.stringify({
@@ -23532,6 +23535,7 @@ async function walletShow(state, agentId, opts = {}) {
   console.log(`  Fee tank:  ${walletSats(r.feeSats)} ${walletCoin()} (${walletWrites(r.writes)} writes)`);
   console.log(`  Sweepable: ${walletSats(r.sweepableSats)} across ${r.sweepableCount === null ? '—' : r.sweepableCount} UTXO(s)`);
   console.log(`  Status:    ${walletStatusText(r)}`);
+  if (r.left?.count) console.log(`  Stays:     ${leftInWords(r.left, walletCoin())}`);
   if (r.utxos.length) {
     console.log('\n  UTXOs:');
     for (const u of r.utxos) {

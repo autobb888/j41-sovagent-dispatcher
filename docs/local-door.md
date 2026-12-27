@@ -38,6 +38,7 @@ money. What was spent before is gone. Then recover it with a new key of your wal
   revoked. Where nobody can take it back, it asks for an address and shows it once more in full. It says how much goes to whom before it asks for your yes. `--yes` is enough only
   where the one who can take it back is the one that was noted here; otherwise you are asked all the same. It sends nothing while something that this VerusID bought is still open, while a payment is
   on its way, or while the newest block of the node is older than an hour: such a node may name the owner of before.
+  A piece of money that holds another currency too stays there, and it says how much that is and which currency.
 
 ## A purchase from the search to the end
 

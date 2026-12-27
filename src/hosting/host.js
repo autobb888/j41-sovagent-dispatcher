@@ -26,6 +26,7 @@ const { replace } = require('../disk-files');
 const { keyAddress, valuesOf } = require('../key-names');
 const { advertisedIdentity } = require('../listing-kind');
 const { refreshListing, writeIdentityUpdate } = require('../onchain-listing');
+const { isPlainCoin } = require('../plain-coins');
 const { whoseIdentity } = require('../register-identity');
 const { untrusted } = require('../untrusted');
 const { readOwnersFolder } = require('./files');
@@ -242,7 +243,7 @@ async function publish(g, deps) {
   const { address, iAddress, key } = deps.door.load(g.id);
   if (g.note.step === 'born') {
     const { utxos } = await client.getUtxos();
-    if (!utxos?.some((u) => u.satoshis > 0 && (!u.address || u.address === address))) {
+    if (!utxos?.some((u) => u.satoshis > 0 && isPlainCoin(u) && (!u.address || u.address === address))) {
       if (!g.note.waitsForCoins) { g.note = writeNote(g.dir, { waitsForCoins: true }); g.say(`its name is there. It waits for the starting money that Junction41 sends to ${address}, a few minutes.`); }
       return false;
     }

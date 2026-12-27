@@ -12,6 +12,7 @@ const { readDisputeAnswerV1 } = require('@junction41/sovagent-sdk/dist/signing/s
 const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { testKey } = require('./helpers/real-identity');
 const { keyOf } = require('./helpers/key-of');
+const { mixed } = require('./helpers/mixed-coins');
 const O = require('../src/hosting/owner');
 const utxolib = require('../src/verus-utxo-lib');
 
@@ -318,6 +319,19 @@ test('nothing leaves without a yes, an address, an amount, the coins, a free wal
   fs.writeFileSync(path.join(s.dir, 'hosted-refunds.json'), '{');
   await assert.rejects(O.payRefund(refund(), s.o), { code: 'REFUNDS_FILE' });
   assert.deepEqual(sent(s), []);
+});
+
+test('a refund is paid from plain pieces of money, and with too few it says what else lies there', async (t) => {
+  const s = scene(t, { coins: 2e8 });
+  const { getUtxos } = s.client;
+  s.client.getUtxos = async () => { const had = await getUtxos(); return { ...had, utxos: [mixed(address, 9e8), ...had.utxos] }; };
+  await assert.rejects(O.payRefund(refund({ amount: '2' }), s.o), (e) => {
+    assert.equal(e.code, 'REFUND_COINS');
+    assert.match(e.message, /There are 2\.00000000 VRSCTEST .* 9 VRSCTEST stay where they are, in 1 piece of money that holds another currency too \(10 bridge\)/);
+    return true;
+  });
+  await O.payRefund(refund({ amount: '1' }), s.o);
+  assert.deepEqual(utxolib.Transaction.fromHex(sent(s)[0], utxolib.networks.verustest).ins.map((i) => Buffer.from(i.hash).toString('hex')), ['22'.repeat(32)]);
 });
 
 test('"I run it myself": only once its key is another one than the host\'s', async (t) => {

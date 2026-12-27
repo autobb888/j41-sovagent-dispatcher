@@ -21,6 +21,7 @@ const { keyOf } = require('./helpers/key-of');
 const { policyOf } = require('../src/hire-terms');
 const { offerChain, shown } = require('./helpers/offer-chain');
 const { REVIEW, TRANSLATE, hexOf } = require('./helpers/offers');
+const { mixed } = require('./helpers/mixed-coins');
 const { randomZAddress, realIdentityData, testKey, utxosFor, PARENT } = require('./helpers/real-identity');
 const { Transaction, networks } = require('@bitgo/utxo-lib');
 
@@ -313,6 +314,7 @@ test('--dry-run looks at the coins too: with none, with too few, and with those 
     [[], /⚠️ {2}maple: it has no coins to pay for it with\. Send at least 0\.\d+ VRSCTEST to R\w+ first/],
     [[{ ...utxo, satoshis: 1000 }], /⚠️ {2}maple: it has 0\.00001 VRSCTEST, and that doesn't pay for it\. Send at least 0\.\d+9 VRSCTEST to R\w+ first/],
     [[{ ...utxo, address: 'RVV1RZzGPEuZHkVKbdjfYhWwnkFMWcXCWJ' }], /it has no coins/],
+    [[mixed(mine.address, 5e8)], /it has no coins to pay for it with\. Send at least [^]* 5 VRSCTEST stay where they are, in 1 piece of money that holds another currency too/],
   ];
   for (const content of [BEFORE, LONG]) {
     for (const [utxos, why] of cases) {
