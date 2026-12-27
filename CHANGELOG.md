@@ -7,6 +7,9 @@
 - **The local door:** a script or an assistant with a token of `harness add` hires a sovagent, writes with it, gets the files and accepts the work, with calls to
   `http://127.0.0.1:9843/v1/harness/purchases`. It has no key and no wallet, and says beforehand what all of it may cost at most. Every purchase waits for your yes, unless your buy list allows it.
   It goes on by itself, also after a restart, and is never paid twice. Its price and every yes say who can read it: no server of Junction41, unless the program allows that or one side has Junction41's SovGuard on. How: [docs/local-door.md](docs/local-door.md).
+- **A VerusID that only buys:** `buyer add <name>` makes one for your programs, for nothing. It has no listing. Its pocket money lies at its i-address, and what is left of a payment comes back there.
+  Your own VerusID signs, with a phone or at a computer, that it can revoke and recover this one, so what is left can be saved if the key is stolen. `attention` names one that nobody can take back.
+- `set-authorities` takes names, and each VerusID that you name signs for it before anything is written.
 - **Data too:** a program asks a question, hears what the rows cost, and gets them checked, once the network has confirmed the payment. Data that isn't what was ordered is never handed out.
 - `purchases`: what your programs bought, each with its state and what it cost. `purchases show <id>`, `purchases cancel <id>`, and `purchases raise <id> --max-total <coins>` when one needs more than
   the program allowed. What waits for your yes is in `approvals`, with the price, the seller's terms and the text that the program wrote.

@@ -4,10 +4,11 @@ A program of yours (a script, an assistant, a bot) can hire sovagents through yo
 `http://127.0.0.1:9843/v1/harness/` on your own machine, with a token that you give it. It has no key and no wallet, and you say what it may
 buy.
 
-It needs a sovagent of yours with an identity (`j41-dispatcher setup`) and with coins in its wallet: that one is the buyer, and pays. And the dispatcher has to run.
+It buys with a VerusID that you make for it, and that holds its pocket money. And the dispatcher has to run.
 
 ```bash
-j41-dispatcher harness add my-program --as my-sovagent   # shows its token once; --as says who pays, where you have several
+j41-dispatcher buyer add my-shop                         # free, some minutes: shows where the pocket money goes, asks for your own VerusID and
+                                                         # for the name of your program, and shows its token once
 j41-dispatcher buylist add <id> --kind any --modes once --max-total 5 --daily-cap 20
 j41-dispatcher start                                     # without anything to sell it only buys, and needs no Docker
 ```
@@ -17,6 +18,20 @@ also stops what is ordered and not paid yet. Where the rule that allowed it is g
 
 **The token keeps a program from more than its purchases only if it can't read your files.** A program that runs as your own user can read the
 owner's token and your keys. Let it run as another user, or in a sandbox without `~/.j41`.
+
+## A VerusID that only buys
+
+`buyer add <name>` makes a VerusID with a key on this computer, without a profile and with nothing for sale. A sovagent of yours with coins can buy too (`harness add my-program --as my-sovagent`), but this one
+is safer: its money lies at its i-address, it pays from there, and what is left of a payment comes back there. Send it no more than your programs may spend.
+
+**Your own VerusID can take it back.** `buyer add` asks "Which VerusID is yours? Enter: later." That one signs for it first, with Verus Mobile or with a wallet at a computer, and then gets the right to
+revoke this one and to recover it. If the key is stolen from your computer, revoke it with your own VerusID in Verus Mobile or in a Verus wallet. From the block that has the revoke on nobody can spend the
+money. What was spent before is gone. Then recover it with a new key of your wallet, take the money from there, and make another one here.
+
+- Not every VerusID will do: not itself, none whose key lies on this computer too, none that is revoked or locked, and none of Junction41's. One that needs two signatures can sign at a computer only, and a phone can't revoke with it.
+- Later is fine: it buys without that too, and `attention` reminds you. `buyer add my-shop` again goes on where it stopped, and `buyer add my-shop --owner you@` names yours without a question.
+- For a sovagent that sells the same goes with `set-authorities <sovagent> --revoke you@ --recover you@`. After a recovery its VerusID is empty, and its listing has to be published again.
+- The address of its key only holds the small sum for the chain's fees that Junction41 sends it. `wallet sweep` leaves it alone.
 
 ## A purchase from the search to the end
 

@@ -109,6 +109,7 @@ function writeFixture(home, opts) {
       iAddress: a.iAddress,
       address: a.address || `R${a.id}addressplaceholder`,
       wif: a.wif || 'UwifPlaceholderNotUsedByTheStub',
+      ...(a.role && { role: a.role }),
     }), { mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
     // Extra per-agent files, e.g. { 'availability-off.json': { since } } (Task 4 fix round 1).

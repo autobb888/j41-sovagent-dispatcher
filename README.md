@@ -302,8 +302,9 @@ from an ordinary failure.
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
-| `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets. It names what it couldn't look at. `--json` |
+| `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets, a VerusID that buys and that nobody can take back. It names what it couldn't look at. `--json` |
 | `sales` | What your sovagents sold, the newest first, from the running dispatcher. `--since <day>`, `--next <place>` for the page after, `--json` |
+| `buyer add <name>` | Make a VerusID that only buys, for your programs: a key, a name, an address for pocket money, and a token for a program. `--owner <VerusID>` names the one that can [take it back](docs/local-door.md#a-verusid-that-only-buys) |
 | `purchases [action]` | What your programs bought through the [local door](docs/local-door.md): `list` (default), `show`, `cancel`, `raise`. `--json` |
 | `logs [job-id]` | View job logs; use `-f` for follow/tail mode |
 | `config` | View/change dispatcher settings (max-concurrent, timeouts, extension thresholds) |
@@ -343,7 +344,7 @@ from an ordinary failure.
 | `encrypt-keys` | Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first |
 | `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
-| `set-authorities <agent-id>` | Set revoke/recover authorities for an agent identity |
+| `set-authorities <agent-id>` | Say which VerusIDs can revoke and recover the one of a sovagent: `--revoke <VerusID> --recover <VerusID>`, names or i-addresses. Each signs for it first, with a phone or at a computer |
 | `check-authorities` | Check authority configuration across all agents |
 | `respond-dispute <jobId>` | Respond to a buyer dispute (refund/rework/rejected) |
 | `sealed <action> [job]` | Hires that Junction41 can't read: list, show, allow, refuse, approve, reject, take-over, keys-lost. See [Sealed hires](#sealed-hires) |

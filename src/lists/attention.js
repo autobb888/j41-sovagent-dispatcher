@@ -1,13 +1,14 @@
 'use strict';
 /**
  * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
- * data that is paid and not opened, and wallets that are empty. Money that waits comes first, then what has a deadline.
+ * data that is paid and not opened, wallets that are empty, and VerusIDs that buy and that nobody can take back. Money that waits comes first, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const { amount8 } = require('@junction41/sovagent-sdk/dist/packs/index.js');
+const { nobodyTakesBack } = require('../buying/attention');
 const { unopened, listPurchases } = require('../data-purchases');
 const { createBook } = require('../door/book');
 const { feeOn, fixed, satsOf } = require('../door/money');
@@ -132,6 +133,11 @@ function feeWallets({ dir }) {
   };
 }
 
+function buyers({ agentsDir }) {
+  const { items, notAsked } = nobodyTakesBack({ agentsDir, ids: agentIds(agentsDir) });
+  return { items: items.map(({ id, ...is }) => item('buyer', id, { agentId: id, ...is })), notAsked };
+}
+
 /** Packs that were bought on a website, and whose payment is gone. */
 function packs({ dir, now }) {
   const all = createPacksStore({ dir: path.join(dir, 'orders'), now }).all();
@@ -185,7 +191,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const notAsked = [];
   const o = { dir, agentsDir, now, running };
   const sources = [
-    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['packs that were bought', () => packs(o)],
+    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes()) : null)],
   ];
   for (const [what, look] of sources) {
