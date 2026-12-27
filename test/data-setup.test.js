@@ -228,7 +228,7 @@ test('setup / register / finalize strip labour services unless kind=agent', () =
 test('TUI [5] diverts kind=data to data-setup and kind=model away from labour add', () => {
   const svcAt = DASH.indexOf('async function configureServicesScreen');
   const svc = DASH.slice(svcAt, DASH.indexOf('\nasync function ', svcAt + 10));
-  assert.match(svc, /listingKindOf\(keys\) === 'data'/);
+  assert.match(svc, /if \(sellsCatalog\(listingKindOf\(keys\)\)\) \{/, 'data, and skills with it');
   assert.match(svc, /Labour services and API endpoints are refused/);
   assert.match(svc, /await dataSetupScreen\(inquirer, agentId\)/);
   assert.match(svc, /listingKindOf\(keys\) === 'model'/);
