@@ -58,7 +58,8 @@ function randomUtxo(r) {
     vout: pick(r, [0, 1, -1, null, '0']),
     address: pick(r, ADDRS),
     satoshis: pick(r, HOSTILE.concat([500000, 10000, 13490000])),
-    script: pick(r, ['aa', '', null, undefined]),
+    script: pick(r, [`76a914${'11'.repeat(20)}88ac`, 'aa', '', null, undefined]),
+    otherCurrencies: pick(r, [undefined, undefined, [], [{ id: 'iX', name: 'bridge', amount: 1 }], [null], 'x', 5]),
   };
 }
 

@@ -32,6 +32,8 @@
  * by construction (the `_usageRecord` lesson from job-agent teardown).
  */
 
+const { isPlainCoin, coinsLeftAlone } = require('./plain-coins');
+
 /** Network fee for one transaction, the same as DEFAULT_FEE in the SDK's tx/payment.ts. */
 const FEE_SATS = 10000;
 
@@ -63,7 +65,7 @@ const SWEEP_PENDING_BACKSTOP_MS = 30 * 60 * 1000; // 30 min >> a few blocks
  * `rAddress` is the agent's own R-address (getUtxos().address). Anything else
  * holding value — in practice the i-address — is sweepable. A UTXO with no
  * `address` is treated as the R-address's, matching the SDK's own fee filter for an
- * identity update.
+ * identity update. One that holds another currency too can do neither: `left` sums those up.
  */
 function summarizeUtxos(utxos, rAddress) {
   const list = Array.isArray(utxos) ? utxos : [];
@@ -79,7 +81,7 @@ function summarizeUtxos(utxos, rAddress) {
     // 0.5 and 1e21 are both finite, and both propagate nonsense downstream — a
     // fractional tank balance shown to an operator, or an amount past the range
     // where integer arithmetic holds. Found by property testing, not by review.
-    if (!u || !Number.isSafeInteger(u.satoshis) || u.satoshis <= 0) continue;
+    if (!u || !Number.isSafeInteger(u.satoshis) || u.satoshis <= 0 || !isPlainCoin(u)) continue;
     if (!u.address || u.address === rAddress) fee.push(u);
     else sweepable.push(u);
   }
@@ -89,6 +91,7 @@ function summarizeUtxos(utxos, rAddress) {
     feeSats: sum(fee),
     sweepableUtxos: sweepable,
     sweepableSats: sum(sweepable),
+    left: coinsLeftAlone(list.filter((u) => u && Number.isSafeInteger(u.satoshis) && u.satoshis >= 0)),
   };
 }
 

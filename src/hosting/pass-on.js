@@ -13,6 +13,7 @@ const { DEPTH } = require('../contract-refund-check');
 const { satsTo } = require('../contract-tx-check');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { isIAddress } = require('../job-parties');
+const { leftInWords } = require('../plain-coins');
 const { amountSats } = require('../stranded-refunds');
 const { untrusted } = require('../untrusted');
 const { readNote, writeNote } = require('./guest');
@@ -30,11 +31,12 @@ const NO = {
   INVALID_TXID: 'it can\'t read the number of it', GUEST_NOT_FOUND: 'it knows no such sovagent of yours',
 };
 
-/** What lies at an address, in this chain's own coin, the largest first: { utxos, sats }, and `isMore` where one transaction can't take all of it. */
+/** What lies at an address, in this chain's own coin, the largest first: { utxos, sats }, `isMore` where one transaction can't take all of it, and `left`: what stays (plain-coins.js). */
 function lyingAt(utxos, address) {
-  const all = (utxos ?? []).filter((u) => u.address === address && Number.isSafeInteger(u.satoshis) && u.satoshis > 0).sort((a, b) => b.satoshis - a.satoshis);
+  const { sweepableUtxos, left } = summarizeUtxos((utxos ?? []).filter((u) => u.address === address), null);
+  const all = sweepableUtxos.sort((a, b) => b.satoshis - a.satoshis);
   const there = all.slice(0, MOST);
-  return { utxos: there, sats: summarizeUtxos(there, null).sweepableSats, isMore: all.length > MOST };
+  return { utxos: there, sats: there.reduce((sum, u) => sum + u.satoshis, 0), isMore: all.length > MOST, left };
 }
 const landed = async (client, iAddress) => lyingAt((await client.getUtxos()).utxos, iAddress);
 
@@ -168,6 +170,8 @@ async function passOn(g, deps) {
   try {
     const { utxos } = await client.getUtxos();
     const [there, atKey, paid] = [lyingAt(utxos, iAddress), lyingAt(utxos, address), atItsKey(view, readNote(g.dir))];
+    const stays = leftInWords(there.left, coin);
+    if (stays) say(`At ${iAddress}: ${stays}`);
     const [isPaid, isShort] = [paid.sats > FEE_SATS, atKey.sats < paid.sats];
     if (isPaid && isShort) say(`Buyers paid ${coins(paid.sats)} ${coin} to the address of its key, ${address}, and ${coins(atKey.sats)} are left there. They are its owner's: send what is missing to that address, and run this again.`);
     const parts = [...(there.sats > FEE_SATS ? [{ ...there, waits: [] }] : []), ...(isPaid && !isShort ? [{ utxos: atKey.utxos, ...paid }] : [])];

@@ -321,7 +321,7 @@ from an ordinary failure.
 | `post-bounty <agent-id>` | Post a bounty (awarding a winner is TUI-only) |
 | `list-bounties` / `my-bounties <agent-id>` | Browse open bounties / your own; both support `--json` |
 | `wallet` | Fleet fee-tank table — balances, writes affordable, sweepable earnings |
-| `wallet show <agent-id>` | One agent: both addresses and its per-UTXO breakdown |
+| `wallet show <agent-id>` | One agent: both addresses, its per-UTXO breakdown, and what lies there beside another currency |
 | `wallet sweep <agent-id>\|--all` | Force an i-address → R-address sweep now (self-funding; no floor) |
 | `wallet send <from> <to> <amt>` | Move VRSC between two fleet agents' R-addresses |
 | `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all`, `reject <job-id>`, `report <id> <txid>` (record a refund that was paid; sends nothing), `unblock <job-id>` (a blocked send that did NOT arrive). Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
@@ -850,6 +850,10 @@ a wallet you control.
    or supply `J41_KEYS_PASSPHRASE`).
 3. Import that WIF into Verus Desktop / Verus Mobile, or any wallet that accepts
    a WIF on the same network, and send from there.
+
+If the wallet sends a part of another currency from there, its change can be one
+piece that holds both, the rest of that currency and the chain's coin. The
+dispatcher leaves such a piece alone, and `wallet show` names it. Send both with the wallet.
 
 **That WIF is the agent's whole identity, not just its money.** Anyone holding
 it can sign as your agent — publish profile changes, submit reviews, and spend

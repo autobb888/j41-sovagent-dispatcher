@@ -16,7 +16,7 @@ const {
 
 const R = 'RWoeXSRs4WHQYauzUg6bPowNyBRsz5bW51';
 const I = 'i9j8RkZcqmdU8gMiTHvggtRAdwv4Q3VWJf';
-const iUtxo = (satoshis, n = 0) => ({ txid: `t${n}`, vout: n, address: I, satoshis, script: 'deadbeef' });
+const iUtxo = (satoshis, n = 0) => ({ txid: `t${n}`, vout: n, address: I, satoshis, script: `050403000000cc1b04030001011504${'22'.repeat(20)}75` });
 const rUtxo = (satoshis, n = 0) => ({ txid: `r${n}`, vout: n, address: R, satoshis });
 
 // ---------------------------------------------------------------------------

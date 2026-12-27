@@ -10,6 +10,7 @@ const { createBook } = require('../door/book');
 const { FEE_SATS } = require('../fee-tank');
 const { junction41Number } = require('../junction41-rules');
 const { sendFailure } = require('../money-outcome');
+const { isPlainCoin, coinsLeftAlone, leftInWords } = require('../plain-coins');
 const { untrusted } = require('../untrusted');
 const { Transaction, address: addresses, networks } = require('../verus-utxo-lib');
 const { spelled } = require('./authority');
@@ -76,15 +77,19 @@ async function typedAddress(typed, { id, iAddress, address }, d) {
   return to;
 }
 
-/** What lies there, in the chain's own coin, spread over as many transactions as it takes: [{ utxos, sats }], `sats` without the fee. */
+/**
+ * What lies there, in the chain's own coin, spread over as many transactions as it takes: { pieces: [{ utxos, sats }], left }, `sats` without the fee. `left`: the
+ * pieces that hold another currency too, which stay where they are.
+ */
 function piecesOf(utxos, { iAddress, address }) {
-  const all = (utxos ?? []).filter((u) => Number.isSafeInteger(u.satoshis) && (u.address === iAddress || (u.address === address && u.satoshis > STARTING_SATS))).sort((a, b) => b.satoshis - a.satoshis);
+  const there = (utxos ?? []).filter((u) => Number.isSafeInteger(u.satoshis) && [iAddress, address].includes(u.address));
+  const all = there.filter((u) => isPlainCoin(u) && (u.address === iAddress || u.satoshis > STARTING_SATS)).sort((a, b) => b.satoshis - a.satoshis);
   const pieces = [];
   for (let i = 0; i < all.length; i += MOST) {
     const some = all.slice(i, i + MOST);
     pieces.push({ utxos: some, sats: some.reduce((sum, u) => sum + u.satoshis, 0) - FEE_SATS });
   }
-  return pieces.filter((p) => p.sats >= LEAST_SATS);
+  return { pieces: pieces.filter((p) => p.sats >= LEAST_SATS), left: coinsLeftAlone(there) };
 }
 
 async function send({ utxos, sats }, to, { key, iAddress, client, held, coin, network, say }) {
@@ -130,8 +135,13 @@ async function emptyBuyer(name, { yes = false }, d) {
     held = await d.hold(id, client);
     if (held.no) throw refuse('WALLET_BUSY', `${BUSY[held.no](held.waits ?? undefined)} Run this again in a few minutes.`);
     await whileNothingIsOpen(id, { client, dir: d.dir });
-    const pieces = piecesOf((await client.getUtxos()).utxos, keys);
-    if (!pieces.length) { say(`Nothing lies at ${id} that could be sent. What was sent to it a moment ago counts once a block has it.`); return; }
+    const { pieces, left } = piecesOf((await client.getUtxos()).utxos, keys);
+    const stays = leftInWords(left, coin);
+    if (!pieces.length) {
+      say(`Nothing lies at ${id} that could be sent. What was sent to it a moment ago counts once a block has it.`);
+      if (stays) say(stays);
+      return;
+    }
 
     const owner = await ownerNow(keys, d);
     if (!owner) {
@@ -145,6 +155,7 @@ async function emptyBuyer(name, { yes = false }, d) {
 
     say(`\n  ${coins(pieces.reduce((sum, p) => sum + p.sats, 0))} ${coin} go from ${id} to ${to.shown}${owner ? ', who can take it back' : ''}. The network keeps ${coins(FEE_SATS * pieces.length)}.`);
     if (pieces.length > 1) say(`  It takes ${pieces.length} transactions: ${pieces.map((p) => coins(p.sats)).join(', ')}.`);
+    if (stays) say(`  ${stays}`);
     say(`  Its programs can't buy anything with it until new money comes to ${keys.iAddress}.\n`);
     if (!yes) {
       const isYes = await askYes(`  Send it to ${to.shown}? (y/N) `, { undone: 'nothing was sent', flag: owner && '--yes', end: () => {} });

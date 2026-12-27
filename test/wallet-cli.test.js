@@ -47,8 +47,8 @@ const R_DST = DST_KEYS.address;
 const I_SRC = 'iSrcAgent2IdentityXXXXXXXXXXXXXXXXX';
 const I_DST = 'iDstAgent11IdentityXXXXXXXXXXXXXXXX';
 
-const rUtxo = (satoshis, n = 0) => ({ txid: `r${n}`.padEnd(64, '0'), vout: n, address: R_SRC, satoshis, script: 'aa' });
-const iUtxo = (satoshis, n = 0) => ({ txid: `i${n}`.padEnd(64, '0'), vout: n, address: I_SRC, satoshis, script: 'bb' });
+const rUtxo = (satoshis, n = 0) => ({ txid: `r${n}`.padEnd(64, '0'), vout: n, address: R_SRC, satoshis, script: `76a914${'11'.repeat(20)}88ac` });
+const iUtxo = (satoshis, n = 0) => ({ txid: `i${n}`.padEnd(64, '0'), vout: n, address: I_SRC, satoshis, script: `050403000000cc1b04030001011504${'22'.repeat(20)}75` });
 
 function agent(id, over = {}) {
   return {
@@ -483,6 +483,27 @@ test('show says stamp kept when the client cannot query tx status', async () => 
   assert.match(text, /pending \(could not query tx status — stamp kept\)/i);
   assert.equal(fs.existsSync(walletPendingPath('agent-2')), true, 'cannot query → keep');
   clearStamps();
+});
+
+test('show and list name what holds another currency too: it stays, and counts for nothing', async () => {
+  clearStamps();
+  const both = { ...rUtxo(60000000, 7), script: `1a040300010114${'11'.repeat(20)}cc35040309010114${'11'.repeat(20)}1a0131222c229f754588c9af7e66e355264e94240a2282dbea930075`,
+    otherCurrencies: [{ id: 'i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW', name: 'bridge', amount: 10 }] };
+  const itself = { ...iUtxo(0, 8), script: '1b04030001011504' }; // the VerusID, which is no money
+  const { state } = sendState({ utxos: [both, itself], agents: [agent('agent-2')] });
+  const stays = /0\.6 VRSCTEST stay where they are, in 1 piece of money that holds another currency too \(10 bridge\)/;
+  const { text } = await capture(() => walletShow(state, 'agent-2', {}));
+  assert.match(text, /Fee tank: {2}0\.0+ VRSCTEST \(0 writes\)/);
+  assert.match(text, stays);
+  assert.match(text, /EMPTY — nothing there is money to spend; fund/);
+  assert.match(text, /0\.60000000 {2}holds more than the coin — stays/);
+  assert.match(text, /0\.0+ {2}ignored — no spendable value/);
+  const list = await capture(() => walletList(state, {}));
+  assert.match(list.text, stays);
+  assert.match(list.text, /Fleet: 0\.0+ VRSCTEST in tanks/);
+  const json = await capture(() => walletShow(state, 'agent-2', { json: true }));
+  assert.deepEqual(JSON.parse(json.text).leftAlone, { count: 1, satoshis: 60000000, currencies: both.otherCurrencies });
+  assert.equal(JSON.parse((await capture(() => walletShow(sendState().state, 'agent-2', { json: true }))).text).leftAlone, null);
 });
 
 test('show of an unknown agent returns null', async () => {

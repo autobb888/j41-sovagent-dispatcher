@@ -179,6 +179,7 @@ function buildWalletRow({
       writes: null,
       sweepableSats: null,
       sweepableCount: null,
+      left: null,
       status: 'unregistered',
     };
   }
@@ -203,6 +204,7 @@ function buildWalletRow({
     writes,
     sweepableSats: s.sweepableSats,
     sweepableCount: s.sweepableUtxos.length,
+    left: s.left,
     status,
   };
 }
@@ -537,6 +539,7 @@ function buildEarningsRow({
   if (writes === 0) tankText += ` EMPTY — fund ${utxoRes.address}`;
   else if (writes < floorWrites) tankText += ' LOW';
   if (split.sweepableSats > 0) tankText += ` [${formatVrsc(split.sweepableSats)} sweepable]`;
+  if (split.left.satoshis > 0) tankText += ` [${formatVrsc(split.left.satoshis)} beside another currency, left alone]`;
 
   return {
     agentId, identity, balanceText, completedCount: completed.length, earned,

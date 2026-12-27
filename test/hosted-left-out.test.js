@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { agentsDir, door, layOut, MINE } = require('./helpers/guest-home');
+const { scriptOf } = require('./helpers/mixed-coins');
 const cli = require('../src/cli.js');
 
 const calls = [];
@@ -19,7 +20,7 @@ test.beforeEach(() => {
   const coins = { guest: { r: 0, i: 5e8 }, mine: { r: 5e8, i: 0 } };
   const agents = ['guest', 'mine'].map((id) => ({ ...door.facts(id), id, key: { ...door.load(id).key, buildPayment: async (o) => { calls.push(['build', id, o.toAddress ?? o.outputs?.[0]?.address, o.amount]); return { rawhex: 'ab'.repeat(20) }; } } }));
   const sessionOf = (a) => ({ client: {
-    getUtxos: async () => ({ address: a.address, iAddress: a.iAddress, utxos: [[a.address, coins[a.id].r], [a.iAddress, coins[a.id].i]].filter(([, sats]) => sats).map(([address, satoshis], vout) => ({ txid: 'a'.repeat(64), vout, address, satoshis, script: 'aa' })) }),
+    getUtxos: async () => ({ address: a.address, iAddress: a.iAddress, utxos: [[a.address, coins[a.id].r], [a.iAddress, coins[a.id].i]].filter(([, sats]) => sats).map(([address, satoshis], vout) => ({ txid: 'a'.repeat(64), vout, address, satoshis, script: scriptOf(address) })) }),
     broadcast: async () => { calls.push(['broadcast', a.id]); return { txid: 'f'.repeat(64) }; },
   } });
   state = { coins, agents, agentSessions: new Map(agents.map((a) => [a.id, { agent: sessionOf(a), authedAt: Date.now() }])), _agentErrors: new Map(), _feeSweepPending: new Map(), _feeTankLast: new Map(), feeSweep: { floorWrites: 100 } };

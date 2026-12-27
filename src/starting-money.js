@@ -3,6 +3,8 @@
  * Junction41 sends a new identity's address its starting money by itself, some blocks after the identity stands. The first
  * write on the identity pays from it, so it waits here until the money is there.
  */
+const { isPlainCoin } = require('./plain-coins');
+
 const EVERY_MS = 10_000;
 const WAIT_MS = 10 * 60_000;
 
@@ -14,7 +16,7 @@ async function waitForStartingMoney({ client, address, log = console.log, now = 
   const hasCoin = async () => {
     const answer = await client.getUtxos();
     const coins = answer?.utxos || answer;
-    return Array.isArray(coins) && coins.some((c) => c.satoshis > 0 && (!c.address || c.address === address));
+    return Array.isArray(coins) && coins.some((c) => c.satoshis > 0 && isPlainCoin(c) && (!c.address || c.address === address));
   };
   if (await hasCoin()) return;
   const raw = await client.getIdentityRaw();

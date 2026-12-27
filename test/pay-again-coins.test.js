@@ -166,6 +166,30 @@ test('no coin of the first can be used: nothing is sent, and the buyer hears wha
   assert.equal((await resumeJobPayment(w.parts())).otherTxid, w.sent[0].txid, 'who paid twice gets to know it');
 });
 
+test('the coins of the first hold another currency too: they are never spent, and it doesn\'t say that they are', async (t) => {
+  const w = world(t);
+  await w.lose();
+  w.j41.knows = () => false;
+  w.j41.takes = refused;
+  await w.untilDead();
+  w.j41.takes = () => {};
+  const { send } = w.parts();
+  const mixedOnly = async (onBuilt, how = {}) => { // as the SDK answers it (test/plain-coins.test.ts there)
+    if (how.spendOneOf) { w.asked.push('one of the first'); throw Object.assign(new Error('This payment has to spend 1 output that holds another currency too'), { code: 'COIN_NOT_PLAIN' }); }
+    return send(onBuilt, how);
+  };
+  const before = w.note();
+  const r = await w.pay({ again: true, send: mixedOnly });
+  assert.deepEqual([r.ok, r.code, r.mayPayAgain, w.sent.length], [false, 'PAY_COINS_SPENT', false, 1]);
+  assert.match(r.message, /they hold another currency too, which a payment would lose\. Nothing was sent now\. By what Junction41 says they aren't spent/);
+  assert.match(r.message, /--pay-again --risk-paying-twice/);
+  assert.doesNotMatch(r.message, /Most likely the first payment went through/);
+  assert.deepEqual([w.note(), w.stamp], [before, null]);
+  w.j41.coins = () => [coin(2)];
+  assert.equal((await w.pay({ again: true, mayPayTwice: true, send: mixedOnly })).ok, true);
+  assert.deepEqual([w.sent.length, w.note().coins, w.note().ours.txid], [2, [coin(2)], w.sent[0].txid]);
+});
+
 test('a payment at the owner\'s risk doesn\'t shut the first one out: that one never stands in for it, however long it was gone', async (t) => {
   const w = world(t);
   w.j41.knows = () => false;

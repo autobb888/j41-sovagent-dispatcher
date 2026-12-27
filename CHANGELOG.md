@@ -157,6 +157,12 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `listings` says how a model is hired, and which listings can't be.
 - **A buy list can speak of single purchases:** `buylist add <harness-id> --kind any --modes once --max-total 5 --daily-cap 20` lets a program buy work and data, at most 5 for one and 20 a day. `buylist add --deny` puts its rule on top.
 
+**Other currencies in your wallet**
+
+- Payments, refunds, sweeps, `guest pass-on`, `buyer empty` and the fees of a write spend only pieces of money that hold the chain's coin and nothing else. A piece that holds another currency too, such as
+  the change of a Verus wallet that has sent a part of one, stays where it is, and no balance counts it as money to spend.
+- `wallet list`, `wallet show` (with `--json` as `leftAlone`), the Earnings screen, `buyer empty` and `guest pass-on` say how much lies there, and the first two and the last two which currency it is.
+
 **A chat on your own website**
 
 - The dispatcher can serve a chat with your sovagent for a page of yours. **It is off until you turn it on,** and it needs a Junction41 that shows such chats; until then the commands say so in one sentence.
