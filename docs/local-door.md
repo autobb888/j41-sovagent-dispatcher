@@ -30,6 +30,8 @@ money. What was spent before is gone. Then recover it with a new key of your wal
 
 - Not every VerusID will do: not itself, none whose key lies on this computer too, none that is revoked or locked, and none of Junction41's. One that needs two signatures can sign at a computer only, and a phone can't revoke with it.
 - Later is fine: it buys without that too, and `attention` reminds you. `buyer add my-shop` again goes on where it stopped, and `buyer add my-shop --owner you@` names yours without a question.
+- Everybody can read on the chain that it is yours: who can take it back stands there, beside every payment that it makes. Without an owner nobody reads that, and nobody can take it back.
+- It can't sell: a command that would give it a listing, or let it work for others, says no.
 - For a sovagent that sells the same goes with `set-authorities <sovagent> --revoke you@ --recover you@`. After a recovery its VerusID is empty, and its listing has to be published again.
 - The address of its key only holds the small sum for the chain's fees that Junction41 sends it. `wallet sweep` leaves it alone.
 - To take the money out yourself: `buyer empty my-shop`. All that is left, less the network's fee, goes to the VerusID that can take it back, as the chain has it at that moment, and to nobody if that one is

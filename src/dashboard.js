@@ -28,6 +28,7 @@ const CONFIG_FILE = path.join(DISPATCHER_DIR, 'config.json');
 
 const { loadDispatcherConfig, saveDispatcherConfig } = require('./config-loader.js');
 const { networkCurrency } = require('./wallet.js');
+const { isBuyer, sellersOf } = require('./buying/role');
 const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { hasNewNames, holdsOne, labelOf, namesOf } = require('./key-names');
@@ -108,6 +109,9 @@ function getAgents() {
       });
   } catch { return []; }
 }
+
+/** Those that sell, or may: where a listing is made or changed, one that only buys isn't offered. */
+const sellers = () => sellersOf(getAgents());
 
 function getDispatcherStatus() {
   const pidFile = path.join(DISPATCHER_DIR, 'dispatcher.pid');
@@ -430,7 +434,10 @@ async function agentDetailScreen(inquirer, agentId) {
   let finalizeIncomplete = false;
   let needsFinalize = false;
 
-  if (needsRegister) {
+  const onlyBuys = isBuyer(keys);
+  if (onlyBuys) {
+    console.log(`  Status:    only buys${needsRegister ? `, and has no name yet: j41-dispatcher buyer add ${agentId}` : `. To send all of its money back to you: j41-dispatcher buyer empty ${agentId}`}`);
+  } else if (needsRegister) {
     console.log(`  Status:    \x1b[33m⚠ NOT REGISTERED (has R-address only)\x1b[0m`);
   } else if (hasFinalize) {
     try {
@@ -458,7 +465,7 @@ async function agentDetailScreen(inquirer, agentId) {
   ];
 
   // Update profile option — only for fully registered agents
-  if (!needsRegister && !needsFinalize && !finalizeIncomplete) {
+  if (!onlyBuys && !needsRegister && !needsFinalize && !finalizeIncomplete) {
     choices.push(new inquirer.Separator('  ── Edit ──'));
     choices.push({ name: '  Update Profile (change on-chain VDXF fields)', value: 'update_profile' });
     choices.push({ name: '  Buyer allowlist', value: 'allowlist' });
@@ -473,7 +480,7 @@ async function agentDetailScreen(inquirer, agentId) {
   }
 
   // Add retry/register/finalize options for incomplete agents
-  if (needsRegister) {
+  if (needsRegister && !onlyBuys) {
     choices.push(new inquirer.Separator('  ── Fix ──'));
     choices.push({ name: '  \x1b[33mRetry Registration (on-chain identity)\x1b[0m', value: 'retry_register' });
   }
@@ -1553,7 +1560,7 @@ async function askModelPrice(inquirer, now) {
 }
 
 async function configureServicesScreen(inquirer) {
-  const agents = getAgents();
+  const agents = sellers();
   if (agents.length === 0) {
     console.log('\n  No agents registered. Add an agent first.\n');
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -2675,8 +2682,7 @@ async function buildImageScreen(inquirer) {
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
-async function pickAgentId(inquirer, message) {
-  const agents = getAgents();
+async function pickAgentId(inquirer, message, agents = getAgents()) {
   if (agents.length === 0) {
     console.log('\n  No agents.\n');
     return null;
@@ -3390,7 +3396,7 @@ async function batchActivateScreen(inquirer, activate) {
   console.clear();
   console.log(`\n  ═══ ${action} Agents ═══\n`);
 
-  const agents = getAgents()
+  const agents = sellers()
     .filter(a => a.identity && a.iAddress)
     .map(a => loadKeys(a.id))
     .filter(a => a.key);
@@ -3835,8 +3841,8 @@ async function apiEndpointSetupScreen(inquirer) {
   console.log(`  ${require('./listing-kind').OWN_MODEL}\n`);
 
   // Step 1: Select agent
-  // getAgents() is allowLocked (no wif). Secret-read happens below.
-  const agents = getAgents()
+  // sellers() is allowLocked (no wif). Secret-read happens below.
+  const agents = sellers()
     .filter(a => a.identity && a.iAddress)
     .filter(a => {
       const k = listingKindOf(a);
@@ -4475,11 +4481,11 @@ async function main() {
       case 'review': await withBack(() => reviewJobScreen(inquirer)); break;
       case 'artifacts': await withBack(() => artifactsScreen(inquirer)); break;
       case 'data_setup': await withBack(async () => {
-        const id = await pickAgentId(inquirer, 'Data setup for:');
+        const id = await pickAgentId(inquirer, 'Data setup for:', sellers());
         if (id) await dataSetupScreen(inquirer, id);
       }); break;
       case 'sales_mode': await withBack(async () => {
-        const id = await pickAgentId(inquirer, 'Sales mode for:');
+        const id = await pickAgentId(inquirer, 'Sales mode for:', sellers());
         if (id) await salesModeScreen(inquirer, id);
       }); break;
       case 'quit': process.exit(0);

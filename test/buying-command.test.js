@@ -23,6 +23,7 @@ test('a new one: registered, taken back by its owner\'s VerusID in one write, an
   assert.deepEqual([facts.takenBackBy.revoker, facts.takenBackBy.recoverer], [BOB, BOB]);
   assert.deepEqual(w.asked.map((a) => [a.action, a.by]), [['authority_grant', BOB]]);
   assert.match(w.questions[0], /^Which VerusID is yours\? Enter: later\.$/);
+  assert.match(out.split('Which VerusID is yours?')[0], /Everybody can read on the chain that it is yours\./, 'before it is named');
   assert.match(out, /pocket money/);
   assert.ok(out.includes(I));
   assert.match(out, /Token \(shown once/);
@@ -125,6 +126,7 @@ test('set-authorities takes names, and each VerusID signs before anything is wri
   const one = await w.run('set-authorities', 'agent-1', '--revoke', 'bob@', '--recover', BOB);
   assert.equal(one.code, 0, one.out);
   assert.equal(w.asked.length, 1, 'one VerusID signs once');
+  assert.match(one.out.split('Sign with your phone')[0], /Everybody can read on the chain who can take it back\./, 'before anybody signs');
   assert.deepEqual(w.authorities(), { revocationauthority: BOB, recoveryauthority: BOB });
   const again = await w.run('set-authorities', 'agent-1', '--revoke', 'bob', '--recover', 'bob');
   assert.deepEqual([again.code, /already/.test(again.out)], [0, true], again.out);

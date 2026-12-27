@@ -1593,8 +1593,7 @@ program
       process.exit(1);
     };
     require('./hosting/commands').lookAtCommand(command, { agentsDir: AGENTS_DIR, door, stop });
-    const isBuyers = require('./buying/command').notForBuyer({ name: command.name(), args: command.args }, door);
-    if (isBuyers) stop({ ...isBuyers, isJson: Boolean(command.opts().json) });
+    require('./buying/commands').lookAtCommand(command, { door, stop });
   });
 
 // Config command — view/change runtime settings
@@ -2527,6 +2526,7 @@ program
     const agent = sessionOf(keys);
     try {
       await agent.authenticate();
+      console.log('Everybody can read on the chain who can take it back.');
       const { names, txid } = await require('./buying/authority').giveAuthority({ id: agentId, keys, agent }, options, authorityParts());
       console.log(txid === 'already-set' ? `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} already.`
         : `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} once the change stands in a block (${txid}).`);
@@ -24264,10 +24264,6 @@ program
     if (agents.length === 0) {
       const names = registered.map((a) => a.id).join(', ');
       console.error(`❌ ${options.all ? 'No sovagent that sells is registered here yet.' : `No sovagent '${sovagent}' is registered here.${names ? ` There are: ${names}` : ''}`}`);
-      process.exit(1);
-    }
-    if (agents.some(isBuyer)) {
-      console.error(`❌ ${agents[0].id} only buys. It has no listing, so there is nothing to move, and nothing was sent.`);
       process.exit(1);
     }
     const isDone = await require('./keys-move').runKeysMove({ agents, dryRun: options.dryRun, yes: options.yes, deps: keysMoveParts(state) });

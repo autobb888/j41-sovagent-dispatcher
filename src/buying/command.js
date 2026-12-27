@@ -51,7 +51,7 @@ async function ownerFor(id, { owner, d }) {
     say(`\n  It can be taken back with ${by}${noted.txid ? `, from the block on that has the change (${noted.txid})` : ''}.`);
     return true;
   }
-  say('\n  Your own VerusID can take this one back, with the money that is left, should somebody steal the key on this computer.');
+  say('\n  Your own VerusID can take this one back, with the money that is left, should somebody steal the key on this computer. Everybody can read on the chain that it is yours.');
   const asked = () => ask('  Which VerusID is yours? Enter: later. ');
   for (let typed = owner ?? await asked(); String(typed ?? '').trim(); typed = await asked()) {
     const agent = d.sessionOf(keys);
@@ -103,11 +103,4 @@ function registerBuyerCommands(program, d) {
     .action(run(emptyBuyer));
 }
 
-/** What only one that sells is for. Null, or the refusal: {code, message}. */
-const SELLS = new Set(['register', 'setup', 'finalize', 'activate', 'api-setup', 'data-setup', 'rental-setup']);
-function notForBuyer({ name, args }, door) {
-  if (!SELLS.has(name) || !door.list().includes(args[0]) || !isBuyer(door.facts(args[0]))) return null;
-  return { code: 'BUYER_CANT', message: `${args[0]} only buys, and its money lies where a sovagent's isn't looked for. To sell, set up another: j41-dispatcher setup <sovagent> <name>` };
-}
-
-module.exports = { registerBuyerCommands, notForBuyer };
+module.exports = { registerBuyerCommands };
