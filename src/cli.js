@@ -23976,7 +23976,7 @@ require('./skills/command').registerSkillCommands(program, {
   };
   require('./hosting/command').registerGuestCommands(program, hosting);
   require('./buying/command').registerBuyerCommands(program, () => ({
-    ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, isRunning: hosting.isRunning,
+    ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, runsWith: (id) => require('./lock-leftovers').dispatcherRunsWith(DISPATCHER_DIR, id),
     addProgram: (name, id) => require('./harness-registry').runHarnessCommand('add', [name], { as: id }),
   }));
   require('./hosting/owner-command').registerHostedCommands(program, hosting);

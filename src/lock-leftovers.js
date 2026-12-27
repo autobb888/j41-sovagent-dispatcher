@@ -71,4 +71,11 @@ async function dispatcherRuns(dir) {
   return prev.state !== 'none' && !prev.containerInit; // pid 1 of a container: its socket above decides
 }
 
-module.exports = { removeLockLeftovers, dispatcherRuns };
+/** The same, and does it run with this VerusID? `has` is null where it doesn't say: it is starting, or doesn't answer. */
+async function dispatcherRunsWith(dir, id) {
+  if (!await dispatcherRuns(dir)) return { runs: false, has: false };
+  const said = await require('./control').sendCommand({ action: 'agents' }, path.join(dir, 'control.sock')).catch(() => null);
+  return { runs: true, has: Array.isArray(said?.agents) ? said.agents.some((a) => a.id === id) : null };
+}
+
+module.exports = { removeLockLeftovers, dispatcherRuns, dispatcherRunsWith };
