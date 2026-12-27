@@ -22,6 +22,7 @@ const { policyOf } = require('../src/hire-terms');
 const { offerChain, shown } = require('./helpers/offer-chain');
 const { REVIEW, TRANSLATE, hexOf } = require('./helpers/offers');
 const { randomZAddress, realIdentityData, testKey, utxosFor, PARENT } = require('./helpers/real-identity');
+const { Transaction, networks } = require('@bitgo/utxo-lib');
 
 const at = (name, form = 'new') => keyAddress(name, 'verustest', form);
 const mine = testKey();
@@ -299,10 +300,74 @@ test('--dry-run shows it and sends nothing; --yes doesn\'t ask', async (t) => {
   const chain = chainOf();
   const m = machine(t, chain);
   assert.equal(await m.run({ dryRun: true }), true);
-  assert.match(m.text(), /"hosting":\{"open":true,"cut":10,"approval":"manual"\}[^]*→ {2}agentplatform\.vrsctest::listing\.description {2}"made up"[^]*This was a look only\. Nothing was sent\.$/);
+  assert.match(m.text(), /"hosting":\{"open":true,"cut":10,"approval":"manual"\}[^]*→ {2}agentplatform\.vrsctest::listing\.description {2}"made up"[^]*This was a look only\. Nothing was sent\./);
+  assert.match(m.said.at(-1), /What it didn't look at: whether another command or the dispatcher is writing on its VerusID or paying from its wallet right now\.[^]*the next block then/);
   assert.deepEqual([chain.sent, m.asked, m.held], [[], [], 0]);
   assert.equal(await m.run({ yes: true }), true);
   assert.deepEqual([chain.blocks.length, m.asked], [1, []]);
+});
+
+test('--dry-run looks at the coins too: with none, with too few, and with those of another address', async (t) => {
+  const { utxos: [utxo] } = utxosFor(mine);
+  const cases = [
+    [[], /⚠️ {2}maple: it has no coins to pay for it with\. Send at least 0\.\d+ VRSCTEST to R\w+ first/],
+    [[{ ...utxo, satoshis: 1000 }], /⚠️ {2}maple: it has 0\.00001 VRSCTEST, and that doesn't pay for it\. Send at least 0\.\d+9 VRSCTEST to R\w+ first/],
+    [[{ ...utxo, address: 'RVV1RZzGPEuZHkVKbdjfYhWwnkFMWcXCWJ' }], /it has no coins/],
+  ];
+  for (const content of [BEFORE, LONG]) {
+    for (const [utxos, why] of cases) {
+      const chain = chainOf(content, { coins: { utxos } });
+      const m = machine(t, chain);
+      assert.equal(await m.run({ dryRun: true }), false, 'the real run would end there too');
+      assert.match(m.text(), why);
+      assert.match(m.said.at(-1), /This was a look only/);
+      assert.equal(await machine(t, chain).run({ yes: true }), false);
+      assert.deepEqual(chain.sent, []);
+    }
+    const chain = chainOf(content);
+    const m = machine(t, chain);
+    assert.equal(await m.run({ dryRun: true }), true);
+    assert.doesNotMatch(m.text(), /coins|doesn't pay/);
+  }
+  // Enough for the first of two updates and not for both: that is said before one leaves.
+  const whole = machine(t, chainOf(LONG, { rows: [ROW] }));
+  await whole.run({ dryRun: true });
+  const cost = Math.round(Number(/It takes 2 transactions[^]*costs (0\.\d+)/.exec(whole.text())[1]) * 1e8);
+  const short = machine(t, chainOf(LONG, { rows: [ROW], coins: { utxos: [{ ...utxo, satoshis: cost - 1 }] } }));
+  assert.equal(await short.run({ dryRun: true }), false);
+  assert.match(short.text(), /Send at least 0\.00000001 VRSCTEST/);
+});
+
+test('what a seller had promised for disputes goes with the move, and they read how to promise it anew', async (t) => {
+  const chain = chainOf({ ...BEFORE, ...text('terms.dispute', { systemCrashRefund: 40 }) });
+  const m = machine(t, chain);
+  assert.equal(await m.run({ dryRun: true }), true);
+  assert.match(m.text(), /These terms go \(1\):\n {4}agentplatform::\S+ {2}\{"systemCrashRefund":40\}\n {2}What they say of money back holds on for the hires of before\. To promise it for the next ones: j41-dispatcher offer set maple <offer> --refund-percent <percent>/);
+  const none = machine(t, chainOf({ ...text('listing.status', 'active'), ...text('agent.services', [CODE]) }));
+  await none.run({ dryRun: true });
+  assert.doesNotMatch(none.text(), /refund-percent|terms/);
+});
+
+test('of a seller with more than 100 listings at Junction41, those that have ended among them, all of them go along', async (t) => {
+  const ended = Array.from({ length: 230 }, (_, i) => ({ ...ROW, id: `s-${i}`, name: `Old ${i}`, status: 'deprecated' }));
+  const rows = [...ended, ROW];
+  const chain = chainOf(BEFORE, { rows });
+  const asked = [];
+  const page = (from) => ({ data: structuredClone(rows.slice(from, from + 100)), meta: { total: rows.length, limit: 100, offset: from, hasMore: from + 100 < rows.length } });
+  chain.client.getMyServices = async () => page(0);
+  chain.client.request = async (method, url) => { asked.push(`${method} ${url}`); return page(Number(new URL(url, 'http://x').searchParams.get('offset'))); };
+  const m = machine(t, chain);
+  assert.equal(await m.run(), true, m.text());
+  assert.deepEqual(asked, ['GET /v1/me/services?limit=100&offset=100', 'GET /v1/me/services?limit=100&offset=200']);
+  isMoved(chain);
+  // A page that doesn't come: nothing is moved, or one of them would be gone from the market without a word.
+  const short = chainOf(BEFORE, { rows });
+  short.client.getMyServices = async () => page(0);
+  short.client.request = async () => ({ data: [] });
+  const n = machine(t, short);
+  assert.equal(await n.run(), false);
+  assert.match(n.text(), /has more listings of it, and gave none/);
+  assert.deepEqual(short.sent, []);
 });
 
 test('a key under both names: the new one counts, and a person is told', async (t) => {
@@ -524,7 +589,7 @@ test('what stands on chain is compared with what was signed, and a block that do
 });
 
 test('--all: one that goes wrong doesn\'t keep the others, one question for all, and one that is done isn\'t in it', async (t) => {
-  const chains = { maple: chainOf(), birch: chainOf(BEFORE, { coins: { utxos: [] } }), cedar: chainOf({ ...text('listing.status', 'active', 'new'), [at('listing.since')]: [hexOf('90')], [at('listing.offer')]: [hexOf(JSON.stringify(REVIEW))] }), aspen: chainOf() };
+  const chains = { maple: chainOf(), birch: chainOf(BEFORE, { coins: { utxos: [] } }), cedar: chainOf({ ...text('listing.status', 'active', 'new'), [at('listing.since')]: [hexOf('90')], [at('listing.offer')]: [hexOf(JSON.stringify(REVIEW))] }, {}), aspen: chainOf() };
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'keys-move-all-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   for (const id of Object.keys(chains)) fs.mkdirSync(path.join(base, id));
@@ -593,4 +658,190 @@ test('a renewal that was cut off goes on, and one that Junction41 doesn\'t add u
   const p = machine(t, third, { dir: o.dir });
   assert.equal(await renew({ agent: p.agent, client: third.client, deps: p.deps }), true, p.text());
   assert.equal(third.offers().translate.price[0].amount, '9');
+});
+
+// ── two of them at once ──────────────────────────────────────────────────────
+
+const txidOf = (hex) => Transaction.fromHex(hex, networks.verustest).getId();
+/** The wallet of one sovagent as cli.js keeps it: one command at a time, and what isn't in a block yet stops everybody but the one who names it. */
+function walletOf(chain) {
+  const wallet = { stamp: null, isLocked: false };
+  wallet.coins = async (client, id, ours) => {
+    if (wallet.isLocked) return { no: 'another command is using its wallet right now.' };
+    if (wallet.stamp && chain.waiting && wallet.stamp !== ours) return { no: 'a transaction of its wallet isn\'t in a block yet.' };
+    wallet.isLocked = true;
+    return { stamp: (s) => { wallet.stamp = s.txid; }, unstamp: (txid) => { if (wallet.stamp === txid) wallet.stamp = null; }, release: () => { wallet.isLocked = false; } };
+  };
+  return wallet;
+}
+/** All of LONG, and the sovagent takes hires. */
+const isAllThere = (chain) => assert.deepEqual([Object.keys(chain.offers()).sort(), chain.content().refused, statusNow(chain)], [['code-review', 'duskseek', 'texts'], null, 'active']);
+/** As a node does it: while one transaction waits, no other that spends the same output is taken. */
+const asNode = (chain) => { chain.refuse = (txid) => (chain.waiting && txidOf(chain.waiting) !== txid ? new Error('18: txn-mempool-conflict') : null); };
+
+for (const isStampThere of [true, false]) {
+  test(`two runs at once, and the first is closed while it waits: the second leaves its note alone, and the next run finishes it (${isStampThere ? 'the wallet knows of it' : 'the wallet doesn\'t know of it any more'})`, async (t) => {
+    const chain = chainOf(LONG);
+    asNode(chain);
+    const wallet = walletOf(chain);
+    let hasSent;
+    const firstHasSent = new Promise((r) => { hasSent = r; });
+    const a = machine(t, chain, { deps: { coins: wallet.coins, sleep: async () => { hasSent(); await new Promise(() => {}); } } }); // closed there with Ctrl-C
+    const b = machine(t, chain, { dir: a.dir, deps: { coins: wallet.coins, confirm: async () => {
+      a.run();
+      await firstHasSent;
+      chain.height += 1; // a block without it, so the second one's transaction would be another
+      if (!isStampThere) wallet.stamp = null;
+      return true;
+    } } });
+    assert.equal(await b.run(), false);
+    assert.match(b.said.at(-1), isStampThere ? /a transaction of its wallet isn't in a block yet/ : /a move of it is on its way already \([0-9a-f]{64}\)[^]*Run this again/);
+    assert.deepEqual([chain.sent.length, JSON.parse(fs.readFileSync(a.note, 'utf8')).sent.txid], [1, chain.sent[0]], 'the note is that of the first run');
+    chain.mine();
+    const c = machine(t, chain, { dir: a.dir });
+    assert.equal(await c.run(), true, c.text());
+    assert.deepEqual([c.asked, chain.blocks.length], [[], 2]);
+    isAllThere(chain);
+  });
+}
+
+test('two runs that go on with the same move: the slower one doesn\'t write over what the other has sent', async (t) => {
+  const chain = chainOf(LONG);
+  asNode(chain);
+  const wallet = walletOf(chain);
+  const first = machine(t, chain, { deps: { coins: wallet.coins, sleep: async () => { throw new Error('stopped'); } } });
+  await first.run();
+  let hasSent;
+  const otherHasSent = new Promise((r) => { hasSent = r; });
+  let looks = 0;
+  const other = machine(t, chain, { dir: first.dir, deps: { coins: wallet.coins, sleep: async () => { looks += 1; if (looks === 1) { chain.mine(); return; } hasSent(); await new Promise(() => {}); } } });
+  const slow = machine(t, chain, { dir: first.dir, deps: { coins: wallet.coins, sleep: async () => {
+    if (looks) throw new Error('it waits for one of its own');
+    other.run();
+    await otherHasSent;
+    chain.height += 1;
+    wallet.stamp = null;
+  } } });
+  assert.equal(await slow.run(), false);
+  assert.match(slow.said.at(-1), /is on its way already/);
+  assert.equal(JSON.parse(fs.readFileSync(first.note, 'utf8')).sent.txid, chain.sent.at(-1));
+  chain.mine();
+  const last = machine(t, chain, { dir: first.dir });
+  assert.equal(await last.run(), true, last.text());
+  assert.equal(chain.blocks.length, 2, 'and nothing is written twice');
+  isAllThere(chain);
+});
+
+test('a move that was cut off and whose note is gone: it says what is missing, asks, and writes only that', async (t) => {
+  const chain = chainOf(LONG);
+  const m = machine(t, chain, { deps: { sleep: async () => { chain.mine(); throw new Error('stopped'); } } });
+  await m.run();
+  assert.deepEqual([statusNow(chain), Object.keys(chain.offers()).length < 3], ['inactive', true]);
+  const { since } = chain.content();
+
+  const look = machine(t, chain); // another folder, so without the note
+  assert.equal(await look.run({ dryRun: true }), true, look.text());
+  assert.doesNotMatch(look.text(), /nothing to do/);
+  assert.match(look.text(), /its move was cut off/);
+  const n = machine(t, chain);
+  assert.equal(await n.run(), true, n.text());
+  assert.deepEqual(n.asked, ['Finish the move of maple?']);
+  assert.match(n.text(), /These listings aren't there yet[^]*texts {2}\{/);
+  assert.match(n.text(), /takes hires again[^]*It takes 1 transaction and costs/);
+  assert.deepEqual([chain.blocks.length, chain.content().since], [2, since], 'what counts already isn\'t written again');
+  isAllThere(chain);
+  assert.equal(await n.run(), true);
+  assert.match(n.said.at(-1), /it has moved to offers already\. There is nothing to do/);
+});
+
+test('a move that was cut off, and whose listings came there by another way: it is still closed, so the rest is that it opens again', async (t) => {
+  const chain = chainOf(LONG);
+  const m = machine(t, chain, { deps: { sleep: async () => { chain.mine(); throw new Error('stopped'); } } });
+  await m.run();
+  const { goal } = JSON.parse(fs.readFileSync(m.note, 'utf8'));
+  chain.elsewhere((cmm) => { cmm[at('listing.offer')] = goal.offers.filter(({ id }) => !chain.offers()[id]).map(({ hex }) => hex); });
+  assert.equal(statusNow(chain), 'inactive');
+  const n = machine(t, chain);
+  assert.equal(await n.run(), true, n.text());
+  assert.deepEqual([n.asked, chain.sent.length], [['Finish the move of maple?'], 2]);
+  assert.match(n.text(), /It takes no hires since then/);
+  assert.doesNotMatch(n.text(), /aren't there yet/);
+  isAllThere(chain);
+});
+
+test('one that was closed before its move stays closed, and nothing is left to do', async (t) => {
+  for (const content of [BEFORE, LONG]) {
+    const chain = chainOf({ ...content, ...text('listing.status', 'inactive', 'before') });
+    assert.equal(await machine(t, chain).run(), true);
+    const n = chain.sent.length;
+    const m = machine(t, chain);
+    assert.equal(await m.run(), true, m.text());
+    assert.match(m.said.at(-1), /it has moved to offers already\. There is nothing to do/);
+    assert.deepEqual([m.asked, chain.sent.length, statusNow(chain)], [[], n, 'inactive']);
+  }
+});
+
+test('it has moved already: also where the seller closed it, ended a listing or renamed one, and not where their listings of before can\'t be read', async (t) => {
+  const chain = chainOf();
+  await machine(t, chain).run();
+  const write = (offer, status) => chain.elsewhere((cmm) => {
+    delete cmm[at('listing.offer')];
+    if (offer) cmm[at('listing.offer')] = [hexOf(JSON.stringify({ ...chain.offers()[offer.id], ...offer }))];
+    if (status) cmm[newStatus] = [makeSubDD(newStatus, status)];
+  });
+  write({ id: 'texts', status: 'retired' });
+  write({ id: 'code-review', name: 'Reviews' }, 'inactive');
+  const m = machine(t, chain);
+  assert.equal(await m.run(), true, m.text());
+  assert.match(m.said.at(-1), /✅ maple: it has moved to offers already\. There is nothing to do/);
+  chain.client.getIdentityHistory = async () => { throw new Error('no answer'); };
+  assert.equal(await m.run(), false);
+  assert.match(m.said.at(-1), /❌ maple: it has moved to offers, but whether all of it is there can't be said \(no answer\)\. Nothing was changed/);
+  assert.equal(chain.sent.length, 1);
+});
+
+test('a renewal that was cut off and whose note is gone: every offer comes back as it was last, and what is on the disk holds all of them', async (t) => {
+  const offer = (id, more) => ({ ...REVIEW, id, name: id, text: 'y'.repeat(900), ...more });
+  const write = (chain, one) => chain.elsewhere((cmm) => { delete cmm[at('listing.offer')]; if (one) cmm[at('listing.offer')] = [hexOf(JSON.stringify(one))]; });
+  const chain = offerChain({ ...text('listing.status', 'active', 'new'), [at('listing.since')]: [hexOf('100')], [at('listing.kind')]: [hexOf('agent')], [at('listing.offer')]: [hexOf(JSON.stringify(offer('one')))], [FOREIGN]: ['ab'.repeat(3500)] }, mine);
+  const price = [{ currency: 'VRSCTEST', amount: '7' }];
+  for (const one of [offer('two'), offer('three'), offer('over'), offer('over', { status: 'retired' }), offer('one', { price }), offer('three', { price })]) write(chain, one);
+  while (chain.updates.length < 150) write(chain);
+  const stopped = () => { throw new Error('stopped'); };
+  const m = machine(t, chain, { deps: { sleep: async () => { chain.mine(); stopped(); } } });
+  await assert.rejects(renew({ agent: m.agent, client: chain.client, deps: m.deps }), /stopped/);
+  assert.deepEqual([statusNow(chain), Object.keys(chain.offers()).length < 3], ['inactive', true]);
+
+  const n = machine(t, chain, { deps: { sleep: async () => stopped() } });
+  assert.equal(await n.run(), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(n.note, 'utf8')).goal.offers.map((o) => o.id).sort(), ['one', 'three', 'two'], 'if its block is replaced, all of them are written anew');
+  chain.mine();
+  const o = machine(t, chain, { dir: n.dir });
+  assert.equal(await o.run(), true, o.text());
+  const now = chain.offers();
+  assert.deepEqual([Object.keys(now).sort(), now.one.price, now.three.price, now.two.price, statusNow(chain), chain.content().refused], [['one', 'three', 'two'], price, price, REVIEW.price, 'active', null]);
+});
+
+test('one that was set up with offers and never turned on wasn\'t closed by a move', async (t) => {
+  const first = { [at('listing.since')]: [hexOf('101')], [at('listing.kind')]: [hexOf('agent')], [at('listing.offer')]: [hexOf(JSON.stringify(REVIEW))], ...text('listing.status', 'inactive', 'new') };
+  for (const before of [{}, { [FOREIGN]: ['00ff'] }]) {
+    const chain = offerChain(before, mine);
+    chain.elsewhere((cmm) => { Object.assign(cmm, first); });
+    const m = machine(t, chain);
+    assert.equal(await m.run(), true, m.text());
+    assert.match(m.said.at(-1), /it has moved to offers already\. There is nothing to do/);
+    assert.deepEqual([chain.sent, m.asked], [[], []]);
+  }
+});
+
+test('a renewal goes by what stands there when it is sent', async (t) => {
+  const chain = longChain(150);
+  const m = machine(t, chain);
+  // While its plan is made and before the wallet is its own, the seller ends their listing, and that gets its block.
+  let isDone = false;
+  m.deps.writing = async () => { if (!isDone) chain.elsewhere((cmm) => { cmm[at('listing.offer')] = [hexOf(JSON.stringify({ ...TRANSLATE, status: 'retired' }))]; }); isDone = true; return null; };
+  await assert.rejects(renew({ agent: m.agent, client: chain.client, deps: m.deps }), /its identity was changed at the same time/);
+  assert.deepEqual([chain.sent.length, chain.offers().translate.status, fs.existsSync(m.note)], [0, 'retired', false]);
+  assert.equal(await renew({ agent: m.agent, client: chain.client, deps: m.deps }), true);
+  assert.equal(chain.offers().translate, undefined);
 });

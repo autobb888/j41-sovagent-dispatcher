@@ -338,7 +338,7 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
  * inactive service active, or only those in `onlyNames` when given, and the agent status active when writeStatus). A
  * retired (deprecated) service is never touched. keepServices writes the status only. Returns the additions (null
  * when nothing changes), the names changed, and every service name the identity lists (those are never edited
- * through the API).
+ * through the API). A pause that changes listings has `ifTooLong`: the status alone, which closes all of them too.
  */
 function planPauseWrite(identityData, { paused, keepServices = false, writeStatus = true, onlyNames = null }) {
   const additions = {};
@@ -376,6 +376,7 @@ function planPauseWrite(identityData, { paused, keepServices = false, writeStatu
     changed,
     leftAsIs,
     onChainNames,
+    ...(paused && changed.length > 0 && { ifTooLong: { ...planPauseWrite(identityData, { paused, keepServices: true }), onChainNames, leftOpen: changed } }),
   };
 }
 
@@ -767,15 +768,17 @@ function serviceStatusOf(s) {
 /**
  * Read the identity, plan from exactly that read, and broadcast one identity update built from it (merge, never
  * clear). `plan(identityData)` returns a planner result; a refusal throws its code before any UTXO is read, and a
- * plan with nothing to write broadcasts nothing. Returns { written, txid, planned }.
+ * plan with nothing to write broadcasts nothing. A plan can name a smaller one (`ifTooLong`) for an identity that has no
+ * room for it. Returns { written, txid, planned }, `planned` being the one that was written.
  */
 async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confirm = null }) {
   const raw = await client.getIdentityRaw();
   const identityData = (raw && raw.data) || raw;
-  const planned = plan(identityData);
+  let planned = plan(identityData);
   if (!planned || !planned.ok) throw errorOf(planned || fail('PLAN_FAILED', 'The identity update could not be planned.'));
   if (!planned.vdxfAdditions) return { written: false, txid: null, planned };
-  const vdxfAdditions = { ...require('./sealed-hires/mark').dueWith(identityData), ...planned.vdxfAdditions }; // one transaction for all that is due
+  const due = require('./sealed-hires/mark').dueWith(identityData);
+  const additionsNow = () => ({ ...due, ...planned.vdxfAdditions }); // one transaction for all that is due
   // A plan that needs the operator's yes (a publish that removes services) asks here, before any UTXO is read.
   // `confirm` throws its own refusal, or returns false for the generic one.
   if (confirm && !(await confirm(planned))) {
@@ -788,16 +791,22 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
     throw errorOf(fail('NO_UTXOS', 'No spendable UTXOs to pay the identity update fee. Fund the agent and retry; nothing was written.'));
   }
   const ci = await client.getChainInfo();
-  const rawhex = await key.buildIdentityUpdate({
+  const build = () => key.buildIdentityUpdate({
     identityData,
     utxos,
-    vdxfAdditions,
+    vdxfAdditions: additionsNow(),
     expiryHeight: expiryForIdentity(ci && ci.blockHeight),
   });
+  let rawhex;
+  try { rawhex = await build(); } catch (e) {
+    if (e.code !== 'IDENTITY_TOO_LARGE' || !planned.ifTooLong) throw e;
+    planned = planned.ifTooLong;
+    rawhex = await build();
+  }
   // The guard (Task 3 review I-1): decode the identity being spent and the one just built, and refuse to broadcast
   // unless everything this write does not own (the private address, primaries, authorities, flags, timelock, every
   // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
-  verifyIdentityWrite({ identityData, iAddress: key.iAddress, txHex: rawhex, vdxfAdditions, network: key.network });
+  verifyIdentityWrite({ identityData, iAddress: key.iAddress, txHex: rawhex, vdxfAdditions: additionsNow(), network: key.network });
   const txResult = await client.broadcast(rawhex);
   const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
   return { written: true, txid, planned };

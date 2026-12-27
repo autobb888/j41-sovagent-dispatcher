@@ -13,7 +13,7 @@ os.homedir = () => HOME;
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
 const { HAS_SOVGUARD, carrierOf, runSite } = require('../src/site-commands');
-const { createPresence, frameIn } = require('../src/site/present');
+const { createPresence, lineOf } = require('../src/site/present');
 const { SOUL_IS_READ, fileOf, readSites } = require('../src/site/sites');
 const { textAdditions } = require('../src/onchain-listing');
 const { offerChain } = require('./helpers/offer-chain');
@@ -131,6 +131,25 @@ test('add: with a Junction41 that has no packs yet, or no page of its own for th
   assert.equal(kept().site0001.frame, undefined);
 });
 
+test('the line to paste is one tag that loads Junction41\'s program for this place, or it isn\'t shown', async () => {
+  for (const line of [
+    (id) => `${LINE(id)}<script>steal()</script>`, (id) => LINE(id).replace(' defer', ' onload="steal()"'), (id) => LINE(id).replace('></script>', '>steal()</script>'), () => LINE('site9999'),
+    (id) => LINE(id).replace('https://', 'http://'), (id) => LINE(id).replace(' defer', ' defer\u001b[2J'), () => 'paste nothing', () => ({ toString: () => 'x' }),
+  ]) {
+    const j41 = fresh();
+    j41.line = line;
+    const { text, wrong } = await run(j41, 'add');
+    assert.equal(wrong, null);
+    assert.match(text, /✅ The chat site0001 is on\.\n⚠️ {2}The line that Junction41 gave for your website isn't one that this version knows, so it isn't shown/);
+    assert.doesNotMatch(text, /steal|site9999|\u001b|http:\/\/frame/);
+    assert.equal(kept().site0001.frame, undefined, 'and its address isn\'t taken either');
+    const list = await run(j41, 'list');
+    assert.equal(list.said.length, 1, list.text);
+  }
+  const j41 = fresh();
+  assert.match((await run(j41, 'add')).text, new RegExp(`\\n\\n${LINE('site0001').replace(/[$.]/g, '\\$&')}\\n`));
+});
+
 test('list, pause, resume, remove: off is off here, also when Junction41 can\'t be told', async () => {
   const j41 = fresh();
   assert.match((await run(j41, 'list')).text, /No chat on a website is on/);
@@ -198,5 +217,5 @@ test('at a start Junction41 is told the address of now, once, and says whose pag
   j41.calls.length = 0;
   await createPresence({ publicUrl: 'https://third.example', agents: () => [{ id: 'pippin' }], client: async () => j41.client, log: () => {} }).look();
   assert.deepEqual(j41.calls, []);
-  assert.deepEqual([frameIn(null), frameIn('<script src="http://frame.example/x">'), frameIn(LINE('a'))], [null, null, 'https://frame.example']);
+  assert.deepEqual([lineOf(null, 'a'), lineOf('<script src="http://frame.example/x">', 'a'), lineOf(LINE('b'), 'a'), lineOf(LINE('a'), 'a').frame], [null, null, null, 'https://frame.example']);
 });

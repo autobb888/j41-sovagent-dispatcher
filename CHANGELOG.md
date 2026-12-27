@@ -58,6 +58,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   and their order names that text. `offer list`, `show`, `set` and `retire` look after them. How: "Offers" in the README.
 - **`keys move <sovagent>` moves your listings to offers, once.** `--dry-run` shows everything before, and nothing is promised in your name. If it is cut off, the same command goes on. There is no way back: every dispatcher that
   runs this sovagent needs this version from then on. A sovagent that you don't move works as before.
+- `deactivate` closes a sovagent whose listings don't all fit into one update with its status alone, and says so. `update-profile --markup` then writes as many offers as fit, and names the others.
 - After a breakdown, and in a dispute that Junction41 opened, the refund is the share that you promised in the offer that the buyer ordered. If your own words can't be read, that sovagent takes no new hire until they can.
 - `hire`, the commands for data and the local door say before the yes what holds, with what other buyers of this seller had to go through. "No money back" stands first where a seller wrote that. `hire --terms <sha256>` orders on those terms only.
 - `respond-dispute` on a complaint that you raised yourself gives back at least what you promised, or all of it if you promised nothing, and says so before it signs.
@@ -126,6 +127,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   also after a crash. Where a payment is gone from the chain again, the pack waits until it is back.
 - When the dispatcher starts, it says which of your packs are gone from the chain although nobody took them off with `packs remove`, and the command that sells them again.
 - `packs stop <order>` ends one that runs, after it has shown what is left and what goes back by your listing's words.
+- **A pack goes on when its listing ends.** The chat then answers whoever bought one, until it is used up or its days are over, and nobody else. `offer retire` and `service-remove` name the packs that run.
 - **Money that goes back** comes to `refunds list` with the number of its order: an order that never began, one that was paid twice, or the unused share if your listing promises that. It leaves with your yes only, and to nobody but the address
   that your node saw paying. A payment that fits no order is never sent by `refunds approve --all`: you approve it by its own number.
 - Programs can't buy packs yet: `hire` says so where a listing has some. `ctl status` shows how many run.

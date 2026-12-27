@@ -5904,12 +5904,24 @@ program
     console.log('  ✓ Authenticated\n');
 
     // What a seller who has moved promises stands in their offers, and so does the percent for more time.
+    let later = null;
     const keyHolder = {
       network: keys.key.network,
-      buildIdentityUpdate(update) {
+      async buildIdentityUpdate(update) {
         if (fieldsToUpdate.disputePolicy && hasMoved(update.identityData)) throw new Error('What it promises stands in its offers. Set it there: j41-dispatcher offer set <sovagent> <offer> --refund-percent <n>. Nothing was written.');
         const offers = fieldsToUpdate.markup ? percentAdditions(fieldsToUpdate.markup, update.identityData) : {};
-        return keys.key.buildIdentityUpdate({ ...update, vdxfAdditions: { ...update.vdxfAdditions, ...offers } });
+        // As many of them as fit. The others still have the old percent then, and the same command writes them next time.
+        const [[key, all] = []] = Object.entries(offers);
+        for (let n = all?.length ?? 0; ; n -= 1) {
+          try {
+            const rawhex = await keys.key.buildIdentityUpdate({ ...update, vdxfAdditions: { ...update.vdxfAdditions, ...(n > 0 && { [key]: all.slice(0, n) }) } });
+            if (n < (all?.length ?? 0)) {
+              const left = all.slice(n).map((hex) => JSON.parse(Buffer.from(hex, 'hex').toString('utf8')).id);
+              later = `The new percent stands in ${n} of ${all.length} offers: all of them don't fit into one update. Once this one is in a block, run the same command again for: ${left.join(', ')}`;
+            }
+            return rawhex;
+          } catch (e) { if (e.code !== 'IDENTITY_TOO_LARGE' || n <= 1) throw e; }
+        }
       },
     };
     try {
@@ -5923,6 +5935,7 @@ program
 
       console.log(`\n✅ VDXF update complete!`);
       console.log(`  Write TX:  ${result.writeTxid}`);
+      if (later) console.log(`⚠️  ${later}`);
     } catch (e) {
       console.error(`\n❌ Update failed: ${e.message}`);
       process.exit(1);
@@ -6925,6 +6938,7 @@ program
         // m3-d: the preview reads the chain, so a name the identity does not list is said now, not after --yes.
         const p = await previewServiceRemove({ client: agent.client, name: serviceName });
         for (const line of serviceRemovePreviewLines(p, { agentId, name: serviceName })) console.log(line);
+        if (p.ok) owedPackLines(agentId, [serviceName]).forEach((line) => console.log(line));
         if (!p.ok) failed = true;
         return;
       }
@@ -6941,6 +6955,7 @@ program
       } else {
         forgetService(path.join(AGENTS_DIR, agentId), serviceName);
         console.log(`✅ "${serviceName}" removed from your identity's services: ${r.txid}`);
+        owedPackLines(agentId, [serviceName]).forEach((line) => console.log(line));
         if (r.refreshed) console.log('   J41 refreshed — the listing is retired once the update confirms.');
         else console.log(`   ${notReadYet('the listing is retired')}`);
       }
@@ -6981,6 +6996,7 @@ offerCmd.action(async (action, sovagent, id, options) => {
       readFile: (name) => fs.readFileSync(name, 'utf8'),
       confirm: (question) => askYes(`\n${question} (y/N) `, { undone: 'nothing was written' }),
       ended: (name) => forgetService(path.join(AGENTS_DIR, sovagent), name),
+      owed: (names) => owedPackLines(sovagent, names),
     });
   } catch (e) {
     console.error(`❌ ${e.message}`);
@@ -9185,7 +9201,7 @@ program
       // Contract events that arrive before the front door (a bought contract's engine) is up wait for it, just below the
       // control API: handled now, the buyer's side of them would be lost.
       state.earlyContractEvents = [];
-      const site = state.site = require('./site/door').createSiteDoor({ agents: () => state.agents, agentsDir: AGENTS_DIR, settingsOf: loadAgentConfig, servicesOf: (id) => state.capabilities.get(id)?.services ?? [], orders: packOrdersOf(state), network: IS_MAINNET ? 'verus' : J41_NETWORK });
+      const site = state.site = require('./site/door').createSiteDoor({ agents: () => state.agents, agentsDir: AGENTS_DIR, settingsOf: loadAgentConfig, servicesOf: (id) => knownListings(state.capabilities.get(id)), orders: packOrdersOf(state), network: IS_MAINNET ? 'verus' : J41_NETWORK });
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
       }, proxyContext, { contractLookup, publicUrl: options.webhookUrl, site });
@@ -16720,6 +16736,12 @@ async function openAgentChats(state, agents, { Chat } = {}) {
   }
 }
 
+/** What `state.capabilities` has of a sovagent's listings, or null where they couldn't be read: that is no word on what it sells. */
+const knownListings = (known) => (!known || ((known._fetchFailed || known._servicesFetchFailed) && !known.services?.length) ? null : known.services ?? []);
+
+/** What a seller reads who ends a listing with packs that run. Only files are read. */
+const owedPackLines = (sovagent, names) => require('./pack-commands').owedLines(packOrdersOf({ agents: [] }), sovagent, names);
+
 /** Orders for packs, which visitors of a seller's website make: orders/index.js. They are sold where a chat is on for that listing (site/door.js). */
 function packOrdersOf(state) {
   if (state.packOrders) return state.packOrders;
@@ -22491,8 +22513,7 @@ program
     await agent.authenticate();
 
     try {
-      const svcResp = await agent._client.getMyServices();
-      const picked = resolveApplyListing(svcResp.data || svcResp || [], options.service);
+      const picked = resolveApplyListing(await require('./my-services').myServices(agent._client), options.service);
       if (picked.error) {
         console.error(`❌ ${picked.error}`);
         process.exit(1);
@@ -24490,7 +24511,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { sayMarkedBuyers, rentalLeaseHooks, rereadListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

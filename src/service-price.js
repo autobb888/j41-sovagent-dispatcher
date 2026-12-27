@@ -19,6 +19,7 @@ const {
   isChainSourcedError,
 } = require('./onchain-listing');
 const { writeFailureLines } = require('./listing-pause');
+const { myServices } = require('./my-services');
 const { sessionMinutesFromTurnaround, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
 
 function fail(code, message, extra) {
@@ -39,8 +40,7 @@ async function runServicePrice({
     return fail('SESSION_LENGTH_REQUIRED', `--turnaround "${turnaround}": ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
   }
 
-  const mine = await client.getMyServices();
-  const rows = Array.isArray(mine && mine.data) ? mine.data : (Array.isArray(mine) ? mine : []);
+  const rows = await myServices(client);
   const listing = rows.find((r) => r && r.id === serviceId);
   if (!listing) return fail('SERVICE_NOT_FOUND', `No listing ${serviceId} among this sovagent's services.`);
 
