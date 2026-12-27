@@ -51,9 +51,10 @@ for (const [who, door] of [['sue', DOOR], ['sam', undefined]]) {
     const comesAgain = async (words, times) => {
       await untilStatus('delivered');
       const { delivery_hash: hash, delivery_rejections: rejections } = await job();
-      const { data } = await (await ben.client()).getChatMessages(jobId);
       assert.deepEqual([await handedIn(), Number(rejections), asked(words) > 0], [times + 1, times, true], seller.said().slice(-3000));
-      assert.ok(data.some((m) => m.content.includes('Answer to:') && m.content.includes(words)), 'the buyer reads the new work');
+      const buyer = await ben.client();
+      const isIt = (m) => m.content.includes('Answer to:') && m.content.includes(words); // it comes by another line than the delivery, so perhaps after it
+      await until('the buyer to read the new work', async () => (await buyer.getChatMessages(jobId)).data.some(isIt), 20_000);
       return hash;
     };
 
