@@ -8,7 +8,7 @@
 const { untrusted } = require('../untrusted.js');
 const { pad } = require('./live-screen.js');
 const { refundOwedText } = require('../owner-cli.js');
-const { markOf, marked, nowOr } = require('../warning-mark');
+const { markOf, marked, markOrNotSaid, nowOr } = require('../warning-mark');
 
 const DIM = '\x1b[2m', GREEN = '\x1b[32m', YELLOW = '\x1b[33m', RED = '\x1b[31m', RESET = '\x1b[0m';
 const u = (v, max = 40) => untrusted(v == null || v === '' ? '-' : String(v), max);
@@ -44,6 +44,8 @@ function renderApprovals(data) {
   if (data && data.error) return errorScreen('Approvals', data);
   const q = (data && data.approvals) || [];
   const seller = (id) => marked(`seller ${u(id)}`, data.warnings?.[id]);
+  /** The same where the owner decides something: they read it too when Junction41 didn't say. */
+  const about = (id) => [`seller ${u(id)}`, markOrNotSaid(data.warnings?.[id])].filter(Boolean).join('  ');
   const head = ['  ═══ Approvals ═══', `  ${q.filter((e) => e.type !== 'notice').length} waiting`, ''];
   const blocks = [];
   if (!q.length) blocks.push([`  ${DIM}Nothing waits for approval.${RESET}`]);
@@ -57,7 +59,7 @@ function renderApprovals(data) {
       lines.push(`  ${RED}NOT BOUGHT${RESET}  ${u(e.harness && (e.harness.name || e.harness.id), 20)}  ${u(e.reason)}  ${seller(e.seller)}`);
       lines.push(`    ${u(e.text, 4000)}`);
     } else if (e.type === 'pause') {
-      lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  ${seller(e.seller && e.seller.id)}`);
+      lines.push(`  ${YELLOW}PAUSED${RESET}  contract ${u(e.contractId || e.localId)}  reason: ${u(e.reason)}  ${about(e.seller && e.seller.id)}`);
       lines.push(`    ${DIM}resolve: j41-dispatcher approvals resolve ${u(e.contractId || e.localId)} ${(e.choices || []).map((c) => u(c)).join('|')}${RESET}`);
     } else if (e.asked?.mode === 'once') {
       lines.push(...require('../harness-approvals').purchaseLines({ ...e, warning: nowOr(e.warning, data.warnings, e.asked.seller) }, u).map((line) => `  ${line}`), `    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);
@@ -65,7 +67,7 @@ function renderApprovals(data) {
       const h = e.harness || {};
       const a = e.asked || {};
       const p = e.price || {};
-      lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)}${dataset(a)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  ${seller(a.seller)}`);
+      lines.push(`  ${YELLOW}ASKS${RESET}  ${pad(u(h.name || h.id, 20), 20)}  ${u(a.kind)}${dataset(a)} ${u(a.mode)} ${u(a.term ?? '-')}d  budget ${u(a.budget)}  first ${u(p.firstPayment)} ${u(p.currency || '')}  ${about(a.seller)}`);
       if (e.warning) lines.push(`    ${RED}BEFORE YOU APPROVE${RESET}: ${u(e.warning, 4000)}`);
       lines.push(`    ${DIM}${u(e.id)}  (${u(e.queueReason)}${e.termsChanged ? ', terms changed' : ''})  purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 200)}»` : '(none)'}${RESET}`);
       lines.push(`    ${DIM}j41-dispatcher approvals approve|deny ${u(e.id)}${RESET}`);

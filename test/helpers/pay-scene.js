@@ -116,6 +116,7 @@ async function platform(s) {
       const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
       if (kind) return ok(what === 'keys' ? { iaddress: who, primaryAddresses: [s.payTo] } : { address: s.payTo, iAddress: who });
       if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' });
+      if (at === 'GET /v1/warnings' && s.warned) return ok(new URL(req.url, 'http://x').searchParams.get('accounts').split(',').filter((a) => s.warned[a]).map((account) => ({ account, warning: s.warned[account] })));
       if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST', ...s.service });
       if (at === 'GET /v1/jobs/message/request') {
         const p = new URL(req.url, 'http://x').searchParams;
@@ -134,7 +135,8 @@ async function platform(s) {
 /**
  * `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. `redoAt`:
  * the price at which a rework of it was accepted here, null for one that was accepted on the website or before 2.42.0. `me`,
- * `payTo` and `feesTo`: the buyer's key and the two addresses that are paid, where they mustn't be new ones.
+ * `payTo` and `feesTo`: the buyer's key and the two addresses that are paid, where they mustn't be new ones. `warned`: account → what Junction41
+ * notes about it. Without it Junction41 doesn't know that question.
  */
 async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('verustest'), payTo = generateKeypair('verustest').address, feesTo = generateKeypair('verustest').address, ...over } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pay-cli-'));

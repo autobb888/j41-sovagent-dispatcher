@@ -202,7 +202,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (!ok) fail(code, message, more);
       // It is paid once it is ready, or finds that it is paid already. Who agreed to this price just now isn't asked again.
       if (options.pay && code !== 'NOT_ORDERED') {
-        return payDataOrder({ tools, agent, keys, buyerAgentId, jobId: more.jobId, options, agreed, opens: true, say, ask, warn, fail });
+        return payDataOrder({ tools, agent, keys, buyerAgentId, jobId: more.jobId, options, agreed, isTold: Boolean(more.terms), opens: true, say, ask, warn, fail });
       }
       say(`${['NOT_ORDERED', 'PAYMENT_MISSING'].includes(code) ? '' : '✅ '}${message}`);
       return { ok, code, message, ...more };
@@ -314,14 +314,23 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (!runBy && (named?.runBy || service?.runBy || listing.runBy)) {
       fail('PAY_NOT_CHECKED', 'Junction41 says that somebody runs this sovagent for its owner. The Verus node doesn\'t say so, or didn\'t answer, so whom to pay isn\'t sure. Nothing was ordered. Try again in a few minutes.', { retryable: true });
     }
+    // What is noted about the seller: the listing brings it, and where it doesn't, Junction41 is asked.
+    const noted = async () => {
+      const its = service?.warning ?? listing.warning ?? service?.warning;
+      return its === undefined ? (await tools.warnings.of([sellerVerusId])).get(sellerVerusId) : its;
+    };
+    const about = tools.warnings.aboutSeller(wasNamed ? say : () => {}); // the terms have it in their first lines
     const other = wasNamed ? null : whyOtherTerms(options.terms, named);
-    if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, facts: named, isData: datasetHire }).terms } : {});
+    if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, facts: named, warning: await noted(), isData: datasetHire }).terms } : {});
     let shown = null;
-    const sayTerms = () => {
-      shown = readBefore({ service, facts: named, warning: service?.warning ?? listing.warning, isData: datasetHire });
+    const sayTerms = async () => {
+      const warning = await noted();
+      await about.tell(sellerVerusId, warning);
+      shown = readBefore({ service, facts: named, warning, isData: datasetHire });
       for (const line of shown.lines) say(line);
     };
-    if (!wasNamed) sayTerms();
+    if (wasNamed) await about.tell(sellerVerusId, await noted());
+    else await sayTerms();
     say(`  Amount: ${amount} ${options.currency}`);
     say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
     say('');
@@ -416,7 +425,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (options.yes || options.terms !== undefined) throw offerChanged(changes);
       say('  The listing has changed just now, and nothing was ordered. What is different:');
       for (const line of changeLines(changes)) say(`    ${line}`);
-      sayTerms();
+      await sayTerms();
       if (isSealed) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
       else if (!datasetHire) { // a sealed order is held against the price of the chain by itself
         const its = listingPriceIn(service, options.currency);
@@ -568,6 +577,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       ...(sealedPlan ? { sealed: isSealed, sovguard: isSealed ? sealedPlan.sovguard : null, ...waits } : {}),
       ...(at.requestId === undefined ? {} : { requestId: at.requestId, ...(isAgain ? { isAgain: true } : {}) }),
       ...(shown ? { terms: shown.terms } : {}),
+      ...about.fields(),
       paid: !!options.pay,
       txid, // FULL txid. The human line above truncates to 16 chars, which loses it entirely.
       outputs,

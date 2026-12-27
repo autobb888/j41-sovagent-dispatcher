@@ -93,6 +93,7 @@ function assertAccessAllowed({ sellerKind, services, serviceType } = {}) {
 }
 
 const { isFeeTooHigh } = require('./platform-fee');
+const { noMark } = require('./untrusted');
 const { markOf } = require('./warning-mark');
 
 function isVerusAddr(s) {
@@ -521,7 +522,7 @@ const DATASET_TABLE_HEADER = `  ${'SELLER-ID'.padEnd(38)} ${'DATASET'.padEnd(24)
 function printable(text, max) {
   let shown;
   try { shown = String(text == null ? '' : text); } catch { return '?'; } // an object of JSON can have a toString that is none
-  return shown.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '?').slice(0, max);
+  return noMark(shown).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '?').slice(0, max);
 }
 
 /** One row of the `listings --kind data` table: seller, dataset id, rows, its prices (one it has not: -), title (and seller name). */

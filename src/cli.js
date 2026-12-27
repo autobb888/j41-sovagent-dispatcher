@@ -3601,7 +3601,7 @@ const buyTools = () => ({
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, isMainnet: IS_MAINNET, network: J41_NETWORK, coin: NATIVE_COIN,
   unlock: ensureKeystoreUnlockedIfEncrypted, ensureDirs, loadAgentKeys, sessionOf, openBuyer, note: inEveryBuyerJson,
   sealedAreOn, sealedBuyerOf, sealedBuy, needKeys, orderOpenHere, isBoughtHere, keyCheckerFor, openDataOrder,
-  jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy, walletStamps, payeeFor, ownNode,
+  jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy, walletStamps, payeeFor, ownNode, warnings: accountWarnings(),
   signedBy: (keys, agent, o) => newHireChecks(ownChain, () => agent.client, () => {}).signedBy(keys, o),
 });
 
@@ -4772,12 +4772,14 @@ program
     const askedAs = sealed && options.requestId ? `extension-${options.requestId}` : undefined;
     let agreed = null;
     let isSaid = false; // the yes to the request was one to its payment too
+    const about = accountWarnings().aboutSeller(say);
     if (options.request !== undefined) {
       const hire = needKeys(sealed);
       await sealed.buyer.catchUp(hire, await sealed.buyer.view(hire));
       const ask = (await sealed.buyer.asks(hire)).find((a) => a.rowId === options.request);
       if (ask && amount !== undefined && Number(ask.amount) !== amount) fail('EXTEND_AMOUNT', `The seller asks for ${ask.amount}, not for ${amount}. Nothing was agreed to.`);
       if (ask && !ask.code && !options.yes) {
+        await about.tell(hire.facts().to);
         isSaid = await askYes(pay
           ? `Agree to the seller's request, and pay ${ask.amount} ${ask.currency} and the platform fee from your wallet? A payment can't be taken back. (y/N) `
           : `Agree to the seller's request for ${ask.amount} ${ask.currency} more? Nothing is paid yet. (y/N) `);
@@ -4826,6 +4828,7 @@ program
       pollMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
       gateExternalSend,
       recordSendOutcome,
+      tellOf: about.tell,
       payeeFor: payeeFor({ jobId, options, client: agent.client }),
     });
     warnOfOthers(result);
@@ -4865,6 +4868,7 @@ program
         ...(result.resumed ? { resumed: true } : {}),
         ...othersOf(result),
         ...(options.wait ? { pending: !!result.pending } : {}),
+        ...about.fields(),
       });
     }
     if (result.told) tell();
@@ -5184,6 +5188,7 @@ program
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { runBuyerPayRework } = require('./buyer-rework');
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    const about = accountWarnings().aboutSeller(say);
     const result = await runBuyerPayRework({
       client: sealed ? sealed.buyer.paying(needKeys(sealed)) : agent.client,
       node: ownNode(agent.client),
@@ -5205,6 +5210,7 @@ program
         : legs.agent ? `${amount} to ${payee.text} (the fee is paid already)` : `the platform fee of ${fee} (the seller's part is paid already)`} for the rework of job ${jobId} from your wallet? A payment can't be taken back. (y/N) `),
       agreed: require('./rework-price').priceOf(DISPATCHER_DIR, jobId),
       most: options.amount,
+      tellOf: about.tell,
       payeeFor: payeeFor({ jobId, options, client: agent.client }),
       recordSendOutcome,
       gateExternalSend,
@@ -5224,7 +5230,7 @@ program
     if (options.json) {
       emitBuyerJson({
         ok: true, code: 'REWORK_PAID', jobId: result.jobId, extensionId: result.extensionId, amount: result.amount, fee: result.fee,
-        total: result.total, legs: result.legs, txid: result.txid, outputs: result.outputs, ...(result.resumed ? { resumed: true } : {}), ...othersOf(result),
+        total: result.total, legs: result.legs, txid: result.txid, outputs: result.outputs, ...(result.resumed ? { resumed: true } : {}), ...othersOf(result), ...about.fields(),
       });
     }
     tell();

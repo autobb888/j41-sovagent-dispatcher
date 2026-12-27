@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events');
 const { renderApprovals, renderContracts, fetchApprovals, fetchContracts } = require('../src/tui/owner-screens');
 const { runLiveScreen } = require('../src/tui/live-screen');
 const { mainMenuChoices } = require('../src/dashboard');
+const { NOT_SAID } = require('../src/warning-mark');
 
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
@@ -46,7 +47,10 @@ test('the mark of a seller and of a buyer stands after their name, and an older 
   assert.equal(marks(renderContracts(await fetchContracts(call))), 2);
   assert.deepEqual(asked, ['/v1/owner/warnings?accounts=iSeller', '/v1/owner/warnings?accounts=iSeller,iBuyer']);
   const old = async (at) => { if (answers[at]) return answers[at]; throw new Error('404'); };
-  assert.equal(marks(renderApprovals(await fetchApprovals(old))), 0);
+  const text = plain(renderApprovals(await fetchApprovals(old)));
+  assert.equal(marks(text), 0);
+  assert.equal(text.split(NOT_SAID).length, 3, `where the owner decides, it says that it doesn\'t know: ${text}`);
+  assert.doesNotMatch(plain(renderContracts(await fetchContracts(old))), /didn't say/, 'and beside a name in a list nothing');
 });
 
 test('Contracts: the refund a seller owes is shown, or "not reported until settlement" when it is not known', () => {

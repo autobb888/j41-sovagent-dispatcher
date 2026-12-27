@@ -87,7 +87,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const facts = await factsFor(client, listing, q.seller);
     return {
       listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: null,
-      terms: termsOf(listing, { isData: true, facts }), warning: listing.warning ?? null, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(facts),
+      terms: termsOf(listing, { isData: true, facts }), warning: listing.warning, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(facts),
     };
   }
 

@@ -4,8 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scene, JOB, SELLER, iAddress } = require('./helpers/pay-scene');
-const { createWarnings } = require('../src/warning-mark');
+const { scene, BUYER, JOB, SELLER, iAddress } = require('./helpers/pay-scene');
+const { createWarnings, NOT_SAID } = require('../src/warning-mark');
 const { createLists } = require('../src/lists');
 const { listRoutes } = require('../src/lists/routes');
 const { runListCommand } = require('../src/lists/command');
@@ -91,6 +91,38 @@ test('listings: the mark stands after the seller\'s name, in every kind of row, 
   assert.deepEqual(lines.map((l) => l.includes(MARK)), [true, false], lines.join('\n'));
   const { rows } = JSON.parse(await text('listings', '--kind', 'agent', '--json'));
   assert.deepEqual(rows.map((r) => r.warning), [WARNING, null]);
+});
+
+test('hire, pay, extend and pay-rework: the mark stands before the question and in the answer of a program; what Junction41 didn\'t say is said, and stops nobody', async (t) => {
+  const inWork = (s) => { s.job.status = 'in_progress'; };
+  const each = [
+    [['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--pay'], () => {}],
+    [['pay', 'agent-1', JOB], () => {}],
+    [['extend', 'agent-1', JOB, '--amount', '1'], inWork],
+    [['extend', 'agent-1', JOB, '--amount', '1', '--no-pay'], inWork],
+    [['pay-rework', 'agent-1', JOB], (s) => {
+      Object.assign(s.job, { status: 'rework', reworkInvoice: { extensionId: 'rw-1', amount: 1, fee: 0.05 } });
+      s.extensions.push({ id: 'rw-1', kind: 'rework', amount: 1, status: 'approved', requester: BUYER, agentTxid: null, feeTxid: null });
+    }],
+  ];
+  const answers = [[{ [SELLER]: WARNING }, MARK, { warning: WARNING }], [undefined, NOT_SAID, { warning: null, warningUnknown: NOT_SAID }], [{}, null, { warning: null }]];
+  await Promise.all(each.map(async ([command, prepare]) => {
+    for (const [noted, line, fields] of answers) {
+      const what = `${command[0]}${command.includes('--no-pay') ? ' --no-pay' : ''}: ${line}`;
+      const { s, run } = await scene(t, { warned: noted });
+      prepare(s);
+      const { stdout } = await run(command, { typed: 'n\n' });
+      const question = stdout.indexOf('(y/N)');
+      assert.ok(question > 0, `${what}: ${stdout}`);
+      const at = [MARK, NOT_SAID].map((x) => stdout.split(x).length - 1);
+      assert.deepEqual(at, [line === MARK ? 1 : 0, line === NOT_SAID ? 1 : 0], `${what}: ${stdout}`);
+      if (line) assert.ok(stdout.indexOf(line) < question, `${what}: ${stdout}`);
+      assert.deepEqual([s.broadcasts, s.ordered], [[], []], what);
+      const { out } = await run(command);
+      assert.deepEqual([out.ok, out.warning, out.warningUnknown], [true, fields.warning, fields.warningUnknown], `${what}: ${JSON.stringify(out)}`);
+      assert.equal(s.broadcasts.length, command.includes('--no-pay') ? 0 : 1, what);
+    }
+  }));
 });
 
 /** What the lists ask, with BAD as the one that something is noted about. */

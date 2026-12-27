@@ -82,6 +82,9 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `settled <buyer> <job>`: a buyer says that it is settled with the seller. The warning goes.
 - **The mark `[!] Warning: …` stands after the name of an account that Junction41 notes something about,** seller or buyer: in the lists of listings, hires, bounties and their answers, `attention`, `sales` and `refunds`,
   at the head of `chat`, `job-chat` and `sealed show`, on the page in the browser, and in what the local door answers. With `--json` it is `warning`.
+- **You read the mark of a seller before you say yes:** in the question of `hire`, `pay`, `extend` and `pay-rework`, and in `approvals`. Where Junction41 didn't say whether anything is noted, one line says that,
+  and with `--json`, and at the local door, it is `warningUnknown`. It stops nothing.
+- Only Junction41's mark looks like `[!]` here. In a name or a text that somebody else wrote, it is shown as `(!)`.
 - **New for a seller:** the mark of the buyer, before you take their hire with `accept-job`, and in the log where the dispatcher takes hires by itself. It stops nothing and gives nobody points.
 - `brand` links accounts of one owner and shows their numbers together. Junction41 doesn't take the links themselves yet: the command says so, and signs nothing.
 - `wanted` shows data that somebody wants to buy, and posts, joins or answers a card.

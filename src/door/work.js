@@ -86,7 +86,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     return {
       listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
       sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null } : bothRead(listing.sovguard === true),
-      terms: termsOf(listing, { facts }), warning: listing.warning ?? null, rows: null, bytes: null, edition: null, ...listingIn(facts), ...runner,
+      terms: termsOf(listing, { facts }), warning: listing.warning, rows: null, bytes: null, edition: null, ...listingIn(facts), ...runner,
     };
   }
 

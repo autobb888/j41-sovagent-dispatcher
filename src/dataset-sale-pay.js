@@ -228,6 +228,7 @@ async function agree(o, { sale }) {
   const { amount, fee } = costOf(o.state);
   const atMost = fee ? '' : 'at most ';
   o.say(`  ${printableText(record.title, 120)}: ${amount} ${price.currency} to the seller, and ${atMost}${price.fee} ${price.currency} for Junction41.`);
+  await o.tellOf?.(o.state.seller);
   if (sale.stage === 'released') o.say(`  ${PAYMENT_DIED}.`);
   else if (Date.parse(o.payBy) <= o.now()) o.say(`  The hour to pay is over, but you can still complete this order until ${minute(Date.parse(o.payBy) + DAY_MS)}.`);
   return !o.confirm || o.confirm(`${atMost}${totalOf({ amount, fee: price.fee })} ${price.currency}`);
@@ -339,6 +340,7 @@ const waitsUntil = ({ state, payBy, start }) => Date.parse(payBy) + (start < Dat
  * @param {Function|null} o.gate - gateExternalSend, where nobody watches
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there, or they have agreed already
  * @param {(line: string) => void} o.say
+ * @param {(seller: string) => Promise<void>} [o.tellOf] - says what Junction41 notes about the seller, before anybody is asked or anything is paid
  * @param {boolean} [o.isOnce] - does what can be done now, and ends with `retryable` where it would wait
  * @param {string} [o.txid] - the owner found the payment in their wallet
  * @param {boolean} [o.payAgain], [o.mayPayTwice], [o.force] - as for payJobOnce

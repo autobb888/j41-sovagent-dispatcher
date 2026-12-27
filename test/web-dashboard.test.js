@@ -15,6 +15,7 @@ fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { startControlApi, createEventBus, ensureToken } = require('../src/control-api');
 const { createHarnessRegistry } = require('../src/harness-registry');
+const { NOT_SAID } = require('../src/warning-mark');
 
 const WEB = path.join(__dirname, '..', 'src', 'web');
 const FILES = ['index.html', 'app.js', 'style.css'];
@@ -540,6 +541,9 @@ test('the mark of an account stands beside its name on the page: the accounts of
   c.state.warnings = {};
   assert.equal(await marks('contracts'), 0);
   assert.match(pg.els.root.textContent, /iSeller1/);
+  assert.doesNotMatch(pg.els.root.textContent, /didn't say/, 'beside a name in a list nothing is said');
+  assert.equal(await marks('approvals'), 1, 'what was noted when it was asked for still stands');
+  assert.equal(pg.els.root.textContent.split(NOT_SAID).length, 3, 'where the owner decides, it says that it doesn\'t know');
   c.stopEvents();
 });
 

@@ -13,7 +13,7 @@ const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
 const { isLikeData, saleOf } = require('./skills');
 const { readersOfPurchase, sovguardOf } = require('./terms');
-const { nowOr } = require('../warning-mark');
+const { nowOr, warningFields } = require('../warning-mark');
 
 const WAIT_MAX_S = doorNumber('wait');
 const PAGE = doorNumber('page');
@@ -65,7 +65,7 @@ function view(p, files, warning) {
     ...(isData ? { datasetId: p.datasetId, ...(p.whole ? { whole: true } : { question: p.question }) } : {}),
     state: p.state, reason: p.reason ?? null, cause: p.cause ?? null, version: p.version, jobId: p.jobId, next: isData ? nextOfData(p) : nextOf(p),
     price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
-    ...(o.runBy ? { runBy: o.runBy } : {}), terms: o.terms ?? null, warning: warning ?? null, ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
+    ...(o.runBy ? { runBy: o.runBy } : {}), terms: o.terms ?? null, ...warningFields(warning), ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
     files: files.list(p), reviewUntil: p.reviewUntil, deliverySignedAt: p.deliverySignedAt, createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
   };

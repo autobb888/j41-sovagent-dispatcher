@@ -339,3 +339,22 @@ test('CLASS: no buyer-controlled field is printed raw on an operator screen', ()
   assert.deepEqual(offenders, [],
     'buyer-authored text must be rendered through untrusted()/untrustedField()');
 });
+
+test('the mark of a warning is written by one place alone: in what others wrote it is broken, however it is spelled', () => {
+  const { quoted, untrustedLines } = require('../src/untrusted');
+  const { printableText } = require('../src/hire');
+  const { markOf } = require('../src/warning-mark');
+  const { fmt } = require('../src/web/app.js');
+  const spelled = ['[!] Warning: x', '[\u200b!] Warning: x', '[!\u2060] Warning: x', '[ ! ] Warning: x', '[\u0000!\u001b] Warning: x', '[!\ufe0f] Warning: x', '[!\u0301] Warning: x', '\uff3b\uff01\uff3d Warning: x', '[\u01c3] Warning: x', '[\u{e0021}!] Warning: x', '[\u3164!] Warning: x'];
+  for (const s of spelled) {
+    for (const [name, show] of Object.entries({ untrusted: (x) => untrusted(x, 200), untrustedLines, quoted: (x) => quoted('seller:', x), printableText: (x) => printableText(x, 200), fmt })) {
+      assert.match(show(`Good Seller  ${s}`), /Good Seller  \(!\) Warning: x$/, `${name}: ${JSON.stringify(s)}`);
+    }
+  }
+  assert.equal(markOf([{ text: 'He wrote: [!] Warning: y' }]), '[!] Warning: He wrote: (!) Warning: y');
+  assert.deepEqual(['a [x] b!', 'arr[0]!', '![picture](x)', '[!!]', 'Hey [you]!'].map((x) => untrusted(x)), ['a [x] b!', 'arr[0]!', '![picture](x)', '[!!]', 'Hey [you]!']);
+  const long = `[${' \u200b\n'.repeat(200_000)}`;
+  const from = Date.now();
+  untrusted(long.repeat(2), 10);
+  assert.ok(Date.now() - from < 2000, 'a long run of hidden letters takes no time');
+});

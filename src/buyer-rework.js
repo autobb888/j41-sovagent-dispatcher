@@ -163,7 +163,7 @@ function invoiceOutputs(job, invoice, legs) {
  */
 async function runBuyerPayRework({
   client, agent, keys, jobId, buyerAgentId, yes = false, autonomous = false, payAgain = false, mayPayTwice = false, force = false, txid: foundTxid,
-  payeeFor, agreed = null, most, node, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
+  payeeFor, tellOf = null, agreed = null, most, node, say = null, notesDir, stamps, freeWallet, confirm, recordSendOutcome, gateExternalSend, sendMultiPayment,
 }) {
   let job;
   try { job = await client.getJob(jobId); } catch (e) { return fail(hireCode(e, 'REWORK_PAY_FAILED'), e.message || String(e)); }
@@ -251,6 +251,7 @@ async function runBuyerPayRework({
     const badFee = feeAddressProblem(job.payment.platformFeeAddress);
     if (badFee) return refuse({ code: 'PAY_FEE_ADDRESS', message: `${badFee} Nothing was paid.` }, id);
   }
+  await tellOf?.(payee?.who ?? job.sellerVerusId);
   if (!yes && confirm) {
     const ok = await confirm({ amount: plan.amount, fee: plan.fee, total: plan.total, legs, extensionId: id, outputs: plan.outputs, payee });
     if (!ok) return { ok: true, cancelled: true };

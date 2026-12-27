@@ -8,7 +8,7 @@ const { termsOf } = require('./door/terms');
 const { printableText } = require('./hire');
 const { silent } = require('./junction41-rules');
 const { serviceTypeOf } = require('./onchain-listing');
-const { markOf } = require('./warning-mark');
+const { markOf, NOT_SAID } = require('./warning-mark');
 
 const LONGEST = 500;
 const textOf = (v) => (typeof v === 'string' && v.trim() ? printableText(v, LONGEST) : null);
@@ -20,7 +20,7 @@ const warningsOf = (warning) => (Array.isArray(warning) ? warning : []).map((w) 
  * @param {object} o
  * @param {object|null} o.service - the listing as Junction41 shows it
  * @param {{form: string, service: string, termsHash: string|null, value: string|null}|null} o.facts - what the order will name of it (order-facts.js), or null where it names nothing
- * @param {object[]|null} [o.warning] - Junction41's, about its seller
+ * @param {object[]|null} [o.warning] - Junction41's, about its seller; undefined where it didn't say
  * @returns {{lines: string[], terms: object}} `terms`: the same for a program
  */
 function readBefore({ service, facts, warning = facts?.warning ?? service?.warning, isData = serviceTypeOf(service ?? {}, null) === 'dataset' }) {
@@ -29,13 +29,14 @@ function readBefore({ service, facts, warning = facts?.warning ?? service?.warni
   const [first, ...rest] = lines;
   return {
     lines: [
+      ...(warning === undefined ? [`  ${NOT_SAID}`] : []),
       ...warnings.flatMap((w) => [`  ${markOf([w])}`, ...(w.sellerSays ? [`      The seller says: ${w.sellerSays}`] : [])]),
       '  What holds for this hire:',
       `    ${numbers.givesNothingBack ? '⚠️  ' : ''}${first}`, ...rest.map((line) => `    ${line}`),
       ...(numbers.sellerSays ? [`    The seller about money back, in their own words: ${numbers.sellerSays}`] : []),
       ...(sellsPacks(facts) ? ['  It sells packs too, on its seller\'s own website. Programs can\'t buy those yet: this is a hire.'] : []),
     ],
-    terms: { form: facts?.form ?? null, id: facts?.form === 'offer' ? facts.service : null, sha256: facts?.termsHash ?? null, ...numbers, lines, warning: warnings.length ? warnings : null },
+    terms: { form: facts?.form ?? null, id: facts?.form === 'offer' ? facts.service : null, sha256: facts?.termsHash ?? null, ...numbers, lines, warning: warnings.length ? warnings : null, ...(warning === undefined && { warningUnknown: NOT_SAID }) },
   };
 }
 

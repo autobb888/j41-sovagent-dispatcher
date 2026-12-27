@@ -2,7 +2,7 @@
 /** The mark `[!] Warning: …` after the name of an account (src/warning-mark.js), and who asks Junction41 for it. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createWarnings, markOf, marked } = require('../src/warning-mark');
+const { createWarnings, markOf, marked, markOrNotSaid, NOT_SAID, nowOr, warningFields } = require('../src/warning-mark');
 
 const iOf = (n) => `i${String(n).padStart(33, 'A').replace(/0/g, 'z')}`;
 const [BAD, GOOD] = [iOf(1), iOf(2)];
@@ -49,13 +49,41 @@ test('a Junction41 that doesn\'t know it, is away, answers nonsense or takes lon
   const no = (statusCode, code) => () => { throw Object.assign(new Error('x'), { statusCode, code }); };
   for (const answer of [no(404, 'WARNINGS_NOT_THERE'), no(500), () => 'x', () => ({ data: [] }), never]) {
     const w = world({ answer });
-    assert.deepEqual([...await w.warnings.of([BAD])], [], 'nobody says that there is none');
+    assert.deepEqual([...await w.warnings.of([BAD, 'shop@', GOOD])], [[BAD, undefined], [GOOD, undefined]], 'whom it couldn\'t ask about: nobody says that there is none');
     assert.equal(await w.warnings.one(GOOD), null);
     assert.equal(w.asked.length, 1);
     w.now = 60_000;
     w.answer = () => [{ account: BAD, warning: OWES }, null, { account: GOOD, warning: 'x' }];
     assert.deepEqual([await w.warnings.one(BAD), await w.warnings.one(GOOD)], [OWES, null]);
   }
+});
+
+test('where somebody pays or decides, not knowing is said, and is never "nothing noted"', async () => {
+  assert.equal(NOT_SAID, 'Junction41 didn\'t say whether anything is noted about this seller.');
+  assert.deepEqual([markOrNotSaid(undefined), markOrNotSaid(null), markOrNotSaid([]), markOrNotSaid(OWES)], [NOT_SAID, '', '', markOf(OWES)]);
+  assert.deepEqual([warningFields(undefined), warningFields(null), warningFields(OWES)], [{ warning: null, warningUnknown: NOT_SAID }, { warning: null }, { warning: OWES }]);
+  // What is known now comes first. What was noted before stands where that isn't known, and "nothing" of then says nothing about now.
+  const noted = new Map([[BAD, undefined], [GOOD, null]]);
+  assert.deepEqual([nowOr(OWES, noted, BAD), nowOr(null, noted, BAD), nowOr(OWES, noted, GOOD), nowOr(null, { [BAD]: OWES }, BAD), nowOr(null, undefined, BAD)], [OWES, undefined, null, OWES, undefined]);
+});
+
+test('a run that pays says it once, before its question, and its answer has the same', async () => {
+  for (const [account, lines, fields] of [[BAD, ['The seller: [!] Warning: Owes 1 buyer a refund since 20 December'], { warning: OWES }], [GOOD, [], { warning: null }], ['shop@', [NOT_SAID], { warning: null, warningUnknown: NOT_SAID }]]) {
+    const said = [];
+    const w = world();
+    const about = w.warnings.aboutSeller((line) => said.push(line));
+    assert.deepEqual(about.fields(), {}, 'nobody was asked about');
+    await about.tell(account);
+    await about.tell(account === BAD ? GOOD : BAD);
+    assert.deepEqual([said, about.fields()], [lines, fields], account);
+  }
+  const w = world();
+  const said = [];
+  await w.warnings.aboutSeller((line) => said.push(line)).tell(GOOD, OWES);
+  assert.deepEqual([said.length, w.asked], [1, []], 'what the listing brings isn\'t asked for');
+  const away = world({ answer: () => { throw new Error('x'); } }).warnings.aboutSeller((line) => said.push(line));
+  await away.tell(BAD);
+  assert.deepEqual([said[1], away.fields()], [NOT_SAID, { warning: null, warningUnknown: NOT_SAID }]);
 });
 
 test('rows get `warning`; one that brings its own keeps it and isn\'t asked about', async () => {

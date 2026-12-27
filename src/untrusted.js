@@ -24,6 +24,10 @@
  * text, and a second copy of this logic is a second thing to get wrong.
  */
 
+/** `[!]`, also with hidden letters, spaces or accents in it, or in a wide form. Only warning-mark.js writes that: in the words of others it is broken. */
+const MARK = /[[\uff3b][\s\p{C}\p{M}\p{DI}]*[!\uff01\u01c3][\s\p{C}\p{M}\p{DI}]*[\]\uff3d]/gu;
+const noMark = (s) => String(s).replace(MARK, '(!)');
+
 /**
  * Neutralise a string that a buyer wrote, before printing it.
  *
@@ -33,7 +37,7 @@
 function untrusted(s, max = 120) {
   if (s == null) return '';
   const chars = [];
-  for (const ch of String(s)) {
+  for (const ch of noMark(s)) {
     const c = ch.codePointAt(0);
     // C0 controls, DEL and C1: no ANSI/OSC sequences, no forged screen lines.
     if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) { chars.push(' '); continue; }
@@ -83,4 +87,4 @@ function untrustedField(s, max = 120) {
   return t ? `«buyer-supplied: ${t}»` : '(none)';
 }
 
-module.exports = { untrusted, untrustedLines, marked, quoted, forOutput, untrustedField };
+module.exports = { noMark, untrusted, untrustedLines, marked, quoted, forOutput, untrustedField };

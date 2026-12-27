@@ -13,6 +13,8 @@ const path = require('node:path');
 const { setUp, jobsOf, stateOf, buy, run, paymentsOf } = require('./helpers/sale-buyer');
 const { deliver, deliverData, FEE_ADDRESS } = require('./helpers/sale-world');
 
+const { NOT_SAID } = require('../src/warning-mark');
+
 const ASK = ['--dataset', 'apples', '--where', 'color:eq:red'];
 const PAID = [1_300_000, 65_000];
 
@@ -56,6 +58,10 @@ const paidOnce = (world, at) => {
 function said({ stdout, stderr }, at) {
   try { return JSON.parse(stdout); } catch { return assert.fail(`${at}: one JSON object, got ${stdout.slice(0, 600)}\n${stderr.slice(0, 600)}`); }
 }
+/** This Junction41 has no warnings to ask for. The buyer reads that once, before the question. */
+function saidBefore(stdout) {
+  assert.deepEqual([stdout.split(NOT_SAID).length, stdout.indexOf(NOT_SAID) < stdout.indexOf('(y/N)')], [2, true], stdout);
+}
 /** No key, no secret and no signed payment in anything that was printed. */
 function hidesSecrets(world, ...outs) {
   const { seedHex } = JSON.parse(fs.readFileSync(path.join(world.buyerDir, 'seal-seed.json'), 'utf8'));
@@ -69,6 +75,7 @@ test('pay --json: one object, and one payment; the same again says the same', as
   const first = await run(world, args);
   const out = said(first, 'first');
   const txid = paidOnce(world, 'first');
+  assert.deepEqual([out.warning, out.warningUnknown], [null, NOT_SAID]);
   assert.deepEqual([first.code, out.ok, out.code, out.step, out.jobId, out.txid, out.next], [0, true, 'PAID', 'released', id, txid, `j41-dispatcher data-open buyer-1 ${id}`]);
   const history = JSON.parse(fs.readFileSync(path.join(world.home, '.j41/dispatcher/send-history.json'), 'utf8'));
   assert.equal(history.perJob[`payment:${id}`].length, 1, 'the spend limits know it');
@@ -107,6 +114,7 @@ test('pay for a person: it asks once, and a no is a no', async (t) => {
   assert.equal(yes.code, 0, yes.stderr);
   assert.equal(yes.stdout.split('(y/N)').length, 2, yes.stdout);
   assert.match(yes.stdout, /0\.01365 VRSCTEST.*\(y\/N\)/);
+  saidBefore(yes.stdout);
   assert.match(yes.stdout, /It is paid for, and the data is yours\. Open it with: j41-dispatcher data-open buyer-1/);
   paidOnce(world, 'a person');
 });
@@ -163,7 +171,8 @@ test('hire without --pay orders, and pays nothing', async (t) => {
 test('hire --pay: orders, waits, pays and ends with the data; a person is asked once', async (t) => {
   const world = await sceneWithData(t);
   const out = await run(world, [...hireArgs(world), '--json', '--yes']);
-  const { ok, code, step, txid, file } = said(out, 'hire --pay');
+  const { ok, code, step, txid, file, warning, warningUnknown } = said(out, 'hire --pay');
+  assert.deepEqual([warning, warningUnknown], [null, NOT_SAID]);
   assert.deepEqual([out.code, ok, code, step, txid], [0, true, 'DATA_OPENED', 'opened', paidOnce(world, 'hire --pay')]);
   assert.equal(fs.readFileSync(file, 'utf8'), ROWS);
   // The same again pays nothing: it is bought. The data can go to another folder.
@@ -177,6 +186,7 @@ test('hire --pay: orders, waits, pays and ends with the data; a person is asked 
   const person = await run(other, hireArgs(other), { stdin: 'y\ny\n' });
   assert.equal(person.code, 0, person.stderr);
   assert.equal(person.stdout.split('(y/N)').length, 2, person.stdout);
+  saidBefore(person.stdout);
   assert.match(person.stdout, /✅ It is paid for, and the data is yours\.\n[\s\S]*Fetching part 1 of 2[\s\S]*✅ Your data is in /);
   paidOnce(other, 'a person');
 

@@ -12,6 +12,7 @@ const { doorGoesFirst } = require('./helpers/door-scene');
 const { deliverBytes } = require('./helpers/sale-world');
 const { skillShop } = require('./helpers/skill-buyer');
 const { SKILL, folderWith } = require('./helpers/skills');
+const { NOT_SAID } = require('../src/warning-mark');
 
 const POST = 'POST /v1/harness/purchases';
 const RULE = { effect: 'allow', kind: 'skill', modes: ['once'], maxTotal: '5', dailyCap: '20' };
@@ -126,6 +127,7 @@ test('in the catalog a skill is never work, its words are plain ones, and the re
   const { data, next } = await list();
   assert.deepEqual(data.map((e) => [e.listingId, e.kind, e.purchase.available]), [['svc-1', 'agent', true], ['svc-skill', 'skill', true]]);
   assert.deepEqual([data[0].warning, data[1].warning], [null, warning], 'a card of a skill has none by itself');
+  assert.deepEqual([data[0].warningUnknown, data[1].warningUnknown], [NOT_SAID, undefined], 'Junction41 said nothing about the first');
   assert.doesNotMatch(data[1].description, /[\x00-\x1f\u202e]/);
   assert.ok(data[1].description.length <= 501, data[1].description.length);
   assert.deepEqual([(await list(`cursor=${next}`)).data, asked[1].cursor], [[], 'more']);

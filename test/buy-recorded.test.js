@@ -25,6 +25,8 @@ const PAY = ['pay', 'agent-1', JOB];
 const on = (...answers) => (s) => { s.answers = (q) => answers.some(([at, status, body]) => (q.at === at ? (q.send(status, body), true) : false)); };
 const job = (more) => (s) => { s.job = { ...s.job, ...more, payment: { ...s.job.payment, ...more.payment } }; };
 const both = (...fns) => (...a) => fns.forEach((f) => f(...a));
+const warned = (s) => { s.warned = { [SELLER]: [{ kind: 'stopped', times: 1, last: '2026-12-20', text: 'Owes 1 buyer a refund since 20 December' }] }; };
+const notSaid = (s) => { s.warned = null; };
 const inHome = (name, text) => (_s, home) => { fs.mkdirSync(path.dirname(path.join(home, '.j41/dispatcher', name)), { recursive: true }); fs.writeFileSync(path.join(home, '.j41/dispatcher', name), text); };
 const stamp = inHome('agents/agent-1/wallet-pending.json', JSON.stringify({ txid: 'ee'.repeat(32), at: Date.now(), kind: 'hire-pay', amount: 5 }));
 
@@ -50,6 +52,10 @@ const PATHS = {
   'hire: paid, for a program': [[...HIRE, '--pay']],
   'hire: paid, for a person who says yes': [[...HIRE, '--pay'], null, 'y\n'],
   'hire: paid, with --yes and no --json': [[...HIRE, '--pay', '--yes'], null, ''],
+  'hire: something is noted about the seller, for a person who says yes': [[...HIRE, '--pay'], warned, 'y\n'],
+  'hire: something is noted about the seller, for a program': [[...HIRE, '--pay'], warned],
+  'hire: Junction41 doesn\'t say whether anything is noted, for a person who says yes': [[...HIRE, '--pay'], notSaid, 'y\n'],
+  'hire: Junction41 doesn\'t say whether anything is noted, for a program': [[...HIRE, '--pay'], notSaid],
   'hire: paid, and waited for': [[...HIRE, '--pay', '--wait'], (s) => { s.known = true; }],
   'hire: an amount that is none': [['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '-1']],
   'hire: no amount': [['hire', 'agent-1', SELLER, '--service', 'svc-1']],
@@ -88,6 +94,10 @@ const PATHS = {
 
   'pay: for a program': [PAY],
   'pay: for a person who says yes': [PAY, null, 'y\n'],
+  'pay: something is noted about the seller, for a person who says yes': [PAY, warned, 'y\n'],
+  'pay: something is noted about the seller, for a program': [PAY, warned],
+  'pay: Junction41 doesn\'t say whether anything is noted, for a person who says yes': [PAY, notSaid, 'y\n'],
+  'pay: Junction41 doesn\'t say whether anything is noted, for a program': [PAY, notSaid],
   'pay: a person says no': [PAY, null, 'n\n'],
   'pay: --yes without --json, and waited for': [[...PAY, '--yes', '--wait'], (s) => { s.known = true; }, ''],
   'pay: --json without --yes': [[...PAY, '--json'], null, ''],
@@ -153,7 +163,7 @@ test('hire, pay and artifacts answer as they were recorded', { concurrency: 4 },
   await Promise.all(Object.entries(PATHS).map(([name, [args, change, typed = null, more = {}]]) => t.test(name, async (tt) => {
     const { again = [], noted } = more;
     const me = generateKeypair('verustest');
-    const x = await scene(tt, { me, ...(noted === null ? { noted } : {}) });
+    const x = await scene(tt, { me, warned: {}, ...(noted === null ? { noted } : {}) });
     const { s, home, run } = x;
     const names = [[s.payTo, '<seller>'], [s.job.payment.platformFeeAddress, '<fee>'], [s.address, '<me>'], [BUYER, '<buyer>']];
     if (change) change(s, home);

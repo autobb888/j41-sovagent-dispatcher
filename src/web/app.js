@@ -47,10 +47,13 @@
   }
 
   /** Any value as short text. */
+  /** `[!]` in a text of somebody else's, broken as src/untrusted.js breaks it: only `mark` writes one. */
+  const noMark = (s) => s.replace(/[[\uff3b][\s\p{C}\p{M}\p{DI}]*[!\uff01\u01c3][\s\p{C}\p{M}\p{DI}]*[\]\uff3d]/gu, '(!)');
   function fmt(v, max = TEXT_MAX) {
     if (v === null || v === undefined || v === '') return '-';
     let s;
     if (typeof v === 'object') { try { s = JSON.stringify(v); } catch { s = '?'; } } else s = String(v);
+    s = noMark(s);
     return s.length > max ? `${s.slice(0, max)}...` : s;
   }
 
@@ -113,6 +116,7 @@
     const texts = list(warning).map((w) => obj(w).text).filter((t) => typeof t === 'string' && t.trim());
     return texts.length ? h('strong', { class: 'warn' }, `${before}[!] Warning: ${texts.map((t) => fmt(t, 500)).join('; ')}`) : null;
   };
+  const NOT_SAID = 'Junction41 didn\'t say whether anything is noted about this seller.'; // as there
   /** An account in a table, with its mark. `warnings`: account → what is noted about it. */
   const accountCell = (account, warnings) => h('td', null, lines(fmt(account), mark(obj(warnings)[account])));
   /** The accounts whose names a panel shows, and what is noted about them: at most a hundred in one question. */
@@ -178,6 +182,8 @@
     btn('Deny and add rule', 'stop', { 'data-do': 'deny-rule', 'data-id': id })));
   function renderApprovals(items, o = {}) {
     const warned = obj(o.warnings);
+    /** Under a seller whom the owner decides about: what is noted now, else what was noted when it was asked for, else that Junction41 didn't say. */
+    const markNow = (account, then) => (warned[account] === undefined ? mark(then) || NOT_SAID : mark(warned[account]));
     const rows = list(items).map((e) => {
       const id = e.id;
       if (e.type === 'payment') {
@@ -197,7 +203,7 @@
         const sl = obj(e.seller);
         const d = e.dispute ? obj(e.dispute) : null;
         return h('tr', null, cell('paused'), cell(e.contractId || e.localId), h('td', null, lines(
-          `paused: ${fmt(e.reason)}; seller ${fmt(sl.id)}`, mark(warned[sl.id]),
+          `paused: ${fmt(e.reason)}; seller ${fmt(sl.id)}`, markNow(sl.id),
           sellerLine(sl),
           e.buyerUnits !== undefined ? `your count ${fmt(e.buyerUnits)}, the seller's count ${fmt(e.sellerUnits)}` : null,
           d ? `dispute ${fmt(d.id)}: ${fmt(d.state)}${d.how ? ` (${fmt(d.how)})` : ''}` : null)),
@@ -210,7 +216,7 @@
       if (a.mode === 'once') { // through the local door: one purchase, and not a contract
         return h('tr', null, cell('purchase'), cell(id), h('td', null, lines(
           `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'skill' ? `a skill (${fmt(a.datasetId)})` : a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
-          mark(warned[a.seller] === undefined ? e.warning : warned[a.seller]),
+          markNow(a.seller, e.warning),
           `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
           ...list(e.changes).map((line) => `changed since it was asked for: ${fmt(line, 500)}`),
           `spend today ${fmt(sp.today)}; after this ${fmt(sp.after)}; queued: ${fmt(e.queueReason)}`,
@@ -220,7 +226,7 @@
           `“Approve and add rule”: ${obj(e.rule).dataset ? `this dataset, ${fmt(e.rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${fmt(obj(e.rule).maxTotal)} ${fmt(p.currency, 20)} each and ${fmt(obj(e.rule).dailyCap)} a day${obj(e.rule).readable ? ', where Junction41 can read it' : ''}`)), decide(id));
       }
       return h('tr', null, cell('request'), cell(id), h('td', null, lines(
-        `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`, mark(warned[a.seller]),
+        `${fmt(hn.name || hn.id)} asks for ${fmt(a.kind)}${a.kind === 'data' && a.datasetId ? ` on dataset ${fmt(a.datasetId)}` : ''}: ${fmt(a.mode)}, ${a.term === null || a.term === undefined ? 'no term' : `${fmt(a.term)} days`}; listing ${fmt(a.listingName)} (${fmt(a.listingId)}); seller ${fmt(a.seller)}`, markNow(a.seller),
         e.warning ? `before you approve: ${fmt(e.warning, 4000)}` : null,
         `budget ${fmt(a.budget)} ${fmt(p.currency, 20)}; first payment ${fmt(p.firstPayment)} ${fmt(p.currency, 20)}`,
         `spend today ${fmt(sp.today)}; this request ${fmt(sp.thisRequest)}; after ${fmt(sp.after)}`,
@@ -510,7 +516,7 @@
     async function loadWarnings(background) {
       const accounts = [...new Set((accountsOf[S.panel] || (() => []))(S.data).filter((a) => typeof a === 'string' && a))];
       for (let i = 0; i < accounts.length; i += 100) {
-        try { for (const { account, warning } of list(await noted(accounts.slice(i, i + 100), { background }))) S.warnings[account] = warning; } catch (e) { if (e.signedOut) throw e; return; }
+        try { for (const { account, warning } of list(await noted(accounts.slice(i, i + 100), { background }))) if (warning !== undefined) S.warnings[account] = warning; } catch (e) { if (e.signedOut) throw e; return; }
       }
     }
     /**

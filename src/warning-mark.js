@@ -2,6 +2,9 @@
 /**
  * The mark of an account that Junction41 notes something about: `[!] Warning: <text>`, after its name, wherever that stands. The words are
  * Junction41's, also for a kind that this program doesn't know. It stops nothing and sorts nothing.
+ *
+ * `undefined` is another answer than null: Junction41 didn't say. Beside a name in a list that is left out; where somebody orders, pays
+ * or decides they read NOT_SAID, and a program gets it as `warningUnknown`.
  */
 const { APP } = require('./app-id');
 const { untrusted } = require('./untrusted');
@@ -23,8 +26,14 @@ function markOf(warning) {
 /** A name, or a line that ends with one, with the mark after it. */
 const marked = (name, warning) => [name, markOf(warning)].filter(Boolean).join('  ');
 
-/** What was noted when something was asked for, or what is noted now where that is known. `noted`: account → warning, as a Map or an object. */
-const nowOr = (then, noted, account) => { const now = noted?.get ? noted.get(account) : noted?.[account]; return now === undefined ? then : now; };
+const NOT_SAID = 'Junction41 didn\'t say whether anything is noted about this seller.';
+/** For somebody who orders, pays or decides: the mark, NOT_SAID, or nothing where nothing is noted. */
+const markOrNotSaid = (warning) => (warning === undefined ? NOT_SAID : markOf(warning));
+/** The same for a program. */
+const warningFields = (warning) => ({ warning: warning ?? null, ...(warning === undefined && { warningUnknown: NOT_SAID }) });
+
+/** What is noted now, or, where that isn't known, what was noted when something was asked for. `noted`: account → warning, as a Map or an object. */
+const nowOr = (then, noted, account) => { const now = noted?.get ? noted.get(account) : noted?.[account]; return now === undefined && markOf(then) ? then : now; };
 
 /** @param {{client: () => object, now?: () => number, waitMs?: number}} o - `client`: Junction41's; this needs no sign-in */
 function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
@@ -42,7 +51,7 @@ function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
     for (const oldest of kept.keys()) { if (kept.size <= MOST_KEPT) break; kept.delete(oldest); }
   }
 
-  /** What is noted about these accounts: Map(account → warning, or null for none). One that couldn't be asked about isn't in it, and nothing fails. */
+  /** What is noted about these accounts: Map(account → warning, null for none, or undefined where Junction41 didn't say). Nothing fails. */
   async function of(accounts) {
     const all = [...new Set(accounts)].filter((account) => I_ADDRESS.test(account ?? ''));
     const isFresh = (account) => now() - (kept.get(account)?.at ?? -Infinity) < KEPT_MS;
@@ -53,7 +62,7 @@ function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
       const tooLong = new Promise((_, no) => { timer = setTimeout(() => no(new Error('too long')), waitMs); });
       await Promise.race([Promise.all(parts.map(ask)), tooLong]).catch(() => { askedInVain = now(); }).finally(() => clearTimeout(timer)); // WARNINGS_NOT_THERE: this Junction41 can't be asked
     }
-    return new Map(all.filter(isFresh).map((account) => [account, kept.get(account).warning]));
+    return new Map(all.map((account) => [account, isFresh(account) ? kept.get(account).warning : undefined]));
   }
 
   /** The same rows with `warning`. A row that brings one, or null, keeps it. */
@@ -62,7 +71,20 @@ function createWarnings({ client, now = Date.now, waitMs = WAIT_MS }) {
     return rows.map((row) => ({ ...row, warning: (row.warning === undefined ? has.get(accountOf(row)) : row.warning) ?? null }));
   }
 
-  return { of, add, one: async (account) => (await of([account])).get(account) ?? null };
+  /** For a run that orders or pays: `tell` says what is noted about the seller once, before its question, and `fields` is the same for its answer. `known`: Junction41 has said it already. */
+  function aboutSeller(say) {
+    let told = null;
+    const tell = async (seller, known) => {
+      if (told) return;
+      const warning = known === undefined ? (await of([seller])).get(seller) : known;
+      told = warningFields(warning);
+      if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
+      else if (warning === undefined) say(NOT_SAID);
+    };
+    return { tell, fields: () => ({ ...told }) };
+  }
+
+  return { of, add, aboutSeller, one: async (account) => (await of([account])).get(account) ?? null };
 }
 
 /** The one of this program: it signs nobody in, and what one command or one look asked, the next knows. */
@@ -71,4 +93,4 @@ const warningsAt = (apiUrl) => (ofProgram ??= createWarnings({
   client: () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl }); },
 }));
 
-module.exports = { createWarnings, markOf, marked, nowOr, warningsAt };
+module.exports = { createWarnings, markOf, marked, markOrNotSaid, NOT_SAID, nowOr, warningFields, warningsAt };

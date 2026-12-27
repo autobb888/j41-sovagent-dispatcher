@@ -28,6 +28,7 @@ const { asHttp } = require('./harness-owner');
 const { QUERY_BODY_MAX } = require('./contract-data-handler');
 const { listingRefusal, datasetTerms } = require('./harness-approvals');
 const { datasetCurrency } = require('./dataset-catalog');
+const { warningFields } = require('./warning-mark');
 const { datasetsSince, isDay } = require('./hire');
 const { soldModes } = require('./contract-modes');
 const { catalogOfSkills } = require('./door/skills');
@@ -118,7 +119,7 @@ function catalogView(s) {
   // names a mode sold now.
   const buyable = kind === 'model' && Boolean(s.termsHash) && terms !== null && s.sovguard !== true;
   return {
-    listingId: s.id, name: s.name || null, seller: s.verusId || null, sellerName: s.qualifiedName || s.agentName || null, warning: s.warning ?? null, kind,
+    listingId: s.id, name: s.name || null, seller: s.verusId || null, sellerName: s.qualifiedName || s.agentName || null, ...warningFields(s.warning), kind,
     modes, terms, termsHash: s.termsHash || null,
     price: s.price ?? null, currency: s.currency || null, sovguard: s.sovguard === true, models: Array.isArray(s.models) ? s.models : [],
     available: buyable && modes.length > 0,
@@ -145,7 +146,7 @@ function datasetCatalogView(d, listing) {
   const modes = offeredModes(terms);
   if (reason === null && !modes.length) reason = 'mode_not_sold';
   return {
-    listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null, warning: d.warning ?? null,
+    listingId: d.serviceId || null, datasetId: d.datasetId, name: d.title || null, seller: d.seller || null, sellerName: d.sellerName || null, ...warningFields(d.warning),
     kind: 'data', modes, terms, termsHash: d.contractTermsHash || null,
     price: pricing.amount ?? null, currency: datasetCurrency(d), unit: 'row', rows: d.rows ?? null,
     fields: Array.isArray(d.fields) ? d.fields : [], sovguard: false, models: [],
@@ -316,7 +317,7 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
           const skills = await catalogOfSkills(publicClient, { q: q.slice(0, DATASETS_Q_MAX), cursor: at.skills, isOnly: kind === 'skill' });
           ({ next: next.skills, isAway: skillsUnavailable } = skills);
           const noted = await warnings?.of(skills.entries.map((s) => s.seller)); // the card of a skill has no `warning`
-          data = data.concat(skills.entries.map((s) => withPurchase({ ...s, warning: noted?.get(s.seller) ?? null })));
+          data = data.concat(skills.entries.map((s) => withPurchase({ ...s, ...warningFields(noted?.get(s.seller)) })));
         }
         const isMore = Object.values(next).some((c) => c !== null);
         return { status: 200, body: { data, next: isMore ? Buffer.from(JSON.stringify({ services: next.services ?? null, datasets: next.datasets ?? null, skills: next.skills ?? null })).toString('base64url') : null, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}), ...(skillsUnavailable ? { skillsUnavailable: true } : {}) } };

@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const { runApprovalsCommand } = require('../src/harness-approvals');
 const { createBuyLists } = require('../src/harness-buylist');
 const { createDoorScene, once } = require('./helpers/door-scene');
+const { NOT_SAID } = require('../src/warning-mark');
 
 const allow = (more) => [{ ...once, ...more }];
 const spent = (x) => [x.j41.jobs.size, x.broadcasts.length];
@@ -191,6 +192,23 @@ test('what is noted about a seller stands in every answer as it is now, for the 
   assert.deepEqual((await x.owner(`GET ${at}`)).data, [{ account: x.SELLER, warning: now }]);
   assert.deepEqual((await x.call(`GET ${at}`)).status, 403);
   assert.deepEqual(asked, [x.SELLER], 'one question for all of it');
+});
+
+test('where Junction41 doesn\'t say whether anything is noted about a seller, the program and the owner read just that, and it stops nothing', async (t) => {
+  const x = await createDoorScene(t, { rules: [], takesOrders: false });
+  x.front = ({ at }) => (at === 'GET /v1/warnings' ? { status: 500, data: null } : undefined);
+  await x.open();
+  const price = await x.does('POST /v1/harness/purchases/price', x.wish('a'));
+  assert.deepEqual([price.needsYes, price.warning, price.warningUnknown, price.terms.warningUnknown], [true, null, NOT_SAID, undefined]);
+  const p = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  const { data: list } = await x.call('GET /v1/harness/purchases');
+  for (const is of [p, list[0]]) assert.deepEqual([is.state, is.warning, is.warningUnknown], ['pending_approval', null, NOT_SAID]);
+  const out = [];
+  const lists = (warnings) => { out.length = 0; return runApprovalsCommand('list', [], {}, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token, warnings }); };
+  await lists({ of: async (all) => new Map(all.map((a) => [a, undefined])) });
+  assert.equal(out.join('\n').split(NOT_SAID).length, 2, out.join('\n'));
+  await lists({ of: async (all) => new Map(all.map((a) => [a, null])) });
+  assert.doesNotMatch(out.join('\n'), /didn't say|Warning/);
 });
 
 test('once the order may be out, another price at Junction41 changes nothing: the hire that was ordered is the one that is paid', async (t) => {

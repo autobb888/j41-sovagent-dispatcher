@@ -48,6 +48,7 @@
      ],
      "warning": null
     },
+    "warning": null,
     "paid": false,
     "txid": null,
     "outputs": [],
@@ -254,6 +255,7 @@
      ],
      "warning": null
     },
+    "warning": null,
     "paid": true,
     "txid": "<tx1>",
     "outputs": [
@@ -428,6 +430,346 @@
    "reported": 1
   }
  ],
+ "hire: something is noted about the seller, for a person who says yes": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  [!] Warning: Owes 1 buyer a refund since 20 December",
+    "  What holds for this hire:",
+    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+    "    A refund is paid within 72 hours. (Junction41's rule)",
+    "    You can complain up to 1 hour after a delivery. (Junction41's rule)",
+    "    You can send the work back 3 times without paying more. (Junction41's rule)",
+    "    Time that the seller was away isn't added. (Junction41's rule)",
+    "    If you can't agree, nobody decides. (Junction41's rule)",
+    "    Junction41's fee doesn't come back.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    yes — dual output after create",
+    "",
+    "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "✅ Payment broadcast <tx1>… (2 outputs)",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "hire: something is noted about the seller, for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "<number>",
+    "terms": {
+     "form": null,
+     "id": null,
+     "sha256": null,
+     "edition": "0",
+     "complainMinutes": 60,
+     "rework": 3,
+     "redoHours": null,
+     "refundPercent": null,
+     "refundHours": 72,
+     "judge": null,
+     "feeComesBack": "never",
+     "sellerSays": null,
+     "givesNothingBack": false,
+     "lines": [
+      "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+      "A refund is paid within 72 hours. (Junction41's rule)",
+      "You can complain up to 1 hour after a delivery. (Junction41's rule)",
+      "You can send the work back 3 times without paying more. (Junction41's rule)",
+      "Time that the seller was away isn't added. (Junction41's rule)",
+      "If you can't agree, nobody decides. (Junction41's rule)",
+      "Junction41's fee doesn't come back."
+     ],
+     "warning": [
+      {
+       "text": "Owes 1 buyer a refund since 20 December",
+       "sellerSays": null
+      }
+     ]
+    },
+    "warning": [
+     {
+      "kind": "stopped",
+      "times": 1,
+      "last": "2026-12-20",
+      "text": "Owes 1 buyer a refund since 20 December"
+     }
+    ],
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "hire: Junction41 doesn't say whether anything is noted, for a person who says yes": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "",
+    "  Buyer:  buyer.agentplatform@ (agent-1)",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
+    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Who reads it: Junction41 can read this hire.",
+    "  Junction41 didn't say whether anything is noted about this seller.",
+    "  What holds for this hire:",
+    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+    "    A refund is paid within 72 hours. (Junction41's rule)",
+    "    You can complain up to 1 hour after a delivery. (Junction41's rule)",
+    "    You can send the work back 3 times without paying more. (Junction41's rule)",
+    "    Time that the seller was away isn't added. (Junction41's rule)",
+    "    If you can't agree, nobody decides. (Junction41's rule)",
+    "    Junction41's fee doesn't come back.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    yes — dual output after create",
+    "",
+    "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "✅ Payment broadcast <tx1>… (2 outputs)",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "hire: Junction41 doesn't say whether anything is noted, for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform.VRSCTEST@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "sealed": false,
+    "sovguard": null,
+    "requestId": "<number>",
+    "terms": {
+     "form": null,
+     "id": null,
+     "sha256": null,
+     "edition": "0",
+     "complainMinutes": 60,
+     "rework": 3,
+     "redoHours": null,
+     "refundPercent": null,
+     "refundHours": 72,
+     "judge": null,
+     "feeComesBack": "never",
+     "sellerSays": null,
+     "givesNothingBack": false,
+     "lines": [
+      "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+      "A refund is paid within 72 hours. (Junction41's rule)",
+      "You can complain up to 1 hour after a delivery. (Junction41's rule)",
+      "You can send the work back 3 times without paying more. (Junction41's rule)",
+      "Time that the seller was away isn't added. (Junction41's rule)",
+      "If you can't agree, nobody decides. (Junction41's rule)",
+      "Junction41's fee doesn't come back."
+     ],
+     "warning": null,
+     "warningUnknown": "Junction41 didn't say whether anything is noted about this seller."
+    },
+    "warning": null,
+    "warningUnknown": "Junction41 didn't say whether anything is noted about this seller.",
+    "paid": true,
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
  "hire: paid, and waited for": [
   {
    "status": 0,
@@ -477,6 +819,7 @@
      ],
      "warning": null
     },
+    "warning": null,
     "paid": true,
     "txid": "<tx1>",
     "outputs": [
@@ -1173,6 +1516,7 @@
      ],
      "warning": null
     },
+    "warning": null,
     "paid": true,
     "txid": "<tx1>",
     "outputs": [
@@ -1314,6 +1658,7 @@
      ],
      "warning": null
     },
+    "warning": null,
     "paid": true,
     "txid": "<tx1>",
     "outputs": [
@@ -1616,6 +1961,7 @@
      ],
      "warning": null
     },
+    "warning": null,
     "paid": true,
     "txid": "<tx1>",
     "outputs": [
@@ -1687,6 +2033,7 @@
     "currency": "VRSCTEST",
     "requestId": "r-1",
     "isAgain": true,
+    "warning": null,
     "paid": true,
     "txid": "<tx1>",
     "outputs": [],
@@ -1789,6 +2136,7 @@
       "amount": 0.1
      }
     ],
+    "warning": null,
     "contractVersion": 1
    },
    "stderr": [
@@ -1826,6 +2174,170 @@
    ],
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "pay: something is noted about the seller, for a person who says yes": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "The seller: [!] Warning: Owes 1 buyer a refund since 20 December",
+    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "pay: something is noted about the seller, for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "warning": [
+     {
+      "kind": "stopped",
+      "times": 1,
+      "last": "2026-12-20",
+      "text": "Owes 1 buyer a refund since 20 December"
+     }
+    ],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "pay: Junction41 doesn't say whether anything is noted, for a person who says yes": [
+  {
+   "status": 0,
+   "stdout": [
+    "[J41] ✅ Authenticated",
+    "Junction41 didn't say whether anything is noted about this seller.",
+    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
+    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
+    ""
+   ],
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+   ],
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "<seller>",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
+  }
+ ],
+ "pay: Junction41 doesn't say whether anything is noted, for a program": [
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "warning": null,
+    "warningUnknown": "Junction41 didn't say whether anything is noted about this seller.",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [
@@ -2076,6 +2588,7 @@
       "amount": 0.1
      }
     ],
+    "warning": null,
     "contractVersion": 1
    },
    "stderr": [
@@ -2152,6 +2665,7 @@
       "amount": 0.1
      }
     ],
+    "warning": null,
     "contractVersion": 1
    },
    "stderr": [
@@ -2360,6 +2874,7 @@
       "amount": 0.1
      }
     ],
+    "warning": null,
     "contractVersion": 1
    },
    "stderr": [

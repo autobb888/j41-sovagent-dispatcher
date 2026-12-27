@@ -46,7 +46,7 @@ const { readersOfPurchase } = require('./door/terms');
 const { doorNumber, doorTime } = require('./junction41-rules');
 const { changeLines } = require('./order-facts');
 const { parseContractTerms } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
-const { markOf, nowOr } = require('./warning-mark');
+const { markOf, markOrNotSaid, nowOr } = require('./warning-mark');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const EXPIRE_MS = doorTime('yes'); // the same for a contract as for a single purchase
@@ -926,7 +926,7 @@ const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.d
 function purchaseLines(e, u) {
   const { currency } = e.price;
   const why = { no_rule: 'no rule is about it', total: 'more than the rule allows for one', daily_cap: 'the rule\'s sum for today is used up', readable: 'Junction41 can read it, and no rule of yours allows that', price_changed: `its price, or who can read it, changed${e.before ? `, it was ${u(e.before.total)}` : ''}`, offer_changed: 'the listing says something else than when it was asked for' };
-  const mark = markOf(e.warning);
+  const mark = markOrNotSaid(e.warning);
   return [
     `${u(e.id)}  ${u(e.harness.name || e.harness.id)} wants to buy ${e.asked.kind === 'skill' ? `a skill (${u(e.asked.datasetId)})` : e.asked.kind === 'data' ? `data (${u(e.asked.datasetId)}${e.rows === null ? '' : `, ${u(e.rows)} rows`})` : 'work'} from ${u(e.sellerName || e.asked.seller)}: «${u(e.asked.listingName)}»`,
     `    price ${u(e.price.price)} + fee ${u(e.price.fee)} = ${u(e.price.total)} ${u(currency)}, at most ${u(e.maxTotal)} with everything that comes on top  (${why[e.queueReason] ?? u(e.queueReason)})`,
@@ -981,7 +981,8 @@ async function runApprovalsCommand(action, args = [], o = {}, io = console, { wa
           io.log(`    purpose: ${e.purpose ? `«harness-supplied: ${u(e.purpose, 1000)}»` : '(none)'}`);
           io.log(`    today ${u(e.spend.today)} → ${u(e.spend.after)}  sovguard ${e.sovguard ? 'on' : 'off'}  ended early: ${e.seller && e.seller.record ? u(e.seller.record.endedEarly) : '?'}  not served: ${e.seller && e.seller.record ? u(e.seller.record.notServedReports) : '?'}  expires ${u(e.expiresAt)}`);
         }
-        const mark = e.asked?.mode !== ONCE && markOf(noted?.get(sellerOf(e))); // a purchase has it under its name
+        const warning = noted?.get(sellerOf(e));
+        const mark = e.asked?.mode !== ONCE && (e.type === 'notice' ? markOf(warning) : markOrNotSaid(warning)); // a purchase has it under its name, and a notice waits for nothing
         if (mark) io.log(`    ${mark}`);
       }
       return q;

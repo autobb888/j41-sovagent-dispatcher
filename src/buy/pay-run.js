@@ -17,9 +17,10 @@ const { sumOf, whyOver } = require('./max-total');
 const LOOK_AGAIN_MS = 5000;
 
 /** Pays for an order of data, and says what came of it (dataset-sale-pay.js). A payment ends here, and one with `opens` fetches the data then. */
-async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, agreed = false, opens = false, isOnce = false, say, ask, warn, fail }) {
+async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, agreed = false, isTold = false, opens = false, isOnce = false, say, ask, warn, fail }) {
   const { paySale } = require('../dataset-sale-pay');
   const { client } = agent;
+  const about = tools.warnings.aboutSeller(isTold ? () => {} : say); // who ordered just now has read it
   const autonomous = isUnwatched(options);
   const { ok, code, message, ...more } = await paySale({
     client, keys, buyerId: buyerAgentId, agentDir: path.join(tools.agentsDir, buyerAgentId), network: tools.network, jobId, say, isOnce,
@@ -27,7 +28,7 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
     checker: tools.keyCheckerFor(client),
     parts: (job, amount) => tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
     freeWallet: () => tools.resolveWalletPending(client, buyerAgentId, tools.loadWalletPending(buyerAgentId)),
-    gate: autonomous ? gateExternalSend : null,
+    gate: autonomous ? gateExternalSend : null, tellOf: about.tell,
     confirm: options.yes || agreed ? null : (amountText) => ask({ amountText, pay: true, undone: 'nothing was paid' }),
     txid: options.txid, payAgain: !!options.payAgain, mayPayTwice: !!options.riskPayingTwice, force: !!options.force,
   });
@@ -39,14 +40,14 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
     say(`✅ ${paid}`);
     const opened = await tools.openDataOrder({ signIn: async () => client, keys, buyerAgentId, jobId, wishes: { out: options.out }, say });
     // `retryable` means the same command, and the same `hire` could order a newer edition by now. `next` goes on with this one.
-    const all = { ...opened, retryable: undefined, txid: more.txid, notes: more.notes };
+    const all = { ...opened, retryable: undefined, txid: more.txid, notes: more.notes, ...about.fields() };
     if (options.json && !opened.ok) all.message = `${paid} ${opened.message}`;
     if (!opened.ok) fail(opened.code, all.message, all);
     say(`✅ ${opened.message}`);
     return all;
   }
   say(`${code === 'PAID' ? '✅ ' : ''}${message}`);
-  return { ok, code, message, ...more };
+  return { ok, code, message, ...more, ...about.fields() };
 }
 
 /**
@@ -135,6 +136,8 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   const outputs = paymentOutputs(job, amount);
   const asksMore = whyOver(sumOf(outputs), options.maxTotal, job.currency);
   if (asksMore) fail(asksMore.code, `${asksMore.message} Nothing was paid.`, { jobId: job.id, total: asksMore.total });
+  const about = tools.warnings.aboutSeller(say);
+  await about.tell(payee.who);
   if (!options.yes) {
     const coins = (n) => n.toFixed(8).replace(/\.?0+$/, '');
     const [price, fee = 0] = outputs.map((o) => o.amount);
@@ -210,6 +213,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
     ...(sent.resumed ? { resumed: true } : {}),
     ...othersOf(sent),
     ...(options.wait ? { pending: stillPending } : {}),
+    ...about.fields(),
   };
 }
 
