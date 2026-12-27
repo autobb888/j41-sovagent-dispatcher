@@ -12,6 +12,7 @@ const path = require('path');
 
 const {
   parseListingKind,
+  sellsCatalog,
   advertisedIdentity,
   leafFromIdentity,
   kindFromIdentityName,
@@ -57,15 +58,18 @@ test('local listing id prefix follows kind including model', () => {
   assert.equal(listingIdPrefix('model'), 'model');
 });
 
-test('LISTING_KINDS includes model', () => {
-  assert.deepEqual([...LISTING_KINDS], ['agent', 'compute', 'data', 'model']);
+test('LISTING_KINDS has all five, and a skill is sold out of a catalog like data', () => {
+  assert.deepEqual([...LISTING_KINDS], ['agent', 'compute', 'data', 'model', 'skill']);
+  assert.deepEqual(LISTING_KINDS.filter(sellsCatalog), ['data', 'skill']);
+  assert.equal(advertisedIdentity('weather', 'skill'), 'weather.agentplatform@');
+  assert.equal(labourServicesAllowed('skill'), false);
 });
 
 test('register and setup CLI accept --kind', () => {
   assert.match(CLI, /\.option\('--kind <kind>'/);
   assert.equal(CLI.match(/registerIdentity\(\{\s*agent, name: identityName, preview(: \w+)?, kind,/g).length, 2);
   assert.match(fs.readFileSync(path.join(__dirname, '../src/register-identity.js'), 'utf8'), /agent\.register\(name, network, \{ kind \}\)/);
-  assert.match(CLI, /agent, compute, data, or model/);
+  assert.match(CLI, /--kind must be \$\{KINDS_IN_WORDS\}/);
 });
 
 test('CLI hire exists so the dispatcher is not seller-only', () => {

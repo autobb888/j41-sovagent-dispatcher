@@ -17,6 +17,7 @@ const ENDINGS = new Map([
   ['text/markdown', ['md', 'markdown']],
   ['text/csv', ['csv']],
   ['application/json', ['json']],
+  ['application/zip', ['zip']],
 ]);
 
 /** Draws nothing, or changes how the text around it is drawn (the website's utils/visibleText.js has the same). */
@@ -33,10 +34,13 @@ function nameOfFile({ fileName, mediaType, datasetId }) {
   return `${[...(stem || datasetId)].slice(0, MAX_NAME - ending.length - 1).join('')}.${ending}`;
 }
 
-/** What a dataset can be saved as. The first is the data as it came. */
-const formatsOf = ({ kind }) => (kind === 'file' ? ['file'] : ['jsonl', 'json', 'csv']);
+/** Is it one file, and not rows? The package of a skill is one too. */
+const isOneFile = ({ kind }) => kind === 'file' || kind === 'package';
 
-const fileNameOf = (record, format) => (record.kind === 'file' ? nameOfFile(record) : `${record.datasetId}-edition-${record.edition.number}.${format}`);
+/** What a dataset can be saved as. The first is the data as it came. */
+const formatsOf = (record) => (isOneFile(record) ? ['file'] : ['jsonl', 'json', 'csv']);
+
+const fileNameOf = (record, format) => (isOneFile(record) ? nameOfFile(record) : `${record.datasetId}-edition-${record.edition.number}.${format}`);
 
 /** The rows, each with its line. Throws at a line that is none: a list that leaves something out would pass for the data. */
 function* rowsOf(content) {
@@ -122,4 +126,4 @@ function* textOf(format, content, record, about) {
   else yield content;
 }
 
-module.exports = { formatsOf, fileNameOf, textOf };
+module.exports = { isOneFile, formatsOf, fileNameOf, textOf };

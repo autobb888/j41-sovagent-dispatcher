@@ -28,6 +28,7 @@ const { hireFee, hireRef } = require('@junction41/sovagent-sdk/dist/signing/mess
 const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const { hasSovguard, hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
+const { isOneFile } = require('./dataset-save-as');
 const { SEAL_NETWORK, readHire, jobHashOf } = require('./dataset-sale-seller');
 const { create } = require('./disk-create');
 const { makeFolder, replace } = require('./disk-files');
@@ -126,7 +127,7 @@ async function inWordsBefore(e, buyerId, agentDir, flags) {
   let state;
   try {
     for (const s of byNewest(readPurchases(agentDir)).filter(({ record }) => record?.datasetId === flags.dataset)) {
-      const plan = await planDatasetHire({ ...flags, client: { getDataset: () => s.record } });
+      const plan = await planDatasetHire({ ...flags, client: { getDataset: () => s.record, getSkill: () => s.record } });
       if (plan.ok && askedOf(plan) === s.asked) { state = s; break; }
     }
   } catch { /* what can't be read says nothing */ }
@@ -164,7 +165,7 @@ function wordsFor({ record, bought, price, notes }) {
   return [
     `Seller: ${record.sellerName ? `${shown(record.sellerName)} (${record.seller})` : record.seller}`,
     `Title: ${shown(record.title)}`,
-    ...(record.kind === 'file' ? [`File: ${shown(record.fileName)}`] : []),
+    ...(isOneFile(record) ? [`File: ${shown(record.fileName)}`] : []),
     ...saleLines(bought).map((line) => line.replace(WHERE, (_, field, op) => `${field} ${OPS[op]} `).replace(/^(Sort: .*) (asc|desc)$/, (_, field, dir) => `${field}, ${DIRS[dir]}`)),
     `Size: ${price.bytes.toLocaleString('en-US')} bytes`,
     `To the seller: ${inCoins(price.amount)}`,
@@ -468,7 +469,7 @@ async function order(o) {
     } catch (e) {
       if (hasChanged || o.purchase || !CHANGED.includes(e.code)) throw e;
       o.say('  The dataset has changed just now. Asking for its price again.');
-      const read = await readDataset(o.client, o.record.seller, o.record.datasetId);
+      const read = await readDataset(o.client, o.record.seller, o.record.datasetId, { isSkill: o.record.kind === 'package' });
       if (!read.ok) throw refuse(read.code, read.message);
       o.record = read.record;
     }

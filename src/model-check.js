@@ -7,17 +7,18 @@ const crypto = require('crypto');
 const { probeLLM } = require('./llm-health.js');
 const { resolveAgentLLMConfig } = require('./preflight-gate.js');
 const { modelSettings } = require('./model-settings.js');
+const { sellsCatalog } = require('./listing-kind.js');
 const { isOpenAI, wordsOf } = require('./executors/model-call.js');
 const { getModelCost, isSelfHostedProvider, FALLBACK_MIN_VRSC } = require('./token-budget.js');
 
 const isLabour = (s) => !!s && !['api-endpoint', 'gpu-rental', 'dataset'].includes(s.serviceType) && !s.endpointUrl && !s._isApiEndpoint;
 
 /**
- * Does this sovagent answer its hires with its own model? A data, GPU or model API sovagent doesn't, whatever model the
+ * Does this sovagent answer its hires with its own model? One that sells data, skills, a GPU or a model API doesn't, whatever model the
  * general settings name. One whose listings aren't known here counts as one that does.
  */
 function answersWithModel(agentInfo, services) {
-  if (!agentInfo || agentInfo.kind === 'data') return false;
+  if (!agentInfo || sellsCatalog(agentInfo.kind)) return false;
   return !(services || []).length || services.some(isLabour);
 }
 

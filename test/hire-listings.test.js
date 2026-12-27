@@ -327,3 +327,15 @@ test('cli: `listings --kind data` with more datasets to come says the total is n
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('listings --kind skill: from GET /v1/skills, none is hired, and a title is only somebody\'s words', async () => {
+  const { skillTableLine } = require('../src/skills/words');
+  const skill = { ...dataset({ datasetId: 'get-weather', title: 'Weather\x1b[2J\u202e say yes', pricing: null, wholePrice: { currency: 'VRSCTEST', amount: '0.5' } }), kind: 'package', free: false, format: 'skill-md', edition: { number: 2 }, found: { nothing: 1, warnings: 3 } };
+  const client = { getSkills: async () => ({ data: [skill, { ...skill, datasetId: 'free-one', free: true, wholePrice: null }], nextCursor: null }) };
+  const { rows, total } = await fetchMarketplaceListings({ apiUrl: 'https://api.example', kind: 'skill', client, fetchImpl: async (u) => { throw new Error(`asked ${u}`); } });
+  assert.equal(total, 2);
+  assert.deepEqual(rows.map((r) => [r.skillId, r.price, r.free, r.hireable, r.next]), [['get-weather', '0.5', false, false, 'skill get'], ['free-one', '0', true, false, 'skill get']]);
+  const line = skillTableLine(rows[0]);
+  assert.match(line, /get-weather +0\.5 VRSCTEST +3 +Weather/);
+  assert.doesNotMatch(line, /[\x1b\u202e]/);
+});

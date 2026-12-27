@@ -6,6 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { HOME, agentsDir, door, layOut, GUEST } = require('./helpers/guest-home');
+const skills = require('../src/skills/command');
+const { registerSkillCommands } = skills;
+let skillParts;
+skills.registerSkillCommands = (program, parts) => { skillParts = parts; return registerSkillCommands(program, parts); };
 const cli = require('../src/cli.js');
 const { SORTED, refusal } = require('../src/hosting/commands');
 
@@ -30,11 +34,12 @@ const REFUSED = [
   ['packs', ['add', 'guest', 'l']], ['packs', ['remove', 'guest', 'l', 'p']], ['site', ['add', 'guest', 'l']], ['activate', ['guest']], ['deactivate', ['guest']], ['set-authorities', ['guest']],
   ['keys', ['move', 'guest']], ['brand', ['offer', 'guest', 'x@']], ['brand', ['offer', 'mine', 'guest']], ['brand', ['sign', 'guest']], ['z-address', ['guest']], ['shield-proof', ['guest']], ['pay-shielded', ['guest', 'job']],
   ['wallet', ['sweep', 'guest']], ['wallet', ['send', 'guest', 'mine', '1']],
+  ['skill publish', ['guest', 'folder']], ['skill get', ['seller@', 's'], { as: 'guest' }], ['skill result', ['s'], { as: 'guest' }],
 ];
 const FREE = [
   ['wallet', ['list']], ['wallet', ['show', 'guest']], ['wallet', ['send', 'mine', 'guest', '1']], ['offer', ['list', 'guest']], ['offer', ['show', 'guest', 'o']], ['packs', ['list', 'guest']], ['packs', ['stop', 'guest']], ['brand', ['links', 'guest']],
   ['availability', ['guest', 'off']], ['accept-job', ['guest', 'job']], ['inspect', ['guest']], ['doctor', ['guest']], ['logs', ['job'], { agent: 'guest' }], ['sealed', ['list'], { agent: 'guest' }], ['respond-dispute', ['job'], { agent: 'guest' }],
-  ['warnings', ['guest']], ['refunds', ['list']], ['hire', ['mine', 'guest']], ['wanted', ['list', 'guest']], ['start', []], ['keys', ['move'], { all: true }],
+  ['warnings', ['guest']], ['refunds', ['list']], ['skill add', ['guest']], ['skill get', ['guest', 's'], { as: 'mine' }], ['hire', ['mine', 'guest']], ['wanted', ['list', 'guest']], ['start', []], ['keys', ['move'], { all: true }],
 ];
 
 test('what isn\'t the host\'s to do says no, by any name of the guest, and does it for one\'s own', () => {
@@ -90,6 +95,11 @@ test('what goes over every sovagent leaves a guest out', () => {
     assert.match(is.stdout + is.stderr, /mine/, args.join(' '));
     assert.doesNotMatch(is.stdout + is.stderr, /guest/, args.join(' '));
   }
+});
+
+test('who can buy here is one\'s own, so the one that buys where nobody is named isn\'t a guest', () => {
+  assert.deepEqual(JSON.parse(run('buyers', '--json').stdout).data.map((b) => b.buyerAgentId), ['mine']);
+  assert.deepEqual(skillParts.listRegisteredAgents(), ['mine']);
 });
 
 test('keys move --all leaves a guest out', async (t) => {

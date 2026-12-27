@@ -12,7 +12,7 @@ const WAITING = new Set(['pending_approval', 'needs_review', 'approved']);
 function ownerName(agentDir) {
   let note = null;
   try { note = readNote(agentDir); } catch { /* then by address */ }
-  return note?.ownerName || guestIn(agentDir)?.owner || 'Its owner';
+  return note?.ownerName || guestIn(agentDir)?.owner || 'its owner';
 }
 
 /**
@@ -28,7 +28,7 @@ function toOwners(entries, dirOf) {
   }
 }
 
-const ownerPaysText = (who, owner) => `${who}${owner && owner !== who ? ` (${owner})` : ''} pays this one: they were paid for this hire, and Junction41 shows them what to give back.`;
+const ownerPaysText = (who, owner) => `${who === 'its owner' ? 'Its owner' : who}${owner && owner !== who ? ` (${owner})` : ''} pays this one: they were paid for this hire, and Junction41 shows them what to give back.`;
 /** Throws where this is a guest's. `what`: what was not done. */
 function onlyForOwn(agentDir, what = 'Nothing was sent.') {
   const guest = guestIn(agentDir);

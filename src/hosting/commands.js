@@ -5,7 +5,8 @@
  */
 const path = require('node:path');
 const { untrusted } = require('../untrusted');
-const { guestIn, readNote } = require('./guest');
+const { guestIn } = require('./guest');
+const { ownerName } = require('./refunds');
 
 const BUYS = 'It works, and buys nothing itself.';
 const BOUNTIES = 'It takes part in no bounties.';
@@ -25,12 +26,14 @@ const by = (actions, then) => ([action]) => (actions.includes(action) ? then : F
 
 const SORTED = {
   ...Object.fromEntries(['config', 'quickstart', 'init', 'check-authorities', 'activate-all', 'deactivate-all', 'buyers', 'listings', 'browse', 'query', 'providers', 'listing', 'datasets', 'dashboard', 'build-image', 'start', 'encrypt-keys', 'decrypt-keys',
-    'change-passphrase', 'status', 'privacy', 'ctl', 'list-bounties', 'contracts', 'spend', 'events', 'approvals', 'purchases', 'attention', 'sales', 'buylist', 'refunds'].map((name) => [name, FREE])),
+    'change-passphrase', 'status', 'privacy', 'ctl', 'list-bounties', 'contracts', 'spend', 'events', 'approvals', 'purchases', 'attention', 'sales', 'buylist', 'refunds', 'skill', 'skill check', 'skill show', 'skill add', 'skill updates', 'skill trust'].map((name) => [name, FREE])),
   ...Object.fromEntries(['availability', 'accept-job', 'inbox', 'seller-seal-address', 'seal-chat', 'seal-open', 'dispute show', 'inspect', 'doctor', 'logs', 'respond-dispute', 'sealed', 'sovguard', 'warnings', 'datasets list'].map((name) => [name, FREE])),
   ...Object.fromEntries(['hire', 'pay', 'rental-access', 'complete', 'review', 'review-session', 'seal-address', 'extend', 'cancel', 'settled', 'dispute', 'send-back', 'end-session', 'dispute-withdraw', 'rework-accept', 'rework-decline', 'pay-rework', 'data-open',
-    'data-purchases', 'artifacts', 'access', 'chat', 'job-chat', 'reactivate', 'pay-shielded', 'harness'].map((name) => [name, not(BUYS)])),
+    'data-purchases', 'artifacts', 'access', 'chat', 'job-chat', 'reactivate', 'pay-shielded'].map((name) => [name, not(BUYS)])),
+  ...Object.fromEntries(['harness', 'skill get'].map((name) => [name, { why: BUYS, places: [] }])),
+  'skill result': { why: 'It says nothing in public about what others sell.', places: [] },
   ...Object.fromEntries(['post-bounty', 'apply-bounty', 'my-bounties'].map((name) => [name, not(BOUNTIES)])),
-  ...Object.fromEntries(['allowlist', 'sales-mode', 'update-profile', 'api-setup', 'service-price', 'listing terms', 'service-remove', 'data-setup', 'datasets publish', 'rental-setup', 'tunnel-setup'].map((name) => [name, not(SIGNED)])),
+  ...Object.fromEntries(['allowlist', 'sales-mode', 'update-profile', 'api-setup', 'service-price', 'listing terms', 'service-remove', 'data-setup', 'datasets publish', 'skill publish', 'rental-setup', 'tunnel-setup'].map((name) => [name, not(SIGNED)])),
   ...Object.fromEntries(['register', 'finalize', 'recover', 'setup'].map((name) => [name, not(BY_ITSELF)])),
   ...Object.fromEntries(['set-authorities', 'shield-proof', 'z-address'].map((name) => [name, not(NAME)])),
   ...Object.fromEntries(['activate', 'deactivate'].map((name) => [name, not(PAUSE)])),
@@ -53,10 +56,6 @@ function guestCalled(typed, { agentsDir, door }) {
   return id ?? null;
 }
 
-function ownerCalled(dir) {
-  try { return untrusted(readNote(dir)?.ownerName ?? '', 100) || guestIn(dir)?.owner; } catch { return guestIn(dir)?.owner; }
-}
-
 /**
  * Null, or why this command isn't for the sovagent that it names: { code, message }.
  * @param {{name: string, args: string[], options: object}} typed - `name` with the commands above it, as `listing terms`
@@ -68,7 +67,7 @@ function refusal({ name, args, options }, { agentsDir, door }) {
   const named = [...rule.places.map((i) => args[i]), options.agent, options.as, options.buyer].filter((v) => typeof v === 'string');
   const id = named.map((typed) => guestCalled(typed, { agentsDir, door })).find(Boolean);
   if (!id) return null;
-  return { code: 'GUEST_CANT', message: `${id} is run here for ${ownerCalled(path.join(agentsDir, id)) ?? 'its owner'}. ${rule.why.replace('<name>', id)}${/[.]$/.test(rule.why) ? '' : '.'}` };
+  return { code: 'GUEST_CANT', message: `${id} is run here for ${untrusted(ownerName(path.join(agentsDir, id)), 100)}. ${rule.why.replace('<name>', id)}${/[.]$/.test(rule.why) ? '' : '.'}` };
 }
 
 /** One's own sovagents among these, by the names of their folders. */
@@ -82,4 +81,4 @@ function lookAtCommand(command, { agentsDir, door, stop }) {
   if (is) stop({ ...is, isJson: Boolean(command.opts().json) });
 }
 
-module.exports = { SORTED, refusal, onlyOwn, guestCalled, ownerCalled, lookAtCommand };
+module.exports = { SORTED, refusal, onlyOwn, guestCalled, lookAtCommand };

@@ -131,7 +131,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
   /** It is written down before an order leaves (hire-requests.js). */
   const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
   const order = (p, pay) => runHire({
-    tools, buyerAgentId: p.buyerAgent, seller: p.seller, onlySealed: p.readableBy !== 'junction41', acceptWaitMs: 0, ...quiet,
+    tools, buyerAgentId: p.buyerAgent, seller: p.seller, onlySealed: p.offer.sealed === true || p.readableBy !== 'junction41', acceptWaitMs: 0, ...quiet,
     options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text, listing: p.offer.listing, runBy: p.offer.runBy ?? null },
   });
 

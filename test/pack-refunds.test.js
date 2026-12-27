@@ -154,6 +154,14 @@ test('a second payment goes back whole, also while the pack runs', async (t) => 
   assert.equal(parseLeg({ ...row, txid: 'cd'.repeat(32) }), null, 'the id names another payment');
 });
 
+test('the payment that a pack began with is no second one, whatever Junction41 calls it', async (t) => {
+  const w = packWorld(t);
+  const { code } = await w.begun();
+  for (const tx of w.node.txs.values()) Object.assign(tx, buried(w));
+  const { txid } = w.j41.view(code).legs.find((l) => l.role === 'seller');
+  assert.match((await may(w, { ...rowOf(w, code), legId: `order:part-1:again:${txid}`, txid, why: 'paid_twice' })).why, /is the one that the pack began with/);
+});
+
 test('money that fits nothing goes back only to who paid it, and never when an order here counts it', async (t) => {
   const w = packWorld(t);
   const txid = 'ef'.repeat(32);

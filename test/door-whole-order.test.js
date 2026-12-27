@@ -7,14 +7,14 @@ const assert = require('node:assert/strict');
 const { readDisputeAnswerV1, readHireV1, readReworkYesV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createDataScene } = require('./helpers/door-data-scene');
-const { createDoorScene } = require('./helpers/door-scene');
+const { createDoorScene, once } = require('./helpers/door-scene');
 const { READABLE, readableIn } = require('./helpers/order-scene');
 const { LISTING } = require('./helpers/sealed-cli-scene');
 const { offerFacts } = require('./helpers/signed-hire');
 
 const POST = 'POST /v1/harness/purchases';
 async function scene(t, o = {}) {
-  const x = await createDoorScene(t, { ...READABLE, ...o });
+  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }], ...o }); // else the owner is asked about each
   const { j, agent } = await readableIn(x);
   await x.open();
   return { x, j, agent, wish: (key, more) => x.wish(key, { readableBy: 'junction41', ...more }) };

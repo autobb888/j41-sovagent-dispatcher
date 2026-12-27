@@ -49,6 +49,7 @@ const {
   listingsCollide,
   identitiesEqual,
   KIND_BLURB,
+  sellsCatalog,
 } = require('./listing-kind.js');
 const { descriptionHasEphemeralUrl, isDataListing } = require('./listing-description.js');
 const {
@@ -1340,6 +1341,7 @@ async function addAgentScreen(inquirer) {
     kindChoices.push(
       { name: `  data      ${KIND_BLURB.data}`, value: 'data' },
       { name: `  model     ${KIND_BLURB.model}`, value: 'model' },
+      { name: `  skill     ${KIND_BLURB.skill}`, value: 'skill' },
     );
 
     const { kindChoice } = await promptWithEsc(inquirer, [{
@@ -1435,7 +1437,7 @@ async function addAgentScreen(inquirer) {
   if (template) console.log(`  Template: ${template}`);
   if (kind === 'compute') console.log(`  Next:      write [compute.providers.*] then rental-setup`);
   if (kind === 'model') console.log(`  Next:      [18] API Endpoint Setup, then start --webhook-url`);
-  if (kind === 'data') console.log(`  Next:      data-setup --website (not [5] Configure Services)`);
+  if (sellsCatalog(kind)) console.log(`  Next:      data-setup --website (not [5] Configure Services)${kind === 'skill' ? ', then skill publish' : ''}`);
   console.log('');
 
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Proceed with setup?', default: false }]);
@@ -1466,9 +1468,10 @@ async function addAgentScreen(inquirer) {
           await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
           return;
         }
-        if (kind === 'data') {
-          console.log('  Data listings are browse-only. Next is data-setup, not [5] Configure Services.\n');
+        if (sellsCatalog(kind)) {
+          console.log(`  ${kind === 'skill' ? 'Skill' : 'Data'} listings are browse-only. Next is data-setup, not [5] Configure Services.\n`);
           console.log(`  j41-dispatcher data-setup ${agentId} --website https://...\n`);
+          if (kind === 'skill') console.log(`  then: j41-dispatcher skill publish ${agentId} <folder>\n`);
           await dataSetupScreen(inquirer, agentId);
           return;
         }
@@ -1561,9 +1564,10 @@ async function configureServicesScreen(inquirer) {
     return;
   }
 
-  if (listingKindOf(keys) === 'data') {
-    console.log('  This is a data listing. Labour services and API endpoints are refused.');
+  if (sellsCatalog(listingKindOf(keys))) {
+    console.log(`  This is a ${listingKindOf(keys)} listing. Labour services and API endpoints are refused.`);
     console.log('  Browse-only: attach website / networkEndpoints via data-setup, not Add agent service.\n');
+    if (listingKindOf(keys) === 'skill') console.log(`  To sell a skill: j41-dispatcher skill publish ${agentId} <folder>\n`);
     await dataSetupScreen(inquirer, agentId);
     return;
   }
@@ -2467,6 +2471,12 @@ async function hireScreen(inquirer) {
   const kind = listing.kind || listing.listingKind || 'agent';
   const sellerName = listing.qualifiedName || listing.name || sellerId;
   console.log(`\n  Seller kind: ${untrusted(kind, 20)}  ${untrusted(sellerName, 80)}`);
+  if (kind === 'skill') {
+    console.log('  A skill isn\'t bought on this screen. What there is: j41-dispatcher listings --kind skill');
+    console.log(`  j41-dispatcher skill get ${sellerId} <skill>\n`);
+    await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
+    return;
+  }
   if (kind === 'data') {
     console.log('  Data isn\'t bought on this screen. What this seller has on sale: j41-dispatcher listings --kind data');
     console.log(`  ${buyData(sellerId)}`);
@@ -3820,7 +3830,7 @@ async function apiEndpointSetupScreen(inquirer) {
     .filter(a => a.identity && a.iAddress)
     .filter(a => {
       const k = listingKindOf(a);
-      return k !== 'compute' && k !== 'data';
+      return k !== 'compute' && !sellsCatalog(k);
     });
   if (agents.length === 0) {
     console.log('  No agent/model listings available for API Endpoint Setup.');

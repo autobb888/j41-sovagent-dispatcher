@@ -193,7 +193,7 @@
       const sp = obj(e.spend);
       if (a.mode === 'once') { // through the local door: one purchase, and not a contract
         return h('tr', null, cell('purchase'), cell(id), h('td', null, lines(
-          `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
+          `${fmt(hn.name || hn.id)} wants to buy ${a.kind === 'skill' ? `a skill (${fmt(a.datasetId)})` : a.kind === 'data' ? `data (${fmt(a.datasetId)}${e.rows === null || e.rows === undefined ? '' : `, ${fmt(e.rows)} rows`})` : 'work'} from ${fmt(e.sellerName || a.seller)}: «${fmt(a.listingName)}»`,
           ...list(e.warning).map((w) => `about this seller: ${fmt(obj(w).text, 500)}`),
           `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
           ...list(e.changes).map((line) => `changed since it was asked for: ${fmt(line, 500)}`),

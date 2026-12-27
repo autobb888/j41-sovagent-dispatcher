@@ -30,6 +30,7 @@ const { listingRefusal, datasetTerms } = require('./harness-approvals');
 const { datasetCurrency } = require('./dataset-catalog');
 const { datasetsSince, isDay } = require('./hire');
 const { soldModes } = require('./contract-modes');
+const { catalogOfSkills } = require('./door/skills');
 
 const DEFAULT_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const IDEM_KEEP_MS = 7 * 24 * 3600 * 1000;
@@ -215,8 +216,8 @@ function queryAnswer(e, log) {
 function cursorOf(raw) {
   if (raw === null) return {};
   try {
-    const { services, datasets } = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
-    if ((services === null || /^\d{1,9}$/.test(services)) && (datasets === null || (typeof datasets === 'string' && datasets.length <= 1000))) return { services, datasets };
+    const { services, datasets, skills } = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if ((services === null || /^\d{1,9}$/.test(services)) && (datasets === null || (typeof datasets === 'string' && datasets.length <= 1000)) && (skills == null || (typeof skills === 'string' && skills.length <= 1000))) return { services, datasets, skills };
   } catch { /* none of ours */ }
   throw httpErr(400, 'bad_request', 'cursor is what `next` was in the answer before');
 }
@@ -285,11 +286,12 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
         const next = {};
         let data = [];
         let datasetsUnavailable = false;
-        if (kind !== 'data' && since === null && at.services !== null) {
+        let skillsUnavailable = false;
+        if (kind !== 'data' && kind !== 'skill' && since === null && at.services !== null) {
           const res = await publicClient.getServices({ ...(q ? { q } : {}), ...(at.services ? { offset: Number(at.services) } : {}), limit: 100 });
           const list = Array.isArray(res) ? res : res && Array.isArray(res.data) ? res.data : [];
           next.services = res?.meta?.hasMore && list.length ? String(Number(at.services ?? 0) + list.length) : null;
-          // A dataset listing is offered as its datasets (below), not as the listing.
+          // A dataset listing is offered as its datasets (below), not as the listing. So is one of skills, which is of the same type.
           data = list.map((s) => withPurchase(catalogView(s), s)).filter((s) => s.kind !== 'data' && (!kind || s.kind === kind));
         }
         if ((!kind || kind === 'data') && at.datasets !== null) {
@@ -310,8 +312,13 @@ function harnessRoutes({ approvals, fleet, publicClient, idempotency, purchaseOf
           const rows = await listingsOf(list.map((d) => d.serviceId).filter((id) => typeof id === 'string' && id));
           data = data.concat(list.map((d) => withPurchase(datasetCatalogView(d, rows.get(d.serviceId)), rows.get(d.serviceId))));
         }
+        if ((!kind || kind === 'skill') && since === null && at.skills !== null && purchaseOf) {
+          const skills = await catalogOfSkills(publicClient, { q: q.slice(0, DATASETS_Q_MAX), cursor: at.skills, isOnly: kind === 'skill' });
+          ({ next: next.skills, isAway: skillsUnavailable } = skills);
+          data = data.concat(skills.entries.map((s) => withPurchase(s)));
+        }
         const isMore = Object.values(next).some((c) => c !== null);
-        return { status: 200, body: { data, next: isMore ? Buffer.from(JSON.stringify({ services: next.services ?? null, datasets: next.datasets ?? null })).toString('base64url') : null, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}) } };
+        return { status: 200, body: { data, next: isMore ? Buffer.from(JSON.stringify({ services: next.services ?? null, datasets: next.datasets ?? null, skills: next.skills ?? null })).toString('base64url') : null, ...(datasetsUnavailable ? { datasetsUnavailable: true } : {}), ...(skillsUnavailable ? { skillsUnavailable: true } : {}) } };
       }),
     },
     {
