@@ -193,7 +193,7 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     dispute: (hire, text) => take(hire, 'dispute', { words: words('dispute_reason', text) }, {
       async check(job) { if (!jobPaymentReady(job)) throw new HireError('HIRE_NOT_NOW', { why: 'NOT_PAID' }); },
     }),
-    /** The dispute is taken back. It was the only one of this hire. */
+    /** The dispute is taken back. After that this hire can't be disputed again. */
     withdraw: (hire) => take(hire, 'withdraw', {}),
     reworkOffer,
     /** Agrees to the rework that the seller offers. Gives `cost`, which is what may be paid for it. */

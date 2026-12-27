@@ -53,7 +53,7 @@ const {
   KIND_BLURB,
   sellsCatalog,
 } = require('./listing-kind.js');
-const { withWarnings } = require('./bounty-apply');
+const { applicantsText, withWarnings } = require('./bounty-apply');
 const { descriptionHasEphemeralUrl, isDataListing } = require('./listing-description.js');
 const {
   providerBoundToAgent,
@@ -3546,10 +3546,9 @@ async function browseBountiesScreen(inquirer) {
   }
 
   const choices = bounties.map(b => {
-    const apps = b.applications?.length || 0;
     const amt = untrusted(`${b.amount} ${b.currency || 'VRSC'}`, 40);
     return {
-      name: `  ${(untrusted(b.title, 200) || untrusted(b.description, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${untrusted(b.category, 40).padEnd(14)} ${apps} applicants${markEnd(b.warning)}`,
+      name: `  ${(untrusted(b.title, 200) || untrusted(b.description, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${untrusted(b.category, 40).padEnd(14)} ${applicantsText(b)}${markEnd(b.warning)}`,
       value: b.id,
     };
   });
@@ -3604,6 +3603,8 @@ async function postBountyScreen(inquirer) {
   console.log(`  Max winners: ${maxClaimants}`);
   if (deadline) console.log(`  Deadline:  ${deadline}`);
   if (description) console.log(`  Description: ${description.substring(0, 80)}`);
+  const cost = require('./bounty-award.js').costLine({ amount, currency, winners: parseInt(maxClaimants) || 1 });
+  if (cost) console.log(`  ${cost}`);
   console.log('');
 
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Post this bounty?', default: false }]);
@@ -3673,8 +3674,7 @@ async function myBountiesScreen(inquirer) {
   if (posted.length > 0) {
     choices.push(new inquirer.Separator('  ── Posted by you ──'));
     for (const b of posted) {
-      const apps = b.applications?.length || 0;
-      choices.push({ name: `  ${ofBounty(b)}  (${b.status}, ${apps} applicants)`, value: b.id });
+      choices.push({ name: `  ${ofBounty(b)}  (${[untrusted(b.status, 30), applicantsText(b)].filter(Boolean).join(', ')})`, value: b.id });
     }
   }
   if (applied.length > 0) {
@@ -3767,6 +3767,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
       return;
     }
 
+    console.log(`\n  ${untrusted(require('./bounty-award.js').costLine({ amount: bounty.amount, currency: bounty.currency || NATIVE_COIN, winners: selectedIds.length }), 300)}`);
     const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Select ${selectedIds.length} winner(s)? This creates jobs for each.`, default: false }]);
     if (!confirm) return;
 
@@ -3774,7 +3775,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
       const agent = await createAgent(agentKeys);
       try {
         const jobs = await require('./bounty-award.js').awardWinners({
-          agent, bountyId, applicantIds: selectedIds, say: (line) => console.log(line),
+          agent, bountyId, applicantIds: selectedIds, dir: DISPATCHER_DIR, say: (line) => console.log(line),
           ask: async (message) => (await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message, default: false }])).isYes,
         });
         console.log(jobs ? `\n  ✅ Winners selected!\n  Jobs created: ${jobs.join(', ')}` : '\n  Nobody was awarded, and nothing was signed.');

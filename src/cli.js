@@ -5007,7 +5007,7 @@ const disputeCommand = program
     const isChecked = Boolean(saleKey) && !saleCheck;
     if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
     else if (isChecked) say(`   Junction41 is checking the data now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
-    say(`   A job has only one. Take it back, until the seller has answered: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
+    say(`   You can take it back until the seller has answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
@@ -5081,7 +5081,7 @@ program
 
 program
   .command('dispute-withdraw <buyer-agent-id> <job-id>')
-  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. A job has only one, so it can\'t be disputed again.')
+  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. After that the job can\'t be disputed again.')
   .option('--without-keys', WITHOUT_KEYS)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
@@ -22653,6 +22653,8 @@ program
       console.log(`    Title:  ${untrusted(options.title, 80)}`);
       console.log(`    Amount: ${options.amount} ${options.currency}`);
       console.log(`    Winners: up to ${options.maxClaimants}`);
+      const cost = require('./bounty-award.js').costLine({ amount: options.amount, currency: options.currency, winners: parseInt(options.maxClaimants) || 1 });
+      if (cost) console.log(`  ${cost}`);
       requireInteractiveConfirm('post-bounty');
       if (!(await askYes('\n  Post this bounty? (y/N) ', { undone: 'nothing was posted' }))) {
         console.log('  Cancelled — no bounty posted.');
@@ -22787,7 +22789,7 @@ program
       const params = { limit: 30 };
       if (options.role) params.role = options.role;
       const result = await agent.client.getMyBounties(params);
-      const { applicantLines, posterLines, withWarnings } = require('./bounty-apply');
+      const { applicantsText, posterLines, withWarnings } = require('./bounty-apply');
       const bounties = await withWarnings(result.data || result || [], accountWarnings());
 
       if (options.json) {
@@ -22801,9 +22803,9 @@ program
       }
 
       for (const b of bounties) {
-        const apps = b.applications?.length || 0;
-        console.log(`  ${untrusted(b.title || b.id, 200).padEnd(30)} ${untrusted(`${b.amount} ${b.currency || NATIVE_COIN}  (${b.status}`, 120)}, ${apps} applicants)`);
-        for (const line of [...posterLines(b), ...applicantLines(b)]) console.log(`  ${line}`);
+        const state = [untrusted(b.status, 30), applicantsText(b)].filter(Boolean).join(', ');
+        console.log(`  ${untrusted(b.title || b.id, 200).padEnd(30)} ${untrusted(`${b.amount} ${b.currency || NATIVE_COIN}`, 80)}  (${state})`);
+        for (const line of posterLines(b)) console.log(`  ${line}`);
       }
       console.log(`\nTotal: ${bounties.length}`);
     } catch (e) {

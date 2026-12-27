@@ -33,7 +33,12 @@ async function startBrowser({ port }) {
   const listeners = new Set();
   socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); if (m.id) { waiting.get(m.id)?.(m); waiting.delete(m.id); } else for (const one of listeners) one(m); };
   const send = async (method, params = {}, sessionId = undefined) => {
-    const m = await new Promise((r) => { waiting.set(++id, r); socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) })); });
+    let timer;
+    const m = await new Promise((resolve, reject) => {
+      waiting.set(++id, resolve);
+      timer = setTimeout(() => reject(new Error(`${method}: the browser gave no answer in 2 minutes`)), 120_000);
+      socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
+    }).finally(() => clearTimeout(timer));
     if (m.error) throw new Error(`${method}: ${m.error.message}`);
     return m.result;
   };
@@ -87,14 +92,15 @@ async function startBrowser({ port }) {
       run, until, text, errors, asked,
       see: (part, words, ms) => until(part, `document.body.innerText.includes(${JSON.stringify(words)})`, ms),
       async press(part, words) {
+        // Found and pressed in one go: a page that is just drawn again would have another button by then.
         const find = `[...document.querySelectorAll('button, a, summary')].find((e) => e.textContent.trim() === ${JSON.stringify(words)} && !e.disabled && e.getClientRects().length)`;
-        await until(part, find);
-        await run(part, `${find}.click()`);
+        await until(part, `((e) => { e?.click(); return e; })(${find})`);
       },
       /** This tab is looked at again. */
       front: () => on('Page.bringToFront'),
       async shot(name) {
         if (!process.env.J41_SHOTS) return;
+        await on('Page.bringToFront'); // a tab behind another one is never drawn, so its picture would never come
         const { data } = await on('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(path.join(process.env.J41_SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
       },

@@ -24,6 +24,7 @@ test('a card is read before it goes up: what it says, who can read it, and that 
   assert.deepEqual(r.got, [['postWanted', { topic: 'Rain by hour', country: 'NL', place: 'Tilburg', placeFrom5: true, columns: [{ name: 'mm', type: 'number' }, { name: 'station', type: 'string' }], freshDays: null, maxPrice: '0.01', rows: 500 }]]);
   assert.match(r.text, /Who reads it: Everybody can read this card/);
   assert.match(r.text, /stays hidden until 5 people ask/);
+  assert.match(r.text, /Others see the card from the next full hour\./, 'else a seller who is told of it right away finds nothing');
   assert.ok(r.text.indexOf('Who reads it') < r.text.indexOf('card-1'));
   assert.equal(cardOf({ ...typed, place: 'Tilburg', showPlace: true }).placeFrom5, false);
   const no = await run('post', [], typed, false);

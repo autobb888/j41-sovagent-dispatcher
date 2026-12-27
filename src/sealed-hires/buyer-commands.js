@@ -157,12 +157,12 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
     async dispute(hire, reason) {
       done(await buyer.openDispute(hire, reason));
       say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why. To show it and the seller single lines, with the proof of who wrote them: j41-dispatcher dispute show ${hire.jobId}`);
-      say(`   A job has only one. Take it back, until the seller has answered: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
+      say(`   You can take it back until the seller has answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
       return result(hire, 'DISPUTED', { status: 'disputed' });
     },
     async withdraw(hire) {
       done(await buyer.withdraw(hire));
-      say('✅ The dispute is withdrawn. It was the only one that this job can have.');
+      say('✅ The dispute is withdrawn. This job can\'t be disputed again.');
       return result(hire, 'WITHDRAWN', { status: await statusOf(hire) });
     },
     async cancel(hire) {

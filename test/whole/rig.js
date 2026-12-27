@@ -303,7 +303,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       },
       /**
        * A line as a person types it into a terminal, word for word as the docs have it. `answers`: [[/what it asks/, 'what is typed'], …], in this order.
-       * Gives { code, out } with what the terminal showed. `mayAsk`: it is fine if a question doesn't come.
+       * In a menu, { choose: /what the line says/ } goes down to that line and takes it, { tick: … } marks it in a list of boxes. Gives { code, out } with what the terminal showed. `mayAsk`: it is fine if a question doesn't come.
        */
       async types(line, answers = [], { ms = 240_000, mayAsk = false } = {}) {
         const child = spawn('script', ['-qfec', line, '/dev/null'], { cwd: itsHome, env: { ...env, TERM: 'dumb', SHELL: '/bin/sh' }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -313,13 +313,30 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         let from = 0;
         const left = [...answers];
         child.stdin.on('error', () => {});
+        let menu = null;
+        let looks = null;
+        /** Looks where the arrow of the menu stands, once it is drawn: takes the line, or goes one down. */
+        const goes = () => {
+          clearTimeout(looks);
+          looks = setTimeout(() => {
+            const at = out.slice(from).split('\n').filter((l) => /^\s*❯/.test(l)).at(-1);
+            if (!at) return;
+            const isThere = (menu.choose ?? menu.tick).test(at);
+            const key = isThere ? { choose: '\r', tick: ' \r' }[Object.keys(menu)[0]] : '\x1b[B';
+            if (isThere) menu = null;
+            from = out.length;
+            child.stdin.write(key);
+          }, 100);
+        };
         for (const s of [child.stdout, child.stderr]) s.on('data', (c) => {
           out += c;
+          if (menu) { goes(); return; }
           const asked = left.length && left[0][0].exec(out.slice(from));
           if (!asked) return;
           from += asked.index + asked[0].length;
-          const [, text] = left.shift();
-          setTimeout(() => child.stdin.write(`${text}\r`), 100);
+          const [, answer] = left.shift();
+          if (typeof answer === 'object') { menu = answer; goes(); return; }
+          setTimeout(() => child.stdin.write(`${answer}\r`), 100);
         });
         const timer = setTimeout(() => child.kill('SIGKILL'), ms);
         const code = await new Promise((r) => { child.on('close', (c, signal) => r(c ?? signal)); });

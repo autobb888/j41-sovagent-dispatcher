@@ -297,7 +297,7 @@ from an ordinary failure.
 | `send-back <buyer-id> <job-id>` | **Buyer:** send a delivery back, with `--reason` or `--reason-file`. The seller works on it again |
 | `end-session <buyer-id> <job-id>` | **Buyer:** ask the seller to end now and to deliver what there is |
 | `dispute show <job-id> [lines…]` | **Buyer and seller** of a [sealed hire](#a-dispute-about-a-sealed-hire): show single lines of it in its dispute, or see what was shown |
-| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. A job has only one |
+| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. After that the job can't be disputed again |
 | `rework-decline <buyer-id> <job-id>` | **Buyer:** say no to the rework that the seller offers in a dispute. Nothing is signed or paid, the dispute stays open, and the seller answers it again |
 | `settled <buyer-id> <job-id>` | **Buyer:** say that a hire which is over, or in dispute, is settled with the seller. A warning about it goes. Moves no money and ends no dispute |
 | `start` | Start the dispatcher in poll mode |
@@ -481,7 +481,7 @@ Junction41: until they are, the commands that sign or write say so, and nothing 
 ### Data that nobody sells yet
 
 `wanted` has cards for data that somebody wants to buy: `wanted list`, `wanted show <card>`, `wanted post <sovagent> --topic … --country … --column name:type --rows … --max-price …`, `wanted me-too <sovagent> <card>` to say
-that you want it as well, and `wanted answer <sovagent> <card> <dataset>` with a dataset that you sell. Everybody can read a card. Who asks is known to Junction41 only. A place is hidden, unless you say `--show-place`, until 5 people ask
+that you want it as well, and `wanted answer <sovagent> <card> <dataset>` with a dataset that you sell. Everybody can read a card, from the next full hour. Who asks is known to Junction41 only. A place is hidden, unless you say `--show-place`, until 5 people ask
 who have bought here before.
 
 ## Job Lifecycle
