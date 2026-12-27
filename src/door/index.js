@@ -588,6 +588,11 @@ function createDoor({
     const hit = p.files.map((f) => withdrawnOf(is, f.sha256)).find(Boolean);
     if (hit) throw callError('skill_withdrawn', `This skill was withdrawn on ${hit.day}. ${hit.says}`);
   }
+  /** The files of a purchase for its program. One that saved a skill before has it still: here it hears that it was withdrawn since. */
+  async function filesOf(p) {
+    if (p.kind === 'skill' && p.files.length > 0) await refuseWithdrawn(p);
+    return files.list(p);
+  }
   /** One file for its program, open to be read. */
   async function fileOf(p, no) {
     if (p.kind === 'skill') await refuseWithdrawn(p);
@@ -595,7 +600,7 @@ function createDoor({
   }
 
   return {
-    door: DOOR, book, files, fileOf, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
+    door: DOOR, book, files, filesOf, fileOf, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
     /** One of this program's, or a 404 that says no more than for one that isn't there. */
     ofProgram(harnessId, id) {
       const p = book.get(String(id));

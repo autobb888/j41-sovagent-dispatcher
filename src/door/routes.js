@@ -200,7 +200,7 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
         return show(mine(ctx));
       }),
     },
-    { method: 'GET', path: '/v1/harness/purchases/:id/files', handler: guard((ctx) => ({ data: files.list(mine(ctx)) })) },
+    { method: 'GET', path: '/v1/harness/purchases/:id/files', handler: guard(async (ctx) => ({ data: await door.filesOf(mine(ctx)) })) },
     {
       method: 'GET', path: '/v1/harness/purchases/:id/files/:no', handler: guard(async (ctx) => { sendFile(ctx.res, await door.fileOf(mine(ctx), ctx.params.no)); return undefined; }),
     },

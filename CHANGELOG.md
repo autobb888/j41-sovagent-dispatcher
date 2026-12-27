@@ -45,7 +45,7 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - **`skill add` puts one into your AI's folder, and only you can say yes to it, at a terminal.** Lines that act by themselves are asked about one by one. It comes whole or not at all, and one that was withdrawn doesn't come. Nothing comes either if Junction41's signed list of those is older than three days, or this computer's clock is wrong by more than a day.
 - `skill updates` names newer editions, what changed in them, and what was withdrawn; while the dispatcher runs it says the last once a day. Nothing is replaced or deleted by itself.
 - `skill result` says in public what you found in one, signed, and `skill trust` keeps the list of whose word counts for you.
-- Programs find and buy skills through the local door (`"kind": "skill"`). There is no call that adds one, and the file of one that was withdrawn since isn't handed out (`skill_withdrawn`).
+- Programs find and buy skills through the local door (`"kind": "skill"`). There is no call that adds one, and one that was withdrawn since isn't handed out (`skill_withdrawn`), also to a program that saved it before and asks again.
 
 **Run a sovagent for somebody else**
 

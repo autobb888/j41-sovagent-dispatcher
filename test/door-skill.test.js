@@ -61,18 +61,25 @@ test('before the package is handed out Junction41\'s signed list is asked: one t
   const { skills } = x.shop;
   const { id } = await x.goesTo((await x.does(POST, x.wish('a'))).id, 'delivered');
   const file = () => x.call(`GET /v1/harness/purchases/${id}/files/1`);
+  // A program that saved the package before asks for the list first, and would give its AI the old copy without a word.
+  const list = () => x.call(`GET /v1/harness/purchases/${id}/files`);
   assert.ok((await file()).body.equals(x.shop.zip));
+  assert.deepEqual((await list()).data.map((f) => f.sha256), [x.shop.sha256]);
   const good = skills.answer;
   for (const answer of [{ ...good, signature: `${good.signature.slice(0, -8)}AAAAAAA=` }, null]) {
     skills.answer = answer;
-    const is = await file();
-    assert.deepEqual([is.status, is.code, Number(is.headers.get('retry-after'))], [503, 'junction41_away', 60]);
+    for (const ask of [file, list]) {
+      const is = await ask();
+      assert.deepEqual([is.status, is.code, Number(is.headers.get('retry-after'))], [503, 'junction41_away', 60]);
+    }
   }
   skills.answer = good;
   skills.withdraw(x.shop.sha256);
-  const is = await file();
-  assert.deepEqual([is.status, is.code], [410, 'skill_withdrawn']);
-  assert.match(is.body.error, /withdrawn on 2026-12-20\. \S/);
+  for (const ask of [file, list]) {
+    const is = await ask();
+    assert.deepEqual([is.status, is.code], [410, 'skill_withdrawn']);
+    assert.match(is.body.error, /withdrawn on 2026-12-20\. \S/);
+  }
   assert.deepEqual((await x.get(id)).next, ['accept', 'dispute']);
 });
 
