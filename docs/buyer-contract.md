@@ -97,7 +97,7 @@ It asks for the price, orders at that price, and waits until the data is stored.
 | `PAYMENT_BEGUN` | a payment for this order may be on its way; go on with the command in `next`, and don't pay in another way |
 | `ALREADY_PAID` | this edition was bought with the same question; `next` opens it |
 | `PAYMENT_MISSING` | the data was handed over, and then its payment didn't arrive and can't any more; `next` pays for it |
-| `SELLER_DECLINED`, `SELLER_DIDNT_ANSWER` | the order has ended, and nothing is owed; the message says why |
+| `SELLER_DECLINED`, `SELLER_DIDNT_ANSWER` | the order has ended, and you owe nothing; the message says why |
 | `ORDER_CANCELLED`, `ORDER_EXPIRED` | it was cancelled, or not paid in full in time; don't pay for it any more |
 | `DATASET_PRICE_CHANGED` | the price or the fee rose between the question and the order; nothing was ordered |
 | `AMOUNT_NOT_PRICE`, `CURRENCY_NOT_ACCEPTED` | `--amount` or `--currency` isn't that of the price, or of the order that is open |
@@ -317,7 +317,7 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_UNKNOWN` | it may have gone out. Don't pay in another way; run the same command again in a few minutes. The message names the block from which on a new payment is possible |
 | `PAY_EXPIRED` | it did not go through and never will: 10 blocks after the last one that could take it, the Verus node that this computer asks (`rpc_url` under `[chain]`) and Junction41 both said three times, at different heights, that they don't know it. `--pay-again` sends a new one. Without such a node (mainnet, with no `rpc_url`) Junction41 alone says it |
 | `ACCEPT_PENDING` | the seller picks who can order (`terms.lines` says so before the order) and hasn't said yes yet, or it is a sealed hire. It is ordered, and nothing was paid. `hire --pay` waits two minutes for it. `retryable: true`: run `pay` later. Without the seller's yes it ends by itself |
-| `PAY_DECLINED` | the seller said no to this hire. Nothing was paid, and the message says why |
+| `PAY_DECLINED` | the seller said no to this hire. Nothing was sent now, and the message says why. If you had paid before, the seller owes you that back, and the message says so |
 | `PAY_COINS_SPENT` | `--pay-again`, but no coin of the first payment can be spent any more. Nothing was sent. Most likely the first one went through: look in the wallet, and report it with `--txid <id>`. See below |
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |

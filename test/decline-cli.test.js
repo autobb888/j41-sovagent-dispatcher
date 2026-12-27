@@ -34,8 +34,8 @@ test('decline: the reason and the sentence go to Junction41, and the seller read
   assert.deepEqual(x.noes, [{ reason: 'other' }]);
 });
 
-test('decline: once a payment is seen it says no, and nothing is told as done', async (t) => {
-  const x = await seller(t, { says: no(409, 'PAYMENT_UNDER_WAY', 'A payment for this hire is on its way.') });
+test('decline: once it is taken and a payment is seen it says no, and nothing is told as done', async (t) => {
+  const x = await seller(t, { job: { status: 'accepted' }, says: no(409, 'PAYMENT_UNDER_WAY', 'A payment for this hire is on its way.') });
   const r = await x.decline('--reason', 'no_time');
   assert.deepEqual([r.status, r.stdout.includes('is declined')], [1, false]);
   assert.match(r.stderr, /PAYMENT_UNDER_WAY: A payment for this hire is on its way\./);
@@ -55,12 +55,15 @@ test('decline: a Junction41 that can\'t take it yet, a reason that isn\'t one, a
   assert.deepEqual(x.noes, []);
 });
 
-test('decline: data that is paid already is owed back, and it says so', async (t) => {
-  const sale = { sale: { stage: 'hired' }, serviceType: 'dataset' };
-  for (const [payment, isOwed] of [[{ txid: null, verified: false }, false], [{ txid: 'aa'.repeat(32), verified: true }, true]]) {
-    const x = await seller(t, { job: { ...sale, payment } });
-    const r = await x.decline('--reason', 'no_time');
-    assert.deepEqual([r.status, r.stdout.includes('refunds list')], [0, isOwed], r.stderr);
+test('decline: what is paid already is owed back, for work and for data, and it says so', async (t) => {
+  const [none, paid] = [{ txid: null, verified: false }, { txid: 'aa'.repeat(32), verified: false }];
+  for (const kind of [{}, { sale: { stage: 'hired' }, serviceType: 'dataset' }]) {
+    // The last one: Junction41 finds a payment that nobody had reported, and says so with the no.
+    for (const [before, after, isOwed] of [[none, none, false], [paid, paid, true], [none, paid, true]]) {
+      const x = await seller(t, { job: { ...kind, payment: before }, says: ({ reason }) => [200, { data: { id: JOB, status: 'cancelled', payment: after, sale: kind.sale && { stage: 'declined' }, declined: { reason, message: WORDS, note: null } } }] });
+      const r = await x.decline('--reason', 'no_time');
+      assert.deepEqual([r.status, /you owe that back: `j41-dispatcher refunds list`/.test(r.stdout)], [0, isOwed], r.stderr);
+    }
   }
 });
 
@@ -110,4 +113,7 @@ test('a hire that the seller declined takes no payment, and says why', async (t)
   assert.deepEqual([r.status, r.out.code, x.s.broadcasts.length], [1, 'PAY_DECLINED', 0], JSON.stringify(r.out));
   const p = await x.run(['pay', 'agent-1', JOB]);
   assert.deepEqual([p.status, p.out.code, p.out.message, x.s.broadcasts.length], [1, 'PAY_DECLINED', `${WORDS} The seller's note: "Back in January."`, 0]);
+  Object.assign(x.s.job.payment, { txid: 'aa'.repeat(32), verified: false }); // paid from another program meanwhile
+  const again = await x.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([again.out.code, again.out.message.endsWith('You have paid for it, and the seller owes you that back.'), x.s.broadcasts.length], ['PAY_DECLINED', true, 0], JSON.stringify(again.out));
 });

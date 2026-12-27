@@ -74,8 +74,9 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - The dashboard has "Needs attention" with its number on top, and "Sales". In "Refunds" you pick a row: no job number is typed any more.
 - A pack that is paused, because its payment is gone, stands in `attention` too.
 - **By invitation:** where you pick who can order (`sales-mode <sovagent> invite`), an order of somebody else stands in `attention` with the command for yes and the one for no. Without an answer it is declined
-  when it is 24 hours old, half an hour sooner for data and for a sealed hire. One that is paid is never declined by itself.
-- `decline <sovagent> <job> [--reason invite_only|no_time|not_mine|other] [--note <text>]` says no to a hire that nobody has paid. The buyer reads why, and it counts against nobody.
+  when it is 24 hours old, half an hour sooner for data and for a sealed hire. Whoever awards you a bounty that you applied for counts as picked, and only those whom you picked get a key for your model (`access`).
+- `decline <sovagent> <job> [--reason invite_only|no_time|not_mine|other] [--note <text>]` says no to a hire that you haven't taken, paid or not, or to one that you took and nobody has paid. The buyer reads why, and it
+  counts against nobody. What was paid you owe back, all of it, also when the order was declined by itself: `refunds list` has it once the chain has confirmed it, with the reason, and it goes out when you approve it.
 - `refunds list` says it when the file of the refunds can't be read. It said that there were none.
 
 **An order names all that it is about**

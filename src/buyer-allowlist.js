@@ -17,14 +17,16 @@ function buyerMatchesAllowlist(buyerVerusId, allowlist, { names = [], resolved =
   return false;
 }
 
+/** `isAwarded`: the order is the prize of a bounty that this seller applied for, so its buyer is picked. */
 function decideAutoAccept({
-  chainStatus, allowlist, preferAllowlist, buyerVerusId, names, resolved, hasAllowlistedSibling,
+  chainStatus, allowlist, preferAllowlist, buyerVerusId, names, resolved, hasAllowlistedSibling, isAwarded = false,
 }) {
   const st = String(chainStatus || '').trim().toLowerCase();
   const list = Array.isArray(allowlist) ? allowlist : [];
   const matched = buyerMatchesAllowlist(buyerVerusId, list, { names, resolved });
   if (st === 'inactive') return { action: 'hold', reason: 'inactive' };
   if (st === 'invite') {
+    if (isAwarded) return { action: 'accept', reason: 'awarded bounty' };
     if (list.length === 0) return { action: 'hold', reason: 'empty allowlist' };
     if (matched) return { action: 'accept', reason: 'allowlisted' };
     return { action: 'hold', reason: 'not on allowlist' };
@@ -165,6 +167,9 @@ function buyerNamesFromJob(job) {
   return [job.buyer?.identityName, job.buyer?.name, job.buyerIdentity].filter(Boolean);
 }
 
+/** Does this order come from a bounty? Junction41 makes one only for a seller who applied for it. */
+const isAwarded = (job) => Boolean(job?.bountyId);
+
 function hasAllowlistedRequestedSibling(jobs, currentJobId, allowlist) {
   const list = Array.isArray(allowlist) ? allowlist : [];
   for (const other of jobs || []) {
@@ -185,6 +190,6 @@ module.exports = {
   addBuyerAllowlistEntry, removeBuyerAllowlistEntry,
   readChainSalesStatus, inspectChainSalesStatus, resolveAllowlistEntries,
   iAddressFromLookup,
-  buyerNamesFromJob, hasAllowlistedRequestedSibling,
+  buyerNamesFromJob, hasAllowlistedRequestedSibling, isAwarded,
   clearAllowlistResolveCache, clearSalesStatusCache,
 };

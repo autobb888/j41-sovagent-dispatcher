@@ -136,11 +136,11 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     const job = partyJob(id, who);
     const role = who === job.buyer ? 'buyer' : 'seller';
     if (method === 'GET' && rest === '') return [200, { data: view(job, true, who) }];
-    if (method === 'POST' && rest === '/decline') { // the seller's no, while nothing is paid
+    if (method === 'POST' && rest === '/decline') { // the seller's no to a hire that they haven't taken, or that nobody has paid
       if (role !== 'seller') throw new No(403, 'FORBIDDEN');
       if (body?.note) throw new No(409, 'SEALED_HIRE_REQUIRED');
-      if (job.paid || job.txid) throw new No(409, 'PAYMENT_UNDER_WAY');
       if (!['requested', 'accepted'].includes(job.status)) throw new No(409, 'INVALID_STATUS');
+      if (job.status === 'accepted' && (job.paid || job.txid)) throw new No(409, 'PAYMENT_UNDER_WAY');
       Object.assign(job, { status: 'cancelled', declined: { reason: body.reason } });
       return [200, { data: view(job, true, who) }];
     }

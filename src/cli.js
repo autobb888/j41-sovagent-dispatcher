@@ -42,7 +42,7 @@ const {
 } = require('./doctor');
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, isPaidDue, budgetMessage } = require('./extension-grant.js');
-const { clearStranger, HIRE_DECLINE_REASONS, holdStranger, isAnythingPaid, NOT_INVITED, sayNo } = require('./not-invited.js');
+const { clearStranger, HIRE_DECLINE_REASONS, holdStranger, isOwedBack, NOT_INVITED, OWED, sayNo } = require('./not-invited.js');
 const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
@@ -218,6 +218,7 @@ const {
   readChainSalesStatus,
   inspectChainSalesStatus,
   hasAllowlistedRequestedSibling,
+  isAwarded,
   buyerNamesFromJob,
   clearSalesStatusCache,
 } = require('./buyer-allowlist');
@@ -3313,7 +3314,7 @@ async function acceptJobPriceLines({ job, client, agentInfo } = {}) {
 
 program
   .command('decline <agent-id> <job-id>')
-  .description('Say no to a hire that nobody has paid, whether you took it or not. It ends, the buyer reads why, and it counts against nobody. Once it is paid, the way out is a refund')
+  .description('Say no to a hire that you haven\'t taken, paid or not, or to one that you took and nobody has paid. It ends, the buyer reads why, and it counts against nobody. What was paid you owe back: refunds list shows it')
   .option('--reason <word>', 'invite_only: you pick who can order. no_time. not_mine: you don\'t do this. other', 'other')
   .option('--note <text>', 'A sentence for the buyer, at most 200 characters. A sealed hire takes none, because Junction41 could read it')
   .action(async (agentId, jobId, options) => {
@@ -3331,7 +3332,7 @@ program
       if (job.sealed && options.note) no('SEALED_HIRE', 'A sealed hire takes no --note: Junction41 could read it. Say it without one. Nothing has changed.');
       const after = await sayNo(agent.client, job, options);
       console.log(`✅ ${jobId} is declined. The buyer reads: ${untrusted(after.declined?.message ?? options.reason, 300)}`);
-      if (isSealedSale(job) && isAnythingPaid(job)) console.log('   It was paid already, so you owe that back: j41-dispatcher refunds list');
+      if (isOwedBack(job) || isOwedBack(after)) console.log(`   It was paid already, so you owe that back: ${OWED}.`);
     } catch (e) {
       no(untrusted(e.code ?? 'DECLINE_FAILED', 60), untrusted(e.message, 500));
     }
@@ -9137,6 +9138,9 @@ program
                 throw new Error(`v1 envelope rejected: ${replayCheck.reason} (nonce=${String(accessRequest.nonce).slice(0, 8)}…)`);
               }
             }
+
+            await require('./access-invite').checkInvited({ client, agentInfo: sellerAgent, agentCfg: loadAgentConfig(sellerAgent.id), network: J41_NETWORK, buyer: accessRequest.buyerVerusId })
+              .catch((e) => { console.log(`[INVITE] ${sellerAgent.id}: no key for ${untrusted(accessRequest.buyerVerusId, 60)} (${e.code}). To let somebody in: j41-dispatcher allowlist ${sellerAgent.id} add <VerusID>`); throw e; });
 
             // Mint the key against the i-address when keys resolve.
             // Keys 502: mint the claimed id, do not create an empty R bucket.
@@ -15005,13 +15009,13 @@ async function resubmitDisputeRefunds(agentInfo, agent, ledgerPath) {
   }
 }
 
-/** Who ended the hire that this payment was for: both sides read it with the refund. Asked once, when it is filed. */
+/** Who ended the hire that this payment was for, and of a declined one why: both sides read it with the refund. Asked once, when it is filed. */
 async function endOfHireLeg(client, { legId, jobId, why }) {
   const said = hireEndOf(legId, null, why);
-  if (said !== 'unknown') return said;
+  if (said !== 'unknown' && said !== 'declined') return said;
   let job = null;
   try { job = await client.getJob(jobId); } catch { /* the refund is as good without it */ }
-  return hireEndOf(legId, job);
+  return hireEndOf(legId, job, why);
 }
 
 /** One report of one stranded refund txid. Returns true when J41 has recorded it. */
@@ -17280,6 +17284,7 @@ async function pollForJobs(state) {
                 names: buyerNamesFromJob(fullJob),
                 resolved: [],
                 hasAllowlistedSibling: hasAllowlistedRequestedSibling(jobs, job.id, [...allowlist, ...resolved]),
+                isAwarded: isAwarded(fullJob),
               });
               if (decision.action !== 'accept') {
                 if (chainStatus === 'invite') await holdStranger({ state, agentInfo, job: fullJob, client: agent.client });
@@ -18479,6 +18484,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             resolved: [],
             // webhook: unknown siblings → defer unmatched strangers to poll
             hasAllowlistedSibling: prefer,
+            isAwarded: isAwarded(fullJob),
           });
           if (decision.action !== 'accept') {
             if (chainStatus === 'invite') await holdStranger({ state, agentInfo, job: fullJob, client: agent.client });
@@ -18663,10 +18669,10 @@ async function handleWebhookEvent(state, agentId, payload) {
         return;
       }
       if (data?.reason && data.cancelledBy === agentInfo.iAddress && !state.active.has(jobId)) {
-        // Our own no, from here or from the website, to a hire that nobody has paid: nothing was begun for it.
+        // Our own no, from here or from the website, to a hire that never began. What was paid for it comes with the refunds.
         if (state.pendingPayment.get(jobId)?.agentInfo?.id === agentInfo.id) state.pendingPayment.delete(jobId);
         if (state.heldHires?.get(jobId)?.agentId === agentInfo.id) clearHeldHire(state, jobId);
-        console.log(`[Webhook] ${agentInfo.id}: ${jobId} was declined. Nothing to do.`);
+        console.log(`[Webhook] ${agentInfo.id}: ${jobId} was declined. If it was paid, ${OWED}.`);
         return;
       }
       const cancelledJob = await closeOwnedModelSession(state, agentInfo, jobId, ['cancelled']);

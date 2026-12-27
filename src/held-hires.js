@@ -268,7 +268,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
           `and you can give the ${sum} back: j41-dispatcher respond-dispute ${jobId} --agent ${entry.agentId} --action refund --refund-percent 100 --message "..."`);
       } else if (isPaid) {
         log.error(`[HIRE] job ${short} for ${entry.agentId} isn't accepted: ${reason}. The buyer has already paid ${sum}: ` +
-          'once the hire is cancelled, `j41-dispatcher refunds list` shows what is to be returned.');
+          `if you don't want to do it: j41-dispatcher decline ${entry.agentId} ${jobId}. Then \`j41-dispatcher refunds list\` shows what is to be returned.`);
       } else {
         log.warn(`[HIRE] job ${short} for ${entry.agentId} isn't accepted: ${reason}. The buyer isn't asked to pay.`);
       }
@@ -283,7 +283,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     } else if (isPaid) {
       log.error(`[PRICE] HELD AND PAID: job ${short} for ${entry.agentId} is not accepted (${code}: ${reason}), ` +
         `and the buyer has already paid ${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}. ` +
-        `The money is at this agent's address. Accept it with: accept-job ${entry.agentId} ${jobId} — or refund the buyer.`);
+        `The money is at this agent's address. Accept it with: accept-job ${entry.agentId} ${jobId} — or decline it with: decline ${entry.agentId} ${jobId} — then \`refunds list\` shows what is to be returned.`);
     } else {
       log.warn(`[PRICE] not accepting ${short} for ${entry.agentId} (${code}): ${reason}. ` +
         `To accept it by hand: accept-job ${entry.agentId} ${jobId}`);

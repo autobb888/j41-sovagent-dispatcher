@@ -1,6 +1,7 @@
 'use strict';
 // A listing by invitation: a stranger's order waits for its owner's yes, and after a day without an answer it is declined, whether it is work or data, whether the
-// poll or a webhook brings it. One that is paid never is. The real handlers of cli.js, with a Junction41 that notes each call.
+// poll or a webhook brings it, paid or not: then what was paid is owed back. A winner of a bounty is picked already. The real handlers of cli.js, with a Junction41
+// that notes each call.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -112,13 +113,41 @@ test('the owner picks them: it is taken, and nothing of it is held any more', as
   });
 });
 
-test('one that is paid is never declined by itself, however old it is', async () => {
-  for (const payment of [{ verified: false, txid: 'aa'.repeat(32) }, { verified: true, txid: 'aa'.repeat(32) }, { verified: false, platformFeeTxid: 'bb'.repeat(32) }]) {
-    await each(async ({ over, comes, label }) => {
-      const w = setUp(order(3 * DAY, { ...over, payment }));
-      await comes(w);
-      assert.deepEqual([w.said, w.isTaken(), w.held()[0]?.paid], [[], false, true], `${label} ${JSON.stringify(payment)}`);
+test('one that is paid is held like the others, says that a no means giving the money back, and is declined when it is a day old', async () => {
+  // Only the fee: that is Junction41's to give back, and the seller owes nothing.
+  for (const [payment, isOwed] of [[{ verified: false, txid: 'aa'.repeat(32) }, true], [{ verified: true, txid: 'aa'.repeat(32) }, true], [{ verified: false, platformFeeTxid: 'bb'.repeat(32) }, false]]) {
+    await each(async ({ over, call, lasts, comes, label }) => {
+      const young = setUp(order(lasts - 5 * MIN, { ...over, payment }));
+      await comes(young);
+      const [held] = young.held();
+      assert.deepEqual([young.said, young.isTaken(), held.paid, held.until], [[], false, isOwed, new Date(Date.parse(young.job.timestamps.created) + lasts).toISOString()], `${label} ${JSON.stringify(payment)}`);
+      const { items } = await collect({ dir: DISPATCHER, running: createRunning({ state: young.state, sessionOf: async () => ({ client: {} }) }) });
+      const { text } = items.find((i) => i.key.includes(young.job.id));
+      assert.ok(text.includes(`j41-dispatcher decline ${young.agent.id} ${young.job.id} --reason invite_only`), text);
+      assert.deepEqual([/paid already/.test(text), text.includes('j41-dispatcher refunds list')], [isOwed, isOwed], text);
+
+      said.length = 0;
+      const old = setUp(order(lasts + MIN, { ...over, payment }));
+      await comes(old);
+      assert.deepEqual([old.said, old.isTaken(), old.held()], [[[call, old.job.id, { reason: 'invite_only' }]], false, []], `${label} ${JSON.stringify(payment)}`);
+      assert.equal(said.some((l) => l.includes(old.job.id) && l.includes('j41-dispatcher refunds list')), isOwed, said.join('\n'));
     });
+  }
+});
+
+test('a winner of a bounty is picked: the seller applied for it, so it is taken like any other, also with nobody on the list', async () => {
+  for (const [how, comes] of Object.entries(COMES)) {
+    for (const list of [undefined, []]) {
+      const w = setUp(order(MIN, { bountyId: 'bounty-1' }), { list });
+      await comes(w);
+      assert.deepEqual([w.accepted, w.held(), w.said], [true, [], []], how);
+    }
+    const off = setUp(order(MIN, { bountyId: 'bounty-1' }), { status: 'inactive' });
+    await comes(off);
+    assert.equal(off.isTaken(), false, `${how}: a sovagent that is off takes none`);
+    const other = setUp(order(MIN, { bountyId: null }));
+    await comes(other);
+    assert.deepEqual([other.isTaken(), other.held().length], [false, 1], how);
   }
 });
 

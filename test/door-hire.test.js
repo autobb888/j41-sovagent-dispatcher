@@ -104,6 +104,17 @@ test('a seller who picks who can order: the price says so, nothing is paid befor
   }
 });
 
+test('the seller says no to one that is paid: it ends with the reason and with what was spent, and nothing is paid again', async (t) => {
+  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false, rules: [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100', readable: true }] });
+  await x.open();
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
+  await x.goesTo(id, 'working');
+  Object.assign(x.readable[0], { status: 'cancelled', declined: { reason: 'no_time', message: 'The seller has no time for this now.', note: null } });
+  x.tells('job.cancelled', x.readable[0].id);
+  const p = await x.goesTo(id, 'refused', 'ended', 'needs_owner');
+  assert.deepEqual([p.state, p.reason, p.cause, p.spent, x.ordered.length, x.broadcasts.length], ['ended', 'seller_declined', 'no_time', '1.05000000', 1, 1], JSON.stringify(p));
+});
+
 test('between the price and the order the seller stops taking hires that Junction41 can\'t read: nothing is ordered', async (t) => {
   const x = await createDoorScene(t);
   await x.open();
