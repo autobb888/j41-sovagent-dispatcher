@@ -120,6 +120,15 @@ test('a refund leaves once, to the address and with the amount that were shown',
   assert.deepEqual(s.calls.at(-1).slice(0, 2), ['POST', '/v1/me/stranded-refunds/refund-txid']);
 });
 
+test('a refund that couldn\'t be built leaves no permit for one, and no note', async (t) => {
+  const s = scene(t);
+  let permits = 0;
+  const key = { permit: () => { permits += 1; return () => { permits -= 1; }; }, buildPayment: async () => { assert.equal(permits, 1); throw new Error('it can\'t be built'); } };
+  const r = { jobId: JOB, why: 'agreed', amount: '1.25', to: BUYER, legId: null, by: null, view: view() };
+  await assert.rejects(O.payRefund(r, { ...s.o, key }), /can't be built/);
+  assert.deepEqual([permits, sent(s), fs.existsSync(path.join(s.dir, 'hosted-refunds.json'))], [0, [], false]);
+});
+
 test('stopped after the payment left: the same command tells Junction41, and pays nothing', async (t) => {
   const s = scene(t);
   s.client.submitRefundTxid = async () => { throw new Error('the power went'); };

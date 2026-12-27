@@ -52,6 +52,11 @@ test('one whose owner said yes begins without a restart, and one that was taken 
   const asked = r.sdk.count('myGuests');
   await r.state.guests.look();
   assert.equal(r.sdk.count('myGuests'), asked, 'nobody is on the way, so nothing is asked every minute');
+  const config = path.join(path.dirname(noteOf(r.home, 'agent-3')), 'agent-config.json');
+  fs.writeFileSync(config, JSON.stringify({ guest: { owner: OWNER, agreement: 'agreement-3', endedAt: new Date().toISOString() } }));
+  write('agent-3', { step: 'ended' });
+  await r.state.guests.look(true);
+  assert.deepEqual(r.state.agents.filter((a) => a.id === 'agent-3').map((a) => a.availabilityOff), [true], 'no new hires, and those that are there go on');
   write('agent-2', { step: 'gone' });
   await r.state.guests.look(true);
   assert.deepEqual(r.state.agents.map((a) => a.id), ['agent-1', 'agent-3']);
@@ -66,6 +71,8 @@ test('a dispatcher that only waits for an owner stays, and one that rents out a 
   assert.deepEqual(stands(dir), { isIn: true, isOver: false });
   assert.match(stands(dir, { rentsOut: () => 'box' }).why, /rents out a computer \(box\)/);
   assert.equal(hasGuests(path.dirname(dir)), true);
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ guest: { owner: OWNER } }));
+  assert.deepEqual([stands(dir).isIn, stands(dir).why], [false, 'whose it is can\'t be read here, so nothing is done for it']);
 });
 
 test('so many hires of one guest at once as [guests] says, those that Junction41 can\'t read among them', () => {

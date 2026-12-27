@@ -71,7 +71,7 @@ async function scene(t, { hosting = true } = {}) {
     },
   };
   const bareClient = {
-    onboard: async (name, address, pubkey, kind, guestId) => { s.onboarded.push(['ask', name, address, kind, guestId]); return s.refuse ? Promise.reject(s.refuse) : { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't' }; },
+    onboard: async (name, address, pubkey, kind, guestId) => { s.onboarded.push(['ask', name, address, kind, guestId]); return s.refuse ? Promise.reject(s.refuse) : { status: 'challenge', challenge: s.challenge ?? 'Register at Junction41, nonce 1', token: 't' }; },
     onboardWithSignature: async (name, address, pubkey, challenge, token, signature, kind, guestId) => { s.onboarded.push(['sign', name, address, kind, guestId]); assert.ok(signature); return { onboardId: 'o-1' }; },
     onboardStatus: async () => ({ status: s.status, error: s.error, identity: FULL, iAddress: s.iAddress }),
     getIdentityKeys: async () => { if (!s.isBorn) throw Object.assign(new Error('none'), { statusCode: 404 }); return { iaddress: s.iAddress, name: 'tester.agentplatform.VRSCTEST@', primaryAddresses: [s.keyOnChain ?? door.facts(NAME).address], minimumSignatures: 1 }; },
@@ -81,7 +81,7 @@ async function scene(t, { hosting = true } = {}) {
     hasHosting: async () => hosting, rentsOut: () => s.gpu,
     chain: { getIdentityNow: async (who) => {
       if (s.nodeAway) throw new Error('no answer');
-      if (s.isBorn && who === s.iAddress) return { name: FULL, state: { revoked: Boolean(s.revoked) }, identity: { ...s.chain.held(), identityaddress: s.iAddress } };
+      if (s.isBorn && who === s.iAddress) return { name: FULL, state: { revoked: Boolean(s.revoked) }, identity: { ...s.chain.held(), identityaddress: s.iAddress, ...(s.keys && { primaryaddresses: s.keys(door.facts(NAME).address) }) } };
       return structuredClone(node[who] ?? Object.values(node).find((n) => n.name === who) ?? null);
     } },
     bare: () => ({ client: bareClient }),
@@ -214,12 +214,13 @@ test('stopped after the write: the listing isn\'t written a second time', async 
   assert.equal(s.chain.sent.length, 1);
 });
 
-for (const [what, wrong] of [['another owner', { owner: THIRD }], ['another host', { host: THIRD }]]) {
+for (const [what, wrong, keys] of [['another owner', { owner: THIRD }], ['another host', { host: THIRD }], ['another key', {}, () => ['RSomebodyElse']], ['a second key', {}, (own) => [own, 'RSomebodyElse']]]) {
   test(`a name that was born with ${what} gets no listing and takes no hires`, async (t) => {
     const s = await scene(t);
     await s.add();
     s.agree();
     s.bear(wrong);
+    s.keys = keys;
     s.coins();
     const is = await s.look();
     assert.deepEqual([is.live, s.chain.sent, s.note().step], [[], [], 'stuck']);
@@ -227,6 +228,15 @@ for (const [what, wrong] of [['another owner', { owner: THIRD }], ['another host
     assert.deepEqual((await s.look()).live, []);
   });
 }
+
+test('a challenge that is a promise in this name isn\'t signed', async (t) => {
+  const s = await scene(t);
+  await s.add();
+  s.agree();
+  s.challenge = `J41-STATUS|Agent:${HOST}|Status:active|Ts:1|Nonce:n`;
+  await s.look();
+  assert.deepEqual([s.onboarded.map(([what]) => what), s.note().step], [['ask'], 'asked']);
+});
 
 test('a registration that failed is tried again only by guest add', async (t) => {
   const s = await scene(t);
@@ -301,6 +311,9 @@ test('the owner takes the name back: this computer does nothing more for it', as
   assert.deepEqual((await s.look()).gone, [NAME]);
   assert.equal(s.note().step, 'gone');
   assert.deepEqual((await s.look()).gone, []);
+  const recovered = await live(t);
+  recovered.keys = () => ['RAnnsOwn'];
+  assert.deepEqual((await recovered.look()).gone, [NAME], 'with a key of their own');
   const other = await live(t);
   other.nodeAway = true;
   assert.deepEqual((await other.look()).gone, [], 'a node that doesn\'t answer takes nothing away');
@@ -388,4 +401,14 @@ test('guest pass-on sends nothing without a yes, to another owner on the chain, 
   const none = await landedAt(t, 5000);
   assert.equal(await none.pass(), null);
   assert.deepEqual([none.sent, none.asked], [[], []]);
+});
+
+test('guest pass-on: a payment that couldn\'t be built leaves no permit for one', async (t) => {
+  const s = await live(t);
+  s.chain.client.getUtxos = async () => ({ utxos: [{ txid: '33'.repeat(32), vout: 0, satoshis: 3e8, address: s.iAddress }] });
+  let permits = 0;
+  const key = { permit: () => { permits += 1; return () => { permits -= 1; }; }, buildPayment: async () => { assert.equal(permits, 1); throw new Error('it can\'t be built'); } };
+  const deps = { ...s.deps, door: { load: () => ({ iAddress: s.iAddress, key }) }, coin: 'VRSCTEST', confirm: async () => true, hold: async () => ({ no: null, stamp: () => {}, release: () => {} }) };
+  await assert.rejects(passOn(theOne(s), deps), /can't be built/);
+  assert.equal(permits, 0);
 });
