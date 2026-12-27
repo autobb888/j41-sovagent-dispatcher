@@ -89,7 +89,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const facts = await factsFor(client, listing, q.seller);
     return {
       listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: null,
-      terms: termsOf(listing, { isData: true, facts }), warning: listing.warning, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(facts),
+      terms: termsOf(listing, { isData: true, isSkill: record.kind === 'package', facts }), warning: listing.warning, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(facts),
     };
   }
 
@@ -248,7 +248,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
 
   /** Rows of the data as it was opened and checked, each as its line: {lines, offset, next, total}. As many as fit, and at most `limit`. */
   async function rows(p, { offset = 0, limit = ROWS } = {}) {
-    if (p.files.length === 0) throw callError('wrong_state', p.reason === 'data_wrong' ? 'This data isn\'t what was ordered, so it isn\'t handed out' : `A purchase that is ${p.state} has no rows`, p.reason ? { reason: p.reason } : {});
+    if (p.files.length === 0) throw callError('wrong_state', p.reason === 'data_wrong' ? `This ${p.kind} isn't what was ordered, so it isn't handed out` : `A purchase that is ${p.state} has no rows`, p.reason ? { reason: p.reason } : {});
     if (p.isFile) throw callError('wrong_state', 'This is a file, and has no rows: fetch it with files/1');
     const { fd } = files.open(p, 1);
     const input = fs.createReadStream(null, { fd });

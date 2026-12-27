@@ -11,6 +11,9 @@ const path = require('node:path');
 const { I_ADDRESS_RE } = require('./dataset-filter');
 const { ifThere } = require('./disk-files');
 
+/** What the buyer reads of it: a skill is one, and everything else is data. */
+const nameOf = (record) => (record?.kind === 'package' ? 'skill' : 'data');
+
 const purchasesDir = (agentDir) => path.join(agentDir, 'data-purchases');
 /** Both parts of the name come from Junction41. Any other text than these could lead out of the folder. */
 function partsDir(agentDir, { seller, sale }) {
@@ -43,4 +46,4 @@ const damagedPurchases = (agentDir, seller) => purchaseNames(agentDir).filter((n
 /** Is there a purchase that its key is needed for? One that has only a number has none yet, and one that ended got no data. A file that says nothing may be of any. */
 const needsKey = (agentDir) => readPurchases(agentDir).some((state) => !state || (state.step !== 'priced' && !state.over));
 
-module.exports = { purchasesDir, purchaseFile, partsDir, deliveryDir, readPurchase, readPurchases, damagedPurchases, needsKey };
+module.exports = { nameOf, purchasesDir, purchaseFile, partsDir, deliveryDir, readPurchase, readPurchases, damagedPurchases, needsKey };

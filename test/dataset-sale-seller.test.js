@@ -34,6 +34,7 @@ const { questionKey } = require('../src/dataset-question-count');
 const { readEdition, recordsOnSale } = require('../src/dataset-editions');
 const { isSealedSale } = require('../src/job-payment');
 const { hashes } = require('../src/sovdata-hashes');
+const { SKILL, folderWith, needsOf, skillSeller } = require('./helpers/skills');
 const { createWorld, publish, hire, again, askAgain, sentAgain, release, hireText, jobHash, openSale, rowsTo, newIdentity, newBuyer, sha256, DATA_LISTING, FIELDS } = require('./helpers/sale-world');
 const HIRES = require('./fixtures/sale-hire-vectors.json');
 
@@ -1878,6 +1879,34 @@ test('rows that a price was asked for a minute ago aren\'t looked for again', as
   const few = createPickCache();
   for (const n of numbers) few.set(n, { n });
   assert.deepEqual(numbers.filter((n) => few.get(n)), numbers.slice(1));
+});
+
+/** A seller whose catalog has one skill, for 0.5. */
+async function withSkill(t) {
+  const [world, shop] = [await setUp(t), skillSeller(t)];
+  const said = await shop.publish(folderWith(t, SKILL), { id: 'get-weather', title: 'Get weather', description: 'Says the weather.', price: '0.5', licence: 'MIT', needs: needsOf({ websites: ['api.example.com'] }) });
+  assert.equal(said.ok, true, said.message);
+  fs.cpSync(path.join(shop.dir, 'datasets'), path.join(world.agentDir, 'datasets'), { recursive: true });
+  return world;
+}
+
+test('a hire for a skill is answered like one for data: checked, sealed and stored', async (t) => {
+  const world = await withSkill(t);
+  const job = await hire(world, { dataset: 'get-weather', question: WHOLE });
+  const seller = sellerOf(world);
+  await seller.answer(job);
+  assert.deepEqual([outcome(job), waitingFor(seller, job)], ['sealed', []]);
+});
+
+test('a skill is sealed only when its package is the one of the seller\'s own list', async (t) => {
+  const world = await withSkill(t);
+  const job = await hire(world, { dataset: 'get-weather', question: WHOLE });
+  const { jobHash, termsHash, terms, rows, bytes } = job.expected;
+  const task = { what: 'seal', folder: path.join(world.agentDir, 'parts'), agentDir: world.agentDir, copy: readEdition(world.agentDir, 'get-weather', 1), order: { jobHash, termsHash, terms, rows, bytes }, record: job.record };
+  assert.equal((await inThread(task)).answer?.parts.length, 1);
+  const { failed } = await inThread({ ...task, record: { ...job.record, filesSha256: 'cd'.repeat(32) } });
+  assert.deepEqual([failed.code, failed.check], ['SALE_SELF_CHECK_FAILED', 'PACKAGE_DIFFERS']);
+  assert.deepEqual(fs.readdirSync(task.folder), []);
 });
 
 test('a price that was counted while the copy was damaged: declined when the copy is whole again', async (t) => {

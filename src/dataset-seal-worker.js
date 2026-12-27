@@ -156,6 +156,7 @@ function checkRoom(folder, bytes) {
  */
 async function sealInto(folder, { order, record, ...from }) {
   const { sealDelivery, contentHash, checkManifest, checkContent, fromHex } = require('@junction41/sovagent-sdk/sovdata');
+  const { packageFault } = require('@junction41/sovagent-sdk/sovskills');
   const h = await require('./sovdata-hashes').treeHashes();
   const { terms, termsHash, jobHash, rows, bytes } = order;
 
@@ -167,7 +168,7 @@ async function sealInto(folder, { order, record, ...from }) {
     v: 1, job: jobHash, terms: termsHash, dataset, edition, editionSha256, buy, sealTo, rows, bytes, content: contentHash(content, contentSalt, h), parts: list,
   }, order);
   if (!checked.ok) throw failure('SALE_SELF_CHECK_FAILED', { check: checked.code });
-  const { ok, failures } = checkContent({ terms, record, manifest: checked.manifest, content, proof }, h);
+  const { ok, failures } = checkContent({ terms, record, manifest: checked.manifest, content, proof }, h, { packageFault });
   if (!ok) throw failure('SALE_SELF_CHECK_FAILED', { check: failures[0].code });
 
   parts.forEach((part, i) => write(path.join(folder, String(i + 1)), part, 'wx'));

@@ -274,7 +274,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
         return c.proc;
       },
       stop: (signal) => c.proc.stop(signal),
-      /** From now on this seller's data isn't what they sold: 'wrong' or 'rubbish' (cheat.js). Without a name it is again. */
+      /** From now on this seller's data isn't what they sold: 'wrong' or 'rubbish', and for a skill 'package', or 'list' from before it is published (cheat.js). Without a name it is again. */
       cheat(name) {
         const file = path.join(itsHome, 'cheat');
         if (name) write(file, name); else fs.rmSync(file, { force: true });

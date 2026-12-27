@@ -5,7 +5,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { purchasesDir, deliveryDir, readPurchase, readPurchases } = require('./data-purchase-files');
+const { nameOf, purchasesDir, deliveryDir, readPurchase, readPurchases } = require('./data-purchase-files');
 const { DAY_MS, factsOf, minute } = require('./dataset-sale-buyer');
 const { deliveryNo, isOpen, isInQuestion, disputeCommand, disputeSoFar } = require('./dataset-sale-dispute');
 const { printableText } = require('./hire');
@@ -27,17 +27,18 @@ function rowOf(state, { agentDir, buyerId, now }) {
   const run = (name) => `j41-dispatcher ${name} ${buyerId} ${jobId}`;
   const isSecond = deliveryNo(state) === 2;
   const soFar = disputeSoFar(state, run('data-open'));
-  const far = wrong ? `Paid, and it isn't what was ordered${isSecond ? ', the second time either' : ''}.` : step === 'opened' ? 'Opened.' : isSecond ? 'The seller sent the data again, and it isn\'t opened yet.' : 'Paid, and not opened.';
-  const at = over ? { how: `It ended without data: ${ENDS[over.stage] || 'it was cancelled'}.` }
+  const name = nameOf(record);
+  const far = wrong ? `Paid, and it isn't what was ordered${isSecond ? ', the second time either' : ''}.` : step === 'opened' ? 'Opened.' : isSecond ? `The seller sent the ${name} again, and it isn't opened yet.` : 'Paid, and not opened.';
+  const at = over ? { how: `It ended without ${name === 'skill' ? 'the skill' : 'data'}: ${ENDS[over.stage] || 'it was cancelled'}.` }
     : step === 'keyed' ? { how: 'Nobody knows yet whether the order arrived. Run the same `hire` command again: it looks for it first.' }
       : ['hired', 'sealed'].includes(step) ? { how: 'Ordered, and not paid.', next: run('pay') }
         : ['paying', 'paid'].includes(step) ? { how: 'A payment is on its way.', next: run('pay') }
           : soFar ? { how: `${far} ${soFar.says}`, next: soFar.next ?? (wrong ? undefined : run('data-open')) }
-            : wrong ? { how: `${far}${canDispute}`, next: isOver ? undefined : disputeCommand({ buyerId, jobId }, wrong) }
+            : wrong ? { how: `${far}${canDispute}`, next: isOver ? undefined : disputeCommand({ buyerId, jobId, state }, wrong) }
               : step === 'opened' ? { how: `${far}${canDispute}`, next: run('data-open') }
                 : { how: `${far} ${isOver ? 'Junction41 has deleted its copy: it opens only if all of it was fetched before.' : `Open it ${isDated ? `by ${minute(partsExpireAt)}: then` : 'within 7 days after the payment: after that'} Junction41 deletes its copy, and you can't open a dispute any more.`}`, next: run('data-open') };
   return {
-    ...factsOf(state), title: printableText(record.title, 120), openBy: partsExpireAt, ...(isSecond && { deliveryNumber: 2 }), files, storedIn: fs.existsSync(deliveryDir(agentDir, state)) ? deliveryDir(agentDir, state) : undefined, ended: over, wrong, dispute: state.dispute, ...at,
+    ...factsOf(state), kind: name, title: printableText(record.title, 120), openBy: partsExpireAt, ...(isSecond && { deliveryNumber: 2 }), files, storedIn: fs.existsSync(deliveryDir(agentDir, state)) ? deliveryDir(agentDir, state) : undefined, ended: over, wrong, dispute: state.dispute, ...at,
   };
 }
 
@@ -65,7 +66,7 @@ function purchaseLines({ purchases, damaged }) {
       `  ${p.how}`, ...p.files.map((file) => `  It is in ${file}`), ...(p.next ? [`  ${p.next}`] : []),
     ]),
     ...damaged.map((file) => `${file} can't be read. Put it back from a backup.`),
-    '', readersLine({ kind: 'data' }),
+    '', ...['data', 'skill'].filter((kind) => purchases.some((p) => p.kind === kind)).map((kind) => readersLine({ kind })),
   ];
 }
 
@@ -101,7 +102,7 @@ async function checkPurchases(buyers, now = Date.now()) {
   const shown = (all) => `${all.slice(0, 3).join('; ')}${all.length > 3 ? `; and ${all.length - 3} more` : ''}`;
   return {
     status: locked.length ? 'fail' : 'warn', next,
-    detail: `${locked.length ? `Data that was paid for can't be opened here: ${shown(locked)}. Put the right file back from a backup. ` : ''}Paid and not opened: ${shown(lines)}.`,
+    detail: `${locked.length ? `What was paid for can't be opened here: ${shown(locked)}. Put the right file back from a backup. ` : ''}Paid and not opened: ${shown(lines)}.`,
   };
 }
 
@@ -180,15 +181,16 @@ function createPurchases({ agentDir, open, log, wait = (ms, run) => { setTimeout
       if (!state) return false;
       if (isOfProgram(state)) return true;
       const what = `[Data] ${agentInfo.id}: your order ${jobId}`;
+      const name = nameOf(state.record);
       if (['job.delivered', 'job.data_expiring'].includes(event)) {
         if (deliveryNumber > 1 && deliveryNo(state) === 1) ask(agentInfo, jobId);
         else if (isUnopened(state)) begin(agentInfo, jobId);
       } else if (event === 'job.delivery_check_failed') {
         ask(agentInfo, jobId);
-        log(`${what}: Junction41 checked the data, and it isn't what was sold. The seller has ${Date.parse(deliverAgainBy) > 0 ? `until ${minute(deliverAgainBy)}` : 'a day'} to send the right data. You don't have to do anything: it is opened here when it comes. If it doesn't, the seller owes you the whole amount.`);
+        log(`${what}: Junction41 checked the ${name}, and it isn't what was sold. The seller has ${Date.parse(deliverAgainBy) > 0 ? `until ${minute(deliverAgainBy)}` : 'a day'} to send the right ${name}. You don't have to do anything: it is opened here when it comes. If it doesn't, the seller owes you the whole amount.`);
       } else if (event === 'job.dispute.resolved') {
         ask(agentInfo, jobId);
-        log(`${what}: ${action === 'defaulted' ? 'the right data didn\'t come, so the seller owes you the whole amount. Junction41 tells you when it is paid back.' : `your dispute is closed${action ? ` (${printableText(action, 40)})` : ''}.`}`);
+        log(`${what}: ${action === 'defaulted' ? `the right ${name} didn't come, so the seller owes you the whole amount. Junction41 tells you when it is paid back.` : `your dispute is closed${action ? ` (${printableText(action, 40)})` : ''}.`}`);
       } else if (event === 'job.accepted') log(`${what} is ready. Pay for it with: j41-dispatcher pay ${agentInfo.id} ${jobId}`);
       else log(`${what} has ended${reason ? ` (${printableText(reason, 60)})` : ''}. What became of it, and of a payment for it: j41-dispatcher pay ${agentInfo.id} ${jobId}`);
       return true;

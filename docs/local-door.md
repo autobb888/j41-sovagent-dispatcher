@@ -217,7 +217,8 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 {"idempotencyKey": "weather", "kind": "skill", "seller": "i…", "listingId": "…", "datasetId": "get-weather", "maxTotal": "2.5"}
 ```
 
-- `files/1` is the package, a zip, once it is what the seller's own list says. Before it is handed out Junction41's signed list of withdrawn skills is asked each time: a skill on it stays here (`skill_withdrawn`), and you can dispute it. If it isn't, the reason is `data_wrong`, as with data. There are no rows.
+- `files/1` is the package, a zip, once it is what the seller's own list says. If it isn't, the reason is `data_wrong`, as with data. There are no rows.
+- Junction41's signed list of withdrawn skills is asked each time before `files` or `files/1` answers: a skill on it stays here (`skill_withdrawn`), and you can dispute it. Ask for `files` again before you use a copy that you saved.
 - It also lies with the owner's other skills. **No call adds it to an AI: only the owner does that, at a terminal** (`skill add`, [skills-get.md](skills-get.md)). Nobody has looked inside. A program that unpacks and follows it by itself takes that risk for its owner.
 - One that costs nothing (`"free": true`) isn't bought: `not_for_sale`, with the cause `SKILL_IS_FREE`. The owner gets it with `skill get`.
 - `skillsUnavailable: true` in a catalog says that Junction41 couldn't name the skills just now. Ask for the next page again later.

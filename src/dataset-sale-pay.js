@@ -17,9 +17,9 @@
 const { checkManifest, manifestHash } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
+const { nameOf, purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, PAYMENT_DIED, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, paymentDied, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
 } = require('./dataset-sale-buyer');
 const { sameCurrency } = require('./dataset-price');
 const { printableText } = require('./hire');
@@ -81,12 +81,12 @@ async function checkDelivery(o) {
   }
   if (!was) throw wrong('it isn\'t signed by the seller');
   // When they signed is only their own word, so a key that they don't have any more could be anybody's by now.
-  if (!who.ok) throw no('PAY_SELLER_CHANGED', 'The seller has revoked their identity since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
-  if (was !== who.state) throw no('PAY_SELLER_CHANGED', 'The seller\'s identity has changed since they signed for your data.', `Nothing was paid. This order ends by itself on ${endsOn}, and you can order again after that.`);
+  if (!who.ok) throw no('PAY_SELLER_CHANGED', `The seller has revoked their identity since they signed for your ${nameOf(o.state.record)}.`, `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
+  if (was !== who.state) throw no('PAY_SELLER_CHANGED', `The seller's identity has changed since they signed for your ${nameOf(o.state.record)}.`, `Nothing was paid. This order ends by itself on ${endsOn}, and you can order again after that.`);
   // Whoever runs it for its owner has its keys. This program buys no data from such a one, so nobody is paid for it.
   const own = await ask(() => checker.checkOwnPay(seller));
   if (!own.ok && own.reason !== 'hosted') throw notChecked(own.reason);
-  if (!own.ok) throw no('HOSTED_NOT_HERE', 'Somebody runs this seller for its owner by now, and this program buys no data from such a seller.', `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
+  if (!own.ok) throw no('HOSTED_NOT_HERE', `Somebody runs this seller for its owner by now, and this program buys no ${nameOf(o.state.record)} from such a seller.`, `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
   o.signedFor = manifestHash(checked.manifest, hashes); // whose doing the data is, can be told by it later, whatever the chain says then
   return who.state;
 }
@@ -126,7 +126,7 @@ async function checkInvoice(o, job, identity) {
 /** The job, if it has a payment by now or takes one. */
 async function openJob(o) {
   const job = await ask(() => jobById(o, o.state.jobId));
-  const why = job.payment.txid ? null : whyNotPayable(job);
+  const why = job.payment.txid ? null : whyNotPayable(job, o.state.record);
   if (why) throw no(why.code, why.message, `Nothing was paid now. ${why.then}`);
   return job;
 }
@@ -219,7 +219,7 @@ async function isYours(o, job) {
   if (settled?.ok) o.sent = { ...o.sent, otherTxid: undefined, openTxid: undefined, ...othersOf(settled) };
   const next = `j41-dispatcher data-open ${o.buyerId} ${job.id}`;
   const notes = moneyBack(job);
-  return { ok: true, code: 'PAID', message: ['It is paid for, and the data is yours.', ...notes, `Open it with: ${next}`].join(' '), next, txid: job.payment.txid, ...(notes.length > 0 && { notes }) };
+  return { ok: true, code: 'PAID', message: [`It is paid for, and the ${nameOf(o.state.record)} is yours.`, ...notes, `Open it with: ${next}`].join(' '), next, txid: job.payment.txid, ...(notes.length > 0 && { notes }) };
 }
 
 /** Says what is paid for, and asks whether to. */
@@ -229,7 +229,7 @@ async function agree(o, { sale }) {
   const atMost = fee ? '' : 'at most ';
   o.say(`  ${printableText(record.title, 120)}: ${amount} ${price.currency} to the seller, and ${atMost}${price.fee} ${price.currency} for Junction41.`);
   await o.tellOf?.(o.state.seller);
-  if (sale.stage === 'released') o.say(`  ${PAYMENT_DIED}.`);
+  if (sale.stage === 'released') o.say(`  ${paymentDied(record)}.`);
   else if (Date.parse(o.payBy) <= o.now()) o.say(`  The hour to pay is over, but you can still complete this order until ${minute(Date.parse(o.payBy) + DAY_MS)}.`);
   return !o.confirm || o.confirm(`${atMost}${totalOf({ amount, fee: price.fee })} ${price.currency}`);
 }
@@ -238,7 +238,7 @@ async function agree(o, { sale }) {
 async function goOn(o, tell) {
   const job = await ask(() => jobById(o, o.state.jobId));
   const { payment, sale, paymentsSeen = [] } = job;
-  const why = whyNotPayable(job);
+  const why = whyNotPayable(job, o.state.record);
   o.payBy = sale.payBy;
   let earlier = null;
   if (!payment.txid || !o.hasLooked) {
@@ -260,7 +260,7 @@ async function goOn(o, tell) {
     if (!payment.platformFeeTxid && !paymentsSeen.some((p) => p.side === 'fee')) throw partMissing(o, job);
     if (o.state.step !== 'paid') await keep(o, { step: 'paid' });
     const [coming] = paymentsSeen;
-    tell(`Your payment is on its way (transaction ${payment.txid})${coming ? `: it has ${coming.confirmations} of ${coming.required} confirmations` : ''}. Each takes about a minute, and then the data is yours. You can stop this and run it again later: ${payAgainWith(o)}`);
+    tell(`Your payment is on its way (transaction ${payment.txid})${coming ? `: it has ${coming.confirmations} of ${coming.required} confirmations` : ''}. Each takes about a minute, and then the ${nameOf(o.state.record)} is yours. You can stop this and run it again later: ${payAgainWith(o)}`);
     return null;
   }
   if (earlier?.ok) return null;
@@ -270,7 +270,7 @@ async function goOn(o, tell) {
       `Nothing was sent now. Look at your wallet's transactions. If it is there: ${payAgainWith(o)} --txid <id>. If it never went out: ${payAgainWith(o)} --pay-again`), { isForPayers: true });
   }
   if (!sameCurrency(networkCurrency(o.network), o.state.price.currency)) {
-    throw no('PAY_CURRENCY', `This data is priced in ${o.state.price.currency}, and this program only pays in ${networkCurrency(o.network)}.`, 'Nothing was paid. Pay for it on the website, with your wallet.');
+    throw no('PAY_CURRENCY', `This ${nameOf(o.state.record)} is priced in ${o.state.price.currency}, and this program only pays in ${networkCurrency(o.network)}.`, 'Nothing was paid. Pay for it on the website, with your wallet.');
   }
   o.mayPay ||= await agree(o, job);
   if (!o.mayPay) return { ok: true, code: 'NOT_PAID', message: 'Nothing was paid.' };
@@ -295,7 +295,7 @@ async function findPayment(o, job, why) {
   const found = await (o.txid ? adoptPayment({ ...parts, txid: o.txid }) : resumeJobPayment(parts));
   if (!found) return;
   throw Object.assign(no(found.ok ? 'PURCHASE_FILE_DAMAGED' : found.code, why, found.ok
-    ? `Your payment for it went out (transaction ${found.txid}), and Junction41 has it on record. Don't pay again, and don't order the same again. Put the file back from a backup, and run this again: the data is opened with it. Without a backup, tell support.`
+    ? `Your payment for it went out (transaction ${found.txid}), and Junction41 has it on record. Don't pay again, and don't order the same again. Put the file back from a backup, and run this again: what you bought is opened with it. Without a backup, tell support.`
     : `${found.message} Put the file back from a backup first. Without one, tell support.`), { txid: found.txid });
 }
 
@@ -317,10 +317,10 @@ async function purchaseOf(o) {
     if (wasPaidHere) await findPayment(o, job, why);
     throw no('PURCHASE_FILE_DAMAGED', why, wasPaidHere || isOnRecord(job)
       ? 'A payment for this order may be on its way, so don\'t pay in another way, and don\'t order the same again. Put the file back from a backup, and run this again: it finds out what became of the payment. Without a backup, tell support.'
-      : 'Nothing was paid here, as far as this computer can see. Don\'t pay in another way either: the data opens only with this computer\'s key. Put the file back from a backup, and run this again. Without one, move it away, and run the same `hire` command again: it goes on with this order if that is still open.');
+      : 'Nothing was paid here, as far as this computer can see. Don\'t pay in another way either: it opens only with this computer\'s key. Put the file back from a backup, and run this again. Without one, move it away, and run the same `hire` command again: it goes on with this order if that is still open.');
   }
   throw no('PAY_ORDERED_ELSEWHERE', `This computer has no file of this order in ${purchasesDir(o.agentDir)}: it was made on the website, with a phone or on another computer.`,
-    'Nothing was paid now, because only there can be checked what the seller stored, and only there can the data be opened. Go on with it there.');
+    'Nothing was paid now, because only there can be checked what the seller stored, and only there can it be opened. Go on with it there.');
 }
 
 /** Until when it waits for what passes by itself: the hour to pay. The extra day, if that hour was over before, or if a payment has begun. */

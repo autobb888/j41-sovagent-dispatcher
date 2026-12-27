@@ -35,10 +35,11 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
 | `hosted.test.js` | A sovagent that a host runs for its owner, who has only a phone: agreed, hired, complained about, paid back by the owner, taken back without the host. Three of its hires are sealed: one is done, one its host's computer can't do, one is promised again and never comes; then the warnings of that, at the host and at the owner (a build of Junction41 from 27 December 2026 on). The stand-in node checks no script: who may revoke or recover a name isn't proved here |
 | `door.test.js` | An AI with the MCP server and no key (`mcp.js`), its person's dispatcher, two sellers: purchases with and without a yes, complaints of the program and of the person, data that is right and wrong, a dispatcher that is killed after it paid; then the same server with a key of its own |
+| `skill.test.js` | Skills, from the seller's folder into the folder of an AI: published, bought by a person, through the door and through MCP, killed while it pays, another package than the one that was sold, one that isn't the one of the seller's list, a seller with a mark, one that is withdrawn, a new edition. Every script writes a line when it is started, so each step sees that nothing ran before a yes. It takes `J41_RIG_MCP` and `python3` |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
 skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.
-`opener.js` kills a buyer's dispatcher while it opens data in the background. `cheat.js` makes a seller's dispatcher send other data than was sold: `seller.cheat('wrong')`, until `seller.cheat(null)`.
+`opener.js` kills a buyer's dispatcher while it opens data in the background. `cheat.js` makes a seller's dispatcher send other data than was sold: `seller.cheat('wrong')`, or for a skill `seller.cheat('package')`, until `seller.cheat(null)`.
 
 `extended.test.js` takes the version before from `/dev/shm/j41-rig/dispatcher-before` (or `J41_RIG_BEFORE`), in the same way.
 

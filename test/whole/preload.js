@@ -89,10 +89,12 @@ if (doorsText) {
 if (process.env.J41_RIG_DISPATCHER) {
   const load = Module._load;
   const { Worker } = require('node:worker_threads');
+  const cheatOf = () => { try { return fs.readFileSync(path.join(process.env.HOME, 'cheat'), 'utf8'); } catch { return null; } }; // null: an honest seller
+  /** For the list of a skill's files: as long as the file is, and not the same. */
+  const anotherByte = ({ path: name, bytes }) => ({ path: name, bytes: Uint8Array.from(bytes, (b, i) => (i ? b : b ^ 1)) });
   class CheatingWorker extends Worker {
     constructor(file, options) {
-      let cheat = null;
-      try { cheat = fs.readFileSync(path.join(process.env.HOME, 'cheat'), 'utf8'); } catch { /* an honest seller */ }
+      const cheat = cheatOf();
       const isSealing = cheat && options?.workerData?.what === 'seal';
       super(file, isSealing ? { ...options, execArgv: ['--require', path.join(__dirname, 'cheat.js')], workerData: { ...options.workerData, cheat } } : options);
     }
@@ -104,6 +106,7 @@ if (process.env.J41_RIG_DISPATCHER) {
     if (request === 'dockerode' && !process.env.J41_RIG_DOCKER) return function Docker() { throw new Error('the rig has no Docker'); };
     const loaded = opener(request, load.call(this, request, parent, isMain));
     if (request === 'node:worker_threads') return { ...loaded, Worker: CheatingWorker };
+    if (request === '@junction41/sovagent-sdk/sovskills') return { ...loaded, fileList: (files, h) => loaded.fileList(cheatOf() === 'list' ? files.map(anotherByte) : files, h) };
     if (process.env.J41_RIG_DOCKER || (request !== 'child_process' && request !== 'node:child_process')) return loaded;
     // The worker of a sealed hire gets few variables and no `node` from PATH: it needs the clock of the rig too.
     const clocked = (o) => ({ ...o, env: { ...o.env, J41_ALLOW_INSECURE: '1', J41_RIG_CLOCK: process.env.J41_RIG_CLOCK, NODE_OPTIONS: `--require ${JSON.stringify(__filename)}` } });

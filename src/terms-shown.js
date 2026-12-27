@@ -25,8 +25,8 @@ const warningsOf = (warning) => (Array.isArray(warning) ? warning : []).map((w) 
  * @param {object[]|null} [o.warning] - Junction41's, about its seller; undefined where it didn't say
  * @returns {{lines: string[], terms: object}} `terms`: the same for a program
  */
-function readBefore({ service, seller = null, facts, warning = facts?.warning ?? service?.warning, isData = serviceTypeOf(service ?? {}, null) === 'dataset' }) {
-  const { lines, ...numbers } = termsOf({ ...service, ...(sellerPicks(seller) && { sellerPicks: true }) }, { isData, facts });
+function readBefore({ service, seller = null, facts, warning = facts?.warning ?? service?.warning, isData = serviceTypeOf(service ?? {}, null) === 'dataset', isSkill = false }) {
+  const { lines, ...numbers } = termsOf({ ...service, ...(sellerPicks(seller) && { sellerPicks: true }) }, { isData, isSkill, facts });
   const warnings = warningsOf(warning);
   const [first, ...rest] = lines;
   return {
