@@ -216,13 +216,16 @@ function createSeller({
   /**
    * The round of work that is due, or null: the first one when it is paid, and another one each time the buyer sent the work back
    * (their signed message names the delivery) or agreed to a rework (their VerusID signed it, and it costs what was offered).
+   * `redone`: how many reworks were delivered before this round. One that never came doesn't count.
    */
   async function dueRound(s, hire, job) {
+    const isUnread = Number(job.sealed.last) > (await hire.notes()).place; // before what is kept: that has all that was read by now
     const kept = hire.kept();
-    const round = kept.round ?? { no: 0, because: null, reworks: 0 };
+    const round = kept.round ?? { no: 0, because: null, redone: 0 };
     const next = async (because) => {
       if (round.because === because) return round;
-      const is = { no: round.no + 1, because, reworks: (round.reworks ?? 0) + (because.startsWith('rework') ? 1 : 0) };
+      const cameAgain = round.because?.startsWith('rework') && kept.delivery?.round === round.no;
+      const is = { no: round.no + 1, because, redone: (round.redone ?? 0) + (cameAgain ? 1 : 0) };
       await hire.change((more) => { more.round = is; });
       return is;
     };
@@ -234,6 +237,8 @@ function createSeller({
       if (job.reworkInvoice && job.reworkInvoice.status !== 'paid') return null;
       if (watchUnpaid(job)) return null; // what was paid for the hire itself never came, or is late
       const because = `rework ${kept.reworkAccepted.no}`;
+      // The yes that this round began with, and something is unread: it may be the yes to the next rework, which has a price and a payment of its own.
+      if (round.because === because && isUnread) { s.payAt = now() + PAY_AGAIN_MS; return null; }
       if (asked > 0 && round.because !== because && !await isPaid(s, hire, job, await asks.rework(hire, { price: asked, no: kept.reworkAccepted.no }))) return null;
       return next(because);
     }
@@ -276,7 +281,7 @@ function createSeller({
       s.ends = await startWork({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
         buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ? { ...job.session, endsAt } : null,
-        lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: round.reworks ?? 0, isAgain,
+        lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: (round.redone ?? 0) + (round.because.startsWith('rework') ? 1 : 0), isAgain,
         flagged: Boolean(hire.kept().isUnsure), check: hire.kept().check ?? null,
       }, desk);
       s.endsAt = endsAt;

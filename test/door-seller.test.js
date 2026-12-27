@@ -100,6 +100,51 @@ test('sent back, delivered again, disputed, and a rework that costs something: y
   assert.deepEqual([again.spent, x.broadcasts.length], ['1.31250000', 2]);
 });
 
+test('work that the seller promised after a complaint: it can be disputed anew once their time for it is over, not before, and that is said', async (t) => {
+  const { x, id, at, jobId } = await bought(t, { maxTotal: '2' });
+  x.delivers = { text: 'First.', files: {} };
+  await x.goesTo(id, 'delivered');
+  assert.equal((await x.get(id)).disputeFrom, undefined);
+  x.delivers = null;
+  const again = async (reworkCost) => {
+    await answers(x, jobId, { action: 'rework', reworkCost });
+    x.tells('job.dispute.responded', jobId);
+    await x.goesTo(id, 'needs_answer');
+    x.block();
+    await x.does(`POST ${at}/answer`, { askId: 'rework', yes: true });
+  };
+  const is = async (what) => { let p; await x.until(async () => { p = await x.get(id); return what(p); }, () => JSON.stringify(p)); return p; };
+  await x.does(`POST ${at}/dispute`, { text: 'Still wrong.' });
+  await again(0.25);
+  const theirs = await is((p) => p.disputeFrom);
+  const { dispute } = x.job(jobId);
+  assert.deepEqual([theirs.state, theirs.reason, theirs.next, theirs.disputeFrom], ['working', null, ['messages'], dispute.deadline_at]);
+  const early = await x.call(`POST ${at}/dispute`, { text: 'Where is it?' });
+  assert.deepEqual([early.status, early.code, early.body.disputeFrom, x.job(jobId).status], [409, 'wrong_state', dispute.deadline_at, 'rework'], JSON.stringify([early.body, x.job(jobId).dispute]));
+  assert.match(early.body.error, /does the work again/);
+
+  dispute.deadline_at = new Date(Date.now() + 2500).toISOString(); // Junction41 says so with the next news, and none comes when it is over
+  x.isTold = false;
+  x.tells('hire.message', jobId);
+  const late = await is((p) => p.reason === 'work_late');
+  assert.deepEqual([late.state, late.next, late.disputeFrom], ['working', ['messages', 'dispute'], dispute.deadline_at]);
+  assert.ok(late.version > theirs.version);
+  const events = () => fs.readFileSync(path.join(x.dir, 'harness-events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(events().filter((e) => JSON.stringify(e).includes('work_late')).length, 1, 'told once');
+  x.isTold = true;
+
+  const anew = await x.does(`POST ${at}/dispute`, { text: 'Nothing came.' });
+  assert.deepEqual([anew.state, anew.reason, anew.next, 'disputeFrom' in anew], ['disputed', null, ['withdraw', 'messages'], false]);
+  assert.deepEqual([x.job(jobId).dispute.dispute_cycle, x.job(jobId).dispute.outcome], [2, 'work_missing']);
+  await again(0);
+  const next = await is((p) => p.disputeFrom);
+  assert.deepEqual([next.state, next.next], ['working', ['messages']]);
+  await x.until(() => x.worker.steps().filter((step) => step === 'again').length === 2, () => 'the seller doesn\'t begin');
+  await x.worker.desks.get(jobId).deliver({ text: 'Here it is after all.', files: [] });
+  const done = await x.goesTo(id, 'delivered');
+  assert.deepEqual([done.reason, done.next, 'disputeFrom' in done], [null, ['accept', 'send-back', 'dispute', 'messages'], false]);
+});
+
 test('a refund that the seller promised isn\'t there yet, and ends the purchase once it is', async (t) => {
   const { x, id, at, jobId } = await bought(t);
   x.delivers = { text: 'Bad.', files: {} };

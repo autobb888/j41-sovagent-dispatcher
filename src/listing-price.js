@@ -1,5 +1,6 @@
 'use strict';
 
+const { validServicePrice } = require('@junction41/sovagent-sdk/dist/onboarding/service-pricing.js');
 const { formatVrsc } = require('./wallet');
 const { sameCurrency, satsOf } = require('./dataset-price');
 const { untrusted } = require('./untrusted.js');
@@ -48,8 +49,9 @@ function listingPriceIn(listing, currency) {
 
 /** The same for a listing as its identity has it on the chain, where the list is `pricing`, with a `price` or an `amount`. */
 function chainPriceIn(entry, currency) {
-  const priceOf = ({ price, amount }) => { const raw = price !== undefined ? price : amount; return typeof raw === 'string' ? raw.trim() : raw; };
-  const list = Array.isArray(entry.pricing) ? entry.pricing.filter(isObject).map((e) => ({ currency: e.currency, price: priceOf(e) })) : [];
+  // What is no price at Junction41 is none here. 0 is left as it is: whether a listing can stand at it, its type decides.
+  const priceOf = ({ price, amount }) => { const raw = price !== undefined ? price : amount; return raw === undefined ? raw : validServicePrice(raw, 'dataset') ?? 'none'; };
+  const list = Array.isArray(entry.pricing) ? entry.pricing.filter((e) => isObject(e) && typeof e.currency === 'string' && e.currency).map((e) => ({ currency: e.currency, price: priceOf(e) })) : [];
   return listingPriceIn({ ...(list[0] || { currency: entry.currency, price: priceOf(entry) }), acceptedCurrencies: list }, currency);
 }
 

@@ -64,8 +64,8 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
   function key(id) {
     const file = fileOf(id);
     if (!file) return null;
-    const { wif, iAddress, identity } = readingOf(file, () => readKeysFile(file));
-    return wif ? lightKey({ id, wif, network, iAddress, identity, newNames, guestOf: () => guestIn(path.dirname(file)) }) : null;
+    const { wif, iAddress, identity, role } = readingOf(file, () => readKeysFile(file));
+    return wif ? lightKey({ id, wif, network, iAddress, identity, role, newNames, guestOf: () => guestIn(path.dirname(file)) }) : null;
   }
 
   return Object.freeze({

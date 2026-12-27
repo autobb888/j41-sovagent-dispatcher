@@ -179,6 +179,35 @@ test('the seller complained first: the buyer\'s own dispute takes that place, an
   await assert.rejects(s.me.openDispute(hire, 'Once more.'), { code: 'HIRE_NOT_NOW' });
 });
 
+test('the seller offers the work again on their own complaint: until the buyer has said yes, the buyer\'s own dispute takes that place', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  s.j41.dispute(job.id, job.seller);
+  Object.assign(job.dispute, { action: 'rework', rework_cost: 0 });
+  assert.equal((await s.me.openDispute(hire, 'It is in German.')).isDone, true);
+  assert.deepEqual([job.dispute.by, job.dispute.action, job.dispute.dispute_cycle], [job.buyer, 'pending', 2]);
+});
+
+test('work that was promised after a complaint: a new dispute goes once the seller\'s time for it is over, and before that it is said from when', async (t) => {
+  const { s, hire, job } = await delivered(t);
+  await s.me.openDispute(hire, 'It is in German.');
+  await s.program.poll();
+  await answer(s, job, { action: 'rework', reworkCost: 0 });
+  await s.me.catchUp(hire, await s.me.view(hire));
+  assert.equal((await s.me.acceptRework(hire)).isDone, true);
+  const until = job.dispute.deadline_at;
+  assert.equal((await s.me.state(hire, await s.me.view(hire))).disputeFrom, until);
+  for (const no of [() => s.me.openDispute(hire, 'Where is it?'), () => s.me.withoutKeys.dispute(job.id)]) {
+    await assert.rejects(no, (e) => { assert.deepEqual([e.code, e.message], ['HIRE_NOT_NOW', `The seller does the work again, and has until ${until.slice(0, 16).replace('T', ' ')} UTC for it. If it isn't there then, you can complain anew. Nothing was sent.`]); return true; });
+  }
+  Object.assign(job.dispute, { deadline_owner: 'buyer' });
+  await assert.rejects(s.me.openDispute(hire, 'Where is it?'), { code: 'HIRE_NOT_NOW', message: /begins once it is paid/ });
+  Object.assign(job.dispute, { deadline_owner: 'seller' });
+  s.j41.late(job.id);
+  assert.equal((await s.me.openDispute(hire, 'Nothing came.')).isDone, true);
+  assert.deepEqual([job.status, job.dispute.dispute_cycle, job.dispute.outcome], ['disputed', 2, 'work_missing']);
+  assert.equal((await s.me.state(hire, await s.me.view(hire))).disputeFrom, undefined);
+});
+
 test('the seller has answered their own complaint: then it is theirs, and no dispute takes its place', async (t) => {
   const { s, hire, job } = await delivered(t);
   s.j41.dispute(job.id, job.seller);

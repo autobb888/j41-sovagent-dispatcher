@@ -51,6 +51,7 @@ const { partyOf } = require('../src/job-parties');
 const { createSealedHires } = require('../src/sealed-hires');
 const { createSealedJ41 } = require('./helpers/sealed-j41');
 const { unlock } = require('./helpers/sealed-scene');
+const { promised } = require('./helpers/promised-work');
 const { loginAnswer } = require('./helpers/signed-login');
 const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
 const { keyOf } = require('./helpers/key-of');
@@ -482,6 +483,28 @@ test('respond-dispute, with no rework left in the policy: the buyer is told in t
   assert.deepEqual([code, job.dispute.action], [1, 'pending'], out);
   assert.match((await wordsOf(mine)).find((m) => m.kind === 'chat').text, /not able to take another rework/);
   assert.equal(w.j41.seen.some((s) => s.includes('another rework')), false);
+});
+
+test('respond-dispute, at the limit of the policy: a rework that was promised and never came is offered again, and one that was delivered isn\'t', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w, { policy: { maxReworkCycles: 1 } });
+  const { mine, job } = await disputed(w);
+  const offers = async () => { const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', 'rework', '--message', 'Once more.', '--yes'); return [code, job.dispute.action, out]; };
+  const isYes = () => { job.status = 'rework'; promised(job, Date.now()); };
+  assert.deepEqual((await offers()).slice(0, 2), [0, 'rework']);
+  isYes();
+  w.j41.late(job.id);
+  w.j41.dispute(job.id, BUYER, 'signed');
+  assert.equal(job.dispute.outcome, 'work_missing');
+  const again = await offers();
+  assert.deepEqual(again.slice(0, 2), [0, 'rework'], again[2]);
+  isYes();
+  Object.assign(job, { status: 'delivered', deliveredAt: new Date().toISOString() });
+  w.j41.dispute(job.id, BUYER, 'signed');
+  const third = await offers();
+  assert.deepEqual(third.slice(0, 2), [1, 'pending'], third[2]);
+  assert.match(third[2], /1 has been delivered/);
+  assert.match((await wordsOf(mine)).findLast((m) => m.kind === 'chat').text, /allows 1, and 1 has been delivered/);
 });
 
 test('accept-job doesn\'t take a sealed order: that is for `sealed allow`', async (t) => {

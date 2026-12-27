@@ -1,13 +1,14 @@
 'use strict';
 /**
  * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
- * data that is paid and not opened, and wallets that are empty. Money that waits comes first, then what has a deadline.
+ * data that is paid and not opened, wallets that are empty, and VerusIDs that buy and that nobody can take back. Money that waits comes first, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const { amount8 } = require('@junction41/sovagent-sdk/dist/packs/index.js');
+const { nobodyTakesBack } = require('../buying/attention');
 const { unopened, listPurchases } = require('../data-purchases');
 const { createBook } = require('../door/book');
 const { feeOn, fixed, satsOf } = require('../door/money');
@@ -16,6 +17,7 @@ const { createRuleSpend } = require('../harness-buylist');
 const { guestIn } = require('../hosting/guest');
 const { doorTime } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
+const { complainWith } = require('../promised-work');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
@@ -66,9 +68,11 @@ function aboutPurchase(p, now) {
     return { amount: isFree ? null : feeOn(cost), isMoney: true, text: `You complained about ${what}, and the seller offers to do it again, ${isFree ? 'for nothing' : 'for that price'}. Your program can't answer that. No: j41-dispatcher rework-decline ${hire}`, do: `j41-dispatcher rework-accept ${hire}` };
   }
   if (p.state === 'needs_owner') return { isMoney: true, text: `A purchase of ${what} can't go on: ${why(p)}.`, do: show };
+  if (p.toPay && !p.endedAt) return { amount: feeOn(p.toPay), isMoney: true, text: `You said yes to ${what} being done again. It isn't paid yet, and the seller waits for that.`, do: `j41-dispatcher pay-rework ${p.buyerAgent} ${p.jobId}` };
   if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };
   if (p.lateSince && p.state === 'disputed') return { ...paid, since: p.lateSince, text: `The seller of ${what} owes you the money, and hasn't paid it back in time.` };
   if (p.state === 'delivered' && p.reason === 'data_wrong') return { ...paid, until: p.reviewUntil ?? null, text: `The data that a program of yours bought isn't what was ordered, and it hasn't disputed it yet. After this time it counts as accepted.` };
+  if (p.reason === 'work_late') return { ...paid, since: p.redo?.from ?? p.updatedAt, text: `The seller promised to do ${what} again after a complaint, and it isn't there in time. ${p.redo?.isOwners ? 'You can complain anew, and your program can\'t, because the complaint was yours.' : 'A program of yours bought it, and hasn\'t complained anew yet.'}`, ...(p.redo?.isOwners && { do: complainWith(p.buyerAgent, p.jobId) }) };
   if (p.stuck && isLong(p.stuck.since, 'unsure') && !p.endedAt) return { ...(p.paid.length ? paid : { isMoney: true, do: show }), since: p.stuck.since, text: `A purchase of ${what} doesn't get on: ${WHY_OWNER[p.reason] ?? said(p.stuck.why, 60)}. It is tried again.` };
   return null;
 }
@@ -133,6 +137,11 @@ function feeWallets({ dir }) {
   };
 }
 
+function buyers({ agentsDir }) {
+  const { items, notAsked } = nobodyTakesBack({ agentsDir, ids: agentIds(agentsDir) });
+  return { items: items.map(({ id, ...is }) => item('buyer', id, { agentId: id, ...is })), notAsked };
+}
+
 /** Packs that were bought on a website, and whose payment is gone. */
 function packs({ dir, now }) {
   const all = createPacksStore({ dir: path.join(dir, 'orders'), now }).all();
@@ -162,19 +171,27 @@ function heldHires(list) {
   };
 }
 
-function disputes({ items, notAsked }, agentsDir) {
+/** What a dispute asks of whoever runs this sovagent: see running.js for `is`. `isGuest`: they run it for somebody else, who alone can give money back (hosting/commands.js). */
+function ofDispute({ is, jobId, agentId, isSealed }, isGuest) {
+  if (is === 'late') {
+    return {
+      text: `The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn't get the work. That stands until you deliver it or ${isGuest ? 'its owner pays it back' : 'pay it back'}.`,
+      do: isSealed ? `j41-dispatcher sealed show ${jobId} --agent ${agentId}` : `j41-dispatcher logs ${jobId}`,
+    };
+  }
+  if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and it isn\'t there in time. You can complain anew.', do: complainWith(agentId, jobId) };
   return {
-    items: items.map((d) => {
-      const isGuest = Boolean(guestIn(path.join(agentsDir, d.agentId))); // promising money is its owner's alone (hosting/commands.js)
-      return item('dispute', d.jobId, {
-        who: d.buyer ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null,
-        text: `The buyer disputes this hire, and it waits for ${isGuest ? 'an answer. Only its owner can give money back, and sees this at Junction41.' : 'your answer.'}`,
-        do: `j41-dispatcher respond-dispute ${d.jobId} --agent ${d.agentId} --action ${isGuest ? '' : 'refund|'}rework|rejected --message <text>`,
-      });
-    }),
-    notAsked,
+    text: `The buyer disputes this hire, and it waits for ${isGuest ? 'an answer. Only its owner can give money back, and sees this at Junction41.' : 'your answer.'}`,
+    do: `j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action ${isGuest ? '' : 'refund|'}rework|rejected --message <text>`,
   };
 }
+
+const disputes = ({ items, notAsked }, agentsDir) => ({
+  items: items.map((d) => item('dispute', d.jobId, {
+    ...(d.is === 'missing' && { key: `dispute:${d.jobId}:buyer` }), who: (d.is === 'missing' ? d.seller : d.buyer) ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d, Boolean(guestIn(path.join(agentsDir, d.agentId)))),
+  })),
+  notAsked,
+});
 
 const byDate = (a, b) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
 const order = (a, b) => (b.isMoney - a.isMoney) || byDate(a.until, b.until) || byDate(a.since, b.since) || (a.key < b.key ? -1 : 1);
@@ -193,7 +210,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const notAsked = [];
   const o = { dir, agentsDir, now, running };
   const sources = [
-    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['packs that were bought', () => packs(o)],
+    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
   ];
   for (const [what, look] of sources) {

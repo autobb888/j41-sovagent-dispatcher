@@ -278,7 +278,13 @@ async function createNode({ now = Date.now, startHeight = 200 } = {}) {
     getblockchaininfo: () => ({ chain: 'test', name: 'VRSCTEST', chainid: CHAIN_ID, blocks: tip(), headers: tip(), bestblockhash: blocks[tip()].hash }),
     getblockcount: () => tip(),
     getblockhash: (h) => { if (!blocks[h]) throw new RpcError(-8, 'Block height out of range'); return blocks[h].hash; },
-    getblock: (h) => blockView(typeof h === 'number' ? blocks[h] : blockOf(h)),
+    // By hash or height, and a height as text too. With 2 the transactions stand in it whole.
+    getblock: (h, detail = 1) => {
+      const b = /^\d{1,9}$/.test(String(h)) ? blocks[h] : blockOf(h);
+      if (!b) throw new RpcError(-8, 'Block height out of range');
+      return detail === 2 ? { ...blockView(b), tx: b.tx.map((id) => view(txs.get(id))) } : blockView(b);
+    },
+    getrawmempool: () => [...waiting],
     getblockheader: (h) => blockView(blockOf(h), true),
     getrawtransaction: (txid, verbose = 0) => {
       const tx = txs.get(txid);

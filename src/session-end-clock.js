@@ -86,7 +86,7 @@ function parseEndsAt(v) {
 /**
  * Final review B-C1: the backend runs this hire to its end time with idle off. That takes BOTH the
  * switch (lifecycle.idleAutoPause === false, which the backend sends for every job) AND a session
- * object (the clock that ends it). session null (a bounty award has no length; every job while
+ * object (the clock that ends it). session null (a bounty that was awarded in the form of before has no length; every job while
  * the backend's SESSION_CLOCK_ENABLED=false) has no clock: idle stays on, as before the plan, for
  * idle was the only thing that ever delivered such a hire. An older backend sends neither.
  */

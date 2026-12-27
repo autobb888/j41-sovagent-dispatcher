@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createOrchardDoor } = require('../src/dataset-door');
+const { idOf, keyNamed, keysOf, openAs } = require('./helpers/data-open');
 
 const docPath = path.join(__dirname, '../templates/orchard-apples.json');
 const secret = 'door-test-secret';
@@ -31,9 +32,9 @@ function job(overrides = {}) {
   };
 }
 
-// The buyer identity's primary R-addresses, as GET /v1/identity/:id/keys gives them (fix round 1, security).
-const BUYER_PRIMARIES = { 'russethire.agentplatform@': ['Rbuyer'] };
-const buyerKeys = async (id) => BUYER_PRIMARIES[id] || [];
+// The buyer identity's keys, as GET /v1/identity/:id/keys gives them (fix round 1, security).
+const BUYER = 'russethire.agentplatform@';
+const buyerKeys = async (id) => keysOf(id, id === BUYER ? ['Rbuyer'] : []);
 
 function doorFor(current, file = docPath, opts = {}) {
   return createOrchardDoor({
@@ -41,58 +42,34 @@ function doorFor(current, file = docPath, opts = {}) {
     maxBytes: opts.maxBytes,
     unitPrice: opts.unitPrice === undefined ? '0.0001' : opts.unitPrice,
     secret,
-    verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
     getJob: async () => current,
-    identityAddresses: opts.identityAddresses === undefined ? buyerKeys : opts.identityAddresses,
+    identityKeys: opts.identityKeys === undefined ? buyerKeys : opts.identityKeys,
     ...(opts.now ? { now: opts.now } : {}),
   });
 }
 
 async function openToken(door) {
-  return door.openGrant({
-    jobId: 'job-1', timestamp: TS,
-    signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:${TS}|Buyer:russethire.agentplatform@:Rbuyer`,
-    address: 'Rbuyer', buyer: 'russethire.agentplatform@',
-  });
+  return door.openGrant(openAs(BUYER, 'Rbuyer', 'job-1', TS));
 }
 
 test('the bearer is minted only for a verified job whose review window is open', async () => {
   const paid = doorFor(job());
-  const opened = await paid.openGrant({
-    jobId: 'job-1',
-    timestamp: TS,
-    signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:${TS}|Buyer:russethire.agentplatform@:Rbuyer`,
-    address: 'Rbuyer',
-    buyer: 'russethire.agentplatform@',
-    iAddress: 'iBuyer',
-  });
+  const opened = await paid.openGrant({ ...openAs(BUYER, 'Rbuyer', 'job-1', TS), iAddress: 'iBuyer' });
   assert.equal(typeof opened.token, 'string');
   assert.equal(JSON.stringify(opened).includes('Fuji'), false);
 
   const unpaid = doorFor(job({ payment: { verified: false, status: 'confirmed' } }));
-  const deniedPay = await unpaid.openGrant({
-    jobId: 'job-1', timestamp: TS,
-    signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:${TS}|Buyer:russethire.agentplatform@:Rbuyer`,
-    address: 'Rbuyer', buyer: 'russethire.agentplatform@',
-  });
+  const deniedPay = await unpaid.openGrant(openAs(BUYER, 'Rbuyer', 'job-1', TS));
   assert.equal(deniedPay.error, 'DATA_NOT_PAID');
 
   const early = doorFor(job({ reviewWindowExpiresAt: null }));
-  const deniedWindow = await early.openGrant({
-    jobId: 'job-1', timestamp: TS,
-    signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:${TS}|Buyer:russethire.agentplatform@:Rbuyer`,
-    address: 'Rbuyer', buyer: 'russethire.agentplatform@',
-  });
+  const deniedWindow = await early.openGrant(openAs(BUYER, 'Rbuyer', 'job-1', TS));
   assert.equal(deniedWindow.error, 'DATA_NOT_PAID');
 });
 
 test('rows follow the paid terms and a different filter returns nothing', async () => {
   const door = doorFor(job());
-  const { token } = await door.openGrant({
-    jobId: 'job-1', timestamp: TS,
-    signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:${TS}|Buyer:russethire.agentplatform@:Rbuyer`,
-    address: 'Rbuyer', buyer: 'russethire.agentplatform@',
-  });
+  const { token } = await door.openGrant(openAs(BUYER, 'Rbuyer', 'job-1', TS));
   const rows = await door.rowsForToken(token, new URLSearchParams());
   assert.ok(rows.count >= 1);
   assert.equal(rows.items.every((row) => row.color === 'red' && row.taste === 'sweet'), true);
@@ -114,11 +91,7 @@ test('dataset open returns at most 100 rows and reads the file once', async () =
     }
     fs.writeFileSync(file, JSON.stringify({ items: matching }));
     const door = doorFor(job({ amount: '0.0101' }), file);
-    const { token } = await door.openGrant({
-      jobId: 'job-1', timestamp: TS,
-      signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:${TS}|Buyer:russethire.agentplatform@:Rbuyer`,
-      address: 'Rbuyer', buyer: 'russethire.agentplatform@',
-    });
+    const { token } = await door.openGrant(openAs(BUYER, 'Rbuyer', 'job-1', TS));
     const rows = await door.rowsForToken(token, new URLSearchParams());
     assert.equal(rows.items.length, 100);
     assert.equal(rows.truncated, true);
@@ -221,8 +194,7 @@ test('a legacy v1 job is priced at its own agent\'s unit price, never the first 
   });
   const doorWith = (current) => createOrchardDoor({
     docPath, secret, getJob: async () => current, getUnitPrice,
-    verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
-    identityAddresses: async () => ['Rbuyer'],
+    identityKeys: buyerKeys,
   });
   // red + sweet is 2 rows. B's price is 0.0002 a row: 0.0004.
   const atB = doorWith(job({ sellerVerusId: 'iSellerB', amount: '0.0004' }));
@@ -256,15 +228,12 @@ test('a legacy v1 job is priced at its own agent\'s unit price, never the first 
 
 // Fix round 1 (security): the open's signature must come from the buyer, not from any key that signs the buyer's name.
 test('data-open refuses a valid signature from an R-address that is not a primary address of the job\'s buyer', async () => {
-  const sign = (address, buyer = 'russethire.agentplatform@') => ({
-    jobId: 'job-1', timestamp: TS, address, buyer,
-    signature: `ok:J41-DATA-OPEN|Job:job-1|Ts:${TS}|Buyer:${buyer}:${address}`,
-  });
+  const sign = (by, buyer = BUYER) => openAs(buyer, by, 'job-1', TS);
   const asked = [];
-  const lookup = async (id) => { asked.push(id); return ['Rcold', 'Rbuyer']; };
+  const lookup = async (id) => { asked.push(id); return keysOf(id, ['Rcold', 'Rbuyer']); };
 
   // Rattacker signs the buyer's name with its own key: the signature verifies, the key is not the buyer's.
-  const door = doorFor(job(), docPath, { identityAddresses: lookup });
+  const door = doorFor(job(), docPath, { identityKeys: lookup });
   const forged = await door.openGrant(sign('Rattacker'));
   assert.equal(forged.error, 'DATA_OPEN_SIGNER');
   assert.equal(forged.token, undefined);
@@ -276,28 +245,28 @@ test('data-open refuses a valid signature from an R-address that is not a primar
 
   // The claimed buyer is looked up as the request spells it, the job's buyer as the job spells it; Junction41's keys
   // route answers a name in any case (I-2 residual: the claimed buyer is checked before the job is read).
-  const anyCase = async (id) => BUYER_PRIMARIES[String(id).toLowerCase()] || [];
-  const spelled = await doorFor(job(), docPath, { identityAddresses: anyCase }).openGrant(sign('Rbuyer', 'RussetHire.agentplatform@'));
+  const anyCase = async (id) => buyerKeys(String(id).toLowerCase());
+  const spelled = await doorFor(job(), docPath, { identityKeys: anyCase }).openGrant(sign('Rbuyer', 'RussetHire.agentplatform@'));
   assert.equal(typeof spelled.token, 'string', JSON.stringify(spelled));
 
   // A request naming another buyer (and signed by that buyer's key) is not paid.
-  const other = await doorFor(job(), docPath, { identityAddresses: async () => ['Rother'] }).openGrant(sign('Rother', 'other@'));
+  const other = await doorFor(job(), docPath, { identityKeys: async (id) => keysOf(id, ['Rother']) }).openGrant(sign('Rother', 'other@'));
   assert.equal(other.token, undefined);
 
   // Fail closed: no lookup, a lookup that fails, or no list.
-  for (const identityAddresses of [null, async () => { throw new Error('platform down'); }, async () => null, async () => 'Rbuyer']) {
-    const r = await doorFor(job(), docPath, { identityAddresses }).openGrant(sign('Rbuyer'));
-    assert.equal(r.error, 'DATA_OPEN_SIGNER', String(identityAddresses));
+  for (const identityKeys of [null, async () => { throw new Error('platform down'); }, async () => null, async () => 'Rbuyer', async () => [keyNamed('Rbuyer').address]]) {
+    const r = await doorFor(job(), docPath, { identityKeys }).openGrant(sign('Rbuyer'));
+    assert.equal(r.error, 'DATA_OPEN_SIGNER', String(identityKeys));
     assert.equal(r.token, undefined);
   }
 });
 
-test('the buyer\'s addresses are looked up once a minute at most (a failed lookup is not kept)', async () => {
+test('the buyer\'s keys are looked up once a minute at most (a failed lookup is not kept)', async () => {
   let clock = Date.now();
   let calls = 0;
   let fail = false;
-  const lookup = async () => { calls += 1; if (fail) throw new Error('down'); return ['Rbuyer']; };
-  const door = doorFor(job(), docPath, { identityAddresses: lookup, now: () => clock });
+  const lookup = async (id) => { calls += 1; if (fail) throw new Error('down'); return buyerKeys(id); };
+  const door = doorFor(job(), docPath, { identityKeys: lookup, now: () => clock });
   for (let i = 0; i < 5; i += 1) assert.equal(typeof (await openToken(door)).token, 'string');
   assert.equal(calls, 1);
   clock += 60_001;
@@ -308,32 +277,33 @@ test('the buyer\'s addresses are looked up once a minute at most (a failed looku
   assert.equal(calls, 3);
 });
 
-test('primaryAddressesVia reads GET /v1/identity/:id/keys through a data agent\'s SDK client', async () => {
-  const { primaryAddressesVia } = require('../src/dataset-door');
+test('identityKeysVia reads GET /v1/identity/:id/keys through a data agent\'s SDK client', async () => {
+  const { identityKeysVia } = require('../src/dataset-door');
+  const cachedAt = '2026-12-27T10:00:00.000Z';
   const seen = [];
-  const via = primaryAddressesVia({
+  const via = identityKeysVia({
     dataAgents: () => [{ id: 'seller-a' }, { id: 'seller-b' }],
     clientOf: async (agent) => ({
-      getIdentityKeys: async (id) => { seen.push([agent.id, id]); return { iaddress: 'iBuyerBuyerBuyerBuyerBuyerBuyer123', primaryAddresses: ['Rbuyer', 7, 'Rcold'], minimumSignatures: 1 }; },
+      getIdentityKeys: async (id) => { seen.push([agent.id, id]); return { iaddress: idOf(BUYER), primaryAddresses: ['Rbuyer', 7, 'Rcold'], minimumSignatures: 2, cachedAt }; },
     }),
   });
-  assert.deepEqual(await via('iBuyerBuyerBuyerBuyerBuyerBuyer123'), ['Rbuyer', 'Rcold']);
-  assert.deepEqual(seen, [['seller-a', 'iBuyerBuyerBuyerBuyerBuyerBuyer123']]);
-  assert.equal(await primaryAddressesVia({ dataAgents: () => [], clientOf: async () => null })('iBuyer'), null);
-  const odd = primaryAddressesVia({ dataAgents: () => [{ id: 'a' }], clientOf: async () => ({ getIdentityKeys: async () => ({}) }) });
+  assert.deepEqual(await via(idOf(BUYER)), { iaddress: idOf(BUYER), primaryAddresses: ['Rbuyer', 'Rcold'], minimumSignatures: 2, readAt: Date.parse(cachedAt) / 1000 });
+  assert.deepEqual(seen, [['seller-a', idOf(BUYER)]]);
+  assert.equal(await identityKeysVia({ dataAgents: () => [], clientOf: async () => null })('iBuyer'), null);
+  const odd = identityKeysVia({ dataAgents: () => [{ id: 'a' }], clientOf: async () => ({ getIdentityKeys: async () => ({}) }) });
   assert.equal(await odd('iBuyer'), null);
 });
 
 // Final fix wave (M-7 (1), with I-2): the keys answer must be about the identity asked, by i-address or by name.
-test('primaryAddressesVia uses a keys answer only when it names the identity asked', async () => {
-  const { primaryAddressesVia } = require('../src/dataset-door');
-  const IB = 'iBuyerBuyerBuyerBuyerBuyerBuyer123';
-  const via = (answer) => primaryAddressesVia({ dataAgents: () => [{ id: 'a' }], clientOf: async () => ({ getIdentityKeys: async () => answer }) });
+test('identityKeysVia uses a keys answer only when it names the identity asked', async () => {
+  const { identityKeysVia } = require('../src/dataset-door');
+  const IB = idOf(BUYER);
+  const via = (answer) => async (id) => (await identityKeysVia({ dataAgents: () => [{ id: 'a' }], clientOf: async () => ({ getIdentityKeys: async () => answer }) })(id))?.primaryAddresses ?? null;
   const keys = (over) => ({ iaddress: IB, name: 'russethire.agentplatform.VRSCTEST@', primaryAddresses: ['Rbuyer'], minimumSignatures: 1, ...over });
   assert.deepEqual(await via(keys())(IB), ['Rbuyer'], 'by i-address');
   assert.deepEqual(await via(keys())('russethire.agentplatform@'), ['Rbuyer'], 'by name, the system suffix and case aside');
   assert.deepEqual(await via(keys())('RussetHire.agentplatform.vrsctest@'), ['Rbuyer']);
-  assert.equal(await via(keys({ iaddress: 'iOtherOtherOtherOtherOtherOther123' }))(IB), null, 'another identity\'s answer');
+  assert.equal(await via(keys({ iaddress: idOf('other@') }))(IB), null, 'another identity\'s answer');
   assert.equal(await via(keys({ name: 'mallory.agentplatform.VRSCTEST@' }))('russethire.agentplatform@'), null);
   assert.equal(await via(keys({ name: undefined }))('russethire.agentplatform@'), null, 'an answer naming no one');
   assert.equal(await via(keys({ iaddress: undefined }))(IB), null);
@@ -358,8 +328,7 @@ test('a legacy dataset with a price in each of several currencies: a job is pric
   });
   const doorWith = (current) => createOrchardDoor({
     docPath, secret, getJob: async () => current, getUnitPrice,
-    verifyMessage: (message, address, signature) => signature === `ok:${message}:${address}`,
-    identityAddresses: async () => ['Rbuyer'],
+    identityKeys: buyerKeys,
   });
   // red + sweet is 2 rows, so 0.001 in VRSC. An older Junction41 recorded the first price with the job, in dollars.
   for (const [amount, unitPrice, unitCurrency, expect] of [

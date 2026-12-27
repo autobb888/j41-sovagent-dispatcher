@@ -22,6 +22,7 @@ const DIR = process.env.J41_RIG_DIR || '/dev/shm/j41-rig';
 process.env.HOME = path.join(DIR, 'h');
 fs.mkdirSync(process.env.HOME, { recursive: true });
 const { createBetween } = require('./between');
+const { createNames } = require('./names');
 const { createNode } = require('./node');
 
 process.env.J41_ALLOW_INSECURE = '1'; // http to loopback, for the SDK in this process too
@@ -156,8 +157,9 @@ function usage(pid) {
 /**
  * @param {{name: string, contracts?: string, env?: object, blockMs?: number, backend?: string}} o `contracts`: J41_CONTRACT_MODES for Junction41.
  *   `backend`: another built Junction41 to begin with. `rig.j41.folder` is the one that the next start takes.
+ *   `hasNames`: sellers have https://<name>.rig.test, as behind a tunnel, and `rig.names` can give such a name to anything (names.js).
  */
-async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port, node: given = null, isBetween = false, backend = BACKEND } = {}) {
+async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000, port, node: given = null, isBetween = false, hasNames = false, backend = BACKEND } = {}) {
   if (!canRun()) throw new Error(`no built Junction41 at ${BACKEND}: see test/whole/README.md`);
   const id = `${name}_${process.pid}`.replace(/[^a-z0-9_]/gi, '').toLowerCase();
   const home = path.join(DIR, id);
@@ -173,11 +175,12 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const node = given ?? await createNode({ now });
   node.everyBlock(blockMs);
   const db = await createDatabase(`${TEMPLATE}_${id}`, backend);
-  const ports = await freePorts(28);
-  const doors = { 8080: ports.shift(), 3000: ports.shift() };
+  const ports = await freePorts(29);
+  const doors = { 8080: ports.shift(), 3000: ports.shift(), 443: ports.shift() };
+  const names = hasNames ? await createNames({ port: doors[443], dir: home }) : null;
   const fee = node.addIdentity('platformfees', { root: true });
   const running = new Set();
-  const base = { J41_ALLOW_INSECURE: '1', PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: path.join(home, 'tmp'), TZ: 'UTC', J41_RIG_CLOCK: clockFile, NODE_OPTIONS: `--require ${JSON.stringify(PRELOAD)}` };
+  const base = { J41_ALLOW_INSECURE: '1', PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: path.join(home, 'tmp'), TZ: 'UTC', J41_RIG_CLOCK: clockFile, NODE_OPTIONS: `--require ${JSON.stringify(PRELOAD)}`, ...(names && { NODE_EXTRA_CA_CERTS: names.cert }) };
 
   // ── Junction41 ──
   const j41 = { port: port || ports.shift(), proc: null, folder: backend };
@@ -237,6 +240,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     write(path.join(itsHome, '.j41', 'dispatcher-security-initialized'), 'rig');
     write(path.join(dir, 'config.json'), { runtime });
     const [healthPort, controlPort, egressPort] = ports.splice(0, 3);
+    if (door) names?.lead(who, doors[door]);
     // It starts its workers with `node` from PATH and few variables: this one gives them the clock and the guard too.
     fs.mkdirSync(path.join(itsHome, 'bin'));
     write(path.join(itsHome, 'bin', 'node'), `#!/bin/sh\nexport J41_ALLOW_INSECURE=1 J41_RIG_CLOCK='${clockFile}' NODE_OPTIONS='${base.NODE_OPTIONS}'\nexec '${process.execPath}' "$@"\n`);
@@ -244,7 +248,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     for (const f of ['node', 'j41-dispatcher']) fs.chmodSync(path.join(itsHome, 'bin', f), 0o755);
     const env = { ...base, PATH: `${path.join(itsHome, 'bin')}:${base.PATH}`, HOME: itsHome, J41_EGRESS_PROXY_PORT: String(egressPort), TMPDIR: itsHome, J41_RIG_DISPATCHER: '1', J41_RIG_DOORS: JSON.stringify(doors), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: contracts, ...own };
     const c = {
-      who, home: itsHome, dir, agentDir, code, door, website: door && `http://${who}.rig.test:${door}`, proc: null, healthPort, controlPort, identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif,
+      who, home: itsHome, dir, agentDir, code, door, website: door && (names ? names.of(who) : `http://${who}.rig.test:${door}`), proc: null, healthPort, controlPort, identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif,
       said: () => (c.proc ? c.proc.said() : ''),
       read: (name) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } },
       agentConfig: (value) => write(path.join(agentDir, 'agent-config.json'), value),
@@ -342,7 +346,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
   const onStop = () => { console.log(`stopped; kept: ${home}, ${dataDir}, ${db.url.replace(/.*\//, '')}`); endLeftovers(); process.exit(1); };
   for (const s of STOPS) process.once(s, onStop);
   const rig = {
-    name, home, node, j41, between, sql: db.sql, databaseUrl: db.url, fee, now, until, usage, doors, dataDir, createComputer,
+    name, home, node, j41, between, names, sql: db.sql, databaseUrl: db.url, fee, now, until, usage, doors, dataDir, createComputer,
     /** All clocks go on by `ms`, and the chain makes its blocks for that time. The programs' timers don't know of it. */
     async passTime(ms) {
       ahead += ms;
@@ -359,6 +363,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
       for (const p of running) await p.stop('SIGKILL');
       endLeftovers();
       between?.close();
+      names?.close();
       await node.close();
       if (process.env.J41_RIG_ROUTES) fs.appendFileSync(process.env.J41_RIG_ROUTES, askedRoutes(fs.readFileSync(path.join(home, 'j41.log'), 'utf8')).map((r) => `${name} ${r}\n`).join(''));
       if (process.env.J41_RIG_KEEP === '1') { console.log(`kept: ${home}, ${dataDir}, ${db.url.replace(/.*\//, '')}`); return; }

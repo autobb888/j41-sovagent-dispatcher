@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { checkAcceptParts, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const texts = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { contentNow } = require('./offer-chain');
+const work = require('./promised-work');
 
 const BODIES = {
   accept: ['v', 'text', 'signature', 'swrap', 'sellerSigKey', 'confirm'], deliver: ['v', 'text', 'signature'], 'dispute/respond': ['action', 'refundPercent', 'reworkCost', 'timestamp', 'signature', 'text'],
@@ -80,7 +81,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
       if (!job.paid) throw new No(402, 'PAYMENT_REQUIRED');
       if (job.reworkInvoice?.status === 'pending') throw new No(402, 'REWORK_UNPAID');
       await isBy(who, b.text, b.signature);
-      Object.assign(job, { delivery: { text: b.text, signature: b.signature }, status: 'delivered', deliveries: (job.deliveries ?? 0) + 1 });
+      Object.assign(job, { delivery: { text: b.text, signature: b.signature }, status: 'delivered', deliveries: (job.deliveries ?? 0) + 1, deliveredAt: iso() });
     },
     async 'reject-delivery'(job, who) {
       only(who, job.buyer);
@@ -118,6 +119,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
       const text = line ? b.text : `J41-REWORK-ACCEPT|Job:${job.ref}|Ts:${b.timestamp}`;
       if (!line) await isBy(who, text, b.signature);
       job.status = 'rework';
+      work.promised(job, now());
       if (job.reworkCost > 0) {
         const row = { id: crypto.randomUUID(), jobId: job.id, requester: job.seller, amount: String(job.reworkCost), reason: null, status: 'approved', estimatedTokens: null, grantedTokens: null, kind: 'rework', createdAt: iso() };
         job.extensions.push(row);
@@ -134,6 +136,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
     async 'dispute/withdraw'(job, who, b) {
       if (who !== job.buyer) throw new No(403, 'NOT_BUYER');
       if (job.status !== 'disputed') throw new No(400, 'NOT_DISPUTED');
+      if (job.dispute.by === job.seller && ['pending', 'rework'].includes(job.dispute.action)) throw new No(409, 'SELLERS_COMPLAINT', undefined, work.TELL.SELLERS_COMPLAINT);
       if (job.dispute.action !== 'pending') throw new No(400, 'DISPUTE_ANSWERED');
       const text = `J41-DISPUTE-WITHDRAW|Job:${job.ref}|Ts:${b.timestamp}`;
       await isBy(who, text, b.signature);
@@ -182,7 +185,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
       const [, owner] = /^\/v1\/keys\/bindings\/(i\w+)$/.exec(path) ?? [];
       if (owner) { if (!bindings.has(owner)) throw new No(404, 'NOT_FOUND'); return [200, { data: bindings.get(owner) }]; }
       if (!job) return null;
-      if (method === 'GET' && rest === '/dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); return [200, { dispute: { ...job.dispute, raised_by: job.dispute.by, reason: null }, shown: shownOf(job, who) }]; }
+      if (method === 'GET' && rest === '/dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); return [200, { dispute: { ...job.dispute, raised_by: job.dispute.by, reason: null }, deadline_at: job.dispute.deadline_at ?? null, deadline_owner: job.dispute.deadline_owner ?? null, shown: shownOf(job, who) }]; }
       if (method === 'GET' && rest === '/extensions') return [200, { data: job.extensions }];
       if (method === 'GET' && rest === '/extension-invoice') return [200, { data: { minutes: minutesOf(query.get('amount')) } }];
       if (method === 'GET' && rest === '/budget-requests') return [200, { data: job.budgets.filter((r) => r.status === 'pending') }];

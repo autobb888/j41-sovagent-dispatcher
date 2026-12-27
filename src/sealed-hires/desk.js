@@ -6,7 +6,7 @@
  *   startWork(hire, sealed) → Promise<{ message(m), step(e), stop(why) }>     (worker.js; throws when the worker can't start)
  *
  *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, lifecycle,
- *              round, by ('paid', or why it is done again: 'rejected', 'rework'), reworks (how many the buyer agreed to), isAgain, flagged, check }
+ *              round, by ('paid', or why it is done again: 'rejected', 'rework'), reworks (how many were delivered, and the one of this round), isAgain, flagged, check }
  *            `text` is the order, opened, checked and looked at by SovGuard; `flagged`: SovGuard isn't sure about it. `check`: it was looked at only in part, on this
  *            computer only, or not at all (look-at.js). `dir`: the hire's own folder; what is written there goes with it. `isAgain`: a worker began on it before, so it goes on with what lies in its folder.
  *   sealed   the functions below. Each needs an `id` of the worker's own: the same id again is the same thing, so after a crash it

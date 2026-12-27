@@ -42,14 +42,14 @@ function asTheNodeShows(map) {
 
 async function junction41({ form = 'before' } = {}) {
   const names = {};
-  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered(form) };
+  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered(form), more: {} };
   const routes = {
     'POST /v1/onboard': (body) => {
       if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't' }];
       if (j41.refuse) return [409, { error: j41.refuse }];
       if (names[body.name]) return [409, error('NAME_TAKEN', 'This name is already registered on the Verus blockchain')];
       j41.signed += 1;
-      j41.address = body.address;
+      Object.assign(j41, { address: body.address, kind: body.kind });
       return [200, { status: 'pending', onboardId: 'o-1' }];
     },
     'GET /v1/onboard/status/o-1': () => { j41.asked += 1; return [200, { status: j41.status, identity: 'newbie.agentplatform@', iAddress: I }]; },
@@ -80,8 +80,9 @@ async function junction41({ form = 'before' } = {}) {
       const send = (status, data, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(data)); };
       const login = loginAnswer(req);
       if (login) return send(200, { data: login });
-      const route = routes[`${req.method} ${req.url.split('?')[0]}`];
-      if (route) return send(...route(raw ? JSON.parse(raw) : {}));
+      const at = `${req.method} ${req.url.split('?')[0]}`;
+      const route = j41.more[at] ?? routes[at];
+      if (route) return Promise.resolve(route(raw ? JSON.parse(raw) : {}, req)).then((is) => send(...is));
       const m = /^\/v1\/identity\/([^/]+)\/keys$/.exec(req.url);
       if (!m) return send(404, error('NOT_FOUND', `the test has no ${req.method} ${req.url}`));
       const id = names[decodeURIComponent(m[1]).split('.')[0]];
@@ -104,16 +105,16 @@ const until = async (what, ms = 20_000) => {
 };
 
 /**
- * `start(...args)` runs the command; its waits of ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before').
- * `answer(question)`: somebody sits at a terminal and types that.
+ * `start(...args)` runs the command; its waits of three and ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before').
+ * `answer(question)`: somebody sits at a terminal and types that. `j41.more`: routes of the test's own, as `routes` has them. `env`: more of the environment.
  */
-async function onboardingRig(t, { isQuick = false, form, answer } = {}) {
+async function onboardingRig(t, { isQuick = false, form, answer, env: more } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-'));
   fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
   const quick = path.join(home, 'quick.js');
   const terminal = path.join(home, 'terminal.js');
   fs.writeFileSync(terminal, 'process.stdin.isTTY = true;');
-  fs.writeFileSync(quick, 'const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 10_000 ? 20 : ms, ...a);');
+  fs.writeFileSync(quick, 'const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 10_000 || ms === 3_000 ? 20 : ms, ...a);');
   const j41 = await junction41({ form });
   const runs = [];
   t.after(async () => {
@@ -121,18 +122,18 @@ async function onboardingRig(t, { isQuick = false, form, answer } = {}) {
     j41.close();
     fs.rmSync(home, { recursive: true, force: true });
   });
-  const facts = () => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1', 'keys.json'), 'utf8'));
+  const facts = (id = 'agent-1') => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'agents', id, 'keys.json'), 'utf8'));
   const start = (...args) => {
-    const env = { ...process.env, HOME: home, J41_API_URL: j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1' };
+    const env = { ...process.env, HOME: home, J41_API_URL: j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1', ...more?.(j41) };
     delete env.NODE_ENV;
     const child = spawn(process.execPath, [...(isQuick ? ['-r', quick] : []), ...(answer ? ['-r', terminal] : []), CLI, ...args], { env, stdio: [answer ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     const run = { out: '', child, code: undefined, answered: 0 };
     child.stdout.on('data', (d) => {
       run.out += d;
-      if (!answer || !/[:?)] $/.test(run.out.slice(run.answered))) return;
+      if (!answer || !/[:?).] $/.test(run.out.slice(run.answered))) return;
       const question = run.out.slice(run.answered).split('\n').at(-1);
       run.answered = run.out.length;
-      child.stdin.write(`${answer(question)}\n`);
+      Promise.resolve(answer(question)).then((typed) => { child.stdin.write(`${typed}\n`); });
     });
     child.stderr.on('data', (d) => { run.out += d; });
     run.done = new Promise((r) => { child.on('close', (code) => { run.code = code; r(code); }); });

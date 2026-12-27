@@ -66,7 +66,7 @@ const ORDER_NO = Object.fromEntries([
   refusal(503, 'SELLER_NOT_READY', 'The sovagent can\'t answer just now. Nothing more has to be paid until it can.'),
   refusal(403, 'WRONG_SECRET', 'This isn\'t the secret of this order.'),
   refusal(409, 'PACK_PAUSED', 'A payment for this pack can\'t be seen any more. The pack goes on by itself once the payment is there again.'),
-  refusal(409, 'PACK_OVER', 'This pack is used up, or its days are over.'),
+  refusal(409, 'PACK_OVER', 'This pack is over: it is used up, its days are over, or the seller has ended it.'),
   PACKS_OFF,
 ].map((no) => [no.body.error.code, no]));
 /** Requests about orders that came to nothing: so many for one network address in ten minutes. Each may have cost a question to Junction41. */
@@ -336,7 +336,7 @@ function createSiteDoor({
   function state({ req, site, address }) {
     const visitor = String(req.headers['x-j41-visitor'] ?? '');
     const carriedBy = req.headers['cf-ray'] || req.headers['cf-connecting-ip'] ? 'Cloudflare' : null; // it opens the line and closes it again, so it can read along
-    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: site.packs.length > 0, ...(site.packs.length || site.isOver ? { frame: site.embed } : {}), carriedBy } };
+    return { status: 200, body: { sovagent: site.sovagent, listing: site.listing, free: freeOf(site, VISITOR.test(visitor) ? visitor : '', address), packs: site.packs, packsOn: site.packs.length > 0, frame: site.embed, carriedBy } };
   }
 
   function chat({ res, site }) {

@@ -176,7 +176,7 @@ test('the seller has other keys than when they signed, or has revoked their iden
   }
   const revoked = await changed([undefined, { flags: 0x8000, primaryaddresses: [] }]);
   const keptKeys = await changed();
-  keptKeys.world.identities.get(keptKeys.world.agent.iAddress).flags = 0x8000;
+  keptKeys.world.identities.add(keptKeys.world.agent, { flags: 0x8000 }, 950); // revoking is an update of its own, and leaves the keys as they were
   for (const { world, id } of [revoked, keptKeys]) {
     const { result } = await pay(world, id);
     assert.deepEqual([result.ok, result.code], [false, 'PAY_SELLER_CHANGED'], result.message);

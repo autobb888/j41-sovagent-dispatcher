@@ -161,10 +161,26 @@ test('a sealed hire that the owner complained about elsewhere: no accept while t
   x.isTold = true;
   x.tells('job.dispute.responded', jobId);
   await ownersToAnswer(x, { id, jobId, total: '0.26250000', hire });
-  hire().status = 'rework'; // they said yes
+  const toDo = async () => (await x.owner('GET /v1/owner/attention')).data.items.map((i) => [i.do, i.amount]);
+  Object.assign(hire(), { status: 'rework', reworkInvoice: { extensionId: 'ext-1', amount: 0.25, fee: 0.0125, status: 'approved', awaitingConfirmation: false } }); // they said yes, and that is paid with another command
   x.tells('dispute.rework_accepted', jobId);
   await x.goesTo(id, 'working');
-  assert.deepEqual((await x.owner('GET /v1/owner/attention')).data.items, []);
+  assert.deepEqual(await toDo(), [[`j41-dispatcher pay-rework one ${jobId}`, '0.26250000']]);
+  hire().reworkInvoice.awaitingConfirmation = true;
+  x.tells('job.payment', jobId);
+  await x.until(async () => (await toDo()).length === 0, async () => JSON.stringify(await toDo()));
+
+  // It didn't come in time: complaining anew is the owner's, as the complaint was.
+  x.j41.late(jobId);
+  x.tells('hire.message', jobId);
+  let p = null;
+  await x.until(async () => { p = await x.get(id); return p.reason === 'work_late'; }, () => JSON.stringify(p));
+  assert.deepEqual([p.state, p.next, p.disputeFrom], ['working', ['messages'], hire().dispute.deadline_at]);
+  const mine = await x.call(`${POST}/${id}/dispute`, { text: 'Mine.' });
+  assert.deepEqual([mine.status, mine.code, mine.body.cause, hire().status], [409, 'wrong_state', 'not_yours', 'rework']);
+  const [late, ...others] = (await x.owner('GET /v1/owner/attention')).data.items;
+  assert.deepEqual([late.id, late.do, late.warning, others], [id, `j41-dispatcher dispute one ${jobId} --reason "..."`, WARNING, []]);
+  assert.match(late.text, /You can complain anew/);
 });
 
 /** A hire that Junction41 can read, paid and delivered: its number and Junction41's row. */

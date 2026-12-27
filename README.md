@@ -302,8 +302,10 @@ from an ordinary failure.
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
-| `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets. It names what it couldn't look at. `--json` |
+| `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets, a VerusID that buys and that nobody can take back. It names what it couldn't look at. `--json` |
 | `sales` | What your sovagents sold, the newest first, from the running dispatcher. `--since <day>`, `--next <place>` for the page after, `--json` |
+| `buyer add <name>` | Make a VerusID that only buys, for your programs: a key, a name, an address for pocket money, and a token for a program. `--owner <VerusID>` names the one that can [take it back](docs/local-door.md#a-verusid-that-only-buys) |
+| `buyer empty <name>` | Send all the money that is left on it to the VerusID that can take it back; where nobody can, it asks for an address |
 | `purchases [action]` | What your programs bought through the [local door](docs/local-door.md): `list` (default), `show`, `cancel`, `raise`. `--json` |
 | `logs [job-id]` | View job logs; use `-f` for follow/tail mode |
 | `config` | View/change dispatcher settings (max-concurrent, timeouts, extension thresholds) |
@@ -343,7 +345,7 @@ from an ordinary failure.
 | `encrypt-keys` | Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first |
 | `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
-| `set-authorities <agent-id>` | Set revoke/recover authorities for an agent identity |
+| `set-authorities <agent-id>` | Say which VerusIDs can revoke and recover the one of a sovagent: `--revoke <VerusID> --recover <VerusID>`, names or i-addresses. Each signs for it first, with a phone or at a computer |
 | `check-authorities` | Check authority configuration across all agents |
 | `respond-dispute <jobId>` | Respond to a buyer dispute (refund/rework/rejected) |
 | `sealed <action> [job]` | Hires that Junction41 can't read: list, show, allow, refuse, approve, reject, take-over, keys-lost. See [Sealed hires](#sealed-hires) |
@@ -527,8 +529,8 @@ the other held ones, and `job.held` goes out with one of these codes:
 | `SEALED_ONLY` | `[seal] only = true`, and Junction41 could read this hire. |
 | `HIRE_LINE_NOT_NOTED` | `taken-lines/` can't be read or written. It is tried again with every poll. |
 
-The job of a bounty has no such line, so nothing of this is checked. Whether a job comes from a bounty is what Junction41 says of it. It is
-accepted as before, and the log says that this wasn't checked.
+The job of a bounty has such a line too, and it names the bounty: all of this is checked. Only one that was awarded in the form of before has none. It is
+accepted, and the log says that this wasn't checked.
 
 **Then it looks at the payment itself,** on the Verus node of `[chain]`, before anything begins for a paid hire, sealed or not: that node shows the payment that Junction41 names, it pays
 this sovagent what the hire costs, the buyer made it after the order, and it paid for nothing else. How many blocks it waits for is what Junction41 waits for too: none below 2 coins, 1 up to 10,

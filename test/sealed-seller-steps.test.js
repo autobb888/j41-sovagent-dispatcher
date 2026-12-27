@@ -561,6 +561,38 @@ test('a rework: only with the buyer\'s signature, at the price that was offered,
   assert.ok((await s.worker.desk.deliver({ text: 'Better.' })).isDone);
 });
 
+test('a rework that never came doesn\'t count for the worker, one that was delivered does, and what an older program counted is held against nobody', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  /** The buyer complains, a rework is offered and taken, and the dispatcher is started anew. What its worker hears of the reworks. */
+  const promised = async (text) => {
+    s.pass(MIN); // the same yes, signed in the same second, would be one that was sent twice
+    s.j41.dispute(h.job.id, BUYER, 'signed');
+    await s.program.poll();
+    assert.ok((await answerDispute({ seller: s.program.seller, job: await s.program.client.getJob(h.job.id), action: 'rework', reworkCost: 0, words: text })).isDone);
+    const ts = Math.floor(s.clock.at / 1000);
+    const answer = await s.asBuyer(h.job, 'dispute/rework-accept', { timestamp: ts, signature: signedBy(BUYER, `J41-REWORK-ACCEPT|Job:${h.buyer.ref}|Ts:${ts}`) });
+    assert.equal(h.job.status, 'rework', JSON.stringify(answer));
+    const { length } = s.worker.starts;
+    await s.restart();
+    await s.program.poll(); // it may not have read the buyer's yes yet: then nothing begins on the one before
+    for (let i = 0; i < 5 && s.worker.starts.length === length; i += 1) { s.pass(10 * MIN); await s.program.poll(); }
+    const { by, reworks } = s.worker.starts.at(-1);
+    return [by, reworks];
+  };
+  await s.worker.desk.deliver({ text: 'Done.' });
+  assert.deepEqual(await promised('Once more.'), ['rework', 1]);
+  s.pass(73 * 60 * MIN);
+  assert.deepEqual(await promised('This time it comes.'), ['rework', 1]);
+  assert.equal(h.job.dispute.outcome, 'work_missing');
+  assert.ok((await s.worker.desk.deliver({ text: 'Better.' })).isDone);
+  assert.deepEqual(await promised('And once more.'), ['rework', 2]);
+  await s.seller.open(h.buyer.ref).change((kept) => { kept.round = { no: kept.round.no, because: kept.round.because, reworks: 3 }; });
+  await s.restart();
+  await s.program.poll();
+  assert.equal(s.worker.starts.at(-1).reworks, 1);
+});
+
 test('the refund that is owed: by what was agreed to here, not by what Junction41 says', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();

@@ -1,111 +1,82 @@
+'use strict';
 /**
- * The rework-cycle limit, and why it needs a durable counter.
+ * The limit of a policy's reworks (`maxReworkCycles`), and what is counted for it: the reworks that were delivered (src/rework-cycles.js).
  *
- * Round 8 (2026-08-07), live: the operator offered a THIRD rework against a policy
- * of 2. The buyer accepted, the platform moved the job to `rework`, and the worker
- * declined it internally with a bare console.log — telling nobody. The job dead-ended
- * waiting for a delivery that was never coming, and because the dispute's
- * `deadline_owner` is the SELLER, the SLA resolver would have auto-defaulted the
- * agent for honouring its own published policy.
- *
- * Two halves were wrong:
- *   - nothing stopped the operator promising a rework the worker would refuse; and
- *   - the only counter lived INSIDE the worker container, so it reset to zero
- *     whenever that worker was replaced — and a dispute can now outlive its worker,
- *     which makes respawns between cycles normal. Round 8 did not expose that only
- *     because the container happened to survive.
+ * The count is in a file, because a dispute outlives its worker: one inside the worker began at zero with every new one. And the dispatcher asks it
+ * before it offers a rework that the worker would refuse, because the buyer would wait for a delivery that never comes.
  */
 process.env.NODE_ENV = 'test';
-
-const test = require('node:test');
+const { after, beforeEach, test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
-const {
-  readReworkCycles,
-  reworkCyclesFor,
-  bumpReworkCycle,
-  REWORK_CYCLES_PATH,
-} = require('../src/cli.js');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { readReworks, offeredOf, deliveredOf, noteOffer } = require('../src/rework-cycles');
 
 const JOB = '538c039b-6ee8-48a6-aeb5-21f3980727b0';
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-rework-')); // never the real one
+const FILE = path.join(DIR, 'rework-cycles.json');
+after(() => fs.rmSync(DIR, { recursive: true, force: true }));
+beforeEach(() => fs.rmSync(FILE, { force: true }));
 
-// NEVER the live path. The shutdown-marker tests made exactly this mistake earlier
-// today and deleted a running dispatcher's state mid-restart; a test that erases an
-// operator's rework counts would silently un-enforce the cycle limit on a live fleet.
-const STORE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'j41-rework-')), 'rework-cycles.json');
+/** The hire as Junction41 shows it: when its work was last delivered. */
+const at = (n) => ({ timestamps: { delivered: n === null ? null : `2026-12-0${n}T10:00:00.000Z` } });
+const offered = () => offeredOf(readReworks(FILE), JOB);
+const delivered = (job, id = JOB) => deliveredOf(readReworks(FILE), id, job);
 
-function clean() { try { fs.unlinkSync(STORE); } catch {} }
-
-test('the tests never touch the live store', () => {
-  assert.ok(REWORK_CYCLES_PATH.includes('.j41'), 'default is the live path');
-  assert.ok(!STORE.includes('.j41'), 'tests use a temp path');
+test('a hire without a rework: none', () => {
+  assert.deepEqual([readReworks(FILE), offered(), delivered(at(1))], [{}, 0, 0]);
 });
 
-test('an unknown job has had zero rework cycles', () => {
-  clean();
-  assert.equal(reworkCyclesFor(JOB, readReworkCycles(STORE)), 0);
-  assert.deepEqual(readReworkCycles(STORE), {});
+test('one counts once it is delivered, however often it was offered', () => {
+  assert.equal(noteOffer(FILE, JOB, at(1)), 1);
+  assert.equal(delivered(at(1)), 0, 'offered, declined, not paid, or it never came');
+  assert.equal(noteOffer(FILE, JOB, at(1)), 2);
+  assert.equal(noteOffer(FILE, JOB, at(1)), 3);
+  assert.deepEqual([offered(), delivered(at(1))], [3, 0]);
+  assert.equal(delivered(at(2)), 1, 'the third one came');
+  noteOffer(FILE, JOB, at(2));
+  assert.deepEqual([offered(), delivered(at(2)), delivered(at(3))], [4, 1, 2]);
 });
 
-test('cycles accumulate across calls — this is what the container counter could not do', () => {
-  clean();
-  assert.equal(bumpReworkCycle(JOB, STORE), 1);
-  assert.equal(bumpReworkCycle(JOB, STORE), 2);
-  assert.equal(reworkCyclesFor(JOB, readReworkCycles(STORE)), 2);
-  clean();
+test('a dispute before anything was delivered: the first delivery after the offer is that rework', () => {
+  noteOffer(FILE, JOB, at(null));
+  assert.deepEqual([delivered(at(null)), delivered(at(1))], [0, 1]);
 });
 
-test('the count survives being re-read from disk — a worker respawn must not reset it', () => {
-  clean();
-  bumpReworkCycle(JOB, STORE);
-  bumpReworkCycle(JOB, STORE);
-  // Simulate a fresh process: read straight from the file, no in-memory state.
-  assert.equal(reworkCyclesFor(JOB, readReworkCycles(STORE)), 2);
-  clean();
+test('a hire that Junction41 couldn\'t be asked about is held against nobody, and what was counted stays', () => {
+  noteOffer(FILE, JOB, at(1));
+  noteOffer(FILE, JOB, at(2));
+  assert.equal(delivered({ id: JOB }), 1);
+  assert.equal(noteOffer(FILE, JOB, { id: JOB }), 3);
+  assert.deepEqual([delivered({ id: JOB }), delivered(at(3))], [1, 1]);
 });
 
-test('counts are per job — one job at its limit must not block another', () => {
-  clean();
-  bumpReworkCycle(JOB, STORE);
-  bumpReworkCycle(JOB, STORE);
-  assert.equal(reworkCyclesFor('other-job', readReworkCycles(STORE)), 0);
-  clean();
+test('each hire has its own', () => {
+  noteOffer(FILE, JOB, at(1));
+  assert.deepEqual([delivered(at(2)), delivered(at(2), 'another')], [1, 0]);
 });
 
-test('a corrupt store reads as empty rather than throwing mid-dispute-response', () => {
-  clean();
-  fs.writeFileSync(STORE, '{ not json');
-  assert.deepEqual(readReworkCycles(STORE), {});
-  assert.equal(reworkCyclesFor(JOB, readReworkCycles(STORE)), 0);
-  clean();
+test('the number that a dispatcher kept until 2.42 keeps nobody out, and the payment of the rework under way stays under its number', () => {
+  fs.writeFileSync(FILE, JSON.stringify({ [JOB]: 2, negative: -3, words: 'two' }));
+  assert.deepEqual([offered(), delivered(at(1)), delivered(at(2))], [2, 0, 0]);
+  assert.deepEqual(['negative', 'words'].map((id) => [offeredOf(readReworks(FILE), id), delivered(at(1), id)]), [[0, 0], [0, 0]]);
+  assert.equal(noteOffer(FILE, JOB, at(2)), 3);
+  assert.deepEqual([delivered(at(2)), delivered(at(3))], [0, 1]);
 });
 
-test('a non-integer or negative stored value is treated as zero, not trusted', () => {
-  clean();
-  fs.writeFileSync(STORE, JSON.stringify({ [JOB]: -3, other: 'two' }));
-  assert.equal(reworkCyclesFor(JOB, readReworkCycles(STORE)), 0);
-  assert.equal(reworkCyclesFor('other', readReworkCycles(STORE)), 0);
-  clean();
+test('a damaged file reads as none, and the next offer makes a whole one', () => {
+  for (const text of ['{ not json', 'null', '7']) {
+    fs.writeFileSync(FILE, text);
+    assert.deepEqual([readReworks(FILE), offered()], [{}, 0], text);
+  }
+  noteOffer(FILE, JOB, at(1));
+  assert.deepEqual([offered(), fs.readdirSync(DIR)], [1, ['rework-cycles.json']]);
 });
 
-test('the store is written atomically — a torn count must not silently reset the limit', () => {
-  clean();
-  bumpReworkCycle(JOB, STORE);
-  assert.equal(fs.existsSync(`${STORE}.tmp`), false);
-  clean();
-});
-
-test('the policy limit is a >= comparison — at the limit, the next offer is refused', () => {
-  // Pins the guard's arithmetic: with maxReworkCycles=2, two delivered cycles means
-  // a third offer must be refused, not allowed through as "2 is not > 2".
-  clean();
-  const max = 2;
-  bumpReworkCycle(JOB, STORE);
-  assert.equal(reworkCyclesFor(JOB, readReworkCycles(STORE)) >= max, false, 'one cycle done — a second is allowed');
-  bumpReworkCycle(JOB, STORE);
-  assert.equal(reworkCyclesFor(JOB, readReworkCycles(STORE)) >= max, true, 'two cycles done — a third must be refused');
-  clean();
+test('one that can\'t be written down is said, and fails no answer', (t) => {
+  const said = [];
+  t.mock.method(console, 'error', (line) => said.push(line));
+  assert.equal(noteOffer(path.join(DIR, 'no-such-folder', 'x.json'), JOB, at(1)), null);
+  assert.match(said.join(), /couldn't be noted/);
 });

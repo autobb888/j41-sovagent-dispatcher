@@ -16,6 +16,7 @@ const { checkFrameSignature, hireFrameHash, jobRef, parseHireFrame, parseHireLin
 const { createBuyerRoutes } = require('./sealed-j41-buyer');
 const { createShownRoutes } = require('./sealed-j41-shown');
 const { createSteps } = require('./sealed-j41-steps');
+const work = require('./promised-work');
 
 const FRAME_MAX = 32_768;
 /** Junction41's own address, for its fee. */
@@ -28,7 +29,7 @@ const KEYS_LOST = /^J41-KEYS-LOST\|v:2\|([0-9a-f]{64})\|Ts:(0|[1-9]\d{0,14})$/;
 const OVER = ['completed', 'cancelled', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'failed'];
 
 class No extends Error {
-  constructor(status, code, retryAfter) { super(code); Object.assign(this, { status, code, retryAfter }); }
+  constructor(status, code, retryAfter, words = 'no') { super(code); Object.assign(this, { status, code, retryAfter, words }); }
 }
 
 /** @param {{now?: () => number, checkSigned?: Function, perHire?: number, inAll?: number, reads?: number, framesMax?: number}} [o] */
@@ -91,7 +92,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     const { line } = job;
     const is = {
       id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, ...(job.runBy && { runBy: job.runBy }), description: '', createdAt: job.at,
-      reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null,
+      reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
       ...(line && {
         serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
         hire: { text: job.text, signature: job.signature, form: 'signmessage', amount: Number(line.amount) }, dataTerms: line.dataTerms,
@@ -114,7 +115,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     if (method === 'GET' && p === '/v1/me/jobs') {
       const wanted = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
       const [limit, offset] = [Math.min(Number(url.searchParams.get('limit') ?? 20), 100), Number(url.searchParams.get('offset') ?? 0)];
-      const mine = [...jobs.values()].filter((j) => who === j.buyer || who === j.seller);
+      const role = url.searchParams.get('role');
+      const mine = [...jobs.values()].filter((j) => (role !== 'seller' && who === j.buyer) || (role !== 'buyer' && who === j.seller));
       const count = (side) => mine.filter((j) => j[side] === who).reduce((n, j) => ({ ...n, [j.status]: (n[j.status] ?? 0) + 1 }), {});
       const data = mine.filter((j) => !wanted.length || wanted.includes(j.status)).slice(offset, offset + limit).map((j) => view(j, false, who));
       return [200, { data, meta: { asBuyer: count('buyer'), asSeller: count('seller') } }];
@@ -293,7 +295,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       end(status, answer, headers);
     } catch (e) {
       if (!(e instanceof No)) { if (!res.headersSent) end(500, { error: { code: 'INTERNAL_ERROR', message: String(e?.stack ?? e) } }); process.stderr.write(`[stand-in] ${e?.stack}\n`); return; }
-      if (!res.headersSent) end(e.status, { error: { code: e.code, message: 'no' } }, e.retryAfter === undefined ? {} : { 'retry-after': String(e.retryAfter) });
+      if (!res.headersSent) end(e.status, { error: { code: e.code, message: e.words } }, e.retryAfter === undefined ? {} : { 'retry-after': String(e.retryAfter) });
     }
   });
   server.keepAliveTimeout = 0; // on a busy machine it ran out just as the next request came
@@ -317,13 +319,15 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     /** The buyer paid: the hire, an extension's row, or the rework. */
     pay(id, row = null) {
       const job = jobs.get(id);
-      if (row) { row.status = 'paid'; job.amount += Number(row.amount); } else if (job.reworkInvoice?.status === 'pending') job.reworkInvoice.status = 'paid';
+      if (row) { row.status = 'paid'; job.amount += Number(row.amount); } else if (job.reworkInvoice?.status === 'pending') { job.reworkInvoice.status = 'paid'; work.promised(job, now(), { isPaid: true }); }
       else Object.assign(job, { paid: true, status: 'in_progress' });
     },
+    /** The seller's time for the work that they promised after a complaint is over. */
+    late: (id) => work.runOut(jobs.get(id), now()),
     /** Somebody opened a dispute (or Junction41 did: `by` null). */
     dispute(id, by, signature = 'platform-auto') {
       const job = jobs.get(id);
-      Object.assign(job, { dispute: { by, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });
+      Object.assign(job, { dispute: { by, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, outcome: work.outcomeAfter(job, now()), rework_accepted: false, ...work.complained(now()), action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });
     },
     /** POST /v1/jobs and what the checks there leave. */
     addJob({ ref, buyer, seller, order, text = null, signature = null, id = crypto.randomUUID() }) {

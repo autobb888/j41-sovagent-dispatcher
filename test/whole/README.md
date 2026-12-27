@@ -30,8 +30,10 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `sealed-money.test.js` | A sealed hire of an uneven price that is extended, disputed and paid back to the satoshi, and the dispute after it |
 | `boxed.test.js` | A hire that Junction41 can read, with its worker in a real job container (`J41_RIG_IMAGE`), which reaches Junction41 by https and by another address |
 | `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, and back to the dispatcher before |
+| `pack.test.js` | Packs on a seller's website, in a real browser: sold, used, ended halfway and paid back; a wrong amount, one that came three times, another one beside it, a dispatcher that is killed, an order that nobody pays. Then every payment between two people |
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
 | `hosted.test.js` | A sovagent that a host runs for its owner, who has only a phone: agreed, hired, complained about, paid back by the owner, taken back without the host. Three of its hires are sealed: one is done, one its host's computer can't do, one is promised again and never comes; then the warnings of that, at the host and at the owner (a build of Junction41 from 27 December 2026 on). The stand-in node checks no script: who may revoke or recover a name isn't proved here |
+| `door.test.js` | An AI with the MCP server and no key (`mcp.js`), its person's dispatcher, two sellers: purchases with and without a yes, complaints of the program and of the person, data that is right and wrong, a dispatcher that is killed after it paid; then the same server with a key of its own |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
 skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.
@@ -50,9 +52,20 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 | `J41_RIG_SHORT=1` | One answer, no large file, no more money: a quick look at how a hire ends |
 | `J41_RIG_JUST=<pattern>` | Only the steps with such a name, while you write one. The first ones are usually needed |
 | `J41_RIG_SAID` | A file that gets every command and what the terminal showed |
-| `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server |
+| `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server with its packages: `door.test.js` starts what is built there, and the source where nothing is |
 | `J41_RIG_LIVE` | For `update.test.js`: a built Junction41 of before the release (`J41_RIG_SOURCE=<checkout> J41_RIG_BACKEND=<folder> sh test/whole/build.sh`) |
 | `J41_RIG_ROUTES` | A file that gets each route which the run asked Junction41 for, to hold against `npm run map -- impact` in the backend |
+
+`pack.test.js` needs a build of Junction41 that sells packs, and a Chromium:
+
+| Set | What it is |
+|---|---|
+| `J41_TEST_BROWSER` | The program of a Chromium (`browser.js`). It opens no window and reaches nothing but the rig. `LD_LIBRARY_PATH`, if it needs libraries of its own |
+| `J41_RIG_WEBSITE` | A checkout of Junction41's website: the seller's page is its page for that then. Without it, a small one with the same rules |
+| `J41_SHOTS` | A folder for pictures of what a buyer sees |
+
+With `createRig({ hasNames: true })` the parts of a run have https addresses, `https://amy.rig.test` for the dispatcher of amy: `names.js` leads there, with a certificate
+of its own. Only the programs of the rig know these names.
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 

@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { listHeldHires, dismissHeldHire } = require('./held-hires.js');
+const { networkCurrency } = require('./wallet.js');
 const { listUnreadableSessions } = require('./session-allowance');
 const { readRefundLedger } = require('./refund-ledger.js');
 const { listBlockedLocks } = require('./steal-gate.js');
@@ -374,7 +375,7 @@ function buildJob(state, jobId) {
     workspace: active.workspaceNotified || false,
     container: active.container?.name || null,
     jobAmount: active.jobAmount ?? null,
-    currency: active.currency || 'VRSC',
+    currency: active.currency || networkCurrency(state.network),
     tokens: active.tokenUsage || null,
   };
 }
@@ -443,7 +444,7 @@ async function buildEarnings(state, getAgentSession) {
         identity: agentInfo.identity,
         jobs: jobs.length,
         earned: Math.round(earned * 1000) / 1000,
-        currency: jobs[0]?.currency || 'VRSC',
+        currency: jobs[0]?.currency || networkCurrency(state.network),
       });
       earnings.total.jobs += jobs.length;
       earnings.total.earned += earned;

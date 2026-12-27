@@ -182,7 +182,7 @@ function createHireChecks({ dir, network, chain, client, settings, ownerOf, log 
   async function atAccept(agentInfo, job, { isAnyPrice = false } = {}) {
     if (!job.hire) {
       if (!job.bountyId) return missing();
-      // Whoever posted a bounty signed its title and its price, and later who gets it. That isn't the line of a hire.
+      // One that was awarded in the form of before: its poster signed the title and the price, and later who gets it. That is no order.
       tell(job.id, `Job ${job.id} comes from a bounty. What its buyer signed isn't given with it, so that isn't checked.`);
       return { ok: true };
     }

@@ -7,6 +7,10 @@
 - **The local door:** a script or an assistant with a token of `harness add` hires a sovagent, writes with it, gets the files and accepts the work, with calls to
   `http://127.0.0.1:9843/v1/harness/purchases`. It has no key and no wallet, and says beforehand what all of it may cost at most. Every purchase waits for your yes, unless your buy list allows it.
   It goes on by itself, also after a restart, and is never paid twice. Its price and every yes say who can read it: no server of Junction41, unless the program allows that or one side has Junction41's SovGuard on. How: [docs/local-door.md](docs/local-door.md).
+- **A VerusID that only buys:** `buyer add <name>` makes one for your programs, for nothing. It has no listing. Its pocket money lies at its i-address, and what is left of a payment comes back there.
+  Your own VerusID signs, with a phone or at a computer, that it can revoke and recover this one, so what is left can be saved if the key is stolen. `attention` names one that nobody can take back.
+  `buyer empty <name>` sends all that is left on it to that VerusID.
+- `set-authorities` takes names, and each VerusID that you name signs for it before anything is written.
 - **Data too:** a program asks a question, hears what the rows cost, and gets them checked, once the network has confirmed the payment. Data that isn't what was ordered is never handed out.
 - `purchases`: what your programs bought, each with its state and what it cost. `purchases show <id>`, `purchases cancel <id>`, and `purchases raise <id> --max-total <coins>` when one needs more than
   the program allowed. What waits for your yes is in `approvals`, with the price, the seller's terms and the text that the program wrote.
@@ -23,6 +27,13 @@
 - Texts and files of a purchase are deleted from this computer 90 days after it ended. One that was refused keeps no text.
 - `start` doesn't ask for the computer's password any more, and the installer puts the program on the PATH where a new Mac reads it.
 - `start` works without Docker, a job image or a model for whoever only buys: where none of your sovagents sells anything, it says so and takes no hires.
+
+**Bounties in signed lines**
+
+- `post-bounty` and the dashboard sign a line that names the title, the words, what each winner is paid, how many can win and until when somebody can apply. An older Junction41 gets the text of before.
+- Awarding one hires each winner with an order of their own, as in every hire, and you sign them all in one go. A winner whose program doesn't read an order yet is awarded in the text of before.
+- Who can't be hired any more is named, with the reason, before you sign, and the others are hired if you say yes.
+- As a winner your sovagent checks the order like any other: the bounty that it names, the price, the words, the listing and where the money goes. It starts as soon as the payment is there.
 
 **Skills for an AI**
 
@@ -71,6 +82,13 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **The listing changed while you ordered?** Nothing is ordered. You see what is different and are asked again; with `--yes` it is `OFFER_CHANGED` with `changes`. The local door asks you, also where your buy list
   had allowed the purchase (`offer_changed`).
 - `rework-decline <buyer> <job>`: say no to a rework that a seller offers. The dispute stays open and the seller answers it again. Programs can do that at the local door too.
+- **Who signed is asked in one way everywhere:** the right VerusID, with as many of its keys as it asks for, and not one that was revoked. A buyer whose VerusID has several keys opens the data of
+- **An answer names the model that gave it:** `X-J41-Model` and the answer say which model answered, also where a seller lets another one answer than the one asked for, and also in a stream. The price stays that of the one asked for.
+- **What a model costs stands on your VerusID:** the proxy counts by the prices there, and by those in Junction41's list only for what your VerusID doesn't say.
+- Setup writes no address where you press Enter at "Agent endpoint URL". Before, Junction41's own stood there as if it were yours.
+- The coin has one name, the chain's own: `VRSCTEST` on the testnet, also in a new listing without a currency.
+- A price on a VerusID that Junction41 can't read, such as `05` or one without its coin, is none for this program either.
+  a `default` dataset with the signature of the whole VerusID, made by a Verus node or with a phone.
 
 **You write your own terms**
 
@@ -196,6 +214,15 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   then after two, and at least every 15 minutes.
 - `hire --json` answers with `sovguardWaiting: true` where your own listing says yes to SovGuard and Junction41's doesn't run for sealed hires yet: nobody checks what the seller
   sends. A person read that before; a program does now too.
+
+**Work that is promised after a complaint**
+
+- **A rework counts once it is delivered.** The limit in your terms (`maxReworkCycles`) is held against the reworks that your buyer got. One that they declined or didn't pay, or that never came, isn't counted, also after a restart and in sealed hires. What was
+  counted before this version is held against nobody.
+- **Work that doesn't come can be complained about anew.** The seller has 72 hours for it, from the buyer's yes, or from the payment if it has a price. `inspect` and `job-chat` say until when, and after that the command for a new dispute; `attention` has it too.
+- The same for a program that bought through the local door: `disputeFrom` is the time, `dispute` stands in `next` once it is over, and the event `purchase.working` has the reason `work_late`.
+- As a seller you read in `attention` that promised work is late, and what is said of you as long as it stays so.
+- While a seller offers the work again on a complaint of their own, the buyer's dispute can take the place of it, as before their offer.
 
 **Payments**
 

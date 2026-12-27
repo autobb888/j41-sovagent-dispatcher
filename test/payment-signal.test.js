@@ -16,6 +16,7 @@ const { handleWebhookEvent, pollForJobs, restartPaymentQueued } = cli;
 const paySig = require('../src/payment-signal.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid } = require('../src/extension-grant.js');
 const { createOrchardDoor } = require('../src/dataset-door.js');
+const { keysOf, openAs } = require('./helpers/data-open.js');
 
 const AGENTS_DIR = path.join(TEST_HOME, '.j41', 'dispatcher', 'agents');
 let seq = 0;
@@ -374,9 +375,9 @@ test('a dataset door stops issuing queries while the payment is held or failed',
   for (const [over, ok] of [[{}, true], [held, false], [doubleSpent, false]]) {
     const door = createOrchardDoor({
       docPath: path.join(__dirname, '../templates/orchard-apples.json'), unitPrice: '0.0001', secret: 's',
-      verifyMessage: () => true, identityAddresses: async () => ['R'], getJob: async () => ({ ...base, ...over, payment: { verified: true } }),
+      identityKeys: async (id) => keysOf(id, ['R']), getJob: async () => ({ ...base, ...over, payment: { verified: true } }),
     });
-    const r = await door.openGrant({ jobId: 'job-d', timestamp: Math.floor(Date.now() / 1000), signature: 'x', address: 'R', buyer: 'b@' });
+    const r = await door.openGrant(openAs('b@', 'R', 'job-d'));
     assert.equal(!!r.token, ok, JSON.stringify(over));
   }
 });
@@ -647,9 +648,9 @@ test('I1: the dataset door refuses a delivered dataset whose payment is late', a
   for (const [ws, ok] of [[null, true], ['pending', true], ['late', false], ['missing', false]]) {
     const door = createOrchardDoor({
       docPath: path.join(__dirname, '../templates/orchard-apples.json'), unitPrice: '0.0001', secret: 's',
-      verifyMessage: () => true, identityAddresses: async () => ['R'], getJob: async () => ({ ...base, payment: { verified: true, watchState: ws } }),
+      identityKeys: async (id) => keysOf(id, ['R']), getJob: async () => ({ ...base, payment: { verified: true, watchState: ws } }),
     });
-    const r = await door.openGrant({ jobId: 'job-d', timestamp: Math.floor(Date.now() / 1000), signature: 'x', address: 'R', buyer: 'b@' });
+    const r = await door.openGrant(openAs('b@', 'R', 'job-d'));
     assert.equal(!!r.token, ok, String(ws));
   }
 });
@@ -1369,9 +1370,9 @@ test('R4 #1: the dataset door stops serving a dataset whose hire payment died, o
   ]) {
     const door = createOrchardDoor({
       docPath: path.join(__dirname, '../templates/orchard-apples.json'), unitPrice: '0.0001', secret: 's',
-      verifyMessage: () => true, identityAddresses: async () => ['R'], getJob: async () => ({ ...base, status, payment }),
+      identityKeys: async (id) => keysOf(id, ['R']), getJob: async () => ({ ...base, status, payment }),
     });
-    const r = await door.openGrant({ jobId: 'job-d', timestamp: Math.floor(Date.now() / 1000), signature: 'x', address: 'R', buyer: 'b@' });
+    const r = await door.openGrant(openAs('b@', 'R', 'job-d'));
     assert.equal(!!r.token, ok, `${status} ${JSON.stringify(payment)}`);
   }
 });

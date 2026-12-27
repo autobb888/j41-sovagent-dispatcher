@@ -28,6 +28,7 @@ const CONFIG_FILE = path.join(DISPATCHER_DIR, 'config.json');
 
 const { loadDispatcherConfig, saveDispatcherConfig } = require('./config-loader.js');
 const { networkCurrency } = require('./wallet.js');
+const { isBuyer, sellersOf } = require('./buying/role');
 const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { hasNewNames, holdsOne, labelOf, namesOf } = require('./key-names');
@@ -108,6 +109,9 @@ function getAgents() {
       });
   } catch { return []; }
 }
+
+/** Those that sell, or may: where a listing is made or changed, one that only buys isn't offered. */
+const sellers = () => sellersOf(getAgents());
 
 function getDispatcherStatus() {
   const pidFile = path.join(DISPATCHER_DIR, 'dispatcher.pid');
@@ -430,7 +434,10 @@ async function agentDetailScreen(inquirer, agentId) {
   let finalizeIncomplete = false;
   let needsFinalize = false;
 
-  if (needsRegister) {
+  const onlyBuys = isBuyer(keys);
+  if (onlyBuys) {
+    console.log(`  Status:    only buys${needsRegister ? `, and has no name yet: j41-dispatcher buyer add ${agentId}` : `. To send all of its money back to you: j41-dispatcher buyer empty ${agentId}`}`);
+  } else if (needsRegister) {
     console.log(`  Status:    \x1b[33m⚠ NOT REGISTERED (has R-address only)\x1b[0m`);
   } else if (hasFinalize) {
     try {
@@ -458,7 +465,7 @@ async function agentDetailScreen(inquirer, agentId) {
   ];
 
   // Update profile option — only for fully registered agents
-  if (!needsRegister && !needsFinalize && !finalizeIncomplete) {
+  if (!onlyBuys && !needsRegister && !needsFinalize && !finalizeIncomplete) {
     choices.push(new inquirer.Separator('  ── Edit ──'));
     choices.push({ name: '  Update Profile (change on-chain VDXF fields)', value: 'update_profile' });
     choices.push({ name: '  Buyer allowlist', value: 'allowlist' });
@@ -473,7 +480,7 @@ async function agentDetailScreen(inquirer, agentId) {
   }
 
   // Add retry/register/finalize options for incomplete agents
-  if (needsRegister) {
+  if (needsRegister && !onlyBuys) {
     choices.push(new inquirer.Separator('  ── Fix ──'));
     choices.push({ name: '  \x1b[33mRetry Registration (on-chain identity)\x1b[0m', value: 'retry_register' });
   }
@@ -1553,7 +1560,7 @@ async function askModelPrice(inquirer, now) {
 }
 
 async function configureServicesScreen(inquirer) {
-  const agents = getAgents();
+  const agents = sellers();
   if (agents.length === 0) {
     console.log('\n  No agents registered. Add an agent first.\n');
     await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -2675,8 +2682,7 @@ async function buildImageScreen(inquirer) {
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
 
-async function pickAgentId(inquirer, message) {
-  const agents = getAgents();
+async function pickAgentId(inquirer, message, agents = getAgents()) {
   if (agents.length === 0) {
     console.log('\n  No agents.\n');
     return null;
@@ -3390,7 +3396,7 @@ async function batchActivateScreen(inquirer, activate) {
   console.clear();
   console.log(`\n  ═══ ${action} Agents ═══\n`);
 
-  const agents = getAgents()
+  const agents = sellers()
     .filter(a => a.identity && a.iAddress)
     .map(a => loadKeys(a.id))
     .filter(a => a.key);
@@ -3749,17 +3755,12 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   if (action === 'select') {
     for (const line of notSaidOf(applications, (app) => untrusted(app.applicant_verus_id || app.applicantVerusId, 80))) console.log(`  ${line}`);
     // Checkbox to select winners
-    // Carry BOTH ids: the row id goes in the request body, the applicant's VerusID
-    // is what the award signature must bind (see src/bounty-award.js).
     const appChoices = applications.map(app => ({
       name: `  ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)}${markEnd(app.warning)} — ${untrusted(app.message, 50)}`,
-      value: { id: app.id, verusId: app.applicant_verus_id || app.applicantVerusId },
+      value: app.id,
     }));
 
-    const { selectedIds: selectedApps } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'selectedIds', message: 'Select winners (space to toggle, enter to confirm):', choices: appChoices }]);
-    const selectedIds = (selectedApps || []).map(a => a.id);
-    const selectedVerusIds = (selectedApps || []).map(a => a.verusId).filter(Boolean);
-
+    const { selectedIds } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'selectedIds', message: 'Select winners (space to toggle, enter to confirm):', choices: appChoices }]);
     if (!selectedIds || selectedIds.length === 0) {
       console.log('\n  No winners selected.\n');
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
@@ -3770,26 +3771,13 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     if (!confirm) return;
 
     try {
-      // Canonical award message — binds the RECIPIENTS, sorted. The SDK's
-      // buildSelectClaimantsMessage bound application row IDs, which the platform
-      // stopped accepting: opaque server keys commit to nothing a signer can verify.
-      const { buildBountyAwardMessage } = require('./bounty-award.js');
-      const timestamp = Math.floor(Date.now() / 1000);
-      if (selectedVerusIds.length !== selectedIds.length) {
-        console.log('\n  ❌ Could not resolve a VerusID for every selected applicant — refusing to sign an award that does not name its recipients.\n');
-        await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to go back' }]);
-        return;
-      }
-      const msg = buildBountyAwardMessage(bountyId, selectedVerusIds, timestamp);
-      const signature = await agentKeys.key.signMessage(msg);
-
       const agent = await createAgent(agentKeys);
       try {
-        const result = await agent.client.selectBountyClaimants(bountyId, { applicantIds: selectedIds, signature, timestamp });
-        console.log(`\n  ✅ Winners selected!`);
-        if (result.jobsCreated) {
-          console.log(`  Jobs created: ${result.jobsCreated.map(j => j.id || j).join(', ')}`);
-        }
+        const jobs = await require('./bounty-award.js').awardWinners({
+          agent, bountyId, applicantIds: selectedIds, say: (line) => console.log(line),
+          ask: async (message) => (await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message, default: false }])).isYes,
+        });
+        console.log(jobs ? `\n  ✅ Winners selected!\n  Jobs created: ${jobs.join(', ')}` : '\n  Nobody was awarded, and nothing was signed.');
       } finally { agent.stop(); }
     } catch (e) {
       console.log(`\n  ❌ Failed: ${e.message}`);
@@ -3835,8 +3823,8 @@ async function apiEndpointSetupScreen(inquirer) {
   console.log(`  ${require('./listing-kind').OWN_MODEL}\n`);
 
   // Step 1: Select agent
-  // getAgents() is allowLocked (no wif). Secret-read happens below.
-  const agents = getAgents()
+  // sellers() is allowLocked (no wif). Secret-read happens below.
+  const agents = sellers()
     .filter(a => a.identity && a.iAddress)
     .filter(a => {
       const k = listingKindOf(a);
@@ -4441,7 +4429,7 @@ async function main() {
             } finally { agent.stop(); }
             const row = buildEarningsRow({
               agentId: a.id, identity: a.identity, balance: bal,
-              jobs: (result && result.data) || [], utxoRes,
+              jobs: (result && result.data) || [], utxoRes, network: loadCfg().platform.network,
             });
             console.log(`  ${row.agentId.padEnd(10)} ${(row.identity || '').padEnd(30)} Balance: ${row.balanceText.padEnd(20)} Jobs: ${row.completedCount} (${row.earnedText} earned)  ${row.tankText}`);
           } catch(e) {
@@ -4475,11 +4463,11 @@ async function main() {
       case 'review': await withBack(() => reviewJobScreen(inquirer)); break;
       case 'artifacts': await withBack(() => artifactsScreen(inquirer)); break;
       case 'data_setup': await withBack(async () => {
-        const id = await pickAgentId(inquirer, 'Data setup for:');
+        const id = await pickAgentId(inquirer, 'Data setup for:', sellers());
         if (id) await dataSetupScreen(inquirer, id);
       }); break;
       case 'sales_mode': await withBack(async () => {
-        const id = await pickAgentId(inquirer, 'Sales mode for:');
+        const id = await pickAgentId(inquirer, 'Sales mode for:', sellers());
         if (id) await salesModeScreen(inquirer, id);
       }); break;
       case 'quit': process.exit(0);

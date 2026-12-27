@@ -6,9 +6,10 @@
  * Backend verifies J41-CHAT from POST { content, signature, timestamp }.
  * SDK 2.16.1 sendChatMessage omits timestamp — wrap via client.request.
  */
-const crypto = require('crypto');
+const { buildChatMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { buyerOwnsJob } = require('./hire-pay');
 const { mayHaveArrived } = require('./post-outcome');
+const { promisedOf } = require('./promised-work');
 const { reviewUntil } = require('./review-window');
 const { ofJob, readersOf } = require('./who-can-read');
 
@@ -20,13 +21,8 @@ const PAGE = 100;
 /** It takes a signed line for ten minutes. */
 const LINE_IS_GOOD_S = 540;
 
-function contentSha256(content) {
-  return crypto.createHash('sha256').update(String(content), 'utf8').digest('hex');
-}
-
 function buildJobChatMessage({ jobHash, timestamp, content } = {}) {
-  const ts = Number(timestamp);
-  return `J41-CHAT|Job:${jobHash}|Ts:${ts}|${contentSha256(content)}`;
+  return buildChatMessage(jobHash, String(content), Number(timestamp));
 }
 
 function isTerminalJobStatus(status) {
@@ -149,7 +145,7 @@ async function readBuyerJobChat({ client, keys, jobId }) {
     id: m.id, from: isSellerChatLine(m, keys) ? 'seller' : actorOf(m) === 'system' ? 'system' : 'buyer', text: m.content ?? '', createdAt: m.createdAt,
   }));
   const until = reviewUntil(job);
-  return { ok: true, jobId: job.id, seller: job.sellerVerusId ?? null, status: job.status, readers: readersOf(ofJob(job)), ...(job.runBy && { runBy: job.runBy }), ...(until && { reviewUntil: until }), total: chat.total, lines };
+  return { ok: true, jobId: job.id, seller: job.sellerVerusId ?? null, status: job.status, readers: readersOf(ofJob(job)), ...(job.runBy && { runBy: job.runBy }), ...(until && { reviewUntil: until }), ...await promisedOf(client, job), total: chat.total, lines };
 }
 
 /**

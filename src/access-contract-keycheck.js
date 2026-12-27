@@ -8,7 +8,7 @@
  *   Side task CS: the chain source is a Verus node over JSON-RPC (rpcChainSource, [chain] rpc_url; the testnet default
  *   is https://api.verustest.net, mainnet has none). Unset, every check answers chainvue_unreachable (fail closed); a
  *   node on another chain answers wrong_chain.
- * - verifyIdentitySig: a `signdata` or `signmessage` signature, verified locally against that state (preflight step 3).
+ * - verifyIdentitySig: a `signdata` or `signmessage` signature, held against that state by the SDK's one answer (identitySigned).
  * - checkSellerIntake: the seller's served intake binding (both signatures, sha256(ek), exp, the freshness statement)
  *   and the epoch floor, which never goes down and lives on disk. A pass is cached until the earlier of the binding's
  *   exp and one hour, and records the seller as v2 (sticky): the legacy grant path then refuses it (use_contract).
@@ -21,9 +21,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { verifySigndataOffline, verifyIdentityMessageOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { computeKeyId, SUITE } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
-const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
+const { identitySigned } = require('@junction41/sovagent-sdk/dist/signing/identity-signed.js');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { sinceNow } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { createChainRpc, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
@@ -227,17 +226,20 @@ function sameState(a, b) {
     && typeof a.revoked === 'boolean' && a.revoked === b.revoked;
 }
 
-/** Verify a `signdata` (over sha256 of the text) or `signmessage` signature locally against an identity's state. */
+/** The form of a signature, as it is named here and as the SDK names it. */
+const FORMS = new Map([['signdata', 'data'], ['signmessage', 'message']]);
+
+/**
+ * Has this identity signed the text, by the keys of this state? The answer is the SDK's, the same as in every other program. Whoever asks has
+ * read the state just before, so its keys are those of now.
+ */
 function verifyIdentitySig(state, text, sig, form, { signerIAddress, network }) {
-  const base = { signature: sig, signerIAddress, primaryAddresses: state.primaryaddresses, minimumSignatures: state.minimumsignatures, network };
-  if (form === 'signdata') return verifySigndataOffline({ ...base, datahashHex: sha256Hex(Buffer.from(text, 'utf8')) }).verified === true;
-  if (form === 'signmessage') {
-    if (verifyIdentityMessageOffline({ ...base, message: text }).verified === true) return true;
-    // A key's legacy compact signature (what the SDK's signMessage makes from a WIF, and what Junction41 accepts from
-    // a primary address) is one signature: it counts only where the identity needs one.
-    return state.minimumsignatures === 1 && state.primaryaddresses.some((addr) => verifyVerusMessage(text, addr, sig));
-  }
-  return false;
+  if (!FORMS.has(form) || typeof sig !== 'string') return false;
+  const now = Math.floor(Date.now() / 1000);
+  const keys = {
+    iaddress: signerIAddress, primaryAddresses: state.primaryaddresses, minimumSignatures: state.minimumsignatures, isRevoked: state.revoked, readAt: now,
+  };
+  return identitySigned({ identity: { iaddress: signerIAddress, keys }, text, signatures: sig, form: FORMS.get(form), at: { now }, network }).ok;
 }
 
 /** Per-seller epoch floors and the sellers seen with a v2 binding, in `<dir>/contract-keychecks.json` (0600). */

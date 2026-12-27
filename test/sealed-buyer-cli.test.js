@@ -340,6 +340,13 @@ test('cancel, and withdraw', async (t) => {
   const { out } = await x.hire();
   assert.deepEqual([(await x.run(['cancel', 'one', out.jobId])).out.code, x.job(out.jobId).status], ['CANCELLED', 'cancelled']);
   const { id, job } = await x.hired();
+  x.j41.dispute(id, job.seller);
+  for (const more of [[], ['--without-keys']]) {
+    const { out: no } = await x.run(['dispute-withdraw', 'one', id, ...more]);
+    assert.deepEqual([no.ok, no.message.includes('You can complain yourself: your complaint takes its place.'), job.status], [false, true, 'disputed'], JSON.stringify(no));
+  }
+  const person = await x.run(['dispute-withdraw', 'one', id, '--yes'], { typed: '' });
+  assert.match(person.stdout + person.stderr, /The seller made this complaint, so you can't take it back\. You can complain yourself/);
   await x.run(['dispute', 'one', id, '--reason', 'No.']);
   assert.deepEqual([(await x.run(['dispute-withdraw', 'one', id])).out.code, job.status], ['WITHDRAWN', 'resolved_rejected']);
   assert.equal((await x.run(['end-session', 'one', id, '--reason', 'Enough.'])).out.code, 'HIRE_NOT_NOW');

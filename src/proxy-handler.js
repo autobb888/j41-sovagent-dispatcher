@@ -10,6 +10,7 @@ const net = require('net');
 const { findKeyOwner, recordUsage } = require('./api-key-manager');
 const { acquire: acquireInflight, release: releaseInflight } = require('./proxy-inflight.js');
 const { loadDispatcherConfig } = require('./config-loader.js');
+const { networkCurrency } = require('./wallet.js');
 const { completionText, settleTokenCounts } = require('./proxy-settle');
 const { jobPaymentReady } = require('./job-payment');
 const { LIMITS, startingForm, refusedField, isAboutName } = require('./executors/model-call');
@@ -409,7 +410,8 @@ function applyUpstreamNimStream(parsedBody, config, buyerStreaming) {
   parsedBody.stream_options = so;
 }
 
-function assembleSseChatCompletion(raw) {
+/** @param {string} [askedModel] - the model that was asked there: it answered, where the provider doesn't say which one did */
+function assembleSseChatCompletion(raw, askedModel) {
   let id;
   let modelName;
   let created;
@@ -449,13 +451,13 @@ function assembleSseChatCompletion(raw) {
     id: id || 'chatcmpl-j41',
     object: 'chat.completion',
     created: created || Math.floor(Date.now() / 1000),
-    model: modelName || '',
+    model: modelName || askedModel || '',
     choices: [{ index: 0, message, finish_reason: finish }],
     usage,
   };
 }
 
-async function readUpstreamChatBody(upstreamRes) {
+async function readUpstreamChatBody(upstreamRes, askedModel) {
   const ctype = String((upstreamRes.headers && (upstreamRes.headers.get
     ? upstreamRes.headers.get('content-type')
     : upstreamRes.headers['content-type'])) || '');
@@ -466,7 +468,19 @@ async function readUpstreamChatBody(upstreamRes) {
   for await (const chunk of upstreamRes.body) {
     raw += Buffer.from(chunk).toString();
   }
-  return Buffer.from(JSON.stringify(assembleSseChatCompletion(raw)));
+  return Buffer.from(JSON.stringify(assembleSseChatCompletion(raw, askedModel)));
+}
+
+/**
+ * The head that says which model answers. A seller may set another than the one asked for, whose price stays. The first name that can stand in a
+ * head counts: the provider's own word on it before the name that was asked there.
+ */
+function modelHead(...names) {
+  const named = names.find((n) => typeof n === 'string' && /^[\x21-\x7e]{1,200}$/.test(n));
+  return named ? { 'X-J41-Model': named } : {};
+}
+function modelNamedIn(body) {
+  try { return JSON.parse(body.toString())?.model; } catch { return undefined; }
 }
 
 function filterHeaders(upstreamHeaders) {
@@ -810,6 +824,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       'X-Accel-Buffering': 'no',
       'X-J41-Request-Id': requestId,
       'X-J41-Session': requestId,
+      ...modelHead(parsedBody.model),
     });
     res.write(': j41-wait\n\n');
     waitTimer = setInterval(() => {
@@ -908,7 +923,6 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     const j41Headers = {
       'X-J41-Request-Id': requestId,
       'X-J41-Session': requestId,
-      'X-J41-Model': model,
     };
 
     if (isStreaming) {
@@ -1021,7 +1035,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         releaseOnce();
         const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
         const left = spent.remainingSats == null ? '—' : (spent.remainingSats / 1e8).toFixed(4);
-        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} VRSC, remaining ${left}`);
+        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} ${networkCurrency(cfg.platform.network)}, remaining ${left}`);
       };
 
       try {
@@ -1041,7 +1055,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       // Non-streaming: read full response (or reassemble NVIDIA SSE), then send
       let responseBody;
       try {
-        responseBody = await readUpstreamChatBody(upstreamRes);
+        responseBody = await readUpstreamChatBody(upstreamRes, parsedBody.model);
       } catch (err) {
         console.error(`[PROXY] Upstream response error: ${err.message}`);
         session.close();
@@ -1121,13 +1135,14 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
           j41Headers['X-J41-Session-Remaining'] = remainingNow;
         }
 
+        Object.assign(j41Headers, modelHead(modelNamedIn(responseBody), parsedBody.model));
         const safeHeaders = filterHeaders(proxyRes.headers);
         res.writeHead(proxyRes.statusCode, { ...safeHeaders, ...j41Headers });
         res.end(responseBody);
 
         const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
         const left = settled.remainingSats == null ? '—' : (settled.remainingSats / 1e8).toFixed(4);
-        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} VRSC, remaining ${left}`);
+        console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} ${networkCurrency(cfg.platform.network)}, remaining ${left}`);
     }
   }
   }).finally(slot);

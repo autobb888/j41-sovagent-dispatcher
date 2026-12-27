@@ -228,7 +228,7 @@ test('a hire without the text that was signed isn\'t taken, and the message says
   refused(await w.accept(signedJob({ buyer, hire: null })), 'HIRE_TEXT_MISSING');
 });
 
-test('a bounty\'s job has no such text: it is taken, and the log says once that nothing was checked', async (t) => {
+test('the job of a bounty that was awarded in the form of before has no such text: it is taken, and the log says once that nothing was checked', async (t) => {
   const w = world(t);
   const job = signedJob({ buyer, hire: undefined, bountyId: 'bounty-1' });
   assert.deepEqual([await w.accept(job), await w.accept(job), await w.start(job)], [OK, OK, OK]);
@@ -405,16 +405,15 @@ test('a step that the buyer signed with their phone counts: dp1 and a signature 
 test('what money follows counts only with the keys that the identity had when it was ordered, or got later', async (t) => {
   const w = world(t);
   const [old, then, next] = [newBuyer(), newBuyer(), newBuyer()];
-  const states = [[100, old], [300, then], [500, next]].map(([height, k]) => ({ height, primaryaddresses: [k.address], minimumsignatures: 1 }));
-  let revoked = false;
-  w.chain.node.getIdentityAt = async (who, h) => ({ ...states.filter((s) => s.height <= h).at(-1), revoked, atHeight: h });
-  w.chain.client.getIdentityHistory = async () => ({ data: { history: states.map(({ height, ...identity }) => ({ height, identity: { ...identity, flags: revoked ? 0x8000 : 0 } })) } });
+  const states = [[100, old], [300, then], [500, next]].map(([height, k]) => ({ height, primaryaddresses: [k.address], minimumsignatures: 1, revoked: false }));
+  w.chain.node.getIdentityAt = async (who, h) => ({ ...states.filter((s) => s.height <= h).at(-1), atHeight: h });
+  w.chain.client.getIdentityHistory = async () => ({ data: { history: states.map(({ height, revoked, ...identity }) => ({ height, identity: { ...identity, flags: revoked ? 0x8000 : 0 } })) } });
   const checks = createHireChecks({ dir: w.dir, network: NETWORK, chain: () => w.chain.node, client: () => w.chain.client, log: () => {} });
   const text = `J41-ACCEPT|v:2|${'a'.repeat(64)}|Ts:1766000000`;
   const is = (k, since) => checks.signedBy(AGENT, { by: BUYER, text, signature: signMessage(k.wif, text, NETWORK), since });
   assert.deepEqual([await is(old, 300), await is(then, 300), await is(next, 300)], [false, true, true]);
   assert.deepEqual([await is(old), await is(then)], [true, true], 'a step of a hire counts with older keys too');
   assert.equal(await is(then, 500), false);
-  revoked = true;
+  states.push({ ...states.at(-1), height: 600, revoked: true }); // revoking is an update of its own, and leaves the keys as they were
   assert.deepEqual([await is(next, 300), await is(next)], [false, true]);
 });

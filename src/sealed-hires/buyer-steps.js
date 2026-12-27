@@ -13,6 +13,7 @@ const { HireError, codeOf } = require('./errors');
 const { heldError } = require('./look-at');
 const { fateOf, partsOf } = require('./junction41');
 const { jobPaymentReady } = require('../job-payment');
+const { isLate, promisedLine } = require('../promised-work');
 
 const NOTE_MAX = 500;
 const tsOf = (text) => Number(/\|Ts:(\d+)(?:\||$)/.exec(text)[1]);
@@ -37,8 +38,8 @@ const PLACES = {
   budget: { at: ['in_progress', 'paused', 'rework', 'delivered'], then: [] },
 };
 
-/** What is open is a complaint of the seller's own, and nobody has answered it: the buyer's takes its place. */
-const isTheirsStill = ({ action, by }, seller) => action === 'pending' && by === seller;
+/** What is open is a complaint of the seller's own, and nobody has answered it, or they offer the work again: the buyer's takes its place. */
+const isTheirsStill = ({ action, by }, seller) => ['pending', 'rework'].includes(action) && by === seller;
 
 /** The steps that createSteps of steps.js doesn't have by itself. */
 const buyerDo = (client) => ({ signed, stepOf, viewOf, disputeOf }) => {
@@ -95,7 +96,16 @@ const buyerDo = (client) => ({ signed, stepOf, viewOf, disputeOf }) => {
  */
 function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
   /** Is this step possible where the hire stands? `seller`: whose hire it is, by the order that was signed. */
-  const isAt = async (what, { id, status }, seller) => PLACES[what].at.includes(status) || (what === 'dispute' && status === 'disputed' && isTheirsStill(await steps.disputeOf(id), seller));
+  async function isAt(what, { id, status }, seller) {
+    if (PLACES[what].at.includes(status)) return true;
+    if (what !== 'dispute' || (status !== 'disputed' && status !== 'rework')) return false;
+    const is = await steps.disputeOf(id);
+    return status === 'disputed' ? isTheirsStill(is, seller) : isLate(is.until, now());
+  }
+  async function notNow(what, { id, status }) {
+    if (what !== 'dispute' || status !== 'rework') return new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(status).toUpperCase() }) });
+    return new HireError('HIRE_NOT_NOW', { sentence: `${promisedLine((await steps.disputeOf(id)).until, { now: now() })} Nothing was sent` });
+  }
 
   /**
    * The number of this step: the one that waits still, if it says the same, else a new one. One that waits and says something else goes
@@ -115,7 +125,7 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     const isOpen = Object.hasOwn(hire.kept().steps ?? {}, id);
     if (!isOpen) {
       const job = await orders.view(hire);
-      if (!await isAt(what, { id: hire.jobId, status: job.status }, hire.facts().to)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(job.status).toUpperCase() }) });
+      if (!await isAt(what, { id: hire.jobId, status: job.status }, hire.facts().to)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : await notNow(what, { id: hire.jobId, status: job.status });
       if (what !== 'cancel' && !await orders.look(hire, job)) throw new HireError('HIRE_NOT_ACCEPTED');
       await check(job);
     }
@@ -153,7 +163,7 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
   }
   async function wordless(jobId, what, send) {
     const job = await bare(jobId);
-    if (!await isAt(what, job, job.seller)) throw new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(job.status).toUpperCase() }) });
+    if (!await isAt(what, job, job.seller)) throw await notNow(what, job);
     await send(job.jobHash, Math.floor(now() / 1000));
     return { isDone: true, isWordless: true, code: null };
   }
