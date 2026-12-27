@@ -4852,7 +4852,7 @@ program
     if (options.json) emitBuyerJson({ ok: true, code: 'CANCELLED', jobId: result.jobId, status: result.status });
   }));
 
-const disputeCommand = program
+program
   .command('settled <buyer-agent-id> <job-id>')
   .description('Buyer says that a hire which is over, or in dispute, is settled with the seller. A warning about it goes and doesn\'t come back. It moves no money and ends no dispute')
   .option('--yes', 'Skip confirmation')
@@ -4869,7 +4869,8 @@ const disputeCommand = program
     if (options.json) emitBuyerJson({ ok: true, code: 'SETTLED', jobId, settledAt });
     else console.log('Junction41 has noted that this hire is settled.');
   }));
-program
+
+const disputeCommand = program
   .command('dispute <buyer-agent-id> <job-id>')
   .description('Buyer raises a signed J41-DISPUTE| on a job (SDK disputeJob). Take it back with dispute-withdraw, until the seller has answered')
   .option('--reason <text>', 'Dispute reason (required)')
