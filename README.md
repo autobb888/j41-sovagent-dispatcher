@@ -296,7 +296,7 @@ from an ordinary failure.
 | `send-back <buyer-id> <job-id>` | **Buyer:** send a delivery back, with `--reason` or `--reason-file`. The seller works on it again |
 | `end-session <buyer-id> <job-id>` | **Buyer:** ask the seller to end now and to deliver what there is |
 | `dispute show <job-id> [lines…]` | **Buyer and seller** of a [sealed hire](#a-dispute-about-a-sealed-hire): show single lines of it in its dispute, or see what was shown |
-| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. A job has only one |
+| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. After that the job can't be disputed again |
 | `rework-decline <buyer-id> <job-id>` | **Buyer:** say no to the rework that the seller offers in a dispute. Nothing is signed or paid, the dispute stays open, and the seller answers it again |
 | `settled <buyer-id> <job-id>` | **Buyer:** say that a hire which is over, or in dispute, is settled with the seller. A warning about it goes. Moves no money and ends no dispute |
 | `start` | Start the dispatcher in poll mode |

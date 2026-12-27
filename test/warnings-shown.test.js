@@ -37,21 +37,26 @@ async function warned(t, bad, answers = () => false) {
   return { ...x, asked, text: async (...args) => { const r = await x.run(args, { typed: '' }); assert.equal(r.status, 0, r.stderr); return r.stdout; } };
 }
 
-test('bounties: who posted one, and who answers it, have their mark, and one question asks for all of them', async (t) => {
+test('bounties: who posted one has their mark, one question asks for all of them, and each says how many have applied', async (t) => {
+  // As the lists come: the number of those who applied, and not who they are. That is in the bounty itself.
   const bounties = [
-    { id: 'b1', title: 'One', amount: 1, status: 'open', poster_verus_id: BAD, applications: [{ id: 'a1', applicant_verus_id: SELLER }] },
-    { id: 'b2', title: 'Two', amount: 1, status: 'open', poster_verus_id: SELLER, applications: [{ id: 'a2', applicant_verus_id: BAD }, { id: 'a3', applicant_verus_id: SELLER }] },
+    { id: 'b1', title: 'One', amount: 1, status: 'open', poster_verus_id: BAD, application_count: 1 },
+    { id: 'b2', title: 'Two', amount: 1, status: 'open', poster_verus_id: SELLER, application_count: 3 },
+    { id: 'b3', title: 'Three', amount: 1, status: 'open', poster_verus_id: SELLER, application_count: 0 },
+    { id: 'b4', title: 'Four', amount: 1, status: 'open', poster_verus_id: SELLER }, // a Junction41 of before says no number
   ];
   const { asked, text } = await warned(t, [BAD], ({ at, send }) => { if (!/^GET \/v1\/(me\/)?bounties/.test(at)) return false; send(200, { data: bounties }); return true; });
   const open = await text('list-bounties');
   assert.ok(open.includes(`  Number: b1\n  Posted by ${BAD}  ${MARK}\n`), open);
   assert.equal(open.split(MARK).length, 2);
   const mine = await text('my-bounties', 'agent-1');
-  assert.ok(mine.includes(`Posted by ${BAD}  ${MARK}\n`) && mine.includes(`Applied: ${BAD}  ${MARK}\n`), mine);
-  assert.equal(mine.split(MARK).length, 3);
+  assert.ok(mine.includes(`Posted by ${BAD}  ${MARK}\n`), mine);
+  assert.equal(mine.split(MARK).length, 2);
+  assert.deepEqual(open.match(/open .*/g).map((line) => line.replace(/^open +/, '')), ['1', '3', '0', '?']);
+  assert.deepEqual(mine.match(/\(open.*/g), ['(open, 1 applicant)', '(open, 3 applicants)', '(open, 0 applicants)', '(open)']);
   assert.deepEqual(asked, [[BAD, SELLER], [BAD, SELLER]]);
   const data = JSON.parse(await text('list-bounties', '--json'));
-  assert.deepEqual([data[0].warning, data[0].applications[0].warning, data[1].warning, data[1].applications[0].warning], [WARNING, null, null, WARNING]);
+  assert.deepEqual(data.map((b) => [b.warning, b.application_count]), [[WARNING, 1], [null, 3], [null, 0], [null, undefined]]);
   assert.doesNotMatch(bountyLines(bounties, { coin: 'VRSC' }).join('\n'), /Posted by/);
 });
 
@@ -78,6 +83,18 @@ test('the menu\'s hire: what is noted about the seller stands there before the m
   assert.deepEqual(await before(SELLER), [false, true]);
 });
 
+test('the menu says how many have applied to each bounty, where Junction41 says it', async (t) => {
+  const home = homeOf(t);
+  const rows = [2, 1, 0, undefined].map((application_count, i) => ({ id: `b${i}`, title: `Work ${i}`, amount: 1, status: 'open', poster_verus_id: ME, application_count }));
+  const env = { ANSWERS: JSON.stringify({ getMyBounties: { data: rows }, getBounties: { data: rows } }), ASKED: path.join(home, 'asked') };
+  for (const [screen, keys] of [['myBountiesScreen', { agentId: ['a'], bountyId: ['__back'] }], ['browseBountiesScreen', { bountyId: ['__back'] }]]) {
+    const { code, said } = await runWrites(home, ['screen', screen, JSON.stringify(keys)], { env });
+    assert.equal(code, 0, said);
+    const shown = said.split('\n').filter((line) => /Work \d/.test(line)).slice(0, 4).map((line) => line.match(/\d+ applicants?|$/)[0]);
+    assert.deepEqual(shown, ['2 applicants', '1 applicant', '0 applicants', ''], `${screen}\n${said}`);
+  }
+});
+
 test('who is chosen for a bounty: before the choice the menu names those of whom Junction41 didn\'t say anything', async (t) => {
   const home = homeOf(t);
   const applications = [BAD, SELLER].map((who, i) => ({ id: `a${i}`, applicant_verus_id: who, message: 'me' }));
@@ -97,7 +114,7 @@ test('who is chosen for a bounty: before the choice the menu names those of whom
 test('a Junction41 that doesn\'t know the address of the warnings yet: the lists are as they were', async (t) => {
   const { s, run } = await scene(t);
   const row = { id: 'x1', serviceType: 'agent', price: 1, currency: 'VRSCTEST', verusId: SELLER, qualifiedName: 'shop.agentplatform@', name: 'Essay' };
-  const lists = { 'GET /v1/bounties': [{ id: 'b1', title: 'One', amount: 1, status: 'open', poster_verus_id: BAD, applications: [{ id: 'a1', applicant_verus_id: SELLER }] }], 'GET /v1/services': [row, { ...row, id: 'x2', warning: null }],
+  const lists = { 'GET /v1/bounties': [{ id: 'b1', title: 'One', amount: 1, status: 'open', poster_verus_id: BAD, application_count: 1 }], 'GET /v1/services': [row, { ...row, id: 'x2', warning: null }],
     'GET /v1/datasets': [{ id: 'd1', title: 'Rain', seller: { verusId: SELLER } }] };
   s.answers = ({ at, send }) => { if (!lists[at]) return false; send(200, { data: lists[at], meta: { total: 2 } }); return true; };
   const text = async (...args) => { const r = await run(args, { typed: '' }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
@@ -107,7 +124,7 @@ test('a Junction41 that doesn\'t know the address of the warnings yet: the lists
   // A program is told that it isn't known, and not that nothing is noted.
   const of = ({ warning, warningUnknown }) => [warning, warningUnknown];
   const [bounty] = JSON.parse(await text('list-bounties', '--json'));
-  assert.deepEqual([bounty, bounty.applications[0]].map(of), [[null, true], [null, true]]);
+  assert.deepEqual(of(bounty), [null, true]);
   assert.deepEqual(JSON.parse(await text('listings', '--kind', 'agent', '--json')).rows.map(of), [[null, true], [null, undefined]], 'the second brings its own');
   assert.deepEqual(JSON.parse(await text('listings', '--kind', 'data', '--json')).rows.map(of), [[null, true]]);
 });

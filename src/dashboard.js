@@ -52,7 +52,7 @@ const {
   KIND_BLURB,
   sellsCatalog,
 } = require('./listing-kind.js');
-const { withWarnings } = require('./bounty-apply');
+const { applicantsText, withWarnings } = require('./bounty-apply');
 const { descriptionHasEphemeralUrl, isDataListing } = require('./listing-description.js');
 const {
   providerBoundToAgent,
@@ -3540,10 +3540,9 @@ async function browseBountiesScreen(inquirer) {
   }
 
   const choices = bounties.map(b => {
-    const apps = b.applications?.length || 0;
     const amt = untrusted(`${b.amount} ${b.currency || 'VRSC'}`, 40);
     return {
-      name: `  ${(untrusted(b.title, 200) || untrusted(b.description, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${untrusted(b.category, 40).padEnd(14)} ${apps} applicants${markEnd(b.warning)}`,
+      name: `  ${(untrusted(b.title, 200) || untrusted(b.description, 30) || b.id).padEnd(32)} ${amt.padEnd(16)} ${untrusted(b.category, 40).padEnd(14)} ${applicantsText(b)}${markEnd(b.warning)}`,
       value: b.id,
     };
   });
@@ -3667,8 +3666,7 @@ async function myBountiesScreen(inquirer) {
   if (posted.length > 0) {
     choices.push(new inquirer.Separator('  ── Posted by you ──'));
     for (const b of posted) {
-      const apps = b.applications?.length || 0;
-      choices.push({ name: `  ${ofBounty(b)}  (${b.status}, ${apps} applicants)`, value: b.id });
+      choices.push({ name: `  ${ofBounty(b)}  (${[untrusted(b.status, 30), applicantsText(b)].filter(Boolean).join(', ')})`, value: b.id });
     }
   }
   if (applied.length > 0) {

@@ -33,6 +33,7 @@
 - Awarding one hires each winner with an order of their own, as in every hire, and you sign them all in one go. A winner whose program doesn't read an order yet is awarded in the text of before.
 - Who can't be hired any more is named, with the reason, before you sign, and the others are hired if you say yes.
 - As a winner your sovagent checks the order like any other: the bounty that it names, the price, the words, the listing and where the money goes. It starts as soon as the payment is there.
+- `list-bounties`, `my-bounties` and the menu say how many have applied. They always said 0. With a Junction41 that doesn't say the number for your own bounties, none is shown.
 
 **Skills for an AI**
 
