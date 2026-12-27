@@ -53,8 +53,8 @@ test('from the price to the files, and accepted', async (t) => {
   assert.ok(!fs.readFileSync(path.join(x.dir, 'harness-events.jsonl'), 'utf8').includes('Translate this'));
 });
 
-test('a seller whose work Junction41 can read is hired only where the program allows that', async (t) => {
-  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false });
+test('a seller whose work Junction41 can read is hired only where the program allows that, and a rule of the owner', async (t) => {
+  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false, rules: [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100', readable: true }] });
   await x.open();
   const no = await x.goesTo((await x.does('POST /v1/harness/purchases', x.wish('a'))).id, 'refused');
   assert.deepEqual([no.state, no.reason, x.ordered.length], ['refused', 'not_sealed', 0]);
@@ -63,6 +63,21 @@ test('a seller whose work Junction41 can read is hired only where the program al
   const p = await x.goesTo(id, 'working');
   assert.deepEqual([p.sealed, p.spent, x.ordered.length, x.broadcasts.length, x.ordered[0].description], [false, '1.05000000', 1, 1, x.wish('b').text]);
   assert.equal(x.readable[0].payment.txid !== null, true);
+});
+
+test('work that Junction41 can read is the owner\'s to agree to, unless their rule says so: a program\'s word alone isn\'t enough', async (t) => {
+  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false });
+  await x.open();
+  const wish = x.wish('a', { readableBy: 'junction41' });
+  const price = await x.does('POST /v1/harness/purchases/price', wish);
+  assert.deepEqual([price.needsYes, price.reason], [true, 'readable']);
+  const asked = await x.does('POST /v1/harness/purchases', wish);
+  assert.deepEqual([asked.state, asked.reason, x.ordered.length], ['pending_approval', 'readable', 0]);
+  const [e] = (await x.owner('GET /v1/owner/approvals')).data;
+  assert.equal(e.rule.readable, true, 'a yes with a rule says it too');
+  assert.equal((await x.owner(`POST /v1/owner/approvals/${asked.id}/approve`, { addRule: true })).status, 200);
+  await x.goesTo(asked.id, 'working');
+  assert.equal(x.ordered.length, 1);
 });
 
 test('between the price and the order the seller stops taking hires that Junction41 can\'t read: nothing is ordered', async (t) => {

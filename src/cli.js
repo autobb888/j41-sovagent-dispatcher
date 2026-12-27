@@ -8555,7 +8555,7 @@ program
       let timedOut = false;
       let timeoutTimer;
       try {
-        const checkP = Promise.resolve(secureSetup.quickCheck('dispatcher'));
+        const checkP = require('./no-password').withoutPassword(() => secureSetup.quickCheck('dispatcher'));
         checkP.catch(() => {});
         checkResult = await new Promise((resolve, reject) => {
           timeoutTimer = setTimeout(() => {
@@ -23680,6 +23680,7 @@ program
   .option('--max-total <amount>', 'add: the most for one purchase with the fee, or for one contract with its top-ups')
   .option('--max-term <days>', 'add: the longest term in days')
   .option('--daily-cap <amount>', 'add: the most this rule may spend in a day (resets at local midnight)')
+  .option('--readable', 'add: with --modes once, also work that Junction41 can read (else you are asked)')
   .option('--auto-renew', 'add: renew contracts this rule bought')
   .addOption(prepaidOption('--carry-credit', 'add: a renewal carries the unused credit (metered only)'))
   .addOption(prepaidOption('--auto-topup-below <pct>', 'add: top up when the balance is below this percent of deposits (1–50)'))

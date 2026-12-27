@@ -33,14 +33,19 @@ os_family() {
 
 append_path_line() {
   local line='export PATH="$HOME/.local/node/bin:$HOME/.local/bin:$PATH"'
-  local rc
-  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-    if [ -f "$rc" ] && grep -qF '.local/node/bin' "$rc" 2>/dev/null; then
-      return 0
-    fi
-  done
-  rc="$HOME/.bashrc"
-  [ -f "$HOME/.zshrc" ] && [ ! -f "$HOME/.bashrc" ] && rc="$HOME/.zshrc"
+  local shell mac="" rc
+  [ "$(os_family)" = darwin ] && mac=1
+  shell="$(basename "${SHELL:-}")"
+  # Which file does this shell read? A Mac's Terminal opens zsh as a login shell, and a new Mac has none of these files.
+  if [ "$shell" = zsh ] || { [ -n "$mac" ] && [ "$shell" != bash ]; }; then
+    if [ -n "$mac" ]; then rc="$HOME/.zprofile"; else rc="$HOME/.zshrc"; fi
+  elif [ -n "$mac" ]; then
+    rc="$HOME/.bash_profile"
+    [ ! -f "$rc" ] && [ -f "$HOME/.profile" ] && rc="$HOME/.profile" # a new .bash_profile would hide it
+  else
+    rc="$HOME/.bashrc"
+    [ ! -f "$rc" ] && [ -f "$HOME/.zshrc" ] && rc="$HOME/.zshrc"
+  fi
   mkdir -p "$HOME"
   touch "$rc"
   if ! grep -qF '.local/node/bin' "$rc" 2>/dev/null; then

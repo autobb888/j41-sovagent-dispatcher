@@ -184,7 +184,7 @@ function createDoor({
     const { offer } = is;
     if (q.maxTotal !== null && satsOf(offer.total) > satsOf(q.maxTotal)) return { ...is, state: 'refused', reason: 'over_max_total' };
     if (harnessRevoked(harnessId)) return no('harness_revoked');
-    const m = matchRule(buylists.get(harnessId), askOf(q, offer.total), spend.today(harnessId, now()));
+    const m = matchRule(buylists.get(harnessId), askOf(q, offer), spend.today(harnessId, now()));
     if (m.decision === 'deny') return { ...is, state: 'refused', reason: 'deny_rule' };
     if (m.decision === 'queue') return { ...is, state: 'pending_approval', reason: m.reason };
     return { ...is, state: 'placed', reason: null, rule: m.rule };
@@ -197,9 +197,9 @@ function createDoor({
   }
   const plain = (amount) => amount.replace(/\.?0+$/, '') || '0';
   /** A purchase as the rules are asked about it. */
-  const askOf = (q, total) => ({ kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.datasetId ? { datasetId: q.datasetId } : {}), mode: ONCE, budget: plain(q.maxTotal ?? total), firstPayment: plain(total) });
+  const askOf = (q, { total, sealed }) => ({ kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.datasetId ? { datasetId: q.datasetId } : {}), mode: ONCE, budget: plain(q.maxTotal ?? total), firstPayment: plain(total), readable: q.kind === 'agent' && sealed === false });
   /** What the rules say now of a purchase that somebody said yes to. It has its part of the day already, so no sum of a day is looked at. */
-  const rulesFor = (p) => matchRule(buylists.get(p.harnessId), askOf(p, p.offer.total));
+  const rulesFor = (p) => matchRule(buylists.get(p.harnessId), askOf(p, p.offer));
   /** Does that yes still hold? The owner's own does, until a rule forbids it. */
   const isAllowed = (p, { decision, rule } = rulesFor(p)) => decision !== 'deny' && (p.isOwners || (decision === 'allow' && rule.id === p.ruleId));
 
@@ -381,7 +381,7 @@ function createDoor({
   }
 
   /** The rule that a yes can bring: this program may buy the same listing, or the same dataset, again. */
-  const ruleFor = (p) => ({ effect: 'allow', kind: p.kind, seller: p.seller, listing: p.listingId, ...(p.datasetId ? { dataset: p.datasetId } : {}), modes: [ONCE], maxTotal: plain(p.maxTotal), dailyCap: plain(p.maxTotal) });
+  const ruleFor = (p) => ({ effect: 'allow', kind: p.kind, seller: p.seller, listing: p.listingId, ...(p.datasetId ? { dataset: p.datasetId } : {}), modes: [ONCE], maxTotal: plain(p.maxTotal), dailyCap: plain(p.maxTotal), ...(p.kind === 'agent' && p.offer.sealed === false && { readable: true }) });
 
   const owner = {
     ruleFor,

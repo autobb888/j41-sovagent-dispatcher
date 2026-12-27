@@ -32,6 +32,7 @@
   "no_rule": "No rule allows it, so the owner is asked.",
   "total": "A rule fits, but not for this much.",
   "daily_cap": "A rule fits, but its sum for today is used up.",
+  "readable": "Junction41 can read it, and no rule of the owner allows that, so the owner is asked.",
   "price_changed": "Its price, or who can read it, is another than when the owner said yes.",
   "offer_changed": "The listing says something else than when the program asked for it. No rule decides that, so the owner is asked. `changes` says what.",
   "owner_silent": "The owner didn't answer within 24 hours.",
