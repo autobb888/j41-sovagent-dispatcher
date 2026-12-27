@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { askLine } = require('../src/ask');
 const { keepBuyer } = require('../src/refund-payee');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { MAINNET_ENV, loginAnswer } = require('./helpers/signed-login');
@@ -307,4 +308,37 @@ test('`complete` that is done and still waits for its record ends well, and says
   const again = JSON.parse((await run(['complete', 'agent-1', JOB, '--yes', '--json'], { env })).stdout);
   assert.deepEqual([again.ok, again.code], [true, 'COMPLETE_ALREADY']);
   assert.match(again.message, /still to come/);
+});
+
+/** A terminal of its own: `type` is what somebody types, `isRaw` what the program made of it. */
+function terminal() {
+  const input = new (require('node:stream').PassThrough)();
+  const output = new (require('node:stream').PassThrough)();
+  Object.assign(input, { isTTY: true, isRaw: false, setRawMode(on) { input.isRaw = on; return input; } });
+  let shown = '';
+  output.on('data', (c) => { shown += c; });
+  /** `answer` is typed once the question stands there. */
+  const ask = async (question, answer) => {
+    const typed = askLine(question, { input, output });
+    for (const end = Date.now() + 10_000; !shown.includes(question) && Date.now() < end;) await new Promise((go) => { setTimeout(go, 5); });
+    assert.ok(shown.includes(question) && !input.isRaw, question);
+    if (answer !== undefined) input.write(answer);
+    return typed;
+  };
+  return { input, output, ask };
+}
+
+test('at a terminal a question is answered by what is typed after it stands there; what a pipe brings was meant for it', async () => {
+  const { input, output, ask } = terminal();
+  input.write('y\ny\n');
+  assert.equal(await ask('First? ', 'n\n'), 'n');
+  input.write('y\n');
+  input.write('ye'); // and no end of the line
+  assert.equal(await ask('Second? ', 'no\n'), 'no');
+  assert.equal(await ask('Third? ', 'yes\n'), 'yes');
+  input.write('y\x03');
+  assert.equal(await askLine('Fourth? ', { input, output }), null, 'Ctrl-C ends it, also before the question');
+  const pipe = new (require('node:stream').PassThrough)();
+  pipe.end('y\n');
+  assert.equal(await askLine('Fifth? ', { input: pipe, output }), 'y');
 });

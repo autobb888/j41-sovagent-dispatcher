@@ -2,13 +2,33 @@
 /** What a command asks whoever runs it. */
 const { createInterface } = require('node:readline');
 
+/** Nothing came for so long: then nothing waits any more. */
+const QUIET_MS = 40;
+const LOOKS = 25;
+/**
+ * A question is answered by what is typed after it. What waits on a terminal from before is taken and thrown away. A pipe (`echo y | …`) is
+ * no terminal: what it brings was written for the question, and stays. False if Ctrl-C was in it.
+ */
+async function forgetTyped(input) {
+  if (!input.isTTY || typeof input.setRawMode !== 'function') return true;
+  let [came, isStopped] = [true, false];
+  const take = (typed) => { came = true; isStopped ||= String(typed).includes('\x03'); };
+  input.setRawMode(true); // else the terminal keeps a line to itself until its end
+  input.on('data', take).resume(); // an earlier question paused it
+  for (let i = 0; came && i < LOOKS; i++) { came = false; await new Promise((go) => { setTimeout(go, QUIET_MS); }); }
+  input.off('data', take);
+  input.pause();
+  input.setRawMode(false);
+  return !isStopped;
+}
+
 /**
  * The line that somebody types. Null if nobody does: the input is closed, because there is no terminal, or by Ctrl-C or Ctrl-D.
- * @param {{output?: object}} [o] - where the question goes, if stdout is for a program
+ * @param {{output?: object, input?: object}} [o] - `output`: where the question goes, if stdout is for a program
  */
-async function askLine(question, { output = process.stdout } = {}) {
-  const { stdin: input } = process;
+async function askLine(question, { output = process.stdout, input = process.stdin } = {}) {
   if (input.readableEnded) return null; // an earlier question read to its end, and readline would wait for ever
+  if (!await forgetTyped(input)) return null;
   const rl = createInterface({ input, output });
   try {
     return await new Promise((resolve) => {
