@@ -170,7 +170,7 @@ test('the payment that a pack began with is no second one, whatever Junction41 c
 });
 
 /**
- * One transaction that pays the seller's part `times` times, ours after the first, as in the backend's test/orders/returns.pg.test.ts. `begins`: the pack
+ * One transaction that pays the seller's part `times` times, ours after the first, the way Junction41 lists the outputs of one transaction. `begins`: the pack
  * began with it; else with another one before. `row(n)` is Junction41's line for output n; `has` the numbers of those that pay the part.
  */
 async function paidMoreThanOnce(t, times, { begins = true, world, offer } = {}) {
