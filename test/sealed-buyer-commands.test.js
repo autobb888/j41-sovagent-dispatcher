@@ -67,6 +67,18 @@ test('job-chat: what is noted about the seller, and a program is told where that
   }
 });
 
+test('job-chat with a sovagent that somebody runs for its owner: who runs it can read it too, and what is noted about them', async (t) => {
+  const { s, hire, job } = await hired(t);
+  const { state } = await s.commands.chat(hire, {});
+  assert.ok(s.said.includes('Who reads this hire: No server of Junction41 can read this hire.') && !('runBy' in state));
+  s.said.length = 0;
+  job.runBy = { host: 'iHost', hostName: 'cloud@', owner: 'iOwner', ownerName: 'ann@', warning: [{ kind: 'not_passed_on', text: 'Kept what was the owner\'s' }], ownerWarning: null };
+  const is = await s.commands.chat(hire, {});
+  assert.match(s.said[0], /^Who reads this hire: No server of Junction41 can read this hire\. cloud@ runs this sovagent for ann@ and can read everything in this hire\./);
+  assert.match(s.said[1], /cloud@.*\[!\] Warning: Kept what was the owner's/);
+  assert.equal(is.state.runBy.host, 'iHost');
+});
+
 test('job-chat before the hire is paid: the words go, the file waits here and goes by itself after that', async (t) => {
   const { s, hire, job } = await hired(t);
   job.status = 'accepted';
