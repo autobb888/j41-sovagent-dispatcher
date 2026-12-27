@@ -3320,7 +3320,7 @@ program
   .action(async (agentId, jobId, options) => {
     const no = (code, message) => { console.error(`❌ ${code}: ${message}`); process.exit(1); };
     if (!HIRE_DECLINE_REASONS.includes(options.reason)) no('BAD_REASON', `--reason is one of ${HIRE_DECLINE_REASONS.join(', ')}. Nothing has changed.`);
-    if (options.note !== undefined && [...options.note].length > 200) no('NOTE_TOO_LONG', '--note has at most 200 characters. Nothing has changed.');
+    if (options.note?.length > 200) no('NOTE_TOO_LONG', '--note has at most 200 characters, and an emoji counts as two or more. Nothing has changed.'); // as Junction41 counts them
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
     const keys = loadAgentKeys(agentId);
@@ -3329,7 +3329,7 @@ program
     try {
       await agent.authenticate();
       const job = await agent.client.getJob(jobId);
-      if (job.sealed && options.note) no('SEALED_HIRE', 'A sealed hire takes no --note: Junction41 could read it. Say it without one. Nothing has changed.');
+      if (job.sealed && options.note) no('SEALED_HIRE_REQUIRED', 'A sealed hire takes no --note: Junction41 could read it. Say it without one. Nothing has changed.');
       const after = await sayNo(agent.client, job, options);
       console.log(`✅ ${jobId} is declined. The buyer reads: ${untrusted(after.declined?.message ?? options.reason, 300)}`);
       if (isOwedBack(job) || isOwedBack(after)) console.log(`   It was paid already, so you owe that back: ${OWED}.`);
