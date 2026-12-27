@@ -72,7 +72,7 @@ function aboutPurchase(p, now) {
   if (p.toPay && !p.endedAt) return { amount: feeOn(p.toPay), isMoney: true, text: `You said yes to ${what} being done again. It isn't paid yet, and the seller waits for that.`, do: `j41-dispatcher pay-rework ${p.buyerAgent} ${p.jobId}` };
   if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };
   if (p.lateSince && p.state === 'disputed') return { ...paid, since: p.lateSince, text: `The seller of ${what} owes you the money, and hasn't paid it back in time.` };
-  if (p.state === 'delivered' && p.reason === 'data_wrong') return { ...paid, until: p.reviewUntil ?? null, text: `The data that a program of yours bought isn't what was ordered, and it hasn't disputed it yet. After this time it counts as accepted.` };
+  if (p.state === 'delivered' && p.reason === 'data_wrong') return { ...paid, until: p.reviewUntil ?? null, text: `The ${p.kind} that a program of yours bought isn't what was ordered, and it hasn't disputed it yet. After this time it counts as accepted.` };
   if (p.reason === 'work_late') return { ...paid, since: p.redo?.from ?? p.updatedAt, text: `The seller promised to do ${what} again after a complaint, and it isn't there in time. ${p.redo?.isOwners ? 'You can complain anew, and your program can\'t, because the complaint was yours.' : 'A program of yours bought it, and hasn\'t complained anew yet.'}`, ...(p.redo?.isOwners && { do: complainWith(p.buyerAgent, p.jobId) }) };
   if (p.stuck && isLong(p.stuck.since, 'unsure') && !p.endedAt) return { ...(p.paid.length ? paid : { isMoney: true, do: show }), since: p.stuck.since, text: `A purchase of ${what} doesn't get on: ${WHY_OWNER[p.reason] ?? said(p.stuck.why, 60)}. It is tried again.` };
   return null;
@@ -118,7 +118,7 @@ function data({ agentsDir, now }) {
       const { damaged } = listPurchases(at);
       if (damaged.length) notAsked.push({ what: `data that ${id} bought`, why: `${damaged.length} file(s) can't be read: ${damaged[0]}` });
       for (const row of unopened(at)) {
-        items.push(item('data', row.jobId, { agentId: id, until: Number.isNaN(Date.parse(row.openBy)) ? null : row.openBy, amount: row.total ?? row.amount ?? null, currency: row.currency ?? null, who: row.seller ?? null, isMoney: true, text: `The dataset ${said(row.datasetId, 60)}. ${row.how}`, do: row.next ?? null }));
+        items.push(item('data', row.jobId, { agentId: id, until: Number.isNaN(Date.parse(row.openBy)) ? null : row.openBy, amount: row.total ?? row.amount ?? null, currency: row.currency ?? null, who: row.seller ?? null, isMoney: true, text: `The ${row.kind === 'skill' ? 'skill' : 'dataset'} ${said(row.datasetId, 60)}. ${row.how}`, do: row.next ?? null }));
       }
     } catch (e) { notAsked.push({ what: `data that ${id} bought`, why: said(e.message) }); }
   }

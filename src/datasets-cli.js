@@ -36,7 +36,7 @@ const {
 } = require('./dataset-editions');
 const { MAX_DATASET_BYTES } = require('./dataset-door');
 const { MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
-const { LIMITS } = require('@junction41/sovagent-sdk/sovskills');
+const { LIMITS, WITHDRAWN_REASONS } = require('@junction41/sovagent-sdk/sovskills');
 const {
   readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
 } = require('./onchain-listing');
@@ -709,6 +709,23 @@ function datasetLine(d) {
   ].filter(Boolean).join('  ');
 }
 
+/** Why Junction41 hides a skill, as its seller reads it. */
+const HIDDEN = { unlawful: 'it breaks the law', dishonest: 'it doesn\'t say honestly what it is', private_person: 'it is about a private person', advertising: 'it only advertises something else' };
+/** A skill of the catalog that nobody can have now, and why: `stopped` of Junction41's answer. */
+function stoppedLine({ datasetId, why, reason, message, nextTryAt }) {
+  const who = `⚠️  Nobody can have ${printableText(datasetId, 48)}`;
+  const known = (words) => (Object.hasOwn(words, reason ?? '') ? words[reason] : null);
+  switch (why) {
+    case 'withdrawn': return [`${who}: it was withdrawn.`, known(WITHDRAWN_REASONS)].filter(Boolean).join(' ');
+    case 'hidden': return `${who}: Junction41 hid it${known(HIDDEN) ? `, because ${known(HIDDEN)}` : ''}.`;
+    case 'no_files': return [
+      `${who} yet: Junction41 ${message ? `couldn't get the list of its files from this computer (${printableText(message, 200)})` : 'hasn\'t fetched the list of its files from this computer'}.`,
+      ...(nextTryAt ? [`It tries again at ${printableText(nextTryAt, 40)}.`] : []), 'Keep the dispatcher running.',
+    ].join(' ');
+    default: return `${who} at the moment.`;
+  }
+}
+
 function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
   const lines = [];
   const local = r.local || {};
@@ -732,6 +749,7 @@ function datasetsListLines(r, { agentId = '<agent-id>' } = {}) {
     const shown = (value) => printableText(value, 64);
     lines.push(`Junction41: ${shown(j41.state || 'no catalog known')}${j41.verifiedHash ? `, verified ${shown(j41.verifiedHash)}` : ''}${j41.count != null ? `, ${shown(j41.count)} datasets` : ''}`);
     if (j41.lastError) lines.push(`  last error: ${printableText(j41.lastError, 400)}${j41.nextAttemptAt ? ` (next attempt ${shown(j41.nextAttemptAt)})` : ''}`);
+    lines.push(...(j41.stopped ?? []).map(stoppedLine));
   }
   if (r.served && r.served.trouble) lines.push(`⚠️  ${r.served.trouble}`);
   if ((local.datasets || []).some((d) => d.note) || (local.broken || []).length > 0) lines.push(`Publish: j41-dispatcher datasets publish ${agentId} --yes`);

@@ -25,7 +25,7 @@ const {
 const { newOrder, READS_HIRE } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { hireFee, hireRef } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
+const { nameOf, purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const { hasSovguard, hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
 const { isOneFile } = require('./dataset-save-as');
@@ -166,7 +166,7 @@ function wordsFor({ record, bought, price, notes }) {
     `Seller: ${record.sellerName ? `${shown(record.sellerName)} (${record.seller})` : record.seller}`,
     `Title: ${shown(record.title)}`,
     ...(isOneFile(record) ? [`File: ${shown(record.fileName)}`] : []),
-    ...saleLines(bought).map((line) => line.replace(WHERE, (_, field, op) => `${field} ${OPS[op]} `).replace(/^(Sort: .*) (asc|desc)$/, (_, field, dir) => `${field}, ${DIRS[dir]}`)),
+    ...saleLines(bought, record.kind).map((line) => line.replace(WHERE, (_, field, op) => `${field} ${OPS[op]} `).replace(/^(Sort: .*) (asc|desc)$/, (_, field, dir) => `${field}, ${DIRS[dir]}`)),
     `Size: ${price.bytes.toLocaleString('en-US')} bytes`,
     `To the seller: ${inCoins(price.amount)}`,
     ...(price.fee ? [`Junction41's fee: ${inCoins(price.fee)}`, `Total: ${inCoins(totalOf(price))}`] : []),
@@ -296,7 +296,7 @@ async function readOrder(o, job, { record, price, message }) {
   const isOver = ENDED.includes(job.sale.stage);
   const isElsewhere = !isOver && (await saleKey(o.agentDir, { buyer: o.keys.iAddress, seller, sale: terms.sale })).addressHex !== terms.sealTo;
   if (isElsewhere) {
-    throw refuse('ORDERED_ELSEWHERE', `You have ordered this already, with a key that this computer doesn't have (job ${job.id}): on a phone, on another computer, or with a seal-seed.json that is gone. The data opens only with that key, so go on with it there. To order it here, ${endIt(o, job)}`, { jobId: job.id });
+    throw refuse('ORDERED_ELSEWHERE', `You have ordered this already, with a key that this computer doesn't have (job ${job.id}): on a phone, on another computer, or with a seal-seed.json that is gone. The ${nameOf(record)} opens only with that key, so go on with it there. To order it here, ${endIt(o, job)}`, { jobId: job.id });
   }
   // Nobody else can sign with this buyer's key. A text of another time is from an order before this one, or from an earlier try.
   const { text, signature } = job.sale.hire ?? job.hire ?? {};
@@ -358,11 +358,12 @@ function wholeOrder(o, facts, { price: { amount, fee, currency }, description },
 }
 
 /** The listing that the order will name, `facts`, or null where it goes in the form of before; and what its buyer reads of it (terms-shown.js). */
-async function listingOf(o, { serviceId, seller }) {
+async function listingOf(o, record) {
+  const { serviceId, seller } = record;
   if (!o.client.reads?.includes(READS_HIRE)) return { facts: null, before: null };
   const service = await o.client.getService(serviceId);
   const facts = await factsFor(o.client, service, seller);
-  return { facts, before: readBefore({ service, facts, warning: service?.warning, isData: true }) };
+  return { facts, before: readBefore({ service, facts, warning: service?.warning, isData: true, isSkill: nameOf(record) === 'skill' }) };
 }
 
 /** Orders what was offered, unless it is ordered already. */
@@ -389,7 +390,7 @@ async function placeOrder(o, offer) {
     const { addressHex } = await saleKey(o.agentDir, { buyer: o.keys.iAddress, seller, sale: state.sale });
     const made = saleTerms({ v: 2, ...bought, sale: state.sale, sealTo: addressHex }, record, hashes);
     if (!made.ok) throw refuse('VALIDATION_ERROR', made.message);
-    const order = { sellerVerusId: seller, description: o.description || 'Dataset hire', amount: Number(price.amount), currency: price.currency, sovguardEnabled };
+    const order = { sellerVerusId: seller, description: o.description || (nameOf(record) === 'skill' ? 'Skill hire' : 'Dataset hire'), amount: Number(price.amount), currency: price.currency, sovguardEnabled };
     const { timestamp, message } = facts ? wholeOrder(o, facts, { price, description: order.description }, made.hash) : await hireLine({ client: o.client, ...order }, made.hash, o.now);
     const says = facts ? null : readHire(message);
     const isOurs = facts || says && says.to === seller && says.description === order.description && exact(says.amount) === exact(price.amount)
@@ -431,10 +432,10 @@ async function placeOrder(o, offer) {
 function checkDamaged(o) {
   const [file] = damagedPurchases(o.agentDir, o.record.seller);
   if (!file) return;
-  if (o.confirm) o.say(`  Note: ${file} can't be read. It may be of an order for the same data: look under your jobs at Junction41 whether you have bought this already.`);
+  if (o.confirm) o.say(`  Note: ${file} can't be read. It may be of an order for the same ${nameOf(o.record)}: look under your jobs at Junction41 whether you have bought this already.`);
   else {
     o.state = undefined; // it may be ordered
-    throw refuse('PURCHASE_FILE_DAMAGED', `${file} can't be read. It may be of an order for the same data, so nothing was ordered. Put it back from a backup. Without one, look under your jobs at Junction41 whether you have bought this already, then move the file away and run this again.`);
+    throw refuse('PURCHASE_FILE_DAMAGED', `${file} can't be read. It may be of an order for the same ${nameOf(o.record)}, so nothing was ordered. Put it back from a backup. Without one, look under your jobs at Junction41 whether you have bought this already, then move the file away and run this again.`);
   }
 }
 
@@ -468,7 +469,7 @@ async function order(o) {
       return await locked(o, () => placeOrder(o, offer));
     } catch (e) {
       if (hasChanged || o.purchase || !CHANGED.includes(e.code)) throw e;
-      o.say('  The dataset has changed just now. Asking for its price again.');
+      o.say(`  The ${nameOf(o.record) === 'skill' ? 'skill' : 'dataset'} has changed just now. Asking for its price again.`);
       const read = await readDataset(o.client, o.record.seller, o.record.datasetId, { isSkill: o.record.kind === 'package' });
       if (!read.ok) throw refuse(read.code, read.message);
       o.record = read.record;
@@ -497,19 +498,29 @@ const DECLINED_WHOLE = {
   count_differs: ['The seller\'s data doesn\'t have the size that it was offered with.', 'Look at the dataset again in a few minutes. If it happens again, tell support.'],
   too_large: [DECLINED.too_large[0], 'Order only the rows that you need, if the dataset is sold by the row too, or look for another seller.'],
 };
+const DECLINED_SKILL = {
+  ...DECLINED,
+  edition_gone: [DECLINED.edition_gone[0], 'Look at the skill again in a few minutes, and order its current edition.'],
+  count_differs: ['The seller\'s package doesn\'t have the size that it was offered with.', 'Look at the skill again in a few minutes. If it happens again, tell support.'],
+  address_unusable: ['The seller\'s program couldn\'t use the address you gave for the skill.', DECLINED.address_unusable[1]],
+  too_large: [DECLINED.too_large[0], 'Look for another seller.'],
+};
 
 /** Why the seller declined, and what to do now. What that means for the money is said in between: the buyer may have paid already. */
-function declinedWords({ buy, declineReason, declineNote }) {
-  const [what, then] = (buy === 'whole' ? DECLINED_WHOLE : DECLINED)[declineReason] || ['The seller declined the order.', 'Look at the dataset again, or look for another seller.'];
+function declinedWords({ buy, declineReason, declineNote }, record) {
+  const isSkill = nameOf(record) === 'skill';
+  const [what, then] = (isSkill ? DECLINED_SKILL : buy === 'whole' ? DECLINED_WHOLE : DECLINED)[declineReason]
+    || ['The seller declined the order.', `Look at the ${isSkill ? 'skill' : 'dataset'} again, or look for another seller.`];
   return [what, `${then}${declineNote ? ` The seller's note: "${declineNote}"` : ''}`];
 }
 
 /** The data was handed over, and then its payment didn't arrive: the job is `failed`, and its sale stays `released`. */
-const PAYMENT_DIED = 'Your payment before didn\'t arrive, and it can\'t any more. You have the data already, so please pay for it now';
+const paymentDied = (record) => `Your payment before didn't arrive, and it can't any more. You have the ${nameOf(record)} already, so please pay for it now`;
 
 /** What an order that doesn't wait for the seller any more has come to. `over`: it ended without data. */
 function outcome({ buyerId, now, state }, { id, sale, status }) {
   const payIt = `j41-dispatcher pay ${buyerId} ${id}`;
+  const name = nameOf(state.record);
   const ready = (next, code, words) => ({ ok: true, code, message: `${words}: ${next}`, next });
   const over = (code, message) => ({ ok: false, code, message, over: { stage: sale.stage, ...(sale.declineReason && { reason: sale.declineReason }) } });
   // What became of a payment is for `pay` to find out. Until then nobody reads that nothing is owed, or that they may order again.
@@ -523,18 +534,18 @@ function outcome({ buyerId, now, state }, { id, sale, status }) {
     case 'expired': {
       const end = Date.parse(sale.payBy) + DAY_MS;
       if (now() >= end) {
-        return { ok: false, code: 'ORDER_EXPIRED', message: 'This order wasn\'t paid in full in time, and it ends now. Don\'t pay for it any more: what arrives now is owed back to you. To order the data again, run this again in an hour.' };
+        return { ok: false, code: 'ORDER_EXPIRED', message: `This order wasn't paid in full in time, and it ends now. Don't pay for it any more: what arrives now is owed back to you. To order the ${name} again, run this again in an hour.` };
       }
       const inTime = sale.stage === 'sealed' && Date.parse(sale.payBy) > now();
-      return ready(payIt, 'DATA_READY', inTime ? `The data is ready. Pay for it by ${minute(sale.payBy)}`
-        : `The data is ready. The hour to pay is over, but you can still complete this order until ${minute(end)}`);
+      return ready(payIt, 'DATA_READY', inTime ? `The ${name} is ready. Pay for it by ${minute(sale.payBy)}`
+        : `The ${name} is ready. The hour to pay is over, but you can still complete this order until ${minute(end)}`);
     }
-    case 'released': return status === 'failed' ? ready(payIt, 'PAYMENT_MISSING', PAYMENT_DIED)
+    case 'released': return status === 'failed' ? ready(payIt, 'PAYMENT_MISSING', paymentDied(state.record))
       : ready(`j41-dispatcher data-open ${buyerId} ${id}`, 'ALREADY_PAID', 'You have paid for this already. Open it with');
-    case 'declined': return over('SELLER_DECLINED', declinedWords(sale).join(' You owe nothing. '));
+    case 'declined': return over('SELLER_DECLINED', declinedWords(sale, state.record).join(' You owe nothing. '));
     case 'unanswered': return over('SELLER_DIDNT_ANSWER', 'The seller didn\'t answer within 24 hours, so the order has ended. You owe nothing. Order again later, or look for another seller.');
-    default: return sale.payBy ? over('ORDER_EXPIRED', 'This order wasn\'t paid in full in time, so it has ended. You owe nothing, and what arrived of a payment for it is owed back to you. To get the data, order it again.')
-      : over('ORDER_CANCELLED', 'This order was cancelled. You owe nothing. To get the data, order it again.');
+    default: return sale.payBy ? over('ORDER_EXPIRED', `This order wasn't paid in full in time, so it has ended. You owe nothing, and what arrived of a payment for it is owed back to you. To get the ${name}, order it again.`)
+      : over('ORDER_CANCELLED', `This order was cancelled. You owe nothing. To get the ${name}, order it again.`);
   }
 }
 
@@ -593,8 +604,8 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
   const o = { ...options, now, sleep, lockWaitMs, asked: askedOf(options) };
   const end = ({ message, ...more }) => ({ message: printableText(message, 1000), ...more });
   try {
-    if (o.key.network !== SEAL_NETWORK) throw refuse('DATA_ONLY_ON_TESTNET', 'Data is sold on the test network only, for now.');
-    if (!o.keys.iAddress) throw refuse('BUYER_NOT_REGISTERED', `${o.buyerId} has no i-address in its keys.json, and the key for the data is made from it.`);
+    if (o.key.network !== SEAL_NETWORK) throw refuse('DATA_ONLY_ON_TESTNET', `${nameOf(o.record) === 'skill' ? 'A skill' : 'Data'} is sold on the test network only, for now.`);
+    if (!o.keys.iAddress) throw refuse('BUYER_NOT_REGISTERED', `${o.buyerId} has no i-address in its keys.json, and the key for the ${nameOf(o.record)} is made from it.`);
     let found = await locked(o, () => findOrder(o));
     o.state ??= null;
     if (found.job) {
@@ -612,7 +623,7 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
     if (!ENDED.includes(found.job.sale.stage)) await mustOpen(o.agentDir, o.keys.iAddress, o.state);
     o.say(`  Ordered: job ${found.job.id}, for ${costOf(found.state).amount} ${found.state.price.currency} and the fee.`);
     if (found.job.sale.stage === 'hired') {
-      o.say(`  The seller has until ${minute(found.job.sale.answerBy)} to get the data ready.`);
+      o.say(`  The seller has until ${minute(found.job.sale.answerBy)} to get the ${nameOf(o.record)} ready.`);
       o.say('  You can stop this and run the same command again later: it goes on with this order.');
     }
     if (o.isOnce && found.job.sale.stage === 'hired') return end({ ok: false, code: 'ORDER_WAITS', message: 'It is ordered, and the seller hasn\'t answered yet.', retryable: true, ...factsOf(o.state) });
@@ -632,5 +643,5 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
 }
 
 module.exports = {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, PAYMENT_DIED, buyData, priceNow, costOf, declinedWords, exact, factsOf, inWordsBefore, isNo, jobById, locked, minute, readFailure, refuse, save, totalOf,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, paymentDied, buyData, priceNow, costOf, declinedWords, exact, factsOf, inWordsBefore, isNo, jobById, locked, minute, readFailure, refuse, save, totalOf,
 };

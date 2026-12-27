@@ -57,7 +57,7 @@ async function check({ folder, ivk, manifest, terms, record, out, forms }) {
     if (e instanceof SealError) return { opens: false };
     throw e;
   }
-  const { ok, rows, failures } = checkContent({ terms, record, manifest, ...opened }, h);
+  const { ok, rows, failures } = checkContent({ terms, record, manifest, ...opened }, h, { packageFault: require('@junction41/sovagent-sdk/sovskills').packageFault });
   if (!ok) return { failures };
   tell({ rows });
   const [asItCame, other] = forms;

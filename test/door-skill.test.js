@@ -35,7 +35,9 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   assert.deepEqual([found.purchase.available, found.purchase.price, found.purchase.total, found.purchase.currency], [true, '0.50000000', '0.52500000', 'VRSCTEST']);
   const price = await x.does(`${POST}/price`, x.wish('a'));
   assert.deepEqual([price.state, price.total, price.edition, price.sovguard], ['placed', '0.52500000', 1, { toBuyer: null, toSeller: null }]);
-  assert.match(price.readers.join(' '), /not its data/);
+  assert.match(price.readers.join(' '), /^Junction41 can read this order, but not the skill /);
+  assert.match(price.terms.lines.join(' '), /If the skill fails its check, the seller has 24 hours for a second try\..* Junction41 checks the skill only if you send the key/);
+  assert.doesNotMatch([...price.readers, ...price.terms.lines].join(' '), /\bdata\b/);
 
   const { id } = await x.does(POST, x.wish('a'));
   assert.equal((await x.does(POST, x.wish('a'))).id, id);
@@ -47,7 +49,10 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   const [about] = allSkills(x.dir).skills;
   assert.deepEqual([about.id, about.sha256, about.jobId, about.added ?? []], ['get-weather', x.shop.sha256, p.jobId, []]);
   for (const call of ['add', 'skill/add', 'install']) assert.equal((await x.call(`${POST}/${id}/${call}`, { to: '/tmp' })).status, 404, call);
-  assert.equal((await x.call(`${POST}/${id}/send-back`, { text: 'no' })).code, 'wrong_state');
+  for (const [call, body] of [['send-back', { text: 'no' }], ['messages', { messageKey: 'a', text: 'hello' }]]) {
+    const no = await x.call(`${POST}/${id}/${call}`, body);
+    assert.deepEqual([no.code, no.body.error.slice(0, 8)], ['wrong_state', 'A skill '], call);
+  }
   assert.equal((await x.does(`${POST}/${id}/accept`)).state, 'completed');
 });
 
@@ -56,18 +61,25 @@ test('before the package is handed out Junction41\'s signed list is asked: one t
   const { skills } = x.shop;
   const { id } = await x.goesTo((await x.does(POST, x.wish('a'))).id, 'delivered');
   const file = () => x.call(`GET /v1/harness/purchases/${id}/files/1`);
+  // A program that saved the package before asks for the list first, and would give its AI the old copy without a word.
+  const list = () => x.call(`GET /v1/harness/purchases/${id}/files`);
   assert.ok((await file()).body.equals(x.shop.zip));
+  assert.deepEqual((await list()).data.map((f) => f.sha256), [x.shop.sha256]);
   const good = skills.answer;
   for (const answer of [{ ...good, signature: `${good.signature.slice(0, -8)}AAAAAAA=` }, null]) {
     skills.answer = answer;
-    const is = await file();
-    assert.deepEqual([is.status, is.code, Number(is.headers.get('retry-after'))], [503, 'junction41_away', 60]);
+    for (const ask of [file, list]) {
+      const is = await ask();
+      assert.deepEqual([is.status, is.code, Number(is.headers.get('retry-after'))], [503, 'junction41_away', 60]);
+    }
   }
   skills.answer = good;
   skills.withdraw(x.shop.sha256);
-  const is = await file();
-  assert.deepEqual([is.status, is.code], [410, 'skill_withdrawn']);
-  assert.match(is.body.error, /withdrawn on 2026-12-20\. \S/);
+  for (const ask of [file, list]) {
+    const is = await ask();
+    assert.deepEqual([is.status, is.code], [410, 'skill_withdrawn']);
+    assert.match(is.body.error, /withdrawn on 2026-12-20\. \S/);
+  }
   assert.deepEqual((await x.get(id)).next, ['accept', 'dispute']);
 });
 

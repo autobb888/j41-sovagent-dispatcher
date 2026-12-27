@@ -30,8 +30,17 @@ function ofOffer(offer, isData, listing) {
   };
 }
 
-/** @param {object} listing @param {{isData?: boolean, facts?: {value: string}|null}} [o] - `facts`: its text on the chain (order-facts.js), as it is ordered */
-function termsOf(listing, { isData = false, facts = null } = {}) {
+/**
+ * @param {object} listing
+ * @param {{isData?: boolean, isSkill?: boolean, facts?: {value: string}|null}} [o] - `facts`: its text on the chain (order-facts.js), as it is ordered. A skill is sold
+ *   by the rules of data, and its buyer reads of a skill
+ */
+function termsOf(listing, { isSkill = false, ...o } = {}) {
+  const terms = termsAsWritten(listing, { ...o, isData: o.isData || isSkill });
+  return isSkill ? { ...terms, lines: terms.lines.map((line) => line.replace(/\bthe data\b/g, 'the skill')) } : terms;
+}
+
+function termsAsWritten(listing, { isData = false, facts = null }) {
   const offer = offerIn(facts?.value);
   if (offer) return ofOffer(offer, isData, listing);
   const kind = isData ? 'data' : 'agent';
@@ -54,7 +63,7 @@ function termsOf(listing, { isData = false, facts = null } = {}) {
 /** Whose SovGuard reads a purchase, as the dispatcher's own parts say it: what was offered, and what the hire says by now. */
 const sovguardIn = ({ offer, sovguard }) => ({ ...offer.sovguard, ...sovguard });
 /** Who can read a purchase, as lines, by what it would be ordered as and by how its hire stands. Null where nothing is known of it. */
-const readersOfPurchase = (p) => (p.offer ? readersOf({ kind: isLikeData(p.kind) ? 'data' : p.kind, isSealed: p.offer.sealed, sovguard: sovguardIn(p), runBy: p.offer.runBy }) : null);
+const readersOfPurchase = (p) => (p.offer ? readersOf({ kind: p.kind, isSealed: p.offer.sealed, sovguard: sovguardIn(p), runBy: p.offer.runBy }) : null);
 /** The same for a program: whose SovGuard reads what comes in to each side: `junction41`, `own` (that side's), or null for none. */
 function sovguardOf(p) {
   if (!p.offer) return null;

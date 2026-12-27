@@ -37,7 +37,9 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
   if (others) warn(`⚠️  ${others}`);
   if (!ok) fail(code, message, more);
   if (opens && code === 'PAID') {
-    const paid = ['It is paid for, and the data is yours.', ...(more.notes || [])].join(' ');
+    const { nameOf, readPurchases } = require('../data-purchase-files');
+    const { record } = readPurchases(path.join(tools.agentsDir, buyerAgentId)).find((s) => s?.jobId === jobId) ?? {};
+    const paid = [`It is paid for, and the ${nameOf(record)} is yours.`, ...(more.notes || [])].join(' ');
     say(`✅ ${paid}`);
     const opened = await tools.openDataOrder({ signIn: async () => client, keys, buyerAgentId, jobId, wishes: { out: options.out }, say });
     // `retryable` means the same command, and the same `hire` could order a newer edition by now. `next` goes on with this one.

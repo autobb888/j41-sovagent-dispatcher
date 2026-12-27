@@ -698,7 +698,7 @@ test('the file of an order that may be paid for is damaged or gone: nobody reads
     const { result, asked } = await pay(world, id, { payAgain: true });
     assert.deepEqual([result.ok, result.code, asked, network.broadcasts.length], [false, 'PURCHASE_FILE_DAMAGED', [], 1], `${why}: ${result.message}`);
     assert.ok(result.message.startsWith(`${file} ${isGone ? 'is gone' : 'can\'t be read'}, so`), result.message);
-    assert.match(result.message, hasNote ? /Your payment for it went out .* Don't pay again, and don't order the same again\. Put the file back from a backup, and run this again: the data is opened with it\. Without a backup, tell support\.$/
+    assert.match(result.message, hasNote ? /Your payment for it went out .* Don't pay again, and don't order the same again\. Put the file back from a backup, and run this again: what you bought is opened with it\. Without a backup, tell support\.$/
       : /A payment for this order may be on its way, so don't pay in another way, and don't order the same again\. Put the file back from a backup, and run this again: it finds out what became of the payment\. Without a backup, tell support\.$/);
     assert.doesNotMatch(result.message, /[Nn]othing was paid|Pay for it|`hire`/);
   };

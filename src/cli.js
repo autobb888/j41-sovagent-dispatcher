@@ -4961,7 +4961,7 @@ const disputeCommand = program
   .option('--reason <text>', 'Dispute reason (required)')
   .option('--reason-file <file>', TEXT_FILE)
   .option('--without-keys', WITHOUT_KEYS)
-  .option('--send-key', 'For data that you ordered: give Junction41 the key of this one order, so that it can check the data. It can\'t be sent later')
+  .option('--send-key', 'For data or a skill that you ordered: give Junction41 the key of this one order, so that it can check what came. It can\'t be sent later')
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('DISPUTE_FAILED', async (at, buyerAgentId, jobId, options) => {
@@ -4973,15 +4973,16 @@ const disputeCommand = program
     if (!reason?.trim() && !options.withoutKeys) fail('DISPUTE_NO_REASON', '--reason is required.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { disputeBuyerJob } = require('./buyer-dispute');
-    const { isPurchase, keyToSend, noteDispute } = require('./dataset-sale-dispute');
+    const { keyToSend, nameOfPurchase, noteDispute } = require('./dataset-sale-dispute');
     const agentDir = path.join(AGENTS_DIR, buyerAgentId);
+    const bought = nameOfPurchase(agentDir, jobId);
     let saleKey;
     if (options.sendKey) {
       try { saleKey = await keyToSend(agentDir, keys.iAddress, jobId); } catch (e) { fail(e.code || 'DISPUTE_FAILED', e.message, { jobId }); }
     }
     if (!options.yes) {
-      const aboutKey = saleKey ? 'Junction41 gets the key of this one order. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the data and deletes the key then. If the data is wrong, the seller has a day to send the right data, or owes you the whole amount. '
-        : isPurchase(agentDir, jobId) ? 'Without --send-key nobody checks the data, the seller only answers you, and the key can\'t be sent later. ' : '';
+      const aboutKey = saleKey ? `Junction41 gets the key of this one order. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the ${bought} and deletes the key then. If the ${bought} is wrong, the seller has a day to send the right ${bought}, or owes you the whole amount. `
+        : bought ? `Without --send-key nobody checks the ${bought}, the seller only answers you, and the key can't be sent later. ` : '';
       const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. ${aboutKey}`
         + 'Until the seller answers you can take it back (dispute-withdraw), but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
@@ -5006,7 +5007,7 @@ const disputeCommand = program
     const { saleCheck } = result.job || {};
     const isChecked = Boolean(saleKey) && !saleCheck;
     if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
-    else if (isChecked) say(`   Junction41 is checking the data now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
+    else if (isChecked) say(`   Junction41 is checking the ${bought} now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
     say(`   You can take it back until the seller has answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
@@ -5269,7 +5270,7 @@ program
 
 program
   .command('data-open <buyer-agent-id> <job-id>')
-  .description('Fetch data that you bought and paid for, check it against what you ordered, and save it. It goes on from wherever it was stopped, and can be run again.')
+  .description('Fetch data or a skill that you bought and paid for, check it against what you ordered, and save it. It goes on from wherever it was stopped, and can be run again.')
   .option('--out <dir>', 'The folder for it, empty or not there yet. Without it: a folder of its own below this buyer\'s.')
   .option('--format <name>', 'Rows as jsonl (as they came), json or csv. A file is saved as it is.')
   .option('--offset <n>', 'Legacy dataset (default): later page of rows already paid for')
@@ -5363,7 +5364,7 @@ program
 
 program
   .command('data-purchases <buyer-agent-id>')
-  .description('The data that this buyer ordered from this computer: how far each order is, until when it can be opened and disputed, where it is, and the command that goes on with it.')
+  .description('The data and skills that this buyer ordered from this computer: how far each order is, until when it can be opened and disputed, where it is, and the command that goes on with it.')
   .option('--json', 'One JSON object on stdout')
   .action(buyerAction('DATA_PURCHASES_FAILED', async (at, buyerAgentId, options) => {
     if (!fs.existsSync(path.join(AGENTS_DIR, buyerAgentId, 'keys.json'))) buyerCliFail(options, 'BUYER_NOT_FOUND', `Agent ${buyerAgentId} not found.`);

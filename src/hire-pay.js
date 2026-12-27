@@ -76,15 +76,16 @@ const feeAlreadyPaid = (what) => ({ code: 'PAY_FEE_ALREADY_PAID', message: `The 
  * order can still be paid. Also `then`, what to do, and `isOver`. Nothing in here says whether something is owed: they may
  * have paid already.
  */
-function whySaleNotPayable(sale) {
+function whySaleNotPayable(sale, record) {
   const { declinedWords, minute } = require('./dataset-sale-buyer');
+  const name = require('./data-purchase-files').nameOf(record);
   const over = (code, message, then) => ({ code, message, then, isOver: true });
   switch (sale.stage) {
     case 'sealed': case 'expired': case 'released': return null;
-    case 'hired': return { code: 'PAY_NOT_SEALED', message: 'The seller is still getting the data ready, so there is nothing to pay yet.', then: `The seller has until ${minute(sale.answerBy)} for that. Run this again when the data is ready.` };
-    case 'declined': return over('PAY_DECLINED', ...declinedWords(sale));
+    case 'hired': return { code: 'PAY_NOT_SEALED', message: `The seller is still getting the ${name} ready, so there is nothing to pay yet.`, then: `The seller has until ${minute(sale.answerBy)} for that. Run this again when the ${name} is ready.` };
+    case 'declined': return over('PAY_DECLINED', ...declinedWords(sale, record));
     case 'unanswered': return over('PAY_TOO_LATE', 'The seller didn\'t answer within 24 hours, so the order has ended.', 'Order again later, or look for another seller.');
-    case 'closed': return over('PAY_TOO_LATE', sale.payBy ? 'This order wasn\'t paid in full in time, so it has ended.' : 'This order was cancelled.', 'To get the data, order it again.');
+    case 'closed': return over('PAY_TOO_LATE', sale.payBy ? 'This order wasn\'t paid in full in time, so it has ended.' : 'This order was cancelled.', `To get the ${name}, order it again.`);
     default: return { code: 'RESPONSE_INVALID', message: `This program doesn't know how this order stands (${String(sale.stage).slice(0, 40)}).`, then: 'Nothing was sent now. Update this program, or ask support.' };
   }
 }
@@ -92,9 +93,9 @@ function whySaleNotPayable(sale) {
 /** Why the seller said no to a hire, in Junction41's words, and what they wrote beside it. */
 const declinedLine = ({ message, note }) => `${untrusted(message || 'The seller said no.', 300)}${note ? ` The seller's note: "${untrusted(note, 200)}"` : ''}`;
 
-/** Why this job takes no new payment of seller and fee, as { code, message }; null when it does. */
-function whyNotPayable(job) {
-  if (isSealedSale(job)) return whySaleNotPayable(job.sale);
+/** Why this job takes no new payment of seller and fee, as { code, message }; null when it does. `record`: what was ordered, where it is a sale of data and known. */
+function whyNotPayable(job, record) {
+  if (isSealedSale(job)) return whySaleNotPayable(job.sale, record);
   const status = String(job.status || '');
   const p = job.payment || {};
   if (job.declined) return { code: 'PAY_DECLINED', message: declinedLine(job.declined) };

@@ -550,11 +550,11 @@ function publishedEditions(agentDir, { records, remembered } = whatIsPublished(a
 const offSaleOf = (entry, now) => (entry && Array.isArray(entry.offSale) ? entry.offSale : [])
   .filter((e) => isObject(e) && isNumber(e.number) && !(now().getTime() - Date.parse(e.since) >= REMEMBERED_MS));
 
-/** Of a record, what a hire is held against, or null when the dataset isn't on sale. */
+/** Of a record, what a hire and what is sealed for it are held against, or null when the dataset isn't on sale. */
 const saleOf = (record) => {
   if (!record || record.status !== 'active') return null;
-  const { datasetId, kind, fields, rows, bytes, edition, pricing, wholePrice } = record;
-  return { datasetId, kind, fields, rows, bytes, edition, pricing, wholePrice };
+  const { datasetId, kind, fields, rows, bytes, edition, pricing, wholePrice, format, filesSha256 } = record;
+  return { datasetId, kind, fields, rows, bytes, edition, pricing, wholePrice, ...(kind === 'package' && { format, filesSha256 }) };
 };
 const sameSale = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 

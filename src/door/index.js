@@ -520,7 +520,7 @@ function createDoor({
       throw callError('wrong_state', status === 'disputed' ? 'There is an open complaint about it, and accepting the work would end that' : `At Junction41 it is ${status} by now, and not delivered`, { cause: status });
     }),
     sendBack: step(at('delivered'), 'sent back', (hire, text, p) => {
-      if (isLikeData(p.kind)) throw callError('wrong_state', 'Data can\'t be sent back: it is one fixed edition. If it isn\'t what you ordered, dispute it');
+      if (isLikeData(p.kind)) throw callError('wrong_state', `${p.kind === 'skill' ? 'A skill' : 'Data'} can't be sent back: it is one fixed edition. If it isn't what you ordered, dispute it`);
       return hire.sendBack(text);
     }),
     dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : complain(hire, text, p))),
@@ -588,6 +588,11 @@ function createDoor({
     const hit = p.files.map((f) => withdrawnOf(is, f.sha256)).find(Boolean);
     if (hit) throw callError('skill_withdrawn', `This skill was withdrawn on ${hit.day}. ${hit.says}`);
   }
+  /** The files of a purchase for its program. One that saved a skill before has it still: here it hears that it was withdrawn since. */
+  async function filesOf(p) {
+    if (p.kind === 'skill' && p.files.length > 0) await refuseWithdrawn(p);
+    return files.list(p);
+  }
   /** One file for its program, open to be read. */
   async function fileOf(p, no) {
     if (p.kind === 'skill') await refuseWithdrawn(p);
@@ -595,7 +600,7 @@ function createDoor({
   }
 
   return {
-    door: DOOR, book, files, fileOf, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
+    door: DOOR, book, files, filesOf, fileOf, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
     /** One of this program's, or a 404 that says no more than for one that isn't there. */
     ofProgram(harnessId, id) {
       const p = book.get(String(id));

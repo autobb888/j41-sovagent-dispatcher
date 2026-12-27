@@ -27,11 +27,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { checkContent, checkManifest, manifestHash, toHex } = require('@junction41/sovagent-sdk/sovdata');
+const { packageFault } = require('@junction41/sovagent-sdk/sovskills');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { purchaseFile, deliveryDir, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
+const { nameOf, purchaseFile, deliveryDir, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, PAYMENT_DIED, factsOf, isNo, jobById, locked, minute, readFailure, refuse, save,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, paymentDied, factsOf, isNo, jobById, locked, minute, readFailure, refuse, save,
 } = require('./dataset-sale-buyer');
 const { fileNameOf, formatsOf, isOneFile } = require('./dataset-save-as');
 const { isMissing, ifThere, makeFolder, replace, cleanUp } = require('./disk-files');
@@ -97,12 +98,12 @@ function checkRecord(o) {
   const { record, terms, price } = o.state;
   let fits = false;
   try {
-    checkContent({ terms, record, manifest: { bytes: 1 }, content: new Uint8Array(0) }, hashes);
+    checkContent({ terms, record, manifest: { bytes: 1 }, content: new Uint8Array(0) }, hashes, { packageFault });
     fits = record.fields.every((field) => typeof field?.name === 'string') && (terms.buy === 'rows' || (record.rows === price.rows && record.bytes === price.bytes));
   } catch (e) {
     if (!(e instanceof TypeError)) throw e;
   }
-  if (!fits) throw refuse('RECORD_UNUSABLE', `What Junction41 said about this dataset when you ordered it can't be used to check the data. That isn't the seller's fault. Nothing was fetched. ${support(o)}`);
+  if (!fits) throw refuse('RECORD_UNUSABLE', `What Junction41 said about this ${nameOf(record) === 'skill' ? 'skill' : 'dataset'} when you ordered it can't be used to check the ${nameOf(record)}. That isn't the seller's fault. Nothing was fetched. ${support(o)}`);
 }
 
 /** What it is saved as: as it came, and then in the form that the person wishes, if that is another one. */
@@ -151,9 +152,9 @@ async function mustBeReleased(o) {
   }
   if (isReleased) return;
   const next = commandOf(o, 'pay');
-  const why = ['paying', 'paid'].includes(o.state.step) ? null : whyNotPayable(job);
+  const why = ['paying', 'paid'].includes(o.state.step) ? null : whyNotPayable(job, o.state.record);
   if (why) throw refuse(why.code, `${why.message} ${why.then}`);
-  throw refuse('DATA_NOT_PAID', `The data is yours once it is paid for, and the payment is confirmed. Go on with: ${next}`, { next });
+  throw refuse('DATA_NOT_PAID', `The ${nameOf(o.state.record)} is yours once it is paid for, and the payment is confirmed. Go on with: ${next}`, { next });
 }
 
 // ── the person's folder ─────────────────────────────────────────────────────
@@ -325,7 +326,7 @@ async function refusedPart(o, e, { parts }) {
     const here = (await Promise.all(parts.map(({ bytes }, i) => bytesIn(partFile(o, i + 1)).then((n) => n === bytes)))).filter(Boolean).length;
     const old = parts.map((_, i) => i + 1).filter((no) => fs.existsSync(asideOf(o, no)));
     return refuse('DATA_DELETED', [
-      `Junction41 has deleted its copy of this data: it keeps it for 7 days. ${here} of ${parts.length} parts are on this computer, and the data opens only with all of them.`,
+      `Junction41 has deleted its copy of this ${nameOf(o.state.record)}: it keeps it for 7 days. ${here} of ${parts.length} parts are on this computer, and the ${nameOf(o.state.record)} opens only with all of them.`,
       ...old.map((no) => `Part ${no} is here too, but the disk gives it back differently than it came. It stays in ${asideOf(o, no)}: run this again later, and look at the disk.`),
     ].join(' '));
   }
@@ -371,7 +372,7 @@ async function fetchPart(o, delivery, no, part) {
     wrong += 1;
     progress.best = 0;
     if (wrong === MAX_WRONG) {
-      throw refuse('PART_DAMAGED', `Part ${no} of the data came damaged ${MAX_WRONG} times. That is Junction41's fault, or the line's, and not the seller's. The parts that came whole are kept. Run this again later: ${again(o)}. If it stays like this, tell support, with the number of this order: ${o.jobId}.`, { retryable: true, next: again(o) });
+      throw refuse('PART_DAMAGED', `Part ${no} of the ${nameOf(o.state.record)} came damaged ${MAX_WRONG} times. That is Junction41's fault, or the line's, and not the seller's. The parts that came whole are kept. Run this again later: ${again(o)}. If it stays like this, tell support, with the number of this order: ${o.jobId}.`, { retryable: true, next: again(o) });
     }
     o.say(`  Part ${no} came damaged. It is fetched again.`);
   }
@@ -428,7 +429,7 @@ function runChild(o, task) {
   });
 }
 
-const tooLittle = (o, isRight) => refuse('TOO_LITTLE_MEMORY', `${isRight ? 'The data is right, but this computer couldn\'t finish saving it' : 'This computer couldn\'t finish opening and checking the data'}. Most likely it hasn't enough memory left. `
+const tooLittle = (o, isRight) => refuse('TOO_LITTLE_MEMORY', `${isRight ? `The ${nameOf(o.state.record)} is right, but this computer couldn't finish saving it` : `This computer couldn't finish opening and checking the ${nameOf(o.state.record)}`}. Most likely it hasn't enough memory left. `
   + `Nothing was saved, and what came is kept. Close other programs, and run this again: ${again(o)}. If it stays like this, tell support.`, { retryable: true, next: again(o) });
 
 /** The check was stopped, or couldn't end. Nobody has seen anything wrong with the data. */
@@ -437,13 +438,13 @@ function unfinished(o, { isLate, rows, failed }) {
   const isRight = rows !== undefined;
   if (isLate && !isRight) {
     const fix = nodeFix(o.nodeVersion);
-    return refuse('CHECK_TOO_SLOW', `Checking the data took more than ${o.childMaxMs / 60_000} minutes, and was stopped. Nothing was saved, and what came is kept. ${fix
+    return refuse('CHECK_TOO_SLOW', `Checking the ${nameOf(o.state.record)} took more than ${o.childMaxMs / 60_000} minutes, and was stopped. Nothing was saved, and what came is kept. ${fix
       ? `Node ${o.nodeVersion} has a known fault that some data triggers. Install Node ${fix} or a newer one of its line, and run this again: ${again(o)}`
       : `Run this again when this computer has less to do: ${again(o)}. If it stays like this, tell support.`}`, { retryable: true, next: again(o) });
   }
-  if (isLate) return refuse('SAVE_TOO_SLOW', `The data is right, but saving it took more than ${o.childMaxMs / 60_000} minutes, and was stopped. Look at the disk of ${o.out}, and run this again: ${again(o)}`, { retryable: true, next: again(o) });
-  if (code === 'FILE_EXISTS') return refuse('FILE_EXISTS', `${fileOf(o, o.formats[0])} is there already, and isn't this data. It stays as it is. Move it away, or name a new folder with --out. ${toAnother(o)}`);
-  if (code === 'PART_CHANGED') return refuse('PART_CHANGED', `This computer's disk gave back part ${part} of the data differently than it came. Run this again: that part is read once more, and fetched again if it has to be. If it happens again, look at the disk. ${again(o)}`, { retryable: true, next: again(o) });
+  if (isLate) return refuse('SAVE_TOO_SLOW', `The ${nameOf(o.state.record)} is right, but saving it took more than ${o.childMaxMs / 60_000} minutes, and was stopped. Look at the disk of ${o.out}, and run this again: ${again(o)}`, { retryable: true, next: again(o) });
+  if (code === 'FILE_EXISTS') return refuse('FILE_EXISTS', `${fileOf(o, o.formats[0])} is there already, and isn't this ${nameOf(o.state.record)}. It stays as it is. Move it away, or name a new folder with --out. ${toAnother(o)}`);
+  if (code === 'PART_CHANGED') return refuse('PART_CHANGED', `This computer's disk gave back part ${part} of the ${nameOf(o.state.record)} differently than it came. Run this again: that part is read once more, and fetched again if it has to be. If it happens again, look at the disk. ${again(o)}`, { retryable: true, next: again(o) });
   if (isFull({ code })) return noRoom(o, `The disk of ${o.out} is full. Nothing was saved, and what came is kept.`);
   if (syscall) return Object.assign(new Error(`${code}, ${syscall}`), { code, syscall, path: file });
   if (failed && !['RangeError', 'ERR_MEMORY_ALLOCATION_FAILED', 'CANT_OPEN_HERE'].includes(code)) return Object.assign(new Error(code), { code: 'DATA_OPEN_FAILED' });
@@ -467,7 +468,7 @@ async function openAndCheck(o, { manifest }, ivk) {
   clearFolder(o);
   const task = { folder: o.folder, ivk, manifest };
   const forms = o.formats.map((format) => ({ format, name: fileNameOf(record, format), temp: `.${o.jobId}.${crypto.randomBytes(6).toString('hex')}.tmp` }));
-  o.say('  Checking the data against what you ordered.');
+  o.say(`  Checking the ${nameOf(o.state.record)} against what you ordered.`);
   const end = await runChild(o, { what: 'check', ...task, terms, record, out: o.out, forms });
   if (!end.done) cleanUp(() => clearFolder(o));
   if (end.saved) return end;
@@ -512,13 +513,13 @@ async function signatureOf(o, { manifest, signature, signedAt }) {
 // ── what came of it ─────────────────────────────────────────────────────────
 
 /** What the check found, for the person. Its own words name numbers, and those are used. */
-function inPlainWords({ code, detail }, { terms }) {
+function inPlainWords({ code, detail }, { terms, record }) {
   const [first, second] = (detail.match(/\d+/g) || []).map((n) => Number(n).toLocaleString('en-US'));
   switch (code) {
     case 'PACKAGE_DIFFERS': case 'PACKAGE_BREAKS_RULES': return detail;
     case 'PART_DOESNT_OPEN': return `Part ${first} of it wasn't made for the key of this order, or isn't whole.`;
     case 'CONTENT_SIZE': return 'It doesn\'t have the size that the seller signed for.';
-    case 'CONTENT_HASH': return 'The seller signed for other data than this.';
+    case 'CONTENT_HASH': return `The seller signed for ${nameOf(record) === 'skill' ? 'another skill' : 'other data'} than this.`;
     case 'EDITION_HASH': return `It isn't edition ${terms.edition} as the seller published it.`;
     case 'ROW_UNREADABLE': return `Row ${first} can't be read.`;
     case 'ROW_COUNT': return detail.startsWith('The proof') ? 'The seller\'s proof is for another number of rows.'
@@ -540,7 +541,7 @@ function dataIsWrong(o, failures, { signed, isTooOften }) {
   const isOver = Date.parse(until) <= o.now();
   const dispute = disputeCommand(o, codes);
   const soFar = disputeSoFar(o.state, again(o));
-  const canDispute = (more = '') => `ou can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}${more}, and give Junction41 the key of this one order, so that it can check the data itself: ${dispute}`;
+  const canDispute = (more = '') => `ou can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}${more}, and give Junction41 the key of this one order, so that it can check the ${nameOf(o.state.record)} itself: ${dispute}`;
   const [next, then] = soFar ? [soFar.next, soFar.says] : signed === false ? [undefined, `The seller's signature doesn't fit it, so it may be that this didn't come from the seller. ${support(o)}`]
     : isOver ? [undefined, `The time to open a dispute ended on ${minute(until)}. ${support(o)}`]
       : signed ? [dispute, `Y${canDispute()}`]
@@ -549,25 +550,15 @@ function dataIsWrong(o, failures, { signed, isTooOften }) {
   save(o, { ...o.state, wrong: signed === false ? undefined : codes });
   return {
     ok: false, code: 'DATA_WRONG', failures: codes, signed, next, ...(next === again(o) && { retryable: true }),
-    message: [deliveryNo(o.state) === 2 ? 'The seller sent this data again, and it isn\'t what you ordered either.' : 'This isn\'t what you ordered.', ...failures.map((f) => inPlainWords(f, o.state)), `Nothing was saved. What came stays in ${o.folder}: keep it.`,
+    message: [deliveryNo(o.state) === 2 ? `The seller sent this ${nameOf(o.state.record)} again, and it isn't what you ordered either.` : 'This isn\'t what you ordered.', ...failures.map((f) => inPlainWords(f, o.state)), `Nothing was saved. What came stays in ${o.folder}: keep it.`,
       then, ...(o.isUnasked && soFar ? ['That is how it was when Junction41 was last asked. It couldn\'t be asked now.'] : [])].join(' '),
   };
 }
 
 /** What there is to say of the signature. The data is right, whatever it is. */
-const aboutSignature = ({ signed, sellerChanged }) => (sellerChanged ? ['The seller\'s identity has changed since they signed for this. Nothing is wrong with the data.']
+const aboutSignature = ({ signed, sellerChanged }, name) => (sellerChanged ? [`The seller's identity has changed since they signed for this. Nothing is wrong with the ${name}.`]
   : signed ? [] : [`${signed === false ? 'The seller\'s signature for this delivery doesn\'t fit the seller\'s keys, neither those of now nor those of then.'
-    : 'Whether the seller signed for this delivery couldn\'t be checked now.'} Nothing is wrong with the data itself.`]);
-
-/** A skill has to be what the seller's own list of files says, and to keep the rules for a package. One that doesn't isn't left where a person would open it. */
-function packageFailures(o) {
-  if (o.state.record.kind !== 'package') return null;
-  const file = fileOf(o, o.formats[0]);
-  const { ok, code, message } = require('./skills/get').checkPackage(fs.readFileSync(file), o.state.record);
-  if (ok) return null;
-  fs.rmSync(file, { force: true });
-  return [{ code: code === 'PACKAGE_DIFFERS' ? code : 'PACKAGE_BREAKS_RULES', detail: message }];
-}
+    : 'Whether the seller signed for this delivery couldn\'t be checked now.'} Nothing is wrong with the ${name} itself.`]);
 
 /** It is in the person's folder, whole. Only now it is said. */
 function dataIsHere(o, { rows, saved, other, ...end }, signature) {
@@ -579,13 +570,13 @@ function dataIsHere(o, { rows, saved, other, ...end }, signature) {
   return {
     ok: true, code: 'DATA_OPENED', file: files.at(-1), format: other ? wanted : asItCame, files, isProved, ...signature,
     message: [
-      `${deliveryNo(o.state) === 2 ? 'The seller sent your data again. It' : 'Your data'} is in ${files[0]} (${sized(saved.bytes)})${other ? `, and as ${wanted} in ${files[1]}` : ''}.`,
+      `${deliveryNo(o.state) === 2 ? `The seller sent your ${nameOf(o.state.record)} again. It` : `Your ${nameOf(o.state.record)}`} is in ${files[0]} (${sized(saved.bytes)})${other ? `, and as ${wanted} in ${files[1]}` : ''}.`,
       terms.buy === 'whole' ? `It was checked: it is edition ${terms.edition}, as the seller published it.` : `It was checked: it has the ${rows === 1 ? 'row' : `${rows.toLocaleString('en-US')} rows`} that you asked for${isProved ? `, and the seller's proof shows that ${rows === 1 ? 'it is' : 'they are'} in edition ${terms.edition}` : ''}.`,
       ...(isProved ? [] : ['This edition has no fingerprint of its rows, so nobody can prove later that these rows were in it.']),
       ...(other?.hasApostrophe ? ['Some texts in the csv begin with a \' that isn\'t in the data: it keeps a spreadsheet from reading them as formulas.'] : []),
       ...(wanted && !other ? [whyNotMade(o, end)] : []),
-      ...aboutSignature(signature),
-      ...(o.isUnpaid ? [`${PAYMENT_DIED}: ${commandOf(o, 'pay')}`] : []),
+      ...aboutSignature(signature, nameOf(record)),
+      ...(o.isUnpaid ? [`${paymentDied(o.state.record)}: ${commandOf(o, 'pay')}`] : []),
       `What came from the seller stays in ${o.folder}. Delete that folder when you don't need it any more.`,
     ].join(' '),
   };
@@ -607,20 +598,19 @@ async function goOn(o) {
   o.formats = formatsFor(o);
   const before = deliveryNo(o.state);
   await mustBeReleased(o);
-  if (o.onlyNewer && deliveryNo(o.state) === before) throw refuse('NOTHING_NEW', 'The seller hasn\'t sent this data again.');
+  if (o.onlyNewer && deliveryNo(o.state) === before) throw refuse('NOTHING_NEW', `The seller hasn't sent this ${nameOf(o.state.record)} again.`);
   useFolders(o);
   checkFolder(o);
   const delivery = await deliveryOf(o);
   await fetchParts(o, delivery);
   // After the parts: without the secret they are worth having too, because it may come back from a backup.
   const ivk = await purchaseKey(o.agentDir, o.keys.iAddress, o.state).catch((e) => {
-    throw e.isSecret ? refuse(e.code, `${e.message}, so the data can't be opened here. All of it was fetched, and stays in ${o.folder}. Put the right one back from a backup, and run the same command again: ${again(o)}. Without it nobody can open the data any more.`) : e;
+    throw e.isSecret ? refuse(e.code, `${e.message}, so the ${nameOf(o.state.record)} can't be opened here. All of it was fetched, and stays in ${o.folder}. Put the right one back from a backup, and run the same command again: ${again(o)}. Without it nobody can open the ${nameOf(o.state.record)} any more.`) : e;
   });
   const came = await openAndCheck(o, delivery, toHex(ivk));
   const wasSigned = o.state.signedFor === manifestHash(delivery.manifest, hashes); // checked before the payment
   const signature = o.state.signature ?? (wasSigned ? { signed: true } : await signatureOf(o, delivery));
-  const failures = came.failures ?? packageFailures(o);
-  return failures ? dataIsWrong(o, failures, signature) : dataIsHere(o, came, signature);
+  return came.failures ? dataIsWrong(o, came.failures, signature) : dataIsHere(o, came, signature);
 }
 
 /**
