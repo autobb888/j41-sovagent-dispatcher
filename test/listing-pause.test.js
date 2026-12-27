@@ -221,11 +221,15 @@ test('pause of a seller whose listings don\'t fit into one update: the status al
     if (isTooMuch) assert.match(said.join('\n'), /Its listings stay as they are on its VerusID, because all of them don't fit into one update: one, two, three, four, five, six, seven\. Its own status closes them, so nobody can hire it\./);
     else assert.doesNotMatch(said.join('\n'), /stay as they are/);
   }
-  // Whatever else is wrong isn't taken for that, and nothing is written.
+  // Whatever else is wrong isn't taken for that: here the coins would do for the status alone.
   const key = testKey();
-  const h = harness({ key, chain: { services: [svc('a', 'active')] }, over: { getUtxos: async () => ({ utxos: [{ ...utxosFor(key).utxos[0], satoshis: 1 }] }) } });
+  const chain = movedChain(ids.slice(0, 2).map((id) => ({ ...TRANSLATE, id, name: id, status: 'active', text: 'y'.repeat(900) })), key);
+  chain.elsewhere((cmm) => { delete cmm[offerKey]; });
+  const { getIdentityRaw, broadcast } = chain.client;
+  const h = harness({ key, over: { getIdentityRaw, broadcast, getUtxos: async () => ({ utxos: [{ ...utxosFor(key).utxos[0], satoshis: 60_000 }] }) } });
   await assert.rejects(h.run({ paused: true, onChain: true }), /Insufficient funds/);
-  assert.equal(h.calls.includes('broadcast'), false);
+  assert.deepEqual(chain.sent, []);
+  assert.equal((await h.run({ paused: true, onChain: true, keepServices: true })).statusWritten, true);
 });
 
 test('unpause: inactive chain services and the status go active in one write; retired stay retired', async () => {

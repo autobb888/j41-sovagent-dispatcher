@@ -86,7 +86,8 @@ const shownTerms = (value) => { try { return printableText(JSON.stringify(JSON.p
 
 /**
  * What every update of this identity writes again, with our keys under their new names: { content, renamed: [[name, newName, value]], both, kept, ends }.
- * `ends`: what of the seller's own terms goes, [[name, value]]. Left out are the listings of before, what older setups wrote unasked, what adds up (it stays in the history), and what the move itself writes.
+ * `ends`: what of the seller's own terms goes, [[name, value]]. Left out are the listings of before, what older setups wrote unasked, what adds
+ * up (it stays in the history), and what the move itself writes.
  */
 function whatStays(held, network) {
   const cmm = held.contentmultimap || {};
@@ -194,8 +195,9 @@ async function cutOff(client, agent, { data, held }, network, deps) {
   const missing = [...known.values()].filter((o) => o.offer?.status !== 'retired' && !counts.some(({ id }) => id === o.id));
   // Closed by the newest of them, and nobody has opened it since.
   const from = begins.find(({ since }) => since === begins.at(-1).since)?.i;
-  const stood = statusIn(updates[from - 1]?.cmm ?? {});
-  const isClosed = stood !== 'inactive' && from !== undefined && updates.slice(from).every(({ cmm }) => statusIn(cmm) === 'inactive');
+  const was = updates[from - 1]?.cmm ?? {};
+  const stood = statusIn(was);
+  const isClosed = formOf(was, network) !== 'none' && stood !== 'inactive' && updates.slice(from).every(({ cmm }) => statusIn(cmm) === 'inactive');
   if (!missing.length && !isClosed) return null;
   const kind = valuesOf(held, 'listing.kind', network)?.at(-1);
   return {

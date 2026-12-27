@@ -773,6 +773,40 @@ test('it has moved already: also where the seller closed it, ended a listing or 
   assert.equal(chain.sent.length, 1);
 });
 
+test('a renewal that was cut off and whose note is gone: every offer comes back as it was last, and what is on the disk holds all of them', async (t) => {
+  const offer = (id, more) => ({ ...REVIEW, id, name: id, text: 'y'.repeat(900), ...more });
+  const write = (chain, one) => chain.elsewhere((cmm) => { delete cmm[at('listing.offer')]; if (one) cmm[at('listing.offer')] = [hexOf(JSON.stringify(one))]; });
+  const chain = offerChain({ ...text('listing.status', 'active', 'new'), [at('listing.since')]: [hexOf('100')], [at('listing.kind')]: [hexOf('agent')], [at('listing.offer')]: [hexOf(JSON.stringify(offer('one')))], [FOREIGN]: ['ab'.repeat(3500)] }, mine);
+  const price = [{ currency: 'VRSCTEST', amount: '7' }];
+  for (const one of [offer('two'), offer('three'), offer('over'), offer('over', { status: 'retired' }), offer('one', { price }), offer('three', { price })]) write(chain, one);
+  while (chain.updates.length < 150) write(chain);
+  const stopped = () => { throw new Error('stopped'); };
+  const m = machine(t, chain, { deps: { sleep: async () => { chain.mine(); stopped(); } } });
+  await assert.rejects(renew({ agent: m.agent, client: chain.client, deps: m.deps }), /stopped/);
+  assert.deepEqual([statusNow(chain), Object.keys(chain.offers()).length < 3], ['inactive', true]);
+
+  const n = machine(t, chain, { deps: { sleep: async () => stopped() } });
+  assert.equal(await n.run(), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(n.note, 'utf8')).goal.offers.map((o) => o.id).sort(), ['one', 'three', 'two'], 'if its block is replaced, all of them are written anew');
+  chain.mine();
+  const o = machine(t, chain, { dir: n.dir });
+  assert.equal(await o.run(), true, o.text());
+  const now = chain.offers();
+  assert.deepEqual([Object.keys(now).sort(), now.one.price, now.three.price, now.two.price, statusNow(chain), chain.content().refused], [['one', 'three', 'two'], price, price, REVIEW.price, 'active', null]);
+});
+
+test('one that was set up with offers and never turned on wasn\'t closed by a move', async (t) => {
+  const first = { [at('listing.since')]: [hexOf('101')], [at('listing.kind')]: [hexOf('agent')], [at('listing.offer')]: [hexOf(JSON.stringify(REVIEW))], ...text('listing.status', 'inactive', 'new') };
+  for (const before of [{}, { [FOREIGN]: ['00ff'] }]) {
+    const chain = offerChain(before, mine);
+    chain.elsewhere((cmm) => { Object.assign(cmm, first); });
+    const m = machine(t, chain);
+    assert.equal(await m.run(), true, m.text());
+    assert.match(m.said.at(-1), /it has moved to offers already\. There is nothing to do/);
+    assert.deepEqual([chain.sent, m.asked], [[], []]);
+  }
+});
+
 test('a renewal goes by what stands there when it is sent', async (t) => {
   const chain = longChain(150);
   const m = machine(t, chain);
