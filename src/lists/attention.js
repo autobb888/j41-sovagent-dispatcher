@@ -32,7 +32,7 @@ const item = (about, id, more) => ({ key: `${about}:${id}`, about, agentId: null
 const WHY_OWNER = {
   not_enough_money: 'the wallet has too little', gate_refused: 'your spend limits refuse it', wrong_address: 'the address to pay isn\'t the seller\'s', payment_unknown: 'nobody can say whether a payment left',
   identity_revoked: 'the identity that pays is revoked', files_missing: 'files of the delivery are missing', files_dont_fit: 'the disk is full, or the files are too large', held_back: 'a check that you turned on holds the delivery back',
-  over_max_total: 'that is more than the program said it may cost', daily_cap: 'the rule\'s sum for today is used up', no_rule: 'the rule that allowed the purchase is gone', deny_rule: 'a rule of yours forbids it now',
+  over_max_total: 'that is more than the program said it may cost', daily_cap: 'the rule\'s sum for today is used up', readable: 'Junction41 can read it, and no rule of yours allows that', no_rule: 'the rule that allowed the purchase is gone', deny_rule: 'a rule of yours forbids it now',
   limit_of_the_hour: 'your limit of payments in an hour is reached',
 };
 const why = (p) => WHY_OWNER[p.reason] ?? said(p.reason ?? p.cause ?? 'the reason isn\'t known', 60);

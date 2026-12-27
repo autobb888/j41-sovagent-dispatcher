@@ -270,3 +270,19 @@ test('two purchases at once for the last of the day: one of them gets it, and wh
   assert.equal(spend.take('h_1', rule, '3'), true);
   assert.equal(spend.take('h_1', rule, '0.00000001'), false);
 });
+
+test('--readable: a rule for single purchases may also allow work that Junction41 can read; without it the owner is asked', async () => {
+  const said = [];
+  const o = { kind: 'agent', modes: 'once', maxTotal: '5', dailyCap: '9' };
+  const opts = { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'j41-bl-')) };
+  const io = { log: (l) => said.push(l) };
+  const plain = await runBuylistCommand('add', ['h1'], o, io, opts);
+  const readable = await runBuylistCommand('add', ['h2'], { ...o, readable: true }, io, opts);
+  assert.deepEqual([plain.readable, readable.readable], [undefined, true]);
+  const ask = { kind: 'agent', seller: 'any', listingId: 'x', mode: 'once', budget: '2', firstPayment: '1', readable: true };
+  assert.deepEqual([matchRule([plain], ask).reason, matchRule([readable], ask).decision, matchRule([plain], { ...ask, readable: false }).decision], ['readable', 'allow', 'allow']);
+  await runBuylistCommand('show', ['h2'], {}, io, opts);
+  assert.match(said.at(-1), /also what Junction41 can read$/);
+  assert.throws(() => validateRules([{ effect: 'allow', kind: 'data', modes: ['pass'], maxTotal: '5', dailyCap: '9', readable: true }]), /readable goes only with the mode once/);
+  assert.throws(() => validateRules([{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '9', readable: 'yes' }]), /readable is true or false/);
+});
