@@ -43,7 +43,7 @@ const TIDY_MS = 60_000;
 const FRESH_MS = 60_000;
 const REVIEW_NOTICE = { least: doorTime('closing-least'), most: doorTime('closing-most') };
 /** What a sale costs, what is bought, and who can read it: another one needs another yes. */
-const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'edition'];
+const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'edition', 'runBy'];
 
 const isText = (v, most) => typeof v === 'string' && v.trim() !== '' && v.length <= most;
 const bad = (message) => { throw callError('bad_request', message); };

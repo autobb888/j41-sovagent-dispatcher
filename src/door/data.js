@@ -23,6 +23,7 @@ const { buyData, priceNow } = require('../dataset-sale-buyer');
 const { keyToSend, noteDispute } = require('../dataset-sale-dispute');
 const { formatsOf } = require('../dataset-save-as');
 const { listingRefusal } = require('../harness-approvals');
+const { runnerOf } = require('../hosting/who-runs');
 const { doorNumber } = require('../junction41-rules');
 const { factsFor, listingIn } = require('../order-facts');
 const { callError, isOver, reasonOf } = require('./codes');
@@ -80,6 +81,9 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
       if (e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode)) return { refuse: 'invalid_request', cause: e.code };
       throw e;
     }
+    const runner = await runnerOf(tools, client, q.seller);
+    if (runner.refuse) return runner;
+    if (runner.runBy) return { refuse: 'kind_not_available', cause: 'HOSTED_NOT_HERE' };
     const facts = await factsFor(client, listing, q.seller);
     return {
       listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: null,

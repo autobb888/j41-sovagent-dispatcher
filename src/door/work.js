@@ -21,6 +21,7 @@ const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
 const { factsFor, listingIn, nameOnChain } = require('../order-facts');
 const { fateOf } = require('../sealed-hires/junction41');
+const { runnerOf } = require('../hosting/who-runs');
 const { callError, reasonOf } = require('./codes');
 const { bothRead, handsOn } = require('./hands');
 const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
@@ -79,11 +80,13 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
       }
     }
     if (!plan.isSealed && q.readableBy !== 'junction41') return { refuse: 'not_sealed' };
+    const runner = await runnerOf(tools, agent.client, q.seller);
+    if (runner.refuse) return runner;
     const facts = plan.isSealed ? plan.listing : await factsFor(agent.client, listing, q.seller);
     return {
       listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
       sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null } : bothRead(listing.sovguard === true),
-      terms: termsOf(listing, { facts }), warning: listing.warning ?? null, rows: null, bytes: null, edition: null, ...listingIn(facts),
+      terms: termsOf(listing, { facts }), warning: listing.warning ?? null, rows: null, bytes: null, edition: null, ...listingIn(facts), ...runner,
     };
   }
 
@@ -129,7 +132,7 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
   const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
   const order = (p, pay) => runHire({
     tools, buyerAgentId: p.buyerAgent, seller: p.seller, onlySealed: p.readableBy !== 'junction41', acceptWaitMs: 0, ...quiet,
-    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text, listing: p.offer.listing },
+    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text, listing: p.offer.listing, runBy: p.offer.runBy ?? null },
   });
 
   async function buy(p) {
