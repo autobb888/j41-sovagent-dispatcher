@@ -32,13 +32,13 @@ const REFUSED = [
   ['update-profile', ['guest']], ['service-price', ['guest', 's']], ['service-remove', ['guest', 's']], ['listing terms', ['guest', 'l']], ['offer', ['set', 'guest', 'o']], ['offer', ['retire', 'guest', 'o']], ['sales-mode', ['guest', 'invite']],
   ['register', ['guest', 'n']], ['setup', ['guest', 'n']], ['finalize', ['guest']], ['recover', ['guest']], ['api-setup', ['guest']], ['data-setup', ['guest']], ['datasets publish', ['guest']], ['rental-setup', ['guest']], ['tunnel-setup', ['guest']],
   ['packs', ['add', 'guest', 'l']], ['packs', ['remove', 'guest', 'l', 'p']], ['site', ['add', 'guest', 'l']], ['activate', ['guest']], ['deactivate', ['guest']], ['set-authorities', ['guest']],
-  ['keys', ['move', 'guest']], ['brand', ['offer', 'guest', 'x@']], ['brand', ['offer', 'mine', 'guest']], ['brand', ['sign', 'guest']], ['z-address', ['guest']], ['shield-proof', ['guest']], ['pay-shielded', ['guest', 'job']],
+  ['keys', ['move', 'guest']], ['brand', ['offer', 'guest', 'x@']], ['brand', ['offer', 'mine', 'guest']], ['brand', ['sign', 'guest']], ['respond-dispute', ['job'], { agent: 'guest', action: 'refund' }], ['respond-dispute', ['job'], { agent: 'guest', action: 'rework', reworkCost: '0.5' }], ['z-address', ['guest']], ['shield-proof', ['guest']], ['pay-shielded', ['guest', 'job']],
   ['wallet', ['sweep', 'guest']], ['wallet', ['send', 'guest', 'mine', '1']],
   ['skill publish', ['guest', 'folder']], ['skill get', ['seller@', 's'], { as: 'guest' }], ['skill result', ['s'], { as: 'guest' }],
 ];
 const FREE = [
   ['wallet', ['list']], ['wallet', ['show', 'guest']], ['wallet', ['send', 'mine', 'guest', '1']], ['offer', ['list', 'guest']], ['offer', ['show', 'guest', 'o']], ['packs', ['list', 'guest']], ['packs', ['stop', 'guest']], ['brand', ['links', 'guest']],
-  ['availability', ['guest', 'off']], ['accept-job', ['guest', 'job']], ['inspect', ['guest']], ['doctor', ['guest']], ['logs', ['job'], { agent: 'guest' }], ['sealed', ['list'], { agent: 'guest' }], ['respond-dispute', ['job'], { agent: 'guest' }],
+  ['availability', ['guest', 'off']], ['accept-job', ['guest', 'job']], ['inspect', ['guest']], ['doctor', ['guest']], ['logs', ['job'], { agent: 'guest' }], ['sealed', ['list'], { agent: 'guest' }], ['respond-dispute', ['job'], { agent: 'guest', action: 'rejected', reworkCost: '0' }], ['respond-dispute', ['job'], { agent: 'guest', action: 'rework', reworkCost: '0' }],
   ['warnings', ['guest']], ['refunds', ['list']], ['skill add', ['guest']], ['skill get', ['guest', 's'], { as: 'mine' }], ['hire', ['mine', 'guest']], ['wanted', ['list', 'guest']], ['start', []], ['keys', ['move'], { all: true }],
 ];
 
@@ -51,9 +51,19 @@ test('what isn\'t the host\'s to do says no, by any name of the guest, and does 
       assert.match(is.message, /^guest is run here for Ann@\. .+\.$/);
     }
     const own = (v) => (v === 'guest' ? 'mine' : v);
-    assert.equal(no(name, args.map(own), Object.fromEntries(Object.entries(options ?? {}).map(([k, v]) => [k, own(v)]))), null, `${name} for one's own`);
+    if (name !== 'rental-setup') assert.equal(no(name, args.map(own), Object.fromEntries(Object.entries(options ?? {}).map(([k, v]) => [k, own(v)]))), null, `${name} for one's own`);
   }
   for (const [name, args, options] of FREE) assert.equal(no(name, args, options), null, `${name} ${args.join(' ')}`);
+});
+
+test('no computer is rented out beside a guest', () => {
+  assert.equal(no('rental-setup', ['mine']).code, 'GUEST_COMPUTER');
+  const file = path.join(agentsDir, 'guest', 'guest.json');
+  const was = fs.readFileSync(file, 'utf8');
+  try {
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(was), step: 'gone' }));
+    assert.equal(no('rental-setup', ['mine']), null);
+  } finally { fs.writeFileSync(file, was); }
 });
 
 test('what sells no packs says so in one sentence', () => {

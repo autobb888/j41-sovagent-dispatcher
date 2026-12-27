@@ -91,6 +91,7 @@ const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
 const hireOrRefund = require('./hire-or-refund.js');
 const warnings = require('./warnings');
+const guestsRunning = require('./hosting/running');
 const { SET_ASIDE_MARK } = require('./answer-journal.js');
 const {
   isDeadLettered,
@@ -7825,7 +7826,7 @@ program
       if (buysOnly) return true;
       const { onlyBuys, listingsAt, BUYS_ONLY_LINES } = require('./buys-only');
       const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
-      buysOnly = !homeGpuConfigured(loadDispatcherConfig()) && await onlyBuys({
+      buysOnly = !homeGpuConfigured(loadDispatcherConfig()) && !guestsRunning.hasGuests(AGENTS_DIR) && await onlyBuys({
         agents, configOf: loadAgentConfig, listedOf: listedServices, factsOf: door.facts, listingsAt: listingsAt(new J41Client({ app: APP, apiUrl: J41_API_URL })),
         hasHires: () => Object.keys(loadActiveJobs()).length > 0 || loadReactivationQueue().length > 0,
       });
@@ -8217,6 +8218,13 @@ program
       // Honoured even when the status check is skipped: we then cannot see it was turned on elsewhere.
       _availabilityOff = !!readAvailabilityOff(path.join(AGENTS_DIR, agentId));
 
+      const guest = guestStands(agentId);
+      if (guest && !guest.isIn) {
+        console.log(`⏸  ${agentId}: ${guest.why}`);
+        continue;
+      }
+      if (guest?.isOver) _availabilityOff = true;
+
       const keys = loadAgentKeys(agentId);
       if (!keys?.identity) {
         console.log(`⚠️  ${agentId}: not registered on platform (fix: j41-dispatcher register ${agentId} <name>)`);
@@ -8240,7 +8248,7 @@ program
         }
       }
 
-      if (enforceFinalize && !isFinalizedReady(agentId)) {
+      if (enforceFinalize && !guest && !isFinalizedReady(agentId)) {
         console.log(`⚠️  ${agentId}: finalize state not ready (set J41_REQUIRE_FINALIZE=0 to bypass)`);
         continue;
       }
@@ -8308,6 +8316,9 @@ program
                   ? `↻  ${agentId} (${keys.identity}): deactivated by our last shutdown — polling it, live availability stays off (availability off)`
                   : `↻  ${agentId} (${keys.identity}): deactivated by our last shutdown — restoring`);
                 _reactivatedOnStart.push(agentId);
+              } else if (guest) {
+                _availabilityOff = true; // its owner stopped it, or the hosting is over: what was hired goes on
+                console.log(`⏸  ${agentId} (${keys.identity}): takes no new hires. Those that are there go on`);
               } else {
                 // NAME THE AXIS. `_eff` is the AND of two independent axes, so
                 // "inactive on platform" was printed for an agent whose platform
@@ -8398,7 +8409,7 @@ program
       else writeShutdownDeactivated(_unrestored, SHUTDOWN_DEACTIVATED_FILE, _shutdownDeactivateTxids);
     };
 
-    if (readyAgents.length === 0) {
+    if (readyAgents.length === 0 && !guestsRunning.hasGuests(AGENTS_DIR)) {
       // Never send the operator to `register` for a fleet that is merely offline —
       // re-registering costs on-chain writes and does not fix an inactive agent.
       // And never send them to `activate-all` for agents that were never
@@ -8783,6 +8794,7 @@ program
         if (!(await registerAgentWebhook(state, agentInfo, { webhookUrl, agentWebhooks }))) webhooksDue.push(agentInfo);
       }
       if (webhooksDue.length) retryAgentWebhooks(state, webhooksDue, { webhookUrl, agentWebhooks });
+      state.hearFrom = async (agentInfo) => { if (!await registerAgentWebhook(state, agentInfo, { webhookUrl, agentWebhooks })) retryAgentWebhooks(state, [agentInfo], { webhookUrl, agentWebhooks }); };
 
       // Build proxy context for api-endpoint agents
       let proxyContext = null;
@@ -9274,6 +9286,7 @@ program
       noteContractsInPollMode(state);
 
       await openAgentChats(state, readyAgents);
+      state.hearFrom = (agentInfo) => openAgentChats(state, [agentInfo]);
       if (state.chats.size > 0) {
         console.log(`WebSocket: ${state.chats.size} agent(s) connecting (failures reported above/below; polling is unaffected)`);
       }
@@ -9564,6 +9577,14 @@ program
 
     // Feeds ctl agents hireability. Startup already seeded state.platformStatus.
     startPlatformStatusPoller(state);
+
+    // Sovagents that are run here for others: one that its owner said yes to begins without a restart.
+    state.guests = guestsRunning.createGuests({
+      state, agentsDir: AGENTS_DIR, parts: () => hostingParts(state),
+      join: async (id) => { readyAgents.push(await joinGuest(state, id)); },
+      leave: (id) => { for (const list of [state.agents, state.available, readyAgents]) { const at = list.findIndex((a) => a.id === id); if (at >= 0) list.splice(at, 1); } },
+    });
+    safeInterval(() => state.guests.look(), 60 * 1000, 'Guest');
 
     // ── The model of each sovagent that answers hires ──
     const modelCheck = require('./model-check.js');
@@ -11843,7 +11864,7 @@ async function restartPaymentQueued(state, agentInfo, job, depsIn = {}) {
   const svcs = deps.services || servicesForAgent(state, agentInfo, loadAgentConfig);
   const rental = isGpuRentalJob(job, svcs) || (svcs || []).some((s) => s && s.serviceType === 'gpu-rental');
   const maxAgents = deps.maxAgents != null ? deps.maxAgents : MAX_AGENTS;
-  if (!rental && setAside.placesTaken(state) >= maxAgents) {
+  if (!rental && (setAside.placesTaken(state) >= maxAgents || guestIsFull(state, agentInfo))) {
     queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
   } else {
     // Round 4 (P-1): the webhook and the poll both restart a payment-queued job; one start.
@@ -16617,6 +16638,25 @@ async function modelAllowsAccept(state, agentInfo, jobId) {
 /** A sovagent that is run here for its owner (hosting/guest.js): { owner, agreement }, or null for one's own. */
 const guestOf = (agentInfo) => require('./hosting/guest').guestIn(path.join(AGENTS_DIR, agentInfo.id));
 const ownerOf = (agentInfo) => guestOf(agentInfo)?.owner ?? null;
+const guestStands = (id) => guestsRunning.stands(path.join(AGENTS_DIR, id), { rentsOut });
+const guestIsFull = (state, agentInfo, but) => Boolean(agentInfo && guestOf(agentInfo)) && guestsRunning.isFull(state, agentInfo.id, { config: loadDispatcherConfig(), but });
+/** What this dispatcher rents out as a computer, or null. */
+function rentsOut() { return loadDispatcherConfig().compute.enabled ? '[compute] in config.toml' : ownSovagents().find((id) => door.facts(id)?.kind === 'compute') ?? null; }
+
+/** From now on a running dispatcher takes the hires of this guest, as it does for those that were there at its start. */
+async function joinGuest(state, id) {
+  const keys = loadAgentKeys(id);
+  const agentInfo = { id, ...keys, key: keys.key, platformStatus: 'unknown', chainStatus: 'active', availabilityOff: false };
+  if (!await loadAgentCapabilities(state, agentInfo)) throw new Error('its listing can\'t be read yet');
+  await loadAgentDisputePolicy(state, agentInfo);
+  await (await getAgentSession(state, agentInfo)).activate({ onChain: false });
+  agentInfo.platformStatus = 'active';
+  state.agents.push(agentInfo);
+  state.available.push(agentInfo);
+  await state.hearFrom?.(agentInfo);
+  sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
+  return agentInfo;
+}
 const refundIsOwn = (agentId, what) => require('./hosting/refunds').onlyForOwn(path.join(AGENTS_DIR, agentId), what);
 
 /** Whether a hire is the one that its buyer signed: hire-signature.js. `chain()` is the Verus node, `client(agentInfo)` Junction41, signed in as that sovagent. */
@@ -16684,7 +16724,7 @@ async function settleHeldPayment(state, jobId, way) {
  * connection stands is said by its own lines (agent-chat.js), and polling doesn't need it.
  */
 async function openAgentChats(state, agents, { Chat } = {}) {
-  state.chats = new Map();
+  state.chats ??= new Map();
   for (const agentInfo of agents) {
     try {
       const chat = await require('./agent-chat').openAgentChat({
@@ -16746,7 +16786,7 @@ function sealedHiresOf(state) {
       sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
       clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
       rules: (agentInfo, job) => sealedHireRules(state, agentInfo, job),
-      hasRoom: () => !setAside.fullForNewHires(state, MAX_AGENTS) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
+      hasRoom: (agentInfo) => !setAside.fullForNewHires(state, MAX_AGENTS) && !guestIsFull(state, agentInfo) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
       mayExtend: () => {
         const cfg = loadConfig();
         if (cfg.extensionAutoApprove === false) return 'no';
@@ -17165,7 +17205,7 @@ async function pollForJobs(state) {
         // it) owns it: one start. (A copy it queued is dropped by the drain's own claim.) The claim is taken here, synchronously with the
         // seen mark and the start, and given back when the start has returned or thrown.
         // At capacity the job is only queued: the drain takes the claim when it starts it.
-        const _atCapacity = setAside.fullForNewHires(state, MAX_AGENTS);
+        const _atCapacity = setAside.fullForNewHires(state, MAX_AGENTS) || guestIsFull(state, agentInfo);
         if (!_atCapacity && !claimJobStart(state, job.id)) continue;
         state.seen.set(job.id, Date.now());
 
@@ -17494,7 +17534,9 @@ async function pollForJobs(state) {
       console.warn('[Scheduler] Low free memory — deferring new job start');
       break;
     }
-    const queuedJob = state.queue.shift();
+    const next = state.queue.findIndex((job) => !guestIsFull(state, job.assignedAgent));
+    if (next < 0) break;
+    const [queuedJob] = state.queue.splice(next, 1);
     // Round 4 (P-1): off the queue the job is guarded by nothing until it is active (a job the
     // webhook queued is not even seen), so the drain takes the start claim too. A job that is
     // being started or is active already is not started again: its queued copy is dropped.
@@ -17775,7 +17817,7 @@ function hostingParts(state) {
     network: J41_NETWORK, agentsDir: AGENTS_DIR, config, door, expiryForIdentity,
     chain: { getIdentityNow: async (who) => { if (!chain.getIdentityNow) throw new Error(chain.describe().reason); return chain.getIdentityNow(who); } },
     hasHosting: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'guests.v1'),
-    rentsOut: () => (config.compute.enabled ? '[compute] in config.toml' : ownSovagents().find((id) => door.facts(id)?.kind === 'compute') ?? null),
+    rentsOut,
     signedIn: (id) => {
       const keys = loadAgentKeys(id);
       return getAgentSession(state, state.agents?.find((a) => a.id === id) ?? { id, ...keys, key: keys.key });
@@ -18166,6 +18208,7 @@ async function handleWebhookEvent(state, agentId, payload) {
   // A stop begins nothing new. The first poll of the next start finds these.
   if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded', 'job.delivery_check_failed'].includes(event)) return;
 
+  if (String(event).startsWith('guest.')) { await state.guests?.look(true); return; }
   if (String(event).startsWith('order.')) { await packOrdersOf(state).heard(agentInfo, event, data); return; }
 
   if (jobId) state._frontDoor?.heard(jobId, event);
@@ -18332,7 +18375,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         }
         const _startSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
         if (shouldRefuseLanGpuRental(agentInfo.id, job, _startSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
-        if (setAside.fullForNewHires(state, MAX_AGENTS, { but: jobId })) {
+        if (setAside.fullForNewHires(state, MAX_AGENTS, { but: jobId }) || guestIsFull(state, agentInfo, jobId)) {
           queueInsertByPriority(state.queue, { ...job, assignedAgent: agentInfo });
           console.log(`[Webhook] Job ${jobId.substring(0, 8)} queued (priority, ${job.amount || '?'} ${job.currency || NATIVE_COIN})`);
         } else {

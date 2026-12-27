@@ -7,6 +7,7 @@ const path = require('node:path');
 const { untrusted } = require('../untrusted');
 const { guestIn } = require('./guest');
 const { ownerName } = require('./refunds');
+const { hasGuests } = require('./running');
 
 const BUYS = 'It works, and buys nothing itself.';
 const BOUNTIES = 'It takes part in no bounties.';
@@ -16,6 +17,7 @@ const PAUSE = 'For a while without hires: j41-dispatcher availability <name> off
 const NO_PACKS = 'A sovagent that is run for somebody sells no packs yet.';
 const NO_SITE = 'A sovagent that is run for somebody has no chat on a website yet.';
 const NAME = 'Its name, and whom that belongs to, are its owner\'s.';
+const PROMISES = 'Money back, and work again for a price, are promised by its owner alone, who sees this complaint at Junction41. From here it can be answered with --action rejected, or with --action rework for nothing.';
 const COINS = 'What lies there isn\'t yours to move. What landed at its address goes to its owner: j41-dispatcher guest pass-on <name>';
 
 /** Also for a guest, or not about one sovagent. */
@@ -27,7 +29,7 @@ const by = (actions, then) => ([action]) => (actions.includes(action) ? then : F
 const SORTED = {
   ...Object.fromEntries(['config', 'quickstart', 'init', 'check-authorities', 'activate-all', 'deactivate-all', 'buyers', 'listings', 'browse', 'query', 'providers', 'listing', 'datasets', 'dashboard', 'build-image', 'start', 'encrypt-keys', 'decrypt-keys',
     'change-passphrase', 'status', 'privacy', 'ctl', 'list-bounties', 'contracts', 'spend', 'events', 'approvals', 'purchases', 'attention', 'sales', 'buylist', 'refunds', 'skill', 'skill check', 'skill show', 'skill add', 'skill updates', 'skill trust'].map((name) => [name, FREE])),
-  ...Object.fromEntries(['availability', 'accept-job', 'inbox', 'seller-seal-address', 'seal-chat', 'seal-open', 'dispute show', 'inspect', 'doctor', 'logs', 'respond-dispute', 'sealed', 'sovguard', 'warnings', 'datasets list'].map((name) => [name, FREE])),
+  ...Object.fromEntries(['availability', 'accept-job', 'inbox', 'seller-seal-address', 'seal-chat', 'seal-open', 'dispute show', 'inspect', 'doctor', 'logs', 'sealed', 'sovguard', 'warnings', 'datasets list'].map((name) => [name, FREE])),
   ...Object.fromEntries(['hire', 'pay', 'rental-access', 'complete', 'review', 'review-session', 'seal-address', 'extend', 'cancel', 'settled', 'dispute', 'send-back', 'end-session', 'dispute-withdraw', 'rework-accept', 'rework-decline', 'pay-rework', 'data-open',
     'data-purchases', 'artifacts', 'access', 'chat', 'job-chat', 'reactivate', 'pay-shielded'].map((name) => [name, not(BUYS)])),
   ...Object.fromEntries(['guest', 'guest add', 'guest list', 'guest end', 'guest pass-on', 'hosted'].map((name) => [name, FREE])),
@@ -39,6 +41,8 @@ const SORTED = {
   ...Object.fromEntries(['register', 'finalize', 'recover', 'setup'].map((name) => [name, not(BY_ITSELF)])),
   ...Object.fromEntries(['set-authorities', 'shield-proof', 'z-address'].map((name) => [name, not(NAME)])),
   ...Object.fromEntries(['activate', 'deactivate'].map((name) => [name, not(PAUSE)])),
+  // No, and the work again for nothing, are the host's to say. What costs the owner something is promised with the owner's signature.
+  'respond-dispute': (_args, { action, reworkCost }) => (action === 'refund' || (action === 'rework' && Number(reworkCost ?? 0) !== 0) ? { why: PROMISES, places: [] } : FREE),
   wanted: ([action]) => (['list', 'show'].includes(action) ? FREE : not(BUYS, 1)),
   offer: ([action]) => (['list', 'show'].includes(action) ? FREE : not(SIGNED, 1)),
   packs: ([action]) => (['list', 'stop'].includes(action) ? FREE : not(NO_PACKS, 1)),
@@ -64,10 +68,11 @@ function guestCalled(typed, { agentsDir, door }) {
  */
 function refusal({ name, args, options }, { agentsDir, door }) {
   const is = Object.hasOwn(SORTED, name) ? SORTED[name] : { why: 'This isn\'t for the one that runs it.', places: args.map((_, i) => i) };
-  const rule = typeof is === 'function' ? is(args) : is;
+  const rule = typeof is === 'function' ? is(args, options) : is;
   if (!rule) return null;
   const named = [...rule.places.map((i) => args[i]), options.agent, options.as, options.buyer].filter((v) => typeof v === 'string');
   const id = named.map((typed) => guestCalled(typed, { agentsDir, door })).find(Boolean);
+  if (!id && name === 'rental-setup' && hasGuests(agentsDir)) return { code: 'GUEST_COMPUTER', message: 'This dispatcher runs sovagents of others, so it rents out no computer beside them. Which ones: j41-dispatcher guest list' };
   if (!id) return null;
   return { code: 'GUEST_CANT', message: `${id} is run here for ${untrusted(ownerName(path.join(agentsDir, id)), 100)}. ${rule.why.replace('<name>', id)}${/[.]$/.test(rule.why) ? '' : '.'}` };
 }
