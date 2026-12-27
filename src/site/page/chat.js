@@ -180,7 +180,7 @@
   async function heard({ source, origin, data }, begun) {
     const { parent } = globalThis;
     if (source !== parent || parent === globalThis || data?.j41 !== 1 || !Object.hasOwn(STEPS, String(data.is))) return;
-    const frame = await begun; // the address of our frame, or null where no packs are sold
+    const frame = await begun; // the address of our frame, or null where the chat can't be reached
     const key = `${data.is} ${data.code}`;
     if (!frame || origin !== frame || underWay.has(key)) return;
     underWay.add(key);
@@ -194,14 +194,14 @@
       $('intro').textContent = got?.body.error?.message || 'The chat can\'t be reached.';
       return null;
     }
-    const { sovagent, listing, carriedBy, packsOn, frame = null } = got.body;
+    const { sovagent, listing, carriedBy, packsOn, frame } = got.body;
     $('readers').textContent = readersText(carriedBy);
     free = { ...got.body.free, sovagent };
     document.title = listing;
     $('listing').textContent = listing;
     $('who').textContent = `${sovagent}, a sovagent, answers here`;
     $('intro').textContent = free.most ? `Ask what you want to know. ${free.most} question${free.most === 1 ? ' a day is' : 's a day are'} free.` : leftText(free);
-    const canBuy = packsOn && frame !== null && globalThis.parent !== globalThis;
+    const canBuy = packsOn && globalThis.parent !== globalThis;
     $('buy').hidden = !canBuy;
     if (canBuy) $('buy').addEventListener('click', () => globalThis.parent.postMessage({ j41: 1, is: 'show-pack' }, frame));
     refresh();

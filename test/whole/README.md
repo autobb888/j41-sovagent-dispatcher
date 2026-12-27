@@ -30,6 +30,7 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `sealed-money.test.js` | A sealed hire of an uneven price that is extended, disputed and paid back to the satoshi, and the dispute after it |
 | `boxed.test.js` | A hire that Junction41 can read, with its worker in a real job container (`J41_RIG_IMAGE`), which reaches Junction41 by https and by another address |
 | `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, and back to the dispatcher before |
+| `pack.test.js` | Packs on a seller's website, in a real browser: sold, used, ended halfway and paid back; a wrong amount, one that came three times, another one beside it, a dispatcher that is killed, an order that nobody pays. Then every payment between two people |
 | `sealed-many.test.js` | Many hires at once for one seller, sealed and readable: time, memory, database |
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
@@ -52,6 +53,17 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 | `J41_RIG_OLD241`, `J41_RIG_MCP` | The folder of dispatcher 2.41.0 with its packages, and the folder of the MCP server |
 | `J41_RIG_LIVE` | For `update.test.js`: a built Junction41 of before the release (`J41_RIG_SOURCE=<checkout> J41_RIG_BACKEND=<folder> sh test/whole/build.sh`) |
 | `J41_RIG_ROUTES` | A file that gets each route which the run asked Junction41 for, to hold against `npm run map -- impact` in the backend |
+
+`pack.test.js` needs a build of Junction41 that sells packs, and a Chromium:
+
+| Set | What it is |
+|---|---|
+| `J41_TEST_BROWSER` | The program of a Chromium (`browser.js`). It opens no window and reaches nothing but the rig. `LD_LIBRARY_PATH`, if it needs libraries of its own |
+| `J41_RIG_WEBSITE` | A checkout of Junction41's website: the seller's page is its page for that then. Without it, a small one with the same rules |
+| `J41_SHOTS` | A folder for pictures of what a buyer sees |
+
+With `createRig({ hasNames: true })` the parts of a run have https addresses, `https://amy.rig.test` for the dispatcher of amy: `names.js` leads there, with a certificate
+of its own. Only the programs of the rig know these names.
 
 It isn't part of `npm test`: it needs that copy and the throwaway Postgres (`j41-pg-check`, port 55461).
 

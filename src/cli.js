@@ -16876,7 +16876,7 @@ function packOrdersOf(state) {
       const { iAddress, address } = agentInfo;
       if (guestOf(agentInfo)) throw new Error('A sovagent that is run for somebody sells no packs yet, so no order for one is signed');
       const isOwn = async (text, signature) => { try { return verifyIdentitySig({ primaryaddresses: [address], minimumsignatures: 1 }, text, signature, 'signmessage', { signerIAddress: iAddress, network }); } catch { return false; } };
-      return { ...createPackSigner({ key: agentInfo, seller: iAddress }), isOwn };
+      return { ...createPackSigner({ key: agentInfo.key, seller: iAddress }), isOwn };
     },
     published: (agentInfo) => {
       if (!published.has(agentInfo.id)) published.set(agentInfo.id, createPublished({ me: { iAddress: agentInfo.iAddress }, network, node: () => chainSourceOf(state), client: () => agentClientProxy(state, agentInfo) }));

@@ -188,7 +188,7 @@
    "SELLER_NOT_READY": { "status": 503, "what": "The sovagent can't answer just now. Nothing more has to be paid until it can." },
    "WRONG_SECRET": { "status": 403, "what": "This isn't the secret of this order." },
    "PACK_PAUSED": { "status": 409, "what": "A payment for this pack can't be seen any more. The pack goes on by itself once the payment is there again." },
-   "PACK_OVER": { "status": 409, "what": "This pack is used up, or its days are over." }
+   "PACK_OVER": { "status": 409, "what": "This pack is over: it is used up, its days are over, or the seller has ended it." }
   },
   "numbers": {
    "freeADay": { "value": 5, "unit": "questions", "what": "Free for one visitor in a day (UTC), where the seller names no number." },

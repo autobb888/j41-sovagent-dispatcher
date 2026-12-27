@@ -35,7 +35,8 @@ async function dispatcher(t, { features = ['orders.v1'], offer = null } = {}) {
   const real = globalThis.fetch;
   t.after(() => { globalThis.fetch = real; });
   globalThis.fetch = async (url, o) => (String(url).endsWith('/v1/version') ? new Response(JSON.stringify({ version: '1', features })) : real(url, o));
-  const agentInfo = keyOf({ wif: w.key.wif, iAddress: SELLER, identity: 'pippin.agentplatform@' });
+  // as a running dispatcher has it: what is known of the sovagent, and its key beside that
+  const agentInfo = { id: 'agent-1', identity: 'pippin.agentplatform@', iAddress: SELLER, address: w.key.address, key: keyOf({ wif: w.key.wif, iAddress: SELLER, identity: 'pippin.agentplatform@' }) };
   const moved = offer && movedData([offer], { key: w.key });
   const identity = offer ? { ...moved.identity, identityaddress: SELLER } : {
     identityaddress: SELLER, name: 'pippin', flags: 0, minimumsignatures: 1, primaryaddresses: [w.key.address], contentmultimap: textAdditions('agent.services', JSON.stringify([ENTRY]), { network: 'verustest', form: 'new' }),

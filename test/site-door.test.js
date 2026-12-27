@@ -155,7 +155,7 @@ test('no folder that has what is the dispatcher\'s in it, or lies in it, is read
 
 test('a question is answered from the seller\'s texts, with their pages, and counted', async (t) => {
   const { ask, state, model } = await dispatcher(t);
-  assert.deepEqual(await state(), { sovagent: 'pippin.agentplatform@', listing: 'Questions about apples', free: { left: 5, most: 5, backAt: '2026-12-27T00:00:00.000Z' }, packs: [], packsOn: false, carriedBy: 'Cloudflare' });
+  assert.deepEqual(await state(), { sovagent: 'pippin.agentplatform@', listing: 'Questions about apples', free: { left: 5, most: 5, backAt: '2026-12-27T00:00:00.000Z' }, packs: [], packsOn: false, frame: 'https://api.junction41.io', carriedBy: 'Cloudflare' });
   model.answer = () => 'Five days.';
   const { status, json, headers } = await ask('How long does a refund take?');
   assert.equal(status, 200);
