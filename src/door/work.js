@@ -35,7 +35,7 @@ const HOUR_AGAIN_MS = 5 * 60_000;
 const OWNER_AGAIN_MS = 10 * 60_000;
 const DAY_MS = 24 * 3600_000;
 /** They do it again, and until when isn't known yet. */
-const REDO = { from: null, isOver: false };
+const REDO = { from: null, isOver: false, isOwners: false };
 
 /** Nobody could be asked: the same again later. Every other failure is an answer. */
 /** A revoked identity is an answer too, though Junction41 says it where it says that nobody is signed in. */
@@ -228,7 +228,8 @@ function createWork({ tools, move, payMore, paymentOnFile, saveFiles, tellMessag
     const is = await hire.look();
     if (is.status === 'requested') return {};
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
-    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, ...(is.redo || p.redo ? { redo: is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()) } } : {}) };
+    const redo = is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()), isOwners: await hire.isOwners(p.complaint) }; // on whose complaint they do it again
+    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, ...(redo || p.redo ? { redo } : {}) };
     // No news comes when the seller's time is over, and it may begin with a payment.
     let again = !next.redo || next.redo.isOver ? undefined : next.redo.from === null ? HOUR_AGAIN_MS : Math.min(DAY_MS, Math.max(0, Date.parse(next.redo.from) - now()) + 500);
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {

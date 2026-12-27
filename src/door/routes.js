@@ -34,8 +34,8 @@ const SELLERS_WORDS = {
   files: ['*'], rows: ['*'], catalog: ['*'],
 };
 
-/** What the program can do now, as the last part of the call. While the seller does it again it can't be disputed: only once their time for that is over. */
-const nextOf = (p) => stepsOf(p).filter((step) => step !== 'dispute' || !p.redo || p.redo.isOver);
+/** What the program can do now, as the last part of the call. While the seller does it again it can't be disputed: only once their time for that is over, and not where that was for a complaint of the owner's. */
+const nextOf = (p) => stepsOf(p).filter((step) => step !== 'dispute' || !p.redo || (p.redo.isOver && !p.redo.isOwners));
 function stepsOf(p) {
   if (isOver(p.state)) return canReview(p) ? ['review'] : [];
   if (p.reason === 'owners_complaint') return ['messages'];

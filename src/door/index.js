@@ -489,9 +489,13 @@ function createDoor({
   });
   /** Notes which complaint is this program's: whoever has made another one is the only one who can take that back. */
   const noteComplaint = (p) => (signature) => { book.change(p.id, { complaint: signature }); };
-  /** While the seller does it again there is nothing to dispute yet: only once their time for that is over. */
+  /** While the seller does it again there is nothing to dispute yet: only once their time for that is over, and by whoever complained before. */
   async function complain(hire, text, p) {
     const redo = hire.job.status === 'rework' ? (await hire.look()).redo : null;
+    if (redo && await hire.isOwners(p.complaint)) {
+      runner.wake(p.id);
+      throw callError('wrong_state', 'The seller does the work again for a complaint that wasn\'t made through this purchase, so only its owner can complain anew', { cause: 'not_yours' });
+    }
     if (redo && !isLate(redo.from, now())) {
       runner.wake(p.id);
       throw callError('wrong_state', `The seller does the work again${redo.from ? `, and has until ${dayOf(redo.from)} for it. If it isn't there then, it can be disputed anew` : '. Their time for it hasn\'t begun, because it isn\'t paid yet'}`, { disputeFrom: redo.from });
