@@ -220,7 +220,7 @@ test('the seller answers a dispute: without a number it is the share of the offe
   await does('DISPUTED', 'dispute', 'one', jobId, '--reason', 'It is in German.');
   const answer = (...more) => x.run(['respond-dispute', jobId, '--agent', 'shop', '--action', 'refund', '--message', 'You are right.', ...more], { typed: '' });
   const less = await answer('--refund-percent', '20'); // nobody is there to be asked
-  assert.match(less.stdout, /You promised 50 %\. With 20 % your listing gets a warning\.\n$/);
+  assert.match(less.stdout, /You promised 50 %\. With 20 % your listing gets a warning\.\n  Who reads it: Junction41 can read this hire\.\n$/);
   assert.equal(j.jobs.get(jobId).dispute.action, 'pending');
   const own = await answer('--yes');
   assert.match(own.stdout, /Action: refund \(50% refund\)/);
