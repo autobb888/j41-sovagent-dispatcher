@@ -57,6 +57,8 @@ j41-dispatcher guest pass-on helper
 
 Do that within three days. After that buyers can read a warning beside your name. Junction41 sees by itself on the chain that it went to the owner, while your dispatcher runs. What else lies at the address of its key is yours, for the fees of the chain, and stays.
 
+With `--yes` nobody asks you, and for what lies at the address of its key that is enough only where your Verus node shows that the buyers of these hires paid it. Otherwise you are asked about that part all the same, and read what your node shows: your own coins lie there too.
+
 If the command says that it doesn't know whether a payment was taken, run it again: it sends that very payment, and no second one.
 
 ### 4. Stop

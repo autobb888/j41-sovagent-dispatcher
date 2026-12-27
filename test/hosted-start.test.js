@@ -62,6 +62,31 @@ test('one whose owner said yes begins without a restart, and one that was taken 
   assert.deepEqual(r.state.agents.map((a) => a.id), ['agent-1', 'agent-3']);
 });
 
+test('one that joins twice at the same time is there once, one that couldn\'t be heard joins at the next look, and one that left doesn\'t come back with its last hire', async (t) => {
+  const r = await started(t, { agents: [agent(1), guest(2, 'asked')], sdk: { responses: { myGuests: () => [] } } });
+  const { state } = r;
+  const { joinGuest, returnAgentToPool } = require('../src/cli.js');
+  const ids = () => [state.agents, state.available].map((l) => l.map((a) => a.id));
+  const heard = [];
+  let isAway = true;
+  state.hearFrom = async (a) => { heard.push(a.id); if (isAway) throw new Error('no answer'); };
+  const file = noteOf(r.home, 'agent-2');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), step: 'live' }));
+  await state.guests.look(true);
+  assert.deepEqual([ids(), heard], [[['agent-1'], ['agent-1']], ['agent-2']], 'half of it isn\'t left there');
+  isAway = false;
+  const [one, two] = await Promise.all([joinGuest(state, 'agent-2'), joinGuest(state, 'agent-2')]);
+  const three = await joinGuest(state, 'agent-2');
+  assert.deepEqual([ids(), heard], [[['agent-1', 'agent-2'], ['agent-1', 'agent-2']], ['agent-2', 'agent-2']]);
+  assert.ok(one === two && two === three && one === state.agents[1]);
+  assert.equal(r.sdk.byAgent('activate').get('agent-2'), 2, 'the one that failed, and one more');
+  state.agents.splice(1, 1);
+  state.available.splice(1, 1);
+  assert.equal(returnAgentToPool(state, one), false, 'its last hire is over after it left');
+  const again = await joinGuest(state, 'agent-2');
+  assert.deepEqual([ids(), again === one, state.available[1] === again], [[['agent-1', 'agent-2'], ['agent-1', 'agent-2']], false, true]);
+});
+
 test('one that was taken back: its workers are stopped, and those of the others go on', async (t) => {
   const r = await started(t, { agents: [agent(1), guest(2, 'live'), guest(3, 'live')], sdk: { responses: { myGuests: () => [] } } });
   const { state } = r;

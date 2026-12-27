@@ -24,6 +24,16 @@ function promiseLines(offer, { host, owner, forOwner = false }) {
   return ['  What it promises to buyers:', ...buyerLines(offer).map((line) => `    ${line}`), `  ${share}`];
 }
 
+/**
+ * The question of a command with `--yes`: `yesOf(options, undone)(question, { mustAsk })`. `mustAsk`: why a yes from beforehand isn't enough here, or null.
+ * @param {object} d - { ask(question, o) }
+ */
+const yesOf = (d, say) => (options, undone) => async (question, { mustAsk = null } = {}) => {
+  if (options.yes && !mustAsk) return true;
+  if (mustAsk) say(options.yes ? `  --yes isn't enough here: ${mustAsk}.` : `\n  ${mustAsk[0].toUpperCase()}${mustAsk.slice(1)}.`);
+  return d.ask(`\n  ${question} (y/N) `, { undone, ...(mustAsk && { flag: null }) });
+};
+
 /** A command of these: unlocked first, and what goes wrong is one line, or one JSON object with --json. */
 const runs = (d) => (fn) => async (...args) => {
   const { json } = args.at(-2);
@@ -34,4 +44,4 @@ const runs = (d) => (fn) => async (...args) => {
   }
 };
 
-module.exports = { day, promiseLines, readersLines, runs, warnings };
+module.exports = { day, promiseLines, readersLines, runs, warnings, yesOf };

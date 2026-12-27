@@ -6,12 +6,14 @@
 const { ask, saleLine, notAskedLines } = require('../lists/command');
 const { createLists } = require('../lists');
 const { untrusted } = require('../untrusted');
-const { markOf, marked } = require('../warning-mark');
+const { marked, markOrNotSaid, warningOf } = require('../warning-mark');
 
 const BACK = '__back';
 const WAIT_MS = 1500;
 const u = (v, most = 200) => untrusted(v == null ? '-' : String(v), most);
 const coins = (i) => (i.amount ? `${u(i.amount, 30)} ${u(i.currency ?? '', 20)}`.trim() : '');
+/** Above a question: the mark of the other side, or that it isn't known. */
+const markLines = (is, who) => [markOrNotSaid(warningOf(is), who)].filter(Boolean);
 
 /** What needs the owner, for the number in the menu. The menu never waits long: files alone say it where the dispatcher takes its time. */
 async function countAttention({ dir, port, call, waitMs = WAIT_MS }) {
@@ -55,7 +57,7 @@ function createListScreens({ prompt, run, dir, port, call, warnings, print = con
 
   async function oneRefund(r) {
     head('A refund');
-    say([`${coins(r)} to ${u(r.buyerName ?? r.buyer)}${r.agentId ? `, by ${u(r.agentId)}` : ''}`, ...(markOf(r.warning) ? [markOf(r.warning)] : []), ...(r.buyer ? [`address ${u(r.buyer)}`] : []), u(r.text, 1000), '']);
+    say([`${coins(r)} to ${u(r.buyerName ?? r.buyer)}${r.agentId ? `, by ${u(r.agentId)}` : ''}`, ...markLines(r, 'buyer'), ...(r.buyer ? [`address ${u(r.buyer)}`] : []), u(r.text, 1000), '']);
     const steps = STEPS_OF[r.state] ?? [];
     const step = REFUND_STEPS[await pick('What do you want to do?', steps.map((value) => ({ name: REFUND_STEPS[value].name, value })))];
     if (!step) return;
@@ -87,7 +89,7 @@ function createListScreens({ prompt, run, dir, port, call, warnings, print = con
       if (r) return oneRefund(r);
     }
     head('Needs attention');
-    say([...(coins(i) ? [coins(i)] : []), u(i.text, 1000), ...(markOf(i.warning) ? [markOf(i.warning)] : []), ...(i.until ? [`Until ${i.until}`] : []), ...(i.do ? ['', u(i.do, 300)] : []), '']);
+    say([...(coins(i) ? [coins(i)] : []), u(i.text, 1000), ...markLines(i, ['purchase', 'data'].includes(i.about) ? 'seller' : 'buyer'), ...(i.until ? [`Until ${i.until}`] : []), ...(i.do ? ['', u(i.do, 300)] : []), '']);
     if (i.about !== 'purchase' || !i.do?.includes(' approvals ')) return pause();
     const answer = await pick('Your program asks. Do you buy it?', [{ name: 'Look at it first', value: 'show' }, { name: 'Yes, buy it', value: 'approve' }, { name: 'No', value: 'deny' }]);
     if (answer === BACK) return undefined;

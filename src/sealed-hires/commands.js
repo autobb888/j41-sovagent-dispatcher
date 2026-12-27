@@ -11,7 +11,7 @@ const { orderOf } = require('./order-check');
 const { heldSentence } = require('./look-at');
 const { saveFiles, savedLines } = require('./save-files');
 const { whoReads } = require('../who-can-read');
-const { markOf } = require('../warning-mark');
+const { markOrNotSaid, NOBODY_ASKED, warningFields } = require('../warning-mark');
 const { announcedLines, heldLines, plain, sealedLines } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
@@ -88,10 +88,11 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
   const needHire = (p, jobId) => { const hire = mine(p, jobId); if (!hire) throw wrong('HIRE_NOT_TAKEN', 'This hire isn\'t taken here, so there is nothing in it to decide. Look at the order: j41-dispatcher sealed show <job>'); return hire; };
 
   const timeOf = (t) => `${new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-  const noted = async (line, role = 'seller') => (await warnings?.one(role === 'seller' ? line.from : line.to)) ?? null;
+  const noted = async (line, role = 'seller') => warnings?.one(role === 'seller' ? line.from : line.to);
   function showLine(p, line, jobId, { role = 'seller', guard = null, warning } = {}) {
     out(`Sealed hire ${jobId}, ${role === 'seller' ? `from ${line.from}` : `ordered from ${line.to}`}`);
-    if (markOf(warning)) out(`  ${markOf(warning)}`);
+    const mark = markOrNotSaid(warning, role === 'seller' ? 'buyer' : 'seller');
+    if (mark) out(`  ${mark}`);
     out(`  listing ${plain(line.service)}, ${line.amount} ${line.currency}, ordered ${timeOf(line.ts)}${line.deadline ? `, wanted by ${timeOf(line.deadline)}` : ''}`);
     out(`  ${whoReads({ isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role, line, guard }) } })}`);
   }
@@ -103,7 +104,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
       // What SovGuard holds back lies in the folder of the hire, so it is said while the dispatcher is off too.
       const heldIn = async (h) => ((await partsOf(h.agentId)?.sealed.byJob(h.jobId)?.notes())?.held ?? []).map(({ hash, kind, code = 'SOVGUARD_STOPPED', why = null }) => ({ stored: hash, kind, code, why }));
       const bare = await Promise.all((said ? said.hires : here.filter((h) => h.role !== 'buyer').map((h) => ({ jobId: h.jobId, agentId: h.agentId, code: h.code ?? null, sealed: true }))).map(async (h) => ({ ...h, held: await heldIn(h) })));
-      const hires = warnings ? await warnings.add(bare, (h) => h.buyer) : bare;
+      const hires = await (warnings ?? NOBODY_ASKED).add(bare, (h) => h.buyer);
       const bought = said ? said.bought ?? [] : here.filter((h) => h.role === 'buyer').map(({ jobId, agentId, at }) => ({ jobId, agentId, at, sealed: true }));
       const limits = agentIds().flatMap((agentId) => partsOf(agentId)?.sovguard?.limits?.() ?? []);
       if (json) { out(JSON.stringify({ isLive: Boolean(said), hires, bought, announced: said?.announced ?? null, limits }, null, 2)); return; }
@@ -138,7 +139,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
         const { text, order, line } = await orderAt(p, id);
         const opened = await p.sealed.openOrder({ line: text, order, intakeKeys: await p.announcer.keys(), isAllowed: true });
         const warning = await noted(line);
-        if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: 'seller', isTaken: false, line, warning, text: opened.text, entries: [] }, null, 2)); return; }
+        if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: 'seller', isTaken: false, line, ...warningFields(warning), text: opened.text, entries: [] }, null, 2)); return; }
         showLine(p, line, id, { warning });
         out('  It isn\'t taken. What the buyer writes here was sealed for this sovagent, and nobody has checked it for you.');
         showText('the order', opened.text);
@@ -170,7 +171,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
       const theirs = entries.filter((e) => e.by && e.by !== hire.role).flatMap((e) => e.files ?? []);
       const saved = files === undefined ? null : await saveFiles(hire, theirs, files);
       for (const f of saved ?? []) savedLines(f, id).forEach(say);
-      if (json) out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, isTaken: hire.isAccepted, line, warning, text: hire.orderText(), entries: entries.map(dataOf), ...(saved ? { saved } : {}) }, null, 2));
+      if (json) out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, isTaken: hire.isAccepted, line, ...warningFields(warning), text: hire.orderText(), entries: entries.map(dataOf), ...(saved ? { saved } : {}) }, null, 2));
     },
 
     async allow({ id, agent, message }) {

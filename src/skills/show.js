@@ -2,6 +2,7 @@
 /** What is in a skill that is here, and what is known of it. Any file of it can be read. All of it is somebody else's words, and is shown as that. */
 const { SAYS } = require('@junction41/sovagent-sdk/sovskills');
 const { marked, untrusted } = require('../untrusted');
+const { warningFields } = require('../warning-mark');
 const { askPage } = require('./get');
 const { lookAt } = require('./package');
 const { askResults } = require('./results');
@@ -46,7 +47,7 @@ async function showSkill({ dir, what, file, edition, network, client, checkIdent
   const pack = lookAt(open, about.needs);
   const results = await askResults({ dir, client, about, checkIdentity, network });
   const { seller, sellerName, title, licence, format, needs, added } = about;
-  const warning = await warnings?.one(seller) ?? null;
+  const warning = await warnings?.one(seller);
   for (const line of [
     `${W.name(title, 120)} (${about.id}), edition ${about.edition}, from ${sellerName ? `${W.name(sellerName, 80)} (${seller})` : seller}`, ...W.warningLines(warning, isTerminal),
     `  Format ${W.name(format, 40)}, licence: ${W.name(licence, 100) || 'none named'}. Fingerprint: ${about.sha256}`,
@@ -60,7 +61,7 @@ async function showSkill({ dir, what, file, edition, network, client, checkIdent
   ]) say(line);
   const { files, found: differences, isMoreFound: moreDifferences, orders, isMoreOrders: moreOrders } = pack;
   return {
-    ok: true, code: 'SKILL_SHOWN', notice: NOTICE, ...about, warning, folder: folderOf(dir, about.sha256), files, found: differences, moreFound: moreDifferences, orders, moreOrders,
+    ok: true, code: 'SKILL_SHOWN', notice: NOTICE, ...about, ...warningFields(warning), folder: folderOf(dir, about.sha256), files, found: differences, moreFound: moreDifferences, orders, moreOrders,
     ...(results.ok ? { others: results.found, results: results.results } : { others: null, results: null }),
   };
 }

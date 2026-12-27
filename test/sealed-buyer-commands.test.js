@@ -13,10 +13,10 @@ const { nameOf, saveFiles } = require('../src/sealed-hires/save-files');
 const { createBuyerScene } = require('./helpers/sealed-buyer-scene');
 
 /** The commands over a scene. `s.lines` is what a person reads. */
-function commandsOf(s, { json = false } = {}) {
+function commandsOf(s, { json = false, warnings = null } = {}) {
   s.said = [];
   s.commands = createBuyerCommands({
-    buyer: s.me, agentId: 'one', say: (line) => { if (!json) s.said.push(line); }, now: () => s.clock.at, sleep: async (ms) => { s.clock.at += ms; await s.onSleep?.(); },
+    buyer: s.me, agentId: 'one', warnings, say: (line) => { if (!json) s.said.push(line); }, now: () => s.clock.at, sleep: async (ms) => { s.clock.at += ms; await s.onSleep?.(); },
   });
   return s.commands;
 }
@@ -55,6 +55,16 @@ test('the answer to a dispute is told as the seller\'s only where they signed it
   await s.commands.state(hire);
   assert.match(s.said.join('\n'), /isn't what the seller wrote to you[^]*What Junction41 shows as their answer: 10 % of the money back\./);
   assert.doesNotMatch(s.said.join('\n'), /The seller's answer to your dispute/);
+});
+
+test('job-chat: what is noted about the seller, and a program is told where that isn\'t known', async (t) => {
+  const { s, hire } = await hired(t);
+  const { createWarnings } = require('../src/warning-mark');
+  const noted = [{ kind: 'stopped', text: 'Stopped by Junction41' }];
+  for (const [answer, fields, isSaid] of [[async () => { throw new Error('away'); }, [null, true], false], [async () => [], [null, undefined], false], [async ([account]) => [{ account, warning: noted }], [noted, undefined], true]]) {
+    const { warning, warningUnknown } = await commandsOf(s, { warnings: createWarnings({ client: () => ({ getWarnings: answer }) }) }).chat(hire, {});
+    assert.deepEqual([warning, warningUnknown, s.said.includes('The seller: [!] Warning: Stopped by Junction41')], [...fields, isSaid]);
+  }
 });
 
 test('job-chat before the hire is paid: the words go, the file waits here and goes by itself after that', async (t) => {

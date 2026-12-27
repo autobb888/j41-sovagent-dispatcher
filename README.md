@@ -457,8 +457,8 @@ j41-dispatcher warnings pay <id>                                    # pays back 
 - A warning about the account as a whole, not about one hire, has no number: you read what makes it go, and there is nothing to pay or to answer.
 - A buyer who has settled it with the seller some other way says so with `settled <buyer-id> <job-id>`. That moves no money.
 - **The mark `[!] Warning: …`** stands after the name of every account that Junction41 notes something about, sellers and buyers, in the lists, chats and orders here. Before you take a hire with `accept-job` you read what
-  is noted about its buyer, and a dispatcher that takes hires by itself says it in its log. It is a fact with a date, and stops nothing: you decide. With `--json` it is `warning`, or `null`. Where you order or pay and
-  Junction41 didn't say whether anything is noted, a line says so (`"warningUnknown": true`).
+  is noted about its buyer, and a dispatcher that takes hires by itself says it in its log. It is a fact with a date, and stops nothing: you decide. With `--json` it is `warning`, or `null`. Where you order, pay or
+  decide and Junction41 didn't say whether anything is noted, a line says so. With `--json` it is `"warningUnknown": true`, in the lists too.
 
 ### Accounts that belong together
 

@@ -11,6 +11,7 @@ const { jobPaymentReader } = require('../job-payment-notes');
 const { unnamedOf, wentBack } = require('../refund-payee');
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const nodeSaysNothing = (e) => (looksUpNothing(e) ? 'your Verus node looks up no payments' : `your Verus node couldn't be asked (${String(e?.message || e).slice(0, 160)})`);
 /** The price, extensions, reworks. One hire has no more payments that are looked up. */
 const MOST = 50;
 
@@ -45,11 +46,11 @@ async function refundShown(r, { source, dir, me, name, sats, jobPaying = jobPaym
     if (!why) seen.got = got;
     return not(why);
   } catch (e) {
-    return not(looksUpNothing(e) ? 'your Verus node looks up no payments' : `your Verus node couldn't be asked (${String(e?.message || e).slice(0, 160)})`);
+    return not(nodeSaysNothing(e));
   }
 }
 
-/** Did whoever gets the refund make this payment? By their address, or by a key of their VerusID, then or now. */
+/** Did `to` make this payment? By their address, or by a key of their VerusID, then or now. */
 async function isFrom(to, { source, tx, confirmations }) {
   const ask = (fn) => fn();
   if (isIAddress(to)) return await paidFrom({ source, ask, tx, buyer: to, confirmations }) === true;
@@ -57,4 +58,4 @@ async function isFrom(to, { source, tx, confirmations }) {
   return payers?.size === 1 && payers.has(to);
 }
 
-module.exports = { refundShown };
+module.exports = { isFrom, nodeSaysNothing, refundShown };

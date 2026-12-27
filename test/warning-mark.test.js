@@ -50,7 +50,7 @@ test('a Junction41 that doesn\'t know it, is away, answers nonsense or takes lon
   for (const answer of [no(404, 'WARNINGS_NOT_THERE'), no(500), () => 'x', () => ({ data: [] }), never]) {
     const w = world({ answer });
     assert.deepEqual([...await w.warnings.of([BAD, 'shop@', GOOD])], [[BAD, undefined], [GOOD, undefined]], 'whom it couldn\'t ask about: nobody says that there is none');
-    assert.equal(await w.warnings.one(GOOD), null);
+    assert.equal(await w.warnings.one(GOOD), undefined);
     assert.equal(w.asked.length, 1);
     w.now = 60_000;
     w.answer = () => [{ account: BAD, warning: OWES }, null, { account: GOOD, warning: 'x' }];
@@ -61,6 +61,7 @@ test('a Junction41 that doesn\'t know it, is away, answers nonsense or takes lon
 test('where somebody pays or decides, not knowing is said, and is never "nothing noted"', async () => {
   assert.equal(NOT_SAID, 'Junction41 didn\'t say whether anything is noted about this seller.');
   assert.deepEqual([markOrNotSaid(undefined), markOrNotSaid(null), markOrNotSaid([]), markOrNotSaid(OWES)], [NOT_SAID, '', '', markOf(OWES)]);
+  assert.equal(markOrNotSaid(undefined, 'buyer'), 'Junction41 didn\'t say whether anything is noted about this buyer.');
   assert.deepEqual([warningFields(undefined), warningFields(null), warningFields(OWES)], [{ warning: null, warningUnknown: true }, { warning: null }, { warning: OWES }]);
   // What is known now comes first. What was noted before stands where that isn't known, and "nothing" of then says nothing about now.
   const noted = new Map([[BAD, undefined], [GOOD, null]]);
@@ -115,4 +116,12 @@ test('rows get `warning`; one that brings its own keeps it and isn\'t asked abou
   const rows = [{ who: BAD }, { who: BAD, warning: null }, { who: GOOD, warning: OWES }, { who: GOOD }, {}];
   assert.deepEqual((await w.warnings.add(rows, (r) => r.who)).map((r) => r.warning), [OWES, null, OWES, null, null]);
   assert.deepEqual(w.asked, [[BAD, GOOD]]);
+});
+
+test('rows of somebody of whom Junction41 didn\'t say anything are marked as not known, and a row that names nobody isn\'t', async () => {
+  const w = world({ answer: () => { throw new Error('away'); } });
+  const known = { warning: null };
+  const unknown = { warning: null, warningUnknown: true };
+  const rows = [{ who: BAD }, { who: BAD, ...known }, { who: BAD, ...unknown }, { who: 'shop@' }, { who: null }, {}];
+  assert.deepEqual((await w.warnings.add(rows, (r) => r.who)).map(({ who, ...r }) => r), [unknown, known, unknown, unknown, known, known]);
 });

@@ -32,7 +32,7 @@ const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { hasNewNames, holdsOne, labelOf, namesOf } = require('./key-names');
 const { marked, untrusted, untrustedField } = require('./untrusted.js');
-const { markOf, warningsAt } = require('./warning-mark');
+const { markOf, NOT_SAID, notSaidOf, warningsAt } = require('./warning-mark');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 const { SOVGUARD_QUESTION } = require('./profile-services');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
@@ -2476,7 +2476,9 @@ async function hireScreen(inquirer) {
 
   const kind = listing.kind || listing.listingKind || 'agent';
   const sellerName = listing.qualifiedName || listing.name || sellerId;
-  console.log(`\n  Seller kind: ${untrusted(kind, 20)}  ${untrusted(sellerName, 80)}${markEnd(listing.warning)}`);
+  const noted = listing.warning === undefined ? await accountWarnings().one(listing.id) : listing.warning;
+  console.log(`\n  Seller kind: ${untrusted(kind, 20)}  ${untrusted(sellerName, 80)}${markEnd(noted)}`);
+  if (noted === undefined) console.log(`  ${NOT_SAID}`); // the questions below are the only ones: `hire` runs with their answers
   if (kind === 'skill') {
     console.log('  A skill isn\'t bought on this screen. What there is: j41-dispatcher listings --kind skill');
     console.log(`  j41-dispatcher skill get ${sellerId} <skill>\n`);
@@ -3745,6 +3747,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   if (action === '__back') return;
 
   if (action === 'select') {
+    for (const line of notSaidOf(applications, (app) => untrusted(app.applicant_verus_id || app.applicantVerusId, 80))) console.log(`  ${line}`);
     // Checkbox to select winners
     // Carry BOTH ids: the row id goes in the request body, the applicant's VerusID
     // is what the award signature must bind (see src/bounty-award.js).

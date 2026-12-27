@@ -12,7 +12,7 @@ const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
 const { readersLine, whoReads } = require('../who-can-read');
-const { markOf } = require('../warning-mark');
+const { markOf, warningFields } = require('../warning-mark');
 const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { listedLine, waitingLine } = require('./sovguard-command');
@@ -95,7 +95,7 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
         if (reply || now() >= until) break;
         await sleep(EVERY_MS);
       }
-      const warning = warnings ? await warnings.one(hire.facts().to) : null;
+      const warning = await warnings?.one(hire.facts().to);
       if (markOf(warning)) say(`The seller: ${markOf(warning)}`);
       sayState(state);
       messages.forEach(showEntry);
@@ -103,7 +103,7 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
       const saved = out === undefined ? null : await saveFiles(hire, theirs, out);
       for (const f of saved ?? []) savedLines(f, hire.jobId).forEach(say);
       return result(hire, 'JOB_CHAT', {
-        status: state.status, sent: last && { no: from, hash: last.hash }, ...(unpaid ? { filesWait: 'HIRE_NOT_PAID' } : {}), messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state, warning,
+        status: state.status, sent: last && { no: from, hash: last.hash }, ...(unpaid ? { filesWait: 'HIRE_NOT_PAID' } : {}), messages: messages.map(dataOf), next: messages.at(-1)?.no ?? after, state, ...warningFields(warning),
         ...(saved ? { saved } : {}), ...(wait ? { sellerReply: reply && { no: reply.no, content: reply.text ?? null }, timedOut: !reply } : {}),
       });
     },

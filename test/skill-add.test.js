@@ -9,6 +9,8 @@ const path = require('node:path');
 const bs58check = require('bs58check');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { addSkill } = require('../src/skills/add');
+const { showSkill } = require('../src/skills/show');
+const { createWarnings, NOT_SAID } = require('../src/warning-mark');
 const { getFree } = require('../src/skills/get');
 const { allSkills } = require('../src/skills/store');
 const { saveTrusted } = require('../src/skills/results');
@@ -37,6 +39,8 @@ async function add(world, to, { says, what = 'get-weather', ...over } = {}) {
   const is = await addSkill({ dir: world.dir, what, to, network: NETWORK, client: world.client, checkIdentity: world.checkIdentity, ask, say: (line) => lines.push(line), ...over });
   return { ...is, text: lines.join('\n'), asked };
 }
+/** Junction41's word about accounts: an answer of `getWarnings`, or none. */
+const saying = (getWarnings) => createWarnings({ client: () => ({ getWarnings }) });
 const treeOf = (folder) => fs.readdirSync(folder, { recursive: true }).sort();
 const OWN = ['own', 'own/SKILL.md'];
 const WHOLE = ['get-weather', 'get-weather/SKILL.md', 'get-weather/scripts', 'get-weather/scripts/get.py', ...OWN];
@@ -55,6 +59,26 @@ test('a skill is added once somebody said yes, and none of its files can be star
   assert.deepEqual(allSkills(world.dir).skills.find((s) => s.sha256 === sha256).added.map((a) => a.folder), [path.join(to, 'get-weather')]);
   const again = await add(world, to);
   assert.deepEqual([again.ok, again.code, again.asked.length], [true, 'SKILL_THERE', 0]);
+});
+
+test('before the yes, and in `skill show`: where Junction41 didn\'t say whether anything is noted about the seller, that is said', async (t) => {
+  const world = skillWorld(t);
+  await have(world, folderWith(t, SKILL));
+  const show = async (warnings) => {
+    const lines = [];
+    const is = await showSkill({ dir: world.dir, what: 'get-weather', network: NETWORK, client: world.client, checkIdentity: world.checkIdentity, warnings, say: (line) => lines.push(line) });
+    return { ...is, text: lines.join('\n') };
+  };
+  const noted = [{ kind: 'stopped', text: 'Stopped by Junction41' }];
+  for (const [answer, line, fields] of [
+    [async () => { throw new Error('away'); }, NOT_SAID, [null, true]], [async () => [], null, [null, undefined]],
+    [async ([account]) => [{ account, warning: noted }], '[!] Warning: Stopped by Junction41', [noted, undefined]],
+  ]) {
+    const [added, shown] = [await add(world, aiFolder(t), { warnings: saying(answer), says: [false] }), await show(saying(answer))];
+    for (const { text } of [added, shown]) assert.deepEqual(text.split('\n').filter((l) => /Warning|didn't say/.test(l)), line ? [`  ${line}`] : [], text);
+    assert.equal(added.asked.length, 1);
+    assert.deepEqual([shown.warning, shown.warningUnknown], fields);
+  }
 });
 
 test('without somebody at a terminal, or without a yes, nothing is added', async (t) => {

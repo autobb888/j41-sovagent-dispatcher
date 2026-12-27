@@ -27,6 +27,7 @@ const { altered, realIdentityData } = require('./helpers/real-identity');
 const HOST = 'iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN';
 const OWNER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
 const THIRD = 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D';
+const BUYER = 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x';
 const at = (name) => keyAddress(name, 'verustest');
 const MINUTE = 60_000;
 const [NAME, FULL] = ['tester', 'tester.agentplatform@'];
@@ -427,13 +428,21 @@ async function landedAt(t, sats = 2e8) {
   const s = await live(t);
   const { address } = s.door.facts(NAME);
   const script = `76a914${utxolib.address.fromBase58Check(address).hash.toString('hex')}88ac`;
-  Object.assign(s, { sent: [], yes: true, questions: [], released: 0 });
+  Object.assign(s, { sent: [], yes: true, questions: [], must: [], released: 0 });
   s.lies = [{ txid: '33'.repeat(32), vout: 0, satoshis: sats, address: s.iAddress, script }, { txid: '44'.repeat(32), vout: 1, satoshis: 7e8, address, script }];
   s.address = address;
   s.chain.client.getUtxos = async () => ({ utxos: s.lies });
   s.chain.client.broadcast = async (hex) => { s.onSend?.(); s.sent.push(hex); if (s.refuses) throw s.refuses; return { txid: idOf(hex) }; };
   s.chain.client.getTxStatus = async (txid) => { if (s.isSeen) return { txid }; throw Object.assign(new Error('unknown'), { statusCode: 404 }); };
-  s.pass = () => passOn(theOne(s), { ...s.deps, coin: 'VRSCTEST', confirm: async (q) => { s.questions.push(q); return s.yes; }, hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (id) => { s.stamp = id; }, release: () => { s.released += 1; } }) });
+  s.pass = () => passOn(theOne(s), { ...s.deps, coin: 'VRSCTEST', confirm: async (q, { mustAsk = null } = {}) => { s.questions.push(q); s.must.push(mustAsk); return typeof s.yes === 'function' ? s.yes(q) : s.yes; }, source: s.source, own: () => [HOST, ...(s.isMine ? [BUYER] : [])], hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (id) => { s.stamp = id; }, release: () => { s.released += 1; } }) });
+  // What the host's node knows: who sent these coins to the address of its key. And what Junction41 says of the hires that they are for.
+  s.jobs = {};
+  s.chain.client.getJob = async (id) => ({ id, buyerVerusId: BUYER, ...s.jobs[id] });
+  const out = (sats, to = address, hex = script) => ({ valueSat: sats, scriptPubKey: { addresses: [to], hex } });
+  const coin = (txid, sats, from = BUYER, over = {}) => { s.lies.push({ txid, vout: 0, satoshis: sats, address, script }); s.txs.set(txid, { txid, confirmations: 6, vin: [{ addresses: [from] }], vout: [out(sats)], ...over }); };
+  s.txs = new Map([['44'.repeat(32), { txid: '44'.repeat(32), confirmations: 900, vin: [{ addresses: [HOST] }], vout: [out(1), out(7e8)] }]]);
+  Object.assign(s, { coin, out });
+  s.source = { getTransaction: async (txid) => { s.looked = (s.looked ?? 0) + 1; if (s.nodeSays) throw s.nodeSays; return s.txs.get(txid) ?? null; }, getHeight: async () => 1000, getIdentityAt: async () => null, describe: () => ({ reason: 'none is named' }) };
   return s;
 }
 
@@ -478,6 +487,7 @@ const wait = (n, amount, more = {}) => ({ jobId: `job-${n}`, amount, paidAt: `20
 
 test('guest pass-on: what buyers paid to the address of its key goes to its owner too, once, and no more than that', async (t) => {
   const s = await landedAt(t);
+  s.txs.get('44'.repeat(32)).vin = [{ addresses: [BUYER] }];
   s.views[0].waits = [wait(1, '2'), wait(2, '0.5'), wait(3, '2', { atKey: false }), wait(4, '9', { atKey: undefined }), wait(5, 'all')];
   const is = await s.pass();
   assert.deepEqual(s.sent.map((hex) => paidBy(hex, s)), [[[OWNER, 2e8 - 10_000]], [[OWNER, 2.5e8 - 10_000], [s.address, 4.5e8]]], 'the rest is the host\'s');
@@ -493,6 +503,53 @@ test('guest pass-on: what buyers paid to the address of its key goes to its owne
   assert.equal(await s.pass(), null);
   assert.equal(s.sent.length, 3);
   assert.match(s.said.join('\n'), /Buyers paid 7\.1 VRSCTEST to the address of its key, R\w+, and 7 are left there\. They are its owner's: send what is missing/);
+});
+
+test('guest pass-on: a yes from beforehand counts for the address of its key only where the host\'s own node shows that the buyers of these hires paid there', async (t) => {
+  const NOT_THERE = /^your Verus node doesn't show that the 2 VRSCTEST at the address of its key came from the buyers of these hires$/;
+  const [A, B] = ['a5'.repeat(32), 'a6'.repeat(32)];
+  const ofTwo = (s) => { s.views[0].waits = [wait(1, '1.5'), wait(2, '0.5')]; s.jobs['job-2'] = { buyerVerusId: THIRD }; };
+  const both = { vin: [{ addresses: [BUYER] }, { addresses: [THIRD] }] };
+  const cases = [
+    ['the buyer paid it', (s) => s.coin(A, 2e8), null],
+    ['in two payments', (s) => { s.coin(A, 1.5e8); s.coin(B, 0.5e8); }, null],
+    ['two hires of two buyers', (s) => { ofTwo(s); s.coin(A, 1.5e8); s.coin(B, 0.5e8, THIRD); }, null],
+    ['one of the two paid nothing', (s) => { ofTwo(s); s.coin(A, 2e8); }, NOT_THERE],
+    ['two hires of one buyer, and only one was paid', (s) => { s.views[0].waits = [wait(1, '1.5'), wait(2, '0.5')]; s.jobs['job-2'] = { buyerVerusId: BUYER }; s.coin(A, 0.5e8); }, NOT_THERE],
+    ['one payment in two parts', (s) => { s.coin(A, 1e8, BUYER, { vout: [s.out(1e8), s.out(1e8)] }); s.lies.push({ ...s.lies.at(-1), vout: 1 }); }, null],
+    ['one payment of two buyers counts for one of them', (s) => { ofTwo(s); s.coin(A, 1.5e8, BUYER, both); }, NOT_THERE],
+    ['and two of them for both', (s) => { ofTwo(s); s.coin(A, 1.5e8, BUYER, both); s.coin(B, 0.5e8, BUYER, both); }, null],
+    ['only the host\'s own coins lie there', () => {}, NOT_THERE],
+    ['somebody else paid it', (s) => s.coin(A, 2e8, THIRD), NOT_THERE],
+    ['less than Junction41 says', (s) => s.coin(A, 1.9e8), NOT_THERE],
+    ['the payment is too young', (s) => s.coin(A, 2e8, BUYER, { confirmations: 5 }), NOT_THERE],
+    ['the node knows it with less', (s) => s.coin(A, 2e8, BUYER, { vout: [s.out(1e8)] }), NOT_THERE],
+    ['the node gives another one', (s) => { s.coin(A, 2e8); s.txs.get(A).txid = B; }, NOT_THERE],
+    ['the buyer is a sovagent of this computer', (s) => { s.isMine = true; s.coin(A, 2e8); }, /^Junction41 says that you bought job-1 yourself$/],
+    ['Junction41 names no buyer', (s) => { s.jobs['job-1'] = { buyerVerusId: null }; s.coin(A, 2e8); }, /^Junction41 doesn't say who bought job-1$/],
+    ['Junction41 can\'t be asked for the buyer', (s) => { s.chain.client.getJob = async () => { throw new Error('no answer'); }; s.coin(A, 2e8); }, /^Junction41 doesn't say who bought job-1$/],
+    ['the node is away', (s) => { s.nodeSays = new Error('no answer'); s.coin(A, 2e8); }, /^your Verus node couldn't be asked \(no answer\)$/],
+    ['the node looks up no payments', (s) => { s.nodeSays = Object.assign(new Error('x'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); s.coin(A, 2e8); }, /^your Verus node looks up no payments$/],
+    ['there is no node', (s) => { delete s.source.getTransaction; s.coin(A, 2e8); }, /^this computer asks no Verus node \(none is named\)$/],
+  ];
+  for (const [what, prepare, why] of cases) {
+    const s = await landedAt(t);
+    s.views[0].waits = [wait(1, '2')];
+    prepare(s);
+    s.yes = (q) => !/address of its key/.test(q) || s.must.at(-1) === null; // as `--yes` with nobody there
+    const is = await s.pass();
+    // What lies at its VerusID is the owner's whoever paid it, so it goes with that yes in each case.
+    if (why === null) assert.deepEqual([s.must, is.length, s.sent.length], [[null], 2, 2], what);
+    else {
+      assert.deepEqual([s.must.length, s.must[0], is.length, s.sent.length], [2, null, 1, 1], what);
+      assert.match(s.must[1], why, what);
+      assert.doesNotMatch(s.questions[0], /address of its key/, what);
+      assert.match(s.questions[1], /Send 1\.9999 VRSCTEST .* 2 of it lie at the address of its key, for hire job-1/, what);
+      s.yes = true;
+      s.lies.shift();
+      assert.equal((await s.pass()).length, 1, `${what}: a person can still say yes`);
+    }
+  }
 });
 
 test('guest pass-on: a payment is written down before it leaves, and one of which nobody knows whether it left is sent again as it is', async (t) => {

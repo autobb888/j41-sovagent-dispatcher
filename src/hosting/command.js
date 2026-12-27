@@ -5,7 +5,7 @@ const { guestCalled } = require('./commands');
 const { addGuest, endGuest, guestsIn, hostOf } = require('./host');
 const { atItsKey, coins, landed, passOn } = require('./pass-on');
 const { ownerName } = require('./refunds');
-const { day, promiseLines, readersLines, runs } = require('./words');
+const { day, promiseLines, readersLines, runs, yesOf } = require('./words');
 
 /** Where the owner of a hosted sovagent answers, on the website of this Junction41; null where its address says nothing of a website. */
 const PAGE = '/hosted';
@@ -128,11 +128,11 @@ function registerGuestCommands(program, d) {
 
   guest.command('pass-on <name>')
     .description('Send what buyers paid to a sovagent itself to its owner, also what lies at the address of its key. Its hires are paid to the owner directly; this is for a payment that went wrong')
-    .option('--yes', 'don\'t ask')
+    .option('--yes', 'don\'t ask. For what lies at the address of its key only where your Verus node shows that the buyers of these hires paid it')
     .action(run(async (typed, options) => {
       const g = theGuest(typed);
       if (g.guest.isUnread) throw new Error(`Whose ${g.id} is can't be read here, so nobody is paid. Nothing was sent.`);
-      await passOn(g, { ...await d.parts(), coin: d.coin, say: (line) => say(`  ${line}`), hold: d.hold, confirm: async (question) => options.yes || d.ask(`\n  ${question} (y/N) `, { undone: 'nothing was sent' }) });
+      await passOn(g, { ...await d.parts(), coin: d.coin, say: (line) => say(`  ${line}`), hold: d.hold, own: () => d.own().map((facts) => facts.iAddress), confirm: yesOf(d, say)(options, 'nothing was sent') });
     }));
 }
 

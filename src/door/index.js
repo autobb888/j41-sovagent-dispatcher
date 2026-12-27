@@ -22,7 +22,6 @@ const { isLikeData } = require('./skills');
 const { withdrawnOf } = require('../skills/withdrawn');
 const { readersOfPurchase, sovguardOf } = require('./terms');
 const { away, createWork, isAway } = require('./work');
-const { warningFields } = require('../warning-mark');
 
 const KEY = new RegExp(`^[A-Za-z0-9._:-]{1,${doorNumber('key')}}$`);
 const SELLER = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
@@ -266,11 +265,11 @@ function createDoor({
     return p;
   }
 
-  /** What it would cost, and whether the owner would be asked. Nothing is kept. */
+  /** What it would cost, and whether the owner would be asked. Nothing is kept. `warning` is the listing's own word, if it has one. */
   async function price(harnessId, body) {
     const { idempotencyKey: _, ...rest } = body && typeof body === 'object' ? body : {};
     const { offer, state, reason, cause } = await judge(harnessId, readRequest(rest, { isPrice: true }));
-    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, ...offer, ...warningFields(offer ? offer.warning : null), listing: undefined, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
+    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, ...offer, listing: undefined, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
   }
 
   // ── the steps ───────────────────────────────────────────────────────────────────────────────────────────────────

@@ -7,13 +7,11 @@ const path = require('node:path');
 const attention = require('./attention');
 const refunds = require('./refunds');
 const sales = require('./sales');
-
-/** Without anybody to ask nothing is noted about anybody. */
-const none = { add: async (rows) => rows.map((row) => ({ ...row, warning: null })) };
+const { NOBODY_ASKED } = require('../warning-mark');
 
 /** @param {{dir: string, agentsDir?: string, running?: object|null, whyNot?: string, warnings?: object, now?: () => number}} o - `running`: see running.js; `warnings`: warning-mark.js */
 function createLists({ dir, agentsDir = path.join(dir, 'agents'), running = null, whyNot, warnings, now }) {
-  const addWarnings = (warnings ?? none).add;
+  const addWarnings = (warnings ?? NOBODY_ASKED).add;
   const more = { dir, addWarnings, ...(whyNot && { whyNot }), ...(now && { now }) };
   return {
     attention: () => attention.collect({ ...more, agentsDir, running }),

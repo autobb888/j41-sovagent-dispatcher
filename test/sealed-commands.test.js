@@ -57,6 +57,27 @@ test('the mark of the buyer stands in the list and in the head of `sealed show`,
   assert.deepEqual(JSON.parse(await p.do('show', { id: job.id, json: true })).warning, warning);
 });
 
+test('where Junction41 didn\'t say whether anything is noted about the buyer: `sealed show` says that, before the order is taken too, and a program is told', async (t) => {
+  const d = await dispatcher(t);
+  const { createWarnings } = require('../src/warning-mark');
+  const saying = (getWarnings) => createWarnings({ client: () => ({ getWarnings }) });
+  const p = person(d, { warnings: saying(async () => { throw new Error('away'); }) });
+  const { job } = await taken(d, 'A secret order.', { isPaid: false });
+  const { job: open } = await d.order(d.sovagents[0], 'Another one.');
+  const line = /^Sealed hire [^\n]*\n {2}Junction41 didn't say whether anything is noted about this buyer\.\n/;
+  assert.doesNotMatch(await p.do('list'), /didn't say|Warning/);
+  const [hire] = JSON.parse(await p.do('list', { json: true })).hires;
+  assert.deepEqual([hire.warning, hire.warningUnknown], [null, true]);
+  for (const id of [job.id, open.id]) {
+    assert.match(await p.do('show', { id, agent: d.sovagents[0].id }), line);
+    const is = JSON.parse(await p.do('show', { id, agent: d.sovagents[0].id, json: true }));
+    assert.deepEqual([is.isTaken, is.warning, is.warningUnknown], [id === job.id, null, true]);
+  }
+  const none = person(d, { warnings: saying(async () => []) });
+  assert.doesNotMatch(await none.do('show', { id: job.id }), /didn't say|Warning/);
+  assert.equal('warningUnknown' in JSON.parse(await none.do('show', { id: job.id, json: true })), false);
+});
+
 test('the list says where each stands, and no text; without a running dispatcher it says what lies here', async (t) => {
   const d = await dispatcher(t);
   const p = person(d);

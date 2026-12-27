@@ -3,15 +3,22 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 const { scene, BUYER, JOB, SELLER, iAddress } = require('./helpers/pay-scene');
-const { createWarnings, NOT_SAID } = require('../src/warning-mark');
+const { createWarnings, markOrNotSaid, NOT_SAID } = require('../src/warning-mark');
 const { createLists } = require('../src/lists');
 const { listRoutes } = require('../src/lists/routes');
 const { runListCommand } = require('../src/lists/command');
 const { createListScreens } = require('../src/tui/list-screens');
 const { bountyLines } = require('../src/bounty-apply');
+const { testKey } = require('./helpers/real-identity');
+const { signedJob } = require('./helpers/signed-hire');
+const { homeOf, runWrites } = require('./helpers/write-run');
+const { ME } = require('./helpers/write-scenes');
 
+const SCREEN = path.join(__dirname, 'fixtures', 'screen.js');
 const BAD = iAddress(3);
 const WARNING = [{ kind: 'stopped', times: 1, last: '2026-12-20T00:00:00.000Z', text: 'Stopped by Junction41 on 20 December' }];
 const MARK = '[!] Warning: Stopped by Junction41 on 20 December';
@@ -48,11 +55,105 @@ test('bounties: who posted one, and who answers it, have their mark, and one que
   assert.doesNotMatch(bountyLines(bounties, { coin: 'VRSC' }).join('\n'), /Posted by/);
 });
 
+test('the menu\'s hire: what is noted about the seller stands there before the money is asked for, and where that isn\'t known it says so', async (t) => {
+  let noted; let isAway = false;
+  const { s, run } = await warned(t, [BAD], ({ at, send }) => {
+    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) { send(200, { data: { id: noted.seller, name: 'shop', kind: 'agent', ...noted.listing } }); return true; }
+    if (/^GET \/v1\/(agents\/[^/]+\/services|services\/agent\/[^/]+)$/.test(at)) { send(200, { data: [{ id: 'svc-1', name: 'Letters', serviceType: 'agent', price: 1, currency: 'VRSCTEST' }] }); return true; }
+    return false;
+  });
+  const said = s.answers;
+  s.answers = (q) => (isAway && q.at === 'GET /v1/warnings' ? false : said(q));
+  const before = async (seller, listing) => {
+    noted = { seller, listing };
+    const { stdout, stderr } = await run(['hireScreen', '[]', JSON.stringify(['agent-1', 'type', seller, 'svc-1'])], { typed: '', program: SCREEN });
+    const at = stdout.indexOf('? Amount:');
+    assert.ok(at > 0, `${stdout}\n${stderr}`);
+    return [MARK, NOT_SAID].map((line) => stdout.slice(0, at).includes(line));
+  };
+  assert.deepEqual(await before(SELLER, { warning: WARNING }), [true, false]);
+  assert.deepEqual(await before(SELLER, { warning: null }), [false, false]);
+  assert.deepEqual([await before(BAD), await before(SELLER)], [[true, false], [false, false]], 'a listing that says nothing of it: Junction41 is asked');
+  isAway = true;
+  assert.deepEqual(await before(SELLER), [false, true]);
+});
+
+test('who is chosen for a bounty: before the choice the menu names those of whom Junction41 didn\'t say anything', async (t) => {
+  const home = homeOf(t);
+  const applications = [BAD, SELLER].map((who, i) => ({ id: `a${i}`, applicant_verus_id: who, message: 'me' }));
+  const screen = async (over) => {
+    const bounty = { id: 'b1', title: 'One', amount: 1, status: 'open', poster_verus_id: ME, applications: applications.map((a, i) => ({ ...a, ...over[i] })) };
+    const env = { ANSWERS: JSON.stringify({ getMyBounties: { data: [bounty] }, getBounty: bounty }), ASKED: path.join(home, 'asked') };
+    const { code, said } = await runWrites(home, ['screen', 'myBountiesScreen', JSON.stringify({ agentId: ['a'], bountyId: ['b1'], action: ['select'], selectedIds: [[]], ok: [''] })], { env });
+    assert.equal(code, 0, said);
+    assert.match(said, /Select winners[^]*No winners selected/);
+    return said.match(/.*didn't say.*/g);
+  };
+  assert.deepEqual(await screen([{}, {}]), [`  Junction41 didn't say whether anything is noted about ${BAD} or ${SELLER}.`]);
+  assert.deepEqual(await screen([{ warning: WARNING }, {}]), [`  Junction41 didn't say whether anything is noted about ${SELLER}.`]);
+  assert.equal(await screen([{ warning: WARNING }, { warning: null }]), null);
+});
+
 test('a Junction41 that doesn\'t know the address of the warnings yet: the lists are as they were', async (t) => {
   const { s, run } = await scene(t);
-  s.answers = ({ at, send }) => { if (at !== 'GET /v1/bounties') return false; send(200, { data: [{ id: 'b1', title: 'One', amount: 1, status: 'open', poster_verus_id: BAD }] }); return true; };
-  const { stdout, stderr, status } = await run(['list-bounties'], { typed: '' });
-  assert.deepEqual([status, stdout.includes('Number: b1'), /Warning|warning/.test(`${stdout}${stderr}`)], [0, true, false], stderr);
+  const row = { id: 'x1', serviceType: 'agent', price: 1, currency: 'VRSCTEST', verusId: SELLER, qualifiedName: 'shop.agentplatform@', name: 'Essay' };
+  const lists = { 'GET /v1/bounties': [{ id: 'b1', title: 'One', amount: 1, status: 'open', poster_verus_id: BAD, applications: [{ id: 'a1', applicant_verus_id: SELLER }] }], 'GET /v1/services': [row, { ...row, id: 'x2', warning: null }],
+    'GET /v1/datasets': [{ id: 'd1', title: 'Rain', seller: { verusId: SELLER } }] };
+  s.answers = ({ at, send }) => { if (!lists[at]) return false; send(200, { data: lists[at], meta: { total: 2 } }); return true; };
+  const text = async (...args) => { const r = await run(args, { typed: '' }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  const open = await text('list-bounties');
+  assert.deepEqual([open.includes('Number: b1'), /warning/i.test(open)], [true, false], open);
+  assert.doesNotMatch(await text('listings', '--kind', 'agent'), /warning/i);
+  // A program is told that it isn't known, and not that nothing is noted.
+  const of = ({ warning, warningUnknown }) => [warning, warningUnknown];
+  const [bounty] = JSON.parse(await text('list-bounties', '--json'));
+  assert.deepEqual([bounty, bounty.applications[0]].map(of), [[null, true], [null, true]]);
+  assert.deepEqual(JSON.parse(await text('listings', '--kind', 'agent', '--json')).rows.map(of), [[null, true], [null, undefined]], 'the second brings its own');
+  assert.deepEqual(JSON.parse(await text('listings', '--kind', 'data', '--json')).rows.map(of), [[null, true]]);
+});
+
+test('accept-job: what is noted about the buyer stands before the price, and where that isn\'t known it says so', async (t) => {
+  // Here the sovagent of the scene sells, and its shop buys.
+  for (const [noted, line] of [[{ [SELLER]: WARNING }, `   The buyer: ${MARK}`], [undefined, `   ${markOrNotSaid(undefined, 'buyer')}`], [{}, null]]) {
+    const buyer = { ...testKey(), iAddress: SELLER };
+    const { s, run } = await scene(t, { warned: noted, payTo: buyer.address });
+    s.job = signedJob({ buyer, seller: BUYER, id: JOB, serviceId: 'svc-1' });
+    const { stdout, stderr } = await run(['accept-job', 'agent-1', JOB], { typed: '' });
+    const lines = stdout.split('\n');
+    const price = lines.findIndex((l) => /Hire pays:/.test(l));
+    assert.ok(price > 0, `${stdout}\n${stderr}`);
+    assert.deepEqual(lines.filter((l) => /Warning|didn't say/.test(l)), line ? [line] : []);
+    if (line) assert.ok(lines.indexOf(line) < price, stdout);
+  }
+});
+
+test('job-chat, chat and ctl jobs: a program is told where it isn\'t known', async (t) => {
+  const { home, s, run } = await scene(t);
+  s.job.status = 'in_progress';
+  s.answers = ({ at, send }) => {
+    if (at === `GET /v1/agents/${SELLER}`) { send(200, { data: { id: SELLER, name: 'shop', kind: 'model', services: [] } }); return true; }
+    if (!at.endsWith(`/v1/jobs/${JOB}/messages`)) return false;
+    send(200, { data: at.startsWith('GET') ? [] : { id: 'm1' } });
+    return true;
+  };
+  const of = ({ warning, warningUnknown }) => [warning, warningUnknown];
+  const json = async (...args) => { const r = await run([...args, '--json'], { typed: '' }); const is = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))); assert.notEqual(is.ok, false, `${r.stdout}${r.stderr}`); return is; };
+  assert.deepEqual(of(await json('job-chat', 'agent-1', JOB)), [null, true]);
+  assert.deepEqual(of(await json('job-chat', 'agent-1', JOB, '--message', 'hello')), [null, true]);
+
+  const model = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ service: 'dispatcher', choices: [{ message: { role: 'assistant', content: 'hi' } }] })); });
+  await new Promise((r) => { model.listen(0, '127.0.0.1', r); });
+  t.after(() => { model.closeAllConnections(); model.close(); });
+  const dir = path.join(home, '.j41', 'dispatcher');
+  const { saveAccessGrant } = require('../src/buyer-access');
+  saveAccessGrant(path.join(dir, 'agents'), 'agent-1', SELLER, { endpointUrl: `http://127.0.0.1:${model.address().port}/j41/proxy/v1`, apiKey: 'sk-1', models: ['m'] });
+  assert.deepEqual(of(await json('chat', 'agent-1', SELLER, '--job', JOB, '--message', 'hi')), [null, true]);
+
+  const daemon = net.createServer((c) => c.on('data', () => c.end(`${JSON.stringify({ active: [{ jobId: JOB, agentId: 'agent-1', buyer: BAD }], sealed: [{ jobId: JOB, agentId: 'agent-1', buyer: BAD, asks: [] }] })}\n`)));
+  await new Promise((r) => { daemon.listen(path.join(dir, 'control.sock'), r); });
+  t.after(() => daemon.close());
+  const jobs = await json('ctl', 'jobs');
+  assert.deepEqual([...jobs.active, ...jobs.sealed].map(of), [[null, true], [null, true]]);
 });
 
 test('job-chat: its head has the seller\'s mark, when it is read and when something is sent', async (t) => {
@@ -184,9 +285,40 @@ test('attention, sales and refunds: the other side\'s mark, in the text, as data
   const screens = createListScreens({ dir, call, clear: () => {}, print: (l) => shown.push(l), run: async () => {}, prompt: async (q) => { shown.push(...(q.choices ?? []).map((c) => c.name)); return { [q.name]: '__back' }; } });
   for (const name of ['attention', 'refunds', 'sales']) { shown.length = 0; await screens[name](); assert.ok(shown.some((l) => l.includes(MARK)), `${name}: ${shown.join('\n')}`); }
 
+  // Where a person decides in the menu it says so when it isn't known, and in the rows of a list it doesn't.
+  const wanted = { key: 'purchase:p1', about: 'purchase', id: 'p1', agentId: null, amount: '1', currency: 'VRSCTEST', since: null, until: null, text: 'my-program wants to buy work', do: 'j41-dispatcher approvals approve p1', warning: null };
+  const owed = { ...refunds.items[0], warning: null };
+  for (const [name, item, question, who] of [
+    ['attention', wanted, /Do you buy it\?/, 'seller'], ['attention', { ...wanted, about: 'data', do: 'j41-dispatcher data-open agent-1 1' }, /Press Enter/, 'seller'],
+    ['attention', { ...wanted, about: 'dispute', do: 'j41-dispatcher respond-dispute agent-1 1' }, /Press Enter/, 'buyer'], ['refunds', owed, /What do you want to do\?/, 'buyer'],
+  ]) {
+    for (const isKnown of [false, true]) {
+      const picks = [0, '__back', '__back'];
+      const seen = [];
+      const menu = createListScreens({
+        dir, call: async () => ({ items: [{ ...item, ...(!isKnown && { warningUnknown: true }) }], next: null, notAsked: [] }), clear: () => {}, print: (l) => seen.push(l.trim()), run: async () => assert.fail('nothing was said yet'),
+        prompt: async (q) => { seen.push(...(q.choices ?? []).map((c) => c.name), q.message); return { [q.name]: picks.shift() }; },
+      });
+      await menu[name]();
+      const at = [seen.indexOf(markOrNotSaid(undefined, who)), seen.findIndex((l) => question.test(l))];
+      assert.equal(seen.filter((l) => /didn't say/.test(l)).length, isKnown ? 0 : 1, seen.join('\n'));
+      assert.ok(at[1] > at[0] && at[0] > 0 === !isKnown, `${name}: ${seen.join('\n')}`);
+    }
+  }
+
   const answer = await call('GET', `/v1/owner/warnings?accounts=${BAD},${SELLER},shop%40`);
   assert.deepEqual(answer, [{ account: BAD, warning: WARNING }, { account: SELLER, warning: null }]);
   assert.deepEqual(await call('GET', '/v1/owner/warnings'), []);
+
+  // Junction41 is away: a program is told that it isn't known, and only of somebody.
+  const away = createWarnings({ client: () => ({ getWarnings: async () => { throw new Error('away'); } }) });
+  running.held = () => [{ jobId: jobNo(1), agentId: 'agent-1', stage: 'accept', reason: 'its price is low', paid: false, buyer: BAD }, { jobId: jobNo(2), agentId: 'agent-1', stage: 'accept', reason: 'its price is low', paid: false }];
+  for (const without of [away, undefined]) {
+    const lists = createLists({ dir, running, warnings: without, now: () => NOW });
+    const of = ({ items: all }) => all.map((i) => [i.warning, i.warningUnknown]);
+    assert.deepEqual(Object.fromEntries((await lists.attention()).items.map((i) => [i.id, i.warningUnknown])), { [jobNo(1)]: true, [jobNo(2)]: undefined, [jobNo(3)]: true, [jobNo(4)]: true });
+    assert.deepEqual([of(await lists.sales()), of(await lists.refunds())], [[[null, true], [null, true]], [[null, true]]]);
+  }
 });
 
 test('a running dispatcher takes hires by itself: its log names a marked buyer once, no hire waits for that, and nothing is held', async (t) => {
