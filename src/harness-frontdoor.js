@@ -25,7 +25,7 @@ const { doorRoutes, purchaseOf } = require('./door/routes');
  * @param {(agentId: string) => object|null} o.makeEngine - that agent's 1C buyer engine, over its contract context
  * @param {object} o.publicClient - a Junction41 client for the catalog and seller records (getService, getSellerRecord)
  * @param {() => Map} o.sellerRuntimes - the seller contract runtimes, by agent
- * @param {object} [o.buying] - what single purchases need (src/door): {tools, payMore, paymentOnFile, enter, hasNews, identityOf, version}.
+ * @param {object} [o.buying] - what single purchases need (src/door): {tools, payMore, paymentOnFile, paidOnTop, enter, hasNews, identityOf, version}.
  *   Without it there are none
  * @param {object} [o.warnings] - what Junction41 notes about accounts (warning-mark.js)
  * @param {(agentId: string) => boolean} [o.mayBuyAs] - whether a program may buy with this key. The one place where a key is kept out of it

@@ -83,7 +83,7 @@ async function deliverDatasetNotice(state, agent, agentInfo, job) {
   return 'delivered';
 }
 const { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, paidByNow } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, paymentOnFile, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, paymentOnFile, paidOnTop, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
 const AMOUNT_OPTION = 'What you agreed to pay for this job, without the fee. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 asks for more';
@@ -18085,6 +18085,7 @@ function doorPartsOf(state) {
   return {
     tools, makeData: require('./door/data').createData, payMore: createPayMore({ tools, notesDir: PAYMENT_NOTES_DIR }), version: require('../package.json').version,
     paymentOnFile: ({ jobId, buyerAgent }) => paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: buyerAgent }),
+    paidOnTop: ({ jobId }) => paidOnTop({ dir: PAYMENT_NOTES_DIR, jobId }),
     enter: () => (state.contractGate ? state.contractGate.enter({ always: true }) : () => {}),
     reviews: () => loadDispatcherConfig().door.reviews,
     // A chat that stands says nothing of these hires: Junction41 tells it only of those whose room it is in, and it is in those that are sold here.

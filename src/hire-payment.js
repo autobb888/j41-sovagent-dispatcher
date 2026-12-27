@@ -594,6 +594,17 @@ async function paymentOnFile(p) {
 }
 
 /**
+ * What this computer paid for a job on top of its price, for more time and for reworks, whichever command or program did it: [{what, txid, amount, at}].
+ * Only payments that went out for certain: Junction41 has them, or refused them.
+ */
+function paidOnTop({ dir, jobId }) {
+  return [['more', extensionNotes(dir, jobId)], ['rework', reworkNotes(dir, jobId)]].flatMap(([what, folder]) => namesIn(folder).filter((f) => NOTE.test(f))
+    .map((f) => readNote(path.join(folder, f)))
+    .filter((note) => note.txid && (note.reportedAt || note.refused) && !isDead(note))
+    .map(({ txid, amount, at }) => ({ what, txid, amount, at })));
+}
+
+/**
  * The owner found the payment's transaction: look it up, report it, and keep it. One that Junction41 says belongs to
  * something else changes nothing here. One it does not take for another reason is kept as 'named': a plain pay reports it
  * again instead of paying, and --pay-again ends that. Sends nothing.
@@ -825,4 +836,4 @@ async function send(p, file, replaces) {
   return { unsaved, note: after };
 }
 
-module.exports = { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, noteOfPayment, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, isTracked, besides, othersOf };
+module.exports = { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, paidOnTop, noteOfPayment, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, isTracked, besides, othersOf };

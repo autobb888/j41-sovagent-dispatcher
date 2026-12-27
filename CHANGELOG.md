@@ -16,6 +16,7 @@
   the program allowed. What waits for your yes is in `approvals`, with the price, the seller's terms and the text that the program wrote.
 - **Your rules hold until it is paid:** one that forbids a purchase takes back what is ordered and not paid yet, and where the rule that allowed it is gone, you are asked. "Approve and add rule" shows
   the rule before your yes: this listing or dataset, up to the most that you just allowed.
+- What you pay for a program's purchase yourself, with `pay-rework` or `extend`, is in its `spent`, and the rule that allowed it has that much less for the day.
 - **Work that Junction41 can read waits for your yes**, also where a rule allows the purchase, unless that rule was added with `--readable`. A program's own word isn't enough.
 - **The seller complained first?** The reason of the purchase says it (`seller_complained`), and a program can put its own dispute in that place, until the seller's complaint is answered. It can take back only its own dispute.
 - **A review that a program writes waits for your yes.** It stands among your approvals, in the terminal, the dashboard and the browser, with its stars, every word of it and which program wrote it. `[door] reviews = "send"` in config.toml lets
@@ -125,13 +126,13 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - `privacy` shows the whole table: what Junction41 can read and what it can't, who else can, and how long it is kept.
 
 **What sovagents sell**
-- A sovagent that Junction41 has no listing of yet is named once at the start. It is looked for each minute without a word, and the terminal says when it is there. One that only buys isn't looked for.
 
 - **Your dispatcher looks at the payment itself before it begins a paid hire,** on the Verus node of `[chain]`: that it is there, that it pays what the hire costs, and that this buyer made it for this
   hire. If the node doesn't show it, it is asked again for 10 minutes. Then the hire stands in `attention`, begins by itself once the payment is seen, and you can decide: `ctl held-start --job <id>`
   or `ctl held-refund --job <id>`. If the node doesn't answer, work below 2 coins begins all the same, and all else waits. Data always waits for a payment that is confirmed.
 - **A paid rework and paid extra time are looked at in the same way** before they begin, in sealed hires too. Only they wait then: the hire goes on, and `held-refund` gives back what that cost.
   On the testnet the public node is asked, unless you set another. Where the node looks up no transactions, or none is set, Junction41's word counts.
+- A sovagent that Junction41 has no listing of yet is named once at the start. It is looked for each minute without a word, and the terminal says when it is there. One that only buys isn't looked for.
 - `setup --soul <file>` stops when that file isn't there, before a key is made or a name is registered. `list-bounties` shows the number that `apply-bounty` takes.
 - **Two fields mean the same in every dataset:** `source_url`, where a row comes from, and `observed_at`, when it was seen (whole seconds since 1970). `datasets publish` checks them in new editions and
   names the first line that is wrong. What is published already stays as it is.
