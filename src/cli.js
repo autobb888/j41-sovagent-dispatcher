@@ -13426,7 +13426,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
 }
 
 /** Work that was sent back and that a worker of this dispatcher does again: not a machine, a model or a dataset. */
-const isSentBackHere = (state, agentInfo, job) => sendBack.isSentBack(job) && !isDatasetJob(job) && !jobOwnsModelWindow(job) && !sellsCatalog(agentInfo.kind)
+const isSentBackHere = (state, agentInfo, job) => sendBack.isSentBack(job) && !sellsCatalog(agentInfo.kind)
   && !isGpuRentalJob(job, servicesForAgent(state, agentInfo, loadAgentConfig));
 
 /** It stands in `attention` until it is done again, the buyer complains or the hire is over (settleHeldAgainstJob). */
@@ -13458,10 +13458,10 @@ function tellSentBack(state, active, job, reason) {
 
 /** The webhook says that a buyer sent work back. What can't be done about it now, the next poll does. */
 async function heardSentBack(state, agentInfo, jobId, reason) {
-  if (state.shuttingDown || state.bootRecovered === false || !agentInfo) return;
+  if (state.shuttingDown) return;
   try {
     const job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
-    if (!isSentBackHere(state, agentInfo, job) || setAside.setAsideEntry(state, jobId)) return;
+    if (!isSentBackHere(state, agentInfo, job)) return;
     const active = state.active.get(jobId);
     if (active) tellSentBack(state, active, job, reason);
     else await reconcileOrphanedDisputes(state, { only: agentInfo, sentBack: new Map([[agentInfo.id, [job]]]) });
@@ -21635,7 +21635,10 @@ async function spawnJobWorker(state, job, agentInfo, claim = () => true) {
     await startJobLocal(state, job, agentInfo);
   }
   const active = state.active.get(job.id);
-  if (active && sendBack.isSentBack(job)) active.sentBack = sendBack.statusKey(job);
+  if (active && sendBack.isSentBack(job)) { // it begins with that by itself, so the poll doesn't tell it
+    active.sentBack = sendBack.statusKey(job);
+    state._lastSentStatus.set(job.id, active.sentBack);
+  }
   await recordPaidAtSpawn(state, job, agentInfo, unseen.ids);
 }
 

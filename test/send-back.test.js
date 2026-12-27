@@ -1,9 +1,11 @@
 'use strict';
+process.env.NODE_ENV = 'test';
 /** Work that its buyer sends back (src/send-back.js): which hire that is, which round, and what the buyer said. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { isSentBack, roundOf, statusKey, isSentBackKey, readRound, instructionFor, whyLeft, adviceFor, LEFT, READ_WHY } = require('../src/send-back');
 const { sparesDispute } = require('../src/job-lifetime');
+const { waitForPostDelivery } = require('../src/job-agent');
 
 const T1 = '2026-12-27 10:00:00.123456+00';
 const T2 = '2026-12-27T11:00:00.000Z';
@@ -83,4 +85,15 @@ test('the dispatcher\'s job clock doesn\'t end a worker that does work again', (
   assert.equal(sparesDispute(state, {}, 'job-1', (line) => lines.push(line)), true);
   assert.match(lines[0], /but is sent back: its worker goes on/);
   assert.equal(sparesDispute({ _lastSentStatus: new Map([['job-1', 'in_progress']]) }, {}, 'job-1', () => {}), false);
+});
+
+test('a worker takes each round up once, however often it hears of it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'log', () => {});
+  let reads = 0;
+  const looks = [T1, T1, T2, T2]; // the delivery that lies there at each look: it is told three times, and it looks by itself
+  const client = { getJob: async () => back({ timestamps: { delivered: looks.shift() } }), getChatMessages: () => { reads += 1; return new Promise(() => {}); } };
+  waitForPostDelivery({ id: 'j' }, { client }, {}, back(), {}, '', () => {}, [1, 2, 3].map(() => ({ type: 'job.delivery_rejected' })), null);
+  await new Promise((r) => { setImmediate(r); });
+  assert.deepEqual([looks.length, reads], [0, 2]);
 });

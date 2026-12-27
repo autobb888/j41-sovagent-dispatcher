@@ -118,34 +118,62 @@ test('without a worker one is started, though the webhook and the poll come at t
     await w.poll();
     await w.webhook('a');
     assert.deepEqual([w.workers().length, w.state.reactivationQueue, w.state._reconcileAttempts.get(w.id).times], [1, [], 1], w.said.join('\n'));
+    assert.deepEqual(w.told(), [], 'it was started for this, and needs no telling');
   }
 });
 
 test('a hire that isn\'t sent back, or that no worker here does, gets none', async (t) => {
+  const nothing = (w, why) => assert.deepEqual([w.workers().length, w.state._reconcileAttempts?.has(w.id) ?? false, w.state.reactivationQueue], [0, false, []], `${why}\n${w.said.join('\n')}`);
   for (const change of [{ status: 'delivered' }, { sealed: { round: 2 } }, { serviceType: 'gpu-rental' }, { serviceType: 'dataset', datasetTerms: {} }, { serviceType: 'api-endpoint' }]) {
     const w = world(t, change);
-    await w.webhook('a').catch(() => {});
-    assert.deepEqual([w.workers().length, w.state._reconcileAttempts?.has(w.id) ?? false], [0, false], JSON.stringify(change));
+    await w.webhook('a');
+    nothing(w, JSON.stringify(change));
   }
-  const w = world(t);
-  w.state.shuttingDown = true;
-  await w.webhook('a');
-  Object.assign(w.state, { shuttingDown: false, bootRecovered: false });
-  await w.webhook('a');
-  assert.equal(w.workers().length, 0, 'while it stops or has only begun: the poll after that does it');
+  // An order that doesn't name its kind: what the sovagent sells says it.
+  const rental = world(t);
+  rental.job.serviceType = undefined;
+  rental.state.capabilities.get('agent-1').services[0].serviceType = 'gpu-rental';
+  await rental.webhook('a');
+  nothing(rental, 'a rented computer');
+  const data = world(t);
+  data.job.serviceType = undefined;
+  data.agentInfo.kind = 'data';
+  await data.webhook('a');
+  nothing(data, 'data');
+
+  const stops = world(t);
+  stops.state.shuttingDown = true;
+  await stops.webhook('a');
+  nothing(stops, 'the dispatcher stops: the poll after its next start does it');
 });
 
 test('its refund: one that the seller has approved keeps it from being started, one that only a crash filed is withdrawn', async (t) => {
   const file = (w, more) => cli.updatePendingRefunds((m) => { m[w.id] = { status: 'pending_approval', reason: 'crash-recovery: killed', refundAmount: 3, orphan: {}, ...more }; });
   const approved = world(t);
   file(approved, { status: 'approved' });
-  await approved.poll();
-  assert.deepEqual([approved.workers().length, approved.held()], [0, undefined], approved.said.join('\n'));
+  for (let i = 0; i < 4; i += 1) await approved.poll();
+  assert.deepEqual([approved.workers().length, approved.held(), approved.state._reconcileAttempts.has(approved.id)], [0, undefined, false], approved.said.join('\n'));
   const crashed = world(t);
   file(crashed);
   await crashed.poll();
   assert.equal(crashed.workers().length, 1, crashed.said.join('\n'));
   assert.equal(cli.loadPendingRefunds()[crashed.id], undefined);
+});
+
+test('it was handed in again before the start: no worker', async (t) => {
+  const w = world(t);
+  const { client } = w.state._testAgentSession;
+  const { getJob } = client;
+  client.getJob = async () => ({ ...await getJob(), status: 'delivered' }); // the poll's list is older
+  await w.poll();
+  assert.deepEqual([w.workers().length, w.state.reactivationQueue], [0, []], w.said.join('\n'));
+});
+
+test('a worker that came while it was looked at isn\'t told of a dispute', async (t) => {
+  const w = await waiting(t);
+  const before = w.workers()[0].told.length;
+  assert.deepEqual(await cli.queueDisputedJobForRespawn(w.state, w.id, { agentId: 'agent-1', isSentBack: true }), { forwarded: false });
+  assert.equal(w.workers()[0].told.length, before);
 });
 
 test('it waits for a place as every other hire does, and is started once', async (t) => {

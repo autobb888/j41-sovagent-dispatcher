@@ -7,7 +7,7 @@
 // The generation is stamped on the container that owns the timer. A callback
 // whose generation is no longer on the live entry returns without killing.
 
-const { isLabour } = require('./hire-or-refund.js');
+const { isLabour } = require('./labour');
 
 const MAX_STRANDED_REVIVES = 3;
 

@@ -3147,7 +3147,6 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
     async function leaveUndone(e) {
       clearTimeout(safetyTimer);
       console.error(`❌ The work that was sent back isn't done: ${e.message}`);
-      if (_shuttingDown) return; // it leaves already, and the next one does it
       await Promise.race([Promise.resolve(executor.release?.()).catch(() => {}), new Promise((r) => { setTimeout(r, 3000); })]);
       agent.reportUsage?.();
       agent.stop();
@@ -3400,7 +3399,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
+  module.exports = { waitForPostDelivery, buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
     processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

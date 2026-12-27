@@ -102,6 +102,7 @@ test('the dispatcher stops while the work is done again: after its next start it
   await until('the model to be asked', () => w.asked('it does not rhyme').length === 1, 45000);
   await first.stop();
   assert.equal(w.deliveries(), 0);
+  assert.doesNotMatch(first.out, /isn't done/, 'to stop is no failure');
   s.st.modelHold = null;
   const d = await s.start();
   await w.delivered(1, d);
@@ -164,8 +165,9 @@ test('the model is away: nothing is handed in, the seller sees it, and the work 
   w.sendBack(job, 'it does not rhyme');
   await until('the seller to be told', () => /isn't done again: /.test(d.out), 150000).catch((e) => { throw new Error(`${e.message}\n${d.out.slice(-4000)}`); });
   const item = await attention(s);
-  assert.match(item.text, /its model (didn't|doesn't) answer/);
-  assert.equal(w.deliveries(), 1);
+  assert.match(item.text, /its model doesn't answer\. It begins by itself/);
+  assert.match(d.out, /isn't done again yet: its model didn't answer/);
+  assert.deepEqual([w.starts(d), w.deliveries()], [0, 1], 'the worker that waited found it out, and none is started for nothing');
   s.st.modelCut = false;
   await w.delivered(2, d);
   assert.equal(await attention(s), undefined);

@@ -7,7 +7,7 @@
  * a new one (reconcileOrphanedDisputes in cli.js), of which there are three. Junction41 counts how often a buyer may send work back, so
  * there is no limit here, and none of it is held against the reworks of the dispute policy.
  */
-const { isLabour } = require('./hire-or-refund');
+const { isLabour } = require('./labour');
 const { jobHasDelivery, SENT_BACK, isSentBackKey } = require('./job-lifetime');
 const { readChatSince, platformMs } = require('./answer-journal');
 
