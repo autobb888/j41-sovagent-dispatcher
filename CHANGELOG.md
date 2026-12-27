@@ -92,8 +92,8 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
   at the head of `chat`, `job-chat` and `sealed show`, on the page in the browser, and in what the local door answers. With `--json` it is `warning`.
 - **You read the mark of a seller before you say yes:** in the question of `hire`, `pay`, `extend` and `pay-rework`, and in `approvals`. Where Junction41 didn't say whether anything is noted, one line says that,
   and with `--json`, and at the local door, it is `"warningUnknown": true`. It stops nothing.
-- The same mark stands in `brand show` and `brand links`, beside every seller who answered a card of `wanted`, beside the owners in `guest list`, and in `seal-chat --read`.
 - Only Junction41's mark looks like `[!]` here. In a name or a text that somebody else wrote, it is shown as `(!)`.
+- The same mark stands in `brand show` and `brand links`, beside every seller who answered a card of `wanted`, beside the owners in `guest list`, and in `seal-chat --read`.
 - **New for a seller:** the mark of the buyer, before you take their hire with `accept-job`, and in the log where the dispatcher takes hires by itself. It stops nothing and gives nobody points.
 - `brand` links accounts of one owner and shows their numbers together. Junction41 doesn't take the links themselves yet: the command says so, and signs nothing.
 - `wanted` shows data that somebody wants to buy, and posts, joins or answers a card.
