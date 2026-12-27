@@ -9,10 +9,14 @@
 const path = require('node:path');
 const { Transaction, networks } = require('../verus-utxo-lib');
 const { readRunner } = require('@junction41/sovagent-sdk/dist/guests/index.js');
+const { DEPTH } = require('../contract-refund-check');
+const { satsTo } = require('../contract-tx-check');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
+const { isIAddress } = require('../job-parties');
 const { amountSats } = require('../stranded-refunds');
 const { untrusted } = require('../untrusted');
 const { readNote, writeNote } = require('./guest');
+const { isFrom, nodeSaysNothing } = require('./refund-shown');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 const coins = (sats) => (sats / 1e8).toFixed(8).replace(/\.?0+$/, '');
@@ -40,6 +44,35 @@ function atItsKey(view, note) {
   const sent = new Set((note?.passedOn ?? []).flatMap((p) => p.waits ?? []));
   const waits = (view?.waits ?? []).filter((w) => w.atKey === true && amountSats(w.amount) !== null && !sent.has(nameOf(w)));
   return { waits, sats: waits.reduce((sum, w) => sum + amountSats(w.amount), 0) };
+}
+
+/**
+ * Why the Verus node that this computer asks doesn't show that buyers paid so much to the address of its key, or null. Junction41 says for which hires and how much,
+ * and the host's own coins lie there too, so a yes from beforehand (`--yes`) counts only where the buyers of these hires sent at least so much of what lies there.
+ * @param {{utxos: object[], waits: object[], sats: number}} part
+ * @param {{client: object, address: string, source: object, own: () => string[], coin: string}} o - `client`: signed in as the sovagent, `own`: this computer's own sovagents
+ */
+async function whyNotShown({ utxos, waits, sats }, { client, address, source, own, coin }) {
+  if (typeof source.getTransaction !== 'function') return `this computer asks no Verus node (${source.describe().reason})`;
+  const paid = new Map(); // buyer → what they paid by Junction41, and isn't seen yet
+  for (const { jobId, amount } of waits) {
+    const buyer = (await client.getJob(jobId).catch(() => null))?.buyerVerusId;
+    if (!isIAddress(buyer)) return `Junction41 doesn't say who bought ${untrusted(jobId, 60)}`;
+    if (own().includes(buyer)) return `Junction41 says that you bought ${untrusted(jobId, 60)} yourself`;
+    paid.set(buyer, (paid.get(buyer) ?? 0) + amountSats(amount));
+  }
+  const lying = new Map(); // transaction → what is left of it here
+  for (const u of utxos) lying.set(u.txid, (lying.get(u.txid) ?? 0) + u.satoshis);
+  try {
+    for (const [txid, left] of lying) {
+      const tx = await source.getTransaction(txid);
+      const confirmations = Number(tx?.confirmations) || 0;
+      if (tx?.txid !== txid || confirmations < DEPTH || satsTo(tx, address) < BigInt(left)) continue;
+      for (const [buyer, open] of paid) if (open > 0 && await isFrom(buyer, { source, tx, confirmations })) { paid.set(buyer, open - left); break; }
+      if ([...paid.values()].every((open) => open <= 0)) return null;
+    }
+  } catch (e) { return nodeSaysNothing(e); }
+  return `your Verus node doesn't show that the ${coins(sats)} ${coin} at the address of its key came from the buyers of these hires`;
 }
 
 /** Who owns it: the one who signed the agreement, and the chain has to say the same. */
@@ -114,8 +147,8 @@ async function send(g, { utxos, sats, waits }, { client, key, owner, held }, { c
 
 /**
  * @param {{id: string, dir: string, guest: object, note: object}} g
- * @param {object} deps - `signedIn(id)`, `door`, `chain`, `network`, `coin`, `confirm(question)`, `say`, `hold(id, client)` (keeps other payments of this wallet away:
- *   { no } or { stamp(txid), release() })
+ * @param {object} deps - `signedIn(id)`, `door`, `chain`, `source`, `network`, `coin`, `own()`, `say`, `hold(id, client)` (keeps other payments of this wallet away:
+ *   { no } or { stamp(txid), release() }), `confirm(question, { mustAsk })`: `mustAsk` says why only a person can say yes to this one, or null
  * @returns {Promise<Array<{txid: string, sats: number}>|null>} null: nothing was there, or the answer was no
  */
 async function passOn(g, deps) {
@@ -139,11 +172,17 @@ async function passOn(g, deps) {
     if (isPaid && isShort) say(`Buyers paid ${coins(paid.sats)} ${coin} to the address of its key, ${address}, and ${coins(atKey.sats)} are left there. They are its owner's: send what is missing to that address, and run this again.`);
     const parts = [...(there.sats > FEE_SATS ? [{ ...there, waits: [] }] : []), ...(isPaid && !isShort ? [{ utxos: atKey.utxos, ...paid }] : [])];
     if (!parts.length) { if (!isPaid) say(`Nothing of its owner's lies at ${g.id}.`); return null; }
-    const sum = parts.reduce((n, p) => n + p.sats - FEE_SATS, 0);
-    const hires = isPaid && !isShort ? ` ${coins(paid.sats)} of it lie at the address of its key, for ${paid.waits.map((w) => `hire ${untrusted(w.jobId, 60)}`).join(', ')}.` : '';
-    if (!await deps.confirm(`Send ${coins(sum)} ${coin} that buyers paid to ${g.id} to its owner ${untrusted(g.note?.ownerName ?? '', 100)} (${owner})?${hires} The network keeps ${coins(FEE_SATS * parts.length)}`)) return null;
+    const mustAsk = isPaid && !isShort ? await whyNotShown(parts.at(-1), { ...deps, client, address }) : null;
     const sent = [];
-    for (const part of parts) sent.push(await send(g, part, { client, key, owner, held }, deps));
+    for (const some of mustAsk ? parts.map((part) => [part]) : [parts]) { // what a yes from beforehand is enough for doesn't wait for the other
+      const sum = some.reduce((n, p) => n + p.sats - FEE_SATS, 0);
+      const { waits } = some.at(-1);
+      const hires = waits.length ? ` ${coins(paid.sats)} of it lie at the address of its key, for ${waits.map((w) => `hire ${untrusted(w.jobId, 60)}`).join(', ')}.` : '';
+      const question = `Send ${coins(sum)} ${coin} that buyers paid to ${g.id} to its owner ${untrusted(g.note?.ownerName ?? '', 100)} (${owner})?${hires} The network keeps ${coins(FEE_SATS * some.length)}`;
+      if (!await deps.confirm(question, { mustAsk: waits.length ? mustAsk : null })) break;
+      for (const part of some) sent.push(await send(g, part, { client, key, owner, held }, deps));
+    }
+    if (!sent.length) return null;
     say('Junction41 sees that on the chain by itself while your dispatcher runs, and then it is settled.');
     if (there.isMore) say(`More lies there than one payment can take. Run this again when it is confirmed.`);
     if (host) await nameThem(g, host, deps);

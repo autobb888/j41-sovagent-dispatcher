@@ -1,7 +1,7 @@
 'use strict';
 /** `j41-dispatcher hosted …`: for the owner of sovagents that somebody else runs. What each of them does is owner.js. */
 const { untrusted } = require('../untrusted');
-const { day, promiseLines, readersLines, runs, warnings } = require('./words');
+const { day, promiseLines, readersLines, runs, warnings, yesOf } = require('./words');
 const O = require('./owner');
 
 const said = (text, most = 100) => untrusted(text, most);
@@ -43,11 +43,7 @@ function registerHostedCommands(program, d) {
     return { ...parts, id, me, client, key: parts.door.load(id).key, views: await client.myGuests('owner'), dir: d.dir, coin: d.coin, hold: d.hold, say: (line) => say(`  ${line}`) };
   }
   /** `mustAsk`: why --yes isn't enough for this one. Whoever is asked reads it, with --yes or without. */
-  const yes = (options, undone) => async (question, { mustAsk = null } = {}) => {
-    if (options.yes && !mustAsk) return true;
-    if (mustAsk) say(options.yes ? `  --yes isn't enough here: ${mustAsk}.` : `\n  ${mustAsk[0].toUpperCase()}${mustAsk.slice(1)}.`);
-    return d.ask(`\n  ${question} (y/N) `, { undone, ...(mustAsk && { flag: null }) });
-  };
+  const yes = yesOf(d, say);
   const command = (name, about) => hosted.command(name).description(about).option('--as <sovagent>', WHO);
 
   const hosted = program.command('hosted')

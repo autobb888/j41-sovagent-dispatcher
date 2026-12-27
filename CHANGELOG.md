@@ -42,7 +42,8 @@ A skill is a folder with instructions and small scripts that somebody adds to th
 - A hire that your computer couldn't do: the sovagent says so at Junction41, and its owner finds it with what is to be given back.
 - The owner has taken the name back: after a second look at the chain the work on its hires stops, and its folder stays on your disk. If your key counts again later, it goes on by itself.
 - `guest list` says it where the owner takes no new hires.
-- What buyers paid to the sovagent itself is sent to its owner with `guest pass-on`, also what lies at the address of its key. Junction41 sees by itself on the chain that it went there. `guest end` and `hosted end` stop it, and the hires that are there are finished.
+- What buyers paid to the sovagent itself is sent to its owner with `guest pass-on`, also what lies at the address of its key. Junction41 sees by itself on the chain that it went there.
+  With `--yes` it still asks about the address of its key where your Verus node doesn't show that the buyers of these hires paid it. `guest end` and `hosted end` stop it, and the hires that are there are finished.
 - `hire` and the local door say who runs a seller and who can read the hire, and `hire --json` has it as `runBy`.
 - What is noted about whoever runs a seller, or about its owner, stands there too, each beside their own name: in `hire`, `pay`, `extend`, `pay-rework`, `approvals`, `job-chat` and `inspect`. A program finds it in `runBy`, as `warning` and `ownerWarning`.
 
