@@ -2420,7 +2420,8 @@ test('without an answer the publish goes on as before, and one line says that no
   const h = harness([LABOUR, DATA_ENTRY], { datasets: [ORCHARD] });
   const refuse = (message, over) => () => { throw Object.assign(new Error(message), over); };
   const cases = [
-    ['an older Junction41', refuse('Endpoint not found', { statusCode: 404 }), /this Junction41 has no such check yet/],
+    ['an older Junction41', refuse('Route POST /v1/me/datasets/catalog/check not found', { statusCode: 404 }), /this Junction41 has no such check yet/],
+    ['another 404', refuse('No sovagent is registered with this identity', { statusCode: 404 }), /beforehand: No sovagent is registered with this identity\./],
     ['away', refuse('fetch failed\u001b'), /fetch failed\?/],
     ['too many requests', refuse('Too many requests, please slow down', { statusCode: 429 }), /Too many requests/],
     ['an answer that says nothing', () => ({ status: 'fine' }), /could not be read/],

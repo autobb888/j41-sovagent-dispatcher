@@ -614,6 +614,8 @@ test('C-I2: a J41 without the status-message route answers 404: "upgrade J41 fir
   // "Agent not found" is J41's own 404 for the route that exists: not an upgrade message.
   const agent404 = { request: async () => { throw Object.assign(new Error('Agent not found'), { code: 'NOT_FOUND', statusCode: 404 }); } };
   assert.equal((await probeStatusRoute({ client: agent404, iAddress: IADDR, status: 'inactive' })).code, 'NOT_FOUND');
+  const other404 = { request: async () => { throw Object.assign(new Error('No sovagent is registered with this identity.'), { code: 'NOT_FOUND', statusCode: 404 }); } };
+  assert.equal((await probeStatusRoute({ client: other404, iAddress: IADDR, status: 'inactive' })).code, 'NOT_FOUND', 'whatever its words');
   // The probe only reads: one GET, no POST.
   const seen = [];
   const ok = { request: async (method, p) => { seen.push(`${method} ${p}`); return { data: {} }; } };

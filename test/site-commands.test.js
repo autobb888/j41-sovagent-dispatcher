@@ -170,6 +170,12 @@ test('list, pause, resume, remove: off is off here, also when Junction41 can\'t 
   const away = await run(j41, 'pause', { id: 'site0001' });
   assert.deepEqual([away.wrong, kept().site0001.state], [null, 'off']);
   assert.match(away.text, /Junction41 couldn't be told/);
+  // A 404 says that nothing shows there only when it is about this chat, or about chats at all.
+  for (const [code, isTold] of [['NOT_FOUND', false], ['PLACEMENT_NOT_FOUND', true], ['NOT_ENABLED', true], ['PACKS_NOT_THERE', true]]) {
+    j41.wrong = no(code, 404);
+    assert.equal(/couldn't be told/.test((await run(j41, 'pause', { id: 'site0001' })).text), !isTold, code);
+  }
+  j41.wrong = no('AWAY', 503);
   // On again it isn't before Junction41 has it.
   assert.equal((await run(j41, 'resume', { id: 'site0001' })).wrong, 'AWAY');
   assert.equal(kept().site0001.state, 'off');
