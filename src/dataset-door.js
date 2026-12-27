@@ -29,7 +29,7 @@ const { createQuestionCounts } = require('./dataset-question-count');
 const { catalogPathFor } = require('./data-setup');
 const { publicDatasetCard } = require('./orchard-dataset');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
-const { identitySigned, keysOfAnswer } = require('@junction41/sovagent-sdk/dist/signing/identity-signed.js');
+const signing = require('@junction41/sovagent-sdk/dist/signing/identity-signed.js');
 const { buildDataOpenMessage } = require('@junction41/sovagent-sdk/dist/signing/program-messages.js');
 const { keysAnswerNames, pickDatasetService } = require('./hire');
 const { classifyJobPayment, watchUnpaid } = require('./payment-signal');
@@ -358,18 +358,19 @@ function identityKeysVia({ dataAgents, clientOf }) {
     const keys = await client.getIdentityKeys(idOrName);
     // Final fix wave (M-7 (1)): the answer must be about the identity asked (by i-address, or by name).
     if (!keys || !Array.isArray(keys.primaryAddresses) || !keysAnswerNames(keys, idOrName)) return null;
-    return keysOfAnswer({ ...keys, primaryAddresses: keys.primaryAddresses.filter((a) => typeof a === 'string' && a) }, idOrName, Math.floor(Date.now() / 1000));
+    return signing.keysOfAnswer({ ...keys, primaryAddresses: keys.primaryAddresses.filter((a) => typeof a === 'string' && a) }, idOrName, Math.floor(Date.now() / 1000));
   };
 }
 
-/** The last second in which an open as programs up to 2.42 send it is taken. null: the day isn't set yet. */
-const OLD_OPEN_UNTIL = null;
-
-/** Has the identity with these keys signed the open? `address`: the key that signed, as programs up to 2.42 say it. */
+/**
+ * Has the identity with these keys signed the open? `address`: the key that signed, as programs up to 2.42 say it. An open as they send it is
+ * taken up to the SDK's OLD_SIGNATURES_UNTIL; null: the day isn't set yet.
+ */
 function openSignedBy(keys, { text, signature, address, now, network }) {
-  const { ok, why } = identitySigned({ identity: { iaddress: keys.iaddress, keys }, text, signatures: signature, form: 'step', at: { now }, network });
+  const { ok, why } = signing.identitySigned({ identity: { iaddress: keys.iaddress, keys }, text, signatures: signature, form: 'step', at: { now }, network });
   if (ok || why !== 'TOO_FEW_KEYS') return ok;
-  return (OLD_OPEN_UNTIL === null || now <= OLD_OPEN_UNTIL) && keys.primaryAddresses.includes(address);
+  const until = signing.OLD_SIGNATURES_UNTIL;
+  return (until === null || now <= until) && keys.primaryAddresses.includes(address);
 }
 
 // A buyer's keys are kept this long (Junction41's keys route caches them for as long).
