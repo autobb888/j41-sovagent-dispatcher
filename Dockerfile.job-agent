@@ -115,6 +115,9 @@ COPY src/sealed-way.js ./
 COPY src/disk-files.js ./
 # config-loader.js, which logger.js needs, takes a default from it at load.
 COPY src/site/page/numbers.js ./site/page/
+# config-loader.js reads which settings the local door has, and what counts where nobody said anything
+COPY src/junction41-rules.js ./
+COPY src/rules/door.json src/rules/defaults.json ./rules/
 RUN chmod +x container-entry.sh
 
 # ─────────────────────────────────────────
