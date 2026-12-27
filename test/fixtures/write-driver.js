@@ -21,7 +21,7 @@ class J41Agent {
     this.client = this._client = Object.assign(junction41(sent, process.env.HELD ? JSON.parse(process.env.HELD) : HELD, { mines: Boolean(process.env.MINES) }), {
       getBaseUrl: () => o.apiUrl,
       getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [TALLY]: '7b2276223a317d', [PROSE]: '7b2270223a317d' } }] }),
-      getAgent: async () => ({ status: 'active', kind: 'agent' }), getAgentServices: async () => ({ data: [] }), checkMyDatasetCatalog: async () => ({ ok: true }),
+      getAgent: async () => ({ status: 'active', kind: 'agent' }), getAgentServices: async () => ({ data: [] }), getPackOfferText: async () => { throw Object.assign(new Error('no such order'), { statusCode: 404, code: 'ORDER_NOT_FOUND' }); }, checkMyDatasetCatalog: async () => ({ ok: true }),
     });
     const answers = JSON.parse(process.env.ANSWERS ?? '{}');
     for (const [method, answer] of Object.entries(answers)) {

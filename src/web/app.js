@@ -342,6 +342,7 @@
     ['seen', 'Jobs seen', (v) => fmt(v)],
     ['held', 'Hires held for you', (v) => (Array.isArray(v) ? `${v.length}` : fmt(v))],
     ['sealed', 'Sealed hires', (v) => { const s = obj(v); return `${fmt(s.open)} open, ${fmt(s.held)} held`; }],
+    ['packs', 'Packs sold on websites', (v) => { const p = obj(v); return `${fmt(p.open)} running, ${fmt(p.paused)} paused`; }],
   ];
   function statusLines(status) {
     const st = obj(status);

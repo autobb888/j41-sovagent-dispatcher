@@ -82,6 +82,23 @@ async function paidFrom({ source, ask, tx, buyer, confirmations }) {
   return isKnown ? false : null;
 }
 
+/** Every address that paid with this transaction. Null where one can't be named, as for a payment from a private address. */
+async function payersOf({ source, ask, tx }) {
+  const spent = Array.isArray(tx.vin) ? tx.vin : [];
+  if (!spent.length || spent.length > MAX_SPENT) return null;
+  const payers = new Set();
+  for (const v of spent) {
+    let from = addressesOf(v);
+    if (!from.length && HEX64.test(v?.txid) && Number.isInteger(v.vout)) {
+      const before = await ask(() => source.getTransaction(v.txid));
+      from = before?.txid === v.txid ? addressesOf(before.vout?.[v.vout]?.scriptPubKey) : [];
+    }
+    if (!from.length) return null;
+    for (const a of from) payers.add(a);
+  }
+  return payers;
+}
+
 /** True when a held refund is due to be asked about again. `held` = {reason, since, checkedAt}, in ms. */
 function recheckDue(held, now = Date.now()) {
   const since = Number(held && held.since) || 0;
@@ -285,4 +302,4 @@ function createRefundCheck({ source }) {
   };
 }
 
-module.exports = { createRefundCheck, refundBooks, recheckDue, DEPTH, NODE_AWAY, coins, paidFrom };
+module.exports = { createRefundCheck, refundBooks, recheckDue, DEPTH, NODE_AWAY, coins, paidFrom, payersOf };

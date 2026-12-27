@@ -330,6 +330,8 @@ function buildStatus(state, startedAt) {
     setAside: listSetAside(state.reactivationQueue, state),
     // Hires that Junction41 can't read (`ctl jobs` and `j41-dispatcher sealed list` name them).
     sealed: sealedCounts(state),
+    // Packs that were bought on the seller's websites: `open` ones run, and `paused` ones of them wait for their payment to be seen again.
+    packs: state.packOrders?.counts() ?? { open: 0, paused: 0 },
   };
 }
 

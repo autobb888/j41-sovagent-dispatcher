@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { turnsToSend, leftText, readersText, askOn } = require('../src/site/page/chat.js');
+const { turnsToSend, leftText, restText, packNow, readersText, askOn } = require('../src/site/page/chat.js');
 const NUMBERS = require('../src/site/page/numbers.js');
 
 const PAGE = path.join(__dirname, '..', 'src', 'site', 'page');
@@ -21,6 +21,20 @@ test('what is left is said in words', () => {
   assert.equal(leftText({ ...at, left: 1 }), '1 free question left today');
   assert.equal(leftText({ ...at, left: 0 }, () => '01:00'), 'No free questions left today. New ones come at 01:00.');
   assert.equal(leftText({ ...at, most: 0, left: 0 }), 'There are no free questions here.');
+});
+
+test('of several packs the one that ends first answers, and what is left in it is said beside the free questions', () => {
+  const now = Date.parse('2026-12-26T12:00:00Z');
+  const pack = (code, left, day) => ({ code, unit: 'question', left, endsAt: `2027-01-${day}T00:00:00.000Z` });
+  const [late, soon] = [pack('late', 50, '25'), pack('soon', 2, '10')];
+  assert.equal(packNow([late, soon], now), soon);
+  assert.equal(packNow([late, { ...soon, left: 0 }], now), late);
+  assert.equal(packNow([{ ...late, endsAt: '2026-12-26T11:59:59Z' }], now), null);
+  const words = { timeOf: () => '01:00', dayOf: () => '10 January' };
+  const free = { most: 5, left: 3, backAt: '2026-12-27T00:00:00.000Z' };
+  assert.equal(restText(free, null, words), '3 free questions left today');
+  assert.equal(restText(free, soon, words), '3 free questions left today, then 2 questions in your pack until 10 January');
+  assert.equal(restText({ ...free, left: 0 }, { ...soon, left: 1 }, words), '1 question left in your pack, until 10 January');
 });
 
 test('who reads a question is said, with the company that carries it where there is one', () => {

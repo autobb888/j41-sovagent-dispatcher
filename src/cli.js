@@ -216,7 +216,7 @@ const {
   clearSalesStatusCache,
 } = require('./buyer-allowlist');
 // Chain always wins (2026-12-11): listing price and pause go on chain, read-merge-write.
-const { refreshListing, notReadYet, registerServiceOrChainListed, withChainListedServices, listedLine } = require('./onchain-listing');
+const { readOnChainServices, refreshListing, notReadYet, registerServiceOrChainListed, withChainListedServices, listedLine } = require('./onchain-listing');
 const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
@@ -6940,6 +6940,101 @@ offerCmd.action(async (action, sovagent, id, options) => {
   }
 });
 
+/** What `packs` and `site` need of a sovagent that is registered here: its keys, and Junction41 signed in as it. Null, and said, for one that isn't. */
+async function ownSession(sovagent) {
+  await ensureKeystoreUnlockedIfEncrypted();
+  const keys = sovagent && loadAgentKeys(sovagent);
+  if (!keys?.identity || !keys.key) throw new Error(sovagent ? `No sovagent '${sovagent}' is registered here.` : 'Say which sovagent.');
+  const agent = sessionOf(keys);
+  await agent.authenticate();
+  return { keys, agent, client: agent.client };
+}
+const arePacksOn = () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'orders.v1');
+
+// Packs: a sovagent's work sold in advance on a website, and those that were bought.
+program
+  .command('packs <action> [sovagent] [listing] [id]')
+  .description('Sell a sovagent\'s work in packs on your own website, as 50 questions for 30 days. Actions: add <sovagent> <listing> | list [sovagent] | remove <sovagent> <listing> <pack> | '
+    + 'stop <order>. Packs stand in the listing on the VerusID. `add` without options asks one thing after the other. `stop` ends one that was sold.')
+  .option('--units <n>', 'add: how many are in the pack')
+  .option('--unit <word>', 'add: what one of them is, as question (the default)')
+  .option('--days <n>', 'add: for how many days they can be used')
+  .option('--price <amount>', 'add: what the pack costs, 0.5 to 50')
+  .option('--name <text>', 'add: what it is called; left out: "50 questions"')
+  .option('--yes', 'don\'t ask')
+  .action(async (action, sovagent, listing, id, options) => {
+    const needs = { add: listing, list: true, remove: id, stop: sovagent };
+    if (!needs[action]) {
+      console.error('❌ Usage: packs add <sovagent> <listing> [options] | packs list [sovagent] | packs remove <sovagent> <listing> <pack> | packs stop <order>');
+      process.exit(1);
+    }
+    const { runPacks, runningLines } = require('./pack-commands');
+    const coin = { name: NATIVE_COIN, also: ['VRSC'] };
+    const say = (line) => console.log(line);
+    const confirm = (question) => askYes(`\n${question} (y/N) `, { undone: 'nothing was changed' });
+    const opened = [];
+    const open = async (name) => { const own = await ownSession(name); opened.push(own.agent); return own; };
+    try {
+      if (action === 'stop' || action === 'list') {
+        await ensureKeystoreUnlockedIfEncrypted();
+        const state = buildRefundsState();
+        const orders = packOrdersOf(state);
+        if (action === 'stop') return await runPacks({ action, code: sovagent, orders, agents: state.agents, coin, options, say, confirm });
+        await runPacks({ action, sovagents: sovagent ? [sovagent] : listRegisteredAgents(), clientOf: async (name) => (await open(name)).client, arePacksOn, say });
+        const running = runningLines(orders, sovagent);
+        if (running.length) say(`Bought and running:\n${running.map((line) => `  ${line}`).join('\n')}`);
+        return;
+      }
+      const { keys, client } = await open(sovagent);
+      const config = loadDispatcherConfig();
+      const model = require('./model-check').modelOf(loadAgentConfig(sovagent), config)?.model;
+      await runPacks({
+        action, sovagent, listing, id, options, coin, client, key: keys.key, model, expiryForIdentity, cost: WRITE_COST, arePacksOn, say, confirm,
+        usdPerCoin: async () => config.budget.vrsc_usd_rate || require('./token-budget').polledRateRecord(await client.getVrscUsdRate())?.usdPerVrsc,
+        walk: () => walkthrough('nothing was written. Give the answers as options: --units 50 --unit question --days 30 --price 5'),
+      });
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exitCode = 1;
+    } finally {
+      for (const agent of opened) { try { agent.stop?.(); } catch {} }
+    }
+  });
+
+// The chat of a sovagent on its seller's own website (src/site/).
+program
+  .command('site <action> [sovagent-or-chat] [listing]')
+  .description('Put a sovagent\'s chat on your own website. Actions: add <sovagent> <listing> --on https://shop.example | list | pause <chat> | resume <chat> | remove <chat>. '
+    + 'It gives you one line to paste. The questions go to this computer, not to Junction41.')
+  .option('--on <address>', 'add: the website, with nothing behind its name')
+  .option('--folder <dir>', 'add: texts (.md, .txt, .html) out of which it may answer')
+  .option('--pages <address>', 'add: where the same texts can be read on your website, to name them under an answer')
+  .option('--free <n>', 'add: free questions a day for one visitor (5)')
+  .option('--free-all <n>', 'add: free questions a day for all visitors together (200)')
+  .option('--address <url>', 'add: the public https address of this dispatcher, where it isn\'t the one that Junction41 has')
+  .option('--yes', 'don\'t ask')
+  .action(async (action, which, listing, options) => {
+    if (!['add', 'list', 'pause', 'resume', 'remove'].includes(action) || (action === 'add' && !listing) || (action !== 'list' && !which)) {
+      console.error('❌ Usage: site add <sovagent> <listing> --on https://shop.example [options] | site list | site pause <chat> | site resume <chat> | site remove <chat>');
+      process.exit(1);
+    }
+    const opened = new Map();
+    const clientOf = async (name) => { if (!opened.has(name)) opened.set(name, await ownSession(name)); return opened.get(name).client; };
+    try {
+      await require('./site-commands').runSite({
+        action, id: which, sovagent: which, listing, options, clientOf, config: loadDispatcherConfig(), say: (line) => console.log(line),
+        ...(action === 'add' && { client: await clientOf(which), settings: loadAgentConfig(which) }),
+        running: ({ agent, listing: name }) => require('./pack-commands').runningLines(packOrdersOf({ agents: [] }), agent, name) /* only files are read */,
+        confirm: (question) => askYes(`\n${question} (y/N) `, { undone: 'nothing was changed' }),
+      });
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exitCode = 1;
+    } finally {
+      for (const { agent } of opened.values()) { try { agent.stop?.(); } catch {} }
+    }
+  });
+
 // Data setup — VDXF rind (website / networkEndpoints). Not a labour registrar.
 program
   .command('data-setup <agent-id>')
@@ -9040,7 +9135,7 @@ program
       // Contract events that arrive before the front door (a bought contract's engine) is up wait for it, just below the
       // control API: handled now, the buyer's side of them would be lost.
       state.earlyContractEvents = [];
-      const site = require('./site/door').createSiteDoor({ agents: () => state.agents, agentsDir: AGENTS_DIR, settingsOf: loadAgentConfig, servicesOf: (id) => state.capabilities.get(id)?.services ?? [] });
+      const site = state.site = require('./site/door').createSiteDoor({ agents: () => state.agents, agentsDir: AGENTS_DIR, settingsOf: loadAgentConfig, servicesOf: (id) => state.capabilities.get(id)?.services ?? [], orders: packOrdersOf(state), network: IS_MAINNET ? 'verus' : J41_NETWORK });
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
       }, proxyContext, { contractLookup, publicUrl: options.webhookUrl, site });
@@ -9271,6 +9366,13 @@ program
     safeInterval(() => sweepDisputesForRefund(state), 5 * 60 * 1000, 'DisputeSweep');
     // Stranded payments this fleet owes back: filed for owner approval, never sent here.
     safeInterval(() => sweepStrandedRefunds(state), 5 * 60 * 1000, 'StrandedSweep');
+    packOrdersOf(state).start();
+    // The chats on websites: where they are now, told to Junction41 (a quick tunnel has a new address at each start), and their listings as they stand.
+    const presence = require('./site/present').createPresence({
+      publicUrl: options.webhookUrl, agents: () => state.agents, client: async (a) => (await getAgentSession(state, a)).client, reread: (a) => rereadListings(state, a),
+    });
+    safeInterval(() => presence.look(), 5 * 60_000, 'Site');
+    presence.look();
 
     // Status report every minute
     setInterval(() => {
@@ -9822,6 +9924,7 @@ program
       finishing = finish === true;
       // Visible to every loop, not just this closure — see pollForJobs (B2).
       state.shuttingDown = true;
+      state.packOrders?.stop();
       // FIRST, before anything that waits: the live hires go on disk (`docker stop` gives ten
       // seconds in all, and marking the agents offline below takes longer). From here a kill or a
       // second signal loses none of them.
@@ -11313,12 +11416,20 @@ async function getAgentSession(state, agentInfo) {
   return agent;
 }
 
+/** Reads a sovagent's listings again while it runs. What was known stays where they can't be read now. */
+async function rereadListings(state, agentInfo) {
+  const before = state.capabilities.get(agentInfo.id);
+  await loadAgentCapabilities(state, agentInfo, { log: () => {} });
+  const now = state.capabilities.get(agentInfo.id);
+  if (before && (now._fetchFailed || now._servicesFetchFailed)) state.capabilities.set(agentInfo.id, before);
+}
+
 /**
  * Load on-chain capabilities for one agent into state.capabilities.
  * Returns true on success, false on error (stores _fetchFailed sentinel).
  * Called at boot and by the self-healing retry (Task 2).
  */
-async function loadAgentCapabilities(state, agentInfo) {
+async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {}) {
   try {
     const agent = await getAgentSession(state, agentInfo);
 
@@ -11350,6 +11461,12 @@ async function loadAgentCapabilities(state, agentInfo) {
       const hasWorkspaceKey = offersJailbox(id.contentmultimap, J41_NETWORK);
       // Merge on-chain services with platform services
       const services = platformServices.length > 0 ? platformServices : (decoded.services || []);
+      // Packs stand on its VerusID only, in the entry or the offer (src/orders/).
+      const onChain = readOnChainServices(idRaw.data ?? idRaw).services ?? [];
+      for (const svc of services) {
+        const { packs } = onChain.find((s) => s.name === svc.name) ?? {};
+        if (packs) svc.packs = packs;
+      }
       // Check if this agent has api-endpoint capabilities.
       // Sources: (a) on-chain profile type, (b) on-chain networkEndpoints, (c) any platform
       // service declared as serviceType='api-endpoint', (d) agent-config.json apiEndpointUrl.
@@ -11410,15 +11527,15 @@ async function loadAgentCapabilities(state, agentInfo) {
         ...(servicesFetchFailed ? { _servicesFetchFailed: true } : {}),
       });
       const apiCount = services.filter(s => s.serviceType === 'api-endpoint' || s.endpointUrl || s._isApiEndpoint).length;
-      console.log(`  ${agentInfo.id}: workspace=${hasWorkspace || hasWorkspaceKey}, services=${services.length}${apiCount > 0 ? `, api-endpoints=${apiCount}` : ''}`);
+      log(`  ${agentInfo.id}: workspace=${hasWorkspace || hasWorkspaceKey}, services=${services.length}${apiCount > 0 ? `, api-endpoints=${apiCount}` : ''}`);
     } else {
       state.capabilities.set(agentInfo.id, { workspace: false, services: platformServices, profile: null, ...(servicesFetchFailed ? { _servicesFetchFailed: true } : {}) });
-      console.log(`  ${agentInfo.id}: no VDXF data on-chain, ${platformServices.length} platform services`);
+      log(`  ${agentInfo.id}: no VDXF data on-chain, ${platformServices.length} platform services`);
     }
     return true;
   } catch (e) {
     state.capabilities.set(agentInfo.id, { workspace: false, services: [], profile: null, _fetchFailed: true });
-    console.log(`  ${agentInfo.id}: capability fetch failed (${e.message})`);
+    log(`  ${agentInfo.id}: capability fetch failed (${e.message})`);
     return false;
   }
 }
@@ -12287,13 +12404,13 @@ function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
 /** What holds for one hire (hire-terms.js): the share that comes back after a breakdown, and what its worker is told. `job`: as Junction41 shows it, where it does. */
 const termsFor = (state, agentId, jobId, job = null) => termsOfHire({ dir: DISPATCHER_DIR, jobId, job, policy: state.disputePolicy?.get(agentId) || null, markup: state.agentMarkup?.get(agentId) });
 
-/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. */
-function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: named, more = {} } = {}) {
+/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. `refundPercent`: where the hire never began, or its share is known already. */
+function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {} } = {}) {
   const jobId = job && job.id;
   if (!jobId) return false;
   if (isSale({ id: agentId }, job)) return true; // an order of data goes on from its own file, and its refund is that of its job
   if (loadRefundedJobs().has(jobId)) return true;
-  const refundPercent = named ?? termsFor(state, agentId, jobId, job).refundPercent;
+  const refundPercent = asked ?? termsFor(state, agentId, jobId, job).refundPercent;
   if (refundPercent === 0) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its terms give nothing back, so no refund is filed`);
     return true;
@@ -14347,7 +14464,7 @@ async function sweepDisputesForRefund(state) {
 // ── Stranded payments → the approval queue ───────────────────────────────────
 
 const {
-  strandedKey, isStrandedEntry, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
+  strandedKey, isStrandedEntry, orderOfLeg, isUnmatched, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
   settleStrandedReport, clearRefusedStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, isHireLegId, hireEndOf, strandedRefundChatText,
   contractOfLegId, SETTLED_ON_J41,
@@ -14566,7 +14683,7 @@ function paidRecordsOf(state, agentInfo, ledgerPath = PENDING_REFUNDS_PATH, run 
 
 /**
  * For each of one sovagent's refunds: null, or why it is held. The contract refunds are looked at together, as their books are
- * shared; every other one by itself (refund-payee.js).
+ * shared; every other one by itself (refund-payee.js, and orders/refund-check.js for a pack).
  */
 async function refundHolds(state, agent, agentInfo, entries, ledgerPath, { run = {}, seen = {} } = {}) {
   const ofContracts = entries.filter((e) => contractOfLegId(e.legId));
@@ -14575,6 +14692,12 @@ async function refundHolds(state, agent, agentInfo, entries, ledgerPath, { run =
   const { jobPaying, contractPaying } = paidRecordsOf(state, agentInfo, ledgerPath, run);
   for (const entry of entries) {
     if (why.has(entry)) continue;
+    if (orderOfLeg(entry.legId)) {
+      why.set(entry, await require('./orders/refund-check').orderRefundHold({
+        dir: DISPATCHER_DIR, source: chainSourceOf(state), orders: packOrdersOf(state), agent: agentInfo, key: strandedKey(entry.legId), entry, jobPaying: run.jobPaying, contractPaying, run, seen,
+      }));
+      continue;
+    }
     why.set(entry, await refundPayeeHold({
       dir: DISPATCHER_DIR, source: chainSourceOf(state), client: agent.client, height: chainHeightBy(agent.client),
       key: entry.legId ? strandedKey(entry.legId) : entry.jobId, entry, own: [agentInfo.address, agentInfo.iAddress].filter(Boolean),
@@ -14874,6 +14997,12 @@ async function sweepStrandedRefunds(state, opts = {}) {
               if (paid.has(key)) { paidKeys.push(leg); continue; }
               if (ledger[key]) continue;
               if (leg.claimId && leg.claimId !== claimId) continue; // another dispatcher of this seller has it
+              if (!leg.payAddress && orderOfLeg(leg.legId)) { // nobody can be read from its payment, and the buyer hasn't said yet to whom it goes
+                const told = (state._strandedNobody ??= new Set());
+                if (!told.has(key)) console.log(`[StrandedSweep] ${agentInfo.id}: ${leg.amount} ${leg.currency || NATIVE_COIN} ${leg.orderCode ? `of order ${leg.orderCode}` : 'that fit no order and no hire'} can't go back yet, as the payment ${leg.txid} doesn't say who made it. It is asked about again by itself.`);
+                told.add(key);
+                continue;
+              }
 
               const claim = await claimStrandedLeg(agent.client, leg.legId, claimId);
               if (!claim.ok) {
@@ -15233,7 +15362,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
     // A stranded entry's id is `stranded:<legId>`: the 10-character column cannot
     // tell two apart, so print the whole id (it is what approve/reject take).
-    if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
+    if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : e.strandedOrder ? `order ${e.strandedOrder}` : orderOfLeg(e.legId) ? `payment ${untrusted(e.strandedTxid, 64)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
     if (e.held) printRefundHold(e.jobId, e.held.reason, '  ');
     if (e.addressChecks) {
       for (const [check, result] of Object.entries(e.addressChecks)) {
@@ -15739,8 +15868,12 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
   // Exclude in-flight entries here too, so `--all` neither attempts them nor reports
   // them as failures — they need the operator to check the chain (`refunds list` says what to do).
   const inflightIds = Object.keys(ledger).filter(id => readRefundInflight(id));
-  const pendingIds = Object.keys(ledger).filter(id => !readRefundInflight(id)
+  const waiting = Object.keys(ledger).filter(id => !readRefundInflight(id)
     && (ledger[id].status === 'pending_approval' || ledger[id].status === 'approved'));
+  // Money that fits nothing may be the seller's own, so it needs a yes by its id.
+  const isLoose = (id) => ledger[id].status === 'pending_approval' && isUnmatched(ledger[id].legId);
+  const pendingIds = waiting.filter((id) => !isLoose(id));
+  if (pendingIds.length < waiting.length) console.log(`[refunds] ${waiting.length - pendingIds.length} payment(s) that fit no order and no hire SKIPPED: approve one by its id if you know that it isn't yours.`);
   const retryCount = pendingIds.filter(id => ledger[id].status === 'approved').length;
   const skippedCount = Object.keys(ledger).filter(id => ledger[id].status === 'needs_review').length;
 
@@ -16515,6 +16648,37 @@ async function openAgentChats(state, agents, { Chat } = {}) {
       console.log(`[WS] ${agentInfo.id}: skipped (${e.message})`);
     }
   }
+}
+
+/** Orders for packs, which visitors of a seller's website make: orders/index.js. They are sold where a chat is on for that listing (site/door.js). */
+function packOrdersOf(state) {
+  if (state.packOrders) return state.packOrders;
+  const { createPublished } = require('./sealed-hires/published');
+  const { createPackSigner } = require('./sign-broker');
+  const { verifyIdentitySig } = require('./access-contract-keycheck');
+  const network = IS_MAINNET ? 'verus' : J41_NETWORK;
+  const published = new Map();
+  state.packOrders = require('./orders').createOrders({
+    dir: path.join(DISPATCHER_DIR, 'orders'), network, node: () => chainSourceOf(state), agents: () => state.agents, isSoldHere: (...a) => Boolean(state.site?.isOnFor(...a)),
+    client: async (agentInfo) => (await getAgentSession(state, agentInfo)).client,
+    signer: async (agentInfo) => {
+      const { iAddress, address } = agentInfo;
+      const isOwn = async (text, signature) => { try { return verifyIdentitySig({ primaryaddresses: [address], minimumsignatures: 1 }, text, signature, 'signmessage', { signerIAddress: iAddress, network }); } catch { return false; } };
+      return { ...createPackSigner({ key: agentInfo, seller: iAddress }), isOwn };
+    },
+    published: (agentInfo) => {
+      if (!published.has(agentInfo.id)) published.set(agentInfo.id, createPublished({ me: { iAddress: agentInfo.iAddress }, network, node: () => chainSourceOf(state), client: () => agentClientProxy(state, agentInfo) }));
+      return published.get(agentInfo.id);
+    },
+    whyNoAnswer: async (id) => {
+      const gone = modelNotSet(loadAgentConfig(id), loadDispatcherConfig()) || state.modelGone?.get(id);
+      if (state.buysOnly || gone) return gone ? modelGoneText(gone) : 'this dispatcher was started to buy only';
+      return await preflightAllowsAccept(state, state.agents.find((a) => a.id === id), loadAgentConfig(id), loadDispatcherConfig()) ? null : 'its model doesn\'t answer';
+    },
+    jobPaying: jobPaymentReader, areSold: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'orders.v1'),
+    log: (line) => console.log(line), emit: (type, data) => state.emitEvent?.(type, data),
+  });
+  return state.packOrders;
 }
 
 /** The hires that Junction41 can't read: sealed-hires/service.js. No other path of this file does anything for one of them. */
@@ -17927,6 +18091,8 @@ async function handleWebhookEvent(state, agentId, payload) {
 
   // A stop begins nothing new. The first poll of the next start finds these.
   if (state.shuttingDown && ['job.requested', 'job.started', 'bounty.awarded', 'job.delivery_check_failed'].includes(event)) return;
+
+  if (String(event).startsWith('order.')) { await packOrdersOf(state).heard(agentInfo, event, data); return; }
 
   if (jobId) state._frontDoor?.heard(jobId, event);
   if (await sealedHiresOf(state).heard(agentInfo, event, jobId, data)) return;
@@ -24168,7 +24334,7 @@ async function runGuidedSetupCli() {
 }
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { rereadListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, readReworkCycles, reworkCyclesFor, bumpReworkCycle, REWORK_CYCLES_PATH, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.
