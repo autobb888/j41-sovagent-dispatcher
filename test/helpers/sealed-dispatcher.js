@@ -64,7 +64,7 @@ async function dispatcher(t, { listing = LISTING, isMarked = true, ...o } = {}) 
     await j41.close();
     keystore.lock();
     keystore.setMasterKeyPath(null);
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   return d;
 }

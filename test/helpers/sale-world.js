@@ -361,7 +361,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     }
     const text = said.line ?? hireText({ ...facts, sovGuard: d.sovguardEnabled === false ? 'no' : 'yes' });
     if (!identities.get(j41.buyer.iAddress).primaryaddresses.some((a) => verifyVerusMessage(text, a, d.signature))) return refusal(401, 'INVALID_SIGNATURE');
-    const job = newJob({ buyer: j41.buyer, seller: { iAddress: d.sellerVerusId }, made, facts, ...size, hire: { text, form: 'signmessage', signature: d.signature } });
+    const job = newJob({ buyer: j41.buyer, seller: { iAddress: d.sellerVerusId }, made, facts, ...size, kind: view.kind, hire: { text, form: 'signmessage', signature: d.signature } });
     if (line) job.view.jobHash = job.expected.jobHash = hireRef(text);
     j41.jobs.set(job.view.id, { ...job, record: view, asked });
     const answer = viewOf(job);
@@ -697,7 +697,7 @@ const jobHash = (buyer, seller, { description = 'SovData', amount, ts, termsHash
 const signdata = ({ wif, iAddress }, text) => signDatahashOffline({ wif, signerIAddress: iAddress, datahashHex: sha256(text), blockHeight: CHAIN.blocks, network: NETWORK });
 
 /** A job as Junction41 has it when it is new, from what the buyer signed: `made` is what saleTerms made, `facts` is in the text. */
-function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, bytes, hire: signedHire }) {
+function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, bytes, kind = null, hire: signedHire }) {
   const { description = 'SovData', amount, currency } = facts;
   const view = {
     id: crypto.randomUUID(), jobHash: jobHash(buyer.iAddress, seller.iAddress, facts), buyerVerusId: buyer.iAddress, sellerVerusId: seller.iAddress, serviceType: 'dataset', status: 'requested',
@@ -708,7 +708,7 @@ function newJob({ buyer, seller, made: { terms, canonical, hash }, facts, rows, 
     },
     datasetTerms: { v: 2, datasetId: terms.dataset, canonical, hash },
     sale: {
-      stage: 'hired', sale: terms.sale, sealTo: terms.sealTo, edition: terms.edition, editionSha256: terms.editionSha256, buy: terms.buy, rows, bytes, price: terms.price, deliveryNumber: 1, deliverAgainBy: null, check: null, disputeAnswer: null,
+      kind, stage: 'hired', sale: terms.sale, sealTo: terms.sealTo, edition: terms.edition, editionSha256: terms.editionSha256, buy: terms.buy, rows, bytes, price: terms.price, deliveryNumber: 1, deliverAgainBy: null, check: null, disputeAnswer: null,
       hire: signedHire, manifestHash: null, answerBy: new Date(Date.now() + 24 * 3600_000).toISOString(), sealedAt: null, payBy: null, releasedAt: null, partsExpireAt: null, declineReason: null, declineNote: null,
     },
   };

@@ -52,7 +52,7 @@ async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerS
     await j41.close();
     keystore.lock();
     keystore.setMasterKeyPath(null);
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const lines = [];
   const make = (name) => sideOf({ root, name, iAddress: name === 'buyer' ? BUYER : SELLER, url: j41.url, now, lines, lookAt: name === 'buyer' ? buyerLooks : sellerLooks, ...(o.checkSigned && { checkSigned: o.checkSigned }), ...(sellerSigns && name === 'seller' && { sign: sellerSigns }) });

@@ -60,7 +60,7 @@ test('no answer, and no job in the list: nobody can tell, it says how to look, a
   assert.match(orders.stdout, new RegExp(`${JOB}  2026-12-01T10:00:00Z  accepted`));
   const { stdout } = await run([...out.next.split(' ').slice(1), '--json'], { typed: '' });
   const listed = JSON.parse(stdout);
-  assert.deepEqual([listed.ok, listed.code, listed.orders[1]], [true, 'ORDERS', { jobId: JOB, jobHash: out.jobHash, status: 'accepted', seller: SELLER, amount: 2, currency: 'VRSCTEST', createdAt: '2026-12-01T10:00:00Z' }]);
+  assert.deepEqual([listed.ok, listed.code, listed.orders[1]], [true, 'ORDERS', { jobId: JOB, jobHash: out.jobHash, status: 'accepted', seller: SELLER, amount: 2, currency: 'VRSCTEST', createdAt: '2026-12-01T10:00:00Z', warning: null, warningUnknown: true }]);
 });
 
 test('data from a catalog has its own way to say it (`step`), so nothing is claimed about a job', () => {
