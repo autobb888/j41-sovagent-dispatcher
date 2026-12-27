@@ -120,7 +120,12 @@ test('payOneJob: a payment that Junction41 refuses is reported again by the next
   const no = () => Object.assign(new Error('no'), { statusCode: 400, code: 'INVALID_PAYMENT' });
   const h = payOneHarness({ record: [no(), no()] });
   assert.equal((await h.run()).code, 'PAY_NOT_REPORTED');
-  h.node.isAway = true; // whose address it is, is asked before the money leaves and not after it
+  // Whose address it is, is asked before the money leaves and not after it: also where the note of the seller is lost and the node is away.
+  h.node.isAway = true;
+  const home = path.dirname(h.run.dir);
+  const notes = fs.readdirSync(home).filter((f) => f !== 'payments');
+  assert.ok(notes.length > 0, 'whom it was ordered from is noted beside the payments');
+  for (const f of notes) fs.rmSync(path.join(home, f), { recursive: true });
   assert.equal((await h.run()).code, 'PAY_NOT_REPORTED');
   assert.equal((await h.run()).ok, true);
   assert.deepEqual([h.calls, h.gate.length, h.outcomes.length], [['send', PJ_TX, PJ_TX, PJ_TX], 1, 1]);
