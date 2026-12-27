@@ -119,6 +119,19 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
   const { until, amount, do: next } = items.find((i) => i.about === 'data');
   assert.deepEqual([until, amount, next], ['2026-12-31T10:00:00.000Z', '0.525', `j41-dispatcher data-open agent-1 ${jobNo(20)}`]);
 
+  // A pack of a website: paused, going on, over; and one whose file is broken.
+  const pack = (no, more) => f.put(`orders/J41-0000000${no}.json`, { v: 1, code: `J41-0000000${no}`, agent: 'agent-1', listing: 'Apples', sats: 142_500_000, unit: 'question', units: 50, used: 8, state: 'open', isPaused: true, lostAt: NOW, endsAt: NOW + 86_400_000, ...more });
+  pack(1);
+  pack(2, { isPaused: false });
+  pack(3, { state: 'stopped' });
+  f.put('orders/J41-00000004.json', '{');
+  const withPacks = await createLists({ dir: f.dir, running, now: () => NOW }).attention();
+  const [paused, ...others] = withPacks.items.filter((i) => i.about === 'pack');
+  assert.deepEqual([others, paused.id, paused.agentId, paused.amount, paused.since, paused.until, paused.do], [[], 'J41-00000001', 'agent-1', '1.42500000', new Date(NOW).toISOString(), new Date(NOW + 86_400_000).toISOString(), 'j41-dispatcher packs list agent-1']);
+  assert.match(paused.text, /is paused: 42 of 50 questions of "Apples" are left, .*packs stop J41-00000001$/);
+  assert.match(withPacks.notAsked.find((n) => n.what === 'packs that were bought').why, /^1 file\(s\) can't be read: .*J41-00000004\.json$/);
+  fs.rmSync(path.join(f.dir, 'orders'), { recursive: true });
+
   f.put('fee-tank-status.json', 'x');
   f.put(`agents/agent-1/data-purchases/iSeller-8.json`, '{');
   const worse = await createLists({ dir: f.dir, running }).attention();

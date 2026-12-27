@@ -74,6 +74,21 @@ function createPacksStore({ dir, now = Date.now }) {
   /** The order that this payment was taken for, or null. */
   const whosePayment = (txid, sats) => ifThere(() => fs.readFileSync(path.join(dir, 'payments', `${txid}-${sats}`), 'utf8')) || null;
 
+  const takenOff = () => JSON.parse(ifThere(() => fs.readFileSync(path.join(dir, 'taken-off.json'), 'utf8')) ?? '{}');
+  /** Whoever sells takes a pack off (`packs remove`), or puts one with that number on again. `names`: what the listing goes by. */
+  function noteOff(agentId, names, id, isOff) {
+    makeFolder(dir);
+    const file = path.join(dir, 'taken-off.json');
+    withFileLockSync(path.join(dir, 'taken-off.lock'), () => {
+      const all = takenOff();
+      const its = { ...all[agentId] };
+      for (const name of names) its[name] = [...(its[name] ?? []).filter((x) => x !== id), ...(isOff ? [id] : [])];
+      replace(file, JSON.stringify({ ...all, [agentId]: its }), { tmp: ownTmp(file) });
+    });
+  }
+  /** Was this pack taken off from here? */
+  const isOff = (agentId, name, id) => Boolean(takenOff()[agentId]?.[name]?.includes(id));
+
   /** Takes away what is long over. */
   function tidy() {
     for (const order of all()) {
@@ -84,7 +99,7 @@ function createPacksStore({ dir, now = Date.now }) {
     }
   }
 
-  return { read, change, all, takePayment, whosePayment, tidy };
+  return { read, change, all, takePayment, whosePayment, noteOff, isOff, tidy };
 }
 
 module.exports = { createPacksStore, KEPT_MS };

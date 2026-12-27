@@ -6993,7 +6993,7 @@ program
       const config = loadDispatcherConfig();
       const model = require('./model-check').modelOf(loadAgentConfig(sovagent), config)?.model;
       await runPacks({
-        action, sovagent, listing, id, options, coin, client, key: keys.key, model, expiryForIdentity, cost: WRITE_COST, arePacksOn, say, confirm,
+        action, sovagent, listing, id, options, coin, client, key: keys.key, model, expiryForIdentity, cost: WRITE_COST, store: packOrdersOf({ agents: [] }).store /* only files are read and written */, arePacksOn, say, confirm,
         usdPerCoin: async () => config.budget.vrsc_usd_rate || require('./token-budget').polledRateRecord(await client.getVrscUsdRate())?.usdPerVrsc,
         walk: () => walkthrough('nothing was written. Give the answers as options: --units 50 --unit question --days 30 --price 5'),
       });

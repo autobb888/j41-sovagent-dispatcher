@@ -3,9 +3,13 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { PACKS_OFF, costOf, planPacks, runPacks, runningLines } = require('../src/pack-commands');
 const { readOnChainServices, textAdditions } = require('../src/onchain-listing');
+const { createPacksStore } = require('../src/orders/packs-store');
 const { keyOf } = require('./helpers/key-of');
 const { movedChain, offerChain } = require('./helpers/offer-chain');
 const { REVIEW, TRANSLATE } = require('./helpers/offers');
@@ -24,11 +28,15 @@ const PEARS = { name: 'Pears', serviceType: 'agent', status: 'inactive', pricing
 const paysTo = (address) => textAdditions('listing.payaddress', address, { network: 'verustest', form: 'before' });
 const entries = (...all) => textAdditions('agent.services', JSON.stringify(all), { network: 'verustest' });
 
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pack-commands-'));
+test.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+const store = createPacksStore({ dir: folder });
+
 async function run(chain, action, { options = {}, answer = true, typed = null, ...over } = {}) {
   const r = { said: [], asked: [], typed: [], done: 0, wrong: null };
   const key = keyOf(mine);
   await runPacks({
-    action, options, listing: LISTING, sovagent: 'pippin', coin: COIN, client: chain.client, key, expiryForIdentity: (tip) => tip + 200, cost: 'next to nothing', arePacksOn: async () => true,
+    action, options, listing: LISTING, sovagent: 'pippin', coin: COIN, client: chain.client, key, expiryForIdentity: (tip) => tip + 200, cost: 'next to nothing', store, arePacksOn: async () => true,
     model: 'made-up-1', usdPerCoin: async () => 0.5, say: (line) => r.said.push(line), confirm: async (q) => { r.asked.push(q); return answer; },
     ...(typed && { walk: () => ({ ask: async (q, usual) => { r.typed.push([q, usual]); return typed.shift() || usual; }, done: () => { r.done += 1; } }) }), ...over,
   }).catch((e) => { r.wrong = e.message; });
@@ -47,11 +55,17 @@ test('add: an entry gets the pack and keeps every other field; the listings besi
   assert.match(said.at(-1), /site add pippin "Questions about apples" --on/);
   // Another one, and the first goes.
   await run(chain, 'add', { options: { ...FIFTY, name: 'Half a hundred', price: '1.50', yes: true } });
+  const isOff = (id) => store.isOff('pippin', LISTING, id);
+  assert.equal((await run(chain, 'remove', { id: 'p1', answer: false })).wrong, 'Nothing was written.');
+  assert.equal(isOff('p1'), false);
   await run(chain, 'remove', { id: 'p1' });
+  assert.deepEqual([isOff('p1'), isOff('p2')], [true, false], 'the next start knows that it was meant');
   assert.deepEqual((await listings(chain))[0], { ...APPLES, packs: [{ ...P1, id: 'p2', name: 'Half a hundred', price: { currency: 'VRSCTEST', amount: '1.5' } }] });
   await run(chain, 'remove', { id: 'p2' });
   assert.deepEqual(await listings(chain), [APPLES, 'odd', PEARS]);
   assert.match((await run(chain, 'remove', { id: 'p2' })).wrong, /has no pack p2/);
+  await run(chain, 'add', { options: FIFTY });
+  assert.deepEqual([(await listings(chain))[0].packs[0].id, isOff('p1'), isOff('p2')], ['p1', false, true], 'a new one has the number again');
 });
 
 test('add: of a seller who has moved only that offer is written, and what they promise is shown with how to change it', async () => {
@@ -62,6 +76,7 @@ test('add: of a seller who has moved only that offer is written, and what they p
   assert.deepEqual(chain.offers().translate, TRANSLATE);
   assert.match(text, /A refund is paid within 4 days\.[^]*offer set pippin code-review --stopped unused/);
   assert.equal((await run(chain, 'remove', { listing: REVIEW.name, id: 'p1' })).wrong, null);
+  assert.ok(store.isOff('pippin', 'code-review', 'p1'), 'an order goes by the offer\'s id');
   assert.deepEqual(chain.offers()['code-review'], { ...REVIEW, terms: { stopped: 'unused', refundHours: 96 } });
 });
 

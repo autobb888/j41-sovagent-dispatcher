@@ -11,7 +11,7 @@ const { createPackSigner } = require('../src/sign-broker');
 const { HireError } = require('../src/sealed-hires/errors');
 const { BUYER, SELLER } = require('./helpers/signed-hire');
 const { checkSignedBy } = require('./helpers/signed-by');
-const { packWorld, isNo, ENTRY, PACK, DAY } = require('./helpers/pack-world');
+const { packWorld, isNo, ENTRY, LISTING, PACK, DAY } = require('./helpers/pack-world');
 
 const ELSEWHERE = 'RWfwnMvcP2MjhgT2zWyuVDJuHsF1GzDYVN';
 const fileOf = (w, code) => JSON.parse(fs.readFileSync(path.join(w.dir, `${code}.json`), 'utf8'));
@@ -415,6 +415,35 @@ test('a start asks once what happened meanwhile: orders to sign, a first payment
   const before = w.count('listMyOrders');
   await w.orders.tick();
   assert.equal(w.count('listMyOrders'), before);
+});
+
+test('a start says which packs are gone from the chain, once, unless they were taken off here', async (t) => {
+  const w = packWorld(t);
+  await w.begun();
+  const { packs, ...bare } = ENTRY;
+  const start = async () => { w.boot(); w.said.length = 0; await w.orders.tick(); await w.orders.tick(); return w.said.filter((line) => /gone from the chain/.test(line)); };
+  assert.deepEqual(await start(), [], 'it is there');
+  w.publish({ ...ENTRY, packs: [{ ...PACK, id: 'p2' }] });
+  assert.equal((await start()).length, 1, 'one of two counts as well');
+  w.unread = new HireError('HIRE_LISTING_UNREAD');
+  assert.deepEqual(await start(), []);
+  w.unread = null;
+  w.publish(bare);
+  await w.orders.tick();
+  assert.equal(w.said.length, 1, 'the next look tries again');
+  assert.match(w.said[0], /^\[Packs\] Your packs are gone from the chain: p1 of "Questions about apples" \(agent-1\), and nobody took them off here\. .*packs add agent-1 "Questions about apples"$/);
+  assert.equal((await start()).length, 1);
+  w.publish(null);
+  assert.deepEqual(await start(), [], 'the whole listing is off');
+
+  // Taken off here, and put on again.
+  w.orders.store.noteOff('agent-2', [LISTING], 'p1', true);
+  w.publish(bare);
+  assert.equal((await start()).length, 1, 'another sovagent\'s is another one');
+  w.orders.store.noteOff('agent-1', [LISTING, 'apples'], 'p1', true);
+  assert.deepEqual(await start(), []);
+  w.orders.store.noteOff('agent-1', [LISTING], 'p1', false);
+  assert.equal((await start()).length, 1);
 });
 
 test('with packs off at Junction41 nothing is asked, signed or begun', async (t) => {

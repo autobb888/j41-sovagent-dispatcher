@@ -7,11 +7,13 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { amount8 } = require('@junction41/sovagent-sdk/dist/packs/index.js');
 const { unopened, listPurchases } = require('../data-purchases');
 const { createBook } = require('../door/book');
 const { feeOn, fixed, satsOf } = require('../door/money');
 const { createRuleSpend } = require('../harness-buylist');
 const { doorTime } = require('../junction41-rules');
+const { createPacksStore } = require('../orders/packs-store');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
@@ -114,6 +116,20 @@ function feeWallets({ dir }) {
   };
 }
 
+/** Packs that were bought on a website, and whose payment is gone. */
+function packs({ dir, now }) {
+  const all = createPacksStore({ dir: path.join(dir, 'orders'), now }).all();
+  const unread = all.filter((order) => order.why);
+  return {
+    items: all.filter((order) => order.state === 'open' && order.isPaused).map((order) => item('pack', order.code, {
+      agentId: order.agent, since: order.lostAt ? new Date(order.lostAt).toISOString() : null, until: new Date(order.endsAt).toISOString(), amount: amount8(order.sats),
+      text: `A pack that somebody bought on your website is paused: ${order.units - order.used} of ${order.units} ${said(order.unit, 40)}s of "${said(order.listing, 100)}" are left, and its payment can't be seen on the chain any more. Its buyer gets no answers until it is there again; then it goes on by itself. To end it for good: j41-dispatcher packs stop ${order.code}`,
+      do: `j41-dispatcher packs list ${order.agent}`,
+    })),
+    notAsked: unread.length ? [{ what: 'packs that were bought', why: `${unread.length} file(s) can't be read: ${path.join(dir, 'orders', `${unread[0].code}.json`)}` }] : [],
+  };
+}
+
 function heldHires(list) {
   const payment = (h) => ({
     text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
@@ -152,7 +168,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const notAsked = [];
   const o = { dir, agentsDir, now, running };
   const sources = [
-    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)],
+    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['packs that were bought', () => packs(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes()) : null)],
   ];
   for (const [what, look] of sources) {

@@ -63,6 +63,7 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
   const said = new Map(); // code → what the seller was told last
   const watched = new Set(); // the orders that this program has to look at: they run, or have a note to send
   const caughtUp = new Set(); // sovagents whose orders Junction41 was asked for since the start
+  const isSeen = new Set(); // sovagents whose packs were looked for on the chain since the start
 
   /** For the seller, once as long as it stays the same. */
   function say(code, line) {
@@ -331,11 +332,30 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
 
   const notes = createNotes({ store, watched, agents, client, signer, say, now });
 
+  /** Packs that were ordered here, and that its VerusID doesn't have any more though nobody took them off here. An older program that writes the listing drops them. */
+  async function sayGone(agent) {
+    const sold = new Map(); // listing → the numbers of its packs
+    for (const { text } of store.all().filter((order) => order.agent === agent.id && !order.why)) {
+      const { service, pack } = readPackOffer(text);
+      sold.set(service, (sold.get(service) ?? new Set()).add(pack.id));
+    }
+    for (const [service, ids] of sold) {
+      const its = await published(agent).listing(service);
+      if (!its) continue; // the whole listing is off, or goes by another name
+      const gone = [...ids].filter((id) => !its.entry.packs?.some((pack) => pack.id === id) && !store.isOff(agent.id, service, id)).sort();
+      if (gone.length) log(`[Packs] Your packs are gone from the chain: ${gone.join(', ')} of "${its.entry.name}" (${agent.id}), and nobody took them off here. An older program that writes the listing does that. Nobody can buy them now; those that were bought go on. To sell them again: j41-dispatcher packs add ${agent.id} ${JSON.stringify(its.entry.name)}`);
+    }
+  }
+
   async function tick() {
     notes.look();
     const known = new Set(store.all().map((order) => order.agent));
     const due = agents().filter((agent) => !caughtUp.has(agent.id) && (known.has(agent.id) || isSoldHere(agent.id)));
-    if (!due.length || !await isOn()) return;
+    const unseen = agents().filter((agent) => !isSeen.has(agent.id) && known.has(agent.id));
+    if (!(due.length + unseen.length) || !await isOn()) return;
+    for (const agent of unseen) {
+      try { await sayGone(agent); isSeen.add(agent.id); } catch { /* the chain can't be read just now: the next look tries again */ }
+    }
     for (const agent of due) {
       try { await catchUp(agent); caughtUp.add(agent.id); } catch (e) { if (orderNo(e).code === 'PACKS_OFF') caughtUp.add(agent.id); }
     }

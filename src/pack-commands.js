@@ -103,7 +103,10 @@ function costOf({ units }, model, usdPerCoin) {
   return (units * (A_QUESTION.read * cost.inputPer1k + A_QUESTION.written * cost.outputPer1k)) / 1000 / usdPerCoin;
 }
 
-async function addPack({ options, listing, sovagent, coin, client, key, model, usdPerCoin, expiryForIdentity, cost, say, walk, confirm }) {
+/** What a listing goes by in an order: its name, or the id of its offer. */
+const namesOf = ({ name, offerId }) => [name, offerId].filter(Boolean);
+
+async function addPack({ options, listing, sovagent, coin, client, key, model, usdPerCoin, expiryForIdentity, cost, store, say, walk, confirm }) {
   const pack = await packAsked(options, { coin, walk });
   let planned;
   let its;
@@ -129,22 +132,25 @@ async function addPack({ options, listing, sovagent, coin, client, key, model, u
       throw refuse('Nothing was written.', 'NOT_CONFIRMED');
     },
   });
+  store.noteOff(sovagent, namesOf(planned.after), id, false);
   const { refreshed } = await refreshListing(client, key.iAddress);
   say(`✅ Pack ${id} is written (${txid}).${refreshed ? ' Junction41 shows it once that is in a block.' : ` ${notReadYet('the pack is sold')}`}`);
   say(`It is sold where the chat of this listing is on: j41-dispatcher site add ${sovagent} ${JSON.stringify(planned.after.name)} --on https://your-website`);
 }
 
-async function removePack({ options, listing, id, coin, client, key, expiryForIdentity, cost, say, confirm }) {
+async function removePack({ options, listing, sovagent, id, coin, client, key, expiryForIdentity, cost, store, say, confirm }) {
+  let planned;
   const { txid } = await writeIdentityUpdate({
     client, key, expiryForIdentity,
-    plan: (identityData) => planPacks(identityData, {
+    plan: (identityData) => (planned = planPacks(identityData, {
       listing, coin,
       change: (packs) => { if (!packs.some((p) => p.id === id)) throw refuse(`"${listing}" has no pack ${id}.${packs.length ? ` There are: ${packs.map((p) => p.id).join(', ')}` : ''}`); return packs.filter((p) => p.id !== id); },
-    }),
+    })),
     async confirm() {
       say(`Nobody can buy ${id} any more. Packs that were sold go on. This writes one update on its VerusID, and costs ${cost}.`);
-      if (options.yes || await confirm(`Take ${id} out?`)) return true;
-      throw refuse('Nothing was written.', 'NOT_CONFIRMED');
+      if (!options.yes && !await confirm(`Take ${id} out?`)) throw refuse('Nothing was written.', 'NOT_CONFIRMED');
+      store.noteOff(sovagent, namesOf(planned.before), id, true); // before it is written: whoever waits in vain for the answer may have written it
+      return true;
     },
   });
   const { refreshed } = await refreshListing(client, key.iAddress);
