@@ -77,7 +77,7 @@ function world({ legs = [leg()], records = [sold()], txs = [tx(PAID, 1)], node =
   const j = new Map(legs.map((l) => [l.legId, { ...l }]));
   const w = { node: node || fakeNode(txs), sends: [], events: [], said: '', reported: [] };
   const err = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
-  const client = { request: async (method, p, body) => {
+  const client = { getChainInfo: async () => ({ blockHeight: 5000 }), request: async (method, p, body) => {
     if (method === 'GET') return { data: [...j.values()].filter((l) => l.status === 'owed'), meta: { nextCursor: null } };
     const l = j.get(body.legId);
     if (!l) throw err(404, 'NOT_FOUND');

@@ -14162,11 +14162,16 @@ async function tellBuyerRefunded(state, agent, key, entry, txid) {
   }
 }
 
+const { wasNeverSent } = require('./money-outcome');
+/** What is said of a refund that was certainly never sent (wasNeverSent). */
+const neverSentLine = (short, e) => `  [refund] ❌ ${short}: ${e.message} Nothing was sent. It is tried again at the next round.`;
+
 /**
  * Item 21: a refund send that outlived the drain's deadline has settled. Record what it says; the
- * in-flight marker kept every other attempt off this refund until now.
+ * in-flight marker kept every other attempt off this refund until now, and `wallet`, the lock of the wallet
+ * that pays, every other payment off the coins.
  */
-function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
+function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, wallet) {
   const short = refundKeyShort(jobId);
   try {
     if (outcome.ok) {
@@ -14181,10 +14186,12 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
       return;
     }
     const e = outcome.error;
-    if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
+    const isUnsent = wasNeverSent(e);
+    if (isUnsent || (!(e && e.broadcastAmbiguous) && isFundingFailure(e))) {
       clearRefundInflight(jobId);
       giveBackSend({ kind: 'refund', jobId });
-      console.error(`  [refund] ${short}: the late send failed BEFORE broadcast (${e.message}) — nothing was sent; it retries next drain.`);
+      console.error(isUnsent ? neverSentLine(short, e)
+        : `  [refund] ${short}: the late send failed BEFORE broadcast (${e.message}) — nothing was sent; it retries next drain.`);
       return;
     }
     noteRefundInflightFailure(jobId, (e && e.message) || String(e), e && e.txid);
@@ -14192,7 +14199,8 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome) {
   } catch (err) {
     console.error(`  [refund] ${short}: could not record the late send's outcome (${err.message}); the marker still blocks it.`);
   } finally {
-    // I1: the send lock was kept while the send was out; it is free only now.
+    // I1: both locks were kept while the send was out; they are free only now.
+    wallet.release();
     releaseSendLock(jobId);
   }
 }
@@ -14238,6 +14246,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
   // I1: a send past the drain's deadline keeps the lock until it settles (settleLateRefundSend).
   let keepLock = false;
   let hasPlace = false; // one of the hour's places, for a refund that surely hasn't left
+  let wallet = null; // the lock of the wallet that pays: no payment for a job is made out of the same coins meanwhile
   try {
     // Item 21: a marker means a send of this refund may be live — one slower than the lock's
     // staleness (whose lock was then taken), or one the drain's start-of-run list predates.
@@ -14352,6 +14361,11 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     }
 
     hasPlace = true;
+    // Only the lock: a payment that isn't confirmed yet doesn't hold a refund back, and this one leaves no stamp.
+    wallet = await holdOffPayments(agentInfoId, loadWalletPending(agentInfoId), 'pending', (why) => console.log(`  [refund] ⏸  ${short}: ${why} — deferring to the next drain`));
+    if (wallet.no) return false;
+    // The send asks this again. Where nobody answers it stops here, before there is a marker that a person would have to look into.
+    await require('./payment-expiry').lastBlockFor(agent.client);
     // Intent BEFORE the irreversible broadcast — see refundInflightPath. If we
     // die after this line, the next drain finds the marker and refuses to pay
     // again rather than guessing. Created only if absent (I2): a marker that
@@ -14394,12 +14408,13 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       noteRefundInflightFailure(jobId, `send still running after ${Math.round(sendDeadlineMs / 1000)}s`, null, { running: true });
       keepLock = true;
       sending.then(
-        (txid) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: true, txid }),
-        (error) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: false, error }),
+        (txid) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: true, txid }, wallet),
+        (error) => settleLateRefundSend(state, agent, jobId, entry, ledgerPath, { ok: false, error }, wallet),
       );
       console.error(`  [refund] ⏳ ${short}: the send is still running after ${Math.round(sendDeadlineMs / 1000)}s — BLOCKED until it settles; its outcome is recorded when it does. Nothing is sent again.`);
       return false;
     }
+    wallet.release();
     if (out.state === 'error') throw out.error;
     const txid = out.value;
     if (!isTxid(txid)) {
@@ -14442,16 +14457,20 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     //    doubt is the one outcome we cannot undo. The next SDK flags this
     //    (err.broadcastAmbiguous) and names the txid, which the marker keeps
     //    so the drain can find it on-chain (item 19).
-    if (!(e && e.broadcastAmbiguous) && isFundingFailure(e)) {
+    //  - NEVER SIGNED (wasNeverSent): whoever signs was away, or there was no last
+    //    block for it. As the first, and there is nothing to fund.
+    const isUnsent = wasNeverSent(e);
+    if (isUnsent || (!(e && e.broadcastAmbiguous) && isFundingFailure(e))) {
       // Final review M9: only the marker THIS attempt created (pid, boot nonce, no txid). A throw
       // from before our create (the session, the gate) must not remove another send's marker.
       const cleared = clearOwnRefundInflight(jobId);
       if (cleared) hasPlace = true;
-      console.error(`  [refund] ❌ ${short}: send failed BEFORE broadcast (${e.message}).`);
-      if (cleared || !readRefundInflight(jobId)) {
-        console.error('  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.');
-      } else {
-        console.error('  [refund]    Nothing was sent by this attempt. The in-flight marker on file is another send\'s, so it stays and blocks a resend until that send settles.');
+      const isFree = cleared || !readRefundInflight(jobId);
+      if (isUnsent && isFree) console.error(neverSentLine(short, e));
+      else {
+        console.error(`  [refund] ❌ ${short}: send failed BEFORE broadcast (${e.message}).`);
+        console.error(isFree ? '  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.'
+          : '  [refund]    Nothing was sent by this attempt. The in-flight marker on file is another send\'s, so it stays and blocks a resend until that send settles.');
       }
     } else if (readRefundInflight(jobId)) {
       noteRefundInflightFailure(jobId, e.message, e && e.txid);
@@ -14469,7 +14488,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     return false;
   } finally {
     if (hasPlace) giveBackSend({ kind: 'refund', jobId });
-    if (!keepLock) releaseSendLock(jobId);
+    if (!keepLock) { wallet?.release(); releaseSendLock(jobId); }
   }
 }
 
