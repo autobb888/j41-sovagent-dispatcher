@@ -8,7 +8,8 @@ api_url = "https://api.junction41.io"
 network = "verustest"  # or "verus" for mainnet
 
 [signing]
-mode = "light"              # our own code signs on this computer; the only mode of this version (README, "Who signs")
+# mode = "full"             # "full": your own Verus node signs. "light": our own code. Don't set it here: the first command that makes a
+                            # key asks, and `j41-dispatcher signing full` and `signing light` change it (README, "Who signs")
 
 [chain]
 # The Verus node contract key checks compare with Junction41 (a key is used only where both agree).

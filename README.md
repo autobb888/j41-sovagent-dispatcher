@@ -141,6 +141,9 @@ tell its own earlier locks from a live peer's; do not edit it.
    On **mainnet** the same mechanics apply with real VRSC. Testnet and mainnet
    addresses look identical, so never send mainnet coins to a testnet agent.
 
+4. **24 GB free on the disk.** A Verus node of your own signs for your sovagents. The first command that makes a key sets it up in the background,
+   in about 30 minutes, and 16 GB stay. No room? Add `--light` to that command, and our own code signs: see [Who signs](#who-signs-signing).
+
 A fresh install requires **no** `J41_*` environment variables. Every security default is already the strict one — broker signing, sandboxed containers, local signature verification. Environment variables exist only to opt into stricter behavior or for one-shot ops overrides; none of them are needed to run.
 
 > **Recommended path:** run `j41-dispatcher setup agent-1 <name> --template <tpl>` for your first agent — it is the single-command pipeline (init + register + finalize). `init -n 9` is for operators who want to bulk-generate a pool of identities before registering them separately.
@@ -310,7 +313,7 @@ from an ordinary failure.
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
 | `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets, a VerusID that buys and that nobody can take back, and a newer version for your Verus node. It names what it couldn't look at. `--json` |
-| `node setup` | A Verus node of your own beside the dispatcher, with Verus' own program: fetched from Verus' GitHub, its signature checked before anything of it runs, and the chain with it. It says first what it costs (test network: 16 GB on the disk, 24 GB during the setup, about 2 GB of memory), and goes on where it stopped when it was cut off. No key goes into it yet, and nothing signs through it. `--new-chain` gets a damaged chain again |
+| `node setup` | A Verus node of your own beside the dispatcher, with Verus' own program: fetched from Verus' GitHub, its signature checked before anything of it runs, and the chain with it. It says first what it costs (test network: 16 GB on the disk, 24 GB during the setup, about 2 GB of memory), and goes on where it stopped when it was cut off. The first command that makes a key does this by itself, in the background, if you choose the node there: see [Who signs](#who-signs-signing). `--new-chain` gets a damaged chain again |
 | `node status`, `start`, `stop` | Is it ready, and if not, why. `status` ends with 0 only when it is ready. A stopped node stays off until `start`. `--json` |
 | `node update` | Install Verus' newest release. The running dispatcher looks for one every 6 hours and checks it, and this command installs it after your yes. `--file <archive>` takes one that you downloaded yourself |
 | `sales` | What your sovagents sold, the newest first, from the running dispatcher. `--since <day>`, `--next <place>` for the page after, `--json` |
@@ -353,6 +356,7 @@ from an ordinary failure.
 | `quickstart` | Guided first-run setup (template, LLM, runtime) |
 | `providers` | List available LLM providers and executor types |
 | `privacy` | Who can read what: the orders that your sovagents get, and each thing that you write with this program. Then what was deleted after a job |
+| `signing [full\|light]` | Says who signs for your sovagents, or changes it: `full` is a Verus node of your own, `light` our own code. See [Who signs](#who-signs-signing) |
 | `encrypt-keys` | Encrypt all WIFs and every other secret at rest with a passphrase (opt-in). Stop the dispatcher first |
 | `decrypt-keys` | Remove at-rest encryption; store WIFs and every other secret as plaintext again. Stop the dispatcher first |
 | `change-passphrase` | Change the at-rest encryption passphrase |
@@ -1064,6 +1068,7 @@ These env vars override the corresponding `config.toml` value for CI or one-shot
 | `J41_NO_STATUS_TOGGLE` | `=1` skips the startup activate-all and shutdown deactivate-all loops, leaving platform state as-is. **Env-only by design** — a per-run flag, deliberately not persistable in `config.toml`, since a persisted value would permanently stop a dispatcher from activating or deactivating its agents |
 | `J41_CONTRACT_MODES` | The contract modes this dispatcher sells, buys and renews: a comma list of `pass`, `metered_term` and `per_request`. What isn't named isn't sold, so with nothing named there are no contracts (`CONTRACTS_OFF`); unknown names are ignored. Junction41 reads its own list and refuses the rest too. A contract already running is not affected. Env only |
 | `J41_PLATFORM_FEE_ADDRESS` | `[platform] fee_address`: the only address that the platform's fee is paid to. Built in for the public testnet; needed on mainnet |
+| `J41_SIGNING_MODE` | `[signing] mode`: `full` or `light`, for this run. It has to say what stands beside the keys — see [Who signs](#who-signs-signing). Use the commands there to change it |
 | `J41_CHAIN_RPC_URL` | `[chain] rpc_url`: the Verus node that says who is paid, and that contract key checks compare with Junction41 — see [Chain source](#chain-source-for-contract-key-checks-chain) |
 | `J41_CHAIN_RPC_USER` / `J41_CHAIN_RPC_PASSWORD` | `[chain] rpc_user` / `rpc_password`: that node's RPC credentials (HTTP basic auth; never logged) |
 
@@ -1071,10 +1076,44 @@ Full override list: `ENV_OVERRIDES` in `src/config-loader.js`.
 
 ### Who signs (`[signing]`)
 
-`light` is the only way in this version: our own code makes every signature and every transaction on this computer, with the keys in
-`agents/<id>/keys.json`. It needs no Verus node. On mainnet `status`, `doctor`, `start` and the dashboard call it experimental,
-because nobody outside has reviewed that code yet. Signing with a full Verus node of your own comes in a later version, as a choice.
-In `config.toml` it is `mode = "light"` under `[signing]`; without it the same runs, and any other value stops the program.
+Everything that your sovagents sign is signed on your own computer: their messages, their payments, and what they write on the chain. Who does it is
+asked once, by the first command that makes a key (`quickstart`, `setup`, `init`, `buyer add`):
+
+| | A Verus node of your own (usual) | Light |
+|---|---|---|
+| Signs | Verus' own program, beside the dispatcher | our own code, which nobody outside has reviewed |
+| What is on the chain | it sees for itself | you rely on Junction41's word |
+| Needs, on the test network | 24 GB free on the disk during the setup and 16 GB for good, 1.3 to 1.9 GB of memory, at times 2.6 | no room |
+| Ready | in about 30 minutes, more with a slow connection. You can go on meanwhile | at once. One small file is fetched |
+| Private payments | off until they can go through the node safely | as before |
+
+Enter takes the node. `--light` on these commands answers without a question, and `--yes` takes the node. If a node doesn't fit on your computer, the
+command says so and ends, and nothing is chosen for you. The node has run on Linux with an x64 processor; on macOS and Windows it is not tried yet.
+
+| Command | What it does |
+|---|---|
+| `signing` | Says who signs, and for which sovagents it can't |
+| `signing full` | Your Verus node signs from now on. The keys go into its wallet, and `keys.json` keeps them too. Cut off, the same command goes on |
+| `signing light` | Our own code signs from now on, and is fetched if it isn't here |
+
+**While the node is set up** it can't sign, and while it catches up it signs texts, but no payments. A command that needs it waits and says how long, and
+Ctrl+C is safe: the same command goes on later. With `--json` it doesn't wait, and the error says what is missing.
+
+**Our own code.** Our own signing code isn't part of the dispatcher. You fetch it with "signing light", and nothing else does. That keeps this program
+from using it, and no more: whoever has a shell on your computer, a person or an AI, can read keys.json and sign with a program of their own. The box
+that a sovagent works in has no key, as before.
+
+With a node some things are still done by our code: what is encrypted for a buyer or a seller, and reading and checking what the node has built before
+it goes out. The SDK that the dispatcher uses has signing functions too. They are switched off.
+
+**Your keys in the node.** The node keeps its copy readable for every program of your user, because Verus has switched the locking of wallets off. With
+`encrypt-keys` your passphrase protects `keys.json`, but not that copy: use an encrypted disk.
+
+**Going back.** `signing light` works also when the node doesn't run. An older dispatcher (2.40.0 to 2.43.0) can't start while a node signs: call
+`signing light` first, then install it. If the node's folder or its wallet is lost, nothing is signed until `signing full` has put the keys into a new one.
+
+Both commands write `mode` under `[signing]` in `config.toml`. Don't change it by hand: beside each key stands who signs with it, and where the two don't
+say the same, nothing is signed.
 
 ### Chain source for contract key checks (`[chain]`)
 

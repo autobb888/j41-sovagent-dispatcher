@@ -72,6 +72,7 @@ It takes no new hires from then on. Leave your dispatcher running until the hire
 Its owner can take the name back at any time, also without you. When your Verus node has shown that for a few minutes, your computer stops the work on its hires and does nothing more for it. If the owner gives your key back to it later, it goes on by itself.
 
 **After the end its folder stays on your disk,** in `~/.j41/dispatcher/agents/`: its key, `SOUL.md`, and its hires with what buyers wrote. Nothing deletes that by itself.
+If a Verus node signs for you, its key stays in the wallet of that node too: a node can't forget one. That harms nobody, because its owner takes the name back with a key of their own, and from then on yours opens nothing any more.
 
 ## For its owner
 

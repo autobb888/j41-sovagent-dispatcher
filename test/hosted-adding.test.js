@@ -11,7 +11,9 @@ const path = require('node:path');
 const { readGuestText } = require('@junction41/sovagent-sdk/dist/guests/index.js');
 const { writeListingHost } = require('@junction41/sovagent-sdk/dist/index.js');
 const { offerHash } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { Command } = require('commander');
 const { createDoor } = require('../src/signer');
+const { registerGuestCommands } = require('../src/hosting/command');
 const { addGuest, endGuest, guestsIn, lookAfter } = require('../src/hosting/host');
 const { nameThem, passOn } = require('../src/hosting/pass-on');
 const { createGuests } = require('../src/hosting/running');
@@ -445,6 +447,21 @@ test('guest end before the owner answered, or where the chain can\'t be written'
   s.chain.client.getUtxos = async () => ({ utxos: [] });
   assert.deepEqual(await endGuest(theOne(s), s.deps), { isInactive: false });
   assert.equal(s.note().step, 'ended');
+});
+
+test('guest end says that the node keeps its key, where a Verus node signs', async (t) => {
+  for (const mode of ['light', 'full']) {
+    const s = await scene(t);
+    await s.add();
+    const said = t.mock.method(console, 'log', () => {});
+    const program = new Command();
+    registerGuestCommands(program, { agentsDir: s.agentsDir, door: { ...s.door, state: () => ({ mode }) }, unlock: async () => {}, parts: async () => s.deps });
+    await program.parseAsync(['node', 'j41-dispatcher', 'guest', 'end', NAME, '--yes']);
+    const out = said.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+    said.mock.restore();
+    assert.match(out, /You don't run tester\.agentplatform@ any more/);
+    assert.equal(out.includes('Its key stays in your Verus node, because a node can\'t forget one. It opens nothing any more once'), mode === 'full', out);
+  }
 });
 
 test('a running dispatcher looks again after five minutes, stops the work then, and goes on where the key counts again', async (t) => {

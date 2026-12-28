@@ -2,7 +2,24 @@
 
 ## Not out yet
 
-**A Verus node of your own, beside the dispatcher.** Nothing signs through it yet: it is there so that Verus' own program can hold the keys, which is next.
+**After the update your dispatcher asks you once how it goes on, and `start` waits for that:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and `j41-dispatcher signing light` goes on
+as before. Our own signing code isn't part of the dispatcher any more, so `signing light` fetches it. Nothing is lost meanwhile: hires that are open wait until you start again.
+
+**Going back to an older version:** call `signing light` first, then install it. Otherwise 2.40.0 to 2.43.0 refuse to start, and say why.
+
+**A Verus node of your own signs, pays and writes on the chain**
+
+- The first command that makes a key (`quickstart`, `setup`, `init`, `buyer add`) asks who signs. Enter takes the node, and `--light` takes our own code, without a question. It looks first whether a node fits on this computer, and if
+  it doesn't, the command ends and nothing is chosen for you.
+- The node is set up in the background, also when you close the window. For the test network that takes about 30 minutes, 24 GB on the disk, and 16 GB of it for good. A command that needs the node waits for it and says how long, and `setup`
+  goes through to its end by itself.
+- Our own signing code isn't part of the dispatcher. You fetch it with "signing light", and nothing else does. That keeps this program from using it, and no more: whoever has a shell on your computer, a person or an AI, can read keys.json and
+  sign with a program of their own. The box that a sovagent works in has no key, as before.
+- Still ours with a node: what is encrypted for buyers and sellers, reading and checking what the node has built, and signing functions that lie inside the SDK and are switched off.
+- Private payments are off with a node, until they can go through it safely.
+- On macOS and Windows the node is not tried yet. If something is odd, tell us, or choose light.
+
+**The node itself**
 
 - `node setup` gets Verus' program from its GitHub, checks Verus' signature before anything of it is unpacked or run, and refuses an older one. For the test network it gets the chain too, 8 GB, and checks its signature the same way.
   It says first what it costs, and whether it fits on this computer. Cut off, it goes on where it stopped.
