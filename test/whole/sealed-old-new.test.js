@@ -9,6 +9,7 @@ const { createRequire } = require('node:module');
 const path = require('node:path');
 const { createRig, canRun } = require('./rig');
 const { assertNowhere } = require('./places');
+const { writesOnTheirList } = require('./scene');
 const { standInModel, worker, buyerOf, encrypts, serviceOf, put, step, until } = require('./sealed-scene');
 
 const OLD = process.env.J41_RIG_OLD241;
@@ -162,12 +163,17 @@ test('the version before and this one, the MCP server, a day away, and lost fold
       await mcp.start();
       console.log(`  init: ${JSON.stringify(await mcp.tool('j41_init_agent', { identityName: buyer.identity, iAddress: buyer.iAddress, network: 'verustest' })).slice(0, 200)}`);
       console.log(`  sign in: ${JSON.stringify(await mcp.tool('j41_authenticate')).slice(0, 200)}`);
-      const readable = await mcp.tool('j41_create_job', { sellerVerusId: oldSeller.iAddress, serviceId: ofOld, description: 'An order of the MCP server.', amount: 1, currency: 'VRSCTEST' });
+      const orders = () => mcp.tool('j41_create_job', { sellerVerusId: oldSeller.iAddress, serviceId: ofOld, description: 'An order of the MCP server.', amount: 1, currency: 'VRSCTEST' });
+      const stranger = await orders();
+      assert.match(stranger.error, /^Nothing was signed or ordered: This program can't ask you/);
+      writesOnTheirList(stranger.error);
+      const readable = await orders();
       console.log(`  with the old seller: ${JSON.stringify(readable).slice(0, 300)}`);
       assert.equal(readable.isError, false);
       const sealed = await mcp.tool('j41_create_job', { sellerVerusId: newSeller.iAddress, serviceId: ofNew, description: 'My secret order.', amount: 1, currency: 'VRSCTEST' });
       console.log(`  with this one: ${JSON.stringify(sealed).slice(0, 300)}`);
       assert.equal(sealed.isError, true);
+      assert.match(sealed.error, /This seller takes sealed hires, which Junction41 can't read/, 'refused for that, and not only because nobody was asked');
       assert.equal((await rig.sql("SELECT 1 FROM jobs WHERE description LIKE '%My secret order%'")).length, 0);
       assert.equal(rig.between.hits.some((h) => h.body.includes('My secret order')), false, 'and nothing of it was sent');
       const other = await good(hire(buyer, newSeller, ofNew, 'Sealed, beside the MCP server.'));

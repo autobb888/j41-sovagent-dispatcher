@@ -190,6 +190,9 @@ test('Junction41 goes back to the version before over open hires, and forward ag
     if (READS_SEALED) await untilStatus(h.sealedMeanwhile, 'accepted');
   });
   await step('back: three hours later nothing has ended by itself', async () => {
+    // A worker reads every 30 s when its hire ends, until Junction41 has set it. One that reads it after the jump finds its hour over, and delivers, rightly.
+    for (const name of ['unpaid', 'flight']) await until(`${name} to have its end`, async () => (await jobOf(rig, h[name])).session_ends_at, 180_000);
+    await rest(35_000);
     const then = await all();
     await rig.passTime(3 * HOUR);
     await rest(100_000);

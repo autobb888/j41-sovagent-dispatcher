@@ -127,4 +127,17 @@ const partsOf = (rig, jobId) => { try { return fs.readdirSync(path.join(rig.data
 /** The rows in a JSON Lines file. */
 const rowsIn = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
-module.exports = { DOOR, CATCHES_UP, COIN, FIELDS, rowOf, rowsTo, sha256, listingContent, step, dataset, fileDataset, dataSeller, putFiles, publish, saleOf, untilStage, good, hire, hireAndKill, pay, open, payByPhone, openShop, partsOf, rowsIn };
+/**
+ * The MCP server can't ask here, so it hires only who stands on its person's own list, and names the line to add. This does what the person does: it writes
+ * that line there.
+ */
+function writesOnTheirList(refusal) {
+  const [, file, lines] = /under "operator" in (\S+) yourself: (\{.*\})/s.exec(refusal) ?? [];
+  if (!file) throw new Error(`no line to add in: ${refusal}`);
+  const list = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { permanent: [], operator: [], active_jobs: [] };
+  list.operator.push(...JSON.parse(`[${lines}]`));
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify(list, null, 2), { mode: 0o600 });
+}
+
+module.exports = { writesOnTheirList, DOOR, CATCHES_UP, COIN, FIELDS, rowOf, rowsTo, sha256, listingContent, step, dataset, fileDataset, dataSeller, putFiles, publish, saleOf, untilStage, good, hire, hireAndKill, pay, open, payByPhone, openShop, partsOf, rowsIn };
