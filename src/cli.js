@@ -12542,7 +12542,12 @@ async function respawnReadyResumes(state, deps = {}) {
       continue;
     }
     try {
-      const started = await startJobFn(state, entry.job, findAgent(entry.agentId));
+      const job = entry.sentBack && !entry.setAside ? await stillSentBack(state, entry) : entry.job; // a set-aside one was just asked about
+      if (!job) {
+        persistReactivationQueue(state.reactivationQueue);
+        continue;
+      }
+      const started = await startJobFn(state, job, findAgent(entry.agentId));
       if (started?.skipped && !state.active.has(entry.job.id)) { // it is held, and says so itself. The others don't wait for it
         rq.enqueue(state.reactivationQueue, entry);
         persistReactivationQueue(state.reactivationQueue);
@@ -12566,6 +12571,7 @@ async function respawnReadyResumes(state, deps = {}) {
       rq.enqueue(state.reactivationQueue, entry); // leave ready for the next pass
       persistReactivationQueue(state.reactivationQueue);
       if (setAsideFailed(entry)) continue;
+      if (entry.sentBack) { failed.add(entry.job.id); continue; } // the others don't wait for it
       break; // avoid a tight failure loop
     } finally {
       state._respawning.delete(entry.job.id);
@@ -12768,7 +12774,8 @@ function continueSetAsideHires(state) {
     getJob: async (agentInfo, jobId) => (await getAgentSession(state, agentInfo)).client.getJob(jobId),
     stopOldWorker: stopOldSetAsideWorker,
     // Over on Junction41, or another path's: what a finished job's stop cleans up.
-    letGo: async (jobId, agentInfo) => {
+    letGo: async (jobId, agentInfo, job, { sentBack }) => {
+      if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.stopped, { isClosed: true });
       try { await releaseTrackedCanary(state, { agentInfo, agentId: agentInfo.id }, jobId); } catch { /* logged there */ }
       archiveJobLog(JOBS_DIR, jobId, { exitCode: 0, killed: false });
       if (isValidJobId(jobId) && !cfg.runtime.keep_containers) {
@@ -12843,7 +12850,7 @@ async function queueDisputedJobForRespawn(state, jobId, opts = {}) {
 
   rq.enqueue(state.reactivationQueue, {
     job, agentId: match.id, pausedAt: Date.now(),
-    pauseTtlMin: DISPUTE_RESPAWN_TTL_MIN, readyToRespawn: true, ...(opts.isSentBack ? { sentBack: true } : { dispute: true }),
+    pauseTtlMin: DISPUTE_RESPAWN_TTL_MIN, readyToRespawn: true, ...(opts.isSentBack ? { sentBack: sendBack.workOf(job) } : { dispute: true }),
   });
   persist(state.reactivationQueue);
   console.log(`[${opts.isSentBack ? 'Sent back' : 'Dispute'}] job ${jobId.substring(0, 8)} torn-down → queued + respawning for ${match.id}`);
@@ -13413,7 +13420,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       }
       const start = () => {
         console.log(`[DisputeReconcile] job ${job.id.substring(0, 8)} is ${job.status} with no worker (${verdict.why}) — respawning for ${agentInfo.id}`);
-        attempts.set(job.id, { status, times: priorAttempts + 1, ...(isBack && { why: before?.why }) });
+        attempts.set(job.id, { status, times: priorAttempts + 1, ...(isBack && { why: before?.why, work: sendBack.workOf(job) }) });
         return queueFn(state, job.id, { agentId: agentInfo.id, reason: job.dispute?.reason, ...(isBack && { isSentBack: true }) });
       };
       try {
@@ -13449,7 +13456,39 @@ const isSentBackHere = (state, agentInfo, job) => sendBack.isSentBack(job) && !s
   && !isGpuRentalJob(job, servicesForAgent(state, agentInfo, loadAgentConfig));
 
 /** It stands in `attention` until it is done again, the buyer complains or the hire is over (settleHeldAgainstJob). */
-const holdSentBack = (state, agentInfo, job, why) => noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code: sendBack.NOT_REDONE, message: why, sentBack: job.delivery?.hash, round: sendBack.statusKey(job) }, job, paid: Number(job.amount) > 0, stage: 'start' });
+const holdSentBack = (state, agentInfo, job, why, { isClosed = false } = {}) => noteHeldHire(state, {
+  jobId: job.id, agentId: agentInfo.id, gate: { code: sendBack.NOT_REDONE, message: why, sentBack: sendBack.workOf(job), round: sendBack.statusKey(job), isClosed }, job, paid: Number(job.amount) > 0, stage: 'start',
+});
+
+/** A round has come to its place: the hire as it is by now, or null if its buyer doesn't wait for it any more. */
+async function stillSentBack(state, { job: { id }, agentId, sentBack }) {
+  const agentInfo = state.agents.find((a) => a.id === agentId);
+  const job = await (await getAgentSession(state, agentInfo)).client.getJob(id);
+  if (sendBack.isSentBack(job)) return job;
+  if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.inQueue, { isClosed: true });
+  console.log(`[Sent back] ${id.substring(0, 8)} is ${untrusted(job.status, 40)} by now: no worker is started for it`);
+  return null;
+}
+
+/** Junction41's clock closed the hire of a round that no worker has now. Nobody would hear of it, so the seller reads it in `attention`. */
+function noteClosedRound(state, agentInfo, job) {
+  if (job.status !== 'delivered' || state.active.has(job.id) || state.heldHires?.has(job.id)) return;
+  const waits = state.reactivationQueue.find((e) => e.sentBack && !e.setAside && e.job.id === job.id);
+  const tried = state._reconcileAttempts?.get(job.id);
+  if (!sendBack.isClosedWith(job, waits ? waits.sentBack : tried?.work)) return;
+  if (waits) {
+    rq.removeJob(state.reactivationQueue, job.id);
+    persistReactivationQueue(state.reactivationQueue);
+  }
+  state._reconcileAttempts?.delete(job.id);
+  holdSentBack(state, agentInfo, job, waits ? sendBack.LOST.inQueue : tried.why ?? sendBack.LOST.atWork, { isClosed: true });
+}
+
+/** This worker does that round again: the status under which it was told, and the work that came back. */
+function worksOnRound(state, active, job) {
+  active.sentBack = { status: sendBack.statusKey(job), work: sendBack.workOf(job) };
+  state._lastSentStatus.set(job.id, active.sentBack.status);
+}
 
 /** A worker for work that was sent back. The webhook and the poll may both come with it: the first one counts. While the model is away none is started, and that costs none of the three. */
 async function startSentBack(state, agentInfo, job, start) {
@@ -13469,10 +13508,8 @@ async function startSentBack(state, agentInfo, job, start) {
 
 /** Tells the worker that still waits with this hire. It hears of each delivery that comes back once. */
 function tellSentBack(state, active, job, reason) {
-  const status = sendBack.statusKey(job);
-  if (state._lastSentStatus.get(job.id) === status || !sendToJobAgent(active, { type: 'job.delivery_rejected', data: { jobId: job.id, reason } })) return;
-  active.sentBack = status;
-  state._lastSentStatus.set(job.id, status);
+  if (state._lastSentStatus.get(job.id) === sendBack.statusKey(job)) return;
+  if (sendToJobAgent(active, { type: 'job.delivery_rejected', data: { jobId: job.id, reason } })) worksOnRound(state, active, job);
 }
 
 /** The webhook says that a buyer sent work back. What can't be done about it now, the next poll does. */
@@ -13489,15 +13526,21 @@ async function heardSentBack(state, agentInfo, jobId, reason) {
   }
 }
 
-/** Its worker left without having done it again. Then there is no retry of its own and no refund: the next look at the hires starts another one, or tells the seller. */
+/** Its worker left without having done it again in time. Then there is no retry of its own and no refund: the next look at the hires starts another one, or tells the seller. */
 function leftSentBack(state, jobId, active, code) {
+  if (!active.sentBack) return false;
+  const { status, work } = active.sentBack;
   const told = state._lastSentStatus.get(jobId);
-  if (!active.sentBack || (told && told !== active.sentBack)) return false;
-  const { why, isFinal } = sendBack.whyLeft(code);
+  if (told && told !== status) return false;
+  const { why, isFinal, isClosed } = sendBack.whyLeft(code);
+  if (isClosed) {
+    holdSentBack(state, active.agentInfo, { ...active.job, id: jobId, signatures: null, delivery: { hash: work } }, why, { isClosed });
+    return true;
+  }
   const attempts = (state._reconcileAttempts ??= new Map());
   const before = attempts.get(jobId);
-  const times = before?.status === active.sentBack ? before.times : 0;
-  attempts.set(jobId, { status: active.sentBack, times: isFinal ? MAX_RECONCILE_ATTEMPTS_PER_JOB : times, why, isFinal });
+  const times = before?.status === status ? before.times : 0;
+  attempts.set(jobId, { status, work, times: isFinal ? MAX_RECONCILE_ATTEMPTS_PER_JOB : times, why, isFinal });
   if (code === sendBack.LEFT.modelAway) state.llmHealth?.delete(active.agentInfo?.id); // it is asked before the next start
   console.error(`[Sent back] ${jobId.substring(0, 8)}: the work isn't done again yet: ${why}`);
   return true;
@@ -17465,6 +17508,7 @@ async function pollForJobs(state) {
       console.log(`[Poll] ${agentInfo.id} jobs fetched: ${jobs.length}`);
       await tombstoneResolvedModelSessions(agentInfo, agent.client);
       for (const job of allJobs) if (isPaidSale(job)) datasetSalesOf(state).sold(agentInfo, job.id, job);
+      for (const job of allJobs) noteClosedRound(state, agentInfo, job);
       const later = waitTheirTurn(state, agentInfo, jobs);
 
       for (const job of jobs) {
@@ -17789,7 +17833,10 @@ async function pollForJobs(state) {
       // Fix round 1 (M1): checked before the already-sent-status skip, which hides a running rework.
       if (activeInfo.kind !== 'gpu-rental' && await holdReworkForHire(state, jobId, currentJob, 'poll')) continue;
       const lastStatus = state._lastSentStatus.get(jobId);
-      if (currentJob.status === lastStatus) continue; // Already sent this status
+      const round = activeInfo.sentBack;
+      const isTooLate = sendBack.isClosedWith(currentJob, round?.work);
+      if (round && !isTooLate && sendBack.statusKey(currentJob) !== round.status) activeInfo.sentBack = null; // it is done, or something else is asked now
+      if (sendBack.statusKey(currentJob) === lastStatus) continue; // Already sent this status
       if (activeInfo.kind !== 'gpu-rental' && sendBack.isSentBack(currentJob)) {
         tellSentBack(state, activeInfo, currentJob);
       } else if (currentJob.status === 'completed') {
@@ -17827,6 +17874,9 @@ async function pollForJobs(state) {
         if (activeInfo.kind === 'gpu-rental') {
           console.log('[Rental] credentials delivered; jail runs until expiresAt');
           state.emitEvent?.('job.delivered', { jobId, kind: 'gpu-rental', expiresAt: activeInfo.expiresAt });
+        } else if (isTooLate) { // what its worker does now isn't taken any more. It finds that out itself, and leaves (leftSentBack)
+          if (!round.isTooLate) console.warn(`[Sent back] ${jobId.substring(0, 8)}: its time is over while the work is done again. The new work can't be handed in any more`);
+          round.isTooLate = true;
         } else if (sendToJobAgent(activeInfo, { type: 'end_session_request', jobId })) {
           console.log(`[Poll] Job ${jobId.substring(0, 8)} auto-delivered`);
           state._reconcileAttempts?.delete(jobId); // the next dispute is counted from the start
@@ -17847,7 +17897,7 @@ async function pollForJobs(state) {
           activeInfo.resumedAt = Date.now();
           state.available = state.available.filter(a => a.id !== activeInfo.agentInfo?.id);
           sendToJobAgent(activeInfo, { type: 'reconnect', jobId });
-          state._lastSentStatus.set(jobId, currentJob.status);
+          if (!activeInfo.sentBack) state._lastSentStatus.set(jobId, currentJob.status);
         }
       }
 
@@ -21661,8 +21711,7 @@ async function spawnJobWorker(state, job, agentInfo, claim = () => true) {
   }
   const active = state.active.get(job.id);
   if (active && sendBack.isSentBack(job)) { // it begins with that by itself, so the poll doesn't tell it
-    active.sentBack = sendBack.statusKey(job);
-    state._lastSentStatus.set(job.id, active.sentBack);
+    worksOnRound(state, active, job);
   }
   await recordPaidAtSpawn(state, job, agentInfo, unseen.ids);
 }

@@ -17,13 +17,21 @@ const UNSAID = 'The buyer sent it back without a reason we could read.';
 const READ_WHY = 'I have read why you sent the work back, and work on it again now.';
 /** The code of a hire that is held for the seller because its work isn't done again (held-hires.js). */
 const NOT_REDONE = 'SENT_BACK_NOT_DONE';
-/** With these a worker leaves that didn't get it done. Any other number: it broke down. */
-const LEFT = { overBudget: 61, modelAway: 62 };
+/** With these a worker leaves that didn't get it done, or got it done too late. Any other number: it broke down. */
+const LEFT = { overBudget: 61, modelAway: 62, tooLate: 63 };
+/** Why the clock took a round, for the seller: its worker was at it, it waited for a place, or its dispatcher was stopped. */
+const LOST = { atWork: 'the new work came too late', inQueue: 'no place was free for it in time', stopped: 'this dispatcher was stopped, and its time was over before it went on' };
 
 const isSentBack = (job) => job?.status === 'in_progress' && !job.sealed && isLabour(job) && jobHasDelivery(job);
 
 /** Which delivery came back, or null. Junction41 takes the time of a delivery away when more time is paid for: then its hash says it. */
 const roundOf = (job) => (isSentBack(job) ? String(job.timestamps?.delivered ?? job.delivery?.hash ?? job.deliveryHash) : null);
+
+/** Which work lies there: each delivery is signed anew, also one with the same words. Without that its hash says it. */
+const workOf = (job) => job?.signatures?.delivery ?? job?.delivery?.hash ?? job?.deliveryHash ?? null;
+
+/** Junction41's clock closes a hire as delivered too, with the work that lies there. Is it still the `work` that came back? */
+const isClosedWith = (job, work) => job?.status === 'delivered' && Boolean(work) && workOf(job) === work;
 
 /** The status under which it is remembered what a worker was told and how often one was started: each round is a status of its own. */
 const statusKey = (job) => { const round = roundOf(job); return round ? `${SENT_BACK} ${round}` : job?.status; };
@@ -44,8 +52,9 @@ async function readRound(client, job, { readChat = readChatSince } = {}) {
 /** What the model is asked. */
 const instructionFor = (words) => `${words ? `The buyer sent your work back: ${words}` : UNSAID}\n\nDo it again${words ? ' as they ask' : ''}, and answer with the whole work, not only with what is new in it.`;
 
-/** Why a worker left without it. `isFinal`: another one would end the same way. */
+/** Why a worker left without it. `isFinal`: another one would end the same way. `isClosed`: Junction41 takes no work for this hire any more. */
 function whyLeft(code) {
+  if (code === LEFT.tooLate) return { why: LOST.atWork, isFinal: true, isClosed: true };
   if (code === LEFT.overBudget) return { why: 'the model used up the part of the price that is set aside for doing it again', isFinal: true };
   return { why: code === LEFT.modelAway ? 'its model didn\'t answer' : `its worker broke down (exit ${code})`, isFinal: false };
 }
@@ -61,4 +70,4 @@ function adviceFor({ jobId, reason, isClosed, paid }) {
   };
 }
 
-module.exports = { SAID, READ_WHY, NOT_REDONE, LEFT, isSentBack, roundOf, statusKey, isSentBackKey, readRound, instructionFor, whyLeft, adviceFor };
+module.exports = { SAID, READ_WHY, NOT_REDONE, LEFT, LOST, isSentBack, workOf, isClosedWith, roundOf, statusKey, isSentBackKey, readRound, instructionFor, whyLeft, adviceFor };
