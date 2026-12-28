@@ -13,6 +13,7 @@ const keystore = require('../../src/keystore');
 const { APP } = require('../../src/app-id');
 const { createSealedHires } = require('../../src/sealed-hires');
 const { createSealedJ41 } = require('./sealed-j41');
+const { clearFolder } = require('./clear-folder');
 
 const BUYER = 'i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW';
 const SELLER = 'iG7ZSCg9kuVmTwhCG249vVzt1YyNkM4qqW';
@@ -52,7 +53,7 @@ async function createScene(t, { now = Date.now, buyerLooks, sellerLooks, sellerS
     await j41.close();
     keystore.lock();
     keystore.setMasterKeyPath(null);
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await clearFolder(root);
   });
   const lines = [];
   const make = (name) => sideOf({ root, name, iAddress: name === 'buyer' ? BUYER : SELLER, url: j41.url, now, lines, lookAt: name === 'buyer' ? buyerLooks : sellerLooks, ...(o.checkSigned && { checkSigned: o.checkSigned }), ...(sellerSigns && name === 'seller' && { sign: sellerSigns }) });

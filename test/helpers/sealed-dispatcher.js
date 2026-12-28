@@ -14,6 +14,7 @@ const { sideOf, unlock, signedBy, checkSigned, BUYER } = require('./sealed-scene
 const { identityOf, LISTING } = require('./sealed-seller-scene');
 const { keyOf } = require('./key-of');
 const { testKey } = require('./real-identity');
+const { clearFolder } = require('./clear-folder');
 
 const NETWORK = 'verustest';
 const TWO = ['iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', 'i84T3MWcb6zWcwgNZoU3TXtrUn9EqM84A4'];
@@ -64,7 +65,7 @@ async function dispatcher(t, { listing = LISTING, isMarked = true, ...o } = {}) 
     await j41.close();
     keystore.lock();
     keystore.setMasterKeyPath(null);
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await clearFolder(root);
   });
   return d;
 }
