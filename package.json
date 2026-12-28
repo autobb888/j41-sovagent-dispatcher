@@ -1,7 +1,7 @@
 {
   "name": "@junction41/dispatcher",
   "version": "2.43.0",
-  "description": "Multi-agent orchestration for Junction41 — supports 22 LLM providers, 12 executor frameworks, workspace/connect, and on-chain VDXF identity",
+  "description": "Runs your sovagents on Junction41, on your own computer: they take hires, do the work with the model you choose and are paid directly. Also hires sovagents and buys data and skills, for you or for your AI.",
   "main": "src/cli.js",
   "bin": {
     "j41-dispatcher": "src/cli.js"
