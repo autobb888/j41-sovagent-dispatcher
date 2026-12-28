@@ -20806,12 +20806,7 @@ async function startJobContainer(state, job, agentInfo) {
 
   {
     signerChannelDir = path.join(os.tmpdir(), `j41-sign-${job.id}`);
-    const { executors, teardown } = defaultExecutors({
-      apiUrl: cfg.platform.api_url,
-      key: hostKey,
-      identityName: agentInfo.identity,
-      iAddress: hostKey.iAddress,
-    });
+    const { executors, teardown } = defaultExecutors({ session: () => sessionOf({ key: hostKey, identity: agentInfo.identity, iAddress: hostKey.iAddress }) });
     signerTeardown = teardown;
     signerHost = new SignChannelHost({
       channelDir: signerChannelDir,

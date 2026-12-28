@@ -129,6 +129,8 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
       params: { ...p, iAddress: p.iAddress ?? iAddress ?? addressOfName(identity, network), network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form },
     })),
     id, iAddress, identity, role,
+    /** The node that signs. A session sends through it first (send.js). */
+    get ownNode() { return node(); },
     permit: (p) => permits.note(p),
     usePermit: () => { throw noPrivate(); },
     signShieldedInputs: async () => { const { code, message } = noPrivate(); return { ok: false, code, message }; },

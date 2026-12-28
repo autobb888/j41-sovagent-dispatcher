@@ -51,6 +51,7 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
     iAddress,
     identity,
     role,
+    ownNode: null,
     signMessage: async (text) => own().signMessage(text),
     signDatahash: async (p) => own().signDatahash(p),
     /** Notes that this one payment may be built: {by, purpose, outputs: [{address, amount}]}. The answer takes it back if it wasn't used. */

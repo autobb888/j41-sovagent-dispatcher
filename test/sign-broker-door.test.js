@@ -105,31 +105,28 @@ test('two requests at once get their own answers', async (t) => {
   assert.equal(verifyMessage(accept.message, PAIR.address, accept.signature, 'verustest'), true);
 });
 
-test('the job-record write is built by the handle and signs in with it', async (t) => {
+test('the job-record write is built by the handle, and goes out through the session that the host gave', async (t) => {
   process.env.J41_WITNESS_VERIFY = 'off'; // the witness below isn't signed by J41
   t.after(() => { delete process.env.J41_WITNESS_VERIFY; });
   t.mock.method(console, 'warn', () => {});
-  const sdk = require('@junction41/sovagent-sdk/dist/agent.js');
-  const { J41Agent } = sdk;
-  t.after(() => { sdk.J41Agent = J41Agent; });
-  const [signedIn, built, sent] = [[], [], []];
+  const [built, sent] = [[], []];
+  let signIns = 0;
   const utxos = [{ txid: 'ab'.repeat(32), vout: 0, satoshis: 100000 }];
-  sdk.J41Agent = class {
-    constructor(o) { signedIn.push(o); }
-    async authenticate() {}
-    client = {
+  const session = () => ({
+    async authenticate() { signIns += 1; },
+    client: {
       getJobWitness: async () => ({ record: { jobHash: JOB.jobHash, buyerVerusId: 'buyer@' }, witness: { signature: 'AA==' } }),
       getIdentityKeys: async () => ({ primaryAddresses: [] }),
       getIdentityRaw: async () => ({ data: { identity: { name: 'x' } } }),
       getUtxos: async () => ({ utxos }),
       getChainInfo: async () => ({ blockHeight: 1000 }),
       broadcast: async (hex) => { sent.push(hex); return { txid: 'the-txid' }; },
-    };
-  };
+    },
+  });
   const key = keyOf(PAIR, { buildIdentityUpdate: async (p) => { built.push(p); return 'raw-hex'; } });
-  const { executors } = require('../src/broker-executors').defaultExecutors({ apiUrl: 'http://127.0.0.1:9', key, identityName: 'x@', iAddress: 'i-x' });
+  const { executors } = require('../src/broker-executors').defaultExecutors({ session });
   assert.deepEqual(await executors.jobCompletionUpdate({ jobRecord: { jobHash: JOB.jobHash } }, { key, jobId: JOB.id, getJob: async () => JOB }), { txid: 'the-txid' });
-  assert.deepEqual([signedIn.length, signedIn[0].keyHolder === key, 'wif' in signedIn[0], signedIn[0].identityName, signedIn[0].iAddress], [1, true, false, 'x@', 'i-x']);
+  assert.equal(signIns, 1);
   assert.deepEqual([sent, built.length, Object.keys(built[0]).sort()], [['raw-hex'], 1, ['expiryHeight', 'identityData', 'utxos', 'vdxfAdditions']]);
   assert.deepEqual([built[0].utxos, built[0].expiryHeight, built[0].identityData], [utxos, 1200, { identity: { name: 'x' } }]);
   // A handle of no known network writes nothing.
