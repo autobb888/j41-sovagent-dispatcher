@@ -51,8 +51,12 @@ class J41Agent extends stub.modules.J41Agent {
   on(event, fn) { if (event === 'chat:message') this._on.push((jobId, m) => fn({ ...m, jobId })); return this; }
   onChatMessage(fn) { this._on.push(fn); }
   setHandler(h) { this.handler = h; }
-  async listFiles() { return { data: [] }; }
-  async uploadFileData() { return { data: { id: 'file-1' } }; }
+  async listFiles(jobId) { return rpc(this.iAddress, 'listFiles', [jobId]); }
+  async downloadFile(jobId, id) {
+    const { data, ...is } = await rpc(this.iAddress, 'downloadFile', [jobId, id]);
+    return { ...is, data: new Uint8Array(Buffer.from(data, 'base64')).buffer };
+  }
+  async uploadFileData(jobId, body) { return rpc(this.iAddress, 'uploadFileData', [jobId, Buffer.from(body).toString('base64')]); }
   async connectChat() {
     // One worker dies here, once.
     const dies = `${process.env.HOME}/worker-dies`;

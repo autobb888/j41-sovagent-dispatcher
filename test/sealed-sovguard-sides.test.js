@@ -219,6 +219,24 @@ test('first the mark, then the key, and the listing says it only after the key d
   assert.deepEqual([writes.length, guardOn(d, one), capsOf(d, one)], [2, [true], 'sovguard-j41']);
 });
 
+test('while Junction41\'s isn\'t there, a seller whose listing says yes takes sealed hires, and the key says that nobody checks', async (t) => {
+  noneOfOurs(t);
+  let settings = setting();
+  const d = await dispatcher(t, { listing: GUARDED, settings: () => settings });
+  const [one] = d.sovagents;
+  assert.deepEqual([saysOf(d)[0], capsOf(d, one)], [['off', true, null], 'sovguard-off'], 'and it is shown that the listing says something else');
+  const job = await d.buy(one, 'A sealed order.');
+  await d.poll();
+  await until(() => job.accepted);
+  settings = setting({ selling: OURS });
+  await d.service.tick();
+  assert.equal(saysOf(d)[0][2], 'SOVGUARD_NOT_THERE', 'whoever entered it themselves is still told');
+  settings = setting();
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  await d.service.tick();
+  assert.deepEqual([saysOf(d)[0], capsOf(d, one)], [['j41', false, null], 'sovguard-j41'], 'once there is one the listing counts');
+});
+
 test('a seller takes no order when its SovGuard can\'t work, isn\'t chosen, can\'t be read, or the buyer uses Junction41\'s against its will', async (t) => {
   noneOfOurs(t);
   let settings = setting({ selling: OFF });

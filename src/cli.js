@@ -6685,14 +6685,14 @@ program
     if (sealedAreOn()) {
       const { setupSays } = require('./sealed-hires/sovguard-command');
       const { says } = require('./sealed-hires/published');
-      const { needThere, readSettings, sellersChoice } = require('./sealed-hires/sovguard-choice');
+      const { countsOn, needThere, readSettings, sellersChoice } = require('./sealed-hires/sovguard-choice');
       const network = IS_MAINNET ? 'verus' : J41_NETWORK;
       const said = sovguardNotesOf(agentId);
       const listing = says(require('./listing-local-state').readPublishedBaseline(agentDir)?.services ?? services); // as it was published just now
       const ask = process.stdin.isTTY && !options.yes ? (question) => askLine(`\n${question}`) : null;
       for (const line of await setupSays({ agentId, network, listing, said, ask })) console.log(`  ${line}`);
       if (doneKind === 'agent' && services.length > 0) {
-        try { sovguard = needThere(sellersChoice(readSettings(), agentId, { last: said.said(), wasEntered: said.wasEntered(), isListed: listing === 'yes' }), network).kind; } catch { /* the lines above and \`sovguard\` say why */ }
+        try { sovguard = needThere(sellersChoice(readSettings(), agentId, { last: said.said(), wasEntered: said.wasEntered(), isListed: countsOn(listing === 'yes', network) }), network).kind; } catch { /* the lines above and \`sovguard\` say why */ }
       }
     }
     console.log(`  ${ordersLines([{ id: agentId, kind: doneKind, sovguard }])[0]}`);

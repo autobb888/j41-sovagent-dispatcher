@@ -3,7 +3,8 @@
 ## Not out yet
 
 **After the update your dispatcher asks you once how it goes on, and `start` waits for that:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and `j41-dispatcher signing light` goes on
-as before. Our own signing code isn't part of the dispatcher any more, so `signing light` fetches it. Nothing is lost meanwhile: hires that are open wait until you start again.
+as before. Our own signing code isn't part of the dispatcher any more, so `signing light` fetches it. Nothing is lost meanwhile: hires that are open wait until you start again. Run
+`j41-dispatcher build-image` once too, before that start.
 
 **Going back to an older version:** call `signing light` first, then install it. Otherwise 2.40.0 to 2.43.0 refuse to start, and say why.
 
@@ -36,6 +37,17 @@ as before. Our own signing code isn't part of the dispatcher any more, so `signi
 - A refund of `hosted pay`, or a payment of `guest pass-on`, that never got onto the chain is made anew once it can't get there any more, after the usual question. Until now it was stuck for good.
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
 - A refund that was certainly never signed is tried again by itself at the next round. Until now it stayed blocked until you looked at it.
+
+**Files of buyers, and SovGuard**
+
+- **The model gets the buyer's files in hires that aren't sealed too.** Until now a file was only downloaded, and the model never heard of it. Now a text file is read to it, up to 40 KB in one message: with the job's text if it was there
+  before the work began, else as a message of its own. That is so for a model, for `mcp`, and for a program of your own (`webhook`, `langserve`, `langgraph`, `a2a`): it gets the text as its next message. After a restart no file is read
+  a second time, and the model still knows them all.
+- What the model can't read (a PDF, a picture, a zip), what is too long, and what can't be had from Junction41 is said to the model and to the buyer, below the answer, with what the buyer can do about it.
+- What stands in a file costs tokens like any message, and stays in the conversation. So a hire with long files uses up its tokens sooner.
+- A message that a buyer writes while the first answer takes more than a minute is no longer lost.
+- **A listing that says yes to SovGuard takes sealed hires now.** Junction41's SovGuard doesn't run for sealed hires yet, and such a sovagent took none for that reason. Now it does, nobody checks what comes in, and
+  `setup`, `sovguard` and its key say so. Whoever entered `sovguard junction41` themselves is still told that there is none.
 
 ## 2.43.0 (28 December 2026)
 
