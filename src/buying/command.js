@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { advertisedIdentity } = require('../listing-kind');
 const { registerIdentity } = require('../register-identity');
+const { LIGHT_HELP } = require('../signer/commands');
 const { untrusted } = require('../untrusted');
 const { giveAuthority, noteAuthority } = require('./authority');
 const { emptyBuyer } = require('./empty');
@@ -17,12 +18,16 @@ const refuse = (code, message) => Object.assign(new Error(message), { code, exit
 const NAME = /^[a-z0-9][a-z0-9-]{1,60}[a-z0-9]$/;
 
 /** Its key and its name: the facts of keys.json once it is registered. */
-async function registered(name, { agentsDir, door, network, sessionOf, say }) {
+async function registered(name, { agentsDir, door, network, sessionOf, say, chooseSigning }, isLight) {
   const id = String(name ?? '').trim().toLowerCase().replace(/@$/, '');
   if (!NAME.test(id)) throw refuse('BUYER_NAME', 'A name has 3 to 62 small letters, digits and hyphens, as shop-one. Nothing was made.');
-  const isThere = fs.existsSync(path.join(agentsDir, id));
-  if (isThere && !isBuyer(door.facts(id))) throw refuse('BUYER_NAME', `You have a sovagent ${id} here already. One that buys needs a VerusID of its own: choose another name. Nothing was changed.`);
-  if (!isThere) {
+  const facts = door.facts(id);
+  const dir = path.join(agentsDir, id);
+  // A run that was cut off before the key was there leaves who signs, and nothing else.
+  const isTaken = facts ? !isBuyer(facts) : fs.existsSync(dir) && fs.readdirSync(dir).some((file) => file !== 'signing.json');
+  if (isTaken) throw refuse('BUYER_NAME', `You have a sovagent ${id} here already. One that buys needs a VerusID of its own: choose another name. Nothing was changed.`);
+  await chooseSigning({ isLight });
+  if (!facts) {
     await door.create(id);
     door.saveFacts(id, { role: BUYER });
   }
@@ -31,7 +36,7 @@ async function registered(name, { agentsDir, door, network, sessionOf, say }) {
   const preview = advertisedIdentity(id, 'general');
   say(`  Registering ${preview}. It costs nothing, and takes some minutes.`);
   try {
-    await registerIdentity({ agent: sessionOf({ key }), name: id, preview, kind: 'general', network, address, save: (patch) => door.saveFacts(id, patch) });
+    await registerIdentity({ takesLight: true, agent: sessionOf({ key }), name: id, preview, kind: 'general', network, address, save: (patch) => door.saveFacts(id, patch) });
   } catch (e) {
     if (e.name !== 'RegistrationTimeoutError' && !/timed out/.test(e.message)) throw e;
     door.saveFacts(id, { pendingName: id, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
@@ -70,10 +75,10 @@ async function ownerFor(id, { owner, d }) {
   return false;
 }
 
-/** @param {object} d - this computer, from cli.js: { agentsDir, door, network, coin, chain, sessionOf(keys), unlock(), ask(question), say(line), runsWith(id), addProgram(name, id) } */
-async function addBuyer(name, { owner }, d) {
+/** @param {object} d - this computer, from cli.js: { agentsDir, door, network, coin, chain, sessionOf(keys), unlock(), ask(question), say(line), runsWith(id), addProgram(name, id), chooseSigning({isLight}) } */
+async function addBuyer(name, { owner, light }, d) {
   await d.unlock();
-  const { id, identity, iAddress } = await registered(name, d);
+  const { id, identity, iAddress } = await registered(name, d, light);
   d.say(`\n  ✓ ${identity} is there to buy. Its pocket money goes to its i-address, in ${d.coin}:\n\n    ${iAddress}\n`);
   d.say('  Send it no more than your programs may spend. It pays from there, and gets its change there. Its other address, the one of its key, only holds the small sum for the chain\'s fees.');
   await ownerFor(id, { owner, d });
@@ -100,6 +105,7 @@ function registerBuyerCommands(program, d) {
   buyer.command('add <name>')
     .description('Make one: a key, a name, an address for pocket money, and a token for a program. It has no profile and sells nothing. Run it again to go on where it stopped, or to name the VerusID that can take it back')
     .option('--owner <VerusID>', 'Your own VerusID, a name or an i-address. It signs with a phone or at a computer, and can then revoke and recover this one')
+    .option('--light', LIGHT_HELP)
     .action(run(addBuyer));
   buyer.command('empty <name>')
     .description('Send all the money that is left on it to the VerusID that can take it back. Where nobody can, it asks for an address. It says how much goes to whom, and asks')

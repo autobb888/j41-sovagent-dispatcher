@@ -43,10 +43,10 @@ function roomFor({ network, hasChain = false, have = 0 }, is) {
   return { missing, warnings };
 }
 
-/** Throws NODE_ROOM with everything that is missing, in one go. */
+/** Throws NODE_ROOM with everything that is missing, in one go. Its `canMakeRoom`: only room is missing, and no other system. */
 function insistOnRoom(what, is) {
   const { missing, warnings } = roomFor(what, is);
-  if (missing.length) throw refuse('NODE_ROOM', `A node doesn't fit here:\n   ${missing.join('\n   ')}\n   Nothing was fetched.`);
+  if (missing.length) throw refuse('NODE_ROOM', `A node doesn't fit here:\n   ${missing.join('\n   ')}\n   Nothing was fetched.`, { canMakeRoom: Boolean(fileOf('v0.0.0', is.system)) && !is.isContainer });
   return warnings;
 }
 

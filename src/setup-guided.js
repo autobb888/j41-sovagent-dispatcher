@@ -122,7 +122,12 @@ const stepOf = (n) => STEPS[n - 1];
 // ---------------------------------------------------------------------------------------------------------------------
 // The default dependencies (production). Tests pass their own.
 
+/** Can whoever signs here sign now: the Verus node, or our own code in a process of its own? */
 async function defaultBrokerProbe() {
+  if (require('./signer/here').doorHere().state().mode === 'full') {
+    const { isUp, line } = await require('./node/parts').here().node.look();
+    return isUp ? { ok: true, detail: 'your Verus node signs' } : { ok: false, isNode: true, detail: line };
+  }
   if (process.env.J41_SIGNING_BROKER === '0') return { ok: false, detail: 'J41_SIGNING_BROKER=0 turns the signing broker off' };
   try {
     require('./sign-channel-host');
@@ -256,6 +261,7 @@ async function checkKeys(d, state) {
       `in Verus Mobile, add this machine's R-address as a primary address of ${ident.name} (update identity), or run j41-dispatcher setup again with the VerusID this machine's key belongs to`, { next: 'j41-dispatcher setup' });
   }
   const probe = await d.brokerProbe();
+  if (probe.isNode) return res(step, 'fail', `your Verus node can't sign now: ${probe.detail}`, 'j41-dispatcher node status', { next: 'j41-dispatcher node status' });
   if (!probe.ok) {
     return res(step, 'fail', `signing broker missing: ${probe.detail}`, 'reinstall the dispatcher (npm install -g @junction41/dispatcher) and unset J41_SIGNING_BROKER=0, then run: j41-dispatcher doctor', { next: 'npm install -g @junction41/dispatcher' });
   }

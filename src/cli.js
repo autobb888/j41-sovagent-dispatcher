@@ -1604,7 +1604,24 @@ program
     };
     require('./hosting/commands').lookAtCommand(command, { agentsDir: AGENTS_DIR, door, stop });
     require('./buying/commands').lookAtCommand(command, { door, stop });
+    return require('./signer/commands').waitBefore(command, { door, stop });
   });
+
+const { LIGHT_HELP } = require('./signer/commands');
+/** Before a key is made: who signs is settled, or the command ends. */
+async function settleSigning({ light, yes }) {
+  try { await require('./signer/commands').chooseHere({ door, isLight: light, isYes: yes }); } catch (e) {
+    console.error(`❌ ${e.message}`);
+    process.exit(1);
+  }
+}
+/** In a command that has `--light`: waits for the Verus node, if that signs here, or ends the command. */
+async function untilNode(need) {
+  try { await require('./signer/commands').nodeFor(need, { door, takesLight: true }); } catch (e) {
+    console.error(`❌ ${e.message}`);
+    process.exit(1);
+  }
+}
 
 // Config command — view/change runtime settings
 program
@@ -1722,17 +1739,19 @@ program
 program
   .command('quickstart')
   .description('Guided first-run setup — pick a listing kind, register, configure')
-  .action(async () => {
+  .option('--light', LIGHT_HELP)
+  .action(async (options) => {
     ensureDirs();
     // B11 — no TTY guard: run headlessly this hung forever with no error and
     // no exit code. This is the command the README recommends first, so it's
     // the single most likely place a newcomer's first invocation hangs.
     requireInteractiveConfirm('quickstart');
-    const { ask, done } = walkthrough('nothing was saved. Run quickstart again.');
 
     console.log('\n╔══════════════════════════════════════════╗');
     console.log('║     J41 Dispatcher — Quick Start         ║');
     console.log('╚══════════════════════════════════════════╝\n');
+    await settleSigning(options);
+    const { ask, done } = walkthrough('nothing was saved. Run quickstart again.');
 
     console.log('What are you listing?\n');
     console.log(`  DeFi is off on ${NATIVE_COIN} — every kind mints as name.agentplatform@.`);
@@ -1873,6 +1892,7 @@ program
     // A sovagent for work takes sealed hires by itself, once it has a listing and the dispatcher runs.
     console.log(`\n${ordersLines([{ id: localId, kind, sovguard: kind === 'agent' && sealedAreOn() ? 'off' : null }])[0]}`);
     console.log('Who can read everything else that you write here: j41-dispatcher privacy');
+    for (const [i, line] of (await require('./signer/commands').meanwhile({ door, needsBox: kind === 'agent' })).entries()) console.log(i ? line : `\n${line}`);
     console.log('\nNext steps:\n');
     console.log(`  1. Set up your listing:`);
     const setupCmd = template
@@ -1921,6 +1941,7 @@ program
   .description('Initialize dispatcher with N agent identities')
   .option('-n, --agents <number>', 'Number of agents to create', '9')
   .option('--soul <file>', 'SOUL.md template to use for all agents')
+  .option('--light', LIGHT_HELP)
   .action(async (options) => {
     const raw = String(options.agents ?? '').trim();
     const count = /^\d+$/.test(raw) ? Number(raw) : NaN;
@@ -1941,7 +1962,8 @@ program
     console.log('╔══════════════════════════════════════════╗');
     console.log('║     J41 Dispatcher Init                  ║');
     console.log('╚══════════════════════════════════════════╝\n');
-    
+    await settleSigning(options);
+
     // Load or generate soul template
     let soulTemplate = '# Generic J41 Agent\n\nA helpful AI assistant.';
     if (options.soul) {
@@ -1956,7 +1978,7 @@ program
       const agentId = `agent-${i}`;
       const agentDir = path.join(AGENTS_DIR, agentId);
       
-      if (fs.existsSync(agentDir)) {
+      if (fs.existsSync(path.join(agentDir, 'keys.json'))) {
         console.log(`  ${agentId}: already exists ✓`);
         continue;
       }
@@ -1964,11 +1986,9 @@ program
       console.log(`  ${agentId}: generating keys...`);
       const keys = await door.create(agentId);
       
-      // Write SOUL template
-      fs.writeFileSync(
-        path.join(agentDir, 'SOUL.md'),
-        soulTemplate.replace(/AGENT_NAME/g, agentId)
-      );
+      // Write SOUL template, unless one is there from a run that was cut off
+      const soulPath = path.join(agentDir, 'SOUL.md');
+      if (!fs.existsSync(soulPath)) fs.writeFileSync(soulPath, soulTemplate.replace(/AGENT_NAME/g, agentId));
       
       console.log(`  ${agentId}: created (${keys.address})`);
     }
@@ -2148,6 +2168,7 @@ program
       const afterProfile = planOnboardingAfterProfile({ mintOk: true, profile: profileAttempt });
       if (options.finalize && afterProfile.runFinalize) {
         const { finalizeOnboarding } = require('@junction41/sovagent-sdk/dist/index.js');
+        await untilNode('money');
         const finalizeStatePath = path.join(AGENTS_DIR, agentId, FINALIZE_STATE_FILENAME);
         console.log(`\n→ Finalizing onboarding (${options.interactive ? 'interactive' : 'headless'})...`);
         try {
@@ -6397,6 +6418,7 @@ program
   .option('--trust-level <level>', 'Trust level (basic|verified|audited)')
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .option('--soul <file>', 'SOUL.md file to use')
+  .option('--light', LIGHT_HELP)
   .option('-i, --interactive', 'Interactive mode — walk through all fields')
   .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json, and put back ones removed on chain elsewhere (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
@@ -6422,6 +6444,7 @@ program
       options._templateSoulPath = path.join(tplDir, 'SOUL.md');
     }
 
+    await settleSigning(options);
     sayWhoReads('setup');
     // Interactive mode: prompt for all fields before proceeding
     if (options.interactive) {
@@ -6501,7 +6524,7 @@ program
       try {
         console.log(`  → Registering ${setupPreview} (kind=${kind}, this may take several minutes)...`);
         const regResult = await registerIdentity({
-          agent, name: identityName, preview: setupPreview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch),
+          agent, name: identityName, preview: setupPreview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch), takesLight: true,
         });
         console.log(regResult.isTakenOver
           ? `  ✓ ${regResult.identity} was registered already, and it is yours (${regResult.iAddress})`
@@ -6520,6 +6543,7 @@ program
 
     // ── Step 3: Register platform profile ──
     console.log('\nStep 3/4: Register platform profile');
+    await untilNode('texts');
     const profileAgent = sessionOf(keys);
 
     let profileData;
@@ -6586,6 +6610,7 @@ program
 
     // ── Step 4: Finalize (VDXF on-chain + service registration) ──
     console.log('\nStep 4/4: Finalize (VDXF on-chain + service registration)');
+    await untilNode('money');
     const profile = profileData;
 
     // Remove stale finalize state so it runs fresh
@@ -24427,6 +24452,7 @@ require('./skills/command').registerSkillCommands(program, {
   require('./buying/command').registerBuyerCommands(program, () => ({
     ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, agentsDir: AGENTS_DIR, coin: NATIVE_COIN, sessionOf, unlock: ensureKeystoreUnlockedIfEncrypted, runsWith: (id) => require('./lock-leftovers').dispatcherRunsWith(DISPATCHER_DIR, id),
     addProgram: (name, id) => require('./harness-registry').runHarnessCommand('add', [name], { as: id }),
+    chooseSigning(o) { return require('./signer/commands').chooseHere({ door, ...o }); },
   }));
   require('./hosting/owner-command').registerHostedCommands(program, hosting);
 }

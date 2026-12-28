@@ -251,4 +251,4 @@ async function holdFile(lockPath, { timeoutMs, staleMs }) {
   });
 }
 
-module.exports = { holdFile, acquireFileLock, acquireFileLockSync, releaseFileLock, withFileLockSync, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS };
+module.exports = { holdFile, isLeftover, acquireFileLock, acquireFileLockSync, releaseFileLock, withFileLockSync, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS };

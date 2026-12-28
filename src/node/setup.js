@@ -5,6 +5,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { noteSetup } = require('./background');
 const { createNode } = require('./index');
 const { chainHave, getChain, getParams, getRelease } = require('./get');
 const refuse = require('./refuse');
@@ -62,7 +63,7 @@ async function untilReady(node, { ms, say, everyMs = 5000, isEnough = (s) => s.i
  * @param {object} d - {root, network, say, onProgress, signal, askVerus, askChain, junction41}, and for tests {from, signers, params, here, kind, node}
  * @param {object} o - {file, sha256}: a release given by hand. {isNewChain}: the chain anew, with the wallet kept
  */
-async function setUp(d, { file = null, sha256 = null, isNewChain = false } = {}) {
+async function allOf(d, { file = null, sha256 = null, isNewChain = false } = {}) {
   const { root, network, say, onProgress, signal } = d;
   const signers = { release: RELEASES, chain: TESTNET_BOOTSTRAP, ...d.signers };
   files.makeFolder(root);
@@ -100,5 +101,8 @@ async function setUp(d, { file = null, sha256 = null, isNewChain = false } = {})
   // On mainnet the chain comes from the network now, for hours. Nobody waits for that at a terminal.
   return untilReady(node, { ms: 60 * 60_000, say, everyMs: d.everyMs, isEnough: network === 'verus' ? (s) => s.isUp : undefined });
 }
+
+/** As allOf, and other commands see how far it is. */
+const setUp = (d, o) => noteSetup(d, (noted) => allOf(noted, o));
 
 module.exports = { costs, setUp, stayOn, untilReady };

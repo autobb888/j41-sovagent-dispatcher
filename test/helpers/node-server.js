@@ -2,7 +2,7 @@
 /** A small file server for the tests of src/node: ranges with an ETag, and faults on demand. */
 const http = require('node:http');
 
-/** `files`: {'/path': {bytes, etag?, status?, location?, breakAt?, slowMs?}}. `asked`: every request, as [method, path, range]. */
+/** `files`: {'/path': {bytes, etag?, status?, location?, breakAt?, slowMs?, until?}}. `until`: a promise, and before it only half of the bytes come. `asked`: every request, as [method, path, range]. */
 async function serve(files) {
   const asked = [];
   const server = http.createServer(async (req, res) => {
@@ -22,6 +22,11 @@ async function serve(files) {
       f.breaks -= 1;
       res.write(part.subarray(0, 10));
       return setTimeout(() => res.destroy(), 10);
+    }
+    if (f.until && req.method === 'GET') {
+      res.write(part.subarray(0, part.length >> 1));
+      await f.until;
+      return res.end(part.subarray(part.length >> 1));
     }
     return res.end(part);
   });
