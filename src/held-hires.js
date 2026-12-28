@@ -14,7 +14,7 @@ const { untrusted } = require('./untrusted.js');
 const { isPaymentHold, wordsOf } = require('./work-payment-check');
 const { strandedKey, hireLegId } = require('./stranded-refunds.js');
 const { isSealedSale } = require('./job-payment.js');
-const { NOT_REDONE, adviceFor } = require('./send-back');
+const { NOT_REDONE, adviceFor, isClosedWith } = require('./send-back');
 const { refundKeyState, readRefundLedger: readDefaultRefundLedger, PENDING_REFUNDS_PATH, REFUNDED_JOBS_PATH } = require('./refund-ledger.js');
 
 /** Gate results a fresh read of the listing could change. NO_LISTING and BAD_AMOUNT cannot. */
@@ -224,8 +224,9 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     part: (gate && gate.part) || null, // only what was paid on top of the hire is held: a rework, or extra time
     until: gate?.until ? new Date(gate.until).toISOString() : null, // it is declined then, if the owner says nothing (not-invited.js)
     choice: gate?.choice ?? null,
-    sentBack: gate?.sentBack ?? null, // the hash of the work that its buyer sent back (send-back.js)
-    isClosed: false,
+    sentBack: gate?.sentBack ?? null, // the work that its buyer sent back, and the round that this is (send-back.js)
+    round: gate?.round ?? null,
+    isClosed: gate?.isClosed === true,
     isRefused: gate?.isRefused === true, // Junction41 said no to the yes: it is over once that is taken, and not as another check is passed
   });
 
@@ -424,7 +425,7 @@ function settleHeldAgainstJob(state, entry, job, { now = Date.now(), log = conso
   }
   if (entry.code === NOT_REDONE) {
     // Junction41's clock may close the hire as delivered: the work that lies there is still the one that came back.
-    entry.isClosed = status === 'delivered' && job.delivery?.hash === entry.sentBack;
+    entry.isClosed = isClosedWith(job, entry.sentBack);
     if (entry.isClosed || status === 'in_progress' || status === 'paused') return 'kept';
     clearHeldHire(state, entry.jobId);
     return 'cleared';
@@ -525,6 +526,12 @@ async function reconcileHeldHires({ state, agentId, listed, getJob, now = Date.n
   return { checked };
 }
 
+/** The seller leaves work undone that its buyer sent back: it is off the list, and no worker begins until another delivery comes back. */
+function leaveSentBack(state, { jobId, round }) {
+  (state._reconcileAttempts ??= new Map()).set(jobId, { status: round, times: 0, isLeft: true });
+  clearHeldHire(state, jobId);
+}
+
 /**
  * Operator dismissal (after refunding a cancelled paid hire by hand).
  *
@@ -557,7 +564,7 @@ function dismissHeldHire(state, jobId, refundLedger) {
           `The entry clears by itself when J41 drops or settles the leg. If the buyer was already refunded by hand, record it with: j41-dispatcher refunds report ${key} <txid>.` };
     }
   }
-  clearHeldHire(state, jobId);
+  if (entry.code === NOT_REDONE) leaveSentBack(state, entry); else clearHeldHire(state, jobId);
   const out = { dismissed: true, jobId, code: entry.code, paid: entry.paid === true, agentId: entry.agentId };
   if (refundLedger && entry.stage === 'refund') {
     // Dismissed because the refund already went out through the queue. Say so, so the
@@ -600,6 +607,7 @@ function listHeldHires(state, now = Date.now()) {
     ...(e.part && { part: e.part }),
     ...(e.until && { until: e.until }),
     ...(e.isClosed && { isClosed: true }),
+    ...(e.isRefused && { isRefused: true }),
     heldSince: new Date(e.heldSince).toISOString(),
     heldForMs: Math.max(0, now - e.heldSince),
   }));
@@ -616,6 +624,7 @@ module.exports = {
   reconcileHeldHires,
   settleHeldAgainstJob,
   dismissHeldHire,
+  leaveSentBack,
   heldDismissLines,
   UNSEEN_POLLS_BEFORE_LOOKUP,
   HELD_MAX,

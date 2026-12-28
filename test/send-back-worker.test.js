@@ -183,3 +183,38 @@ test('over its budget: nothing is handed in, and the seller is told at once', as
   assert.deepEqual([w.starts(d), w.deliveries()], [1, 0]);
   assert.match((await attention(s)).text, /used up the part of the price/);
 });
+
+test('the clock closes the hire while the work is done again: the new work isn\'t handed in, and the seller reads what they can do', async (t) => {
+  const w = await world(t);
+  const { s } = w;
+  const job = cameBack(s, 'it does not rhyme');
+  s.st.modelHold = 'it does not rhyme';
+  const d = await s.start();
+  await until('the model to be asked', () => w.asked('it does not rhyme').length === 1, 45000);
+  Object.assign(job, { status: 'delivered', delivery: { ...job.delivery, message: 'Session time expired — auto-delivered' } });
+  s.st.modelHold = null;
+  await until('the seller to be told', () => /isn't done again: /.test(d.out), 60000).catch((e) => { throw new Error(`${e.message}\n${d.out.slice(-4000)}`); });
+  await until('the worker to leave', () => s.workers().length === 0, 30000);
+  assert.equal(w.deliveries(), 0);
+  assert.doesNotMatch(d.out, /auto-delivered|handed in again/);
+  const { text, do: what } = await attention(s);
+  assert.match(text, /isn't done again: the new work came too late\. /);
+  assert.match(what, /held-refund/);
+});
+
+test('done again for nothing: at 80 % of its budget the buyer isn\'t asked for money, and what the model has is handed in', async (t) => {
+  const w = await world(t);
+  const { s } = w;
+  const job = cameBack(s, 'it does not rhyme');
+  let tokens = 0;
+  s.st.modelSays = (asked) => (/does not rhyme|too short/.test(asked) ? { content: `Redone, ${asked.length} letters asked`, tokens } : null);
+  const d = await s.start();
+  await w.delivered(1, d);
+  const [, budget] = /Token budget for rework: (\d+) tokens/.exec(d.out) ?? [];
+  assert.ok(Number(budget) > 0, d.out.slice(-3000));
+  tokens = Math.ceil(budget * 0.45); // twice as many are counted
+  w.sendBack(job, 'too short');
+  await w.delivered(2, d);
+  assert.match(d.out, /Rework token budget at 90% .* it is finished with what there is/);
+  assert.deepEqual(s.calls('requestExtension', A), []);
+});

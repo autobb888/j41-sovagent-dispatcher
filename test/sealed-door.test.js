@@ -303,14 +303,14 @@ test('a second round: the reason goes to the model with its remark, and a worker
   assert.deepEqual(w.heard, []); // it isn't a message to answer
   first.stop();
   w.round = 2;
-  w.start({ round: 2, by: 'rejected' });
+  w.start({ round: 2, by: 'rework', reworkCost: 0.5 });
   const second = w.open();
   await w.way.give({ key: 'again-2', step: { what: 'again', round: 2 } });
-  assert.deepEqual(second.messages(), [{ type: 'dispute.rework_accepted', data: {} }]);
+  assert.deepEqual(second.messages(), [{ type: 'dispute.rework_accepted', data: { reworkCost: 0.5 } }]);
   assert.match((await second.client.getDispute()).reason, /^\(A remark.*harmless.*\)\nThe second line is wrong\.$/);
   assert.equal((await second.client.getJob()).status, 'rework');
   second.stop();
-  assert.deepEqual(w.open().messages(), [{ type: 'dispute.rework_accepted', data: {} }]); // killed before it delivered: once more
+  assert.deepEqual(w.open().messages(), [{ type: 'dispute.rework_accepted', data: { reworkCost: 0.5 } }]); // killed before it delivered: once more
 });
 
 test('a worker that was left over from before leaves when another has the hire', async (t) => {

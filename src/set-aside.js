@@ -19,6 +19,7 @@ const rq = require('./reactivation-queue.js');
 const paySig = require('./payment-signal.js');
 const { platformMs } = require('./answer-journal.js');
 const { payeeOf } = require('./hire-or-refund.js');
+const { isSentBack, workOf } = require('./send-back');
 
 const WORKER_FINISH_MS = 20000;   // how long a worker may take for the answer it is writing
 const WORKER_LEAVE_MS = 25000;    // then: its line to the buyer, the canary, the exit
@@ -57,7 +58,7 @@ function parkLiveHires(state, { persist, mark = () => {}, clearJobTimeout = () =
     const setAsideAt = earlier > 0 && now - (a.startedAt || 0) < KEEP_FIRST_STOP_MS ? Math.min(earlier, now) : now;
     const entry = {
       job, agentId: a.agentId, pausedAt: now, pauseTtlMin: a.pauseTtlMin || 60,
-      readyToRespawn: true, setAside: true, setAsideAt, startedAt: a.startedAt || now, payee: payeeOf(a),
+      readyToRespawn: true, setAside: true, setAsideAt, startedAt: a.startedAt || now, payee: payeeOf(a), ...(a.sentBack && { sentBack: a.sentBack.work }),
     };
     rq.removeJob(state.reactivationQueue, jobId);
     state.reactivationQueue.push(entry);
@@ -283,6 +284,7 @@ async function resumeSetAside(state, deps) {
         if (!refunded(e, 'it was cut off while it was being set up')) out.waiting.push(jobId);
       } else if (verdict === 'start') {
         e.job = { ...job, setAsideAt: e.setAsideAt };
+        if (isSentBack(job)) e.sentBack = workOf(job);
         e.readyToRespawn = true;
         state._setAsideConfirmed.set(jobId, now());
         out.start.push(jobId);
@@ -303,7 +305,7 @@ async function resumeSetAside(state, deps) {
         log.log(verdict === 'over'
           ? `[Set aside] ${id8(jobId)}: already ${job.status} on Junction41 — nothing to continue`
           : `[Set aside] ${id8(jobId)}: ${job.status} on Junction41 — the ${job.status === 'rework' ? 'rework' : 'dispute'} poll takes it from here`);
-        await letGo(jobId, agentInfo, job);
+        await letGo(jobId, agentInfo, job, e);
       }
     }
   } finally {

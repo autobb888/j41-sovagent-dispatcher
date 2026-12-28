@@ -43,7 +43,7 @@ const {
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, isPaidDue, budgetMessage } = require('./extension-grant.js');
 const { clearStranger, HIRE_DECLINE_REASONS, holdStranger, isOwedBack, NOT_INVITED, OWED, sayNo } = require('./not-invited.js');
-const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
+const { recheckGateWithListing, noteHeldHire, clearHeldHire, leaveSentBack, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
@@ -12542,7 +12542,12 @@ async function respawnReadyResumes(state, deps = {}) {
       continue;
     }
     try {
-      const started = await startJobFn(state, entry.job, findAgent(entry.agentId));
+      const job = entry.sentBack && !entry.setAside ? await stillSentBack(state, entry) : entry.job; // a set-aside one was just asked about
+      if (!job) {
+        persistReactivationQueue(state.reactivationQueue);
+        continue;
+      }
+      const started = await startJobFn(state, job, findAgent(entry.agentId));
       if (started?.skipped && !state.active.has(entry.job.id)) { // it is held, and says so itself. The others don't wait for it
         rq.enqueue(state.reactivationQueue, entry);
         persistReactivationQueue(state.reactivationQueue);
@@ -12566,6 +12571,7 @@ async function respawnReadyResumes(state, deps = {}) {
       rq.enqueue(state.reactivationQueue, entry); // leave ready for the next pass
       persistReactivationQueue(state.reactivationQueue);
       if (setAsideFailed(entry)) continue;
+      if (entry.sentBack) { failed.add(entry.job.id); continue; } // the others don't wait for it
       break; // avoid a tight failure loop
     } finally {
       state._respawning.delete(entry.job.id);
@@ -12578,43 +12584,48 @@ async function respawnReadyResumes(state, deps = {}) {
 
 // ── One paid hire: a worker goes on with it, or it is refunded (hire-or-refund.js) ──
 
+const unsureOfRefund = (why) => ({ ok: false, definite: false, why });
+const readStrictly = (file, empty) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : empty);
+
+/** Did the money of this hire go back already, or may it have? Null, or why, as claimHireForWorker says it. */
+function refundGone(jobId) {
+  let paid;
+  try {
+    paid = readStrictly(REFUNDED_JOBS_PATH, []);
+    if (!Array.isArray(paid)) throw new Error('not a list');
+  } catch (e) { return unsureOfRefund(`refunded-jobs.json cannot be read (${e.message})`); }
+  if (paid.includes(jobId)) return { ok: false, definite: true, why: 'it was refunded' };
+  if (refundLockKeyOk(jobId) && readRefundInflight(jobId)) return { ok: false, definite: true, why: 'a refund of it is being sent, or may have been' };
+  let reported;
+  try { reported = loadDisputeReports(DISPUTE_REPORTS_PATH)[jobId]; } catch (e) { return unsureOfRefund(e.message); }
+  return reported ? { ok: false, definite: true, why: `a refund of it (${reported.txid}) was reported as paid` } : null;
+}
+
 /**
  * May this hire have a new worker? In the same locked update a refund that a crash filed and nobody
  * has approved is taken out of the queue, so no kill leaves both. { ok: true } or
  * { ok: false, definite, why }; not definite: the books could not be read, ask again later.
  */
 function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
-  const unsure = (why) => ({ ok: false, definite: false, why });
-  const strict = (file, empty) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : empty);
   const judge = (map) => {
     const entry = map[jobId];
     const v = hireOrRefund.judgeEntry(entry);
     if (!v.ok) return { ...v, definite: true };
     if (entry && (entry.disputeId || isStrandedEntry(entry))) return v; // a dispute's worker answers the dispute
-    let paid;
-    try {
-      paid = strict(REFUNDED_JOBS_PATH, []);
-      if (!Array.isArray(paid)) throw new Error('not a list');
-    } catch (e) { return unsure(`refunded-jobs.json cannot be read (${e.message})`); }
-    if (paid.includes(jobId)) return { ok: false, definite: true, why: 'it was refunded' };
-    if (refundLockKeyOk(jobId) && readRefundInflight(jobId)) return { ok: false, definite: true, why: 'a refund of it is being sent, or may have been' };
-    let reported;
-    try { reported = loadDisputeReports(DISPUTE_REPORTS_PATH)[jobId]; } catch (e) { return unsure(e.message); }
-    if (reported) return { ok: false, definite: true, why: `a refund of it (${reported.txid}) was reported as paid` };
-    return v;
+    return refundGone(jobId) ?? v;
   };
   let map;
   try {
-    map = strict(ledgerPath, {});
+    map = readStrictly(ledgerPath, {});
     if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('not an object');
-  } catch (e) { return unsure(`pending-refunds.json cannot be read (${e.message})`); }
+  } catch (e) { return unsureOfRefund(`pending-refunds.json cannot be read (${e.message})`); }
   let out = judge(map);
   if (!out.ok || !out.withdraw) return out;
   const written = updatePendingRefunds((m) => {
     out = judge(m); // again, on the fresh read: an approval may have come in between
     if (out.ok && out.withdraw) delete m[jobId];
   }, ledgerPath);
-  if (out.ok && !written) return unsure('pending-refunds.json cannot be written');
+  if (out.ok && !written) return unsureOfRefund('pending-refunds.json cannot be written');
   if (out.ok && out.withdraw) console.log(`[Refund or hire] ${String(jobId).substring(0, 8)} goes on: the refund that waited for your approval is withdrawn`);
   return out;
 }
@@ -12622,12 +12633,12 @@ function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
 /** What holds for one hire (hire-terms.js): the share that comes back after a breakdown, and what its worker is told. `job`: as Junction41 shows it, where it does. */
 const termsFor = (state, agentId, jobId, job = null) => termsOfHire({ dir: DISPATCHER_DIR, jobId, job, policy: state.disputePolicy?.get(agentId) || null, markup: state.agentMarkup?.get(agentId) });
 
-/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. `refundPercent`: where the hire never began, or its share is known already. */
-function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {}, key = job && job.id } = {}) {
+/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. `refundPercent`: where the hire never began, or its share is known already. `isSellersWord`: giveBack. */
+function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {}, key = job && job.id, isSellersWord = false } = {}) {
   const jobId = job && job.id;
   if (!jobId) return false;
-  if (isSale({ id: agentId }, job)) return true; // an order of data goes on from its own file, and its refund is that of its job
-  if (loadRefundedJobs().has(key)) return true;
+  if (isSale({ id: agentId }, job)) return !isSellersWord; // an order of data goes on from its own file, and its refund is that of its job
+  if (loadRefundedJobs().has(key)) return !isSellersWord;
   const refundPercent = asked ?? termsFor(state, agentId, jobId, job).refundPercent;
   if (refundPercent === 0) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its terms give nothing back, so no refund is filed`);
@@ -12637,7 +12648,8 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
   if (!record) return false;
   Object.assign(record, more);
   let added = false;
-  if (!updatePendingRefunds((m) => { if (!m[key]) { m[key] = record; added = true; } })) return false;
+  const mayFile = (entry) => !entry || (isSellersWord && hireOrRefund.isReopened(entry));
+  if (!updatePendingRefunds((m) => { if (mayFile(m[key])) { m[key] = record; added = true; } })) return false;
   if (added && record.status === 'owner_pays') console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. ${record.ownerName} was paid for it, and gives back what is owed`);
   else if (added) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its refund waits for you: j41-dispatcher refunds list`);
@@ -12645,7 +12657,19 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
       jobId, agentId, amount: record.refundAmount, buyerAddress: record.buyerAddress, reason: record.reason,
     });
   }
-  return true;
+  return added || !isSellersWord;
+}
+
+/** The seller's own word that the whole price of a held hire goes back. That alone files a refund again that they rejected, and then no worker begins. Null, or why nothing is filed. */
+function giveBack(state, hire, why, { more, key = hire.job.id } = {}) {
+  const none = (is) => `${is}. Nothing was changed.`;
+  const { id: jobId } = hire.job;
+  const gone = refundGone(key);
+  if (gone) return none(`No refund of ${jobId} is filed: ${gone.why}`);
+  if (fileHireForRefund(state, hire, why, { abandoned: true, refundPercent: 100, more, key, isSellersWord: true })) return null;
+  const there = loadPendingRefunds()[key];
+  if (there) return none(`No refund of ${jobId} is filed: ${there.refundTxid || isSettledOnJ41(there) ? 'it was refunded' : `one is on file already (${there.status}): j41-dispatcher refunds list`}`);
+  return none(`The refund of ${jobId} couldn't be written down`);
 }
 
 // ── A stop sets live hires aside; the next start continues them (set-aside.js) ──
@@ -12750,7 +12774,8 @@ function continueSetAsideHires(state) {
     getJob: async (agentInfo, jobId) => (await getAgentSession(state, agentInfo)).client.getJob(jobId),
     stopOldWorker: stopOldSetAsideWorker,
     // Over on Junction41, or another path's: what a finished job's stop cleans up.
-    letGo: async (jobId, agentInfo) => {
+    letGo: async (jobId, agentInfo, job, { sentBack }) => {
+      if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.stopped, { isClosed: true });
       try { await releaseTrackedCanary(state, { agentInfo, agentId: agentInfo.id }, jobId); } catch { /* logged there */ }
       archiveJobLog(JOBS_DIR, jobId, { exitCode: 0, killed: false });
       if (isValidJobId(jobId) && !cfg.runtime.keep_containers) {
@@ -12825,7 +12850,7 @@ async function queueDisputedJobForRespawn(state, jobId, opts = {}) {
 
   rq.enqueue(state.reactivationQueue, {
     job, agentId: match.id, pausedAt: Date.now(),
-    pauseTtlMin: DISPUTE_RESPAWN_TTL_MIN, readyToRespawn: true, ...(opts.isSentBack ? { sentBack: true } : { dispute: true }),
+    pauseTtlMin: DISPUTE_RESPAWN_TTL_MIN, readyToRespawn: true, ...(opts.isSentBack ? { sentBack: sendBack.workOf(job) } : { dispute: true }),
   });
   persist(state.reactivationQueue);
   console.log(`[${opts.isSentBack ? 'Sent back' : 'Dispute'}] job ${jobId.substring(0, 8)} torn-down → queued + respawning for ${match.id}`);
@@ -13348,6 +13373,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       const status = sendBack.statusKey(job);
       const isBack = status !== job.status;
       const before = attempts.get(job.id);
+      if (before?.isLeft && before.status === status) continue; // the seller took it off their list
       const priorAttempts = before?.status === status ? before.times : 0;
       if (before && !priorAttempts) attempts.delete(job.id); // it moved on, also with a worker of its own: work that is promised a second time gets its workers too
       if (state.active.has(job.id)) continue;      // a live worker already owns it
@@ -13394,7 +13420,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       }
       const start = () => {
         console.log(`[DisputeReconcile] job ${job.id.substring(0, 8)} is ${job.status} with no worker (${verdict.why}) — respawning for ${agentInfo.id}`);
-        attempts.set(job.id, { status, times: priorAttempts + 1, ...(isBack && { why: before?.why }) });
+        attempts.set(job.id, { status, times: priorAttempts + 1, ...(isBack && { why: before?.why, work: sendBack.workOf(job) }) });
         return queueFn(state, job.id, { agentId: agentInfo.id, reason: job.dispute?.reason, ...(isBack && { isSentBack: true }) });
       };
       try {
@@ -13430,7 +13456,39 @@ const isSentBackHere = (state, agentInfo, job) => sendBack.isSentBack(job) && !s
   && !isGpuRentalJob(job, servicesForAgent(state, agentInfo, loadAgentConfig));
 
 /** It stands in `attention` until it is done again, the buyer complains or the hire is over (settleHeldAgainstJob). */
-const holdSentBack = (state, agentInfo, job, why) => noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code: sendBack.NOT_REDONE, message: why, sentBack: job.delivery?.hash }, job, paid: true, stage: 'start' });
+const holdSentBack = (state, agentInfo, job, why, { isClosed = false } = {}) => noteHeldHire(state, {
+  jobId: job.id, agentId: agentInfo.id, gate: { code: sendBack.NOT_REDONE, message: why, sentBack: sendBack.workOf(job), round: sendBack.statusKey(job), isClosed }, job, paid: Number(job.amount) > 0, stage: 'start',
+});
+
+/** A round has come to its place: the hire as it is by now, or null if its buyer doesn't wait for it any more. */
+async function stillSentBack(state, { job: { id }, agentId, sentBack }) {
+  const agentInfo = state.agents.find((a) => a.id === agentId);
+  const job = await (await getAgentSession(state, agentInfo)).client.getJob(id);
+  if (sendBack.isSentBack(job)) return job;
+  if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.inQueue, { isClosed: true });
+  console.log(`[Sent back] ${id.substring(0, 8)} is ${untrusted(job.status, 40)} by now: no worker is started for it`);
+  return null;
+}
+
+/** Junction41's clock closed the hire of a round that no worker has now. Nobody would hear of it, so the seller reads it in `attention`. */
+function noteClosedRound(state, agentInfo, job) {
+  if (job.status !== 'delivered' || state.active.has(job.id) || state.heldHires?.has(job.id)) return;
+  const waits = state.reactivationQueue.find((e) => e.sentBack && !e.setAside && e.job.id === job.id);
+  const tried = state._reconcileAttempts?.get(job.id);
+  if (!sendBack.isClosedWith(job, waits ? waits.sentBack : tried?.work)) return;
+  if (waits) {
+    rq.removeJob(state.reactivationQueue, job.id);
+    persistReactivationQueue(state.reactivationQueue);
+  }
+  state._reconcileAttempts?.delete(job.id);
+  holdSentBack(state, agentInfo, job, waits ? sendBack.LOST.inQueue : tried.why ?? sendBack.LOST.atWork, { isClosed: true });
+}
+
+/** This worker does that round again: the status under which it was told, and the work that came back. */
+function worksOnRound(state, active, job) {
+  active.sentBack = { status: sendBack.statusKey(job), work: sendBack.workOf(job) };
+  state._lastSentStatus.set(job.id, active.sentBack.status);
+}
 
 /** A worker for work that was sent back. The webhook and the poll may both come with it: the first one counts. While the model is away none is started, and that costs none of the three. */
 async function startSentBack(state, agentInfo, job, start) {
@@ -13448,37 +13506,41 @@ async function startSentBack(state, agentInfo, job, start) {
   } finally { taking.delete(job.id); }
 }
 
-/** Tells the worker that still waits with this hire. It hears of each delivery that comes back once. */
-function tellSentBack(state, active, job, reason) {
-  const status = sendBack.statusKey(job);
-  if (state._lastSentStatus.get(job.id) === status || !sendToJobAgent(active, { type: 'job.delivery_rejected', data: { jobId: job.id, reason } })) return;
-  active.sentBack = status;
-  state._lastSentStatus.set(job.id, status);
+/** Tells the worker that still waits with this hire. It hears of each delivery that comes back once, and reads in the chat what the buyer said of it. */
+function tellSentBack(state, active, job) {
+  if (state._lastSentStatus.get(job.id) === sendBack.statusKey(job)) return;
+  if (sendToJobAgent(active, { type: 'job.delivery_rejected', data: { jobId: job.id } })) worksOnRound(state, active, job);
 }
 
 /** The webhook says that a buyer sent work back. What can't be done about it now, the next poll does. */
-async function heardSentBack(state, agentInfo, jobId, reason) {
+async function heardSentBack(state, agentInfo, jobId) {
   if (state.shuttingDown) return;
   try {
     const job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
     if (!isSentBackHere(state, agentInfo, job)) return;
     const active = state.active.get(jobId);
-    if (active) tellSentBack(state, active, job, reason);
+    if (active) tellSentBack(state, active, job);
     else await reconcileOrphanedDisputes(state, { only: agentInfo, sentBack: new Map([[agentInfo.id, [job]]]) });
   } catch (e) {
     console.warn(`[Webhook] ${jobId}: the work that was sent back couldn't be looked at (${untrusted(e.message, 160)}). The next poll does that.`);
   }
 }
 
-/** Its worker left without having done it again. Then there is no retry of its own and no refund: the next look at the hires starts another one, or tells the seller. */
+/** Its worker left without having done it again in time. Then there is no retry of its own and no refund: the next look at the hires starts another one, or tells the seller. */
 function leftSentBack(state, jobId, active, code) {
+  if (!active.sentBack) return false;
+  const { status, work } = active.sentBack;
   const told = state._lastSentStatus.get(jobId);
-  if (!active.sentBack || (told && told !== active.sentBack)) return false;
-  const { why, isFinal } = sendBack.whyLeft(code);
+  if (told && told !== status) return false;
+  const { why, isFinal, isClosed } = sendBack.whyLeft(code);
+  if (isClosed) {
+    holdSentBack(state, active.agentInfo, { ...active.job, id: jobId, signatures: null, delivery: { hash: work } }, why, { isClosed });
+    return true;
+  }
   const attempts = (state._reconcileAttempts ??= new Map());
   const before = attempts.get(jobId);
-  const times = before?.status === active.sentBack ? before.times : 0;
-  attempts.set(jobId, { status: active.sentBack, times: isFinal ? MAX_RECONCILE_ATTEMPTS_PER_JOB : times, why, isFinal });
+  const times = before?.status === status ? before.times : 0;
+  attempts.set(jobId, { status, work, times: isFinal ? MAX_RECONCILE_ATTEMPTS_PER_JOB : times, why, isFinal });
   if (code === sendBack.LEFT.modelAway) state.llmHealth?.delete(active.agentInfo?.id); // it is asked before the next start
   console.error(`[Sent back] ${jobId.substring(0, 8)}: the work isn't done again yet: ${why}`);
   return true;
@@ -14745,7 +14807,7 @@ const {
   strandedKey, isStrandedEntry, orderOfLeg, isUnmatched, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
   settleStrandedReport, clearRefusedStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, isHireLegId, hireEndOf, strandedRefundChatText,
-  contractOfLegId, SETTLED_ON_J41,
+  contractOfLegId, SETTLED_ON_J41, isSettledOnJ41,
 } = require('./stranded-refunds.js');
 const {
   loadDisputeReports, queueDisputeReport, settleDisputeReport, clearRefusedDisputeReport, submitDisputeRefund,
@@ -17018,13 +17080,19 @@ function orderedBy(job) {
 }
 
 /** The owner's word for work that was sent back and isn't done again: three more workers, or the money back. */
-async function settleSentBack(state, { jobId, agentId, isClosed }, way) {
+async function settleSentBack(state, held, way) {
+  const { jobId, agentId } = held;
   if (way === 'start') {
-    if (isClosed) return { error: `The time of this hire is over, so nothing can be handed in any more. To give the money back: j41-dispatcher ctl held-refund --job ${jobId}` };
+    if (held.isClosed) return { error: sendBack.adviceFor(held).over };
   } else {
     const agentInfo = state.agents.find((a) => a.id === agentId);
     const job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
-    if (!fileHireForRefund(state, { job, agentId }, 'its buyer sent the work back, and it wasn\'t done again', { abandoned: true, refundPercent: 100 })) return { error: `The refund of ${jobId} couldn't be written down. Nothing was changed.` };
+    if (!(Number(job.amount) > 0)) {
+      leaveSentBack(state, held);
+      return { ok: true, jobId, way, isSentBack: true, isFree: true };
+    }
+    const error = giveBack(state, { job, agentId }, 'its buyer sent the work back, and it wasn\'t done again');
+    if (error) return { error };
   }
   state._reconcileAttempts?.delete(jobId);
   clearHeldHire(state, jobId);
@@ -17053,12 +17121,12 @@ async function settleHeldPayment(state, jobId, way) {
     paid = { amount: price, currency: job.currency, who: buyer, to: job.buyerPayAddress || job.buyer?.payAddress || buyer };
   }
   const { part } = held;
-  const isFiled = fileHireForRefund(state, {
+  const error = giveBack(state, {
     job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(part ? part.price : paid.amount), buyerPayAddress: paid.to ?? (part && paid.who), buyerVerusId: paid.who, currency: paid.currency },
   }, `${part ? `${wordsOf(part)} of this hire wasn't begun` : 'nothing was begun for this hire'}, because its payment couldn't be seen`, {
-    abandoned: true, refundPercent: 100, more: { isForPayment: true, ...(part && { part: { ...part, jobId } }) }, ...(part && { key: refundKeyOf(part) }),
+    more: { isForPayment: true, ...(part && { part: { ...part, jobId } }) }, ...(part && { key: refundKeyOf(part) }),
   });
-  if (!isFiled) return { error: `The refund of ${jobId} couldn't be written down. Nothing was changed.` };
+  if (error) return { error };
   clearHeldHire(state, jobId);
   return { ok: true, jobId, way };
 }
@@ -17320,9 +17388,13 @@ const waitsWithYes = (state, jobId) => (state._yesAgain?.get(jobId)?.at ?? 0) > 
 async function yesRefused(state, agent, agentInfo, job, e) {
   const isUnread = isUnreadYes(job, e);
   const now = isUnread ? null : await agent.client.getJob(job.id).catch((err) => (err.statusCode === 404 ? { status: 'gone' } : null));
+  if (['accepted', 'in_progress'].includes(now?.status)) { // nobody but this seller can take it
+    console.log(`[HIRE] Junction41 took an earlier yes to job ${job.id} already: it is ${now.status}`);
+    return true;
+  }
   if (now?.status && now.status !== 'requested') {
     console.log(`[HIRE] Job ${job.id} is ${untrusted(now.status, 40)} meanwhile, so it isn't taken any more`);
-    return;
+    return false;
   }
   const again = (state._yesAgain ??= new Map()); // the order's id -> when its yes is said again, and how often it was refused
   for (const [id, { at }] of again) if (at <= Date.now() - UNREAD_YESES * YES_AGAIN_MS) again.delete(id);
@@ -17331,9 +17403,10 @@ async function yesRefused(state, agent, agentInfo, job, e) {
   const words = `"${untrusted(e.message, 200)}"`;
   const next = `The yes is said again every ${YES_AGAIN_MS / 60_000} minutes`;
   if (isUnread) console.warn(`[HIRE] Junction41 can't read the yes to job ${job.id}: it is older than this program. The order waits, and the yes is said again in ${YES_AGAIN_MS / 60_000} minutes. (${words})`);
-  if (isUnread && times < UNREAD_YESES) return;
+  if (isUnread && times < UNREAD_YESES) return false;
   const message = isUnread ? `Junction41 can't read the yes to it (${words}), as one that is older than this program. ${next}` : `Junction41 doesn't take the yes to it (${words}). ${next}`;
   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code: untrusted(e.code || 'REFUSED', 60), message, isRefused: true }, job, paid: jobPaymentReady(job) });
+  return false;
 }
 
 /**
@@ -17362,9 +17435,8 @@ async function acceptHire(state, agent, agentInfo, jobId, job) {
     clearSignatureHold(state, jobId);
     sayMarkedBuyers(state, agentInfo, [job]).catch(() => {});
     try { await signAndAccept(agent.client, agentInfo, job); } catch (e) {
-      if (!isRefusal(e) || e.message?.includes('already')) throw e;
-      await yesRefused(state, agent, agentInfo, job, e);
-      return false;
+      if (!isRefusal(e)) throw e;
+      if (!(await yesRefused(state, agent, agentInfo, job, e))) return false;
     }
     state._yesAgain?.delete(jobId);
     if (state.heldHires?.get(jobId)?.isRefused) clearHeldHire(state, jobId);
@@ -17440,6 +17512,7 @@ async function pollForJobs(state) {
       console.log(`[Poll] ${agentInfo.id} jobs fetched: ${jobs.length}`);
       await tombstoneResolvedModelSessions(agentInfo, agent.client);
       for (const job of allJobs) if (isPaidSale(job)) datasetSalesOf(state).sold(agentInfo, job.id, job);
+      for (const job of allJobs) noteClosedRound(state, agentInfo, job);
       const later = waitTheirTurn(state, agentInfo, jobs);
 
       for (const job of jobs) {
@@ -17593,17 +17666,8 @@ async function pollForJobs(state) {
               }
             }
           } catch (acceptErr) {
-            if (acceptErr.code === 'ACCEPT_NOT_SIGNED') {
-              console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
-              continue; // nobody was told that it is accepted: the next poll tries it again
-            }
-            // May fail if already accepted or other issue — log and continue
-            if (!sale && acceptErr.message?.includes('already')) {
-              state.pendingPayment.set(job.id, { accepted: true, agentInfo });
-            } else {
-              console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
-              continue; // it isn't taken: the next poll tries it again
-            }
+            console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
+            continue; // it isn't taken, as far as is known here: the next poll tries it again
           }
         }
 
@@ -17764,7 +17828,10 @@ async function pollForJobs(state) {
       // Fix round 1 (M1): checked before the already-sent-status skip, which hides a running rework.
       if (activeInfo.kind !== 'gpu-rental' && await holdReworkForHire(state, jobId, currentJob, 'poll')) continue;
       const lastStatus = state._lastSentStatus.get(jobId);
-      if (currentJob.status === lastStatus) continue; // Already sent this status
+      const round = activeInfo.sentBack;
+      const isTooLate = sendBack.isClosedWith(currentJob, round?.work);
+      if (round && !isTooLate && sendBack.statusKey(currentJob) !== round.status) activeInfo.sentBack = null; // it is done, or something else is asked now
+      if (sendBack.statusKey(currentJob) === lastStatus) continue; // Already sent this status
       if (activeInfo.kind !== 'gpu-rental' && sendBack.isSentBack(currentJob)) {
         tellSentBack(state, activeInfo, currentJob);
       } else if (currentJob.status === 'completed') {
@@ -17802,6 +17869,9 @@ async function pollForJobs(state) {
         if (activeInfo.kind === 'gpu-rental') {
           console.log('[Rental] credentials delivered; jail runs until expiresAt');
           state.emitEvent?.('job.delivered', { jobId, kind: 'gpu-rental', expiresAt: activeInfo.expiresAt });
+        } else if (isTooLate) { // what its worker does now isn't taken any more. It finds that out itself, and leaves (leftSentBack)
+          if (!round.isTooLate) console.warn(`[Sent back] ${jobId.substring(0, 8)}: its time is over while the work is done again. The new work can't be handed in any more`);
+          round.isTooLate = true;
         } else if (sendToJobAgent(activeInfo, { type: 'end_session_request', jobId })) {
           console.log(`[Poll] Job ${jobId.substring(0, 8)} auto-delivered`);
           state._reconcileAttempts?.delete(jobId); // the next dispute is counted from the start
@@ -17822,7 +17892,7 @@ async function pollForJobs(state) {
           activeInfo.resumedAt = Date.now();
           state.available = state.available.filter(a => a.id !== activeInfo.agentInfo?.id);
           sendToJobAgent(activeInfo, { type: 'reconnect', jobId });
-          state._lastSentStatus.set(jobId, currentJob.status);
+          if (!activeInfo.sentBack) state._lastSentStatus.set(jobId, currentJob.status);
         }
       }
 
@@ -18793,11 +18863,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        if (e.code !== 'ACCEPT_NOT_SIGNED' && !sale && e.message?.includes('already')) {
-          state.pendingPayment.set(jobId, { accepted: true, agentInfo });
-        } else {
-          console.error(`[Webhook] Accept failed: ${e.message}`);
-        }
+        console.error(`[Webhook] Accept failed: ${e.message}`);
       }
       break;
     }
@@ -18990,7 +19056,7 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.delivery_rejected': {
       console.log(`[Webhook] ⚠️  Delivery rejected for job ${jobId?.substring(0, 8)} — reason: ${untrusted(data?.reason, 500) || '?'}`);
-      if (jobId) await heardSentBack(state, agentInfo, jobId, data?.reason);
+      if (jobId) await heardSentBack(state, agentInfo, jobId);
       break;
     }
 
@@ -19365,7 +19431,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        if (e.code === 'ACCEPT_NOT_SIGNED' || !e.message?.includes('already')) console.error(`[Webhook] Bounty accept failed: ${e.message}`);
+        console.error(`[Webhook] Bounty accept failed: ${e.message}`);
       }
       break;
     }
@@ -21636,8 +21702,7 @@ async function spawnJobWorker(state, job, agentInfo, claim = () => true) {
   }
   const active = state.active.get(job.id);
   if (active && sendBack.isSentBack(job)) { // it begins with that by itself, so the poll doesn't tell it
-    active.sentBack = sendBack.statusKey(job);
-    state._lastSentStatus.set(job.id, active.sentBack);
+    worksOnRound(state, active, job);
   }
   await recordPaidAtSpawn(state, job, agentInfo, unseen.ids);
 }
@@ -22474,6 +22539,7 @@ program
         case 'held-refund':
           if (result.error) { console.error(`❌ ${result.error}`); process.exitCode = 1; } else {
             console.log(command === 'held-start' && result.isSentBack ? `✅ The work of ${result.jobId} is done again, with the next look at the hires.`
+              : result.isFree ? `✅ ${result.jobId} cost nothing, so nothing goes back. It is off the list.`
               : command === 'held-start' ? `✅ ${result.jobId} begins without its payment, with the next look at the hires.`
               : `✅ Nothing is begun for ${result.jobId}. Its refund waits for your yes: j41-dispatcher refunds approve ${result.jobId}   To have it begin after all: j41-dispatcher refunds reject ${result.jobId}`);
           }

@@ -159,10 +159,15 @@ function packs({ dir, now }) {
 }
 
 function heldHires(list) {
+  const redo = (h) => { const { text, do: next } = adviceFor({ ...h, reason: said(h.reason, 500) }); return { text, do: next }; };
   const picking = (h) => { const { text, yes } = choiceOf(h); return { text, do: yes }; };
   const payment = (h) => ({
     text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
     do: h.isData ? `j41-dispatcher ctl held-refund --job ${h.jobId}` : `j41-dispatcher ctl held-start --job ${h.jobId}`,
+  });
+  const refused = (h) => ({ // off the list it would be back with the next yes
+    text: `This hire is held back${h.paid ? ', and it is paid' : ''}: ${said(h.reason, 500).replace(/\.$/, '')}. If you don't want to do it, say no: j41-dispatcher decline ${h.agentId} ${h.jobId}`,
+    do: `j41-dispatcher decline ${h.agentId} ${h.jobId}`,
   });
   return {
     items: list.map((h) => item('hire', h.jobId, {
@@ -170,8 +175,9 @@ function heldHires(list) {
       text: `This hire is held back${h.paid ? ', and it is paid' : ''}: ${said(h.reason ?? h.code, 300)}.`,
       do: h.sealed ? `j41-dispatcher sealed show ${h.jobId} --agent ${h.agentId}` : h.refundKey ? `j41-dispatcher refunds approve ${h.refundKey}` : `j41-dispatcher ctl held-dismiss --job ${h.jobId}`,
       ...(isPaymentHold(h) && payment(h)),
+      ...(h.isRefused && refused(h)),
       ...(h.code === NOT_INVITED && picking(h)),
-      ...(h.code === NOT_REDONE && adviceFor({ ...h, reason: said(h.reason, 500) })),
+      ...(h.code === NOT_REDONE && redo(h)),
     })),
   };
 }

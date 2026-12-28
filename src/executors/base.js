@@ -9,6 +9,9 @@ const path = require('path');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { isSetAsideLine } = require('../answer-journal');
 
+/** What the model reads in the last call after finishNow. */
+const FINISH = 'The budget for this work is nearly used up, so no more tools can be used. Answer now with the whole work, as far as you have it.';
+
 // Beside the job: the session on the seller's own backend, so that the next worker goes on in it.
 const SESSION_FILE = 'executor-session.json';
 const sessionPath = () => path.join(process.env.J41_JOB_DIR || '/app/job', SESSION_FILE);
@@ -24,6 +27,7 @@ class Executor {
     this._extensionRequested = false; // an extension ask is in flight (re-armed by increaseBudget)
     this._extensionRefused = false;   // Junction41 takes no extension for this hire as it is (re-armed by increaseBudget)
     this._budgetGateHit = false;      // the last handleMessage stopped at the budget: what it returned is no answer
+    this._isFinishing = false;        // finishNow was called
     this._stoppedLoop = null;         // where a tool loop stopped at the budget: { given, messages, round, calls }
     this.onBudgetRaised = null;       // called when there are more tokens
     this.onUsage = null;              // called with the counts after each call of a model
@@ -70,16 +74,21 @@ class Executor {
     this._budgetWarningPercent = warningPercent;
     this._onBudgetWarning = onWarning;
     this._budgetWarningFired = false;
+    this._isFinishing = false;
     this._exhaustedAt = null;
     this._extensionRequested = false;
     this._extensionRefused = false;
   }
+
+  /** For work that asks for no more money: a loop of tools gets one more call, without tools, for an answer from what it has. Until the next setBudget. */
+  finishNow() { this._isFinishing = true; }
 
   increaseBudget(additionalTokens) {
     if (this._budgetTokens != null && Number.isFinite(additionalTokens) && additionalTokens > 0) {
       this._budgetTokens += additionalTokens;
       // Re-arm edge-triggered state so a second overrun asks again (audit fix #5)
       this._budgetWarningFired = false;
+      this._isFinishing = false;
       this._extensionRequested = false;
       this._extensionRefused = false;
       // Still used up: the buyer has just paid, so the wait for the rest starts now and not when the budget first ran out.
@@ -298,4 +307,4 @@ class Executor {
   }
 }
 
-module.exports = { Executor, SESSION_FILE };
+module.exports = { Executor, SESSION_FILE, FINISH };

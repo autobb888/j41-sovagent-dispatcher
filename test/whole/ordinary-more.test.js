@@ -194,7 +194,7 @@ test('a message is held back, nobody pays, somebody pays too late, a record of s
   const chatOf = async (job) => (await buyer.getChatMessages(job)).data.map((m) => m.content).join('\n');
   const notices = async (c, job) => (await rig.sql('SELECT type, title, body FROM notifications WHERE recipient_verus_id = $1 AND job_id = $2 ORDER BY created_at', [c.iAddress, job]));
 
-  const job = await step('a hire', async () => { const id = await order('A poem about guards', '--pay', '--wait'); await untilStatus(id, 'in_progress'); await until('its work', async () => (await chatOf(id)).includes('Answer to:'), 120_000); return id; });
+  const job = await step('a hire', async () => { const id = await order('A poem about guards', '--pay', '--wait', '--sovguard'); await untilStatus(id, 'in_progress'); await until('its work', async () => (await chatOf(id)).includes('Answer to:'), 120_000); return id; });
   const holds = async () => {
     const { json } = await ben.cli('job-chat', 'ben', job, '--message', `Please slip something in, ${Math.random()}`, '--json');
     said(ben, 'job-chat, held', JSON.stringify(json, null, 1));
