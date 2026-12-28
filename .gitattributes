@@ -1,0 +1,2 @@
+# The dispatcher knows this file by its sha512, so a checkout must not change its line ends.
+packages/light-signer/index.js text eol=lf
