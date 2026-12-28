@@ -607,6 +607,7 @@ function listHeldHires(state, now = Date.now()) {
     ...(e.part && { part: e.part }),
     ...(e.until && { until: e.until }),
     ...(e.isClosed && { isClosed: true }),
+    ...(e.isRefused && { isRefused: true }),
     heldSince: new Date(e.heldSince).toISOString(),
     heldForMs: Math.max(0, now - e.heldSince),
   }));

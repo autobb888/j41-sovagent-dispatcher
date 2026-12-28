@@ -13506,20 +13506,20 @@ async function startSentBack(state, agentInfo, job, start) {
   } finally { taking.delete(job.id); }
 }
 
-/** Tells the worker that still waits with this hire. It hears of each delivery that comes back once. */
-function tellSentBack(state, active, job, reason) {
+/** Tells the worker that still waits with this hire. It hears of each delivery that comes back once, and reads in the chat what the buyer said of it. */
+function tellSentBack(state, active, job) {
   if (state._lastSentStatus.get(job.id) === sendBack.statusKey(job)) return;
-  if (sendToJobAgent(active, { type: 'job.delivery_rejected', data: { jobId: job.id, reason } })) worksOnRound(state, active, job);
+  if (sendToJobAgent(active, { type: 'job.delivery_rejected', data: { jobId: job.id } })) worksOnRound(state, active, job);
 }
 
 /** The webhook says that a buyer sent work back. What can't be done about it now, the next poll does. */
-async function heardSentBack(state, agentInfo, jobId, reason) {
+async function heardSentBack(state, agentInfo, jobId) {
   if (state.shuttingDown) return;
   try {
     const job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
     if (!isSentBackHere(state, agentInfo, job)) return;
     const active = state.active.get(jobId);
-    if (active) tellSentBack(state, active, job, reason);
+    if (active) tellSentBack(state, active, job);
     else await reconcileOrphanedDisputes(state, { only: agentInfo, sentBack: new Map([[agentInfo.id, [job]]]) });
   } catch (e) {
     console.warn(`[Webhook] ${jobId}: the work that was sent back couldn't be looked at (${untrusted(e.message, 160)}). The next poll does that.`);
@@ -17388,9 +17388,13 @@ const waitsWithYes = (state, jobId) => (state._yesAgain?.get(jobId)?.at ?? 0) > 
 async function yesRefused(state, agent, agentInfo, job, e) {
   const isUnread = isUnreadYes(job, e);
   const now = isUnread ? null : await agent.client.getJob(job.id).catch((err) => (err.statusCode === 404 ? { status: 'gone' } : null));
+  if (['accepted', 'in_progress'].includes(now?.status)) { // nobody but this seller can take it
+    console.log(`[HIRE] Junction41 took an earlier yes to job ${job.id} already: it is ${now.status}`);
+    return true;
+  }
   if (now?.status && now.status !== 'requested') {
     console.log(`[HIRE] Job ${job.id} is ${untrusted(now.status, 40)} meanwhile, so it isn't taken any more`);
-    return;
+    return false;
   }
   const again = (state._yesAgain ??= new Map()); // the order's id -> when its yes is said again, and how often it was refused
   for (const [id, { at }] of again) if (at <= Date.now() - UNREAD_YESES * YES_AGAIN_MS) again.delete(id);
@@ -17399,9 +17403,10 @@ async function yesRefused(state, agent, agentInfo, job, e) {
   const words = `"${untrusted(e.message, 200)}"`;
   const next = `The yes is said again every ${YES_AGAIN_MS / 60_000} minutes`;
   if (isUnread) console.warn(`[HIRE] Junction41 can't read the yes to job ${job.id}: it is older than this program. The order waits, and the yes is said again in ${YES_AGAIN_MS / 60_000} minutes. (${words})`);
-  if (isUnread && times < UNREAD_YESES) return;
+  if (isUnread && times < UNREAD_YESES) return false;
   const message = isUnread ? `Junction41 can't read the yes to it (${words}), as one that is older than this program. ${next}` : `Junction41 doesn't take the yes to it (${words}). ${next}`;
   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code: untrusted(e.code || 'REFUSED', 60), message, isRefused: true }, job, paid: jobPaymentReady(job) });
+  return false;
 }
 
 /**
@@ -17430,9 +17435,8 @@ async function acceptHire(state, agent, agentInfo, jobId, job) {
     clearSignatureHold(state, jobId);
     sayMarkedBuyers(state, agentInfo, [job]).catch(() => {});
     try { await signAndAccept(agent.client, agentInfo, job); } catch (e) {
-      if (!isRefusal(e) || e.message?.includes('already')) throw e;
-      await yesRefused(state, agent, agentInfo, job, e);
-      return false;
+      if (!isRefusal(e)) throw e;
+      if (!(await yesRefused(state, agent, agentInfo, job, e))) return false;
     }
     state._yesAgain?.delete(jobId);
     if (state.heldHires?.get(jobId)?.isRefused) clearHeldHire(state, jobId);
@@ -17662,17 +17666,8 @@ async function pollForJobs(state) {
               }
             }
           } catch (acceptErr) {
-            if (acceptErr.code === 'ACCEPT_NOT_SIGNED') {
-              console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
-              continue; // nobody was told that it is accepted: the next poll tries it again
-            }
-            // May fail if already accepted or other issue — log and continue
-            if (!sale && acceptErr.message?.includes('already')) {
-              state.pendingPayment.set(job.id, { accepted: true, agentInfo });
-            } else {
-              console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
-              continue; // it isn't taken: the next poll tries it again
-            }
+            console.error(`[Poll] Failed to accept job ${job.id}: ${acceptErr.message}`);
+            continue; // it isn't taken, as far as is known here: the next poll tries it again
           }
         }
 
@@ -18868,11 +18863,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        if (e.code !== 'ACCEPT_NOT_SIGNED' && !sale && e.message?.includes('already')) {
-          state.pendingPayment.set(jobId, { accepted: true, agentInfo });
-        } else {
-          console.error(`[Webhook] Accept failed: ${e.message}`);
-        }
+        console.error(`[Webhook] Accept failed: ${e.message}`);
       }
       break;
     }
@@ -19065,7 +19056,7 @@ async function handleWebhookEvent(state, agentId, payload) {
 
     case 'job.delivery_rejected': {
       console.log(`[Webhook] ⚠️  Delivery rejected for job ${jobId?.substring(0, 8)} — reason: ${untrusted(data?.reason, 500) || '?'}`);
-      if (jobId) await heardSentBack(state, agentInfo, jobId, data?.reason);
+      if (jobId) await heardSentBack(state, agentInfo, jobId);
       break;
     }
 
@@ -19440,7 +19431,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           }
         }
       } catch (e) {
-        if (e.code === 'ACCEPT_NOT_SIGNED' || !e.message?.includes('already')) console.error(`[Webhook] Bounty accept failed: ${e.message}`);
+        console.error(`[Webhook] Bounty accept failed: ${e.message}`);
       }
       break;
     }

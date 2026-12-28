@@ -88,7 +88,7 @@ function world(t, change = {}) {
   w.reads = async () => (await collect({ dir: dispatcherDir, running: { held: () => listHeldHires(w.state), disputes: async () => ({ items: [], notAsked: [] }) } })).items.find((i) => i.id === id && i.about === 'hire');
   /** A worker is started for it and doesn't get it done; no other one would. */
   w.fails = async () => { await w.poll(); await w.leaves(61); await w.poll(); };
-  w.told = (worker = w.workers().at(-1)) => worker.told.filter((m) => m.type === 'job.delivery_rejected').map((m) => m.data.reason);
+  w.told = (worker = w.workers().at(-1)) => worker.told.filter((m) => m.type === 'job.delivery_rejected').map((m) => m.data.jobId);
   w.again = (minute) => Object.assign(w.job, { status: 'in_progress', timestamps: { ...w.job.timestamps, delivered: at(minute) } });
   /** Junction41's clock closes the hire: the work that came back is still the one that lies there. */
   w.closes = (minute = 9) => Object.assign(w.job, { status: 'delivered', timestamps: { ...w.job.timestamps, delivered: at(minute) } });
@@ -108,17 +108,17 @@ async function waiting(t) {
   return w;
 }
 
-test('a worker that waits is told once, by whichever comes first: the webhook with the buyer\'s words, or the poll', async (t) => {
+test('a worker that waits is told once, by whichever comes first: the webhook or the poll', async (t) => {
   const w = await waiting(t);
   await Promise.all([w.webhook('it does not rhyme'), w.webhook('it does not rhyme')]);
   await w.poll();
   await w.webhook('it does not rhyme');
-  assert.deepEqual([w.told(), w.workers().length], [['it does not rhyme'], 1], w.said.join('\n'));
+  assert.deepEqual([w.told(), w.workers().length], [[w.id], 1], w.said.join('\n'));
   w.again(2);
   await w.poll();
   await w.webhook('too short');
   await w.poll();
-  assert.deepEqual([w.told(), w.workers().length], [['it does not rhyme', undefined], 1], 'the next delivery that came back is told too');
+  assert.deepEqual([w.told(), w.workers().length], [[w.id, w.id], 1], 'the next delivery that came back is told too');
 });
 
 test('without a worker one is started, though the webhook and the poll come at the same moment', async (t) => {

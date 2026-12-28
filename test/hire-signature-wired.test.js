@@ -253,11 +253,35 @@ for (const [name, hear] of Object.entries(ways)) {
   });
 }
 
-test('a yes that Junction41 has already isn\'t a no: the hire is taken, and waits for its payment', async (t) => {
-  const w = refusing(t, { isWhole: true }, no(409, 'ALREADY_ACCEPTED', 'Job is already accepted'));
+test('a yes that Junction41 has already isn\'t a no: the hire is taken and waits for its payment, whichever way it is heard of', async (t) => {
+  for (const [name, hear] of Object.entries(ways)) {
+    for (const status of ['accepted', 'in_progress']) {
+      const w = refusing(t, { isWhole: true, ...award(name) }, no(400, 'INVALID_STATUS', `Cannot accept job in status: ${status}`));
+      const { client } = w.state._testAgentSession;
+      const { acceptHireV1 } = client;
+      client.acceptHireV1 = async () => { Object.assign(w.job, status === 'in_progress' && paid, { status }); return acceptHireV1(); }; // the yes came to it, and its answer was lost
+      await hear(w);
+      await ways['the poll'](w);
+      if (status === 'accepted') assert.deepEqual([w.state.pendingPayment.get(w.id)?.isTaken, w.started().length], [true, 0], `${name}\n${w.said.join('\n')}`);
+      assert.match(w.said.join('\n'), /took an earlier yes/);
+      assert.doesNotMatch(w.said.join('\n'), /isn't taken any more/);
+      Object.assign(w.job, { ...paid, status: 'in_progress' });
+      await ways['the poll'](w);
+      assert.deepEqual([w.asked, w.held(), w.started().length], [1, undefined, 1], `${name}, ${status}\n${w.said.join('\n')}`);
+      t.mock.restoreAll();
+    }
+  }
+});
+
+test('an order whose yes is refused: the seller reads in `attention` how to say no to it, for to take it off the list lasts ten minutes', async (t) => {
+  const { collect } = require('../src/lists/attention');
+  const { listHeldHires } = require('../src/held-hires');
+  const w = refusing(t, { isWhole: true }, no(400, 'INVALID_TIMESTAMP'));
   await ways['the poll'](w);
-  await ways['the poll'](w);
-  assert.deepEqual([w.asked, w.held(), w.state.pendingPayment.get(w.id)?.accepted], [1, undefined, true], w.said.join('\n'));
+  const { items } = await collect({ dir: dispatcherDir, running: { held: () => listHeldHires(w.state), disputes: async () => ({ items: [], notAsked: [] }) } });
+  const [{ text, do: next }] = items.filter((x) => x.id === w.id);
+  assert.match(text, /The yes is said again every 10 minutes\. If you don't want to do it, say no: j41-dispatcher decline/);
+  assert.equal(next, `j41-dispatcher decline agent-1 ${w.id}`);
 });
 
 test('an order that Junction41 doesn\'t have any more isn\'t held either; one that it can\'t show now is', async (t) => {
