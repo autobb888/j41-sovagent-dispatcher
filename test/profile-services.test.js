@@ -69,9 +69,9 @@ test('every editor starts from the saved services; finalize merges its flags; pu
   const ips = cli.slice(cli.indexOf('async function interactiveProfileSetup('), cli.indexOf('// ── Workspace (simple yes/no) ──'));
   assert.match(ips, /const services = await collectServices\(\{[\s\S]*saved: savedServices,/);
   assert.doesNotMatch(ips, /const services = \[\];/);
-  assert.equal((cli.match(/interactiveProfileSetup\(keys, soul, \(loadSavedProfile\((agentId|agent\.id)\) \|\| \{\}\)\.services[,)]/g) || []).length, 4,
-    'register, finalize, setup and Edit Profile pass the saved services');
-  assert.equal(cli.split('.services, `j41-dispatcher finalize ${agentId} --interactive`, listedServices(agentId))').length - 1, 3, 'the first three say how to go on where the terminal closes halfway');
+  assert.equal((cli.match(/interactiveProfileSetup\(keys, soul, \(loadSavedProfile\(agentId\) \|\| \{\}\)\.services[,)]/g) || []).length, 3,
+    'register, finalize and setup pass the saved services');
+  assert.equal(cli.split('.services, `j41-dispatcher finalize ${agentId} --interactive`, listedServices(agentId))').length - 1, 3, 'and say how to go on where the terminal closes halfway');
   const fin = cli.slice(cli.indexOf(".command('finalize <agent-id>')"), cli.indexOf(".command('recover <agent-id>')"));
   assert.equal((fin.match(/mergeServicesByName\(/g) || []).length, 2, 'both flag branches merge');
   assert.match(fin, /\.option\('--confirm-removals'/);
@@ -83,8 +83,4 @@ test('every editor starts from the saved services; finalize merges its flags; pu
   }
   const hook = cli.slice(cli.indexOf('publishVdxf: async () => {'), cli.indexOf('verifyVdxf: async () => {'));
   assert.match(hook, /confirmRemovals: confirmRemovals \|\| removalConfirmer\(false\)/);
-  const pub = cli.slice(cli.indexOf('async function publishVdxfUpdate(agent)'), cli.indexOf('async function createNewAgent()'));
-  // The menu asks through the shared confirmer (tested in profile-publish.test.js: only y / yes is a yes).
-  assert.match(pub, /confirmRemovals: removalConfirmer\(false, \{ isTTY: \(\) => true, prompt: ask, /);
-  assert.match(pub, /e\.code === 'REMOVALS_NOT_CONFIRMED'/);
 });

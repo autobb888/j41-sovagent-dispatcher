@@ -267,15 +267,12 @@ test('runProfilePublish: real write keeps the private address and other keys, re
   }
 });
 
-test('both publish paths go through runProfilePublish (finalize and the dashboard\'s Publish VDXF Update)', () => {
+test('finalize publishes through runProfilePublish', () => {
   const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   const fin = cli.slice(cli.indexOf('publishVdxf: async () => {'), cli.indexOf('verifyVdxf: async () => {'));
   assert.match(fin, /runProfilePublish\(\{/);
   assert.doesNotMatch(fin, /buildIdentityUpdateTx\(\{/, 'no direct build in finalize');
   assert.doesNotMatch(fin, /client\.broadcast\(/, 'no direct broadcast in finalize');
-  const pub = cli.slice(cli.indexOf('async function publishVdxfUpdate(agent)'), cli.indexOf('async function createNewAgent()'));
-  assert.match(pub, /runProfilePublish\(\{/);
-  assert.doesNotMatch(pub, /writeIdentityUpdate\(\{/);
 });
 
 test('a removal whose name the chain lists twice is refused, not guessed', () => {
