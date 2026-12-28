@@ -68,8 +68,8 @@ async function getParams({ dir, params, from = FROM, say, onProgress, signal }) 
 
 // ── the chain ──
 const SAFE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
-/** What a chain consists of. Anything else in the archive stays there: above all no wallet and no settings from outside. */
-const TAKEN = new Set(['blocks', 'chainstate', 'komodostate', 'notarisations', 'signedmasks']);
+/** The two folders that a chain consists of. Anything else in the archive stays there: above all no wallet and no settings from outside. */
+const TAKEN = ['blocks', 'chainstate'];
 const badChain = (why) => refuse('NODE_ARCHIVE', `The chain that Verus offers can't be unpacked: ${why}.`);
 
 async function unpackChain(archive, to, { signal, onProgress }) {
@@ -79,7 +79,7 @@ async function unpackChain(archive, to, { signal, onProgress }) {
     const take = async () => {
       const parts = header.name.replace(/\/$/, '').split('/');
       if (!parts.every((p) => SAFE_NAME.test(p)) || !['file', 'directory'].includes(header.type)) throw badChain('it has a name in it that doesn\'t belong there');
-      if (!TAKEN.has(parts[0])) { stream.resume(); return; }
+      if (!TAKEN.includes(parts[0])) { stream.resume(); return; }
       const at = path.join(to, ...parts);
       if (header.type === 'directory') { files.makeFolder(at); stream.resume(); return; }
       files.makeFolder(path.dirname(at));
@@ -94,7 +94,7 @@ async function unpackChain(archive, to, { signal, onProgress }) {
     if (['ENOSPC', 'EDQUOT'].includes(e.code)) throw refuse('NODE_DISK', 'The disk is full. Make room, and call the same command again: what was fetched is kept.');
     throw e.code?.startsWith('NODE_') ? e : badChain(e.code ?? 'it is damaged');
   }
-  for (const f of ['blocks', 'chainstate']) if (!fs.existsSync(path.join(to, f))) throw badChain('a part of it is missing');
+  for (const f of TAKEN) if (!fs.existsSync(path.join(to, f))) throw badChain('a part of it is missing');
 }
 
 /**

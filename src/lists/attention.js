@@ -1,7 +1,7 @@
 'use strict';
 /**
  * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
- * data that is paid and not opened, wallets that are empty, and VerusIDs that buy and that nobody can take back. Money that waits comes first, then what has a deadline.
+ * data that is paid and not opened, wallets that are empty, VerusIDs that buy and that nobody can take back, and the Verus node. Money that waits comes first, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
  */
@@ -23,6 +23,8 @@ const { complainWith } = require('../promised-work');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
+const { readNote } = require('../node/settings');
+const { rootOf } = require('../node');
 
 const said = (v, most = 200) => untrusted(v ?? '', most);
 const coins = ({ amount, currency }) => (amount == null ? '' : `${amount} ${currency ?? ''}`.trim());
@@ -158,6 +160,18 @@ function packs({ dir, now }) {
   };
 }
 
+/** The Verus node of this dispatcher: a newer release waits for a yes, or the node needs somebody. */
+function verusNode({ dir, running }) {
+  const items = [];
+  for (const network of ['verustest', 'verus']) {
+    const { next } = readNote(rootOf(dir, network)) ?? {};
+    if (next) items.push(item('node', `${network}:update`, { text: `Verus ${said(next.version, 20)} is here, checked, and waits for your yes. Your node is off for about a minute then.`, do: 'j41-dispatcher node update' }));
+  }
+  const s = running?.node?.();
+  if (s?.isRed) items.push(item('node', 'state', { text: s.line, do: 'j41-dispatcher node status' }));
+  return { items };
+}
+
 function heldHires(list) {
   const redo = (h) => { const { text, do: next } = adviceFor({ ...h, reason: said(h.reason, 500) }); return { text, do: next }; };
   const picking = (h) => { const { text, yes } = choiceOf(h); return { text, do: yes }; };
@@ -221,7 +235,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const notAsked = [];
   const o = { dir, agentsDir, now, running };
   const sources = [
-    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)],
+    ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)], ['the Verus node', () => verusNode(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
   ];
   for (const [what, look] of sources) {

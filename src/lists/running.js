@@ -76,6 +76,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
   }
 
   return {
+    node: () => state.verusNode?.state() ?? null,
     book,
     agentIds: () => agents().map((a) => a.id),
     jobsOf,

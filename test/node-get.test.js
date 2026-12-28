@@ -168,7 +168,7 @@ test('the chain: names that lead elsewhere, links, and a wallet in it', async (t
   }
   const { d, root } = await place(t, await chainFiles([['blocks/', null], ['blocks/a', 'x'], ['chainstate/', null], ['chainstate/a', 'x'], ['wallet.dat', 'theirs'], ['vrsctest.conf', 'rpcallowip=0.0.0.0/0'], ['komodostate', 's']]));
   await getChain({ ...d, ask: same });
-  assert.deepEqual(fs.readdirSync(path.join(root, 'data')).sort(), ['blocks', 'chainstate', 'komodostate'], 'what the node keeps for itself doesn\'t come from outside');
+  assert.deepEqual(fs.readdirSync(path.join(root, 'data')).sort(), ['blocks', 'chainstate'], 'what the node keeps for itself doesn\'t come from outside');
   const half = await place(t, await chainFiles([['blocks/', null], ['blocks/a', 'x']]));
   await assert.rejects(getChain({ ...half.d, ask: same }), { code: 'NODE_ARCHIVE' }, 'a chain has both folders');
 });
