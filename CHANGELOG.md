@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**After the update** run `j41-dispatcher build-image` once and start again.
+
+- **The model gets the buyer's files in ordinary hires too.** Until now a file was only downloaded, and the model never heard of it. Now a text file is read to it, up to 40 KB in one message: with the job's text if it was there
+  before the work began, else as a message of its own. That is so for a model, for `mcp`, and for a program of your own (`webhook`, `langserve`, `langgraph`, `a2a`): it gets the text as its next message. After a restart no file is read
+  a second time, and the model still knows them all.
+- What the model can't read (a PDF, a picture, a zip), what is too long, and what can't be had from Junction41 is said to the model and to the buyer, below the answer, with what the buyer can do about it.
+- What stands in a file costs tokens like any message, and stays in the conversation. So a hire with long files uses up its tokens sooner.
+- A message that a buyer writes while the first answer takes more than a minute is no longer lost.
+
 ## 2.43.0 (28 December 2026)
 
 **After the update** run `j41-dispatcher build-image` once and start again. Version 2.42.1 never came out by itself: what it says below is part of this one, and so are its two things to look at.

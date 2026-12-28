@@ -225,7 +225,8 @@ class Executor {
       // The platform lists the oldest first. A long hire goes on from its latest messages.
       const total = Number(histRes.meta && histRes.meta.total) || 0;
       if (total > 100) histRes = await agent.client.getChatMessages(jobId, { limit: 100, offset: total - 100 });
-      const msgs = histRes.data || [];
+      // A line about a file of the buyer's says only its name: `withFiles` puts what stands in the file in its place.
+      const msgs = options.withFiles ? await options.withFiles(histRes.data || []) : histRes.data || [];
       const seeded = await this.seedConversationLog(msgs, agent.iAddress, agent.identityName, options);
       console.log(`[CHAT] Seeded ${seeded} prior message(s) into conversation context`);
     } catch (e) {

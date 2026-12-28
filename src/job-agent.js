@@ -27,7 +27,9 @@ const sendBack = require('./send-back');
 const { isModelOutageText, isAnswer, isOwnLine, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
 const { hasWork, isOpen, tellNoWork } = require('./no-work');
 const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
-const { SealedDoor, printHere, unchecked } = require('./sealed-door');
+const { SealedDoor, printHere } = require('./sealed-door');
+const { unchecked } = require('./files-for-model');
+const { BuyersFiles, isLine, withNote, withoutNote } = require('./buyers-files');
 
 /**
  * A hire that Junction41 can't read: the folder that its dispatcher writes for it (sealed-door.js). This worker then has no login,
@@ -136,7 +138,7 @@ function quietDeliverReady({
 // has the first work ahead of it.
 function isCannedWorkerLine(text) {
   const s = String(text || '').trim();
-  if (!s || isOwnLine(s)) return true;
+  if (!s || isOwnLine(withoutNote(s))) return true;
   if (/^(I'm back online\. How can I help\?|Session ended — wrapping up|Session expired due to inactivity\.|Service is shutting down\.|This session will end in \d+ minute|Workspace disconnected\.|Unable to connect to workspace:|I now have access to your project files\.|Rework started\.|I have read why you sent the work back\b|I'm not able to take a \d+)/.test(s)) return true;
   if (/^Session going idle\b/.test(s)) return true;
   if (/^This hire has reached its listed length\b/.test(s)) return true;
@@ -613,42 +615,6 @@ const logLine = (text, max) => text.replace(/\s+/g, ' ').substring(0, max);
 /** A name or a number from the job's files: one line. */
 const plainWord = (input) => buyersText(input).replace(/[\t\n\r]/g, '');
 
-/**
- * I1 — after SDK downloadFileTo, prove the bytes landed inside filesDir.
- * Content-Disposition filenames are unsanitised (`filename="([^"]+)"`), so a
- * traversing name can write outside the workspace — `/app/sign/req/` (host
- * broker watch dir) or `/tmp/ipc-msg.jsonl`. We cannot sanitise before the SDK
- * writes, so verify after and unlink anything that escaped.
- *
- * realpath, not resolve. `path.resolve` normalises `..` LEXICALLY and does not
- * follow symlinks, so it catches `../../../tmp/ipc-msg.jsonl` but not the
- * sibling vector: this process can write into filesDir, so it can plant
- * `filesDir/link -> /app/sign/req` and then a Content-Disposition of
- * `link/abcd1234.json` resolves lexically INSIDE filesDir while the bytes land
- * in the broker's watch dir. Resolving the real parent closes that. An
- * unresolvable path is an escape — we cannot prove containment.
- *
- * @returns {{ contained: boolean, resolved: string }}
- */
-function containDownload(localPath, filesDir) {
-  let resolved;
-  let root;
-  try {
-    root = fs.realpathSync(filesDir) + path.sep;
-    // realpath the PARENT: the file itself may be a dangling link or already
-    // removed, and realpathSync on a missing path throws.
-    resolved = path.join(fs.realpathSync(path.dirname(localPath)), path.basename(localPath));
-  } catch {
-    resolved = String(localPath);
-    root = '\u0000never-matches';
-  }
-  if (!resolved.startsWith(root)) {
-    try { fs.unlinkSync(resolved); } catch {}
-    return { contained: false, resolved };
-  }
-  return { contained: true, resolved };
-}
-
 // Retry helper with exponential backoff for transient API failures
 async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000, isFinal = () => false } = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -672,6 +638,17 @@ async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000, isFin
   }
 }
 
+/** The buyer's files of this hire, or null in a sealed one: there they come with their message (sealed-door.js). */
+function filesOf(job, agent) {
+  if (agent.isSealed) return null;
+  job.files ??= new BuyersFiles({
+    agent, jobId: job.id, buyerId: job.buyerVerusId, folder: path.join(JOB_DIR, 'files'), retry: withRetry, clean: (text) => buyersText(text, Infinity),
+  });
+  return job.files;
+}
+
+/** In the place of an answer that has the canary in it. */
+const LEAK_LINE = 'I\'m sorry, I can\'t share that information. How else can I help you?';
 /** So long after it was sent a message may take to stand in the chat, before it is read again. */
 const CHAT_ARRIVES_MS = 2000;
 const OVERSIZE_NOTICE = 'Delivery is over 25MB and was not uploaded.';
@@ -1776,7 +1753,8 @@ function countOn(agent, executor) {
 // sessionProbeMs: how often a hire with idle off checks that it is still live (B-I6); main() passes
 // nothing (SESSION_PROBE_MS). 0 turns it off (only the end-clock tests do, for sequenced reads).
 async function processJob(job, agent, soulPrompt, executor, registerSessionEndResolve, { sessionProbeMs = SESSION_PROBE_MS } = {}) {
-  _lastActivityAt = Date.now();
+  const startedAt = Date.now();
+  _lastActivityAt = startedAt;
   _paused = false;
   let sessionEnded = false;
   let resolveSession;
@@ -1793,10 +1771,11 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   let messageQueue = Promise.resolve(); // J4: Serialize handleMessage calls
 
   // Post an answer, noted before and after: a worker that dies in between leaves the chat to say
-  // whether it arrived (answer-journal.js).
-  async function postAnswer(id, text) {
-    answers.add(id, text);
-    job.journal?.startPosting(id, chunkMessage(text).length > 1 ? `(part 1/${chunkMessage(text).length})\n${text}` : text);
+  // whether it arrived (answer-journal.js). `note`: what the buyer has to know about a file of theirs. `also`: other messages that this answers.
+  async function postAnswer(id, answer, { note = '', also = [] } = {}) {
+    const text = withNote(answer, note);
+    answers.add(id, isOwnLine(answer) ? answer : text);
+    job.journal?.startPosting(id, chunkMessage(text).length > 1 ? `(part 1/${chunkMessage(text).length})\n${text}` : text, also);
     const parts = await sendChatChunked(agent, job.id, agent.isSealed ? text.trim() : text, undefined, undefined, !agent.isSealed ? null : isOwnLine(text) ? `${id}-wait` : id); // the number of the answer stays free for it
     job.journal?.answered(id);
     return parts;
@@ -1849,38 +1828,6 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       if (!executor._budgetGateHit) return response;
     }
     return null;
-  }
-
-  // Check for files attached to the job (buyer may have uploaded before session)
-  let jobFiles = [];
-  try {
-    const fileResult = await agent.listFiles(job.id);
-    jobFiles = fileResult.data || [];
-    if (jobFiles.length > 0) {
-      console.log(`[FILES] ${jobFiles.length} file(s) attached to job:`);
-      for (const f of jobFiles) {
-        console.log(`  - ${f.filename} (${(f.sizeBytes / 1024).toFixed(1)}KB, ${f.mimeType})`);
-      }
-      // Download files to job directory for executor access
-      const filesDir = path.join(JOB_DIR, 'files');
-      fs.mkdirSync(filesDir, { recursive: true });
-      for (const f of jobFiles) {
-        try {
-          const localPath = await agent.downloadFileTo(job.id, f.id, filesDir);
-          const { contained, resolved } = containDownload(localPath, filesDir);
-          if (!contained) {
-            console.error(`  ⛔ SECURITY: download for ${f.filename} escaped the job files dir ` +
-              `(${resolved}) — removed. Filename came from an untrusted Content-Disposition header.`);
-            continue;
-          }
-          console.log(`  ✓ Downloaded: ${localPath}`);
-        } catch (dlErr) {
-          console.error(`  ⚠️  Failed to download ${f.filename}: ${dlErr.message}`);
-        }
-      }
-    }
-  } catch (e) {
-    console.log(`[FILES] Could not check for files: ${e.message}`);
   }
 
   // Initial token budget (audit fix #2): derived from the job's payment via
@@ -1940,14 +1887,38 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // A hire that lost its worker between its greeting and its first work is not greeted again.
   const greeted = isReconnect || (resume ? !!resume.greeted : said.isGreeted);
   // Noted before the greeting: a greeting that reads like work must not stand for the first work.
-  if (isReconnect || !(job.description && String(job.description).trim())) journal?.answered(answerJournal.FIRST_WORK);
+  const hasWords = Boolean(job.description && String(job.description).trim());
+  if (isReconnect || !hasWords) journal?.answered(answerJournal.FIRST_WORK);
   else journal?.take(answerJournal.FIRST_WORK);
+  // The files that are here before the first work stand with the job's words. They are answered together.
+  const files = filesOf(job, agent);
+  let withWork = [];
+  let linesLeft = []; // where Junction41 doesn't say which files there are: each line about one is a message then
+  if (files && !isReconnect) {
+    try { withWork = (await files.look()).filter((f) => !journal?.has(files.idOf(f))); } catch (e) {
+      console.error(`[FILES] Junction41 didn't say which files there are: ${e.message}`);
+      linesLeft = priorMessages.filter((m) => m.senderVerusId === job.buyerVerusId && isLine(m.content));
+    }
+  }
+  const idsWithWork = withWork.map((f) => files.idOf(f));
+  const unansweredIds = resume ? resume.unanswered.map((m) => m.id) : [];
   await executor.init(job, agent, soulPrompt, {
     isReconnect: greeted,
-    unansweredIds: resume ? resume.unanswered.map((m) => m.id) : [],
+    unansweredIds,
     greetingOnly: greeted && !isReconnect,
+    withFiles: files && ((rows) => files.inHistory(rows, new Set([...unansweredIds, ...idsWithWork]))),
   });
   journal?.answered(answerJournal.GREETING);
+  let firstWords = String(job.description ?? '');
+  let firstNote = '';
+  if (hasWords && withWork.length > 0 && !_setAside.requested) {
+    const told = await files.tell(withWork);
+    firstWords = `${firstWords}\n\n${told.text}`;
+    firstNote = told.note;
+  }
+  /** The first work is answered, or it is over without an answer: so are the files that stood with it. */
+  const firstIsOver = () => { journal?.answered(answerJournal.FIRST_WORK, ...idsWithWork); withWork = []; };
+  const postFirst = async (reply) => { await postAnswer(answerJournal.FIRST_WORK, reply, { note: firstNote, also: idsWithWork }); withWork = []; };
   // The hire description is the whole task. The greeting only introduces
   // the worker. Answer the description before the 90s close, or the zip
   // is that introduction. One call already waits through three 120s aborts.
@@ -1956,14 +1927,13 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // is seen (below).
   let firstWorkWaits = false;
   const HIRE_INLINE_ATTEMPTS = 2;
-  if (!isReconnect && job.description && String(job.description).trim()) {
-    const description = String(job.description);
+  if (!isReconnect && hasWords) {
     for (let attempt = 1; attempt <= HIRE_INLINE_ATTEMPTS; attempt++) {
       if (_setAside.requested) break; // the next worker does it
       if (budgetWait.waiting()) { firstWorkWaits = true; break; }
       _answeringHire = true;
       try {
-        hireReply = await executor.handleMessage(description, {
+        hireReply = await executor.handleMessage(firstWords, {
           jobId: job.id,
           senderVerusId: job.buyer,
         });
@@ -1977,14 +1947,18 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       if (_setAside.leaving) break;
       if (executor._budgetGateHit) { hireReply = ''; firstWorkWaits = true; break; }
       if (hireReply && checkCanaryLeak(hireReply)) {
-        await sendChatChunked(agent, job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
-        journal?.answered(answerJournal.FIRST_WORK);
+        await sendChatChunked(agent, job.id, withNote(LEAK_LINE, firstNote));
+        firstIsOver();
         break;
       }
       if (hireReply && !isOutageReply(hireReply)) {
         // A seller's own backend may have done the work as its greeting. The buyer has it then, so it only counts.
         const isSaid = executor.conversationLog?.some((m) => m.greeting && m.content.trim() === hireReply.trim());
-        if (isSaid) { answers.add(answerJournal.FIRST_WORK, hireReply); journal?.answered(answerJournal.FIRST_WORK); } else await postAnswer(answerJournal.FIRST_WORK, hireReply);
+        if (isSaid) {
+          answers.add(answerJournal.FIRST_WORK, hireReply);
+          if (firstNote) await agent.sendChatMessage(job.id, firstNote);
+          firstIsOver();
+        } else await postFirst(hireReply);
         break;
       }
       if (!isOutageReply(hireReply)) break;
@@ -2003,7 +1977,18 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   _holdForModelOutage = !hireAnswered && isOutageReply(hireReply);
 
   // Shared dedup set for WS handler and poll fallback (Task 3)
-  const _processedMsgIds = new Set(resume ? resume.settledIds : []);
+  const _processedMsgIds = new Set([...(resume ? resume.settledIds : []), ...idsWithWork]);
+
+  /** Junction41's line about a file of the buyer's: the model gets what stands in that file. Null for any other message. */
+  let isFetching = false; // can take minutes, and the hire isn't quiet then
+  async function fileOf(msg, content) {
+    if (!files || !(msg.file || isLine(content))) return null;
+    isFetching = true;
+    try { return await files.ofLine({ id: msg.id, content, file: msg.file }); } finally {
+      isFetching = false;
+      _lastActivityAt = Date.now();
+    }
+  }
 
   // Reusable message processor — called by the WS handler and (Task 3) the poll fallback.
   // Deduplicates by msg.id so a message delivered by both paths is handled exactly once.
@@ -2044,13 +2029,6 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     if (isSealArmorMessage(msg)) return;
     const buyerMessage = buyersText(msg.content, agent.isSealed ? 70_000 : undefined);
 
-    // Detect platform file upload notification — download immediately, don't send to executor
-    if (!agent.isSealed && (buyerMessage.startsWith('📎 Uploaded file:') || buyerMessage.startsWith('Uploaded file:'))) {
-      console.log(`[FILES] File upload detected: ${logLine(buyerMessage, 80)}`);
-      downloadNewFiles();
-      return;
-    }
-
     messageCount++;
     console.log(`[CHAT] ${msg.senderVerusId}: ${logLine(buyerMessage, 80)}`);
     journal?.take(msg.id, msg.createdAt || new Date().toISOString());
@@ -2059,7 +2037,14 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     messageQueue = messageQueue.then(async () => {
       if (_setAside.requested) return; // not begun: the next worker answers it
       try {
-        const response = await answerWithinBudget(buyerMessage, {
+        const file = await fileOf(msg, buyerMessage);
+        if (_setAside.requested) return;
+        if (file?.isOld) { // its line came after the file: answered with it, which is still to come where the first work isn't done
+          if (withWork.length > 0) idsWithWork.push(msg.id); else journal?.answered(msg.id);
+          return;
+        }
+        const note = file?.note ?? '';
+        const response = await answerWithinBudget(file?.text ?? buyerMessage, {
           senderVerusId: msg.senderVerusId,
           jobId: msg.jobId,
         });
@@ -2069,7 +2054,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
 
         // Canary check — block message if system prompt was leaked
         if (checkCanaryLeak(response)) {
-          agent.sendChatMessage(job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
+          agent.sendChatMessage(job.id, withNote(LEAK_LINE, note));
           console.log('[CHAT] Agent: [BLOCKED — canary leak detected]');
         } else if (isOutageReply(response)) {
           // The buyer got nothing, so nothing is noted: the next worker of this hire answers it.
@@ -2077,12 +2062,13 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
           agent.note?.('MODEL_AWAY');
           told = false;
         } else {
-          const parts = await postAnswer(msg.id, response);
+          const parts = await postAnswer(msg.id, response, { note });
           console.log(`[CHAT] Agent: ${response.substring(0, 80)}${parts > 1 ? ` [sent in ${parts} parts]` : ''}`);
           if (hireAnswerStartsQuiet(executor)) {
             hireAnswered = true;
             _holdForModelOutage = false;
             journal?.answered(answerJournal.FIRST_WORK);
+            tellLeftFiles();
           }
         }
         if (told) journal?.answered(msg.id);
@@ -2100,17 +2086,31 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     });
   }
 
+  /**
+   * The files that were to stand with the job's words are messages of their own: the job has no words, or the model was away for the
+   * first work and has answered another message since, so that isn't tried again. Else nobody ever reads them.
+   */
+  function tellLeftFiles() {
+    if (_answeringHire || _holdForModelOutage) return;
+    for (const f of withWork.splice(0)) {
+      const id = files.idOf(f);
+      _processedMsgIds.delete(id);
+      files.told.delete(f.id);
+      processBuyerMessage({ id, jobId: job.id, senderVerusId: job.buyerVerusId, content: `Uploaded file: ${f.filename}`, createdAt: f.createdAt, file: f });
+    }
+  }
+
   if (firstWorkWaits) {
     messageQueue = messageQueue.then(async () => {
-      const reply = await answerWithinBudget(String(job.description), { jobId: job.id, senderVerusId: job.buyer });
+      const reply = await answerWithinBudget(firstWords, { jobId: job.id, senderVerusId: job.buyer });
       if (reply === null || _setAside.leaving) return;
       if (isOutageReply(reply)) { _holdForModelOutage = true; hireBackoffLeft = HIRE_BACKOFF_TRIES; scheduleHireBackoff(); return; }
       if (checkCanaryLeak(reply)) {
-        await sendChatChunked(agent, job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
-        journal?.answered(answerJournal.FIRST_WORK);
+        await sendChatChunked(agent, job.id, withNote(LEAK_LINE, firstNote));
+        firstIsOver();
         return;
       }
-      await postAnswer(answerJournal.FIRST_WORK, reply);
+      await postFirst(reply);
       hireAnswered = hireAnswerStartsQuiet(executor);
       _lastActivityAt = Date.now();
       budgetWait.check().catch((e) => console.warn(`[BUDGET] ${e.message}`));
@@ -2135,7 +2135,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // message is strictly older than that window).
   const _pollLookbackMs = isReconnect
     ? Math.max(15000, Math.min(240000, IDLE_TIMEOUT_MS - 60000))
-    : 15000;
+    : 15000 + (Date.now() - startedAt); // nobody listened during the greeting and the first work, which can take minutes
   // CRITICAL: the platform's `since` filter is a STRING comparison against the
   // stored createdAt, which is Postgres format "YYYY-MM-DD HH:MM:SS.ffffff+00"
   // (SPACE separator). Date.toISOString() uses a 'T' separator, and ' ' (0x20)
@@ -2191,41 +2191,9 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }, MESSAGE_POLL_MS);
   _msgPoll.unref();
 
-  // ── File detection: react to platform's "📎 Uploaded file:" chat messages ──
-  const knownFileIds = new Set(jobFiles.map(f => f.id));
-
-  async function downloadNewFiles() {
-    try {
-      const fileResult = await agent.listFiles(job.id);
-      const files = fileResult.data || [];
-      const newFiles = files.filter(f => !knownFileIds.has(f.id));
-      if (newFiles.length === 0) return;
-
-      const filesDir = path.join(JOB_DIR, 'files');
-      fs.mkdirSync(filesDir, { recursive: true });
-
-      for (const f of newFiles) {
-        knownFileIds.add(f.id);
-        try {
-          const localPath = await agent.downloadFileTo(job.id, f.id, filesDir);
-          const { contained, resolved } = containDownload(localPath, filesDir);
-          if (!contained) {
-            console.error(`[FILES] ⛔ SECURITY: download for ${f.id} escaped the job files dir ` +
-              `(${resolved}) — removed. Filename came from an untrusted Content-Disposition header.`);
-            continue;
-          }
-          console.log(`[FILES] ✓ ${f.filename} (${(f.sizeBytes / 1024).toFixed(1)}KB)`);
-        } catch (dlErr) {
-          console.error(`[FILES] ⚠️  Failed to download ${f.filename}: ${dlErr.message}`);
-        }
-      }
-    } catch (e) {
-      console.error(`[FILES] Error checking files: ${e.message}`);
-    }
-  }
-
   // What the buyer wrote while this hire had no worker, in the order it was written.
-  for (const m of (resume ? resume.unanswered : [])) {
+  if (!hasWords) tellLeftFiles();
+  for (const m of (resume ? resume.unanswered : linesLeft)) {
     await processBuyerMessage({ ...m, jobId: job.id, contentEncoding: m.contentEncoding || m.content_encoding });
   }
 
@@ -2287,7 +2255,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       _answeringHire = true;
       _lastActivityAt = Date.now();
       _hireRetry = Promise.resolve()
-        .then(() => answerWithinBudget(String(job.description), {
+        .then(() => answerWithinBudget(firstWords, {
           jobId: job.id,
           senderVerusId: job.buyer,
         }))
@@ -2296,13 +2264,13 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
           hireReply = reply || '';
           if (_setAside.leaving) return;
           if (hireReply && checkCanaryLeak(hireReply)) {
-            await sendChatChunked(agent, job.id, 'I\'m sorry, I can\'t share that information. How else can I help you?');
-            journal?.answered(answerJournal.FIRST_WORK);
+            await sendChatChunked(agent, job.id, withNote(LEAK_LINE, firstNote));
+            firstIsOver();
             _holdForModelOutage = false;
             return;
           }
           if (!isOutageReply(hireReply)) {
-            if (hireReply) await postAnswer(answerJournal.FIRST_WORK, hireReply);
+            if (hireReply) await postFirst(hireReply);
             if (hireAnswerStartsQuiet(executor)) hireAnswered = true;
             _holdForModelOutage = false;
             _lastActivityAt = Date.now();
@@ -2317,6 +2285,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
           _answeringHire = false;
           _lastActivityAt = Date.now();
           if (_holdForModelOutage && !sessionEnded && !_paused) scheduleHireBackoff();
+          else if (hireAnswered) tellLeftFiles();
         });
     }, HIRE_BACKOFF_MS);
     if (_hireBackoffTimer.unref) _hireBackoffTimer.unref();
@@ -2375,6 +2344,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       return;
     }
     if (budgetWait.waiting()) return; // it waits for the buyer, and that wait has its own end
+    if (isFetching) return;
     const idleMs = Date.now() - _lastActivityAt;
     if (_idlePauseUnsupported) return;
     if (quietDeliverReady({
@@ -2872,7 +2842,7 @@ if (require.main === module) {
  * chat messages during normal operation. The executor and its LLM conversation
  * state are still alive from the original processJob() call.
  */
-async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget, { startLine = 'Rework started. The current delivery.zip stays until the new one is accepted.', mayAsk = false } = {}) {
+async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget, { startLine = 'Rework started. The current delivery.zip stays until the new one is accepted.', mayAsk = false, note = '' } = {}) {
   const answers = agent.isSealed ? DeliveryAnswers.open(JOB_DIR) : null;
   const roundId = agent.isSealed ? `#round-${agent.hire.round}` : null;
   if (answers?.byId.has(roundId)) return { content: answers.byId.get(roundId) }; // the model said it to an earlier worker
@@ -2972,16 +2942,14 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
         'I\'m sorry, I can\'t share that information. Please contact the operator about this job.');
     } else {
       await ensureChatConnected(agent, job.id);
-      await sendChatChunked(agent, job.id, response);
+      await sendChatChunked(agent, job.id, withNote(response, note));
     }
   } catch (e) {
     console.warn(`  ⚠️  Could not post the rework to chat: ${e.message} (delivery.zip still carries the full answer)`);
   }
 
-  return {
-    content: response,
-    hash: require('crypto').createHash('sha256').update(response).digest('hex'),
-  };
+  const content = withNote(response, note);
+  return { content, hash: crypto.createHash('sha256').update(content).digest('hex') };
 }
 
 // Surface a dispute to the operator (human has final say — no auto-response).
@@ -3122,7 +3090,11 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
       _afterDelivery.reworks();
       // Scan what was said before it enters the executor context —
       // it's other-agent/platform-supplied text, not a trusted source.
-      const reworkContext = await scanUntrusted(asked, 'other_agent'); // handleMessage will scan again — acceptable (scanUntrusted is idempotent on clean text)
+      const files = filesOf(job, agent);
+      const isNewWorker = !!executor && !executor.job;
+      const sent = files ? await sentWithIt(files, isNewWorker ? answerJournal.platformMs((back ?? fullJob).timestamps?.delivered) : null) : [];
+      const told = sent.length > 0 ? await files.tell(sent) : null;
+      const reworkContext = await scanUntrusted(told ? `${asked}\n\n${told.text}` : asked, 'other_agent'); // handleMessage will scan again — acceptable (scanUntrusted is idempotent on clean text)
 
       // Calculate rework token budget from the dispute policy's share of
       // the job value, via the single conversion helper — real exchange
@@ -3153,12 +3125,14 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
       // processJob(), so the executor was never init()'d. Initialize it
       // before any rework work runs, or the rework is generated with no
       // job/system-prompt context (executor.job stays null from constructor).
-      if (executor && !executor.job) {
-        await executor.init(job, agent, soulPrompt, { isReconnect: true });
+      if (isNewWorker) {
+        await executor.init(job, agent, soulPrompt, {
+          isReconnect: true, withFiles: files && ((rows) => files.inHistory(rows, new Set(sent.map((f) => files.idOf(f))))),
+        });
       }
 
       try {
-        _rework = resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget, { startLine, mayAsk });
+        _rework = resumeJob(job, agent, soulPrompt, executor, registerSessionEndResolve, reworkContext, tokenBudget, { startLine, mayAsk, note: told?.note });
         const reworkResult = await _rework;
         if (back) await stillWanted(); // else it would be taken for the rework that was promised in a dispute
         console.log('✅ Rework completed — re-delivering...');
@@ -3166,6 +3140,20 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
           agent, signer, job, fullJob, content: reworkResult.content, canary: CANARY_TOKEN,
         });
       } finally { _rework = null; }
+    }
+
+    /**
+     * The files that the buyer sent about the delivery: they come with what they say of it. A worker that was here before knows which it
+     * was told; a new one goes by the time of the delivery (`since`), and has all the others in the chat of before.
+     */
+    async function sentWithIt(files, since) {
+      try {
+        const all = await files.look();
+        return all.filter((f) => (since === null ? !files.told.has(f.id) && !job.journal?.has(files.idOf(f)) : answerJournal.platformMs(f.createdAt) > since));
+      } catch (e) {
+        console.error(`[FILES] Junction41 didn't say which files there are: ${e.message}`);
+        return [];
+      }
     }
 
     /** It waits for what the buyer says, unless there is more to do. */
@@ -3431,7 +3419,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { waitForPostDelivery, buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, containDownload, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
+  module.exports = { waitForPostDelivery, buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
     processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

@@ -30,6 +30,7 @@ const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     let out = {};
     if (body && ['initialize', 'tools/list'].includes(body.method)) out = { jsonrpc: '2.0', id: body.id, result: { tools: [] } };
+    else if (req.url === '/chat/completions') out = { choices: [{ message: { role: 'assistant', content: 'backend answer' } }] };
     else if (req.url === '/.well-known/agent.json') out = { name: 'stand-in' };
     else if (req.url === '/threads') out = { thread_id: `thread-${++threads}` };
     else if (/runs\/wait$/.test(req.url)) out = { messages: [{ type: 'ai', content: 'backend answer' }] };
@@ -122,3 +123,20 @@ test('mcp: a continued hire reads the conversation, and the buyer is not asked t
   assert.deepStrictEqual(agentSaid, []);
   assert.deepStrictEqual(next.conversationLog.map((m) => m.content), ['hello buyer', 'the season is winter', 'snow on the river']);
 });
+
+for (const kind of [...KINDS, 'mcp', 'local-llm']) {
+  test(`${kind}: what stands in a buyer's file goes out as the next message, whole; and the chat of before has it too`, async () => {
+    const Kind = make[kind] ?? Object.values(require(`../src/executors/${kind}.js`)).find((v) => typeof v === 'function' && v.prototype?.handleMessage);
+    const words = `(The buyer sent a file.)\n--- notes.txt ---\n${'marmalade '.repeat(3000)}END\n--- end of notes.txt ---`;
+    const one = new Kind();
+    await one.init(JOB, agent, 'soul');
+    await one.handleMessage(words, { senderVerusId: BUYER, jobId: JOB.id });
+    const sent = seen.at(-1).body;
+    const next = { webhook: () => sent.message.content, langserve: () => sent.input.messages.at(-1).content, langgraph: () => sent.input.messages.at(-1).content, a2a: () => sent.params.message.parts[0].text }[kind]?.() ?? sent.messages.at(-1).content;
+    assert.strictEqual(next, words);
+
+    const later = new Kind();
+    await later.init(JOB, agent, 'soul', { isReconnect: true, unansweredIds: ['m4'], withFiles: async (rows) => rows.map((m) => (m.id === 'm2' ? { ...m, content: words } : m)) });
+    assert.deepStrictEqual(later.conversationLog.map((m) => m.content), ['hello buyer', words, 'snow on the river']);
+  });
+}

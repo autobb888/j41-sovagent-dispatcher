@@ -50,7 +50,7 @@ class AnswerJournal {
     this.openedAt = data.openedAt;
     this.answeredIds = data.answered;
     this.pending = data.pending; // id → createdAt (platform time), taken and not yet answered
-    this.posting = data.posting; // { id, text } while an answer is being posted
+    this.posting = data.posting; // { id, text, also } while an answer is being posted. `also`: other messages that it answers
     this.newest = data.newest; // platform time (ms) of the newest buyer message a worker took
     this._warned = false;
   }
@@ -87,15 +87,20 @@ class AnswerJournal {
   }
 
   /** Before the answer goes out: if the worker dies now, the chat decides whether it arrived. */
-  startPosting(id, text) {
-    this.posting = { id, text: String(text == null ? '' : text) };
+  startPosting(id, text, also = []) {
+    this.posting = { id, text: String(text == null ? '' : text), ...(also.length ? { also } : {}) };
     this._write();
   }
 
-  answered(id) {
-    delete this.pending[id];
-    if (this.posting && this.posting.id === id) this.posting = null;
-    if (!this.has(id)) this.answeredIds.push(id);
+  answered(...ids) {
+    if (this.posting && ids.includes(this.posting.id)) {
+      if (Array.isArray(this.posting.also)) ids.push(...this.posting.also);
+      this.posting = null;
+    }
+    for (const id of ids) {
+      delete this.pending[id];
+      if (!this.has(id)) this.answeredIds.push(id);
+    }
     if (this.answeredIds.length > MAX_ANSWERED) {
       const marks = this.answeredIds.filter((x) => x === GREETING || x === FIRST_WORK);
       this.answeredIds = [...marks, ...this.answeredIds.filter((x) => x !== GREETING && x !== FIRST_WORK).slice(-MAX_ANSWERED + 2)];

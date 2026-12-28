@@ -46,7 +46,7 @@ async function freePorts(count) {
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
+  const st = { jobs: new Map(), files: [], packages: [], chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, backendIsQuiet: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
   const buyer = newBuyer(); // signs every hire of addJob
   const { client: chainByJ41, nodeAnswer } = chainOf(buyer);
   let seq = 0;
@@ -91,6 +91,14 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       if (st.asStrict) j.timestamps = { ...j.timestamps, delivered: pgTime(last = Math.max(Date.now() - clockBehindMs, last + 1)) };
       return j;
     },
+    listFiles: (who, [jobId]) => ({ data: st.files.filter((f) => f.is.jobId === jobId).map((f) => f.is) }),
+    uploadFileData: (who, [jobId, data]) => { st.packages.push({ jobId, body: Buffer.from(data, 'base64') }); return { data: { id: 'file-1' } }; },
+    downloadFile: (who, [jobId, id]) => {
+      const f = st.files.find((x) => x.is.id === id && x.is.jobId === jobId);
+      if (!f) throw Object.assign(new Error('File not found'), { status: 404 });
+      f.fetched += 1;
+      return { data: Buffer.from(f.comes ? f.comes(f.fetched, f.data) : f.data).toString('base64'), filename: f.is.filename, mimeType: f.is.mimeType, checksum: f.is.checksum };
+    },
     getDispute: (who, [id]) => st.jobs.get(id).dispute || null,
     getExtensions: (who, [id]) => st.jobs.get(id).extensions || [],
     approveExtension: (who, [id, ext]) => { st.jobs.get(id).extensions.find((e) => e.id === ext).status = 'approved'; return {}; },
@@ -132,7 +140,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       if (st.modelHold && event.message && event.message.content.includes(st.modelHold)) await until('the backend to answer', () => !st.modelHold, 120000).catch(() => {});
       if (st.backendBad) return send(500, { error: 'their server is down' });
       if (event.event === 'job_started') return send(200, { sessionId: 'their-session', message: 'Hello from the backend' });
-      return send(200, event.message ? { message: `Answer to: ${event.message.content}` } : {});
+      return send(200, event.message && !st.backendIsQuiet ? { message: `Answer to: ${event.message.content}` } : {});
     }
     if (req.url.endsWith('/chain')) return send(200, await onChain(JSON.parse(body)));
     if (!req.url.endsWith('/rpc')) return send(404, { error: 'not here' });
@@ -230,6 +238,20 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   return {
     home, dir, st, url, start, cli, addJob, recs, until,
     buyerSays: (jobId, text, signature) => say(jobId, BUYER, text, signature),
+    /**
+     * A file of the buyer's, with its line in the chat as Junction41 writes it. `comes(n, data)`: what its n-th download gives instead, or a refusal
+     * that it throws. `at`: when it was sent. `from`: somebody else sent it.
+     */
+    buyerSends(jobId, filename, data, { type = 'text/plain', comes = null, at = null, from = BUYER } = {}) {
+      const bytes = Buffer.from(data);
+      const line = say(jobId, from, `📎 Uploaded file: ${filename} (${bytes.length} B)`);
+      if (at) line.createdAt = pgTime(at);
+      const id = `${createHash('sha256').update(line.id).digest('hex').slice(0, 8)}-0000-4000-8000-000000000000`;
+      const is = { id, jobId, messageId: line.id, uploaderVerusId: from, filename, mimeType: type, sizeBytes: bytes.length, checksum: createHash('sha256').update(bytes).digest('hex'), createdAt: line.createdAt };
+      const file = { is, data: bytes, comes, fetched: 0 };
+      st.files.push(file);
+      return file;
+    },
     /** What the seller's side said in a hire. */
     seller: (jobId) => st.chat.filter((e) => e.jobId === jobId && e.message.senderVerusId !== BUYER).map((e) => e.message.content),
     calls: (method, jobId) => st.calls.filter((c) => c.method === method && (!jobId || c.args[0] === jobId)),
