@@ -45,7 +45,7 @@ test('refused: a changed byte, a stranger\'s signature, one older than the oldes
     await r.checkRelease(bad, at).then((is) => assert.equal(is.hash, sha256(is.inner).toString('hex')), (e) => { refused += 1; assert.ok(['NODE_ARCHIVE', 'NODE_SIGNATURE'].includes(e.code), e.message); });
   }
   assert.ok(refused > good.length / 97 / 2);
-  await assert.rejects(r.checkRelease(await release({ key: STRANGER }), at), { code: 'NODE_SIGNATURE' });
+  await assert.rejects(r.checkRelease(await release({ key: STRANGER }), at), (e) => e.code === 'NODE_SIGNATURE' && !e.message.includes('--sha256'), 'and nobody is told how to take it all the same');
   await assert.rejects(r.checkRelease(await release({ height: 999 }), at), { code: 'NODE_OLD_RELEASE' });
   await assert.rejects(r.checkRelease(await release({ height: 1500 }), { ...at, installed: 1501 }), { code: 'NODE_OLD_RELEASE' });
   assert.equal((await r.checkRelease(await release({ height: 1501 }), { ...at, installed: 1501 })).height, 1501, 'the same one again is fine');
