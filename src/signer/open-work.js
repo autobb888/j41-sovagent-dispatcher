@@ -59,7 +59,8 @@ function notesOf({ dir, sovagents, network }) {
 /**
  * @param {{dir: string, sovagents: {id: string, dir: string, addresses: string[]}[], network: string}} o
  * @param {object} chain - whom to ask: `height()` → number or null, `confirmations(txid)` → number, or null where it doesn't know the transaction,
- *   `leaving(addresses)` → [{address, txid}], what spends money of ours and is in no block yet. An error of it says nothing.
+ *   `leaving(addresses)` → [{address, txid}], what spends money of ours and is in no block yet. An error of the first two says nothing, and one of this
+ *   goes on to whoever asked.
  * @returns {Promise<{what: 'payment'|'refund'|'write', id: string|null, name: string, txid: string|null}[]>} each transaction once
  */
 async function openWork(o, chain, { now = Date.now } = {}) {
@@ -73,7 +74,7 @@ async function openWork(o, chain, { now = Date.now } = {}) {
   const isNamed = (txid) => txid && open.some((x) => x.txid === txid);
   for (const note of notesOf(o)) if (!isNamed(note.txid) && !await isThrough(note)) open.push({ what: note.what, id: note.id, name: note.name, txid: note.txid });
   const whose = new Map(o.sovagents.flatMap(({ id, addresses }) => addresses.map((a) => [a, id])));
-  for (const { address, txid } of whose.size ? await chain.leaving([...whose.keys()]).catch(() => []) : []) {
+  for (const { address, txid } of whose.size ? await chain.leaving([...whose.keys()]) : []) {
     if (!isNamed(txid)) open.push({ what: 'write', id: whose.get(address) ?? null, name: txid, txid });
   }
   return open;

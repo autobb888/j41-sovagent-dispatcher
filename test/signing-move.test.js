@@ -72,6 +72,20 @@ test('no name and no money yet: it goes along without looking back. A name that 
   assert.deepEqual(late.lookedFrom(), [1500]);
 });
 
+test('updated from a version that had our own code in it: the keys go to the node, and none of it is fetched', async (t) => {
+  const s = await moving(t, THREE, { mode: null });
+  s.hasLight = false;
+  assert.equal(await signFull(s.d), 0, s.text());
+  assert.deepEqual([s.events, s.mode, s.marks()], [['unlock', 'node', 'save full', 'drop'], 'full', ['full', 'full', 'full']]);
+});
+
+test('the node goes away while it is asked what is under way: nothing changes', async (t) => {
+  const s = await moving(t, THREE);
+  s.wallet.answers.getaddressmempool = () => { throw Object.assign(new Error('The connection to the node broke.'), { code: 'NODE_ANSWER' }); };
+  await assert.rejects(signFull(s.d), { code: 'NODE_ANSWER' });
+  assert.deepEqual([s.mode, s.marks()], ['light', ['moving', 'moving', 'moving']]);
+});
+
 test('the answer no: nothing has changed', async (t) => {
   const s = await moving(t, THREE);
   for (const no of [false, null]) {
@@ -260,6 +274,12 @@ test('a guest goes along while something may be signed for it here, and else its
   const own = await moving(t, THREE);
   await signFull(own.d);
   assert.doesNotMatch(own.text(), /hosting|run here for/);
+});
+
+test('what a host passes on for a guest that stays out has to be through too', async (t) => {
+  const s = await moving(t, { mine: {}, x_gone: { ...GUESTS.x_gone, guest: { ...GUESTS.x_gone.guest, note: { step: 'gone', passedOn: [{ txid: TXID, rawhex: 'zz', at: new Date(minutesAgo(5)).toISOString() }] } } } });
+  await assert.rejects(signFull(s.d), { code: 'SIGNING_OPEN', message: /A payment of x_gone is on its way/ });
+  assert.equal(s.mode, 'light');
 });
 
 test('a guest that came back is asked for, and goes along while the dispatcher runs: until then nobody signed for it', async (t) => {
