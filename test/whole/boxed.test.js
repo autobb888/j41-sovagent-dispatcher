@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const tls = require('node:tls');
-const { createRig, canRun } = require('./rig');
+const { createRig, canRun, HOUR } = require('./rig');
 const { good } = require('./scene');
 const { standInModel, serviceOf, step, until, worker } = require('./sealed-scene');
 
@@ -78,6 +78,24 @@ test('a readable hire in a job container, by another address', { skip, timeout: 
     const all = fs.readdirSync(path.join(ben.home, 'got'), { recursive: true }).map(String);
     console.log(`  the buyer has: ${all}`);
     assert.ok(all.length > 0);
+  });
+  await step('it is sent back twice: the container that waits does it again, and once that is gone a new one', async () => {
+    const again = async (words) => {
+      const { code, out } = await ben.types(`j41-dispatcher send-back ben ${jobId} --reason "${words}"`, [[/\(y\/N\)/, 'y']]);
+      assert.equal(code, 0, out);
+      await until(`the work after "${words}"`, async () => {
+        const [{ status }] = await rig.sql('SELECT status FROM jobs WHERE id = $1', [jobId]);
+        return status === 'delivered' && (await client.getChatMessages(jobId)).data.some((m) => m.content.includes('Answer to:') && m.content.includes(words));
+      }, 240_000).catch((e) => { throw new Error(`${e.message}\n${sue.said().slice(-3000)}`); });
+      return boxes().filter((c) => c.State.Running).map((c) => c.Id);
+    };
+    const [first] = boxes().map((c) => c.Id);
+    assert.deepEqual(await again('it does not rhyme'), [first], 'the same container did it');
+    await rig.passTime(3 * HOUR);
+    docker('stop', first); // as its dispatcher ends one whose time is over
+    await until('no container', () => boxes().length === 0, 60_000);
+    const [second, ...more] = await again('the last line is missing');
+    assert.deepEqual([Boolean(second), second === first, more], [true, false, []]);
   });
   await step('the hire is accepted, and its container goes', async () => {
     let is;
