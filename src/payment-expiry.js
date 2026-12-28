@@ -5,6 +5,7 @@
  * then may another one be paid in its place. Without it a payment could still be mined after days, beside the second one.
  */
 const { DEFAULT_TX_EXPIRY_DELTA } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
+const { coinsOf, outpoints } = require('./tx-coins');
 
 /** A transaction is dead this many blocks after the last one that can take it, if the network says that it doesn't know it. */
 const DEAD_AFTER_BLOCKS = 10;
@@ -39,4 +40,31 @@ async function isOver({ rawhex, txid, network }, { client, source }) {
   } catch { return false; }
 }
 
-module.exports = { DEAD_AFTER_BLOCKS, isBlock, isOver, lastBlockFor, noLastBlock };
+const CANT_SPEND = { COIN_NOT_SPENDABLE: 'they are spent, or nobody knows them. Most likely the first one went through: look at the transactions of your wallet', COIN_NOT_PLAIN: 'they hold another currency too, which a payment would lose' };
+
+/**
+ * A payment in the place of one that `isOver`. It spends a coin of that one, so that only one of the two can ever be in a block, whoever was wrong about
+ * the first. Where it can't, only a person can say yes to a second one.
+ * @param {object} o
+ * @param {string[]|null} o.coins - those of the first one that count (tx-coins.js), or null where there is none
+ * @param {(more: {spendOneOf?: object[]}) => Promise<string>} o.build - gives the signed transaction
+ * @param {(why: string) => Promise<boolean>} o.ask - `why` it can't be shut out, for a person
+ * @returns {Promise<{rawhex: string, coins: string[]}|null>} `coins`: those that the next one has to spend one of, if this one never gets there either. Null: the answer was no
+ */
+async function buildNext({ coins, build, ask }) {
+  if (coins) {
+    try {
+      const rawhex = await build({ spendOneOf: outpoints(coins) });
+      const shared = coinsOf(rawhex).filter((c) => coins.includes(c));
+      if (!shared.length) throw Object.assign(new Error('The new payment spends no coin of the first one.'), { code: 'COIN_NOT_SPENDABLE' });
+      return { rawhex, coins: shared };
+    } catch (e) {
+      if (!Object.hasOwn(CANT_SPEND, String(e.code))) throw e;
+      if (!await ask(`a new payment has to spend a coin of the first one, so that only one of the two can ever go through, and it can't: ${CANT_SPEND[e.code]}`)) return null;
+    }
+  }
+  const rawhex = await build({});
+  return { rawhex, coins: coinsOf(rawhex) };
+}
+
+module.exports = { buildNext, DEAD_AFTER_BLOCKS, isBlock, isOver, lastBlockFor, noLastBlock };

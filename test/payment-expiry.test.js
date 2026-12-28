@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { sendFailure, wasNeverSent } = require('../src/money-outcome');
-const { DEAD_AFTER_BLOCKS, isOver, lastBlockFor } = require('../src/payment-expiry');
+const { buildNext, DEAD_AFTER_BLOCKS, isOver, lastBlockFor } = require('../src/payment-expiry');
 const { newAgent } = require('../src/signer/session');
 const { permitFor } = require('../src/signer/permits');
 const utxolib = require('../src/verus-utxo-lib');
@@ -91,4 +91,23 @@ test('a signed payment is over only when both sources are far enough behind its 
   assert.equal(await ask({ rawhex: tx.toHex(), txid: tx.getId(), network: NET }), false, 'no last block in the transaction');
   assert.equal(await ask({ ...paid, txid: 'ab'.repeat(32) }), false, 'the note names another transaction');
   assert.equal(await ask({ ...paid, rawhex: 'zz' }), false, 'nobody can read it');
+});
+
+test('the payment in the place of one that is over is held against its coins, whatever built it; any other error ends it', async () => {
+  const key = keyOf({ wif: own.wif });
+  const more = { txid: '33'.repeat(32), vout: 2, satoshis: 20e8, height: 10, address: own.address };
+  const pay = (utxos) => async () => (await key.buildPayment({ toAddress: other, amount: 1, utxos, fee: 10_000, expiryHeight: 1060 })).rawhex;
+  const first = { coins: [`${coins[0].txid}:0`] };
+  const no = async (why) => { asked.push(why); return false; };
+  const asked = [];
+  const permits = () => key.permit({ by: 'gate', purpose: 'refund', outputs: [{ address: other, amount: 1 }] });
+  permits();
+  assert.equal(await buildNext({ ...first, build: pay([more]), ask: no }), null, 'one that spends another coin isn\'t given out');
+  assert.match(asked[0], /it can't: they are spent, or nobody knows them/);
+  permits();
+  assert.deepEqual((await buildNext({ ...first, build: pay(coins), ask: no })).coins, first.coins);
+  permits();
+  assert.deepEqual((await buildNext({ coins: null, build: pay([more]), ask: no })).coins, [`${more.txid}:2`]);
+  await assert.rejects(buildNext({ ...first, build: async () => { throw Object.assign(new Error('away'), { code: 'NODE_AWAY' }); }, ask: no }), { code: 'NODE_AWAY' });
+  assert.equal(asked.length, 1);
 });

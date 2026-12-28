@@ -13,9 +13,10 @@ const { DEPTH } = require('../contract-refund-check');
 const { satsTo } = require('../contract-tx-check');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { isIAddress } = require('../job-parties');
-const { isOver, lastBlockFor } = require('../payment-expiry');
+const { buildNext, isOver, lastBlockFor } = require('../payment-expiry');
 const { leftInWords } = require('../plain-coins');
 const { amountSats } = require('../stranded-refunds');
+const { coinsOf } = require('../tx-coins');
 const { untrusted } = require('../untrusted');
 const { readNote, writeNote } = require('./guest');
 const { isFrom, nodeSaysNothing } = require('./refund-shown');
@@ -32,19 +33,25 @@ const NO = {
   INVALID_TXID: 'it can\'t read the number of it', GUEST_NOT_FOUND: 'it knows no such sovagent of yours',
 };
 
-/** What lies at an address, in this chain's own coin, the largest first: { utxos, sats }, `isMore` where one transaction can't take all of it, and `left`: what stays (plain-coins.js). */
-function lyingAt(utxos, address) {
+/**
+ * What lies at an address, in this chain's own coin, the largest first: { utxos, sats }, `isMore` where one transaction can't take all of it, and `left`: what stays (plain-coins.js).
+ * `first`: these coins (tx-coins.js) come before larger ones.
+ */
+function lyingAt(utxos, address, first = []) {
   const { sweepableUtxos, left } = summarizeUtxos((utxos ?? []).filter((u) => u.address === address), null);
-  const all = sweepableUtxos.sort((a, b) => b.satoshis - a.satoshis);
+  const isFirst = (u) => first.includes(`${u.txid}:${u.vout}`);
+  const all = sweepableUtxos.sort((a, b) => isFirst(b) - isFirst(a) || b.satoshis - a.satoshis);
   const there = all.slice(0, MOST);
   return { utxos: there, sats: there.reduce((sum, u) => sum + u.satoshis, 0), isMore: all.length > MOST, left };
 }
 const landed = async (client, iAddress) => lyingAt((await client.getUtxos()).utxos, iAddress);
 
 const nameOf = (w) => `${w.jobId} ${w.paidAt} ${w.amount}`;
+/** One that no block can take any more. The money is still here, and whatever is sent in its place spends one of its `coins` (payment-expiry.js). */
+const GONE = 'gone';
 /** What buyers paid to the address of its key, and what hasn't been sent on from here: { waits, sats }. `view`: of `myGuests('host')`. */
 function atItsKey(view, note) {
-  const sent = new Set((note?.passedOn ?? []).flatMap((p) => p.waits ?? []));
+  const sent = new Set((note?.passedOn ?? []).filter((p) => p.state !== GONE).flatMap((p) => p.waits ?? []));
   const waits = (view?.waits ?? []).filter((w) => w.atKey === true && amountSats(w.amount) !== null && !sent.has(nameOf(w)));
   return { waits, sats: waits.reduce((sum, w) => sum + amountSats(w.amount), 0) };
 }
@@ -88,9 +95,12 @@ async function ownerNow({ id, guest, note }, iAddress, { chain, network }) {
   return guest.owner;
 }
 
-/** Writes what became of one payment, or a new one. `patch` null: it goes. */
-function keep(dir, txid, patch) {
-  const all = readNote(dir)?.passedOn ?? [];
+/** The one that is gone of which this money was a part, or null. There is never more than one: the next one takes its place. */
+const goneFor = (dir, waits) => (readNote(dir)?.passedOn ?? []).find((p) => p.state === GONE && waits.some((w) => p.waits.includes(nameOf(w)))) ?? null;
+
+/** Writes what became of one payment, or a new one. `patch` null: it goes. `instead`: the one whose place it takes. */
+function keep(dir, txid, patch, instead = null) {
+  const all = (readNote(dir)?.passedOn ?? []).filter((p) => p.txid !== instead?.txid);
   const was = all.find((p) => p.txid === txid);
   const others = all.filter((p) => p !== was);
   writeNote(dir, { passedOn: patch === null ? others : [...others, { ...was, txid, ...patch }] });
@@ -100,14 +110,14 @@ const isSeen = (client, txid) => client.getTxStatus(txid).then((is) => Boolean(i
 
 /** What was signed, and of which nobody knows whether it left: the same payment again, and never another one for the same money until no block can take that one any more. */
 async function sendLeft(dir, client, { coin, say, source, network }) {
-  for (const { txid, rawhex, sats, waits } of (readNote(dir)?.passedOn ?? []).filter((p) => p.rawhex)) {
+  for (const { txid, rawhex, sats, waits, coins: its } of (readNote(dir)?.passedOn ?? []).filter((p) => p.rawhex)) {
     const no = await client.broadcast(rawhex).then(() => null, (e) => e); // it is refused too where the chain has it already
     if (!no || await isSeen(client, txid)) {
       keep(dir, txid, { rawhex: undefined });
       say(`${coins(sats)} ${coin} left already as ${txid}. They aren't sent a second time.`);
     } else if (!waits.length) keep(dir, txid, null); // all that lies at the VerusID is the owner's, however often it is sent
     else if (await isOver({ rawhex, txid, network }, { client, source })) {
-      keep(dir, txid, null);
+      keep(dir, txid, { state: GONE, rawhex: undefined, coins: its ?? coinsOf(rawhex) });
       say(`The payment ${txid} of ${coins(sats)} ${coin} to the owner, which was signed here before, never got onto the chain, and it can't any more.`);
     } else {
       throw refuse('PASS_ON_STUCK', `${coins(sats)} ${coin} were signed for the owner as ${txid}, and the network doesn't show it or take it now (${untrusted(no.message, 200)}). Try again later. No second payment is made for them: `
@@ -132,16 +142,24 @@ async function nameThem({ dir, guest }, client, { coin, say, now = Date.now }) {
   }
 }
 
-/** One payment to the owner. */
-async function send(g, { utxos, sats, waits }, { client, key, owner, held }, { coin, say, network, now = Date.now }) {
+/** One payment to the owner. Null: it would have needed a second yes, and the answer was no. */
+async function send(g, { utxos, sats, waits }, { client, key, owner, held }, { coin, say, network, confirm, now = Date.now }) {
   const amount = sats - FEE_SATS;
   const outputs = [{ address: owner, amount: amount / 1e8 }];
-  const expiryHeight = await lastBlockFor(client);
-  const takeBack = key.permit?.({ by: 'typed', purpose: 'owner', outputs });
-  let rawhex;
-  try { ({ rawhex } = await key.buildPayment({ toAddress: owner, amount: amount / 1e8, utxos, fee: FEE_SATS, expiryHeight })); } finally { takeBack?.(); }
+  const build = async (more) => {
+    const expiryHeight = await lastBlockFor(client);
+    const takeBack = key.permit?.({ by: 'typed', purpose: 'owner', outputs });
+    try { return (await key.buildPayment({ toAddress: owner, amount: amount / 1e8, utxos, fee: FEE_SATS, expiryHeight, ...more })).rawhex; } finally { takeBack?.(); }
+  };
+  const gone = goneFor(g.dir, waits);
+  const next = await buildNext({
+    coins: gone && gone.coins, build,
+    ask: (why) => confirm(`Send ${coins(amount)} ${coin} to ${untrusted(g.note?.ownerName ?? owner, 100)} all the same? If the first one goes through as well, they get it twice`, { mustAsk: `${why}. The first one is ${gone.txid}`, byHand: true }),
+  });
+  if (!next) return null;
+  const { rawhex } = next;
   const txid = Transaction.fromHex(rawhex, networks[network]).getId();
-  keep(g.dir, txid, { sats: amount, at: new Date(now()).toISOString(), waits: waits.map(nameOf), rawhex });
+  keep(g.dir, txid, { sats: amount, at: new Date(now()).toISOString(), waits: waits.map(nameOf), rawhex, coins: next.coins }, gone);
   try { await client.broadcast(rawhex); } catch (e) {
     held.stamp(txid);
     throw refuse('PASS_ON_NOT_SENT', `Whether the payment ${txid} was taken isn't known (${untrusted(e.message, 200)}). Run the same command again: it sends that very payment, and no second one.`);
@@ -174,11 +192,13 @@ async function passOn(g, deps) {
   if (held.no) throw refuse('WALLET_BUSY', `A payment is leaving this wallet, or isn't confirmed yet. Nothing was sent. Try again in a few minutes.`);
   try {
     const { utxos } = await client.getUtxos();
-    const [there, atKey, paid] = [lyingAt(utxos, iAddress), lyingAt(utxos, address), atItsKey(view, readNote(g.dir))];
+    const paid = atItsKey(view, readNote(g.dir));
+    const gone = goneFor(g.dir, paid.waits);
+    const [there, atKey] = [lyingAt(utxos, iAddress), lyingAt(utxos, address, gone?.coins)];
     const stays = leftInWords(there.left, coin);
     if (stays) say(`At ${iAddress}: ${stays}`);
     const [isPaid, isShort] = [paid.sats > FEE_SATS, atKey.sats < paid.sats];
-    if (isPaid && isShort) say(`Buyers paid ${coins(paid.sats)} ${coin} to the address of its key, ${address}, and ${coins(atKey.sats)} are left there. They are its owner's: send what is missing to that address, and run this again.`);
+    if (isPaid && isShort) say(`Buyers paid ${coins(paid.sats)} ${coin} to the address of its key, ${address}, and ${coins(atKey.sats)} are left there. They are its owner's: ${gone ? `look first whether ${gone.txid} went through after all. If it didn't, ` : ''}send what is missing to that address, and run this again.`);
     const parts = [...(there.sats > FEE_SATS ? [{ ...there, waits: [] }] : []), ...(isPaid && !isShort ? [{ utxos: atKey.utxos, ...paid }] : [])];
     if (!parts.length) { if (!isPaid) say(`Nothing of its owner's lies at ${g.id}.`); return null; }
     const mustAsk = isPaid && !isShort ? await whyNotShown(parts.at(-1), { ...deps, client, address }) : null;
@@ -189,7 +209,10 @@ async function passOn(g, deps) {
       const hires = waits.length ? ` ${coins(paid.sats)} of it lie at the address of its key, for ${waits.map((w) => `hire ${untrusted(w.jobId, 60)}`).join(', ')}.` : '';
       const question = `Send ${coins(sum)} ${coin} that buyers paid to ${g.id} to its owner ${untrusted(g.note?.ownerName ?? '', 100)} (${owner})?${hires} The network keeps ${coins(FEE_SATS * some.length)}`;
       if (!await deps.confirm(question, { mustAsk: waits.length ? mustAsk : null })) break;
-      for (const part of some) sent.push(await send(g, part, { client, key, owner, held }, deps));
+      for (const part of some) {
+        const one = await send(g, part, { client, key, owner, held }, deps);
+        if (one) sent.push(one);
+      }
     }
     if (!sent.length) return null;
     say('Junction41 sees that on the chain by itself while your dispatcher runs, and then it is settled.');

@@ -24,6 +24,7 @@ const { keyAddress } = require('../src/key-names');
 const prim = require('../src/verus-primitives');
 const utxolib = require('../src/verus-utxo-lib');
 const { openValue } = require('../src/identity-update');
+const { coinsOf } = require('../src/tx-coins');
 const { offerChain } = require('./helpers/offer-chain');
 const { altered, realIdentityData } = require('./helpers/real-identity');
 
@@ -491,7 +492,7 @@ async function landedAt(t, sats = 2e8) {
   const s = await live(t);
   const { address } = s.door.facts(NAME);
   const script = `76a914${utxolib.address.fromBase58Check(address).hash.toString('hex')}88ac`;
-  Object.assign(s, { sent: [], yes: true, questions: [], must: [], released: 0 });
+  Object.assign(s, { sent: [], yes: true, questions: [], must: [], byHand: [], released: 0 });
   s.lies = [{ txid: '33'.repeat(32), vout: 0, satoshis: sats, address: s.iAddress, script }, { txid: '44'.repeat(32), vout: 1, satoshis: 7e8, address, script }];
   s.address = address;
   s.chain.client.getUtxos = async () => ({ utxos: s.lies });
@@ -499,7 +500,7 @@ async function landedAt(t, sats = 2e8) {
   s.chain.client.getTxStatus = async (txid) => { if (s.isSeen) return { txid }; throw Object.assign(new Error('unknown'), { statusCode: 404, code: 'TX_NOT_FOUND' }); };
   s.height = 1000;
   s.chain.client.getChainInfo = async () => ({ blockHeight: s.height });
-  s.pass = () => passOn(theOne(s), { ...s.deps, coin: 'VRSCTEST', confirm: async (q, { mustAsk = null } = {}) => { s.questions.push(q); s.must.push(mustAsk); return typeof s.yes === 'function' ? s.yes(q) : s.yes; }, source: s.source, own: () => [HOST, ...(s.isMine ? [BUYER] : [])], hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (id) => { s.stamp = id; }, release: () => { s.released += 1; } }) });
+  s.pass = () => passOn(theOne(s), { ...s.deps, coin: 'VRSCTEST', confirm: async (q, { mustAsk = null, byHand = false } = {}) => { s.questions.push(q); s.must.push(mustAsk); s.byHand.push(byHand); return typeof s.yes === 'function' ? s.yes(q) : s.yes; }, source: s.source, own: () => [HOST, ...(s.isMine ? [BUYER] : [])], hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (id) => { s.stamp = id; }, release: () => { s.released += 1; } }) });
   // What the host's node knows: who sent these coins to the address of its key. And what Junction41 says of the hires that they are for.
   s.jobs = {};
   s.chain.client.getJob = async (id) => ({ id, buyerVerusId: BUYER, ...s.jobs[id] });
@@ -676,7 +677,7 @@ test('guest pass-on: what no block can take any more, by both, is sent anew once
   const s = await tooOld();
   s.yes = false;
   assert.equal(await s.pass(), null);
-  assert.deepEqual([new Set(s.sent).size, s.questions.length, s.note().passedOn], [1, 2, []]);
+  assert.deepEqual([new Set(s.sent).size, s.questions.length, s.note().passedOn.map((p) => [p.state, p.rawhex])], [1, 2, [['gone', undefined]]]);
   Object.assign(s, { yes: true, refuses: null });
   assert.equal((await s.pass()).length, 1);
   assert.deepEqual([new Set(s.sent).size, s.questions.length, s.note().passedOn.map((p) => [p.txid, p.waits.length])], [2, 3, [[idOf(s.sent.at(-1)), 1]]]);
@@ -690,6 +691,42 @@ test('guest pass-on: what no block can take any more, by both, is sent anew once
     await assert.rejects(one.pass(), { code: 'PASS_ON_STUCK' }, what);
     assert.deepEqual([new Set(one.sent).size, one.questions.length], [1, 1], what);
   }
+});
+
+test('guest pass-on: what is sent anew spends a coin of the first payment; where it can\'t, only a person at a terminal says yes to a second one', async (t) => {
+  const s = await landedAt(t, 5000);
+  s.views[0].waits = [wait(1, '2')];
+  s.refuses = new Error('no answer');
+  await assert.rejects(s.pass(), { code: 'PASS_ON_NOT_SENT' });
+  const [first] = s.sent;
+  const inBoth = (a, b) => coinsOf(a).filter((c) => coinsOf(b).includes(c)).length;
+  s.height = 1070;
+  s.coin('55'.repeat(32), 9e8); // it would take the largest, and 50 of these could stand before the first one's
+  for (let i = 0; i < 50; i += 1) s.coin(`66${String(i).padStart(2, '0')}`.repeat(16), 8e8);
+  s.views[0].waits = [wait(1, '2'), wait(2, '6')];
+  await assert.rejects(s.pass(), { code: 'PASS_ON_NOT_SENT' });
+  const second = s.sent.at(-1);
+  assert.deepEqual([inBoth(first, second), paidBy(second, s)[0]], [1, [OWNER, 8e8 - 10_000]]);
+  assert.deepEqual(s.note().passedOn.map((p) => [p.txid, p.waits.length]), [[idOf(second), 2]], 'one takes the place of the other');
+  // And the third one shuts both out.
+  s.height = 1140;
+  await assert.rejects(s.pass(), { code: 'PASS_ON_NOT_SENT' });
+  const third = s.sent.at(-1);
+  assert.deepEqual([inBoth(first, third), new Set([first, second, third]).size], [1, 3]);
+  // Its coins are spent, and Junction41 says that it never saw it.
+  s.height = 1210;
+  s.lies = s.lies.filter((u) => u.txid !== '44'.repeat(32));
+  s.yes = (q) => !/^Send .* all the same\?/.test(q);
+  const before = s.sent.length;
+  assert.equal(await s.pass(), null);
+  assert.deepEqual([new Set(s.sent).size, s.byHand.at(-1)], [3, true]);
+  assert.match(s.questions.at(-1), /^Send 7\.9999 VRSCTEST to .* all the same\? If the first one goes through as well, they get it twice/);
+  assert.match(s.must.at(-1), /only one of the two can ever go through, and it can't: they are spent, or nobody knows them/);
+  assert.deepEqual(s.note().passedOn.map((p) => [p.txid, p.state]), [[idOf(third), 'gone']]);
+  Object.assign(s, { yes: true, refuses: null });
+  assert.equal((await s.pass()).length, 1);
+  assert.ok(s.sent.length > before);
+  assert.deepEqual(s.note().passedOn.map((p) => [p.txid, p.state]), [[idOf(s.sent.at(-1)), undefined]]);
 });
 
 test('guest pass-on: Junction41 is told which payment it was until it has seen it on the chain, and never fails the payment', async (t) => {

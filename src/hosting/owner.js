@@ -17,10 +17,11 @@ const { replace } = require('../disk-files');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { shareToGive } = require('../hire-terms');
 const { isIAddress } = require('../job-parties');
-const { isOver, lastBlockFor } = require('../payment-expiry');
+const { buildNext, isOver, lastBlockFor } = require('../payment-expiry');
 const { leftInWords } = require('../plain-coins');
 const { dropPaidBack, notePaidBack } = require('../refund-payee');
 const { seenFor, whyNot } = require('../refund-seen');
+const { coinsOf } = require('../tx-coins');
 const { untrusted } = require('../untrusted');
 const { Transaction, networks } = require('../verus-utxo-lib');
 const { refundShown } = require('./refund-shown');
@@ -137,7 +138,7 @@ async function nameRefund(r, txid, { client, say }) {
 
 /**
  * Pays one refund out of the owner's wallet after a yes, and tells Junction41. The payment is written down before it leaves: the same command again sends
- * that very payment, and never a second one, until no block can take it any more (payment-expiry.js). Whether the hire was paid like that says a node of the owner's (refund-shown.js).
+ * that very payment, and never a second one, until no block can take it any more; that one spends a coin of the first (payment-expiry.js). Whether the hire was paid like that says a node of the owner's (refund-shown.js).
  * @param {object} o - `client`, `key`, `me` (the owner), `id` (whose wallet), `dir` (the dispatcher's folder), `source` (the chain), `network`, `coin`, `say`, `hold(id, client)` (see pass-on.js),
  *   `confirm(question, { mustAsk })`: `mustAsk` says why only a person can say yes to this one, or null
  * @returns {Promise<{txid: string}|null>} null: the answer was no
@@ -180,17 +181,24 @@ async function payRefund(r, { client, key, me, id, dir, source, network, coin, c
     const whose = shown.why ? `By what Junction41 says it goes to the buyer at ${r.to}` : `It goes to ${r.to}, who paid you for it by your Verus node`;
     if (!await confirm(`${before}Give back ${r.amount} ${coin} for hire ${r.jobId}, because ${WHY[r.why] ?? 'it is owed'}? ${whose}, and it leaves the wallet of ${id}`, { mustAsk: [maybe, shown.why].filter(Boolean).join('. And ') || null, byHand: Boolean(maybe) })) return null;
     const outputs = [{ address: r.to, amount: sats / 1e8 }];
-    const expiryHeight = await lastBlockFor(client);
-    const takeBack = key.permit?.({ by: 'typed', purpose: 'refund', outputs });
-    let rawhex;
-    try { ({ rawhex } = await key.buildPayment({ toAddress: r.to, amount: sats / 1e8, utxos, fee: FEE_SATS, expiryHeight })); } finally { takeBack?.(); }
+    const build = async (more) => {
+      const expiryHeight = await lastBlockFor(client);
+      const takeBack = key.permit?.({ by: 'typed', purpose: 'refund', outputs });
+      try { return (await key.buildPayment({ toAddress: r.to, amount: sats / 1e8, utxos, fee: FEE_SATS, expiryHeight, ...more })).rawhex; } finally { takeBack?.(); }
+    };
+    const next = await buildNext({
+      coins: signed ? signed.coins ?? coinsOf(signed.rawhex) : null, build,
+      ask: (why) => confirm(`Pay ${r.amount} ${coin} all the same? If the first one goes through as well, ${r.to} gets it twice`, { mustAsk: `${why}. If it paid this refund, nothing more goes out: j41-dispatcher hosted pay ${r.jobId} --was ${signed.txid}`, byHand: true }),
+    });
+    if (!next) return null;
+    const { rawhex } = next;
     const txid = Transaction.fromHex(rawhex, networks[network]).getId();
     const twice = notePaidBack(dir, name, shown.seen, r.amount, { isOwnersWord: shown.why !== null });
     if (twice) {
       dropPaidBack(dir, name);
       throw refuse('REFUND_BACK', `Nothing was sent: ${twice}.`);
     }
-    replace(fileOf(dir), JSON.stringify({ ...readPaid(dir), [name]: { jobId: r.jobId, txid, rawhex, to: r.to, amount: r.amount, at: new Date().toISOString() } }, null, 2));
+    replace(fileOf(dir), JSON.stringify({ ...readPaid(dir), [name]: { jobId: r.jobId, txid, rawhex, coins: next.coins, to: r.to, amount: r.amount, at: new Date().toISOString() } }, null, 2));
     try { await client.broadcast(rawhex); } catch (e) {
       held.stamp(txid);
       throw refuse('REFUND_NOT_SENT', `Whether the payment ${txid} was taken isn't known (${untrusted(e.message, 200)}). Run the same command again: it sends that very payment, and no second one.`);

@@ -34,7 +34,7 @@ as before. Our own signing code isn't part of the dispatcher any more, so `signi
 - `wallet pass-on <sovagent>` sends what one of your sovagents has earned to your own VerusID: the one that can take the sovagent back, as the chain has it at that moment. It says how much goes to whom, and asks. A small sum stays for the chain's fees
   (0.01, or what you say with `--keep`). Nothing goes while the sovagent owes a refund or has a payment open. Nobody can take it back yet? `set-authorities` names your VerusID.
 - Every payment has a last block now, 60 after the newest one, also sweeps, `wallet send`, `buyer empty`, `guest pass-on` and refunds for a hosted sovagent. Where nobody says how far the chain is, nothing is signed.
-- A refund of `hosted pay`, or a payment of `guest pass-on`, that never got onto the chain is made anew once it can't get there any more, after the usual question. Until now it was stuck for good.
+- A refund of `hosted pay`, or a payment of `guest pass-on`, that never got onto the chain is made anew once it can't get there any more, after the usual question. Until now it was stuck for good. The new one spends a coin of the first, so only one of the two can ever be in a block. Where it can't, only a person at a terminal can say yes to a second one.
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
 - A refund that was certainly never signed is tried again by itself at the next round. Until now it stayed blocked until you looked at it.
 

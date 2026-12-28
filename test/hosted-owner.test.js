@@ -14,6 +14,7 @@ const { testKey } = require('./helpers/real-identity');
 const { keyOf } = require('./helpers/key-of');
 const { mixed } = require('./helpers/mixed-coins');
 const O = require('../src/hosting/owner');
+const { coinsOf } = require('../src/tx-coins');
 const utxolib = require('../src/verus-utxo-lib');
 
 const [ME, HOST, HELPER, BUYER] = ['iC6bdkugcFbRuPXFsFcK3utr7custBw52i', 'iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN', 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', 'i3sFLdgQdcSonsXzhaZBmd6TCktZaaQTk9'];
@@ -33,14 +34,16 @@ const complaint = (over = {}) => ({ jobId: JOB, raisedBy: 'buyer', jobHash: HASH
 function scene(t, { coins = 5e8 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const s = { dir, calls: [], signed: [], said: [], asked: [], must: [], why: [], stamps: [], released: 0, yes: true, refuse: null, height: 1000 };
+  const s = { dir, calls: [], signed: [], said: [], asked: [], must: [], why: [], byHand: [], stamps: [], released: 0, yes: true, refuse: null, height: 1000 };
   const real = keyOf({ wif, id: 'ann', iAddress: ME });
   s.key = keyOf({ wif, id: 'ann', iAddress: ME }, { signMessage: async (m) => { s.signed.push(m); return real.signMessage(m); } });
+  s.coin = (n, satoshis) => ({ txid: n.repeat(32), vout: 0, satoshis, address, script: `76a914${hash(address)}88ac` });
+  s.utxos = [s.coin('22', coins)];
   const noted = (name, answer) => async (...a) => { s.calls.push([name, ...a]); return answer; };
   s.client = {
     agreeToHost: noted('agree', {}), runItMyself: noted('own', {}), answerDisputeV1: noted('answer', {}), respondToDispute: noted('answer-before', {}), submitRefundTxid: noted('refund-txid', {}), getTxStatus: async () => { throw Object.assign(new Error('unknown'), { statusCode: 404, code: 'TX_NOT_FOUND' }); },
     getChainInfo: async () => ({ blockHeight: s.height }),
-    getUtxos: async () => ({ address, iAddress: ME, utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: coins, address, script: `76a914${hash(address)}88ac` }] }),
+    getUtxos: async () => ({ address, iAddress: ME, utxos: s.utxos }),
     broadcast: async (hex) => { s.calls.push(['broadcast', hex]); if (s.refuse) throw s.refuse; return { txid: 'x' }; },
     request: async (method, url, body) => {
       s.calls.push([method, url, body]);
@@ -53,7 +56,7 @@ function scene(t, { coins = 5e8 } = {}) {
   /** What a Verus node says of transactions: `s.chain[txid]`, and that the key of the buyer's VerusID is BUYERS_KEY. */
   s.chain = {};
   s.source = { describe: () => ({ state: 'configured' }), getHeight: async () => s.height, getTransaction: async (txid) => s.chain[txid] ?? null, getIdentityAt: async () => ({ primaryaddresses: [BUYERS_KEY] }) };
-  s.o = { source: s.source, client: s.client, key: s.key, me: ME, id: 'ann', dir, network: 'verustest', coin: 'VRSCTEST', say: (line) => s.said.push(line), confirm: async (q, { mustAsk }) => { s.asked.push(q); s.must.push(mustAsk !== null); s.why.push(mustAsk); return s.yes; },
+  s.o = { source: s.source, client: s.client, key: s.key, me: ME, id: 'ann', dir, network: 'verustest', coin: 'VRSCTEST', say: (line) => s.said.push(line), confirm: async (q, { mustAsk, byHand = false }) => { s.asked.push(q); s.must.push(mustAsk !== null); s.why.push(mustAsk); s.byHand.push(byHand); return typeof s.yes === 'function' ? s.yes(q) : s.yes; },
     hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (txid) => s.stamps.push(txid), release: () => { s.released += 1; } }) };
   return s;
 }
@@ -350,6 +353,45 @@ test('a refund that no block can take any more, by both, is paid anew once, afte
   shown.refuse = null;
   await O.payRefund(refund({ view: view(), paidWith: [T1] }), shown.o);
   assert.deepEqual([sent(shown).length, shown.must.at(-1)], [2, false]);
+});
+
+/** `A new payment …`: asked where the new payment can't shut the first one out. */
+const TWICE = /^Pay 1\.25 VRSCTEST all the same\? If the first one goes through as well, .* gets it twice/;
+const inBoth = (a, b) => coinsOf(a).filter((c) => coinsOf(b).includes(c)).length;
+
+test('a refund that is paid anew spends a coin of the first payment, so only one of the two can ever be in a block; and one after that, of both', async (t) => {
+  const s = await tooOld(t);
+  s.utxos = [s.coin('33', 9e8), s.coin('22', 1e8), s.coin('44', 7e8)]; // it would take the largest
+  s.refuse = Object.assign(new Error('no answer'), { statusCode: 503 });
+  await assert.rejects(O.payRefund(refund(), s.o), { code: 'REFUND_NOT_SENT' });
+  const [first, second] = sent(s);
+  assert.deepEqual([inBoth(first, second), s.asked.length], [1, 2]);
+  s.height = 1140;
+  s.refuse = Object.assign(new Error('tx-expiring-soon'), { code: 'TX_REJECTED', statusCode: 400 });
+  await assert.rejects(O.payRefund(refund(), s.o), { code: 'REFUND_NOT_SENT' });
+  const third = sent(s).at(-1);
+  assert.notEqual(third, second);
+  assert.deepEqual([inBoth(first, third), inBoth(second, third)], [1, 2]);
+});
+
+test('no coin of the first payment can be spent any more: only a person at a terminal says yes to a second one, whatever Junction41 says', async (t) => {
+  const PIECES = { spent: (s) => [s.coin('33', 9e8)], 'beside another currency': (s) => [s.coin('33', 9e8), { ...mixed(address, 5e8), txid: '22'.repeat(32) }] };
+  for (const [what, left] of Object.entries(PIECES)) {
+    const s = await tooOld(t);
+    const [first] = sent(s);
+    s.refuse = null;
+    s.utxos = left(s);
+    s.yes = (q) => !TWICE.test(q);
+    assert.equal(await O.payRefund(refund(), s.o), null, what);
+    assert.match(s.asked.at(-1), TWICE);
+    assert.deepEqual([s.must.at(-1), s.byHand.at(-1), sent(s).length, s.stamps.length], [true, true, 1, 1], what);
+    assert.match(s.why.at(-1), what === 'spent' ? /they are spent, or nobody knows them\. Most likely the first one went through/ : /they hold another currency too/);
+    assert.match(s.why.at(-1), new RegExp(`hosted pay ${JOB} --was [0-9a-f]{64}`));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'hosted-refunds.json'), 'utf8'))[`dispute:${JOB}:125000000`].rawhex, first, 'the first one is still noted');
+    s.yes = true;
+    assert.ok(await O.payRefund(refund(), s.o));
+    assert.deepEqual([sent(s).length, inBoth(first, sent(s)[1])], [2, 0], what);
+  }
 });
 
 test('two runs of the command at the same moment, for one that is gone or for one that was never signed: only the first pays', async (t) => {
