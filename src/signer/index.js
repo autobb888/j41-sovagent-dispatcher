@@ -1,7 +1,9 @@
 'use strict';
 /**
  * The door: whatever in the dispatcher needs a sovagent's key goes through here, and nothing else reads one. It says what is
- * public about a sovagent, and hands out a key handle (light.js) that signs and never gives the key away.
+ * public about a sovagent, and hands out a key handle that signs and never gives the key away: one of our own code (light.js), or
+ * one of the dispatcher's Verus node (full.js). The setting (mode.js) and the mark beside the key (marks.js) say which, and where
+ * they don't agree nobody signs. A program gets its door from here.js.
  *
  * The job image doesn't have this folder: a file that Dockerfile.job-agent copies must not require it.
  */
@@ -10,9 +12,14 @@ const path = require('node:path');
 const { guestIn } = require('../hosting/guest');
 const { generateKeypair } = require('../keygen');
 const { readKeysFile, writeKeysFile } = require('../keys-file');
+const refuse = require('../node/refuse');
+const { fullKey } = require('./full');
 const { lightKey } = require('./light');
+const { readMark, writeMark } = require('./marks');
+const { modeOf, whoSigns } = require('./mode');
 
-const refuse = (code, message) => Object.assign(new Error(message), { code });
+/** What was handed in, or what the function that was handed in says now. */
+const given = (x) => (typeof x === 'function' ? x() : x);
 
 /** The fields of a keys.json that aren't public, or say how it is stored. */
 const NOT_PUBLIC = ['wif', 'encrypted', 'v'];
@@ -28,14 +35,42 @@ function readingOf(file, read) {
   return doc;
 }
 
+/** Functions of a handle that sign nothing. */
+const SIGNS_NOTHING = ['permit', 'toJSON'];
+
+/** The handle, with `insist` before everything that signs: it throws when this handle may not. Nothing is used up then, no permit either. */
+function guarded(handle, insist) {
+  const parts = Object.getOwnPropertyDescriptors(handle);
+  for (const [name, part] of Object.entries(parts)) {
+    const { value } = part;
+    if (typeof value !== 'function' || SIGNS_NOTHING.includes(name)) continue;
+    // Whoever uses up a permit gets no promise, and everybody else does.
+    part.value = name === 'usePermit' ? (...a) => { insist(); return value(...a); } : async (...a) => { insist(); return value(...a); };
+  }
+  return Object.freeze(Object.defineProperties({}, parts));
+}
+
+/** Why nobody signs with this key, with the command that puts it right. */
+function whyNobody({ id, mode, mark }) {
+  if (mode === 'full') return `The key of ${id} isn't with your Verus node yet. This goes on with it: j41-dispatcher signing full.`;
+  const why = mark === 'full' ? `The key of ${id} is with your Verus node, and the settings don't say that it signs.` : `Who signs for ${id} can't be read (signing.json beside its keys.json).`;
+  return `${why} Say who it is: j41-dispatcher signing full (your node) or j41-dispatcher signing light (our own code).`;
+}
+
 /**
- * @param {{agentsDir: string, network: 'verus'|'verustest', isMainnet?: boolean, config?: object, newNames?: () => Promise<boolean>}} o
- *   `agentsDir` has a folder for each sovagent, with its keys.json. `config` is the dispatcher's, with `signing.mode`. `newNames`
- *   is for the handles (light.js).
+ * @param {{agentsDir: string, network: 'verus'|'verustest', isMainnet?: boolean, config?: object | (() => object), newNames?: () => Promise<boolean>, node?: object | (() => object) | null}} o
+ *   `agentsDir` has a folder for each sovagent, with its keys.json. `config` is the dispatcher's, with `signing.mode`, or a function that
+ *   reads it: it is asked at each question. `newNames` is for the handles (light.js). `node` is the dispatcher's (src/node/index.js), or a
+ *   function that gives it: it is asked for only where the node signs.
  */
-function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNames }) {
-  const mode = config?.signing?.mode || 'light';
-  if (mode !== 'light') throw refuse('SIGNING_MODE', `signing.mode "${mode}" isn't known: this version signs with "light" only.`);
+function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNames, node = null }) {
+  const ids = () => (fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir).filter((id) => fs.existsSync(path.join(agentsDir, id, 'keys.json'))) : []);
+  /** What is set now: {mode, isChosen}. */
+  const setNow = () => {
+    const setting = given(config)?.signing?.mode;
+    return modeOf({ setting, hasKeys: !setting && ids().length > 0 });
+  };
+  setNow(); // a mode that isn't known ends the program before it does anything
 
   /** The path of its keys.json. An id that could leave the folder is refused. */
   function pathOf(id) {
@@ -61,23 +96,66 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
     return known;
   }
 
+  /**
+   * What a handle of `kind` asks before it signs. The setting and the mark are read again each time: a program that was started before the key moved
+   * stops with a sentence, and doesn't sign the old way.
+   */
+  function insistOn(kind, id, dir) {
+    const look = () => { const { mode } = setNow(); const mark = readMark(dir).state; return { id, mode, mark, who: whoSigns(mode, mark) }; };
+    const { who: atFirst } = look();
+    return () => {
+      const is = look();
+      if (is.who === kind) return;
+      const why = is.who || atFirst === kind ? 'Who signs was changed. Start this program again.' : whyNobody(is);
+      throw refuse('SIGNING_MOVED', `${why} Nothing was signed.`, { isSignerAway: true });
+    };
+  }
+
   function key(id) {
     const file = fileOf(id);
     if (!file) return null;
+    const dir = path.dirname(file);
+    const { mode } = setNow();
+    const insist = insistOn(mode, id, dir);
+    const guestOf = () => guestIn(dir);
+    if (mode === 'full') {
+      const { wif, encrypted, address, pubkey, iAddress, identity, role } = docOf(file);
+      return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), guestOf }), insist) : null;
+    }
     const { wif, iAddress, identity, role } = readingOf(file, () => readKeysFile(file));
-    return wif ? lightKey({ id, wif, network, iAddress, identity, role, newNames, guestOf: () => guestIn(path.dirname(file)) }) : null;
+    return wif ? guarded(lightKey({ id, wif, network, iAddress, identity, role, newNames, guestOf }), insist) : null;
+  }
+
+  /** The words for who signs. */
+  function lineOf(mode) {
+    if (mode === 'full') return `Signing: your own Verus node. ${given(node)?.state().line ?? 'This program doesn\'t know it.'}`;
+    if (mode === null) return 'Signing: nobody has said yet who signs here. j41-dispatcher signing';
+    return `Signing: light${isMainnet ? ' (experimental: our own code, not yet reviewed by anybody outside)' : ''}`;
   }
 
   return Object.freeze({
-    /** Which mode signs, and the words for it. */
-    state: () => ({
-      mode,
-      experimental: Boolean(isMainnet),
-      line: `Signing: light${isMainnet ? ' (experimental: our own code, not yet reviewed by anybody outside)' : ''}`,
+    /**
+     * Who signs, and the words for it. `mode`: 'light', 'full', or null where nobody has said it and there is no key yet. `isChosen`: somebody has
+     * said it. `more`: what else there is to say, a line each.
+     */
+    state() {
+      const { mode, isChosen } = setNow();
+      return { mode, isChosen, experimental: Boolean(isMainnet) && mode === 'light', line: lineOf(mode), more: [] };
+    },
+
+    /**
+     * May light still be taken without moving anything, after the node was chosen? Only while no sovagent here has a name, or one on its way, and no key
+     * may be in a node.
+     */
+    mayTakeLight: () => ids().every((id) => {
+      try {
+        const { identity, iAddress, pendingName } = facts(id);
+        return !identity && !iAddress && !pendingName && !readMark(path.dirname(pathOf(id))).isGiven;
+      } catch { return false; } // what can't be read may have a name
     }),
 
     /** The ids of all sovagents that have a keys.json. */
-    list: () => (fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir).filter((id) => fs.existsSync(path.join(agentsDir, id, 'keys.json'))) : []),
+    list: ids,
 
     /**
      * What is public about one: `id`, every public field of its keys.json as it is there (identity, iAddress, address, pubkey,
@@ -85,7 +163,10 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
      */
     facts,
 
-    /** Its key handle, or null if it has no key. Throws ELOCKED if the pool is encrypted and can't be opened without asking. */
+    /**
+     * Its key handle, or null if it has no key. It asks nobody. Where nobody may sign with that key, the handle is there all the same, and each of its
+     * signatures is an error that says what to do. In light, throws ELOCKED if the pool is encrypted and can't be opened without asking.
+     */
     key,
 
     /**
@@ -103,12 +184,19 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
 
     /**
      * Makes a key for a new sovagent, with its folder, and gives its facts. Refuses (KEY_EXISTS) whenever there is a keys.json,
-     * whatever is in it. In an encrypted pool the caller unlocks it first, or the key would be stored in the clear.
+     * whatever is in it, and SIGNING_NOT_CHOSEN while nobody has said who signs. In an encrypted pool the caller unlocks it first, or the
+     * key would be stored in the clear.
      */
     async create(id) {
       const file = pathOf(id);
       if (fs.existsSync(file)) throw refuse('KEY_EXISTS', `${id} has a key already (${file}). Nothing was changed.`);
-      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const { mode } = setNow();
+      if (!mode) throw refuse('SIGNING_NOT_CHOSEN', 'Nobody has said yet who signs here: j41-dispatcher signing');
+      const dir = path.dirname(file);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      // The mark before the key: wherever this is cut off, a key that is there has the right one, and the same command goes on.
+      const mark = readMark(dir);
+      if (mode === 'full' || mark.state !== 'light' || mark.isGiven) writeMark(dir, { state: mode, isGiven: false });
       writeKeysFile(file, { ...generateKeypair(network), network });
       return facts(id);
     },

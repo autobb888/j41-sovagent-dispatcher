@@ -327,7 +327,7 @@ const newNames = () => require('./key-names').hasNewNames(J41_API_URL);
 /** Whatever needs a sovagent's key asks here (src/signer). A mode that this version doesn't know ends the program. */
 const door = (() => {
   try {
-    return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network: J41_NETWORK, isMainnet: IS_MAINNET, config: cfg, newNames });
+    return require('./signer/here').doorHere({ agentsDir: AGENTS_DIR, newNames });
   } catch (e) {
     console.error(`❌ ${e.message}`);
     return process.exit(1);
@@ -723,7 +723,7 @@ function ensureDirs() {
           if (!st.isDirectory()) continue;
           if ((st.mode & 0o777) !== 0o700) fs.chmodSync(agentDir, 0o700);
           // Sensitive per-agent files: lock to 0600 if present
-          for (const f of ['keys.json', 'agent-config.json', 'finalize-state.json', 'vdxf-update.json', 'vdxf-update.cmd', 'sapling-account.json']) {
+          for (const f of ['keys.json', 'signing.json', 'agent-config.json', 'finalize-state.json', 'vdxf-update.json', 'vdxf-update.cmd', 'sapling-account.json']) {
             const p = path.join(agentDir, f);
             try {
               if (fs.existsSync(p) && (fs.statSync(p).mode & 0o777) !== 0o600) {

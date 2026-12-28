@@ -31,7 +31,7 @@ const { networkCurrency } = require('./wallet.js');
 const { isBuyer, sellersOf } = require('./buying/role');
 const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { hasNewNames, holdsOne, labelOf, namesOf } = require('./key-names');
+const { holdsOne, labelOf, namesOf } = require('./key-names');
 const { marked, untrusted, untrustedField } = require('./untrusted.js');
 const { marked: withMark, markOf, NOT_SAID, notSaidOf, warningsAt } = require('./warning-mark');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
@@ -78,12 +78,7 @@ const accountWarnings = () => warningsAt(loadCfg().platform.api_url);
 /** The mark as an end of a line, or nothing. */
 const markEnd = (warning) => (markOf(warning) ? `  ${markOf(warning)}` : '');
 // Signing and keys.json in one place (src/signer): public facts come from it, and it alone writes the file.
-const door = (() => {
-  const config = loadCfg();
-  const { network } = config.platform;
-  const isMainnet = require('./mainnet-guard.js').resolveIsMainnet(require('./config-loader.js').fileConfiguredNetwork(), network);
-  return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network, isMainnet, config, newNames: () => hasNewNames(config.platform.api_url) });
-})();
+const door = require('./signer/here').doorHere({ agentsDir: AGENTS_DIR });
 const DISPATCHER_LOG = path.join(DISPATCHER_DIR, 'dispatcher.log');
 
 // ── Helpers ──

@@ -18,7 +18,7 @@ const HOUR = 3600_000;
 async function scene(t, { status = 'in_progress', sealed, entry = {} } = {}) {
   const agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'broken-'));
   t.after(() => fs.rmSync(agentsDir, { recursive: true, force: true }));
-  const door = createDoor({ agentsDir, network: 'verustest' });
+  const door = createDoor({ agentsDir, network: 'verustest', config: { signing: { mode: 'light' } } });
   await door.create('helper');
   const { key, address } = door.load('helper');
   const s = { address, sent: [], told: [], said: [], working: new Set(), isAway: false, job: { id: 'job-1', jobHash: HASH, status, ...(sealed && { sealed }) } };

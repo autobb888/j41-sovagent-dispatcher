@@ -30,12 +30,14 @@ function partsOf({ dir, network, mainnet, loadConfig, client, say = () => {} }) 
 
 /** The node of the dispatcher on this computer, by its own settings. */
 let made = null;
+let sayHere = () => {}; // whoever asks first may only want to know how the node is, and the running dispatcher hears it all the same
 function here({ say } = {}) {
+  if (say) sayHere = say;
   const { loadDispatcherConfig, fileConfiguredNetwork } = require('../config-loader');
   const { platform } = loadDispatcherConfig();
   const mainnet = require('../mainnet-guard').resolveIsMainnet(fileConfiguredNetwork(), platform.network);
   const client = () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl: platform.api_url }); };
-  made ??= partsOf({ dir: path.join(os.homedir(), '.j41', 'dispatcher'), network: mainnet ? 'verus' : platform.network, mainnet, loadConfig: loadDispatcherConfig, client, say });
+  made ??= partsOf({ dir: path.join(os.homedir(), '.j41', 'dispatcher'), network: mainnet ? 'verus' : platform.network, mainnet, loadConfig: loadDispatcherConfig, client, say: (line) => sayHere(line) });
   return made;
 }
 

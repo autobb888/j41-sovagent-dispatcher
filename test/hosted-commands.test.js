@@ -81,7 +81,7 @@ test('it stays the owner\'s after the end, and where it can\'t be read whose it 
   } finally { fs.writeFileSync(file, was); }
 });
 
-const run = (...args) => spawnSync(process.execPath, ['--require', path.join(__dirname, 'helpers', 'no-network.js'), path.join(__dirname, '..', 'src', 'cli.js'), ...args], { env: { ...process.env, HOME, NODE_ENV: '' }, encoding: 'utf8', timeout: 30_000 });
+const run = (...args) => spawnSync(process.execPath, ['--require', path.join(__dirname, 'helpers', 'no-network.js'), path.join(__dirname, '..', 'src', 'cli.js'), ...args], { env: { ...process.env, HOME, NODE_ENV: '', J41_SIGNING_MODE: 'light' }, encoding: 'utf8', timeout: 30_000 });
 
 test('the program itself stops before it does anything', () => {
   for (const args of [['wallet', 'sweep', 'guest', '--yes'], ['deactivate', 'guest'], ['keys', 'move', 'guest', '--yes'], ['service-remove', 'guest', 'l']]) {

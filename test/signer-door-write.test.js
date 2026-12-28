@@ -31,7 +31,7 @@ const POOLS = ['plain', 'unlocked', 'locked'];
 
 const fileOf = (id) => path.join(AGENTS, id, 'keys.json');
 const bytesOf = (id) => fs.readFileSync(fileOf(id), 'utf8');
-const door = createDoor({ agentsDir: AGENTS, network: 'verustest' });
+const door = createDoor({ agentsDir: AGENTS, network: 'verustest', config: { signing: { mode: 'light' } } });
 const open = () => { if (!keystore.isUnlocked()) keystore.unlock('a passphrase', MASTER); };
 
 /** A sovagent of its own with the golden key, in a pool that is plain, or encrypted and then unlocked or locked. */
@@ -84,7 +84,7 @@ for (const pool of POOLS) {
 
   test(`two savers one after the other lose nothing (${pool})`, async (t) => {
     const id = sovagent(t, pool, { address: g.GOLDEN_ADDRESS, network: 'verustest' });
-    const other = createDoor({ agentsDir: AGENTS, network: 'verustest' });
+    const other = createDoor({ agentsDir: AGENTS, network: 'verustest', config: { signing: { mode: 'light' } } });
     const [one, two] = [door.facts(id), other.facts(id)]; // both read before either wrote
     door.saveFacts(id, { identity: `${one.id}@` });
     other.saveFacts(id, { iAddress: `i-of-${two.id}` });

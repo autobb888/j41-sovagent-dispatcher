@@ -152,11 +152,10 @@ test('a damaged file is named, and the error has no part of it', (t) => {
 });
 
 test('an unknown mode stops', () => {
-  const at = { agentsDir: '/dev/shm/none', network: 'verustest' };
-  for (const config of [undefined, {}, { signing: {} }, { signing: { mode: '' } }, { signing: { mode: 'light' } }]) assert.equal(createDoor({ ...at, config }).state().mode, 'light');
-  assert.throws(() => createDoor({ ...at, config: { signing: { mode: 'full' } } }), (e) => e.code === 'SIGNING_MODE' && e.message === 'signing.mode "full" isn\'t known: this version signs with "light" only.');
-  assert.deepEqual(createDoor(at).state(), { mode: 'light', experimental: false, line: 'Signing: light' });
-  assert.deepEqual(createDoor({ ...at, network: 'verus', isMainnet: true }).state(), { mode: 'light', experimental: true, line: 'Signing: light (experimental: our own code, not yet reviewed by anybody outside)' });
+  const at = { agentsDir: '/dev/shm/none', network: 'verustest', config: { signing: { mode: 'light' } } };
+  assert.throws(() => createDoor({ ...at, config: { signing: { mode: 'fast' } } }), (e) => e.code === 'SIGNING_MODE' && e.message === 'signing.mode "fast" isn\'t known: this version signs with "light" or "full".');
+  assert.deepEqual(createDoor(at).state(), { mode: 'light', isChosen: true, experimental: false, line: 'Signing: light', more: [] });
+  assert.deepEqual(createDoor({ ...at, network: 'verus', isMainnet: true }).state(), { mode: 'light', isChosen: true, experimental: true, line: 'Signing: light (experimental: our own code, not yet reviewed by anybody outside)', more: [] });
 });
 
 // ── in the program itself ───────────────────────────────────────────────────
@@ -180,9 +179,9 @@ function inHome(t, { config = '', agents = {}, script, args = [], env = {} }) {
 }
 
 test('signing.mode in config.toml: one that isn\'t known ends the program before it does anything', (t) => {
-  const run = inHome(t, { config: '[signing]\nmode = "full"\n', args: ['status'] });
+  const run = inHome(t, { config: '[signing]\nmode = "fast"\n', args: ['status'] });
   assert.equal(run.status, 1, run.stderr);
-  assert.match(run.stderr, /❌ signing\.mode "full" isn't known: this version signs with "light" only\./);
+  assert.match(run.stderr, /❌ signing\.mode "fast" isn't known: this version signs with "light" or "full"\./);
   assert.doesNotMatch(run.stderr, /\n\s+at /, 'no stack');
   const light = inHome(t, { config: '[signing]\nmode = "light"\n', script: 'console.log(cli.loadAgentKeys("nobody"))' });
   assert.equal(light.stdout.trim().split('\n').pop(), 'null', light.stderr);

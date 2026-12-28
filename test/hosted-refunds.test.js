@@ -32,7 +32,7 @@ const entry = (over = {}) => ({
 const put = (entries) => fs.writeFileSync(PENDING, JSON.stringify(entries));
 const onFile = () => JSON.parse(fs.readFileSync(PENDING, 'utf8'));
 
-const door = createDoor({ agentsDir, network: 'verustest' });
+const door = createDoor({ agentsDir, network: 'verustest', config: { signing: { mode: 'light' } } });
 const events = [];
 let state;
 test.before(async () => {

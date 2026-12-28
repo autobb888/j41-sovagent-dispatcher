@@ -30,7 +30,7 @@ async function computer(t, url, id, iAddress) {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const agentsDir = path.join(home, '.j41', 'dispatcher', 'agents');
   fs.mkdirSync(agentsDir, { recursive: true });
-  const door = createDoor({ agentsDir, network: 'verustest' });
+  const door = createDoor({ agentsDir, network: 'verustest', config: { signing: { mode: 'light' } } });
   await door.create(id);
   door.saveFacts(id, { iAddress, identity: `${id}.agentplatform@`, kind: 'agent' });
   const run = (args, typed = null) => new Promise((resolve) => {

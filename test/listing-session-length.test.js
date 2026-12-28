@@ -29,7 +29,7 @@ function freshHome() {
 
 function runCli(home, args) {
   // A closed local port; J41_ALLOW_INSECURE lets the SDK construct against it (nothing listens).
-  const env = { ...process.env, HOME: home, J41_API_URL: 'http://127.0.0.1:1', J41_ALLOW_INSECURE: '1' };
+  const env = { ...process.env, HOME: home, J41_API_URL: 'http://127.0.0.1:1', J41_ALLOW_INSECURE: '1', J41_SIGNING_MODE: 'light' };
   delete env.NODE_ENV;
   const r = spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli.js'), ...args], { env, encoding: 'utf8', timeout: 30000 });
   return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}` };

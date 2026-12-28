@@ -17,7 +17,7 @@ const { createDoor } = require('../../src/signer');
 const OWNER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
 const GUEST = 'iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D';
 const MINE = 'iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN';
-const door = createDoor({ agentsDir, network: 'verustest' });
+const door = createDoor({ agentsDir, network: 'verustest', config: { signing: { mode: 'light' } } });
 
 /** Lays both out. `note`: more of the guest's guest.json. */
 async function layOut({ note = {} } = {}) {

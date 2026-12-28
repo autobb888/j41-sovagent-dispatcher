@@ -119,7 +119,7 @@ Be concise and confirm that you are operational.`;
   } catch {}
 
   // The door makes the key if init didn't, and says what is public about it. The key itself stays there.
-  const door = require('../src/signer').createDoor({ agentsDir: AGENTS_DIR, network: 'verustest' });
+  const door = require('../src/signer/here').doorHere({ agentsDir: AGENTS_DIR });
   if (!door.facts(agentId)) await door.create(agentId);
 
   check('Agent directory exists', fs.existsSync(agentDir));

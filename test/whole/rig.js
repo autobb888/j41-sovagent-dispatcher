@@ -246,7 +246,7 @@ async function createRig({ name, contracts = '', env: more = {}, blockMs = 5000,
     write(path.join(itsHome, 'bin', 'node'), `#!/bin/sh\nexport J41_ALLOW_INSECURE=1 J41_RIG_CLOCK='${clockFile}' NODE_OPTIONS='${base.NODE_OPTIONS}'\nexec '${process.execPath}' "$@"\n`);
     write(path.join(itsHome, 'bin', 'j41-dispatcher'), `#!/bin/sh\nexec '${process.execPath}' '${path.join(code, 'src', 'cli.js')}' "$@"\n`);
     for (const f of ['node', 'j41-dispatcher']) fs.chmodSync(path.join(itsHome, 'bin', f), 0o755);
-    const env = { ...base, PATH: `${path.join(itsHome, 'bin')}:${base.PATH}`, HOME: itsHome, J41_EGRESS_PROXY_PORT: String(egressPort), TMPDIR: itsHome, J41_RIG_DISPATCHER: '1', J41_RIG_DOORS: JSON.stringify(doors), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: contracts, ...own };
+    const env = { ...base, PATH: `${path.join(itsHome, 'bin')}:${base.PATH}`, HOME: itsHome, J41_EGRESS_PROXY_PORT: String(egressPort), TMPDIR: itsHome, J41_RIG_DISPATCHER: '1', J41_SIGNING_MODE: 'light', J41_RIG_DOORS: JSON.stringify(doors), J41_SIGNING_BROKER: '0', J41_CONTRACT_MODES: contracts, ...own };
     const c = {
       who, home: itsHome, dir, agentDir, code, door, website: door && (names ? names.of(who) : `http://${who}.rig.test:${door}`), proc: null, healthPort, controlPort, identity: key.identity, iAddress: key.iAddress, address: key.address, wif: key.wif,
       said: () => (c.proc ? c.proc.said() : ''),
