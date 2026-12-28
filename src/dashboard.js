@@ -937,7 +937,7 @@ async function doctorScreen(inquirer) {
     const apiUrl = loadCfg().platform && loadCfg().platform.api_url;
     outboundSshV1 = await fetchOutboundSshV1({ apiUrl });
   } catch { outboundSshV1 = false; }
-  const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled, nvidiaRuntime, outboundSshV1, signing: door.state() });
+  const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled, nvidiaRuntime, outboundSshV1, signing: door.state(), verusNode: await require('./node/parts').nodeNow() });
   console.log(formatDoctorTable(report));
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
@@ -979,7 +979,7 @@ async function statusScreen(inquirer) {
       const { fetchOutboundSshV1 } = require('./compute-edge');
       outboundSshV1 = await fetchOutboundSshV1({ apiUrl });
     } catch { outboundSshV1 = false; }
-    const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled: !!(cfg.compute && cfg.compute.enabled), outboundSshV1, signing: door.state() });
+    const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled: !!(cfg.compute && cfg.compute.enabled), outboundSshV1, signing: door.state(), verusNode: await require('./node/parts').nodeNow() });
     console.log(formatDoctorTable(report));
   } catch (e) {
     console.log(`  doctor failed: ${e.message}\n`);

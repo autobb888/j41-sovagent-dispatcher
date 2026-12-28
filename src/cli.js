@@ -1587,7 +1587,7 @@ async function doctorLiveInputs() {
     } catch { return []; }
   });
   const modelEnds = require('./model-check.js').modelEndsOf(listRegisteredAgents(), loadAgentConfig, cfg);
-  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
+  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), verusNode: await require('./node/parts').nodeNow(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -9721,6 +9721,13 @@ program
     // ── Start VRSC/USD rate poller (WP-D4 P0-2) ──
     startVrscRatePoller();
 
+    // ── The Verus node, where one was set up (src/node/) ──
+    try {
+      const { attach, here } = require('./node/parts');
+      state.verusNode = here({ say: (line) => console.log(`[Node] ${line}`) }).node;
+      state.endVerusNode = attach(here());
+    } catch (e) { console.error(`[Node] ${e.message}`); }
+
     // Feeds ctl agents hireability. Startup already seeded state.platformStatus.
     startPlatformStatusPoller(state);
 
@@ -11087,6 +11094,8 @@ program
     
     const finalized = identityRows.filter(a => a.finalized).length;
     console.log(door.state().line);
+    const node = await require('./node/parts').nodeNow();
+    if (node) for (const line of [node.line, ...node.notes]) console.log(`Verus node: ${line}`);
     console.log(`Agents: ${formatIdentitySummary(identityRows)}`);
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);
     if (activeJobs) {
@@ -24390,6 +24399,8 @@ require('./skills/command').registerSkillCommands(program, {
   }));
   require('./hosting/owner-command').registerHostedCommands(program, hosting);
 }
+
+require('./node/command').registerNodeCommands(program, () => require('./node/parts').here(), { ask: askYes, print: emitBuyerJson });
 
 // What the programs bought through the local door (src/door/), from the running dispatcher.
 program

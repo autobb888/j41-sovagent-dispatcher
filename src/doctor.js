@@ -21,6 +21,7 @@ const CHECK_IDS = Object.freeze([
   'gpu.nvidia', 'gpu.storage',
   'rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize',
   'sales.chain-source', 'data.purchases',
+  'verus-node',
   'setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness', 'setup.harness-user',
 ]);
 
@@ -669,6 +670,13 @@ async function runDoctor(opts = {}) {
 
   // signing: which way runs, in the door's own words (src/signer). Information, never a fault.
   if (opts.signing) checks.push(mkCheck('signing', 'Keys', 'pass', opts.signing.line));
+
+  // the Verus node of this dispatcher, where one was set up (src/node/)
+  if (opts.verusNode) {
+    const n = opts.verusNode;
+    const unchecked = n.isPortChecked ? [] : ['On this system it can\'t be checked whose program answers at its port.'];
+    checks.push(mkCheck('verus-node', 'Verus node', n.isRed ? 'fail' : n.isReady && !n.notes.length ? 'pass' : 'warn', [n.line, ...n.notes, ...unchecked].join(' '), n.isRed || !n.isReady || n.notes.length ? 'j41-dispatcher node status' : null));
+  }
 
   // docker
   let dockerClass = null;
