@@ -122,8 +122,12 @@ function byKeeper(root, restartMs) {
       throw no('The process that looks after the node didn\'t start.');
     },
     async stop() {
-      const said = await askKeeper(root, 'stop', STOP_MS);
-      if (said !== null && !said.includes('stopped')) throw no('The node didn\'t end within five minutes.');
+      const until = Date.now() + STOP_MS;
+      // An empty answer: the keeper ended just then by itself. The next question finds nobody.
+      for (let said = ''; said !== null && !said.includes('stopped');) {
+        if (Date.now() >= until) throw no('The node didn\'t end within five minutes.');
+        said = await askKeeper(root, 'stop', until - Date.now());
+      }
       fs.rmSync(noteOf(root), { force: true });
     },
   };

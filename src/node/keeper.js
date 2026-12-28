@@ -24,8 +24,10 @@ function keep(root, { file, args, restartMs }) {
   const waiting = []; // who asked us to stop
   let child = null;
   let isStopping = false;
+  let isOver = false;
 
   const end = (hasGivenUp) => {
+    isOver = true;
     if (hasGivenUp) fs.writeFileSync(noteOf(root), JSON.stringify({ hasGivenUp }), { mode: 0o600 });
     for (const c of waiting) c.end('stopped\n');
     server.close(() => process.exit(0));
@@ -36,10 +38,10 @@ function keep(root, { file, args, restartMs }) {
     const out = fs.openSync(path.join(root, 'verusd.out'), 'w', 0o600);
     child = spawn(file, args, { cwd: root, env: envOf(root), stdio: ['ignore', out, out], windowsHide: true });
     fs.closeSync(out);
-    let isOver = false;
+    let hasEnded = false;
     const over = (code) => {
-      if (isOver) return undefined;
-      isOver = true;
+      if (hasEnded) return undefined;
+      hasEnded = true;
       child = null;
       if (isStopping || code === 0) return end(false);
       crashes.push(Date.now());
@@ -63,6 +65,7 @@ function keep(root, { file, args, restartMs }) {
     c.on('error', () => {});
     c.once('data', (d) => {
       if (d.toString().trim() !== 'stop') return c.end('runs\n');
+      if (isOver) return c.end('stopped\n');
       waiting.push(c);
       return stop();
     });
