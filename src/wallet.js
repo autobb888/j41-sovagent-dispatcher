@@ -394,6 +394,7 @@ async function executeSend({
   toAddress,
   utxos,
   amountSats,
+  expiryHeight,
   txFeeSats = FEE_SATS,
 }) {
   if (!key || typeof broadcast !== 'function') return { sent: false, reason: 'missing key/broadcast' };
@@ -421,6 +422,7 @@ async function executeSend({
       amount: amountSats / 1e8, // buildPayment takes VRSC, not satoshis
       utxos,
       fee: txFeeSats,
+      expiryHeight,
     }));
   } catch (e) {
     takeBack?.();

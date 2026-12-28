@@ -20082,6 +20082,7 @@ async function checkFeeTanks(state) {
           rAddress,
           sweepableUtxos: s.sweepableUtxos,
           amountSats: plan.amountSats,
+          expiryHeight: await require('./payment-expiry').lastBlockFor(agent.client),
         });
 
         if (res.swept) {
@@ -23868,6 +23869,7 @@ async function walletSweepOne(state, agentInfo, opts = {}) {
       rAddress,
       sweepableUtxos: s.sweepableUtxos,
       amountSats: plan.amountSats,
+      expiryHeight: await require('./payment-expiry').lastBlockFor(agent.client),
     });
 
     if (opts.dryRun) {
@@ -24192,6 +24194,14 @@ async function walletSend(state, fromId, toId, amountStr, opts = {}) {
     }
   }
 
+  let expiryHeight;
+  try { expiryHeight = await require('./payment-expiry').lastBlockFor(agent.client); } catch (e) {
+    out.reason = e.message;
+    console.error(`❌ ${from.id}: ${e.message}`);
+    if (opts.json) console.log(JSON.stringify(out, null, 2));
+    return out;
+  }
+
   const sink = {};
   const res = await executeSend({
     key: from.key,
@@ -24200,6 +24210,7 @@ async function walletSend(state, fromId, toId, amountStr, opts = {}) {
     toAddress: to.address,
     utxos: s.feeUtxos,
     amountSats: plan.sendSats,
+    expiryHeight,
   });
 
   out.amountSats = plan.sendSats;

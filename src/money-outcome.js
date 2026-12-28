@@ -71,6 +71,11 @@ function sendFailure(err, { flagged = sdkFlagsBroadcastOutcome() } = {}) {
   return { ambiguous: true, txid: null };
 }
 
+/** Certainly nothing left: whoever signs was away, or there was no last block. Never true with `broadcastAmbiguous`. */
+function wasNeverSent(e) {
+  return Boolean(e) && e.broadcastAmbiguous !== true && (e.isSignerAway === true || e.code === 'PAYMENT_NO_LAST_BLOCK');
+}
+
 function statusOf(e) {
   const s = Number(e && (e.statusCode != null ? e.statusCode : e.status));
   return Number.isFinite(s) ? s : null;
@@ -208,6 +213,6 @@ function withDeadline(promise, ms) {
 }
 
 module.exports = {
-  isTxid, isPreBroadcastFailure, sendFailure, sdkFlagsBroadcastOutcome, retryableRecordError, confirmLaterError, refusedForGood,
+  isTxid, isPreBroadcastFailure, sendFailure, wasNeverSent, sdkFlagsBroadcastOutcome, retryableRecordError, confirmLaterError, refusedForGood,
   sessionRefusal, definiteRefusal, DEFINITE_REFUSAL_CODES, submitSameTxid, withDeadline,
 };

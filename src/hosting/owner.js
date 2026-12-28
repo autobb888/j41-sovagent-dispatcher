@@ -17,6 +17,7 @@ const { replace } = require('../disk-files');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { shareToGive } = require('../hire-terms');
 const { isIAddress } = require('../job-parties');
+const { isOver, lastBlockFor } = require('../payment-expiry');
 const { leftInWords } = require('../plain-coins');
 const { dropPaidBack, notePaidBack } = require('../refund-payee');
 const { seenFor, whyNot } = require('../refund-seen');
@@ -136,7 +137,7 @@ async function nameRefund(r, txid, { client, say }) {
 
 /**
  * Pays one refund out of the owner's wallet after a yes, and tells Junction41. The payment is written down before it leaves: the same command again sends
- * that very payment, and never a second one. Whether the hire was paid like that says a node of the owner's (refund-shown.js).
+ * that very payment, and never a second one, until no block can take it any more (payment-expiry.js). Whether the hire was paid like that says a node of the owner's (refund-shown.js).
  * @param {object} o - `client`, `key`, `me` (the owner), `id` (whose wallet), `dir` (the dispatcher's folder), `source` (the chain), `network`, `coin`, `say`, `hold(id, client)` (see pass-on.js),
  *   `confirm(question, { mustAsk })`: `mustAsk` says why only a person can say yes to this one, or null
  * @returns {Promise<{txid: string}|null>} null: the answer was no
@@ -144,8 +145,10 @@ async function nameRefund(r, txid, { client, say }) {
 async function payRefund(r, { client, key, me, id, dir, source, network, coin, confirm, say, hold }) {
   const name = keyOfRefund(r);
   const tell = (txid) => nameRefund(r, txid, { client, say });
-  const paid = readPaid(dir);
-  const left = paid[name];
+  const { [name]: signed, ...paid } = readPaid(dir);
+  const gone = signed && await isOver({ rawhex: signed.rawhex, txid: signed.txid, network }, { client, source });
+  if (gone) say(`The payment ${signed.txid} of ${signed.amount} ${coin}, which was signed here before, never got onto the chain, and it can't any more.`);
+  const left = gone ? null : signed; // the note of one that is gone stays until the new one takes its place
   const others = seenFor(r).filter((p) => p.txid !== left?.txid);
   const maybe = others.length ? `${whyNot(others)}. If it paid this refund, nothing more goes out: j41-dispatcher hosted pay ${r.jobId} --was ${others.length === 1 ? others[0].txid : '<txid>'}` : null;
   if (left) {
@@ -169,6 +172,7 @@ async function payRefund(r, { client, key, me, id, dir, source, network, coin, c
   const held = await hold(id, client);
   if (held.no) throw refuse('WALLET_BUSY', 'A payment is leaving this wallet, or isn\'t confirmed yet. Nothing was sent. Try again in a few minutes.');
   try {
+    if (readPaid(dir)[name]?.txid !== signed?.txid) throw refuse('WALLET_BUSY', 'This refund has just been paid by another run of this command. Nothing more was sent.');
     const { utxos } = await client.getUtxos();
     const { sweepableSats: has, left } = summarizeUtxos(utxos ?? [], null);
     const stays = leftInWords(left, coin);
@@ -176,9 +180,10 @@ async function payRefund(r, { client, key, me, id, dir, source, network, coin, c
     const whose = shown.why ? `By what Junction41 says it goes to the buyer at ${r.to}` : `It goes to ${r.to}, who paid you for it by your Verus node`;
     if (!await confirm(`${before}Give back ${r.amount} ${coin} for hire ${r.jobId}, because ${WHY[r.why] ?? 'it is owed'}? ${whose}, and it leaves the wallet of ${id}`, { mustAsk: [maybe, shown.why].filter(Boolean).join('. And ') || null, byHand: Boolean(maybe) })) return null;
     const outputs = [{ address: r.to, amount: sats / 1e8 }];
+    const expiryHeight = await lastBlockFor(client);
     const takeBack = key.permit?.({ by: 'typed', purpose: 'refund', outputs });
     let rawhex;
-    try { ({ rawhex } = await key.buildPayment({ toAddress: r.to, amount: sats / 1e8, utxos, fee: FEE_SATS })); } finally { takeBack?.(); }
+    try { ({ rawhex } = await key.buildPayment({ toAddress: r.to, amount: sats / 1e8, utxos, fee: FEE_SATS, expiryHeight })); } finally { takeBack?.(); }
     const txid = Transaction.fromHex(rawhex, networks[network]).getId();
     const twice = notePaidBack(dir, name, shown.seen, r.amount, { isOwnersWord: shown.why !== null });
     if (twice) {

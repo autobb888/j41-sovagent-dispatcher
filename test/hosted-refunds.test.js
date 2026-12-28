@@ -141,10 +141,10 @@ test('the key of a guest builds a payment to nobody but its owner and itself', a
     assert.throws(() => key.permit({ by, purpose, outputs: [{ address: to, amount: 1 }] }), { code: 'NO_PERMIT' }, `${purpose} to ${to}`);
   }
   assert.throws(() => key.permit({ by: 'typed', purpose: 'owner', outputs: [{ address: OWNER, amount: 1 }, { address: OTHER, amount: 1 }] }), { code: 'NO_PERMIT' });
-  await assert.rejects(key.buildPayment({ toAddress: OWNER, amount: 1, utxos: coins }), { code: 'NO_PERMIT' }, 'without a yes');
+  await assert.rejects(key.buildPayment({ toAddress: OWNER, amount: 1, utxos: coins, expiryHeight: 100 }), { code: 'NO_PERMIT' }, 'without a yes');
   key.permit({ by: 'typed', purpose: 'owner', outputs: [{ address: OWNER, amount: 1 }] });
-  assert.match((await key.buildPayment({ toAddress: OWNER, amount: 1, utxos: coins })).rawhex, /^[0-9a-f]+$/);
-  assert.match((await key.buildPayment({ toAddress: address, amount: 1, utxos: coins })).rawhex, /^[0-9a-f]+$/, 'to itself, as ever');
+  assert.match((await key.buildPayment({ toAddress: OWNER, amount: 1, utxos: coins, expiryHeight: 100 })).rawhex, /^[0-9a-f]+$/);
+  assert.match((await key.buildPayment({ toAddress: address, amount: 1, utxos: coins, expiryHeight: 100 })).rawhex, /^[0-9a-f]+$/, 'to itself, as ever');
   // One's own sovagent, as before; and nothing of it goes to an owner, as it has none.
   const own = door.load('mine').key;
   own.permit({ by: 'gate', purpose: 'refund', outputs: [{ address: BUYER, amount: 1 }] });

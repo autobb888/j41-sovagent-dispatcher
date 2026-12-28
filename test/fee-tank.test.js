@@ -272,11 +272,12 @@ test('executeFeeSweep forwards the fee and utxo set, not just address and amount
     broadcast: okBroadcast,
     rAddress: R,
     sweepableUtxos: [iUtxo(500000, 1), iUtxo(500000, 2)],
-    amountSats: 990000,
+    amountSats: 990000, expiryHeight: 1060,
   }).then(() => {
     assert.strictEqual(seen.fee, FEE_SATS, 'fee must be passed in satoshis');
     assert.strictEqual(seen.utxos.length, 2, 'must spend exactly the sweepable set');
-    assert.deepStrictEqual(Object.keys(seen).sort(), ['amount', 'fee', 'toAddress', 'utxos'], 'the key itself and its network are the handle\'s');
+    assert.strictEqual(seen.expiryHeight, 1060, 'the last block that can have it');
+    assert.deepStrictEqual(Object.keys(seen).sort(), ['amount', 'expiryHeight', 'fee', 'toAddress', 'utxos'], 'the key itself and its network are the handle\'s');
   });
 });
 

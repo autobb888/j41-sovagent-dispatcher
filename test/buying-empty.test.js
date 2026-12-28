@@ -84,6 +84,19 @@ test('the node that this program asks by itself is called by its address, not yo
   await assert.rejects(emptyBuyer('newbie', { yes: true }, d), /couldn't be asked of the node https:\/\/api\.verustest\.net \(away\)/);
 });
 
+test('each payment has a last block, 60 after the newest one; while nobody says how far the chain is, nothing is signed', async (t) => {
+  const w = await shop(t, { coins: Array.from({ length: 60 }, () => 1_000_000) });
+  for (const answer of [[200, { data: {} }], [503, { error: { code: 'X', message: 'no' } }]]) {
+    w.j41.more['GET /v1/tx/info'] = () => answer;
+    const { code, out } = await w.run('buyer', 'empty', 'newbie', '--yes');
+    assert.deepEqual([code, w.sent, w.stamp()], [1, [], null], out);
+    assert.match(out, /How far the chain is couldn't be found out, so nothing was signed/);
+  }
+  w.j41.more['GET /v1/tx/info'] = () => [200, { data: { blockHeight: 5000 } }];
+  assert.equal((await w.run('buyer', 'empty', 'newbie', '--yes')).code, 0);
+  assert.deepEqual(w.sent.map((s) => s.last), [5060, 5060]);
+});
+
 test('no answer, or a no, sends nothing', async (t) => {
   const w = await shop(t, { typed: [''] });
   await refused(w, /It stays where it is/);

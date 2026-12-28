@@ -31,6 +31,7 @@ const { flushFolder, makeFolder } = require('./disk-files');
 const { submitSameTxid, sessionRefusal } = require('./money-outcome');
 const { oneSpelling } = require('./job-id');
 const { FOLDER, blocked: oldBlocks, olderPayments, olderStamp } = require('./older-payments');
+const { DEAD_AFTER_BLOCKS } = require('./payment-expiry');
 const { coinsOf, outpoints } = require('./tx-coins');
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,79}$/;
@@ -38,8 +39,6 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const NOTE = /^[A-Za-z0-9-]+\.json$/;
 /** How long nobody may pay again after a send whose transaction isn't in the note. One can be mined for about an hour. */
 const SETTLE_MS = 2 * 60 * 60 * 1000;
-/** A transaction is dead this many blocks after the last one that can take it, if the network says so often enough that it doesn't know it. */
-const DEAD_AFTER_BLOCKS = 10;
 /** The last block of a new payment is at most this many after the node's: 60, and what is mined while it is made. */
 const OPEN_BLOCKS = 70;
 const DEAD_ANSWERS = 3;

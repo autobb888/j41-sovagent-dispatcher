@@ -11,6 +11,7 @@ const { createBook } = require('../door/book');
 const { FEE_SATS } = require('../fee-tank');
 const { junction41Number } = require('../junction41-rules');
 const { sendFailure } = require('../money-outcome');
+const { lastBlockFor } = require('../payment-expiry');
 const { isPlainCoin, coinsLeftAlone, leftInWords } = require('../plain-coins');
 const { untrusted } = require('../untrusted');
 const { Transaction, address: addresses, networks } = require('../verus-utxo-lib');
@@ -114,9 +115,10 @@ function piecesOf(utxos, { iAddress, address }) {
 
 async function send({ utxos, sats }, to, { key, iAddress, client, held, coin, network, say }) {
   const outputs = [{ address: to.address, amount: sats / 1e8 }];
+  const expiryHeight = await lastBlockFor(client);
   const takeBack = key.permit({ by: 'typed', purpose: 'own', outputs });
   let rawhex;
-  try { ({ rawhex } = await key.buildPayment({ toAddress: to.address, amount: sats / 1e8, utxos, fee: FEE_SATS, changeAddress: iAddress })); } finally { takeBack(); }
+  try { ({ rawhex } = await key.buildPayment({ toAddress: to.address, amount: sats / 1e8, utxos, fee: FEE_SATS, changeAddress: iAddress, expiryHeight })); } finally { takeBack(); }
   const txid = Transaction.fromHex(rawhex, networks[network]).getId();
   try { await client.broadcast(rawhex); } catch (e) {
     const isUnknown = sendFailure(e).ambiguous;

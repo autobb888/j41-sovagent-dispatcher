@@ -196,6 +196,7 @@ async function executeFeeSweep({
   rAddress,
   sweepableUtxos,
   amountSats,
+  expiryHeight,
   txFeeSats = FEE_SATS,
 }) {
   if (!key || typeof broadcast !== 'function') return { swept: false, reason: 'missing key/broadcast' };
@@ -218,6 +219,7 @@ async function executeFeeSweep({
       amount: amountSats / 1e8, // buildPayment takes VRSC, not satoshis
       utxos: sweepableUtxos,
       fee: txFeeSats,
+      expiryHeight,
     }));
   } catch (e) {
     return { swept: false, reason: `build failed: ${e && e.message}` };

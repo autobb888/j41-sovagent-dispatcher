@@ -12,11 +12,11 @@ const FEE = 10_000;
 const R = generateKeypair('verustest').address;
 const places = { [BOB]: 'bob', [EVE]: 'eve', [I]: 'itself', [R]: 'R' };
 const scriptOf = (to) => (to.startsWith('i') ? buildP2IDScript(to) : address.toOutputScript(to, networks.verustest)).toString('hex');
-/** A signed transaction: { txid, in: how many coins, to: [[who, satoshis]] }. */
+/** A signed transaction: { txid, in: how many coins, to: [[who, satoshis]], last: the last block that can have it }. */
 function read(rawhex) {
   const tx = Transaction.fromHex(rawhex, networks.verustest);
   const who = (script) => places[Object.keys(places).find((to) => scriptOf(to) === script.toString('hex'))] ?? 'somebody else';
-  return { txid: tx.getId(), in: tx.ins.length, to: tx.outs.map((o) => [who(o.script), o.value]) };
+  return { txid: tx.getId(), in: tx.ins.length, to: tx.outs.map((o) => [who(o.script), o.value]), last: tx.expiryHeight };
 }
 let n = 0;
 /** Coins at an address, in satoshis each. */

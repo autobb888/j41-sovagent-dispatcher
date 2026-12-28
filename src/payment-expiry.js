@@ -1,0 +1,42 @@
+'use strict';
+/**
+ * The last block that can have a payment. Every payment gets one, the same as the SDK's own: whoever signs it refuses it without
+ * (signer/light.js). It makes an end of what is signed and never arrived: some blocks later it can't be mined any more, and only
+ * then may another one be paid in its place. Without it a payment could still be mined after days, beside the second one.
+ */
+const { DEFAULT_TX_EXPIRY_DELTA } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
+
+/** A transaction is dead this many blocks after the last one that can take it, if the network says that it doesn't know it. */
+const DEAD_AFTER_BLOCKS = 10;
+
+const isBlock = (n) => Number.isSafeInteger(n) && n > 0;
+
+/** `passes` and `retryable` say the same, each to the callers that read it: the same command again is all that it takes. */
+const noLastBlock = () => Object.assign(new Error('How far the chain is couldn\'t be found out, so nothing was signed. Try again in a few minutes.'), { code: 'PAYMENT_NO_LAST_BLOCK', retryable: true, passes: true });
+
+/** The last block for a payment made now: the newest one and 60, as sendCurrency has it. Throws when the height isn't known, and then nothing is paid. */
+async function lastBlockFor(client) {
+  let height;
+  try { height = (await client.getChainInfo())?.blockHeight; } catch { /* no answer is no height */ }
+  if (!isBlock(height)) throw noLastBlock();
+  return height + DEFAULT_TX_EXPIRY_DELTA;
+}
+
+/**
+ * Can this signed payment never be mined any more? Only when its last block is DEAD_AFTER_BLOCKS behind for Junction41 and for the own source, and neither
+ * knows it. No answer: false.
+ * @param {object} o - `client`: Junction41, `source`: the owner's own look at the chain (access-contract-keycheck.js)
+ */
+async function isOver({ rawhex, txid, network }, { client, source }) {
+  try {
+    const { Transaction, networks } = require('./verus-utxo-lib');
+    const tx = Transaction.fromHex(rawhex, networks[network]);
+    if (tx.getId() !== txid || !isBlock(tx.expiryHeight)) return false; // one without a last block can be mined for ever
+    const isBehind = (height) => isBlock(height) && height >= tx.expiryHeight + DEAD_AFTER_BLOCKS;
+    if (!isBehind((await client.getChainInfo())?.blockHeight) || !isBehind(await source.getHeight())) return false;
+    const isUnknown = await client.getTxStatus(txid).then(() => false, (e) => e?.code === 'TX_NOT_FOUND');
+    return isUnknown && await source.getTransaction(txid) === null;
+  } catch { return false; }
+}
+
+module.exports = { DEAD_AFTER_BLOCKS, isBlock, isOver, lastBlockFor, noLastBlock };

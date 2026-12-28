@@ -473,9 +473,10 @@ test('forwards the fee and the exact utxo set to the key', async () => {
   await executeSend({
     ...baseSend(),
     key: keyThat((p) => { seen = p; return 'aa'; }),
-    utxos: [rUtxo(150000000, 1), rUtxo(100000000, 2)],
+    utxos: [rUtxo(150000000, 1), rUtxo(100000000, 2)], expiryHeight: 1060,
   });
-  assert.deepStrictEqual(Object.keys(seen).sort(), ['amount', 'fee', 'toAddress', 'utxos'], 'the key itself and its network are the handle\'s');
+  assert.strictEqual(seen.expiryHeight, 1060, 'the last block that can have it');
+  assert.deepStrictEqual(Object.keys(seen).sort(), ['amount', 'expiryHeight', 'fee', 'toAddress', 'utxos'], 'the key itself and its network are the handle\'s');
   assert.strictEqual(seen.fee, FEE_SATS, 'fee must be passed in satoshis');
   assert.strictEqual(seen.utxos.length, 2, 'must spend exactly the set it was given');
 });

@@ -13,6 +13,7 @@ const { DEPTH } = require('../contract-refund-check');
 const { satsTo } = require('../contract-tx-check');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { isIAddress } = require('../job-parties');
+const { isOver, lastBlockFor } = require('../payment-expiry');
 const { leftInWords } = require('../plain-coins');
 const { amountSats } = require('../stranded-refunds');
 const { untrusted } = require('../untrusted');
@@ -97,15 +98,18 @@ function keep(dir, txid, patch) {
 
 const isSeen = (client, txid) => client.getTxStatus(txid).then((is) => Boolean(is?.txid || is?.confirmations != null), () => false);
 
-/** What was signed, and of which nobody knows whether it left: the same payment again, and never another one for the same money. */
-async function sendLeft(dir, client, { coin, say }) {
+/** What was signed, and of which nobody knows whether it left: the same payment again, and never another one for the same money until no block can take that one any more. */
+async function sendLeft(dir, client, { coin, say, source, network }) {
   for (const { txid, rawhex, sats, waits } of (readNote(dir)?.passedOn ?? []).filter((p) => p.rawhex)) {
     const no = await client.broadcast(rawhex).then(() => null, (e) => e); // it is refused too where the chain has it already
     if (!no || await isSeen(client, txid)) {
       keep(dir, txid, { rawhex: undefined });
       say(`${coins(sats)} ${coin} left already as ${txid}. They aren't sent a second time.`);
     } else if (!waits.length) keep(dir, txid, null); // all that lies at the VerusID is the owner's, however often it is sent
-    else {
+    else if (await isOver({ rawhex, txid, network }, { client, source })) {
+      keep(dir, txid, null);
+      say(`The payment ${txid} of ${coins(sats)} ${coin} to the owner, which was signed here before, never got onto the chain, and it can't any more.`);
+    } else {
       throw refuse('PASS_ON_STUCK', `${coins(sats)} ${coin} were signed for the owner as ${txid}, and the network doesn't show it or take it now (${untrusted(no.message, 200)}). Try again later. No second payment is made for them: `
         + `if you are sure that this one never left, take its entry out of "passedOn" in ${path.join(dir, 'guest.json')} and run the command again.`);
     }
@@ -132,9 +136,10 @@ async function nameThem({ dir, guest }, client, { coin, say, now = Date.now }) {
 async function send(g, { utxos, sats, waits }, { client, key, owner, held }, { coin, say, network, now = Date.now }) {
   const amount = sats - FEE_SATS;
   const outputs = [{ address: owner, amount: amount / 1e8 }];
+  const expiryHeight = await lastBlockFor(client);
   const takeBack = key.permit?.({ by: 'typed', purpose: 'owner', outputs });
   let rawhex;
-  try { ({ rawhex } = await key.buildPayment({ toAddress: owner, amount: amount / 1e8, utxos, fee: FEE_SATS })); } finally { takeBack?.(); }
+  try { ({ rawhex } = await key.buildPayment({ toAddress: owner, amount: amount / 1e8, utxos, fee: FEE_SATS, expiryHeight })); } finally { takeBack?.(); }
   const txid = Transaction.fromHex(rawhex, networks[network]).getId();
   keep(g.dir, txid, { sats: amount, at: new Date(now()).toISOString(), waits: waits.map(nameOf), rawhex });
   try { await client.broadcast(rawhex); } catch (e) {

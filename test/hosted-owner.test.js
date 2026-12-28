@@ -33,12 +33,13 @@ const complaint = (over = {}) => ({ jobId: JOB, raisedBy: 'buyer', jobHash: HASH
 function scene(t, { coins = 5e8 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const s = { dir, calls: [], signed: [], said: [], asked: [], must: [], why: [], stamps: [], released: 0, yes: true, refuse: null };
+  const s = { dir, calls: [], signed: [], said: [], asked: [], must: [], why: [], stamps: [], released: 0, yes: true, refuse: null, height: 1000 };
   const real = keyOf({ wif, id: 'ann', iAddress: ME });
   s.key = keyOf({ wif, id: 'ann', iAddress: ME }, { signMessage: async (m) => { s.signed.push(m); return real.signMessage(m); } });
   const noted = (name, answer) => async (...a) => { s.calls.push([name, ...a]); return answer; };
   s.client = {
-    agreeToHost: noted('agree', {}), runItMyself: noted('own', {}), answerDisputeV1: noted('answer', {}), respondToDispute: noted('answer-before', {}), submitRefundTxid: noted('refund-txid', {}), getTxStatus: async () => { throw Object.assign(new Error('unknown'), { statusCode: 404 }); },
+    agreeToHost: noted('agree', {}), runItMyself: noted('own', {}), answerDisputeV1: noted('answer', {}), respondToDispute: noted('answer-before', {}), submitRefundTxid: noted('refund-txid', {}), getTxStatus: async () => { throw Object.assign(new Error('unknown'), { statusCode: 404, code: 'TX_NOT_FOUND' }); },
+    getChainInfo: async () => ({ blockHeight: s.height }),
     getUtxos: async () => ({ address, iAddress: ME, utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: coins, address, script: `76a914${hash(address)}88ac` }] }),
     broadcast: async (hex) => { s.calls.push(['broadcast', hex]); if (s.refuse) throw s.refuse; return { txid: 'x' }; },
     request: async (method, url, body) => {
@@ -51,7 +52,7 @@ function scene(t, { coins = 5e8 } = {}) {
   };
   /** What a Verus node says of transactions: `s.chain[txid]`, and that the key of the buyer's VerusID is BUYERS_KEY. */
   s.chain = {};
-  s.source = { describe: () => ({ state: 'configured' }), getHeight: async () => 1000, getTransaction: async (txid) => s.chain[txid] ?? null, getIdentityAt: async () => ({ primaryaddresses: [BUYERS_KEY] }) };
+  s.source = { describe: () => ({ state: 'configured' }), getHeight: async () => s.height, getTransaction: async (txid) => s.chain[txid] ?? null, getIdentityAt: async () => ({ primaryaddresses: [BUYERS_KEY] }) };
   s.o = { source: s.source, client: s.client, key: s.key, me: ME, id: 'ann', dir, network: 'verustest', coin: 'VRSCTEST', say: (line) => s.said.push(line), confirm: async (q, { mustAsk }) => { s.asked.push(q); s.must.push(mustAsk !== null); s.why.push(mustAsk); return s.yes; },
     hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (txid) => s.stamps.push(txid), release: () => { s.released += 1; } }) };
   return s;
@@ -305,6 +306,80 @@ test('where the chain\'s answer never came, the very same payment is sent again'
   s.refuse = null;
   await O.payRefund(refund(), s.o);
   assert.deepEqual([new Set(sent(s)).size, s.asked.length, s.calls.filter(([what]) => what === 'refund-txid').length], [1, 1, 2]);
+});
+
+const lastBlockOf = (hex) => utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).expiryHeight;
+/** One whose answer never came, 70 blocks later: no block will ever take it. */
+async function tooOld(t) {
+  const s = scene(t);
+  s.refuse = Object.assign(new Error('no answer'), { statusCode: 503 });
+  await assert.rejects(O.payRefund(refund(), s.o), { code: 'REFUND_NOT_SENT' });
+  s.refuse = Object.assign(new Error('tx-expiring-soon'), { code: 'TX_REJECTED', statusCode: 400 });
+  s.height = 1070;
+  return s;
+}
+
+test('a refund has a last block, 60 after the newest one; while nobody says how far the chain is, nothing is signed or noted', async (t) => {
+  const s = scene(t);
+  s.height = undefined;
+  await assert.rejects(O.payRefund(refund({ view: view(), paidWith: [T1] }), s.o), { code: 'PAYMENT_NO_LAST_BLOCK' });
+  assert.deepEqual([sent(s), fs.readdirSync(s.dir), s.stamps, s.released], [[], [], [], 1]);
+  s.height = 1000;
+  await O.payRefund(refund(), s.o);
+  assert.deepEqual(sent(s).map(lastBlockOf), [1060]);
+});
+
+test('a refund that no block can take any more, by both, is paid anew once, after the usual question', async (t) => {
+  const s = await tooOld(t);
+  const [first] = sent(s);
+  s.refuse = null;
+  s.yes = false;
+  assert.equal(await O.payRefund(refund(), s.o), null, 'a no is a no');
+  assert.deepEqual([sent(s).length, s.asked.length], [1, 2]);
+  assert.match(s.asked[1], /^Give back 1\.25 VRSCTEST for hire/, 'the first one went nowhere, so it isn\'t named as money that went back');
+  s.yes = true;
+  const { txid } = await O.payRefund(refund(), s.o);
+  const [, second, ...more] = sent(s);
+  assert.deepEqual([more, second === first, lastBlockOf(second), paidBy(second)], [[], false, 1130, [[BUYER, 1.25e8]]]);
+  assert.deepEqual(s.calls.at(-1), ['refund-txid', JOB, txid]);
+  await O.payRefund(refund(), s.o);
+  assert.deepEqual([new Set(sent(s)).size, s.asked.length], [2, 3], 'and that one is the refund from then on');
+  // What the first one would have returned isn't counted as gone.
+  const shown = await tooOld(t);
+  shown.chain = payment(T1, BUYERS_KEY, { [ME]: 1.25 });
+  shown.refuse = null;
+  await O.payRefund(refund({ view: view(), paidWith: [T1] }), shown.o);
+  assert.deepEqual([sent(shown).length, shown.must.at(-1)], [2, false]);
+});
+
+test('two runs of the command at the same moment, for one that is gone or for one that was never signed: only the first pays', async (t) => {
+  for (const s of [await tooOld(t), scene(t)]) {
+    s.refuse = null;
+    const { hold } = s.o;
+    let isFirst = true;
+    // The other run pays while this one waits for the wallet.
+    s.o.hold = async (...a) => { if (isFirst) { isFirst = false; await O.payRefund(refund(), s.o); } return hold(...a); };
+    const before = new Set(sent(s)).size;
+    await assert.rejects(O.payRefund(refund(), s.o), { code: 'WALLET_BUSY' });
+    assert.equal(new Set(sent(s)).size, before + 1);
+  }
+});
+
+test('one that a block may still take, or where one of the two is silent, is never paid a second time', async (t) => {
+  const { txid } = JSON.parse(fs.readFileSync(path.join((await tooOld(t)).dir, 'hosted-refunds.json'), 'utf8'))[`dispute:${JOB}:125000000`];
+  const silent = async () => { throw Object.assign(new Error('no answer'), { statusCode: 503 }); };
+  for (const [what, change] of Object.entries({
+    'the chain isn\'t far enough': (s) => { s.height = 1069; },
+    'Junction41 is silent': (s) => { s.client.getTxStatus = silent; },
+    'the node is silent': (s) => { s.source.getTransaction = silent; },
+    'the node knows it': (s) => { s.chain = { [txid]: { txid } }; },
+    'there is no node': (s) => { delete s.source.getTransaction; },
+  })) {
+    const s = await tooOld(t);
+    change(s);
+    await assert.rejects(O.payRefund(refund(), s.o), (e) => e.code === 'REFUND_STUCK' && /No second payment is made for it/.test(e.message), what);
+    assert.deepEqual([new Set(sent(s)).size, s.asked.length], [1, 1], what);
+  }
 });
 
 test('nothing leaves without a yes, an address, an amount, the coins, a free wallet, or a file that can be read', async (t) => {

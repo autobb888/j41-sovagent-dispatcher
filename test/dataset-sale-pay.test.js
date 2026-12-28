@@ -431,7 +431,7 @@ test('Junction41 doesn\'t say how far the chain is: nothing is sent, and it is t
   };
   const { result, text } = await pay(world, id);
   assert.deepEqual([result.code, asked.filter((w) => w === 'coins').length], ['PAID', 2], result.message);
-  assert.match(text, /did not say how far the chain is.* It is tried again\./);
+  assert.match(text, /How far the chain is couldn't be found out, so nothing was signed.* It is tried again\./);
   paidOnce(world);
 });
 

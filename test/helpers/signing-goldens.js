@@ -8,11 +8,13 @@
  *
  * test/fixtures/sdk-signing-goldens.json is the SDK's own file (its test/fixtures/signing-goldens.json at 395371b), unchanged.
  */
+const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const utxolib = require('@bitgo/utxo-lib');
 const { Identity, IdentityScript } = require('verus-typescript-primitives');
+const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-holder.js');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { manifestHash } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage, buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
@@ -170,15 +172,23 @@ async function makeBound({ builder, params, seller, blockHeight }) {
   return { text, signature: await signer.signdata(text) };
 }
 
-/** A sweep into the fee tank or a transfer between our own sovagents: what is sent, and what the payment was built from. */
+/**
+ * A sweep into the fee tank or a transfer between our own sovagents: what is sent, and what the payment was built from. The stored ones are from
+ * before a payment had a last block: a key handle refuses them now, and the SDK's holder, which it signs with, still makes them.
+ */
 async function makePayment(kind, args) {
   const key = keyOf({ wif: goldenWif() });
+  const build = async (p) => {
+    params = p;
+    await assert.rejects(key.buildPayment(p), { code: 'PAYMENT_NO_LAST_BLOCK' }, kind);
+    return localKeyHolder(goldenWif()).buildPayment(p);
+  };
   let params = null;
   let rawhex = null;
   const run = kind.startsWith('fee tank sweep') ? executeFeeSweep : executeSend;
   const result = await run({
     ...args, rAddress: GOLDEN_ADDRESS,
-    key: keyOf({ wif: goldenWif() }, { permit: key.permit, buildPayment: (p) => { params = p; return key.buildPayment(p); } }),
+    key: keyOf({ wif: goldenWif() }, { permit: key.permit, buildPayment: build }),
     broadcast: async (hex) => { rawhex = hex; return { txid: utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).getId() }; },
   });
   return { params, rawhex, txid: result.txid };

@@ -78,6 +78,7 @@ async function junction41(t, s) {
       if (at === 'POST /v1/guests' && s.refusesOffers) return send(400, { error: { code: 'RESERVED_NAME', message: 'This name is reserved. Choose another.' } });
       if (at === `GET /v1/jobs/${JOB}`) return ok({ id: JOB, buyerVerusId: s.buyer });
       if (at === `GET /v1/agents/${HELPER}`) return ok({ id: HELPER, hireable: !s.blocked, hireBlockedReason: s.blocked ?? null });
+      if (at === 'GET /v1/tx/info') return ok({ blockHeight: 1000, longestChain: 1000, connections: 8 });
       if (at === 'GET /v1/tx/utxos' && !s.pays) return ok({ address: 'R', iAddress: HELPER, utxos: [] });
       if (at === 'GET /v1/tx/utxos') return ok({ address: s.pays.address, iAddress: ANN, utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 5e8, address: s.pays.address, script: outputScriptFor(s.pays.address, 'verustest') }] });
       if (at === 'POST /v1/tx/broadcast') return ok({ txid: idOf(body.rawhex) });

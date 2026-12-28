@@ -479,7 +479,9 @@ async function landedAt(t, sats = 2e8) {
   s.address = address;
   s.chain.client.getUtxos = async () => ({ utxos: s.lies });
   s.chain.client.broadcast = async (hex) => { s.onSend?.(); s.sent.push(hex); if (s.refuses) throw s.refuses; return { txid: idOf(hex) }; };
-  s.chain.client.getTxStatus = async (txid) => { if (s.isSeen) return { txid }; throw Object.assign(new Error('unknown'), { statusCode: 404 }); };
+  s.chain.client.getTxStatus = async (txid) => { if (s.isSeen) return { txid }; throw Object.assign(new Error('unknown'), { statusCode: 404, code: 'TX_NOT_FOUND' }); };
+  s.height = 1000;
+  s.chain.client.getChainInfo = async () => ({ blockHeight: s.height });
   s.pass = () => passOn(theOne(s), { ...s.deps, coin: 'VRSCTEST', confirm: async (q, { mustAsk = null } = {}) => { s.questions.push(q); s.must.push(mustAsk); return typeof s.yes === 'function' ? s.yes(q) : s.yes; }, source: s.source, own: () => [HOST, ...(s.isMine ? [BUYER] : [])], hold: async () => (s.busy ? { no: 'busy' } : { no: null, stamp: (id) => { s.stamp = id; }, release: () => { s.released += 1; } }) });
   // What the host's node knows: who sent these coins to the address of its key. And what Junction41 says of the hires that they are for.
   s.jobs = {};
@@ -488,7 +490,7 @@ async function landedAt(t, sats = 2e8) {
   const coin = (txid, sats, from = BUYER, over = {}) => { s.lies.push({ txid, vout: 0, satoshis: sats, address, script }); s.txs.set(txid, { txid, confirmations: 6, vin: [{ addresses: [from] }], vout: [out(sats)], ...over }); };
   s.txs = new Map([['44'.repeat(32), { txid: '44'.repeat(32), confirmations: 900, vin: [{ addresses: [HOST] }], vout: [out(1), out(7e8)] }]]);
   Object.assign(s, { coin, out });
-  s.source = { getTransaction: async (txid) => { s.looked = (s.looked ?? 0) + 1; if (s.nodeSays) throw s.nodeSays; return s.txs.get(txid) ?? null; }, getHeight: async () => 1000, getIdentityAt: async () => null, describe: () => ({ reason: 'none is named' }) };
+  s.source = { getTransaction: async (txid) => { s.looked = (s.looked ?? 0) + 1; if (s.nodeSays) throw s.nodeSays; return s.txs.get(txid) ?? null; }, getHeight: async () => s.height, getIdentityAt: async () => null, describe: () => ({ reason: 'none is named' }) };
   return s;
 }
 
@@ -632,6 +634,45 @@ test('guest pass-on: a payment is written down before it leaves, and one of whic
   other.refuses = null;
   assert.equal((await other.pass()).length, 1);
   assert.equal(other.note().passedOn.length, 1);
+});
+
+test('guest pass-on: each payment has a last block, 60 after the newest one; while nobody says how far the chain is, nothing is signed or noted', async (t) => {
+  const s = await landedAt(t);
+  s.views[0].waits = [wait(1, '2')];
+  s.height = undefined;
+  await assert.rejects(s.pass(), { code: 'PAYMENT_NO_LAST_BLOCK' });
+  assert.deepEqual([s.sent, s.note().passedOn ?? [], s.stamp, s.released], [[], [], undefined, 1]);
+  s.height = 1000;
+  await s.pass();
+  assert.deepEqual(s.sent.map((hex) => utxolib.Transaction.fromHex(hex, utxolib.networks.verustest).expiryHeight), [1060, 1060]);
+});
+
+test('guest pass-on: what no block can take any more, by both, is sent anew once, after the usual question', async (t) => {
+  const tooOld = async () => {
+    const s = await landedAt(t, 5000);
+    s.views[0].waits = [wait(1, '2')];
+    s.refuses = new Error('no answer');
+    await assert.rejects(s.pass(), { code: 'PASS_ON_NOT_SENT' });
+    s.height = 1070;
+    return s;
+  };
+  const s = await tooOld();
+  s.yes = false;
+  assert.equal(await s.pass(), null);
+  assert.deepEqual([new Set(s.sent).size, s.questions.length, s.note().passedOn], [1, 2, []]);
+  Object.assign(s, { yes: true, refuses: null });
+  assert.equal((await s.pass()).length, 1);
+  assert.deepEqual([new Set(s.sent).size, s.questions.length, s.note().passedOn.map((p) => [p.txid, p.waits.length])], [2, 3, [[idOf(s.sent.at(-1)), 1]]]);
+  assert.equal(await s.pass(), null, 'and that one stands for this money from then on');
+  for (const [what, change] of Object.entries({
+    'the chain isn\'t far enough': (o) => { o.height = 1069; }, 'the node is silent': (o) => { o.nodeSays = new Error('no answer'); }, 'there is no node': (o) => { delete o.source.getTransaction; },
+    'Junction41 is silent': (o) => { o.chain.client.getTxStatus = async () => { throw new Error('no answer'); }; },
+  })) {
+    const one = await tooOld();
+    change(one);
+    await assert.rejects(one.pass(), { code: 'PASS_ON_STUCK' }, what);
+    assert.deepEqual([new Set(one.sent).size, one.questions.length], [1, 1], what);
+  }
 });
 
 test('guest pass-on: Junction41 is told which payment it was until it has seen it on the chain, and never fails the payment', async (t) => {

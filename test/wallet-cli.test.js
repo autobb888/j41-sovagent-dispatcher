@@ -76,6 +76,7 @@ function makeState(opts = {}) {
     _testAgentSession: {
       client: {
         getUtxos: opts.getUtxos || (async () => ({ address: R_SRC, iAddress: I_SRC, utxos: opts.utxos || [] })),
+        getChainInfo: opts.getChainInfo || (async () => ({ blockHeight: 1000 })),
         broadcast: async (hex) => { calls.broadcast.push(hex); return { txid: opts.txid || 'ffeeddccbbaa99887766554433221100' }; },
       },
     },
@@ -542,6 +543,35 @@ test('keys.json names another address than its key has: the key decides what is 
   await capture(() => checkFeeTanks(watched(no)));
   assert.match(no.state._agentErrors.get('agent-2'), /disputed address/);
   assert.deepEqual(no.calls, { broadcast: [], build: [] });
+  clearStamps();
+});
+
+test('each payment of a wallet has a last block, 60 after the newest one; while nobody says how far the chain is, none is signed', async () => {
+  const daemon = (made) => Object.assign(made.state, { _agentErrors: new Map(), _feeSweepPending: new Map(), _feeTankLast: new Map(), feeSweep: { floorWrites: DEFAULT_FLOOR_WRITES } });
+  const ways = {
+    'wallet sweep': [[iUtxo(13500000)], (made) => walletSweep(made.state, 'agent-2', { yes: true }), ({ results: [r] }) => [r.swept, r.reason]],
+    'wallet sweep --dry-run': [[iUtxo(13500000)], (made) => walletSweep(made.state, 'agent-2', { yes: true, dryRun: true }), ({ results: [r] }) => [r.dryRun, r.reason]],
+    'wallet send': [[rUtxo(500000000)], (made) => walletSend(made.state, 'agent-2', 'agent-11', '1', { yes: true }), (r) => [r.sent, r.reason]],
+    'wallet send --dry-run': [[rUtxo(500000000)], (made) => walletSend(made.state, 'agent-2', 'agent-11', '1', { yes: true, dryRun: true }), (r) => [r.dryRun, r.reason]],
+    'the fee tank': [[iUtxo(13500000)], (made) => checkFeeTanks(daemon(made)), null],
+  };
+  for (const [what, [utxos, run, endOf]] of Object.entries(ways)) {
+    clearStamps();
+    const agents = what === 'the fee tank' ? { agents: [agent('agent-2')] } : {};
+    const good = makeState({ ...agents, utxos });
+    const { value, text } = await capture(() => run(good));
+    assert.deepEqual(good.calls.build.map((p) => p.expiryHeight), [1060], `${what}\n${text}`);
+    if (endOf) assert.deepEqual(endOf(value), [true, null], what);
+    clearStamps();
+    for (const getChainInfo of [async () => { throw new Error('no answer'); }, async () => ({})]) {
+      const none = makeState({ ...agents, utxos, getChainInfo });
+      const said = await capture(() => run(none));
+      assert.deepEqual([none.calls, loadWalletPending('agent-2')], [{ broadcast: [], build: [] }, null], what);
+      assert.match(said.text, /How far the chain is couldn't be found out, so nothing was signed\. Try again in a few minutes\./, what);
+      if (endOf) assert.match(endOf(said.value)[1], /How far the chain is|build-failed/, what);
+      assert.equal(fs.existsSync(walletStamps('agent-2').lockPath), false, `${what}: the wallet is free again`);
+    }
+  }
   clearStamps();
 });
 
