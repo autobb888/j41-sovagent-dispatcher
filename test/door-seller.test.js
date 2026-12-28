@@ -17,6 +17,7 @@ async function bought(t, more, o) {
   const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', more));
   const { jobId } = await x.goesTo(id, 'working');
   await x.until(() => x.job(jobId).status === 'in_progress', () => 'the seller never began');
+  await x.until(() => x.worker.desks.has(jobId), () => 'the work never began'); // on a slow computer it begins after the job says so
   return { x, id, jobId, at: `/v1/harness/purchases/${id}` };
 }
 
