@@ -102,6 +102,7 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
     /**
      * Answers what can be answered by itself. Gives `waits`: [{ code, rowId, amount, currency }] for a person, `isLater`: some of it is
      * tried again, and `news`: what the worker has to hear of ({ key, step }). `told(news)` after it has.
+     * `wordsSince`: when the newest words came that have no request yet. They come first, and a look right after them can be too early.
      * What Junction41 calls paid is news once `look(part)` has seen its payment. `unseen`: what it said of those where it hasn't.
      */
     async settle(hire, look = async () => ({ ok: true })) {
@@ -115,8 +116,10 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
         return is.ok;
       };
       let isLater = false;
+      const named = new Set();
       for (const row of rows.filter((r) => r.by === 'buyer')) {
         const { ask, code } = askFor(hire, row);
+        if (ask) named.add(ask.commit);
         const about = { rowId: row.id, what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
         if (ask?.said === 'yes' && row.status !== 'pending') {
           const step = { by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: null }; // the worker counts what the amount buys, not what the buyer wrote
@@ -147,7 +150,8 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
         if (row.status === 'paid') { if (await isSeen(row, s.amount)) news.push({ key: `more-${row.id}`, own: id, paidRow: row.id, step: { what: 'more', ...about } }); } else if (row.status === 'approved' && !s.isAgreed) news.push({ key: `agreed-${row.id}`, own: id, isAgreed: true, step: { what: 'agreed', ...about } });
         else if (NEVER.has(row.status)) news.push({ key: `nomore-${row.id}`, own: id, paidRow: row.id, isRefused: true, step: { what: 'no_more', ...about } });
       }
-      return { waits, isLater, news, unseen };
+      const wordsSince = Math.max(0, ...asksOf(hire).filter((a) => !a.isSettled && !a.rowId && !named.has(a.commit)).map((a) => a.at));
+      return { waits, isLater, news, unseen, wordsSince };
     },
     /** The newest rework of this hire that costs something, as its payment is looked for. `price`: what this side offered it for. */
     async rework(hire, o) {

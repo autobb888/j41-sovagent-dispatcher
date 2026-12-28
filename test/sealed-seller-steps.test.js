@@ -333,6 +333,27 @@ test('more money: approved only with the buyer\'s own words for the same amount,
   assert.deepEqual(s.program.seller.paidBeside(h.hire).sort(), ['1', '2']);
 });
 
+test('more money: the words are here a moment before the request itself, and it is looked for again at once, then less and less often', async (t) => {
+  const s = await createSellerScene(t, { isRealTime: true });
+  const h = await s.hired();
+  let looks = 0;
+  const get = s.program.client.getExtensions.bind(s.program.client);
+  s.program.client.getExtensions = (...a) => { looks += 1; return get(...a); };
+  await h.buyer.say({ id: 'r', kind: 'extension_reason', text: 'Go on.', about: { amount: '5', currency: 'VRSCTEST', tokens: null } });
+  await s.program.poll();
+  assert.deepEqual([looks > 0, h.job.extensions.length, stateOf(s, h.job).asks], [true, 0, []]);
+  await s.asBuyer(h.job, 'extensions', { amount: 5 });
+  const until = Date.now() + 5000;
+  while (h.job.extensions[0].status !== 'approved' && Date.now() < until) await new Promise((go) => { setTimeout(go, 50); });
+  assert.equal(h.job.extensions[0].status, 'approved', 'without a poll');
+
+  await h.buyer.say({ id: 'r2', kind: 'extension_reason', text: 'And this is never asked for.', about: { amount: '6', currency: 'VRSCTEST', tokens: null } });
+  await s.program.poll();
+  looks = 0;
+  for (let i = 0; i < 60; i += 1) { s.pass(10_000); await s.program.poll(); } // ten minutes
+  assert.ok(looks >= 5 && looks <= 20, `${looks} looks in ten minutes`);
+});
+
 test('more money, when the buyer hadn\'t seen the last question: a person decides; and with no room it waits', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();
