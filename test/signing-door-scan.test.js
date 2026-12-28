@@ -41,12 +41,12 @@ const LOCAL = 'local mode (--dev-unsafe, development only): the job runs as a pr
 const NAMED = [
   { file: 'src/signer/index.js', reason: 'the door itself: it reads keys.json and hands out handles' },
   { file: 'src/signer/light.js', reason: 'the door itself: a handle signs with the key that it was made with' },
+  { file: 'src/signer/light-package.js', reason: 'the door itself: it opens our own signing code, which the handles of light.js sign with' },
   { file: 'src/signer/full.js', reason: 'the door itself: a handle whose functions are the node\'s, with no key in it' },
   { file: 'src/keys-file.js', reason: BEHIND },
   { file: 'src/keys-migrate.js', reason: BEHIND },
   { file: 'src/keygen.js', reason: BEHIND },
   { file: 'src/identity-update.js', reason: BEHIND },
-  { file: 'src/sapling-sign.js', reason: BEHIND },
   { file: 'src/older-payments.js', line: "try { return JSON.parse(fs.readFileSync(path.join(agents, name, 'keys.json'), 'utf8')).iAddress === iAddress; } catch { return false; }", reason: "asks every folder for its public i-address, also one whose name the door refuses: old payments may be in it" },
   { file: 'src/z-address-run.js', line: "const SCRUB = new Set(['seed', 'seedhex', 'extskhex', 'dfvkhex', 'ivk', 'wif', 'spendingkey']);", reason: HIDES },
   { file: 'src/cli.js', line: "const hidden = new Set(['seed', 'seedhex', 'extskhex', 'dfvkhex', 'ivk', 'wif', 'spendingkey']);", reason: HIDES },

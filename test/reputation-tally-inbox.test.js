@@ -183,6 +183,21 @@ test('an empty wallet is transient and does not count as an item fault', async (
   assert.equal(tallyWriteShouldCountItem('hard', { escalate: true }), true);
 });
 
+test('whoever signs goes away in the first build or in the second: that comes through, and the item isn\'t blamed', async () => {
+  const away = () => Object.assign(new Error('Your Verus node doesn\'t run.'), { code: 'NODE_OFF', isSignerAway: true });
+  for (const [what, first, second] of [['in the first', away(), null], ['in the second', new Error('bad tally bytes'), away()]]) {
+    let builds = 0;
+    await assert.rejects(() => writeReputationTallyAdditions({ [keys.tally]: ['dd'] }, { id: 'tally-away', type: 'reputation_tally' }, {
+      client: tallyClient({ getUtxos: async () => ({ utxos: [{ txid: '33'.repeat(32), vout: 0, satoshis: 1 }] }) }),
+      valueAlreadyOnChain: () => false,
+      key: keyOf({ wif: 'made-up' }, { buildIdentityUpdate: async () => { builds += 1; const e = builds === 1 ? first : second; if (e) throw e; return 'empty-ok'; } }),
+      computeExpiryHeight: () => 1,
+      expiryDelta: 1,
+    }), (e) => e === (second ?? first), what);
+    assert.equal(builds, second ? 2 : 1, what);
+  }
+});
+
 test('a tally-byte build failure is an item fault when an empty update still builds', async () => {
   await assert.rejects(() => writeReputationTallyAdditions(
     { [keys.tally]: ['dd'] },

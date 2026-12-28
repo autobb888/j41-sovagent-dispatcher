@@ -7,6 +7,7 @@
 const crypto = require('node:crypto');
 const utxolib = require('@bitgo/utxo-lib');
 const prim = require('verus-typescript-primitives');
+require('../../src/signer/light-package'); // who signs the writes that src/identity-update.js builds
 const { SaplingPaymentAddress } = require('verus-typescript-primitives/dist/pbaas/SaplingPaymentAddress.js');
 
 const PARENT = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';

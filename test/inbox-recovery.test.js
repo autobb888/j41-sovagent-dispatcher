@@ -20,6 +20,13 @@ const {
 // classifyInboxFailure — contention must never burn the dead-letter budget
 // ---------------------------------------------------------------------------
 
+test('whoever signs was away: that says nothing about the item, whatever else the error says', () => {
+  for (const more of [{}, { code: 'NODE_OFF' }, { code: 'SIGNING_MOVED' }, { code: 'NODE_SAID_NO', message: 'bad shape' }, { code: 'TX_REJECTED', detail: 'bad-txns-failed-precheck' }]) {
+    assert.equal(classifyInboxFailure(Object.assign(new Error('x'), more, { isSignerAway: true })), 'transient', more.code);
+  }
+  for (const isSignerAway of [false, undefined, 'true', 1]) assert.equal(classifyInboxFailure(Object.assign(new Error('bad shape'), { isSignerAway })), 'hard');
+});
+
 test('classifies the live-observed broadcast rejection as contention', () => {
   const e = new Error('Transaction rejected by the network');
   assert.strictEqual(classifyInboxFailure(e), 'contention');

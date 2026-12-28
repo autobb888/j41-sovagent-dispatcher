@@ -17,6 +17,8 @@ const { fullKey } = require('../src/signer/full');
 const { readMark, writeMark } = require('../src/signer/marks');
 const g = require('./helpers/signing-goldens');
 
+const golden = lightKey({ id: 'golden', wif: g.goldenWif(), network: 'verustest' });
+
 const PUBLIC = { identity: 'golden.agentplatform@', iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg', address: g.GOLDEN_ADDRESS, pubkey: '02aa', network: 'verustest' };
 const MOVED = 'Who signs was changed. Start this program again. Nothing was signed.';
 /** Everything of a handle that signs. `usePermit` uses up what allows a payment, for another key that signs it. */
@@ -43,10 +45,17 @@ function setMark(dir, state) {
 }
 function madeUpNode({ line = 'The node is ready: block 100, 8 peers.' } = {}) {
   const asked = [];
-  return { asked, state: () => ({ code: 'NODE_READY', line, isUp: true, isReady: true }), call: async (method) => { asked.push(method); throw new Error('nobody asks yet'); } };
+  const call = async (method, params) => { asked.push(method); if (method === 'signmessage') return { signature: await golden.signMessage(params[1]) }; throw new Error(`nobody asks for ${method}`); };
+  return { asked, state: () => ({ code: 'NODE_READY', line, isUp: true, isReady: true }), call };
 }
+/** Not possible with a node, whether there is one or not. */
+const PRIVATE = ['signShieldedInputs', 'usePermit'];
+const ACCESS = ['requestAccess', 'mintAccess'];
+/** What each is asked for: a payment to its own address needs no permit. */
+const OWN = { toAddress: g.GOLDEN_ADDRESS, amount: 1, outputs: [{ address: g.GOLDEN_ADDRESS, amount: 1 }], utxos: [], expiryHeight: 5 };
 /** What a function of a handle ends with: its answer or its error. */
-const tried = async (key, name) => { try { return await key[name]('a text'); } catch (e) { return e; } };
+const tried = async (key, name) => { try { return await key[name](name.startsWith('build') ? OWN : 'a text'); } catch (e) { return e; } };
+const isSigned = async (key) => assert.equal(await tried(key, 'signMessage'), await golden.signMessage('a text'));
 
 test('all twelve: the setting and the mark. Where they don\'t agree nobody signs, and the error names the command that puts it right', async (t) => {
   const NODE = /isn't with your Verus node yet\. This goes on with it: j41-dispatcher signing full\. Nothing was signed\.$/;
@@ -64,7 +73,7 @@ test('all twelve: the setting and the mark. Where they don\'t agree nobody signs
       assert.equal(key.address, g.GOLDEN_ADDRESS, `${what}: who it is can be read at once`);
       const said = await tried(key, 'signMessage');
       if (who === 'light') assert.equal(typeof said, 'string', `${what}: ${said}`);
-      else if (who === 'full') assert.equal(said.code, 'SIGNER_NOT_YET', `${what}: ${said}`);
+      else if (who === 'full') assert.equal(said, await golden.signMessage('a text'), `${what}: ${said}`);
       else {
         for (const name of SIGNS) {
           const e = await tried(key, name);
@@ -73,7 +82,7 @@ test('all twelve: the setting and the mark. Where they don\'t agree nobody signs
         }
         assert.match(said.message, /writer/);
       }
-      assert.deepEqual(w.node.asked, [], what);
+      assert.deepEqual(w.node.asked, who === 'full' ? ['signmessage'] : [], what);
     }
   }
 });
@@ -84,7 +93,8 @@ test('full and no node: every function says so, and nothing is signed light', as
     const key = w.door.key('writer');
     for (const name of SIGNS) {
       const e = await tried(key, name);
-      assert.deepEqual([e.code, e.isSignerAway], ['SIGNER_NO_NODE', true], `${name}: ${e}`);
+      if (PRIVATE.includes(name)) assert.equal(e.code, 'NODE_NO_PRIVATE');
+      else assert.deepEqual([e.code, e.isSignerAway], [ACCESS.includes(name) ? 'SIGNER_NOT_YET' : 'SIGNER_NO_NODE', true], `${name}: ${e}`);
     }
     assert.match(w.door.state().line, /^Signing: your own Verus node\. This program doesn't know it\.$/);
   }
@@ -99,8 +109,9 @@ test('a full handle has the names of a light one, and no key in it', async (t) =
   assert.deepEqual([full.id, full.identity, full.iAddress, full.address, full.publicKey, full.network], ['writer', PUBLIC.identity, PUBLIC.iAddress, g.GOLDEN_ADDRESS, '02aa', 'verustest']);
   assert.equal(JSON.stringify(full), JSON.stringify(light));
   for (const text of [JSON.stringify({ full }), inspect(full, { depth: 9, showHidden: true, getters: true }), inspect(w.door.load('writer'), { showHidden: true, getters: false })]) assert.ok(!text.includes(g.goldenWif()));
-  const said = [full.signMessage('t'), full.buildPayment()].map((p) => p.catch((e) => e.code));
-  assert.deepEqual(await Promise.all(said), ['SIGNER_NOT_YET', 'SIGNER_NOT_YET'], 'an answer of a promise, never a throw');
+  const without = fullKey({ id: 'writer', address: g.GOLDEN_ADDRESS, network: 'verustest', node: () => null });
+  const said = [without.signMessage('t'), without.buildPayment(OWN), without.mintAccess()].map((p) => p.catch((e) => e.code));
+  assert.deepEqual(await Promise.all(said), ['SIGNER_NO_NODE', 'SIGNER_NO_NODE', 'SIGNER_NOT_YET'], 'an answer of a promise, never a throw');
 });
 
 test('in full an encrypted pool stays locked: who it is stands in the open', (t) => {
@@ -122,7 +133,7 @@ test('a keys.json without a key, and one that doesn\'t say its address', (t) => 
   fs.writeFileSync(w.fileOf(), JSON.stringify({ identity: 'x@' }));
   assert.equal(w.door.key('writer'), null);
   fs.writeFileSync(w.fileOf(), JSON.stringify({ wif: g.goldenWif(), identity: 'x@' }));
-  assert.throws(() => w.door.key('writer').address, (e) => e.code === 'KEYS_FILE_INCOMPLETE' && !e.message.includes(g.goldenWif()));
+  assert.throws(() => w.door.key('writer').address, (e) => e.code === 'KEYS_FILE_INCOMPLETE' && e.isSignerAway && !e.message.includes(g.goldenWif()));
 });
 
 test('the setting and the mark are read again before each signature', async (t) => {
@@ -152,9 +163,9 @@ test('the setting and the mark are read again before each signature', async (t) 
     setMark(w.dirOf('helper'), state);
     for (const name of SIGNS) assert.equal((await tried(full, name)).message, MOVED, `${state}, ${name}`);
     setMark(w.dirOf('helper'), 'full');
-    assert.equal((await tried(full, 'signMessage')).code, 'SIGNER_NOT_YET');
+    await isSigned(full);
   }
-  assert.deepEqual(w.node.asked, []);
+  assert.deepEqual(w.node.asked, Array(4).fill('signmessage'), 'only when both say so');
   w.mode = 'fast';
   assert.equal((await tried(full, 'signMessage')).code, 'SIGNING_MODE');
 });
@@ -202,7 +213,7 @@ test('in full a new key has its mark, also a guest\'s, and no node has it yet', 
     assert.deepEqual(readMark(w.dirOf(id)), { state: 'full', isGiven: false });
     const key = w.door.key(id);
     assert.deepEqual([key.address, key.publicKey], [facts.address, facts.pubkey]);
-    assert.equal((await tried(key, 'signMessage')).code, 'SIGNER_NOT_YET');
+    assert.equal((await tried(key, 'signMessage')).code, 'NODE_WRONG_ANSWER', 'the node here signs with another key');
   }
   await assert.rejects(w.door.create('writer'), { code: 'KEY_EXISTS' });
 });

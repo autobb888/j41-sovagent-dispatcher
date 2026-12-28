@@ -19,12 +19,13 @@ const { DAEMON } = require('./release');
 const { createService } = require('./service');
 const settings = require('./settings');
 const { compare, judge } = require('./state');
+const { WALLET_CALLS } = require('./wallet-calls');
 
-/** What may be asked, and what that needs: 'up' or 'ready'. Whatever spends or writes on the chain is 'ready'. */
-const METHODS = Object.fromEntries([
+/** What may be asked, and what that needs: 'up' or 'ready'. Whatever spends or writes on the chain is 'ready'. With the wallet: {needs, check}. */
+const METHODS = { ...WALLET_CALLS, ...Object.fromEntries([
   'getinfo', 'getblockcount', 'getblockhash', 'getblock', 'getidentity', 'getidentitycontent', 'getcurrency', 'getvdxfid',
   'getrawtransaction', 'decoderawtransaction', 'gettxout', 'getaddressutxos', 'getaddressmempool', 'verifymessage',
-].map((name) => [name, 'up']));
+].map((name) => [name, 'up'])) };
 
 const LOOK_MS = 30_000;
 const STALE_MS = 2 * 60_000; // after four looks that didn't come, nobody knows how it is
@@ -113,8 +114,10 @@ function createNode({
 
   async function call(method, params = [], { timeoutMs } = {}) {
     if (typeof method !== 'string' || !Object.hasOwn(methods, method)) throw refuse('NODE_METHOD', 'The dispatcher doesn\'t ask its node for that.', { wasSent: false });
+    const { needs = methods[method], check } = methods[method];
+    check?.(params);
     const s = state().code === 'NODE_NOT_LOOKED' ? await look() : state();
-    if (!(methods[method] === 'ready' ? s.isReady : s.isUp)) throw refuse(s.code, s.line, { wasSent: false });
+    if (!(needs === 'ready' ? s.isReady : s.isUp)) throw refuse(s.code, s.line, { wasSent: false });
     return tell(method, params, { timeoutMs });
   }
 

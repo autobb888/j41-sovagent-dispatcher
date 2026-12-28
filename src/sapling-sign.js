@@ -296,52 +296,6 @@ function transparentSighash({
   return blakePersonal(personal, preimage);
 }
 
-function signTransparentInputs({ hex, wif, networkName, prevouts }) {
-  const utxolib = require('./verus-utxo-lib');
-  const network = networkName === 'verus' ? utxolib.networks.verus : utxolib.networks.verustest;
-  let parsed;
-  try {
-    parsed = parseV4(hex);
-  } catch (error) {
-    return { ok: false, code: 'SHIELD_TX_SHAPE', message: error.message };
-  }
-  if (!Array.isArray(prevouts) || prevouts.length !== parsed.inputs.length) {
-    return { ok: false, code: 'SHIELD_INPUTS', message: 'Each transparent input needs its own script and amount.' };
-  }
-  let keyPair;
-  try {
-    keyPair = utxolib.ECPair.fromWIF(wif, network);
-  } catch (error) {
-    return { ok: false, code: 'SHIELD_WIF', message: 'The WIF does not match this network.' };
-  }
-  const scriptSigs = [];
-  for (let i = 0; i < parsed.inputs.length; i += 1) {
-    const prev = prevouts[i];
-    if (!prev || !Buffer.isBuffer(prev.script) || !Number.isSafeInteger(prev.satoshis) || prev.satoshis <= 0) {
-      return { ok: false, code: 'SHIELD_INPUTS', message: 'A transparent input is missing its script or amount.' };
-    }
-    const hash = transparentSighash({
-      inputs: parsed.inputs,
-      outputs: parsed.outputs,
-      lockTime: parsed.lockTime,
-      expiryHeight: parsed.expiryHeight,
-      valueBalance: parsed.valueBalance,
-      shieldedSpends: parsed.shieldedSpends,
-      shieldedOutputs: parsed.shieldedOutputs,
-      inputIndex: i,
-      scriptCode: prev.script,
-      amount: prev.satoshis,
-    });
-    const signature = keyPair.sign(hash).toScriptSignature(utxolib.Transaction.SIGHASH_ALL);
-    scriptSigs.push(utxolib.script.compile([signature, keyPair.getPublicKeyBuffer()]));
-  }
-  const signed = serializeV4({
-    ...parsed,
-    inputs: parsed.inputs.map((input, i) => ({ ...input, scriptSig: scriptSigs[i] })),
-  });
-  return { ok: true, hex: signed.toString('hex') };
-}
-
 module.exports = {
   V4_HEADER,
   SAPLING_VERSION_GROUP_ID,
@@ -350,6 +304,5 @@ module.exports = {
   parseV4,
   serializeV4,
   transparentSighash,
-  signTransparentInputs,
   writeInt64,
 };

@@ -1,25 +1,22 @@
-/**
- * Standalone key generation for dispatcher
- * Uses @junction41/sovagent-sdk package
- */
+'use strict';
+/** New keys. Node.js makes them, and here they are only written down the way that Verus does. */
+const crypto = require('node:crypto');
+const { createRequire } = require('node:module');
+const utxolib = require('./verus-utxo-lib');
 
-const { generateKeypair: sdkGenerate, keypairFromWIF: sdkFromWIF } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+const base58check = createRequire(require.resolve('@junction41/sovagent-sdk'))('bs58check');
 
-/**
- * Generate a new Verus keypair
- */
+/** {wif, pubkey, address} of a new key */
 function generateKeypair(network = 'verustest') {
-  return sdkGenerate(network);
+  const { wif: kind, pubKeyHash } = utxolib.networks[network === 'verustest' ? 'verustest' : 'verus'];
+  const pair = crypto.createECDH('secp256k1');
+  const pubkey = pair.generateKeys(null, 'compressed');
+  const secret = pair.getPrivateKey(); // without the zeros that it begins with
+  const whole = Buffer.concat([Buffer.from([kind]), Buffer.alloc(32 - secret.length), secret, Buffer.from([1])]); // 1: its public key is written short
+  const wif = base58check.encode(whole);
+  secret.fill(0);
+  whole.fill(0);
+  return { wif, pubkey: pubkey.toString('hex'), address: utxolib.address.toBase58Check(utxolib.crypto.hash160(pubkey), pubKeyHash) };
 }
 
-/**
- * Restore keypair from WIF
- */
-function keypairFromWIF(wif, network = 'verustest') {
-  return sdkFromWIF(wif, network);
-}
-
-module.exports = {
-  generateKeypair,
-  keypairFromWIF,
-};
+module.exports = { generateKeypair };
