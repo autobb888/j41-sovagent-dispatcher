@@ -3596,6 +3596,8 @@ async function postBountyScreen(inquirer) {
   if (!title) { console.log('\n  Title required.\n'); return; }
 
   const { description } = await promptWithEsc(inquirer, [{ type: 'input', name: 'description', message: 'What do you need done?' }]);
+  const long = require('./bounty-award.js').tooLongLine({ title, description });
+  if (long) { console.log(`\n  ${long} Nothing was posted.\n`); await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]); return; }
   const { amount } = await promptWithEsc(inquirer, [{ type: 'input', name: 'amount', message: 'Bounty amount:', default: '1' }]);
   const { currency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'currency', message: 'Currency:', default: NATIVE_COIN }]);
   const category = await pickCategory(inquirer, 'development');

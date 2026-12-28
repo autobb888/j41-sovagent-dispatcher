@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const { parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { bountyHash } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
 const { toApplyFor } = require('../src/bounty-notes');
-const { awardWinners, costLine } = require('../src/bounty-award');
+const { awardWinners, costLine, tooLongLine } = require('../src/bounty-award');
 const { createBuyerScene, SELLER, BUYER } = require('./helpers/sealed-buyer-scene');
 
 const OTHER = 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV';
@@ -18,9 +18,9 @@ const selects = (s) => s.j41.seen.filter((x) => /^POST \/v1\/bounties\/[^/]+\/se
 const orders = (s) => s.buyer.list().filter((h) => h.role === 'buyer');
 
 /** A bounty that the seller applied for, and `others` beside them who can't be hired. */
-async function withBounty(t, { others = [], winners = 1, amount = 1, ...o } = {}) {
+async function withBounty(t, { others = [], winners = 1, amount = 1, words = WORDS, ...o } = {}) {
   const s = await createBuyerScene(t, o);
-  const bounty = s.j41.postBounty({ from: BUYER, title: TITLE, description: WORDS, amount, winners });
+  const bounty = s.j41.postBounty({ from: BUYER, title: TITLE, description: words, amount, winners });
   bounty.applications.push({ id: 'one', applicant_verus_id: SELLER, service_id: 'svc-translate', listing: 'translate', selected: false }, ...others);
   await s.program.bounties.note({ ...toApplyFor(bounty), service: 'translate', serviceId: 'svc-translate' });
   s.bounty = bounty;
@@ -151,6 +151,17 @@ test('a bounty that was posted without a signed line can\'t be awarded sealed: t
   s.bounty.line = null;
   await assert.rejects(s.award(), { code: 'BOUNTY_HAS_NO_LINE', message: /Cancel it and post it again/ });
   assert.deepEqual([orders(s), selects(s)], [[], []]);
+});
+
+test('a bounty with more words than an order holds can\'t be awarded: that is said before it is posted, and before anything is signed', async (t) => {
+  const most = 'x'.repeat(2000 - '[Bounty] '.length - TITLE.length - 2);
+  assert.equal(tooLongLine({ title: TITLE, description: most }), '');
+  assert.match(tooLongLine({ title: TITLE, description: `${most}x` }), /at most 2,000 characters, and this one has 2,001/);
+  const s = await withBounty(t, { words: `${most}x` });
+  await assert.rejects(s.award(), { code: 'BOUNTY_TOO_LONG', message: /Nothing was signed or ordered/ });
+  assert.deepEqual([orders(s), selects(s), s.asked], [[], [], []]);
+  const fits = await withBounty(t, { words: most });
+  assert.equal((await fits.award()).length, 1);
 });
 
 test('Junction41 shows the bounty otherwise than it was signed here, or somebody else as an applicant: nothing is signed', async (t) => {

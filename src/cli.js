@@ -23053,6 +23053,8 @@ program
     // confirmation at all — the TUI equivalent has always asked. It is also the
     // one place a headless caller could spend without meeting the exit-2
     // contract every other money command now follows.
+    const long = require('./bounty-award.js').tooLongLine(options);
+    if (long) { console.error(`❌ ${long} Nothing was posted.`); process.exit(1); }
     sayWhoReads('post-bounty', options, { say: (line) => console.log(`  ${line}`) });
     if (!options.yes) {
       console.log(`\n  Posting a bounty from ${agentId} (${keys.identity})`);

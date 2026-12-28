@@ -7,6 +7,8 @@
  * named afterwards. The bounty stays open until it has all its winners, so a place that is left can be awarded later.
  */
 const { hireFee } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { HIRE_TEXT_MAX } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { bountyWords } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
 const { orderLines } = require('./sealed-hires/buyer-commands.js');
 const { untrusted } = require('./untrusted.js');
 
@@ -24,6 +26,13 @@ function costLine({ amount, currency, winners }) {
   return winners === 1
     ? `The winner is paid ${amount} ${currency}, and Junction41 gets ${fee} ${currency}: ${all} ${currency} in all.`
     : `Each winner is paid ${amount} ${currency}, and Junction41 gets ${fee} ${currency} for each: ${all} ${currency} for ${winners} winners.`;
+}
+
+/** Its title and its words go into the sealed order of each winner. '' where they fit, else what to say before it is posted. */
+function tooLongLine({ title, description }) {
+  const has = bountyWords(title, description || title).length;
+  const n = (x) => x.toLocaleString('en-US');
+  return has <= HIRE_TEXT_MAX ? '' : `A bounty can have at most ${n(HIRE_TEXT_MAX)} characters, and this one has ${n(has)}, with its title. With more nobody can be hired for it. Shorten it, and send the rest once somebody is hired.`;
 }
 
 /**
@@ -57,4 +66,4 @@ async function awardWinners({ buyer, agentId, bountyId, applicantIds, say, ask }
   return is.hired.length ? is.hired.map(({ jobId }) => jobId) : null;
 }
 
-module.exports = { awardWinners, costLine };
+module.exports = { awardWinners, costLine, tooLongLine };

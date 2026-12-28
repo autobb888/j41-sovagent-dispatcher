@@ -11,6 +11,8 @@
 const { checkedBountyOrders } = require('@junction41/sovagent-sdk/dist/hires/bounty.js');
 const { awardFor, bountyDiffers } = require('@junction41/sovagent-sdk/dist/hires/bounty-line.js');
 const { checkedOrderFacts } = require('@junction41/sovagent-sdk/dist/hires/order.js');
+const { HIRE_TEXT_MAX } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { bountyWords } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { fateOf, waitOf } = require('./junction41');
 
@@ -97,6 +99,7 @@ function createAward({ orders, client, me }) {
     const chosen = [...new Set(applicantIds)];
     const bounty = await client().getBounty(bountyId);
     if (!bounty.line) throw new HireError('BOUNTY_HAS_NO_LINE'); // an order names the bounty by the hash of its line
+    if (bountyWords(bounty.title, bounty.description).length > HIRE_TEXT_MAX) throw new HireError('BOUNTY_TOO_LONG');
     const wishes = new Map(chosen.map((applicantId) => {
       const seller = bounty.applications?.find((a) => a.id === applicantId)?.applicant_verus_id;
       const { bountyHash: hash, ...rest } = awardFor(bounty, { from: me.iAddress, to: seller });
