@@ -29,7 +29,9 @@ test('cli startJobOrRental and webhook job.started gate on jobPaymentReady', () 
 test('webhook job.requested records pendingPayment so poll does not claim a miss', () => {
   const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   const requested = cli.slice(cli.indexOf("case 'job.requested'"), cli.indexOf("case 'job.started'"));
-  assert.match(requested, /pendingPayment\.set/,
+  assert.match(requested, /if \(!\(await acceptHire\(state, agent, agentInfo, jobId, fullJob\)\)\) return;/);
+  const accept = cli.slice(cli.indexOf('async function acceptHire('), cli.indexOf('async function pollForJobs('));
+  assert.match(accept, /await signAndAccept\([^]*state\.pendingPayment\.set\(jobId, [^]*return true;/,
     'webhook accept must stamp pendingPayment before poll can log (no webhook)');
 });
 
