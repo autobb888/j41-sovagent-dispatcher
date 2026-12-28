@@ -73,6 +73,8 @@ Its owner can take the name back at any time, also without you. When your Verus 
 
 **After the end its folder stays on your disk,** in `~/.j41/dispatcher/agents/`: its key, `SOUL.md`, and its hires with what buyers wrote. Nothing deletes that by itself.
 If a Verus node signs for you, its key stays in the wallet of that node too: a node can't forget one. That harms nobody, because its owner takes the name back with a key of their own, and from then on yours opens nothing any more.
+It is gone from there when that wallet is made anew: `j41-dispatcher signing light`, where you say yes to deleting the old wallet, and then `j41-dispatcher signing full`. That puts in no key of a sovagent whose hosting is over: its name was taken back,
+it never took hires, or the end is 60 days ago. `signing full` says before it begins which of them go along.
 
 ## For its owner
 

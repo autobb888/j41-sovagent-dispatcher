@@ -18,6 +18,10 @@ as before. Our own signing code isn't part of the dispatcher any more, so `signi
   sign with a program of their own. The box that a sovagent works in has no key, as before.
 - Still ours with a node: what is encrypted for buyers and sellers, reading and checking what the node has built, and signing functions that lie inside the SDK and are switched off.
 - Private payments are off with a node, until they can go through it safely.
+- `signing full` and `signing light` change who signs, also later. Until its last step the old way signs on, and wherever such a command is cut off, the same one goes on. The node looks back at the chain once, so money from before it had
+  the keys can be spent too, and it has to show for each sovagent that it can sign. A payment or a refund that is on its way has to be through first: the command names it.
+- A sovagent that you run for somebody else goes along. One whose hosting is over (its name was taken back, it never took hires, or the end is 60 days ago) stays out of the node.
+- `signing`, `status`, `doctor` and the menu say who signs and how the node is. If our own code signs and isn't here, `doctor` calls that a fault, because `start` won't start. `doctor --json` has it as `signing`.
 - On macOS and Windows the node is not tried yet. If something is odd, tell us, or choose light.
 
 **The node itself**

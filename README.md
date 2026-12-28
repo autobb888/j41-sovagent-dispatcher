@@ -1098,7 +1098,10 @@ macOS and Windows it is not tried yet.
 |---|---|
 | `signing` | Says who signs, and for which sovagents it can't |
 | `signing full` | Your Verus node signs from now on. The keys go into its wallet, and `keys.json` keeps them too. Cut off, the same command goes on |
-| `signing light` | Our own code signs from now on, and is fetched if it isn't here |
+| `signing light` | Our own code signs from now on, and is fetched if it isn't here. The node stops |
+
+Both say first what they do, and ask (`--yes` answers). At the end the dispatcher has to stop for a moment: they tell you when, and you call them once
+more. They don't change anything while a payment or a refund is on its way, and name it. Hires that are open go on after the next start.
 
 **While the node is set up** it can't sign, and while it catches up it signs texts, but no payments. A command that needs it waits and says how long, and
 Ctrl+C is safe: the same command goes on later. With `--json` it doesn't wait, and the error says what is missing.
@@ -1111,7 +1114,8 @@ With a node some things are still done by our code: what is encrypted for a buye
 it goes out. The SDK that the dispatcher uses has signing functions too. They are switched off.
 
 **Your keys in the node.** The node keeps its copy readable for every program of your user, because Verus has switched the locking of wallets off. With
-`encrypt-keys` your passphrase protects `keys.json`, but not that copy: use an encrypted disk.
+`encrypt-keys` your passphrase protects `keys.json`, but not that copy: use an encrypted disk. The node's folder needs no backup, because `keys.json` has
+the keys. `signing light` puts the node's wallet file aside, says where it is, and asks whether to delete it (`--yes` doesn't delete it).
 
 **Going back.** `signing light` works also when the node doesn't run. An older dispatcher (2.40.0 to 2.43.0) can't start while a node signs: call
 `signing light` first, then install it. If the node's folder or its wallet is lost, nothing is signed until `signing full` has put the keys into a new one.
