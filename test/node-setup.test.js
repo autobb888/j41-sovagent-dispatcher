@@ -128,6 +128,17 @@ test('an update: found and checked, but only installed on a yes; then the old on
   await assert.rejects(installUpdate(d, { node }), { code: 'NODE_NO_UPDATE' });
 });
 
+test('an update that runs, and still catches up: the old one stays until it is ready', only, async (t) => {
+  const { root, net, d, node } = await place(t);
+  await setUp(d);
+  net.files['/releases/latest'] = latest('1.3.0-4');
+  net.files[at('1.3.0-4')] = { bytes: await release({ version: '1.3.0-4', height: 1600, verusd: fake('1.3.0-4').replace('connections: 3', 'connections: 0') }) };
+  await findUpdate(d);
+  const is = await installUpdate(d, { node });
+  assert.deepEqual([is.code, is.version], ['NODE_NO_PEERS', '1.3.0-4']);
+  assert.deepEqual([fs.readdirSync(path.join(root, 'bin')).length, s.readNote(root).previous], [2, 'v1.3.0-3']);
+});
+
 test('an update that doesn\'t start: the old one runs again', only, async (t) => {
   const { root, net, d, node } = await place(t);
   await setUp(d);

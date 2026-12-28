@@ -154,17 +154,14 @@ test('the chain: Verus put a newer one there in the meantime: it begins anew wit
 });
 
 test('the chain: names that lead elsewhere, links, and a wallet in it', async (t) => {
-  for (const entries of [
-    [['blocks/', null], ['blocks/../../out', 'x']],
-    [['/etc/x', 'x']],
-    [['blocks/', null], ['blocks/a', { type: 'symlink', linkname: '/etc' }]],
-    [['blocks', { type: 'symlink', linkname: '/tmp' }]],
-    [['blocks/', null], ['blocks/a', { type: 'link', linkname: 'blocks/b' }]],
-    [['chainstate/', null], ['chainstate/a\\..\\b', 'x']],
+  const whole = [['blocks/', null], ['blocks/b', 'x'], ['chainstate/', null], ['chainstate/c', 'x']]; // so nothing but the last one is wrong
+  for (const bad of [
+    ['blocks/../../out', 'x'], ['/blocks/x', 'x'], ['blocks//x', 'x'], ['blocks/a', { type: 'symlink', linkname: '/etc' }], ['blocks/a', { type: 'link', linkname: 'blocks/b' }],
+    ['blocks', { type: 'symlink', linkname: '/tmp' }], ['chainstate/a\\..\\b', 'x'], ['blocks/.hidden', 'x'],
   ]) {
-    const { d, root } = await place(t, await chainFiles(entries));
-    await assert.rejects(getChain({ ...d, ask: same }), { code: 'NODE_ARCHIVE' }, JSON.stringify(entries));
-    assert.equal(fs.existsSync(path.join(root, '..', 'out')), false);
+    const { d, root } = await place(t, await chainFiles([...whole, bad]));
+    await assert.rejects(getChain({ ...d, ask: same }), { code: 'NODE_ARCHIVE' }, JSON.stringify(bad));
+    assert.deepEqual(fs.readdirSync(root), [], 'nothing of it is kept, and nothing lies beside it');
   }
   const { d, root } = await place(t, await chainFiles([['blocks/', null], ['blocks/a', 'x'], ['chainstate/', null], ['chainstate/a', 'x'], ['wallet.dat', 'theirs'], ['vrsctest.conf', 'rpcallowip=0.0.0.0/0'], ['komodostate', 's']]));
   await getChain({ ...d, ask: same });
