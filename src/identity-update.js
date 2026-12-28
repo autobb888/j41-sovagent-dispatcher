@@ -257,6 +257,15 @@ function selectUtxos(utxos, target, network) {
   return { selected, total };
 }
 
+/** The coins at this address that pay the fee of a write, or an error that says how much is missing there. */
+function coinsForFee(utxos, address, fee, network) {
+  const there = utxos.filter((u) => u.satoshis > 0 && (!u.address || u.address === address));
+  if (!there.some(isPlainCoin)) {
+    throw new Error(`No spendable ${address[0]}-address UTXOs for fee. Fund ${address} with at least ${inCoins(fee, network)}${andLeft(there, network) || '.'}`);
+  }
+  return selectUtxos(there, fee, network);
+}
+
 /** How many bytes an identity takes with this content, and what the update costs, in satoshis. */
 function sizeWith(held, contentmultimap) {
   const { identityaddress: _own, ...json } = held;
@@ -265,18 +274,14 @@ function sizeWith(held, contentmultimap) {
 }
 
 /**
- * Same parameters and result as the SDK's buildIdentityUpdateTx (a signed raw tx hex). Builds from the spent identity
- * output's bytes, replaces only the keys in `vdxfAdditions`, and runs the guard on the signed tx. `iAddress` is that of the
- * identity to write: the output of another one is refused.
- *
- * `vdxfAdditions` can have a key under either name: it is written under the one that the identity uses. `firstNames` ('new' or
- * 'before') counts for an identity that has none of our keys yet. `clearContentmultimap` does one thing here and nothing else: the move to
- * offers (src/keys-move.js), where `vdxfAdditions` is the whole content of ours as it will be. Without a `fee` it pays what the node asks
- * for the content (the SDK's identityUpdateFee).
+ * What is to be written, without a key: buildIdentityUpdateTx signs it, and so does the Verus node (signer/node-identity.js). The parameters are
+ * those of buildIdentityUpdateTx, and everything that would be wrong with the write is an error here.
+ * @returns {{prev: Identity, next: Identity, script: Buffer, fee: number, owns: object}} `script`: the identity's output as it will be.
+ *   `owns`: what assertIdentityCarried has to know of this write
  */
-function buildIdentityUpdateTx(params) {
+function planIdentityWrite(params) {
   const {
-    wif, identityData, iAddress, utxos, network = 'verustest', firstNames = 'before',
+    identityData, iAddress, utxos, network = 'verustest', firstNames = 'before',
     revocationauthority, recoveryauthority, clearContentmultimap = false,
   } = params || {};
   const given = (params && params.vdxfAdditions) || {};
@@ -288,7 +293,6 @@ function buildIdentityUpdateTx(params) {
   }
   const prev = identityToWrite(identityData, iAddress);
   const prevJson = prev.toJson();
-  const named = identityData.identity;
 
   const held = prevJson.contentmultimap || {};
   const vdxfAdditions = clearContentmultimap ? given : inNamesOf(given, held, { network, first: firstNames });
@@ -328,22 +332,38 @@ function buildIdentityUpdateTx(params) {
     if (wrong.length > 0) throw refuse(`The dispatcher never clears an identity's contentmultimap, but to move its listings to offers. This would change more: ${wrong.join(', ')}. Nothing was written.`);
   }
 
+  const owns = clearContentmultimap ? { movedOn: network, given } : { ownedKeys: Object.keys(vdxfAdditions), addsUp, revocationauthority, recoveryauthority };
+  return { prev, next, script: idOutputScript, fee, owns };
+}
+
+/** Refuses unless this address is a primary address of the identity being spent, and of the JSON that Junction41 sent. */
+function assertIsPrimary(address, { prev, identityData }) {
+  const named = identityData.identity.primaryaddresses;
+  if (!(prev.toJson().primaryaddresses || []).includes(address) || (Array.isArray(named) && !named.includes(address))) {
+    throw refuse('Refusing to build identity update: signing key is not a primary address of the identity being spent.');
+  }
+}
+
+/**
+ * Same parameters and result as the SDK's buildIdentityUpdateTx (a signed raw tx hex). Builds from the spent identity
+ * output's bytes, replaces only the keys in `vdxfAdditions`, and runs the guard on the signed tx. `iAddress` is that of the
+ * identity to write: the output of another one is refused.
+ *
+ * `vdxfAdditions` can have a key under either name: it is written under the one that the identity uses. `firstNames` ('new' or
+ * 'before') counts for an identity that has none of our keys yet. `clearContentmultimap` does one thing here and nothing else: the move to
+ * offers (src/keys-move.js), where `vdxfAdditions` is the whole content of ours as it will be. Without a `fee` it pays what the node asks
+ * for the content (the SDK's identityUpdateFee).
+ */
+function buildIdentityUpdateTx(params) {
+  const { prev, script: idOutputScript, fee, owns } = planIdentityWrite(params);
+  const { wif, identityData, utxos, network = 'verustest' } = params;
   const net = networkOf(network);
   const keyPair = utxolib.ECPair.fromWIF(wif, net);
   try {
     const agentAddress = keyPair.getAddress();
     const agentScript = utxolib.address.toOutputScript(agentAddress, net);
-    // Refuse to sign unless this key is a primary address of the identity being spent (and of the JSON J41 sent).
-    const primaries = prevJson.primaryaddresses || [];
-    if (!primaries.includes(agentAddress)
-      || (Array.isArray(named.primaryaddresses) && !named.primaryaddresses.includes(agentAddress))) {
-      throw refuse('Refusing to build identity update: signing key is not a primary address of the identity being spent.');
-    }
-    const rUtxos = utxos.filter((u) => u.satoshis > 0 && (!u.address || u.address === agentAddress));
-    if (!rUtxos.some(isPlainCoin)) {
-      throw new Error(`No spendable R-address UTXOs for fee. Fund ${agentAddress} with at least ${inCoins(fee, network)}${andLeft(rUtxos, network) || '.'}`);
-    }
-    const { selected, total } = selectUtxos(rUtxos, fee, network);
+    assertIsPrimary(agentAddress, { prev, identityData });
+    const { selected, total } = coinsForFee(utxos, agentAddress, fee, network);
 
     const txb = new utxolib.TransactionBuilder(net);
     txb.setVersion(4);
@@ -364,9 +384,7 @@ function buildIdentityUpdateTx(params) {
     const hex = txb.build().toHex();
 
     // The guard, on what was actually signed.
-    assertIdentityCarried(prev, identityInTx(hex, network), clearContentmultimap
-      ? { movedOn: network, given }
-      : { ownedKeys: Object.keys(vdxfAdditions), addsUp, revocationauthority, recoveryauthority });
+    assertIdentityCarried(prev, identityInTx(hex, network), owns);
     return hex;
   } finally {
     try {
@@ -395,6 +413,9 @@ installIdentityWriteGuard();
 
 module.exports = {
   buildIdentityUpdateTx,
+  planIdentityWrite,
+  assertIsPrimary,
+  coinsForFee,
   verifyIdentityWrite,
   assertIdentityCarried,
   decodeIdentityScriptHex,
