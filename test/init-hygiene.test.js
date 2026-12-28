@@ -20,7 +20,7 @@ const PARENT_NM = process.env.NODE_PATH
   ].find((p) => fs.existsSync(path.join(p, 'commander')));
 
 function runInit(home, args, command = 'init') {
-  const env = { ...process.env, HOME: home };
+  const env = { ...process.env, HOME: home, J41_SIGNING_MODE: 'light' };
   if (PARENT_NM) env.NODE_PATH = PARENT_NM;
   delete env.NODE_ENV;
   return spawnSync(process.execPath, [path.join(ROOT, 'src', 'cli.js'), command, ...args], {

@@ -86,7 +86,7 @@ function home(t, pool, sovagents = {}) {
       fs.writeFileSync(calls, '');
       const { status, stdout, stderr } = spawnSync(process.execPath, ['-r', STANDIN, CLI, ...args], {
         encoding: 'utf8', timeout: 60_000,
-        env: { ...process.env, HOME: dir, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_KEYS_PASSPHRASE: PASSPHRASE, STANDIN: JSON.stringify(say), STANDIN_CALLS: calls },
+        env: { ...process.env, HOME: dir, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_SIGNING_MODE: 'light', J41_KEYS_PASSPHRASE: PASSPHRASE, STANDIN: JSON.stringify(say), STANDIN_CALLS: calls },
       });
       const said = stdout + stderr;
       for (const { wif } of Object.values(keys)) assert.equal(said.includes(wif), false);

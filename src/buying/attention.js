@@ -1,12 +1,12 @@
 'use strict';
 /** For the list of what waits for the owner (src/lists/attention.js): VerusIDs that buy, and that nobody could take back if their key was stolen. */
-const { createDoor } = require('../signer');
+const { doorHere } = require('../signer/here');
 const { untrusted } = require('../untrusted');
 const { isBuyer } = require('./role');
 
 /** @returns {{items: {id: string, text: string, do: string}[], notAsked: {what: string, why: string}[]}} */
 function nobodyTakesBack({ agentsDir, ids }) {
-  const door = createDoor({ agentsDir });
+  const door = doorHere({ agentsDir });
   const items = [];
   const notAsked = [];
   for (const id of ids) {

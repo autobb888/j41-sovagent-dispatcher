@@ -31,7 +31,7 @@ function withProvider(t, provider = PROVIDER) {
   /** quickstart with these lines typed, from the question for the provider on. */
   const quickstart = (typed) => new Promise((resolve, reject) => {
     const { NODE_ENV: _, ...parent } = process.env;
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'quickstart'], { env: { ...parent, HOME: home, J41_API_URL: 'http://127.0.0.1:9', ...env } });
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'quickstart'], { env: { ...parent, HOME: home, J41_API_URL: 'http://127.0.0.1:9', J41_SIGNING_MODE: 'light', ...env } });
     const limit = setTimeout(() => child.kill('SIGKILL'), 60_000);
     const lines = ['agent', 'box', 'general-assistant', ...typed, 'local'];
     let said = '';

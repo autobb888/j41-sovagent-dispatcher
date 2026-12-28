@@ -21,7 +21,7 @@ const LINK = `verus://1/${'x'.repeat(840)}`;
 async function world(t, { typed = [], columns = 200, chainIs = {}, signs, answers = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'authority-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const door = createDoor({ agentsDir: home, network: 'verustest' });
+  const door = createDoor({ agentsDir: home, network: 'verustest', config: { signing: { mode: 'light' } } });
   for (const [id, iAddress] of [['shop', SHOP], ['mine', MINE]]) { await door.create(id); door.saveFacts(id, { iAddress, identity: `${id}.agentplatform@` }); }
   const keys = { [BOB]: generateKeypair('verustest'), [EVE]: generateKeypair('verustest') };
   const names = { [BOB]: 'bob.VRSCTEST@', [EVE]: 'eve.VRSCTEST@', [MINE]: 'mine.agentplatform.VRSCTEST@', [SHOP]: 'shop.agentplatform.VRSCTEST@', [platformIAddressOf('verustest')]: 'agentplatform.VRSCTEST@' };

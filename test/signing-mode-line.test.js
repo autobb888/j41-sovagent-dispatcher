@@ -28,7 +28,7 @@ function program(t, network, { args, script }) {
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: 'local' }));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('J41_') && k !== 'NODE_ENV'));
   const run = spawnSync(process.execPath, script ? ['-e', script] : [path.join(SRC, 'cli.js'), ...args], {
-    encoding: 'utf8', timeout: 90_000, env: { ...env, HOME: home, DOCKER_HOST: 'tcp://127.0.0.1:1', J41_ALLOW_INSECURE: '1' },
+    encoding: 'utf8', timeout: 90_000, env: { ...env, HOME: home, DOCKER_HOST: 'tcp://127.0.0.1:1', J41_ALLOW_INSECURE: '1', J41_SIGNING_MODE: 'light' },
   });
   return { ...run, all: run.stdout + run.stderr };
 }

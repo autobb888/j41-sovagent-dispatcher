@@ -29,7 +29,7 @@ async function runWrites(home, args, { env = {}, killAt } = {}) {
   const [code, said] = await new Promise((resolve) => {
     const child = execFile(process.execPath, ['--require', path.join(__dirname, 'no-network.js'), path.join(__dirname, '..', 'fixtures', 'write-driver.js'), ...args], {
       timeout: 60_000,
-      env: { ...process.env, HOME: home, SENT, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_NETWORK: 'verustest', J41_CONTRACT_MODES: 'pass', J41_ACTIVATE_CONFIRM_MS: '0', ...env },
+      env: { ...process.env, HOME: home, SENT, NODE_ENV: '', J41_API_URL: 'http://127.0.0.1:9', J41_NETWORK: 'verustest', J41_SIGNING_MODE: 'light', J41_CONTRACT_MODES: 'pass', J41_ACTIVATE_CONFIRM_MS: '0', ...env },
     }, (e, out, err) => resolve([e ? e.code ?? e.signal : 0, `${e ? `${e.message}\n` : ''}${out}${err}`]));
     child.stdin.end();
     let heard = '';

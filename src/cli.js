@@ -327,7 +327,7 @@ const newNames = () => require('./key-names').hasNewNames(J41_API_URL);
 /** Whatever needs a sovagent's key asks here (src/signer). A mode that this version doesn't know ends the program. */
 const door = (() => {
   try {
-    return require('./signer').createDoor({ agentsDir: AGENTS_DIR, network: J41_NETWORK, isMainnet: IS_MAINNET, config: cfg, newNames });
+    return require('./signer/here').doorHere({ agentsDir: AGENTS_DIR, newNames });
   } catch (e) {
     console.error(`❌ ${e.message}`);
     return process.exit(1);
@@ -723,7 +723,7 @@ function ensureDirs() {
           if (!st.isDirectory()) continue;
           if ((st.mode & 0o777) !== 0o700) fs.chmodSync(agentDir, 0o700);
           // Sensitive per-agent files: lock to 0600 if present
-          for (const f of ['keys.json', 'agent-config.json', 'finalize-state.json', 'vdxf-update.json', 'vdxf-update.cmd', 'sapling-account.json']) {
+          for (const f of ['keys.json', 'signing.json', 'agent-config.json', 'finalize-state.json', 'vdxf-update.json', 'vdxf-update.cmd', 'sapling-account.json']) {
             const p = path.join(agentDir, f);
             try {
               if (fs.existsSync(p) && (fs.statSync(p).mode & 0o777) !== 0o600) {
@@ -1587,7 +1587,7 @@ async function doctorLiveInputs() {
     } catch { return []; }
   });
   const modelEnds = require('./model-check.js').modelEndsOf(listRegisteredAgents(), loadAgentConfig, cfg);
-  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
+  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), verusNode: await require('./node/parts').nodeNow(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -9721,6 +9721,13 @@ program
     // ── Start VRSC/USD rate poller (WP-D4 P0-2) ──
     startVrscRatePoller();
 
+    // ── The Verus node, where one was set up (src/node/) ──
+    try {
+      const { attach, here } = require('./node/parts');
+      state.verusNode = here({ say: (line) => console.log(`[Node] ${line}`) }).node;
+      attach(here()); // its timers don't keep the program alive
+    } catch (e) { console.error(`[Node] ${e.message}`); }
+
     // Feeds ctl agents hireability. Startup already seeded state.platformStatus.
     startPlatformStatusPoller(state);
 
@@ -11087,6 +11094,8 @@ program
     
     const finalized = identityRows.filter(a => a.finalized).length;
     console.log(door.state().line);
+    const node = await require('./node/parts').nodeNow();
+    if (node) for (const line of [node.line, ...node.notes]) console.log(`Verus node: ${line}`);
     console.log(`Agents: ${formatIdentitySummary(identityRows)}`);
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);
     if (activeJobs) {
@@ -24421,6 +24430,8 @@ require('./skills/command').registerSkillCommands(program, {
   }));
   require('./hosting/owner-command').registerHostedCommands(program, hosting);
 }
+
+require('./node/command').registerNodeCommands(program, () => require('./node/parts').here(), { ask: askYes, print: emitBuyerJson });
 
 // What the programs bought through the local door (src/door/), from the running dispatcher.
 program

@@ -124,7 +124,7 @@ async function onboardingRig(t, { isQuick = false, form, answer, env: more } = {
   });
   const facts = (id = 'agent-1') => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'agents', id, 'keys.json'), 'utf8'));
   const start = (...args) => {
-    const env = { ...process.env, HOME: home, J41_API_URL: j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1', ...more?.(j41) };
+    const env = { ...process.env, HOME: home, J41_API_URL: j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1', J41_SIGNING_MODE: 'light', ...more?.(j41) };
     delete env.NODE_ENV;
     const child = spawn(process.execPath, [...(isQuick ? ['-r', quick] : []), ...(answer ? ['-r', terminal] : []), CLI, ...args], { env, stdio: [answer ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     const run = { out: '', child, code: undefined, answered: 0 };

@@ -56,7 +56,7 @@ async function world(t, { typed = null, signer } = {}) {
   const run = async (...args) => { const is = rig.start(...args); if (process.env.LIVE) is.child.stdout.on('data', (c) => fs.appendFileSync(process.env.LIVE, c)); const code = await is.done; if (process.env.SHOW) fs.appendFileSync(process.env.SHOW, `--- ${args.join(' ')}: ${code}\n${is.out}\n`); return { code, out: is.out }; };
   /** `newbie` stands on the chain with the key of this folder. */
   const stands = async (id) => {
-    const door = createDoor({ agentsDir: path.join(rig.home, '.j41', 'dispatcher', 'agents'), network: 'verustest' });
+    const door = createDoor({ agentsDir: path.join(rig.home, '.j41', 'dispatcher', 'agents'), network: 'verustest', config: { signing: { mode: 'light' } } });
     await door.create(id);
     door.saveFacts(id, { iAddress: I, identity: 'newbie.agentplatform@' });
     j41.address = door.facts(id).address;

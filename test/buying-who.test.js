@@ -16,7 +16,7 @@ const is = (revocationauthority, recoveryauthority = revocationauthority) => ({ 
 async function folder(t, facts) {
   const agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'who-'));
   t.after(() => fs.rmSync(agentsDir, { recursive: true, force: true }));
-  const door = createDoor({ agentsDir, network: 'verustest' });
+  const door = createDoor({ agentsDir, network: 'verustest', config: { signing: { mode: 'light' } } });
   await door.create('shop');
   door.saveFacts('shop', { role: 'buyer', identity: 'shop.agentplatform@', iAddress: 'iShop', ...facts });
   return { door, agentsDir, waits: () => nobodyTakesBack({ agentsDir, ids: door.list() }) };

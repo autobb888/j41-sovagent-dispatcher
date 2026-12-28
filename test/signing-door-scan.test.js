@@ -41,6 +41,7 @@ const LOCAL = 'local mode (--dev-unsafe, development only): the job runs as a pr
 const NAMED = [
   { file: 'src/signer/index.js', reason: 'the door itself: it reads keys.json and hands out handles' },
   { file: 'src/signer/light.js', reason: 'the door itself: a handle signs with the key that it was made with' },
+  { file: 'src/signer/full.js', reason: 'the door itself: a handle whose functions are the node\'s, with no key in it' },
   { file: 'src/keys-file.js', reason: BEHIND },
   { file: 'src/keys-migrate.js', reason: BEHIND },
   { file: 'src/keygen.js', reason: BEHIND },
@@ -64,7 +65,7 @@ const NAMED = [
   { file: 'src/dashboard.js', line: "const kp = path.join(AGENTS_DIR, id, 'keys.json');", reason: PUBLIC },
   { file: 'src/setup-guided.js', line: "const { encrypted } = readJson(path.join(d.dir, 'agents', id, 'keys.json')) || {};", reason: PUBLIC },
   { file: 'src/setup-guided.js', line: "const keyed = ids.filter((id) => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) && readJson(path.join(base, id, 'keys.json')));", reason: PUBLIC },
-  { file: 'src/cli.js', line: "for (const f of ['keys.json', 'agent-config.json', 'finalize-state.json', 'vdxf-update.json', 'vdxf-update.cmd', 'sapling-account.json']) {", reason: 'files that only their owner may read: it sets their rights and reads none' },
+  { file: 'src/cli.js', line: "for (const f of ['keys.json', 'signing.json', 'agent-config.json', 'finalize-state.json', 'vdxf-update.json', 'vdxf-update.cmd', 'sapling-account.json']) {", reason: 'files that only their owner may read: it sets their rights and reads none' },
   { file: 'src/cli.js', line: "const keysPath = path.join(agentDir, 'keys.json');", reason: PATH_ONLY },
   { file: 'src/job-agent.js', line: "const KEYS_FILE = process.env.J41_KEYS_FILE || '/app/keys.json';", reason: LOCAL },
   { file: 'src/job-agent.js', line: "const { createJobSigner } = require('./job-signer.js');", reason: LOCAL },

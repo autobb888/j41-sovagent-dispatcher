@@ -153,6 +153,7 @@ const ENV_OVERRIDES = [
   ['J41_CHAIN_RPC_URL',      'chain.rpc_url',            'string'],
   ['J41_CHAIN_RPC_USER',     'chain.rpc_user',           'string'],
   ['J41_CHAIN_RPC_PASSWORD', 'chain.rpc_password',       'string'],
+  ['J41_SIGNING_MODE',       'signing.mode',             'string'],
   ['J41_MAX_CONCURRENT',     'runtime.max_concurrent',   'int'],
   ['J41_KEEP_CONTAINERS',    'runtime.keep_containers',  'bool1'],
   ['J41_REQUIRE_FINALIZE',   'runtime.require_finalize', 'bool1'],

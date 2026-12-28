@@ -202,8 +202,7 @@ function slotEncrypted(d, id) {
  * slot has no key, or an encrypted one. A key that will not derive gives null, never a fallback. The key stays behind the door.
  */
 function slotAddress(d, id) {
-  // The network doesn't matter here: an R-address is the same on both.
-  const door = require('./signer').createDoor({ agentsDir: path.join(d.dir, 'agents'), network: 'verustest' });
+  const door = require('./signer/here').doorHere({ agentsDir: path.join(d.dir, 'agents') });
   try {
     const key = slotEncrypted(d, id) ? null : door.key(id);
     const address = key ? key.address : door.facts(id).address;

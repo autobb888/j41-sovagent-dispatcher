@@ -43,7 +43,7 @@ async function scene(t, { hosting = true } = {}) {
   fs.mkdirSync(from);
   fs.writeFileSync(path.join(from, 'SOUL.md'), 'You check texts.');
   fs.writeFileSync(path.join(from, 'config.json'), JSON.stringify(CONFIG));
-  const door = createDoor({ agentsDir, network: 'verustest' });
+  const door = createDoor({ agentsDir, network: 'verustest', config: { signing: { mode: 'light' } } });
   await door.create('mine');
   door.saveFacts('mine', { iAddress: HOST, identity: 'cloud.agentplatform@', kind: 'agent' });
 
