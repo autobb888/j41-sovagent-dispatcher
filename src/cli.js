@@ -9725,7 +9725,7 @@ program
     try {
       const { attach, here } = require('./node/parts');
       state.verusNode = here({ say: (line) => console.log(`[Node] ${line}`) }).node;
-      state.endVerusNode = attach(here());
+      attach(here()); // its timers don't keep the program alive
     } catch (e) { console.error(`[Node] ${e.message}`); }
 
     // Feeds ctl agents hireability. Startup already seeded state.platformStatus.
