@@ -50,11 +50,15 @@ function whyLeft(code) {
   return { why: code === LEFT.modelAway ? 'its model didn\'t answer' : `its worker broke down (exit ${code})`, isFinal: false };
 }
 
-/** What the seller reads of a hire that is held for this, and what they can do. */
-const adviceFor = ({ jobId, reason, isClosed }) => ({
-  text: `The buyer sent the work back, and it isn't done again: ${String(reason).replace(/\.$/, '')}. ${isClosed
-    ? 'Its time is over, so nothing can be handed in any more, and the buyer can complain about it.' : `To try it once more: j41-dispatcher ctl held-start --job ${jobId}.`} To give the money back: j41-dispatcher ctl held-refund --job ${jobId}`,
-  do: `j41-dispatcher ctl ${isClosed ? 'held-refund' : 'held-start'} --job ${jobId}`,
-});
+/** What the seller reads of a hire that is held for this, and what they can do. `over`: where its time is over. Of money only if it cost something. */
+function adviceFor({ jobId, reason, isClosed, paid }) {
+  const ctl = (word) => `j41-dispatcher ctl ${word} --job ${jobId}`;
+  const [end, last] = paid ? ['held-refund', 'To give the money back'] : ['held-dismiss', 'To take it off this list'];
+  const over = `Its time is over, so nothing can be handed in any more. The buyer has the work that they sent back, and can complain about it. ${last}: ${ctl(end)}`;
+  return {
+    text: `The buyer sent the work back, and it isn't done again: ${String(reason).replace(/\.$/, '')}. ${isClosed ? over : `To try it once more: ${ctl('held-start')}. ${last}: ${ctl(end)}`}`,
+    do: ctl(isClosed ? end : 'held-start'), over,
+  };
+}
 
 module.exports = { SAID, READ_WHY, NOT_REDONE, LEFT, isSentBack, roundOf, statusKey, isSentBackKey, readRound, instructionFor, whyLeft, adviceFor };

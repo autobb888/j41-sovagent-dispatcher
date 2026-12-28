@@ -42,7 +42,10 @@ childProcess.spawn = (command, args, options) => {
 
 const cli = require('../src/cli.js');
 const { listHeldHires } = require('../src/held-hires');
+const { collect } = require('../src/lists/attention');
+const { handleCommand } = require('../src/control');
 const { clearJobTimeout } = require('../src/job-lifetime');
+const { SETTLED_ON_J41 } = require('../src/stranded-refunds');
 const { parkLiveHires } = require('../src/set-aside');
 const { createHash } = require('node:crypto');
 const { keyOf } = require('./helpers/key-of');
@@ -80,6 +83,11 @@ function world(t, change = {}) {
   w.webhook = (reason, event = 'job.delivery_rejected') => cli.handleWebhookEvent(w.state, 'agent-1', { event, data: { jobId: id, reason, buyerVerusId: BUYER } });
   w.cleanUp = () => cli._cleanupCompletedJobs(w.state);
   w.held = () => listHeldHires(w.state).find((h) => h.jobId === id);
+  /** The seller's word, as `ctl` hands it on, and what they read of the hire in `attention`. */
+  w.word = (action) => handleCommand({ action, jobId: id }, w.state, { settleHeldPayment: (jobId, way) => cli.settleHeldPayment(w.state, jobId, way) }, Date.now());
+  w.reads = async () => (await collect({ dir: dispatcherDir, running: { held: () => listHeldHires(w.state), disputes: async () => ({ items: [], notAsked: [] }) } })).items.find((i) => i.id === id && i.about === 'hire');
+  /** A worker is started for it and doesn't get it done; no other one would. */
+  w.fails = async () => { await w.poll(); await w.leaves(61); await w.poll(); };
   w.told = (worker = w.workers().at(-1)) => worker.told.filter((m) => m.type === 'job.delivery_rejected').map((m) => m.data.reason);
   w.again = (minute) => Object.assign(w.job, { status: 'in_progress', timestamps: { ...w.job.timestamps, delivered: at(minute) } });
   /** The last worker leaves, and the clean-up finds it. */
@@ -256,7 +264,7 @@ test('the hire is closed by its time: it stays in the list, and only the money b
   Object.assign(w.job, { status: 'delivered', timestamps: { ...w.job.timestamps, delivered: at(9) } });
   await w.poll();
   assert.equal(w.held().isClosed, true);
-  assert.match((await cli.settleHeldPayment(w.state, w.id, 'start')).error, /time of this hire is over/);
+  assert.match((await cli.settleHeldPayment(w.state, w.id, 'start')).error, /Its time is over/);
   w.job.status = 'disputed';
   await w.poll();
   assert.equal(w.held(), undefined);
@@ -281,6 +289,65 @@ test('the seller\'s word: three more workers, or the money back, and then none',
   cli.updatePendingRefunds((m) => { m[w.id].status = 'rejected'; });
   await w.poll();
   assert.equal(w.workers().length, 3, 'the seller keeps the money, so the work goes on');
+});
+
+test('a refund that the seller rejected is opened again by their own word alone, and then no worker begins', async (t) => {
+  const w = world(t);
+  await w.fails();
+  await w.word('held-refund');
+  cli.updatePendingRefunds((m) => { m[w.id].status = 'rejected'; });
+  await w.fails();
+  assert.deepEqual([w.workers().length, w.held().code], [2, 'SENT_BACK_NOT_DONE'], w.said.join('\n'));
+  cli.fileHireForRefund(w.state, { job: w.job, agentId: 'agent-1' }, 'no worker stayed with it', { abandoned: true });
+  assert.equal(cli.loadPendingRefunds()[w.id].status, 'rejected', 'after their no nothing else files it');
+  assert.equal((await w.word('held-refund')).ok, true);
+  assert.deepEqual([cli.loadPendingRefunds()[w.id].status, w.held()], ['pending_approval', undefined]);
+  await w.poll();
+  assert.equal(w.workers().length, 2, w.said.join('\n'));
+});
+
+test('the money went back already, or its refund is on its way: `held-refund` files nothing and says so', async (t) => {
+  const file = (more) => (w) => cli.updatePendingRefunds((m) => { m[w.id] = { status: 'approved', reason: 'crash-recovery: killed', refundAmount: 3, orphan: {}, ...more }; });
+  for (const [before, why] of [
+    [(w) => cli.markJobRefunded(w.id), /it was refunded/],
+    [file({ status: 'rejected', refundTxid: 'cd'.repeat(32) }), /it was refunded/],
+    [file({ status: 'rejected', disputeId: 'd-1' }), /one is on file already \(rejected\)/],
+    [file(), /one is on file already \(approved\): j41-dispatcher refunds list/],
+    [file({ status: 'rejected', rejectedReason: SETTLED_ON_J41 }), /it was refunded/],
+  ]) {
+    const w = world(t);
+    await w.fails();
+    before(w);
+    const onFile = cli.loadPendingRefunds()[w.id];
+    const said = await w.word('held-refund');
+    assert.match(said.error ?? 'none', why);
+    assert.deepEqual([said.ok, cli.loadPendingRefunds()[w.id], w.held().code], [undefined, onFile, 'SENT_BACK_NOT_DONE']);
+  }
+});
+
+test('a hire that cost nothing: no word about money, and it is off the list at the seller\'s word, for good', async (t) => {
+  for (const isOver of [false, true]) {
+    for (const word of ['held-dismiss', 'held-refund']) {
+      const w = world(t, { amount: 0, payment: null });
+      await w.fails();
+      if (isOver) Object.assign(w.job, { status: 'delivered', timestamps: { ...w.job.timestamps, delivered: at(9) } });
+      await w.poll();
+      const { text, do: next } = await w.reads();
+      assert.equal(w.held().paid, false);
+      assert.doesNotMatch(`${text} ${next} ${w.said.join(' ')}`, /money|held-refund|paid/i);
+      assert.match(text, /To take it off this list: j41-dispatcher ctl held-dismiss --job/);
+      assert.equal(next, `j41-dispatcher ctl ${isOver ? 'held-dismiss' : 'held-start'} --job ${w.id}`);
+      const said = await w.word(word);
+      assert.deepEqual([said.error, said.isFree], [undefined, word === 'held-refund' ? true : undefined]);
+      await w.poll();
+      await w.poll();
+      assert.deepEqual([w.held(), w.workers().length, cli.loadPendingRefunds()[w.id]], [undefined, 1, undefined], w.said.join('\n'));
+      if (isOver) continue;
+      w.again(5);
+      await w.poll();
+      assert.equal(w.workers().length, 2, 'the next delivery that comes back is worked on');
+    }
+  }
 });
 
 test('the dispatcher stopped in the middle: its hire goes on by the way of every hire that was set aside, and by no other', async (t) => {

@@ -43,7 +43,7 @@ const {
 const { interpretActivation, diagnoseAgent, formatDoctorReport, hireCell } = require('./agent-status.js');
 const { extensionGrantOnApproval, extensionGrantOnPaid, extensionGrantFromList, extensionReverseGrant, paidExtensionsAtSpawn, isPaidDue, budgetMessage } = require('./extension-grant.js');
 const { clearStranger, HIRE_DECLINE_REASONS, holdStranger, isOwedBack, NOT_INVITED, OWED, sayNo } = require('./not-invited.js');
-const { recheckGateWithListing, noteHeldHire, clearHeldHire, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
+const { recheckGateWithListing, noteHeldHire, clearHeldHire, leaveSentBack, clearPriceHold, clearSignatureHold, listingBelongsTo, reconcileHeldHires, heldDismissLines } = require('./held-hires.js');
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
@@ -12578,43 +12578,48 @@ async function respawnReadyResumes(state, deps = {}) {
 
 // ── One paid hire: a worker goes on with it, or it is refunded (hire-or-refund.js) ──
 
+const unsureOfRefund = (why) => ({ ok: false, definite: false, why });
+const readStrictly = (file, empty) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : empty);
+
+/** Did the money of this hire go back already, or may it have? Null, or why, as claimHireForWorker says it. */
+function refundGone(jobId) {
+  let paid;
+  try {
+    paid = readStrictly(REFUNDED_JOBS_PATH, []);
+    if (!Array.isArray(paid)) throw new Error('not a list');
+  } catch (e) { return unsureOfRefund(`refunded-jobs.json cannot be read (${e.message})`); }
+  if (paid.includes(jobId)) return { ok: false, definite: true, why: 'it was refunded' };
+  if (refundLockKeyOk(jobId) && readRefundInflight(jobId)) return { ok: false, definite: true, why: 'a refund of it is being sent, or may have been' };
+  let reported;
+  try { reported = loadDisputeReports(DISPUTE_REPORTS_PATH)[jobId]; } catch (e) { return unsureOfRefund(e.message); }
+  return reported ? { ok: false, definite: true, why: `a refund of it (${reported.txid}) was reported as paid` } : null;
+}
+
 /**
  * May this hire have a new worker? In the same locked update a refund that a crash filed and nobody
  * has approved is taken out of the queue, so no kill leaves both. { ok: true } or
  * { ok: false, definite, why }; not definite: the books could not be read, ask again later.
  */
 function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
-  const unsure = (why) => ({ ok: false, definite: false, why });
-  const strict = (file, empty) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : empty);
   const judge = (map) => {
     const entry = map[jobId];
     const v = hireOrRefund.judgeEntry(entry);
     if (!v.ok) return { ...v, definite: true };
     if (entry && (entry.disputeId || isStrandedEntry(entry))) return v; // a dispute's worker answers the dispute
-    let paid;
-    try {
-      paid = strict(REFUNDED_JOBS_PATH, []);
-      if (!Array.isArray(paid)) throw new Error('not a list');
-    } catch (e) { return unsure(`refunded-jobs.json cannot be read (${e.message})`); }
-    if (paid.includes(jobId)) return { ok: false, definite: true, why: 'it was refunded' };
-    if (refundLockKeyOk(jobId) && readRefundInflight(jobId)) return { ok: false, definite: true, why: 'a refund of it is being sent, or may have been' };
-    let reported;
-    try { reported = loadDisputeReports(DISPUTE_REPORTS_PATH)[jobId]; } catch (e) { return unsure(e.message); }
-    if (reported) return { ok: false, definite: true, why: `a refund of it (${reported.txid}) was reported as paid` };
-    return v;
+    return refundGone(jobId) ?? v;
   };
   let map;
   try {
-    map = strict(ledgerPath, {});
+    map = readStrictly(ledgerPath, {});
     if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('not an object');
-  } catch (e) { return unsure(`pending-refunds.json cannot be read (${e.message})`); }
+  } catch (e) { return unsureOfRefund(`pending-refunds.json cannot be read (${e.message})`); }
   let out = judge(map);
   if (!out.ok || !out.withdraw) return out;
   const written = updatePendingRefunds((m) => {
     out = judge(m); // again, on the fresh read: an approval may have come in between
     if (out.ok && out.withdraw) delete m[jobId];
   }, ledgerPath);
-  if (out.ok && !written) return unsure('pending-refunds.json cannot be written');
+  if (out.ok && !written) return unsureOfRefund('pending-refunds.json cannot be written');
   if (out.ok && out.withdraw) console.log(`[Refund or hire] ${String(jobId).substring(0, 8)} goes on: the refund that waited for your approval is withdrawn`);
   return out;
 }
@@ -12622,12 +12627,12 @@ function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
 /** What holds for one hire (hire-terms.js): the share that comes back after a breakdown, and what its worker is told. `job`: as Junction41 shows it, where it does. */
 const termsFor = (state, agentId, jobId, job = null) => termsOfHire({ dir: DISPATCHER_DIR, jobId, job, policy: state.disputePolicy?.get(agentId) || null, markup: state.agentMarkup?.get(agentId) });
 
-/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. `refundPercent`: where the hire never began, or its share is known already. */
-function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {}, key = job && job.id } = {}) {
+/** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. `refundPercent`: where the hire never began, or its share is known already. `isSellersWord`: giveBack. */
+function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {}, key = job && job.id, isSellersWord = false } = {}) {
   const jobId = job && job.id;
   if (!jobId) return false;
-  if (isSale({ id: agentId }, job)) return true; // an order of data goes on from its own file, and its refund is that of its job
-  if (loadRefundedJobs().has(key)) return true;
+  if (isSale({ id: agentId }, job)) return !isSellersWord; // an order of data goes on from its own file, and its refund is that of its job
+  if (loadRefundedJobs().has(key)) return !isSellersWord;
   const refundPercent = asked ?? termsFor(state, agentId, jobId, job).refundPercent;
   if (refundPercent === 0) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its terms give nothing back, so no refund is filed`);
@@ -12637,7 +12642,8 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
   if (!record) return false;
   Object.assign(record, more);
   let added = false;
-  if (!updatePendingRefunds((m) => { if (!m[key]) { m[key] = record; added = true; } })) return false;
+  const mayFile = (entry) => !entry || (isSellersWord && hireOrRefund.isReopened(entry));
+  if (!updatePendingRefunds((m) => { if (mayFile(m[key])) { m[key] = record; added = true; } })) return false;
   if (added && record.status === 'owner_pays') console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. ${record.ownerName} was paid for it, and gives back what is owed`);
   else if (added) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its refund waits for you: j41-dispatcher refunds list`);
@@ -12645,7 +12651,19 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
       jobId, agentId, amount: record.refundAmount, buyerAddress: record.buyerAddress, reason: record.reason,
     });
   }
-  return true;
+  return added || !isSellersWord;
+}
+
+/** The seller's own word that the whole price of a held hire goes back. That alone files a refund again that they rejected, and then no worker begins. Null, or why nothing is filed. */
+function giveBack(state, hire, why, { more, key = hire.job.id } = {}) {
+  const none = (is) => `${is}. Nothing was changed.`;
+  const { id: jobId } = hire.job;
+  const gone = refundGone(key);
+  if (gone) return none(`No refund of ${jobId} is filed: ${gone.why}`);
+  if (fileHireForRefund(state, hire, why, { abandoned: true, refundPercent: 100, more, key, isSellersWord: true })) return null;
+  const there = loadPendingRefunds()[key];
+  if (there) return none(`No refund of ${jobId} is filed: ${there.refundTxid || isSettledOnJ41(there) ? 'it was refunded' : `one is on file already (${there.status}): j41-dispatcher refunds list`}`);
+  return none(`The refund of ${jobId} couldn't be written down`);
 }
 
 // ── A stop sets live hires aside; the next start continues them (set-aside.js) ──
@@ -13348,6 +13366,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       const status = sendBack.statusKey(job);
       const isBack = status !== job.status;
       const before = attempts.get(job.id);
+      if (before?.isLeft && before.status === status) continue; // the seller took it off their list
       const priorAttempts = before?.status === status ? before.times : 0;
       if (before && !priorAttempts) attempts.delete(job.id); // it moved on, also with a worker of its own: work that is promised a second time gets its workers too
       if (state.active.has(job.id)) continue;      // a live worker already owns it
@@ -13430,7 +13449,7 @@ const isSentBackHere = (state, agentInfo, job) => sendBack.isSentBack(job) && !s
   && !isGpuRentalJob(job, servicesForAgent(state, agentInfo, loadAgentConfig));
 
 /** It stands in `attention` until it is done again, the buyer complains or the hire is over (settleHeldAgainstJob). */
-const holdSentBack = (state, agentInfo, job, why) => noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code: sendBack.NOT_REDONE, message: why, sentBack: job.delivery?.hash }, job, paid: true, stage: 'start' });
+const holdSentBack = (state, agentInfo, job, why) => noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code: sendBack.NOT_REDONE, message: why, sentBack: job.delivery?.hash, round: sendBack.statusKey(job) }, job, paid: Number(job.amount) > 0, stage: 'start' });
 
 /** A worker for work that was sent back. The webhook and the poll may both come with it: the first one counts. While the model is away none is started, and that costs none of the three. */
 async function startSentBack(state, agentInfo, job, start) {
@@ -14745,7 +14764,7 @@ const {
   strandedKey, isStrandedEntry, orderOfLeg, isUnmatched, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
   settleStrandedReport, clearRefusedStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, isHireLegId, hireEndOf, strandedRefundChatText,
-  contractOfLegId, SETTLED_ON_J41,
+  contractOfLegId, SETTLED_ON_J41, isSettledOnJ41,
 } = require('./stranded-refunds.js');
 const {
   loadDisputeReports, queueDisputeReport, settleDisputeReport, clearRefusedDisputeReport, submitDisputeRefund,
@@ -17018,13 +17037,19 @@ function orderedBy(job) {
 }
 
 /** The owner's word for work that was sent back and isn't done again: three more workers, or the money back. */
-async function settleSentBack(state, { jobId, agentId, isClosed }, way) {
+async function settleSentBack(state, held, way) {
+  const { jobId, agentId } = held;
   if (way === 'start') {
-    if (isClosed) return { error: `The time of this hire is over, so nothing can be handed in any more. To give the money back: j41-dispatcher ctl held-refund --job ${jobId}` };
+    if (held.isClosed) return { error: sendBack.adviceFor(held).over };
   } else {
     const agentInfo = state.agents.find((a) => a.id === agentId);
     const job = await (await getAgentSession(state, agentInfo)).client.getJob(jobId);
-    if (!fileHireForRefund(state, { job, agentId }, 'its buyer sent the work back, and it wasn\'t done again', { abandoned: true, refundPercent: 100 })) return { error: `The refund of ${jobId} couldn't be written down. Nothing was changed.` };
+    if (!(Number(job.amount) > 0)) {
+      leaveSentBack(state, held);
+      return { ok: true, jobId, way, isSentBack: true, isFree: true };
+    }
+    const error = giveBack(state, { job, agentId }, 'its buyer sent the work back, and it wasn\'t done again');
+    if (error) return { error };
   }
   state._reconcileAttempts?.delete(jobId);
   clearHeldHire(state, jobId);
@@ -17053,12 +17078,12 @@ async function settleHeldPayment(state, jobId, way) {
     paid = { amount: price, currency: job.currency, who: buyer, to: job.buyerPayAddress || job.buyer?.payAddress || buyer };
   }
   const { part } = held;
-  const isFiled = fileHireForRefund(state, {
+  const error = giveBack(state, {
     job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(part ? part.price : paid.amount), buyerPayAddress: paid.to ?? (part && paid.who), buyerVerusId: paid.who, currency: paid.currency },
   }, `${part ? `${wordsOf(part)} of this hire wasn't begun` : 'nothing was begun for this hire'}, because its payment couldn't be seen`, {
-    abandoned: true, refundPercent: 100, more: { isForPayment: true, ...(part && { part: { ...part, jobId } }) }, ...(part && { key: refundKeyOf(part) }),
+    more: { isForPayment: true, ...(part && { part: { ...part, jobId } }) }, ...(part && { key: refundKeyOf(part) }),
   });
-  if (!isFiled) return { error: `The refund of ${jobId} couldn't be written down. Nothing was changed.` };
+  if (error) return { error };
   clearHeldHire(state, jobId);
   return { ok: true, jobId, way };
 }
@@ -22474,6 +22499,7 @@ program
         case 'held-refund':
           if (result.error) { console.error(`❌ ${result.error}`); process.exitCode = 1; } else {
             console.log(command === 'held-start' && result.isSentBack ? `✅ The work of ${result.jobId} is done again, with the next look at the hires.`
+              : result.isFree ? `✅ ${result.jobId} cost nothing, so nothing goes back. It is off the list.`
               : command === 'held-start' ? `✅ ${result.jobId} begins without its payment, with the next look at the hires.`
               : `✅ Nothing is begun for ${result.jobId}. Its refund waits for your yes: j41-dispatcher refunds approve ${result.jobId}   To have it begin after all: j41-dispatcher refunds reject ${result.jobId}`);
           }

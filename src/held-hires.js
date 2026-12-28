@@ -224,7 +224,8 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     part: (gate && gate.part) || null, // only what was paid on top of the hire is held: a rework, or extra time
     until: gate?.until ? new Date(gate.until).toISOString() : null, // it is declined then, if the owner says nothing (not-invited.js)
     choice: gate?.choice ?? null,
-    sentBack: gate?.sentBack ?? null, // the hash of the work that its buyer sent back (send-back.js)
+    sentBack: gate?.sentBack ?? null, // the hash of the work that its buyer sent back, and the round that this is (send-back.js)
+    round: gate?.round ?? null,
     isClosed: false,
     isRefused: gate?.isRefused === true, // Junction41 said no to the yes: it is over once that is taken, and not as another check is passed
   });
@@ -525,6 +526,12 @@ async function reconcileHeldHires({ state, agentId, listed, getJob, now = Date.n
   return { checked };
 }
 
+/** The seller leaves work undone that its buyer sent back: it is off the list, and no worker begins until another delivery comes back. */
+function leaveSentBack(state, { jobId, round }) {
+  (state._reconcileAttempts ??= new Map()).set(jobId, { status: round, times: 0, isLeft: true });
+  clearHeldHire(state, jobId);
+}
+
 /**
  * Operator dismissal (after refunding a cancelled paid hire by hand).
  *
@@ -557,7 +564,7 @@ function dismissHeldHire(state, jobId, refundLedger) {
           `The entry clears by itself when J41 drops or settles the leg. If the buyer was already refunded by hand, record it with: j41-dispatcher refunds report ${key} <txid>.` };
     }
   }
-  clearHeldHire(state, jobId);
+  if (entry.code === NOT_REDONE) leaveSentBack(state, entry); else clearHeldHire(state, jobId);
   const out = { dismissed: true, jobId, code: entry.code, paid: entry.paid === true, agentId: entry.agentId };
   if (refundLedger && entry.stage === 'refund') {
     // Dismissed because the refund already went out through the queue. Say so, so the
@@ -616,6 +623,7 @@ module.exports = {
   reconcileHeldHires,
   settleHeldAgainstJob,
   dismissHeldHire,
+  leaveSentBack,
   heldDismissLines,
   UNSEEN_POLLS_BEFORE_LOOKUP,
   HELD_MAX,

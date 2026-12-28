@@ -682,6 +682,20 @@ test('what was paid beside the price can\'t be asked: no worker starts, and the 
   assert.equal(w.started().length, 1, w.said.join('\n'));
 });
 
+test('a hire whose refund was rejected once and whose payment can\'t be seen now: the owner\'s word files the refund again, and nothing begins', async (t) => {
+  const w = paidWorld(t);
+  cli.updatePendingRefunds((m) => { m[w.id] = { status: 'rejected', reason: 'crash-recovery: killed', refundAmount: 3, orphan: {} }; });
+  await ways['the poll'](w);
+  w.minutes = 11;
+  await ways['the poll'](w);
+  assert.equal(w.held().code, 'HIRE_PAYMENT_NOT_THERE');
+  assert.equal((await w.word('held-refund')).ok, true);
+  assert.equal(cli.loadPendingRefunds()[w.id].status, 'pending_approval');
+  w.isThere = true;
+  await ways['the poll'](w);
+  assert.deepEqual([w.started(), w.held()], [[], undefined], w.said.join('\n'));
+});
+
 test('the owner\'s word: it begins without the payment, also after a restart; or its refund waits, and nothing begins until they refuse that', async (t) => {
   const w = paidWorld(t);
   assert.match((await w.word('held-start')).error, /isn't held because of its payment/);

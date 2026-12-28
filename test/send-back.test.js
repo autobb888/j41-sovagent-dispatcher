@@ -71,10 +71,11 @@ test('why a worker left: only a budget that is used up ends the same way with th
 });
 
 test('the seller reads why, and what they can do while there is time, and after it', () => {
-  const open = adviceFor({ jobId: 'j', reason: 'its model doesn\'t answer.' });
+  const open = adviceFor({ jobId: 'j', reason: 'its model doesn\'t answer.', paid: true });
   assert.match(open.text, /isn't done again: its model doesn't answer\. To try it once more: .*held-start --job j\. To give the money back: .*held-refund --job j$/);
   assert.equal(open.do, 'j41-dispatcher ctl held-start --job j');
-  const closed = adviceFor({ jobId: 'j', reason: 'x', isClosed: true });
+  const closed = adviceFor({ jobId: 'j', reason: 'x', isClosed: true, paid: true });
+  assert.match(closed.text, /Its time is over, so nothing can be handed in any more\. The buyer has the work that they sent back, and can complain about it\. To give the money back: /);
   assert.doesNotMatch(closed.text, /held-start/);
   assert.equal(closed.do, 'j41-dispatcher ctl held-refund --job j');
 });

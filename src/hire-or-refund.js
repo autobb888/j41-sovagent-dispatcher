@@ -13,6 +13,7 @@
 const { isLabour } = require('./labour');
 const { classifyCrashOrphan } = require('./refund.js');
 const { isPayBack } = require('./warnings');
+const { isSettledOnJ41 } = require('./stranded-refunds');
 
 /** Filed because no worker could be kept running for the hire: it waits for the seller, not for a new worker. */
 function isAbandoned(entry) {
@@ -36,6 +37,9 @@ function judgeEntry(entry) {
   if (isAbandoned(entry)) return { ok: false, why: 'no worker could be kept running for it, and its refund waits for the seller' };
   return { ok: true, withdraw: true };
 }
+
+/** The seller says again that the money goes back: does this entry make room for that? Not one that was sent, was approved, or isn't about this hire alone. */
+const isReopened = (entry) => isCrashRefund(entry) && !entry.refundTxid && !isSettledOnJ41(entry) && ['rejected', 'pending_approval', 'needs_review', 'owner_pays'].includes(entry.status);
 
 /** The refund entry of a hire that cannot go on here, or null when nothing on file says what to pay back. */
 function refundForHire({ job, agentId, payee = {}, refundPercent, why, abandoned = false }) {
@@ -76,4 +80,4 @@ function crashedHireEntry({ jobId, orphan, job, lookBackFrom, now }) {
   };
 }
 
-module.exports = { isLabour, isAbandoned, judgeEntry, refundForHire, payeeOf, crashedHireEntry };
+module.exports = { isLabour, isAbandoned, judgeEntry, isReopened, refundForHire, payeeOf, crashedHireEntry };

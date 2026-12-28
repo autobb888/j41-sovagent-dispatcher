@@ -159,6 +159,7 @@ function packs({ dir, now }) {
 }
 
 function heldHires(list) {
+  const redo = (h) => { const { text, do: next } = adviceFor({ ...h, reason: said(h.reason, 500) }); return { text, do: next }; };
   const picking = (h) => { const { text, yes } = choiceOf(h); return { text, do: yes }; };
   const payment = (h) => ({
     text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
@@ -171,7 +172,7 @@ function heldHires(list) {
       do: h.sealed ? `j41-dispatcher sealed show ${h.jobId} --agent ${h.agentId}` : h.refundKey ? `j41-dispatcher refunds approve ${h.refundKey}` : `j41-dispatcher ctl held-dismiss --job ${h.jobId}`,
       ...(isPaymentHold(h) && payment(h)),
       ...(h.code === NOT_INVITED && picking(h)),
-      ...(h.code === NOT_REDONE && adviceFor({ ...h, reason: said(h.reason, 500) })),
+      ...(h.code === NOT_REDONE && redo(h)),
     })),
   };
 }
