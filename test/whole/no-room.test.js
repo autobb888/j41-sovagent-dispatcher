@@ -116,6 +116,11 @@ test('a hire that Junction41 can read: the disk is full until the hire ends, or 
 
   for (const text of ['A drawing of snow', 'A drawing of rain', 'Fifty drawings']) assert.equal(model.prompts.filter((p) => p.asked.includes(text)).length, 1, `${text}: the work is done once`);
   assert.equal(quiet.calls.filter((c) => c === 'job_complete').length, 1);
+  // Junction41 looks at its disk when it starts, and every 10 minutes: this run can be over before that.
+  rig.diskIsFull(true);
+  await rig.j41.stop();
+  await rig.j41.start();
+  await until('Junction41 to look at its disk', () => rig.j41.troubles(/ERROR/).length > 0, 60_000);
   const [told, ...others] = rig.j41.troubles(/ERROR|FATAL/);
   assert.match(told?.text ?? '', /OPERATOR: The disk is nearly full/, 'and who runs Junction41 can read it');
   assert.deepEqual(others.filter((o) => !/The disk is nearly full/.test(o.text)), []);

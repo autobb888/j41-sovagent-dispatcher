@@ -162,7 +162,9 @@ test('a bounty on the website and one between dispatchers, and data that somebod
   await step('Pat chooses all three, and reads before signing who can\'t be hired and what the others cost', async () => {
     await page.until('', 'document.querySelectorAll("[data-applicant]").length === 3');
     for (const who of [ann, bob, cy]) await ticks(who);
-    await page.see('', 'cy can\'t be hired right now: Listing is not active. They aren\'t in this award, and it ends the bounty. You can hire them directly.');
+    // Closed by its own program: Junction41 names the sovagent that is away or the listing that is off, whichever it sees first.
+    await page.see('', 'cy can\'t be hired right now: ');
+    await page.see('', 'They aren\'t in this award, and it ends the bounty. Once they can be hired again, you can hire them directly.');
     await page.see('', `Award to 2 applicants. Each is paid ${PRICE} ${COIN}, and Junction41 gets 0.061735 ${COIN} for each: 2.59287 ${COIN} in all.`);
     await page.shot('02-award');
   });
@@ -295,7 +297,7 @@ test('a bounty on the website and one between dispatchers, and data that somebod
     await until('others to see it', async () => (await said(sue, 'wanted', 'list')).includes(card), 120_000);
     await said(sue, 'wanted', 'answer', 'sue', card, 'pears');
     const page_ = await said(dee, 'wanted', 'show', card);
-    assert.match(page_, new RegExp(`dataset pears of sue \\(${sue.iAddress}\\), ${ROW_PRICE.replace('.', '\\.')} ${COIN} for a row\\s+Fits the card\\.`));
+    assert.match(page_, new RegExp(`dataset pears of sue\\.agentplatform@ \\(${sue.iAddress}\\), ${ROW_PRICE.replace('.', '\\.')} ${COIN} for a row\\s+Fits the card\\.`));
   });
   await step('Dee buys five rows of it and opens them', async () => {
     const { jobId } = await good(dee, 'hire', 'dee', sue.identity, '--dataset', 'pears', '--limit', '5');
