@@ -115,10 +115,11 @@ const I_ADDRESS_RE = /^i[1-9A-HJ-NP-Za-km-z]{20,60}$/;
  * checked (getinfo) before any answer is used (chain-rpc.js). "Identity not found" is null, as j41Source gives null for
  * no entry at or below the height: checkIdentity refuses a null on either side (chain_mismatch). Every other failure
  * throws a coded error, which checkIdentity refuses.
- * @param {{url: string, user?: string, password?: string, network: string, fetchImpl?: Function, timeoutMs?: number}} opts
+ * @param {{url: string, user?: string, password?: string, network: string, fetchImpl?: Function, timeoutMs?: number, rpc?: object}} opts `rpc`: what asks
+ *   the node, if it isn't one at a URL (node/chain-source.js)
  */
 function rpcChainSource(opts) {
-  const rpc = createChainRpc(opts);
+  const rpc = opts.rpc ?? createChainRpc(opts);
   const bad = (what) => chainRpcError('CHAIN_RPC_BAD_RESPONSE', `the chain source gave ${what}`);
   /** {iAddress, name, state, identity} of an identity at a height, or as it is now; null if the node knows none. */
   async function readIdentity(iaddr, height = null) {
@@ -195,10 +196,16 @@ function rpcChainSource(opts) {
  * with no getIdentityAt, so callers see "not configured" exactly as before. Refused (an http URL off loopback, a URL
  * carrying credentials, an unknown network): every call throws CHAIN_RPC_CONFIG, and there is no getIdentityNow. Each says
  * why through describe().
+ * Where our own node signs, it is the one, unless the person has named another. The public default isn't their choice. How our own node is judged itself
+ * (node/parts.js) never comes through here.
  * `log` gets one line, never a credential.
  */
-function chainSourceFromConfig(cfg, { mainnet = false, fetchImpl, timeoutMs, log = () => {} } = {}) {
+function chainSourceFromConfig(cfg, { mainnet = false, fetchImpl, timeoutMs, log = () => {}, ownNode = () => require('./node/parts').here().node } = {}) {
   const r = resolveChainRpc(cfg, { mainnet });
+  if (cfg?.signing?.mode === 'full' && (r.defaulted || r.state === 'not_configured')) {
+    log('key checks: your own Verus node says what is on the chain');
+    return rpcChainSource({ network: r.network, rpc: require('./node/chain-source').ownNodeRpc({ node: ownNode, network: r.network }) });
+  }
   if (r.state === 'configured') {
     const src = rpcChainSource({ url: r.url, user: r.user, password: r.password, network: r.network, fetchImpl, timeoutMs });
     const d = src.describe();

@@ -65,25 +65,35 @@ function choose({ coins, spendOneOf, need }) {
 
 const coinIsSpent = () => refuse('NODE_COIN_SPENT', 'One of these coins is spent already, and Junction41\'s list doesn\'t say so yet. Nothing was signed. Try again in a few minutes.', AWAY);
 
-/** What a no of the node means here. A coin that a payment has spent which is in no block yet is "too little" for it. */
-async function because(e, { ask, selected, need }) {
-  if (e.code !== 'NODE_SAID_NO') return e;
-  if (e.rpcCode === SPENT) return coinIsSpent();
-  if (e.rpcCode !== TOO_LITTLE) return e;
-  let have = 0;
-  for (const c of selected) {
+/** What the node says of `coins`: {spent, sats}. A payment that is in no block yet has spent its coins too. `sats`: what the others hold. */
+async function lookAt(ask, coins) {
+  const is = { spent: [], sats: 0 };
+  for (const c of coins) {
     const coin = await ask('gettxout', [c.txid, c.vout, true]);
-    if (!coin) return coinIsSpent();
-    have += satsOf(coin.value);
+    if (coin) is.sats += satsOf(coin.value); else is.spent.push(c);
   }
-  return new Error(`Insufficient funds: need ${need} satoshis, have ${have}`);
+  return is;
 }
 
-/** `coins` without those of `spendOneOf` that are spent. Junction41's list can be behind, and "none of them can be spent" is said to be a payment that went through. */
-async function withoutSpent(ask, coins, spendOneOf) {
-  const spent = [];
-  for (const c of coins) if (spendOneOf.some(isAt(c)) && !(await ask('gettxout', [c.txid, c.vout, true]))) spent.push(c);
-  return coins.filter((c) => !spent.includes(c));
+/**
+ * The unsigned payment, from coins that aren't spent: {hex, selected}. Junction41's list can be behind. The node says no to a spent coin, and to one that a
+ * payment in no block yet has spent it says "too little". Then the spent ones are left out, and the others may do.
+ */
+async function fund({ ask, outputs, coins, spendOneOf, need, feeSats, changeAddress, expiryHeight }) {
+  const { first, selected, total } = choose({ coins, spendOneOf, need });
+  const fee = feeSats + (total - need <= TOO_SMALL ? total - need : 0); // the node would make change of a single satoshi too
+  try {
+    // One that must be in goes in at the start, and the others are what the node may add.
+    const raw = await ask('createrawtransaction', [first ? [{ txid: first.txid, vout: first.vout }] : [], Object.fromEntries(outputs.map((o) => [o.address, inCoins(o.satoshis)])), 0, expiryHeight]);
+    const { hex } = await ask('fundrawtransaction', [raw, selected.filter((c) => c !== first).map((c) => ({ txid: c.txid, voutnum: c.vout })), changeAddress, inCoins(fee)]);
+    return { hex, selected };
+  } catch (e) {
+    if (e.code !== 'NODE_SAID_NO' || ![SPENT, TOO_LITTLE].includes(e.rpcCode)) throw e;
+    const { spent, sats } = await lookAt(ask, selected);
+    const left = coins.filter((c) => !spent.includes(c));
+    if (spent.length && left.reduce((sum, c) => sum + c.satoshis, 0) >= need) return fund({ ask, outputs, coins: left, spendOneOf, need, feeSats, changeAddress, expiryHeight });
+    throw spent.length || e.rpcCode === SPENT ? coinIsSpent() : new Error(`Insufficient funds: need ${need} satoshis, have ${sats}`);
+  }
 }
 
 /**
@@ -97,17 +107,10 @@ async function payThroughNode({ call, outputs, coins, spendOneOf, changeAddress,
   if (new Set(outputs.map((o) => o.address)).size !== outputs.length) throw refuse('NODE_SAME_ADDRESS', 'This payment goes to one address twice. That isn\'t possible with your Verus node.');
   const need = outputs.reduce((sum, o) => sum + o.satoshis, feeSats);
   const ask = asking(call);
-  let chosen = choose({ coins, spendOneOf, need }); // what light refuses is refused here too, and the node isn't asked
-  if (spendOneOf) chosen = choose({ coins: await withoutSpent(ask, coins, spendOneOf), spendOneOf, need });
-  const { first, selected, total } = chosen;
-
-  const fee = feeSats + (total - need <= TOO_SMALL ? total - need : 0); // the node would make change of a single satoshi too
-  let hex;
-  try {
-    // One that must be in goes in at the start, and the others are what the node may add.
-    const raw = await ask('createrawtransaction', [first ? [{ txid: first.txid, vout: first.vout }] : [], Object.fromEntries(outputs.map((o) => [o.address, inCoins(o.satoshis)])), 0, expiryHeight]);
-    ({ hex } = await ask('fundrawtransaction', [raw, selected.filter((c) => c !== first).map((c) => ({ txid: c.txid, voutnum: c.vout })), changeAddress, inCoins(fee)]));
-  } catch (e) { throw await because(e, { ask, selected, need }); }
+  choose({ coins, spendOneOf, need }); // what light refuses is refused here too, and the node isn't asked
+  // "None of them can be spent" is said to be a payment that went through, so these are looked at first.
+  const { spent } = await lookAt(ask, coins.filter((c) => spendOneOf?.some(isAt(c))));
+  const { hex, selected } = await fund({ ask, outputs, coins: coins.filter((c) => !spent.includes(c)), spendOneOf, need, feeSats, changeAddress, expiryHeight });
 
   const built = await readTransaction(ask, hex, wrong);
   const parents = await parentsOf(ask, built.vin);

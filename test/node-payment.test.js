@@ -183,6 +183,31 @@ test('another currency in a coin comes back whole, or it isn\'t signed', () => {
 
 // ── a node that says no, or nothing ──────────────────────────────────────────
 
+/** What the node says when it is asked whether a coin is still there. */
+const isIt = (c, answer) => ({ method: 'gettxout', params: [c.txid, c.vout, true], answer });
+
+test('a coin that is spent is left out, and the others pay', async () => {
+  // Junction41's list still has it, and it is the largest one, so it is taken first. The node says "spent", or "too little" where no block has that payment yet.
+  const gone1 = payments()['a spent coin'].params.coins[0];
+  const gone2 = { ...gone1, vout: 1, satoshis: 800000000 };
+  for (const no of [payments()['a spent coin'].calls[1].no, payments()['less than Junction41 says'].calls[1].no]) {
+    const { params, calls, result } = payments()['one and change'];
+    const refused = (c) => [calls[0], { ...calls[1], params: [calls[1].params[0], [{ txid: c.txid, voutnum: c.vout }], ...calls[1].params.slice(2)], no }, isIt(c, null)];
+    const call = replay([...refused(gone1), ...refused(gone2), ...calls]);
+    const paid = await payThroughNode({ ...params, coins: [...params.coins, gone2, gone1], call });
+    assert.equal(paid.rawhex, result.rawhex);
+    assert.equal(call.asked.length, 6 + calls.length);
+  }
+  // One that has to be in stays in, whatever else is left out.
+  const { params, calls, result } = payments()['the small one has to be in'];
+  const [first] = calls[1].params[0];
+  const fund = calls[2];
+  const small = params.coins.find((c) => c.txid === first.txid);
+  const call = replay([calls[0], calls[1], { ...fund, params: [fund.params[0], [{ txid: gone1.txid, voutnum: gone1.vout }], ...fund.params.slice(2)], no: payments()['a spent coin'].calls[1].no },
+    isIt(small, { value: 2 }), isIt(gone1, null), ...calls.slice(1)]);
+  assert.equal((await payThroughNode({ ...params, coins: [...params.coins, gone1], call })).rawhex, result.rawhex);
+});
+
 test('a no of the node says what it means', async () => {
   const no = async (name, more, o) => { try { await again(name, more, o).paid; } catch (e) { return e; } assert.fail(`${name}: it paid`); };
   const little = await no('less than Junction41 says');
@@ -191,7 +216,9 @@ test('a no of the node says what it means', async () => {
   assert.equal((await no('a spent coin that has to be in')).code, 'COIN_NOT_SPENDABLE');
   // It isn't said of the coins of the first payment when another one is spent: a buyer reads there that the first one went through.
   for (const name of ['a spent coin', 'a coin that has to be in, and another one is spent']) {
-    const spent = await no(name);
+    const { params, calls } = payments()[name];
+    const looks = params.coins.map((c) => isIt(c, c.satoshis === 900000000 ? null : { value: c.satoshis / 1e8 })).sort((a) => (a.params[0] === params.spendOneOf?.[0].txid ? -1 : 1));
+    const spent = await payThroughNode({ ...params, call: replay([...calls, ...looks]) }).catch((e) => e);
     assert.deepEqual([spent.code, spent.isSignerAway], ['NODE_COIN_SPENT', true]);
   }
   // Spent by a payment that is in no block yet: the node says "too little", and somebody who has money mustn't read that.
