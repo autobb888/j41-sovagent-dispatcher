@@ -12,17 +12,14 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const zlib = require('node:zlib');
-const tar = require('tar-stream');
 const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-holder.js');
 const g = require('./helpers/signing-goldens');
+const { good, OURS, packed, registry } = require('./helpers/light-registry');
 const { scene, JOB } = require('./helpers/pay-scene');
 const { withoutComments } = require('./helpers/without-comments');
 const { generateKeypair } = require('../src/keygen');
 
 const ROOT = path.join(__dirname, '..');
-const FILE = path.join(ROOT, 'packages', 'light-signer', 'index.js');
-const OURS = fs.readFileSync(FILE);
 const { version: VERSION } = require('../packages/light-signer/package.json');
 
 /** A computer with an empty home, and the modules as a program finds them that has just been started. */
@@ -42,26 +39,6 @@ function started() {
 }
 const put = (file, bytes = OURS) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, bytes); };
 const everything = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String).sort() : []);
-
-/** A package as npm packs one. `entries`: [header, bytes]. */
-async function packed(entries) {
-  const pack = tar.pack();
-  for (const [header, bytes] of entries) pack.entry(typeof header === 'string' ? { name: header } : header, bytes);
-  pack.finalize();
-  const parts = [];
-  for await (const d of pack) parts.push(d);
-  return zlib.gzipSync(Buffer.concat(parts));
-}
-const good = () => packed([['package/package.json', Buffer.from('{}')], ['package/index.js', OURS], ['package/README.md', Buffer.from('x')]]);
-
-/** A registry that answers with `answer(res)` or with these bytes. */
-async function registry(t, answer) {
-  const asked = [];
-  const server = http.createServer((req, res) => { asked.push(req.url); if (typeof answer === 'function') answer(res); else res.end(answer); });
-  await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  return { asked, from: `http://127.0.0.1:${server.address().port}` };
-}
 
 test('what the dispatcher knows of the file fits packages/light-signer/', (t) => {
   const { its } = computer(t);

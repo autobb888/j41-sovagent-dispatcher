@@ -115,7 +115,7 @@ test('the service can\'t be switched on: its sentence with ours, and nothing is 
 test('the file for light can\'t be fetched: nothing is saved, also where the node was chosen before', async (t) => {
   const why = 'The code for light signing couldn\'t be fetched: npm doesn\'t answer. Nothing was changed. Call the same command again when there is a connection.';
   const w = place(t);
-  w.fail.fetchLight = refuse('LIGHT_NOT_FETCHED', 'npm doesn\'t answer.');
+  w.fail.fetchLight = refuse('LIGHT_NOT_FETCHED', why);
   await assert.rejects(w.choose({ isLight: true }), { code: 'LIGHT_NOT_FETCHED', message: why });
   assert.deepEqual([w.did, w.mode], [['fetchLight'], undefined]);
   const full = place(t, { mode: 'full' });

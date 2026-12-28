@@ -60,9 +60,7 @@ async function chooseSigning({ door, agentsDir, network, isLight = false, isYes 
 
   const light = async () => {
     if (mode === 'full' && !door.mayTakeLight()) throw refuse('SIGNING_IS_FULL', 'Your Verus node signs here. To change that: j41-dispatcher signing light');
-    try { await fetchLight(); } catch (e) {
-      throw refuse(e.code ?? 'LIGHT_NOT_FETCHED', `The code for light signing couldn't be fetched: ${e.message.replace(/\.$/, '')}. Nothing was changed. Call the same command again when there is a connection.`);
-    }
+    await fetchLight();
     if (mode === 'full') {
       await stopSetup();
       for (const id of door.list()) writeMark(path.join(agentsDir, id), { state: 'light', isGiven: false });

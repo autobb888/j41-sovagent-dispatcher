@@ -17,11 +17,15 @@ const service = require('../node/service');
 const settings = require('../node/settings');
 const { stayOn } = require('../node/setup');
 const { chooseSigning } = require('./choose');
+const { fetchLight, hasLight } = require('./light-package');
 const { waitForNode } = require('./wait');
 
 /** Of `--light`, in each command that makes a key. */
 const LIGHT_HELP = 'Sign without a Verus node: our own code does it, which nobody outside has reviewed. Without it you are asked, once';
 const DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
+
+/** Our own signing code, fetched where it isn't here yet. Only a person's own words lead here. */
+const getLight = async () => { if (!hasLight()) await fetchLight(); };
 
 /**
  * Settles who signs, before a key is made. Throws where the command has to end.
@@ -44,7 +48,7 @@ async function chooseHere({ door, isLight, isYes }) {
       await stopSetup({ root });
       if (settings.readNote(root)?.isWanted) await node.stop();
     },
-    fetchLight: async () => {}, // our own code is part of this program
+    fetchLight: getLight,
   });
 }
 

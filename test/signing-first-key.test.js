@@ -8,15 +8,18 @@ const path = require('node:path');
 const toml = require('@iarna/toml');
 const { setupNow, stopSetup } = require('../src/node/background');
 const { readMark } = require('../src/signer/marks');
+const { good, registry } = require('./helpers/light-registry');
 const { madeUpNode, TX_INFO } = require('./helpers/made-up-node');
+const { nodeWallet } = require('./helpers/node-wallet');
 const { I, onboardingRig, until } = require('./helpers/onboarding-j41');
+const { realIdentityData, utxosFor } = require('./helpers/real-identity');
 
 const only = { skip: process.platform !== 'linux' };
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const CHOICE = /Your choice \[1\]: /g;
 const PROFILE = ['--profile-name', 'Newbie', '--profile-description', 'It writes.', '--service-name', 'Text', '--service-description', 'A text.', '--service-price', '1', '--service-category', 'writing'];
 
-/** An empty installation. `answer(question)`: somebody sits at a terminal. */
+/** An empty installation, as npm makes one: our own signing code isn't there. `answer(question)`: somebody sits at a terminal. */
 async function place(t, { answer, isQuick = true } = {}) {
   const w = {};
   t.after(async () => { // before the folder goes
@@ -24,8 +27,15 @@ async function place(t, { answer, isQuick = true } = {}) {
     await stopSetup(w);
     await new Promise((r) => { spawn(process.execPath, [CLI, 'node', 'stop'], { env: { ...process.env, ...w.verus.env, HOME: w.home, J41_NETWORK: 'verustest' }, stdio: 'ignore' }).on('close', r); });
   });
-  w.verus = await madeUpNode(t);
-  const rig = await onboardingRig(t, { isQuick, answer, env: () => ({ J41_SIGNING_MODE: '', ...w.verus.env }) });
+  w.npm = await registry(t, await good());
+  // What Junction41 registers is on the node's chain too, a block after the key came in, with the money that it seeds.
+  const newbie = () => w.rig?.j41.signed && realIdentityData(w.rig.j41.map, w.rig.j41, { name: 'newbie' });
+  w.wallet = await nodeWallet(t, {
+    identities: () => (newbie() ? [{ ...newbie(), iAddress: I, registeredAt: 5001, height: 5001 }] : []),
+    coins: () => (newbie() ? utxosFor(w.rig.j41).utxos.map((c) => ({ ...c, height: 5001 })) : []),
+  });
+  w.verus = await madeUpNode(t, { wallet: w.wallet });
+  const rig = await onboardingRig(t, { isQuick, answer, env: () => ({ J41_SIGNING_MODE: '', J41_LIGHT_FETCHED: '1', npm_config_registry: w.npm.from, ...w.verus.env }) });
   rig.j41.status = 'registered';
   rig.j41.more['GET /v1/tx/info'] = () => [200, { data: TX_INFO }];
   const dir = path.join(rig.home, '.j41', 'dispatcher');
@@ -106,7 +116,11 @@ test('the node was chosen, and its setup fails for good: the same command with -
   assert.equal(third.code, 0, third.out);
 });
 
-test('setup waits for the node; cut off with Ctrl+C, the same command goes on with the same key', only, async (t) => {
+/** A node that has no peers yet: good for texts, and money waits. */
+const LONELY = { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', blocks: 5000, longestchain: 5000, connections: 0, tiptime: Math.floor(Date.now() / 1000), VRSCversion: '1.3.0-3' };
+const WAITS_FOR_MONEY = /✓ Your Verus node can sign texts\. Money waits until it has caught up\.[^]*⏳ Waiting for your Verus node: it looks for other nodes\./;
+
+test('setup waits for the node, also after Ctrl+C, and goes through to its end; the node signs all of it, and our own code isn\'t even here', only, async (t) => {
   const w = await place(t);
   const command = ['setup', 'agent-1', 'newbie', '--yes', ...PROFILE];
   const first = w.rig.start(...command);
@@ -116,17 +130,53 @@ test('setup waits for the node; cut off with Ctrl+C, the same command goes on wi
   await first.done;
   const { address } = w.rig.facts();
   assert.equal(setupNow(w).isRunning, true, 'the setup of the node goes on');
+  w.wallet.answers.getinfo = () => LONELY;
   const second = w.rig.start(...command);
   assert.ok(await until(() => /Waiting for your Verus node/.test(second.out), 60_000), second.out);
   assert.equal(w.rig.j41.signed, 0);
   w.verus.open();
+  assert.ok(await until(() => WAITS_FOR_MONEY.test(second.out), 90_000), second.out);
+  assert.match(second.out, /Step 4\/4/);
+  assert.deepEqual([w.rig.j41.signed, w.rig.j41.isListed, w.rig.j41.broadcasts.length], [1, true, 0], second.out);
+  assert.ok(!w.wallet.methods().includes('updateidentity'));
+  delete w.wallet.answers.getinfo;
   await second.done;
-  assert.match(second.out, /✓ Your Verus node (is ready|can sign texts)/);
-  assert.equal(w.rig.facts().address, address);
-  // The node has no signing call yet, so here it ends: with the handle's own error, and never with a signature of our own code.
-  assert.equal(second.code, 1);
-  assert.match(second.out, /This version can't sign with your Verus node yet\. Nothing was signed/i);
-  assert.equal(w.rig.j41.signed, 0);
+  assert.equal(second.code, 0, second.out);
+  assert.match(second.out, /✓ Your Verus node is ready\./);
+  assert.ok(w.rig.j41.broadcasts.length > 0, second.out);
+  assert.equal(w.wallet.methods().filter((m) => m === 'updateidentity').length, w.rig.j41.broadcasts.length);
+  assert.deepEqual([w.rig.facts().address, w.rig.facts().iAddress, w.mode(), w.mark('agent-1'), w.npm.asked, fs.existsSync(path.join(w.dir, 'light-signer'))], [address, I, 'full', 'full', [], false]);
+});
+
+test('register --finalize waits for money too, before it writes on the chain', only, async (t) => {
+  const w = await place(t);
+  assert.equal((await w.run('init', '-n', '1')).code, 0);
+  w.wallet.answers.getinfo = () => LONELY;
+  w.verus.open();
+  const run = w.rig.start('register', 'agent-1', 'newbie', '--finalize', ...PROFILE);
+  assert.ok(await until(() => /it looks for other nodes/.test(run.out), 90_000), run.out);
+  assert.deepEqual([w.rig.j41.signed, w.rig.j41.broadcasts.length, w.wallet.methods().includes('updateidentity')], [1, 0, false], run.out);
+  delete w.wallet.answers.getinfo;
+  await run.done;
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /✅ Finalize stage/);
+  assert.ok(w.rig.j41.broadcasts.length > 0, run.out);
+});
+
+test('--light where the file can\'t be fetched: no key is made and nothing is saved; with a connection the same command goes through', only, async (t) => {
+  const w = await place(t);
+  const command = ['setup', 'agent-1', 'newbie', '--light', '--yes', ...PROFILE];
+  const { from } = w.npm;
+  w.npm.from = 'http://127.0.0.1:9';
+  const none = await w.run(...command);
+  assert.equal(none.code, 1, none.out);
+  assert.match(none.out, /The code for light signing couldn't be fetched: .*\. Nothing was changed\. Call the same command again when there is a connection\.\n/);
+  assert.equal(none.out.match(/couldn't be fetched/g).length, 1, none.out);
+  assert.deepEqual([w.mode(), w.hasKey('agent-1'), w.rig.j41.signed], [undefined, false, 0]);
+  w.npm.from = from;
+  const { code, out } = await w.run(...command);
+  assert.equal(code, 0, out);
+  assert.deepEqual([w.mode(), w.npm.asked.length, fs.readdirSync(path.join(w.dir, 'light-signer'))], ['light', 1, ['1.0.0']]);
 });
 
 test('quickstart asks first of all, and setup after it doesn\'t ask again', only, async (t) => {
