@@ -7,6 +7,7 @@
  */
 const os = require('node:os');
 const path = require('node:path');
+const { APP } = require('../app-id');
 const { createChainRpc, resolveChainRpc } = require('../chain-rpc');
 const { canCheckOwner } = require('./connection');
 const { createNode, rootOf } = require('./index');
@@ -33,7 +34,7 @@ function here({ say } = {}) {
   const { loadDispatcherConfig, fileConfiguredNetwork } = require('../config-loader');
   const { platform } = loadDispatcherConfig();
   const mainnet = require('../mainnet-guard').resolveIsMainnet(fileConfiguredNetwork(), platform.network);
-  const client = () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: require('../app-id').APP, apiUrl: platform.api_url }); };
+  const client = () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl: platform.api_url }); };
   made ??= partsOf({ dir: path.join(os.homedir(), '.j41', 'dispatcher'), network: mainnet ? 'verus' : platform.network, mainnet, loadConfig: loadDispatcherConfig, client, say });
   return made;
 }
