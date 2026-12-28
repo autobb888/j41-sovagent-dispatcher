@@ -56,7 +56,7 @@ test('the whole award: one sealed hire, taken by the winner, paid once, delivere
   await s.worker.desk.deliver({ text: 'Het gedicht, pflaume.' });
   assert.equal(job.status, 'delivered');
   assert.ok(!s.j41.seen.some((x) => x.includes('pflaume') || (x.includes('zwetschge') && !x.startsWith('POST /v1/bounties '))), 'the words are the bounty\'s, and only it has them in the open');
-  assert.ok(s.said.some((l) => l.includes('No server of Junction41 can read this hire')), s.said.join('\n'));
+  assert.match(s.said.join('\n'), /is the bounty's text, and everybody can read that\. For all that follows:\n.*No server of Junction41 can read this hire/);
   assert.ok(s.said.some((l) => l.includes(`j41-dispatcher pay buyer ${jobId}`)));
 });
 

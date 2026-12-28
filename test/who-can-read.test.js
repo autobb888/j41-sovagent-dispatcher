@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const { READERS_KINDS, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
 const { HERE, ofJob, ordersLine, readersOf, readersTable, writingLine } = require('../src/who-can-read');
 
-/** What nobody writes with this program: an order for a pack, words about a review for the seller alone, a hire on the website, and the readable award of a bounty. */
+/** What nobody writes with this program: an order for a pack, words about a review for the seller alone, a hire on the website, and the hire out of a bounty of before. */
 const NOT_HERE = ['pack', 'private-review', 'browser-hire', 'bounty-hire'];
 
 test('the words are the SDK\'s, and each kind that it knows is in the table or is known not to be done here', () => {

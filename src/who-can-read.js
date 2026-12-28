@@ -3,7 +3,7 @@
  * Who can read what somebody writes or orders with this program. The words are the SDK's (its `readers`), the same as on the website and in the
  * docs. Here stands only what this computer knows besides: a SovGuard of one's own, and whose sovagent takes which orders.
  */
-const { ALWAYS_SEEN, READERS_PAGE, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
+const { ALWAYS_SEEN, READERS_KINDS, READERS_PAGE, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
 const { untrusted } = require('./untrusted');
 
 /** By the type of a listing, or the kind of a sovagent. Every other is work. */
@@ -80,8 +80,9 @@ function ordersLine(agentId, type, { isSealed = false, sovguard = null } = {}) {
   return `Buyers' orders to ${untrusted(agentId, 60)}: ${what}.`;
 }
 
-/** What `privacy` shows, in this order. The award of a bounty is a sealed hire. */
-const HERE = ['sealed-hire', 'hire', 'bounty', 'application', 'wanted', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
+/** What `privacy` shows, in this order. The award of a bounty has words of its own only in an SDK that is newer than the first 2.24.0. */
+const HERE = ['sealed-hire', 'hire', 'bounty', 'bounty-award', 'application', 'wanted', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report']
+  .filter((kind) => READERS_KINDS.includes(kind));
 
 /** Said here in other words than the SDK's: a hire that Junction41 can read isn't made any more. */
 const WHAT = { hire: 'A hire from before every hire was sealed' };
