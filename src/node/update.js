@@ -14,7 +14,7 @@ const { RELEASES } = require('./signers');
 
 const LOOK_MS = 6 * 60 * 60_000;
 const FIRST_MS = 60_000;
-const ANSWERS_MS = 15 * 60_000;
+const ANSWERS_MS = 30 * 60_000; // a release that breaks down is known sooner; a slow disk takes its time
 
 const binOf = (root, version) => path.join(root, 'bin', version);
 const isHere = (root, version) => fs.existsSync(path.join(binOf(root, version), release.DAEMON));

@@ -123,7 +123,7 @@ function registerNodeCommands(program, parts, { ask, print }) {
     .option('--json', 'the result as data')
     .action(alone(async (options, d) => {
       await d.node.start();
-      return end(options, await untilReady(d.node, { ms: START_MS, say: d.say, isEnough: (s) => s.isUp }));
+      return end(options, await untilReady(d.node, { ms: START_MS, say: d.say }));
     }));
 
   node.command('stop')

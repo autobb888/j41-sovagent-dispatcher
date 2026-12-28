@@ -45,13 +45,15 @@ async function stayOn({ kind, svc = service }) {
   }
 }
 
-/** Waits until the node is ready, and says each time that something changes. Returns the last state. */
+const SAY_MS = 30_000;
+
+/** Waits until the node is ready, and says how it is when that changes, and every half minute. Returns the last state. */
 async function untilReady(node, { ms, say, everyMs = 5000, isEnough = (s) => s.isReady }) {
-  let line = null;
+  let said = { code: null, at: 0 };
   for (const end = Date.now() + ms; ;) {
     const s = await node.look();
     if (isEnough(s) || Date.now() >= end || ['NODE_GAVE_UP', 'NODE_WRONG_CHAIN', 'NODE_OTHER_BRANCH', 'NODE_OFF'].includes(s.code)) return s;
-    if (s.line !== line) { line = s.line; say(`  ${line}`); }
+    if (s.code !== said.code || Date.now() - said.at >= SAY_MS) { said = { code: s.code, at: Date.now() }; say(`  ${s.line}`); }
     await wait(everyMs);
   }
 }
