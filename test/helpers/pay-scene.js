@@ -115,9 +115,9 @@ async function platform(s) {
       }
       const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
       if (kind) return ok(what === 'keys' ? { iaddress: who, primaryAddresses: [s.payTo] } : { address: s.payTo, iAddress: who });
-      if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: 'active' });
+      if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'model', status: 'active', ...s.seller });
       if (at === 'GET /v1/warnings' && s.warned) return ok(new URL(req.url, 'http://x').searchParams.get('accounts').split(',').filter((a) => s.warned[a]).map((account) => ({ account, warning: s.warned[account] })));
-      if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'agent', price: 2, currency: 'VRSCTEST', ...s.service });
+      if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'api-endpoint', price: 2, currency: 'VRSCTEST', ...s.service });
       if (at === 'GET /v1/jobs/message/request') {
         const p = new URL(req.url, 'http://x').searchParams;
         return ok({ message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) });

@@ -32,7 +32,7 @@ class No extends Error {
 const readsOf = (req) => String(req.headers['x-j41-reads'] ?? '').split(/[\s,]+/).filter(Boolean);
 
 function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', payTo = seller, sovguard = null, reads = [], feeAddress = 'RFeeAddressxxxxxxxxxxxxxxxxxxxxxxx', now = Date.now }) {
-  const j = { jobs: new Map(), reads, entry, sovguard, payTo, took: [], asked: [], front: null };
+  const j = { jobs: new Map(), serviceType: 'agent', reads, entry, sovguard, payTo, took: [], asked: [], front: null };
   const seconds = () => Math.floor(now() / 1000);
   const isBy = (by, text, signature) => { if (!checkSignedBy({ by, address: addressOf(by), text, signature })) throw new No(401, 'INVALID_SIGNATURE'); };
   const isFresh = (ts) => { if (Math.abs(seconds() - ts) > 600) throw new No(400, 'INVALID_TIMESTAMP'); };
@@ -44,7 +44,7 @@ function createOrders({ buyer, seller, addressOf, entry, serviceId = 'svc-1', pa
     payTo: j.payTo, currency: COIN, sovguardToSeller: j.sovguard, reads: [...j.reads].sort(), warning: j.warning ?? null,
   });
   const row = () => ({
-    id: serviceId, verusId: seller, agentName: 'shop', qualifiedName: 'shop.agentplatform@', name: j.entry.name, description: j.entry.description, serviceType: 'agent', price: Number(j.entry.price), currency: COIN, sovguard: j.sovguard === 'j41',
+    id: serviceId, verusId: seller, agentName: 'shop', qualifiedName: 'shop.agentplatform@', name: j.entry.name, description: j.entry.description, serviceType: j.serviceType, price: Number(j.entry.price), currency: COIN, sovguard: j.sovguard === 'j41',
     status: 'active', hireable: true, warning: j.warning ?? null, ...(j.offer ? { name: j.offer.name, price: Number(j.offer.price[0].amount), offer: { id: j.offer.id } } : {}), ...(j.reads.length ? { reads: [...j.reads].sort() } : {}),
   });
 

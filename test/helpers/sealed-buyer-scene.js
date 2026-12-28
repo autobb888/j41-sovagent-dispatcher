@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { createSealedHires } = require('../../src/sealed-hires');
 const { createKeyChecker, j41Source } = require('../../src/access-contract-keycheck');
 const { J41Client } = require('@junction41/sovagent-sdk');
-const { APP } = require('../../src/app-id');
+const { APP, READS } = require('../../src/app-id');
 const keystore = require('../../src/keystore');
 const path = require('node:path');
 const { createBuyer } = require('../../src/sealed-hires/buyer');
@@ -61,7 +61,7 @@ async function createBuyerScene(t, { isMarked = true, services = [LISTING], ...o
     async getIdentityNow(who) { if (s.node.isDown) throw new Error('down'); return s.chain[who] ? { iAddress: who, identity: s.chain[who] } : null; },
     async getContentNow(who) { if (s.node.isDown) throw new Error('down'); return contentNow(s.chain[who]) ?? null; },
   };
-  s.client = new J41Client({ app: APP, apiUrl: s.j41.url, sessionToken: BUYER, maxRetries: 1 });
+  s.client = new J41Client({ app: APP, reads: READS, apiUrl: s.j41.url, sessionToken: BUYER, maxRetries: 1 });
   s.known = createKnownSellers({ dir: s.root });
   const now = () => s.clock.at;
   s.makeAsk = (more = {}) => createSellerSays({

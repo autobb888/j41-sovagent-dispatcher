@@ -70,8 +70,8 @@ function createSovguard({ agentId, network, client, node, dir, published, said, 
 }
 
 /**
- * The listings of its work with `sovguard` as chosen: true for Junction41's, false for none. Null where they say so already. The field is about
- * the hires that Junction41 can read. So one's own changes nothing in it: there Junction41's goes on, or nobody does.
+ * The listings of its work with `sovguard` as chosen: true for Junction41's, false for none. Null where they say so already. The field has
+ * no word for one's own, so that changes nothing in it.
  */
 function listingFor(identityData, kind) {
   if (kind === 'own') return { why: null, additions: null };

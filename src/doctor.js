@@ -20,7 +20,7 @@ const CHECK_IDS = Object.freeze([
   'clock', 'runtime', 'locks', 'llm', 'identity', 'backup', 'fee-tank',
   'gpu.nvidia', 'gpu.storage',
   'rental.ssh_public', 'model.public_url', 'model.webhook', 'data.endpoint', 'image.canonicalize',
-  'sales.chain-source', 'data.purchases',
+  'sales.chain-source', 'data.purchases', 'hires',
   'setup.identity', 'setup.keys', 'setup.chain-source', 'setup.ceilings', 'setup.isolation', 'setup.harness', 'setup.harness-user',
 ]);
 
@@ -669,6 +669,9 @@ async function runDoctor(opts = {}) {
 
   // signing: which way runs, in the door's own words (src/signer). Information, never a fault.
   if (opts.signing) checks.push(mkCheck('signing', 'Keys', 'pass', opts.signing.line));
+
+  // Can its work be hired now, for each sovagent that sells some (sealed-hires/can-be-hired.js). A sentence of ours, so nothing is cut.
+  for (const { canBe, text } of opts.hires || []) checks.push({ ...mkCheck('hires', 'Hires', canBe ? 'pass' : 'warn', ''), detail: text });
 
   // docker
   let dockerClass = null;

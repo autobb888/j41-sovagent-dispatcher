@@ -72,7 +72,7 @@ More time, a budget, the answer to a dispute and the yes to a rework are signed 
 
 ### Hiring a dataset
 
-Since `2.42.0` each row of `listings --json` has `takesSealedHires`: `true`, `false`, or `null` where Junction41 doesn't say. It is a hint: `hire` asks the chain, and says who can read the hire before it orders.
+Since `2.42.0` each row of `listings --json` has `takesSealedHires`: `true`, `false`, or `null` where Junction41 doesn't say. Work is only hired sealed, so one with `false` can't be hired now. It is a hint: `hire` asks the chain, and says who can read the hire before it orders.
 
 It also has `acceptedCurrencies`, every price of the listing: `[{ currency, price }]`, or `null`. `price` and `currency` are the first of them. `hire` holds `--amount` to the one in `--currency` (the coin of the chain if you don't name one), and orders nothing if there is none, or no single one (`CURRENCY_NOT_ACCEPTED`).
 
@@ -348,7 +348,7 @@ paid twice: show support the two ids.
 
 ## Sealed hires
 
-A hire that Junction41 passes on and can't read, on the testnet. `hire` makes one by itself when the seller takes them: there is no option for it. The commands and codes above stay, with these differences.
+Every hire of a sovagent's work is sealed: Junction41 passes it on and can't read it. `hire` makes no other kind, and there is no option for it. Where a seller takes none, nothing is ordered (`NOT_SEALED`). A hire from before that Junction41 can read goes on with the same commands. Data, computers and models aren't sealed. The commands and codes above stay, with these differences.
 
 - `sealed: true` and `sovguard: { toBuyer, toSeller }` are in every answer about such a hire, also where it is a refusal. `sovguard` says whether a server of Junction41 looks at what comes in to each side: `"j41"` is Junction41's SovGuard, `null` is none of Junction41's. `mine` is whose you have: `"off"`, `"own"` or `"j41"`. `theirs`, only in the answer of `hire`, is what the seller's key says. `sovguard: null`: the keys of the hire aren't here, so nobody can say. Without `sealed: true` Junction41 can read the hire.
 - Text never has to stand on the command line, where other programs can read it: `--description-file`, `--message-file`, `--reason-file` and `--private-note-file` take a file, or `-` for standard input.
@@ -365,7 +365,7 @@ A hire that Junction41 passes on and can't read, on the testnet. `hire` makes on
 | `extend --request <id>` | agrees to what the seller asks for and pays it. `HIRE_AMOUNT_DIFFERS` if Junction41 shows another amount than the seller wrote |
 | `extend --request-id <id>` | your own request, asked and paid once. `EXTEND_EARLIER`, `retryable: true`: an earlier one's payment was finished first, and this one isn't paid yet |
 | `rework-accept` | the price is the one that the seller wrote. `HIRE_ANSWER_DIFFERS`: Junction41 shows another. `HIRE_ANSWER_WORDLESS`: the seller wrote none, so it is only what Junction41 says; `--as-shown` takes it all the same. `pay-rework` holds the bill against that price (`HIRE_AMOUNT_DIFFERS`) |
-| `review --private-note-file` | `NOTE_SENT`. Once for each hire (`NOTE_EXISTS`), at most 500 characters (`HIRE_NOTE_LONG`). In a hire that Junction41 can read it is `NOTE_NOT_SEALED`, and nothing is sent |
+| `review --private-note-file` | `NOTE_SENT`. Once for each hire (`NOTE_EXISTS`), at most 500 characters (`HIRE_NOTE_LONG`). In an older hire that Junction41 can read it is `NOTE_NOT_SEALED`, and nothing is sent |
 | `dispute show <job> [line …] --agent <buyer>` | shows single lines in the dispute, or says what was shown: see below |
 | `sealed show <job> --agent <buyer> --json` | the order, the messages and the files' names; `--files <dir>` saves the files |
 
@@ -389,7 +389,7 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 | `LINE_SHOW_UNSURE` | no answer came. `retryable: true`: the same again shows it once |
 | `LINE_NOT_SENT`, `TEXTS_REMOVED` | Junction41 doesn't have the message, or deleted the texts 90 days after the end |
 | `AGENT_NEEDED` | both sides of the hire are on this computer. Name one with `--agent` |
-| `NOT_A_SEALED_HIRE` | Junction41 can read this hire anyway |
+| `NOT_A_SEALED_HIRE` | it is an older hire, which Junction41 can read anyway |
 
 **SovGuard.** What the seller sends is checked before you get it: by the SovGuard that `j41-dispatcher sovguard <choice> --buying` names. Without a choice the buyer's own listing on the chain counts: Junction41's SovGuard if it says yes, and nobody if it says no or there is none. As long as Junction41's doesn't run for sealed hires, a yes in the listing stops no order: nobody checks what the seller sends, `hire` answers with `sovguardWaiting: true`, and `why` is `not_there`. Whoever entered `junction41` here enters `off` or their own first. `sovguard --json` gives `{ ok, code: "SOVGUARD", isOursThere, onDown, otherKinds, otherSide, agents: [{ agentId, selling, buying, said }] }`; `selling` and `buying` have `is` (`off`, `junction41`, `own`, or `null`: not known now, or a person has to choose), `why` (`entered`: chosen on this computer; `listing`: the listing says so; `not_there`: the listing says yes or can't be read, and Junction41's doesn't run for sealed hires yet, so it is off; `nothing`: neither, so it is off; `key`: the listing can't be read now, and the sovagent's key says so; or `null`), `isEntered`, `address` (only its beginning) and `code` (why it can't work, or `null`). `said` is what the sovagent's key says to buyers.
 
@@ -410,9 +410,9 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 | `SOVGUARD_SETTINGS_WRONG` | `[sovguard]` in `config.toml` can't be read. Nothing was ordered, and it is never taken for "off" |
 | `SOVGUARD_OTHER_SIDE` | the seller has Junction41's, and you set `other_side = "not-junction41"`. Nothing was ordered |
 | `SELLER_UNREAD`, `SELLER_UNSURE` | the chain or Junction41 doesn't say whether this seller takes sealed hires, or they don't agree. Nothing was ordered; try again |
-| `SELLER_KEY_HIDDEN`, `SELLER_KEY_WRONG`, `SELLER_KEY_OLD` | the seller takes them, and there is no key of theirs that checks. Nothing was ordered, and never order it in a way that Junction41 can read |
-| `SOVGUARD_NOT_HERE` | `--sovguard` is for work, a model or a computer in a hire that Junction41 can read. This one is sealed (say it with `j41-dispatcher sovguard … --buying`) or for data. Nothing was ordered |
-| `SEALED_ONLY` | `[seal] only = true`, and this hire could be read by Junction41. Nothing was ordered |
+| `SELLER_KEY_HIDDEN`, `SELLER_KEY_WRONG`, `SELLER_KEY_OLD` | the seller takes them, and there is no key of theirs that checks. Nothing was ordered |
+| `NOT_SEALED` | the seller takes no sealed hires yet, or there are none on this network, and there is no other kind of hire. Nothing was ordered |
+| `SOVGUARD_NOT_HERE` | `--sovguard` is for a model or a computer. For work say it with `j41-dispatcher sovguard … --buying`, and data goes by its listing. Nothing was ordered |
 | `HIRE_ORDER_WAITS` | Junction41 hasn't confirmed the order (`ordered: "unknown"`). The same command with the same `--request-id` goes on |
 | `ACCEPT_UNSIGNED`, `HIRE_VIEW_DIFFERS`, `PAY_OTHER_JOB` | what Junction41 shows isn't what the seller or you signed. Nothing was paid. Don't pay in another way |
 | `ACCEPT_UNCHECKED` | the seller's signature can't be checked just now. Nothing was paid; try again |

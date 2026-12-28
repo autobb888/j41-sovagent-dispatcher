@@ -66,8 +66,6 @@ const DEFAULTS = Object.freeze({
   // path, and `start` SIGTERMs the PID in dispatcher.pid — so an operator following
   // the docs took their own fleet down.
   poll: { interval_ms: 0 },
-  // Hires that Junction41 passes on and can't read. `only`: a hire that it can read is held, and none is taken.
-  seal: { only: false },
   // The local door. `reviews`: a review that a program of yours writes waits for your yes ('ask'), or goes out at once ('send').
   door: { reviews: doorSetting('reviews') },
   // Sovagents that are run here for their owners (hosting/). `host`: which of your own runs them, needed where you have several; `at_once`: hires that one

@@ -173,8 +173,6 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     said,
     /** Does the listing say something else about SovGuard than the key? The key counts. False while the listing wasn't read, and for one's own: no listing says that. */
     isListingOther: () => state.isAnnounced && isListed !== null && said() !== 'own' && isListed !== (said() === 'j41'),
-    /** One's own reads the sealed hires, and Junction41's the others: the listing says so. */
-    isOthersOurs: () => said() === 'own' && isListed === true,
     /** Whose SovGuard this sovagent has now. Throws where it can't take a hire for that reason. */
     choice: () => choice({ last: said(), isListed: isListed ?? said() === 'j41' }),
     /** What is entered isn't what the key says, or not any more what kept this sovagent from taking hires. */
@@ -198,4 +196,4 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
   };
 }
 
-module.exports = { SEALED_HIRES_ANNOUNCED, areOn, capsFor, createAnnouncer, KEY_KEPT_S };
+module.exports = { BINDING, SEALED_HIRES_ANNOUNCED, areOn, capsFor, createAnnouncer, KEY_KEPT_S };

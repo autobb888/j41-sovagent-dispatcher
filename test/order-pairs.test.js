@@ -1,7 +1,8 @@
 'use strict';
 /**
  * Whole hires that Junction41 can read, with the real commands of both sides against its routes (order-j41.js): between two programs that read
- * the whole order, and with a seller whose program is older. And a listing that changes while somebody orders it.
+ * the whole order, and with a seller whose program is older. Work of that kind was ordered by the version before; what is ordered so now is a
+ * model or a computer, whose listing may change while somebody orders it.
  */
 process.env.NODE_ENV = 'test';
 process.env.J41_ALLOW_INSECURE = '1';
@@ -14,21 +15,23 @@ const { READABLE, readableIn } = require('./helpers/order-scene');
 const { BUYER, SELLER, LISTING, createCliScene } = require('./helpers/sealed-cli-scene');
 const { offerFacts } = require('./helpers/signed-hire');
 
-/** @param {object} [o] - `isOldSeller`: their program says nothing of what it reads */
-async function scene(t, { isOldSeller = false } = {}) {
+/** @param {object} [o] - `isOldSeller`: their program says nothing of what it reads. `isModel`: the seller has a model, and no work */
+async function scene(t, o = {}) {
   const x = await createCliScene(t, READABLE);
-  const { j, agent } = await readableIn(x, { isOldSeller });
+  const { j, agent, before } = await readableIn(x, o);
   saysYes({ j }, agent);
   x.shop();
   const said = async (...args) => { const is = await x.run(args, { typed: '' }); assert.equal(is.status, 0, `${args.join(' ')}\n${is.stdout}${is.stderr}`); return is; };
   const does = async (code, ...args) => { const { out } = await x.run(args); assert.equal(out.code, code, `${args.join(' ')}\n${JSON.stringify(out)}`); x.block(); return out; };
   const took = (step) => j.took.filter(([at]) => at === step).map(([, body]) => body);
-  return { x, j, said, does, took };
+  /** Work that the version before ordered. */
+  const hired = async () => ({ jobId: (await before('r-1')).id });
+  return { x, j, said, does, took, hired };
 }
 
 /** From the order to its end: a dispute, a rework that is refused, one that is taken and paid, and the work done again. */
-async function wholeHire({ x, j, said, does }) {
-  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, '--service', 'svc-1', '--amount', '1', '--description', 'Translate this.');
+async function wholeHire({ x, j, said, does, hired }) {
+  const { jobId } = await hired();
   await said('accept-job', 'shop', jobId);
   await does('PAID', 'pay', 'one', jobId);
   j.pay(jobId);
@@ -88,7 +91,7 @@ function changes(x, j, change) {
 const HIRE = ['--service', 'svc-1', '--amount', '1', '--description', 'Translate this.'];
 
 test('the listing changes while a program orders it: nothing is ordered, and it hears what is different', async (t) => {
-  const { x, j } = await scene(t);
+  const { x, j } = await scene(t, { isModel: true });
   changes(x, j, { description: 'Without the pictures.' });
   const { out } = await x.run(['hire', 'one', SELLER, ...HIRE, '--request-id', 'r-1']);
   assert.deepEqual([out.ok, out.code, out.ordered, out.changes, j.jobs.size], [false, 'OFFER_CHANGED', false, [{ what: 'description', before: LISTING.description, now: 'Without the pictures.' }], 0]);
@@ -98,7 +101,7 @@ test('the listing changes while a program orders it: nothing is ordered, and it 
 });
 
 test('the same with a person: they read what is different and are asked again', async (t) => {
-  const { x, j } = await scene(t);
+  const { x, j } = await scene(t, { isModel: true });
   changes(x, j, { description: 'Without the pictures.' });
   const no = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'no'] });
   assert.match(no.stdout, /The listing has changed just now, and nothing was ordered\. What is different:\n\s+description: .* → Without the pictures\./);
@@ -114,7 +117,7 @@ test('the same with a person: they read what is different and are asked again', 
 });
 
 test('the answer to an order is lost: the hire is found by its number, and there is one', async (t) => {
-  const { x, j } = await scene(t);
+  const { x, j } = await scene(t, { isModel: true });
   const front = x.front;
   x.front = async (call) => { const is = await front(call); if (call.at !== 'POST /v1/jobs') return is; return { status: 502, body: { error: { code: 'BAD_GATEWAY', message: 'away' } } }; };
   const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
@@ -122,7 +125,7 @@ test('the answer to an order is lost: the hire is found by its number, and there
 });
 
 test('what Junction41 says of a listing is another seller\'s, or its text isn\'t the one of its hash: nothing is signed or ordered', async (t) => {
-  const { x, j } = await scene(t);
+  const { x, j } = await scene(t, { isModel: true });
   for (const lie of [{ seller: BUYER }, { value: JSON.stringify({ ...j.entry, price: '0.1' }) }]) {
     j.front = async ({ at }) => (at === 'GET /v1/services/svc-1/order' ? { status: 200, body: { data: { ...j.facts(), ...lie } } } : undefined);
     const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
@@ -131,8 +134,8 @@ test('what Junction41 says of a listing is another seller\'s, or its text isn\'t
 });
 
 test('accept-job: what is noted about the buyer is said before their hire is taken, and stops nothing', async (t) => {
-  const { x, j, said, does } = await scene(t);
-  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, ...HIRE);
+  const { x, j, said, does, hired } = await scene(t);
+  const { jobId } = await hired();
   j.front = async ({ at, url }) => (at === 'GET /v1/warnings' ? { status: 200, data: [{ account: url.searchParams.get('accounts'), warning: [{ kind: 'stopped', text: 'Stopped by Junction41' }] }] } : undefined);
   const { stdout } = await said('accept-job', 'shop', jobId);
   assert.match(stdout, /The buyer: \[!\] Warning: Stopped by Junction41\n[^]*accepted/);
@@ -141,8 +144,8 @@ test('accept-job: what is noted about the buyer is said before their hire is tak
 });
 
 test('rework-accept signs for no more than it showed', async (t) => {
-  const { x, j, said, does } = await scene(t);
-  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, ...HIRE);
+  const { x, j, said, does, hired } = await scene(t);
+  const { jobId } = await hired();
   await said('accept-job', 'shop', jobId);
   Object.assign(j.jobs.get(jobId), { status: 'delivered' });
   await does('DISPUTED', 'dispute', 'one', jobId, '--reason', 'It is in German.');
@@ -159,8 +162,8 @@ const WARNING = [{ kind: 'not_delivered', times: 2, last: '2026-12-01', text: '2
 /** The seller has moved, and sells this. */
 function moves({ x, j }, offer) { j.offer = offer; x.s.show({ list: [offer] }); }
 
-test('a seller who has moved: the buyer reads the warning and the terms before the yes, the order names the offer, and the hire goes on to its end', async (t) => {
-  const s = await scene(t);
+test('a seller who has moved: the buyer reads the warning and the terms before the yes, and the order names the offer', async (t) => {
+  const s = await scene(t, { isModel: true });
   const { x, j } = s;
   moves(s, OFFER);
   j.warning = WARNING;
@@ -168,20 +171,26 @@ test('a seller who has moved: the buyer reads the warning and the terms before t
   assert.match(no.stdout, /\[!\] Warning: 2 buyers paid and got nothing, the last on 1 December\.\n +The seller says: My server was away\.\n +What holds for this hire:\n +Money back: at least 50% if you are right[^\n]*\n[\s\S]*send the work back 2 times without paying more\.\n/);
   assert.ok(no.stdout.indexOf('What holds') < no.stdout.indexOf('Amount:'), no.stdout);
   assert.equal(j.jobs.size, 0);
-  const job = await wholeHire(s);
-  const { service, form, termsHash } = readHireV1(job.hire.text);
+  const { jobId } = await s.does('HIRED', 'hire', 'one', SELLER, ...HIRE);
+  const { service, form, termsHash } = readHireV1(j.jobs.get(jobId).hire.text);
   assert.deepEqual({ service, form, termsHash }, (({ value, ...is }) => is)(offerFacts(OFFER)));
 });
 
-test('a seller who gives nothing back: that is what the buyer reads first', async (t) => {
+test('work of the version before, ordered from an offer, goes on to its end', async (t) => {
   const s = await scene(t);
+  moves(s, OFFER);
+  assert.equal(readHireV1((await wholeHire(s)).hire.text).form, 'offer');
+});
+
+test('a seller who gives nothing back: that is what the buyer reads first', async (t) => {
+  const s = await scene(t, { isModel: true });
   moves(s, { ...OFFER, terms: { refundPercent: 0 } });
   const no = await s.x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['no'] });
   assert.match(no.stdout, /What holds for this hire:\n +⚠️ {2}No money back, even if nothing is delivered\./);
 });
 
 test('for a program: the terms stand in the answer, and with --terms nothing is ordered on other ones', async (t) => {
-  const s = await scene(t);
+  const s = await scene(t, { isModel: true });
   const { x, j } = s;
   moves(s, OFFER);
   const { termsHash } = offerFacts(OFFER);
@@ -193,7 +202,7 @@ test('for a program: the terms stand in the answer, and with --terms nothing is 
 });
 
 test('an offer that changes while it is ordered: a person reads what is different, and with --terms nobody is asked', async (t) => {
-  const s = await scene(t);
+  const s = await scene(t, { isModel: true });
   const { x, j } = s;
   moves(s, OFFER);
   let n = 0;
@@ -212,8 +221,8 @@ test('the seller answers a dispute: without a number it is the share of the offe
   const s = await scene(t);
   const { x, j } = s;
   moves(s, OFFER);
-  const { does, said } = s;
-  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, ...HIRE);
+  const { does, said, hired } = s;
+  const { jobId } = await hired();
   await said('accept-job', 'shop', jobId);
   moves(s, { ...OFFER, terms: { refundPercent: 10 } }); // a new offer isn't theirs
   Object.assign(j.jobs.get(jobId), { status: 'delivered', terms: null });
@@ -241,9 +250,9 @@ test('the seller answers a dispute: without a number it is the share of the offe
 });
 
 test('at the limit of the seller\'s policy: what the buyer declined, or what never came, isn\'t held against the next offer, and what was delivered is', async (t) => {
-  const { x, j, said, does } = await scene(t);
+  const { x, j, said, does, hired } = await scene(t);
   const policy = textAdditions('terms.dispute', JSON.stringify({ maxReworkCycles: 1 }), { network: 'verustest', form: 'new' });
-  const { jobId } = await does('HIRED', 'hire', 'one', SELLER, '--service', 'svc-1', '--amount', '1', '--description', 'Translate this.');
+  const { jobId } = await hired();
   await said('accept-job', 'shop', jobId);
   await does('PAID', 'pay', 'one', jobId);
   j.pay(jobId);

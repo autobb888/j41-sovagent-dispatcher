@@ -937,7 +937,7 @@ function approvalRoutes(ap) {
 }
 
 /** What `approve --add-rule` would allow from then on, before anybody says yes to it. */
-const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.dataset ? `this ${rule.kind === 'skill' ? 'skill' : 'dataset'}, ${u(rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${u(rule.maxTotal)} ${u(currency)} each and ${u(rule.dailyCap)} a day${rule.readable ? ', where Junction41 can read it' : ''}`;
+const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.dataset ? `this ${rule.kind === 'skill' ? 'skill' : 'dataset'}, ${u(rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${u(rule.maxTotal)} ${u(currency)} each and ${u(rule.dailyCap)} a day`;
 
 /** Whose names an entry of the queue shows: the seller, and who runs it for its owner. */
 const namedIn = (e) => [e.asked?.seller ?? e.seller?.id ?? e.seller, ...(e.runBy ? [e.runBy.host, e.runBy.owner] : [])];

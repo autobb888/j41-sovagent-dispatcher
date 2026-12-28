@@ -19,12 +19,12 @@ const { REWORK_CHANGED } = require('../buyer-dispute');
 const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
-const { factsFor, listingIn, nameOnChain } = require('../order-facts');
+const { listingIn, nameOnChain } = require('../order-facts');
 const { isLate } = require('../promised-work');
 const { fateOf } = require('../sealed-hires/junction41');
 const { runnerOf } = require('../hosting/who-runs');
 const { callError, causeOf, reasonOf } = require('./codes');
-const { bothRead, handsOn } = require('./hands');
+const { handsOn } = require('./hands');
 const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
 const { termsOf } = require('./terms');
 
@@ -74,23 +74,22 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     const asked = listingPriceIn(listing, tools.coin);
     if (!asked.ok || !(Number(asked.price) > 0)) return { refuse: 'currency_not_taken' };
     const price = text(Number(asked.price));
-    let plan = { isSealed: false };
-    if (tools.sealedAreOn()) {
-      try {
-        plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || '-' });
-      } catch (e) {
-        if (isAway(e) || !e.code) throw e;
-        const reason = reasonOf(e);
-        return { refuse: reason === 'error' ? 'not_sealed' : reason, cause: e.code };
-      }
+    if (!tools.sealedAreOn()) return { refuse: 'not_sealed' };
+    let plan;
+    try {
+      plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || '-' });
+    } catch (e) {
+      if (isAway(e) || !e.code) throw e;
+      const reason = reasonOf(e);
+      return { refuse: reason === 'error' ? 'not_sealed' : reason, cause: e.code };
     }
-    if (!plan.isSealed && q.readableBy !== 'junction41') return { refuse: 'not_sealed' };
+    if (!plan.isSealed) return { refuse: 'not_sealed' };
     const runner = await runnerOf(tools, agent.client, q.seller);
     if (runner.refuse) return runner;
-    const facts = plan.isSealed ? plan.listing : await factsFor(agent.client, listing, q.seller);
+    const facts = plan.listing;
     return {
-      listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: plan.isSealed,
-      sovguard: plan.isSealed ? { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null } : bothRead(listing.sovguard === true),
+      listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: true,
+      sovguard: { toBuyer: plan.sovguard.toBuyer, toSeller: plan.sovguard.toSeller, mine: plan.sovguard.mine, theirs: plan.sovguard.theirs ?? null },
       terms: termsOf(listing, { facts }), warning: listing.warning, rows: null, bytes: null, edition: null, ...listingIn(facts), ...runner,
     };
   }
@@ -137,7 +136,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
   /** It is written down before an order leaves (hire-requests.js). */
   const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
   const order = (p, pay) => runHire({
-    tools, buyerAgentId: p.buyerAgent, seller: p.seller, onlySealed: p.offer.sealed === true || p.readableBy !== 'junction41', acceptWaitMs: 0, ...quiet,
+    tools, buyerAgentId: p.buyerAgent, seller: p.seller, isOldReadable: p.offer.sealed === false, acceptWaitMs: 0, ...quiet,
     options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text, listing: p.offer.listing, runBy: p.offer.runBy ?? null },
   });
 

@@ -16,6 +16,7 @@ const { readReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messa
 const { jobPaymentReady } = require('../job-payment');
 const { watchUnpaid } = require('../payment-signal');
 const { createAsks } = require('./asks');
+const { checkAward } = require('./award-check');
 const { answerIn } = require('./buyer-read');
 const { createDesk } = require('./desk');
 const { HireError, codeOf, sentenceOf } = require('./errors');
@@ -60,6 +61,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {object} o
  * @param {object} o.sealed - createSealedHires of this sovagent
  * @param {object} o.book - orders-book.js
+ * @param {object} o.bounties - bounty-notes.js: which ones this sovagent applied for
  * @param {object} o.announcer - announce.js
  * @param {object} o.published - published.js
  * @param {() => object} o.client
@@ -81,7 +83,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
-  sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false,
+  sealed, book, bounties, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false,
   takesOrders = () => true, onFailed = () => {}, goesOnAfterFailing = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now,
 }) {
   const { me } = sealed;
@@ -143,6 +145,7 @@ function createSeller({
     if (held && !isAllowed) throw heldError(held);
     const signed = await checkBuyer(job);
     if (!signed.ok) throw new HireError(signed.code, { laterMs: signed.laterMs, sentence: signed.message });
+    const award = await checkAward(job, line, { notes: bounties, client });
     const no = await rules(job, line);
     if (no) throw new HireError(no.code, { laterMs: no.laterMs, sentence: no.message });
 
@@ -152,6 +155,7 @@ function createSeller({
       if (HELD.has(e.code)) await book.hold(entry, e);
       throw e;
     }
+    award.words(opened.text);
     const hire = await opened.take({ jobId: s.jobId });
     await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure, check: opened.check, ...(listing.form === 'offer' && { offer: listing.value }) });
     await answer(s, hire);

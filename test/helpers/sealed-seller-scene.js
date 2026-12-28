@@ -9,6 +9,7 @@ const path = require('node:path');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { J41Client } = require('@junction41/sovagent-sdk');
 const { createIntakeStore } = require('../../src/access-contract-intake');
+const { createBountyNotes } = require('../../src/bounty-notes');
 const { APP } = require('../../src/app-id');
 const { keyAddress } = require('../../src/key-names');
 const keystore = require('../../src/keystore');
@@ -68,15 +69,16 @@ function sellerProgram({ root, url, core, now, lines, worker, o }) {
     canKeep: () => core.canKeep({ isNew: true }), log, now, isOn: o.isOn ?? true, noteAnnounced: o.noteAnnounced, needsContracts: o.needsContracts,
   });
   const book = createOrdersBook({ agentDir, now });
+  const bounties = createBountyNotes(agentDir, { now });
   const seller = createSeller({
-    sealed: core, book, announcer, published, client: () => client, sign, attest, checkSigned: o.checkSigned ?? checkSigned,
+    sealed: core, book, bounties, announcer, published, client: () => client, sign, attest, checkSigned: o.checkSigned ?? checkSigned,
     checkBuyer: async (job) => (o.checkBuyer ? o.checkBuyer(job) : { ok: await (o.checkSigned ?? checkSigned)({ by: job.buyerVerusId, text: job.hire.text, signature: job.hire.signature }), code: 'HIRE_SIGNATURE_WRONG', message: 'the signature isn\'t the buyer\'s' }),
     rules: async (job, line) => o.rules?.(job, line) ?? null, hasRoom: () => o.hasRoom?.() ?? true, mayExtend: (...a) => o.mayExtend?.(...a) ?? 'yes', onFailed: (x) => o.onFailed?.(x), goesOnAfterFailing: (id) => o.goesOnAfterFailing?.(id) ?? false,
     checkPayment: async (...a) => o.checkPayment?.(...a) ?? { ok: true }, startWork: o.startWork ?? worker.start, notePayer: (x) => o.payers.push(x), takesOrders: () => o.takesOrders ?? true, refusesOurs: () => o.refusesOurs ?? false, emit: (type, data) => o.events.push([type, data]), log, now,
   });
   const loop = createLoop({ sovagents: () => [core], handlers: (hire) => seller.handlers(hire), log, now, firstWaitMs: 20 });
   return {
-    core, client, published, announcer, book, seller, loop,
+    core, client, published, announcer, book, bounties, seller, loop,
     /** One poll: the list, and what follows from it. */
     async poll() {
       const { data } = await client.request('GET', '/v1/me/jobs?limit=100');
@@ -112,7 +114,7 @@ async function createSellerScene(t, { services = [LISTING], start = Date.now(), 
   t.after(() => s.program.stop());
 
   /** The buyer orders: over Junction41's route, sealed for the key that it serves. `line`: other values than the listing's. */
-  s.buy = async (text = 'Translate this into Dutch.', line = {}, { intakeKey } = {}) => {
+  s.buy = async (text = 'Translate this into Dutch.', line = {}, { intakeKey, bountyId = null } = {}) => {
     const [key] = intakeKey ? [intakeKey] : (await s.program.announcer.keys()).map((k) => k.pub);
     const mine = await s.buyer.order({
       text, to: SELLER, intakeKey: key,
@@ -120,7 +122,7 @@ async function createSellerScene(t, { services = [LISTING], start = Date.now(), 
     });
     await mine.keep({ signature: signedBy(BUYER, mine.line) });
     const { line: signed, signature, v, ...order } = mine.order();
-    const job = s.j41.addJob({ ref: mine.ref, buyer: BUYER, seller: SELLER, order, text: signed, signature });
+    const job = s.j41.addJob({ ref: mine.ref, buyer: BUYER, seller: SELLER, order, text: signed, signature, bountyId });
     await mine.setJob(job.id);
     return { mine, job };
   };

@@ -15,14 +15,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
-    "requestId": "<number>",
     "terms": {
      "form": null,
      "id": null,
@@ -56,8 +53,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -80,12 +76,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
@@ -126,12 +122,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
@@ -159,12 +155,12 @@
    "status": 1,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
@@ -222,14 +218,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
-    "requestId": "<number>",
     "terms": {
      "form": null,
      "id": null,
@@ -272,8 +265,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -311,12 +303,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
@@ -373,12 +365,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
@@ -435,12 +427,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  [!] Warning: Owes 1 buyer a refund since 20 December",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
@@ -509,14 +501,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
-    "requestId": "<number>",
     "terms": {
      "form": null,
      "id": null,
@@ -571,8 +560,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -610,12 +598,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  Junction41 didn't say whether anything is noted about this seller.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
@@ -684,14 +672,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
-    "requestId": "<number>",
     "terms": {
      "form": null,
      "id": null,
@@ -736,8 +721,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -786,14 +770,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
-    "requestId": "<number>",
     "terms": {
      "form": null,
      "id": null,
@@ -837,8 +818,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -912,7 +892,7 @@
    "out": {
     "ok": false,
     "code": "LISTING_PRICE",
-    "message": "This listing is 2.00000000. Pass --amount of at least that. A larger task can pay more; the seller accepts or refuses.",
+    "message": "This session is 2.00000000. Pass --amount of at least that. A larger window can pay more, up to the 10x ceiling.",
     "ordered": false,
     "contractVersion": 1
    },
@@ -962,8 +942,8 @@
    "status": 1,
    "out": {
     "ok": false,
-    "code": "LISTING_REQUIRED",
-    "message": "Every job names a listing. Pass --service <serviceId> naming one of the seller's services.",
+    "code": "MODEL_NOT_A_LABOUR_JOB",
+    "message": "A model hire needs kind=model, service type api-endpoint, and a service id. Access grants a key. Payment is the job.",
     "ordered": false,
     "contractVersion": 1
    },
@@ -1087,21 +1067,46 @@
  ],
  "hire: the node is away, not to be paid": [
   {
-   "status": 1,
+   "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "  What holds for this hire:",
+    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+    "    A refund is paid within 72 hours. (Junction41's rule)",
+    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
+    "    You can send the work back 3 times without paying more. (Junction41's rule)",
+    "    Time that the seller was away isn't added. (Junction41's rule)",
+    "    If you can't agree, nobody decides. (Junction41's rule)",
+    "    Junction41's fee doesn't come back.",
+    "  Amount: 2 VRSCTEST",
+    "  Pay:    no — create only (seller waits for payment)",
+    "",
+    "Create this job for 2 with i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 without paying yet? (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Pay later: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b [--yes]",
+    "   or from the website. Seller cannot start work until payment verifies.",
     ""
    ],
    "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "❌ What this seller says about sealed hires can't be read from the Verus node and Junction41 just now, so nothing was ordered. Try again in a minute (CHAIN_RPC_HTTP)."
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
-   "ordered": [],
+   "ordered": [
+    {
+     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "description": "Hire via dispatcher (agent-1)",
+     "amount": 2,
+     "currency": "VRSCTEST",
+     "serviceId": "svc-1",
+     "paymentAddress": "<seller>",
+     "sovguardEnabled": false,
+     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
+    }
+   ],
    "paid": [],
    "reported": 0
   }
@@ -1111,12 +1116,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
@@ -1223,12 +1228,12 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
+    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=agent",
-    "  Service: svc-1  type=agent  listed=2 VRSCTEST",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
-    "  Who reads it: Junction41 can read this hire.",
+    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
+    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
@@ -1343,8 +1348,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [],
@@ -1427,13 +1431,13 @@
    "reported": 0
   }
  ],
- "hire: only sealed ones": [
+ "hire: work, of a seller without sealed hires": [
   {
    "status": 1,
    "out": {
     "ok": false,
-    "code": "SEALED_ONLY",
-    "message": "You order only sealed hires ([seal] only = true in config.toml), and this one could be read by Junction41. Nothing was ordered.",
+    "code": "NOT_SEALED",
+    "message": "This seller can't be hired now. Every hire is sealed, and they take no sealed ones yet: they have to update their dispatcher and leave it running. Nothing was ordered.",
     "ordered": false,
     "contractVersion": 1
    },
@@ -1441,6 +1445,45 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: work, with the setting of before": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "NOT_SEALED",
+    "message": "This seller can't be hired now. Every hire is sealed, and they take no sealed ones yet: they have to update their dispatcher and leave it running. Nothing was ordered.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: work, with --sovguard": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "SOVGUARD_NOT_HERE",
+    "message": "Work is always hired sealed, and there --sovguard does nothing. Say who checks what comes in to you with `j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [],
@@ -1459,8 +1502,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [],
@@ -1483,14 +1525,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
-    "requestId": "<number>",
     "terms": {
      "form": null,
      "id": null,
@@ -1533,8 +1572,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -1580,8 +1618,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [],
@@ -1601,8 +1638,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [],
@@ -1625,14 +1661,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
-    "requestId": "<number>",
     "terms": {
      "form": null,
      "id": null,
@@ -1675,8 +1708,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -1718,14 +1750,12 @@
     "message": "Job 1111111a-2222-4333-8444-55555555555b is made, and then it broke off: Refusing to pay implausible/malformed platform fee (amount=50, job=2). Don't hire again. This pays it, or finds the payment if there is one: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
     "ordered": true,
     "jobId": "1111111a-2222-4333-8444-55555555555b",
-    "requestId": "<number>",
     "next": "j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -1755,8 +1785,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [],
@@ -1791,13 +1820,11 @@
     "message": "Job 1111111a-2222-4333-8444-55555555555b is created, but not paid: No UTXOs available — wallet is empty or all outputs are unconfirmed. Pay it with: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
     "ordered": true,
     "jobId": "1111111a-2222-4333-8444-55555555555b",
-    "requestId": "<number>",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -1824,13 +1851,11 @@
     "message": "Job 1111111a-2222-4333-8444-55555555555b is created, but not paid: missing inputs .... Pay it with: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
     "ordered": true,
     "jobId": "1111111a-2222-4333-8444-55555555555b",
-    "requestId": "<number>",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -1872,14 +1897,12 @@
     "message": "A payment for job 1111111a-2222-4333-8444-55555555555b may have gone out (transaction <tx1>): gone. Do not pay in another way. Run this again in a few minutes: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b. It sends this same transaction again if it has to, which cannot pay twice. If it never goes through, a new payment is possible from block 1070 on, in about 70 minutes.",
     "ordered": true,
     "jobId": "1111111a-2222-4333-8444-55555555555b",
-    "requestId": "<number>",
     "txid": "<tx1>",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -1928,13 +1951,11 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
-    "sealed": false,
-    "sovguard": null,
     "requestId": "r-1",
     "terms": {
      "form": null,
@@ -1978,8 +1999,7 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated",
-    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [
     {
@@ -2026,7 +2046,7 @@
     "seller": {
      "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
      "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "agent"
+     "kind": "model"
     },
     "serviceId": "svc-1",
     "amount": 2,

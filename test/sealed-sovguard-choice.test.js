@@ -171,13 +171,13 @@ test('the command enters a choice, in words and for a program, and shows no addr
   const { run, says } = commandFor({ one: sovagent({ said: 'own' }), two: sovagent() });
   const first = await says({});
   assert.match(first, /one\n    what buyers send: not chosen\n      SOVGUARD_CHOICE_NEEDED[^\n]*\n    what sellers send: off \(nothing entered here/);
-  assert.match(await says({ choice: 'https://a.example/secret-part', key: KEY, agent: 'one' }), /What buyers send to one is checked by your own SovGuard at https:\/\/a\.example\/… in new sealed hires\.[^]*within a minute[^]*The listing stays as it is[^]*Junction41 can read/);
+  assert.match(await says({ choice: 'https://a.example/secret-part', key: KEY, agent: 'one' }), /What buyers send to one is checked by your own SovGuard at https:\/\/a\.example\/… in new sealed hires\.[^]*within a minute[^]*The listing stays as it is: it has no word for one of your own/);
   const sells = await says({ choice: 'junction41' });
   assert.match(sells, /checked by Junction41's SovGuard[^]*server of Junction41[^]*doesn't run on this network yet/);
   assert.match(sells, /Nothing is entered for what sellers send you, so that goes by your listing, and changes with it\. To choose it: the same command with --buying/);
   assert.match(await says({ choice: 'off', buying: true }), /What sellers send to your sovagents is checked by nobody/);
   assert.doesNotMatch(await says({ choice: 'junction41' }), /Nothing is entered for what sellers send you/);
-  assert.match(await says({ choice: 'off', agent: 'two' }), /The listing's SovGuard then says no\. In hires that Junction41 can read it is off then too, unless the buyer switches it on\./);
+  assert.match(await says({ choice: 'off', agent: 'two' }), /The listing's SovGuard then says no\./);
   await says({ choice: 'junction41', agent: 'two' });
   assert.match(await says({}), /A kind that it can't look into, like a picture: held back until you let it through \(hold\)/);
   assert.match(await says({ onDown: 'local', otherSide: 'not-junction41', otherKinds: 'pass' }), /can't look into[^\n]*pass/);

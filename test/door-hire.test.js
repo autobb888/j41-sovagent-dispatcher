@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createDoorScene } = require('./helpers/door-scene');
+const { createDoorScene, once } = require('./helpers/door-scene');
 const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
 const { door: { terms: { sellerPicks } } } = require('../src/junction41-rules');
 
@@ -54,44 +54,66 @@ test('from the price to the files, and accepted', async (t) => {
   assert.ok(!fs.readFileSync(path.join(x.dir, 'harness-events.jsonl'), 'utf8').includes('Translate this'));
 });
 
-test('a seller whose work Junction41 can read is hired only where the program allows that, and a rule of the owner', async (t) => {
-  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false, rules: [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100', readable: true }] });
+test('work is only bought sealed: a seller who takes no such hires isn\'t hired, whatever an old rule says; and who still says readableBy is told', async (t) => {
+  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false });
+  const file = path.join(x.dir, 'buylists.json');
+  const lists = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const list of Object.values(lists.lists)) for (const rule of list) rule.readable = true; // as the version before wrote it
+  fs.writeFileSync(file, JSON.stringify(lists));
   await x.open();
   const no = await x.goesTo((await x.does('POST /v1/harness/purchases', x.wish('a'))).id, 'refused');
   assert.deepEqual([no.state, no.reason, x.ordered.length], ['refused', 'not_sealed', 0]);
-  assert.equal((await x.does('POST /v1/harness/purchases/price', x.wish('b', { readableBy: 'junction41' }))).sealed, false);
-  const { id } = await x.does('POST /v1/harness/purchases', x.wish('b', { readableBy: 'junction41' }));
-  const p = await x.goesTo(id, 'working');
-  assert.deepEqual([p.sealed, p.spent, x.ordered.length, x.broadcasts.length, x.ordered[0].description], [false, '1.05000000', 1, 1, x.wish('b').text]);
-  assert.equal(x.readable[0].payment.txid !== null, true);
+  const { idempotencyKey: _, ...body } = x.wish('b', { readableBy: 'junction41' });
+  for (const is of [await x.call('POST /v1/harness/purchases/price', body), await x.call('POST /v1/harness/purchases', x.wish('b', { readableBy: 'junction41' })), await x.call('POST /v1/harness/purchases', x.wish('b', { readableBy: 'x' }))]) {
+    assert.deepEqual([is.status, is.code], [400, 'bad_request'], JSON.stringify(is.body));
+    assert.match(is.body.error, /readableBy isn't there any more: a sovagent's work is only bought sealed.* Leave it out\. Nothing was bought/);
+  }
+  assert.deepEqual([(await x.does('GET /v1/harness/purchases')).length, x.ordered.length, x.j41.jobs.size], [1, 0, 0]);
 });
 
-test('work that Junction41 can read is the owner\'s to agree to, unless their rule says so: a program\'s word alone isn\'t enough', async (t) => {
+test('a purchase of the version before that Junction41 can read: what was ordered goes on to its end, and its key gives it back', async (t) => {
   const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false });
+  const id = await x.boughtBefore('a');
   await x.open();
-  const wish = x.wish('a', { readableBy: 'junction41' });
-  const price = await x.does('POST /v1/harness/purchases/price', wish);
-  assert.deepEqual([price.needsYes, price.reason], [true, 'readable']);
-  const asked = await x.does('POST /v1/harness/purchases', wish);
-  assert.deepEqual([asked.state, asked.reason, x.ordered.length], ['pending_approval', 'readable', 0]);
-  const [e] = (await x.owner('GET /v1/owner/approvals')).data;
-  assert.equal(e.rule.readable, true, 'a yes with a rule says it too');
-  assert.equal((await x.owner(`POST /v1/owner/approvals/${asked.id}/approve`, { addRule: true })).status, 200);
-  await x.goesTo(asked.id, 'working');
-  assert.equal(x.ordered.length, 1);
+  const p = await x.goesTo(id, 'working');
+  assert.deepEqual([p.sealed, p.spent, p.readers, x.ordered.length, x.broadcasts.length], [false, '1.05000000', ['Junction41 can read this hire'], 0, 1]);
+  assert.equal(x.readable[0].payment.txid !== null, true);
+  assert.equal((await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }))).id, id);
+});
+
+test('one that was agreed to before and not ordered yet is never ordered readable: it is looked at anew, and bought sealed or not at all', async (t) => {
+  for (const isBegun of [false, true]) { // begun: its order may have left, and it isn't at Junction41
+    const x = await createDoorScene(t, { rules: [] });
+    await x.open();
+    const { offer } = JSON.parse(fs.readFileSync(path.join(x.dir, 'purchases', `${(await x.does('POST /v1/harness/purchases', x.wish('a'))).id}.json`), 'utf8'));
+    await x.shut();
+    x.rules([{ ...once, id: 'r_1' }]);
+    const id = await x.boughtBefore('a', {
+      order: isBegun ? (key, o) => x.orderedBefore(key, { ...o, isNowhere: true }) : null, begun: isBegun, judgedAt: isBegun ? Date.now() : 0,
+      isOwners: false, ruleId: 'r_1', taken: [{ ruleId: 'r_1', amount: '1.05', at: Date.now() }], offer: { ...offer, sealed: false },
+    });
+    await x.open();
+    const p = await x.goesTo(id, 'delivered');
+    assert.deepEqual([p.sealed, x.ordered.length, x.readable.length, x.j41.jobs.size, new Set(x.broadcasts).size], [true, 0, 0, 1, 1], JSON.stringify(p));
+    await x.shut();
+  }
+  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false });
+  const id = await x.boughtBefore('a', { order: null });
+  await x.open();
+  const p = await x.goesTo(id, 'refused', 'ended', 'needs_owner');
+  assert.deepEqual([p.state, p.reason, x.ordered.length, x.broadcasts.length], ['refused', 'not_sealed', 0, 0], JSON.stringify(p));
 });
 
 test('a seller who picks who can order: the price says so, nothing is paid before their yes, and their no ends it with the reason', async (t) => {
-  for (const isReadable of [false, true]) {
-    const x = await createDoorScene(t, isReadable ? { isMarked: false, sellerIsOn: false, rules: [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100', readable: true }] } : {});
+  for (const isReadable of [false, true]) { // readable: ordered by the version before
+    const x = await createDoorScene(t, isReadable ? { isMarked: false, sellerIsOn: false } : {});
     x.listing = { ...x.listing, sellerPicks: true };
     x.isTaken = false;
     x.tick = async () => {}; // the seller's program says nothing
+    const before = isReadable && await x.boughtBefore('a');
     await x.open();
-    const wish = (key) => x.wish(key, isReadable ? { readableBy: 'junction41' } : {});
-    const { terms } = await x.does('POST /v1/harness/purchases/price', wish('a'));
-    assert.equal(terms.lines.at(-1), sellerPicks);
-    const { id } = await x.does('POST /v1/harness/purchases', wish('a'));
+    if (!isReadable) assert.equal((await x.does('POST /v1/harness/purchases/price', x.wish('a'))).terms.lines.at(-1), sellerPicks);
+    const id = before || (await x.does('POST /v1/harness/purchases', x.wish('a'))).id;
     let jobId = null;
     await x.until(async () => { ({ jobId } = await x.get(id)); return jobId && (!isReadable || x.hits.includes(`GET /v1/agents/${x.SELLER}`)); }, () => 'it was never ordered');
     assert.deepEqual([(await x.get(id)).state, x.broadcasts.length], ['placed', 0]);
@@ -105,14 +127,14 @@ test('a seller who picks who can order: the price says so, nothing is paid befor
 });
 
 test('the seller says no to one that is paid: it ends with the reason and with what was spent, and nothing is paid again', async (t) => {
-  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false, rules: [{ effect: 'allow', kind: 'any', modes: ['once'], maxTotal: '5', dailyCap: '100', readable: true }] });
+  const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false });
+  const id = await x.boughtBefore('a');
   await x.open();
-  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
   await x.goesTo(id, 'working');
   Object.assign(x.readable[0], { status: 'cancelled', declined: { reason: 'no_time', message: 'The seller has no time for this now.', note: null } });
   x.tells('job.cancelled', x.readable[0].id);
   const p = await x.goesTo(id, 'refused', 'ended', 'needs_owner');
-  assert.deepEqual([p.state, p.reason, p.cause, p.spent, x.ordered.length, x.broadcasts.length], ['ended', 'seller_declined', 'no_time', '1.05000000', 1, 1], JSON.stringify(p));
+  assert.deepEqual([p.state, p.reason, p.cause, p.spent, x.broadcasts.length], ['ended', 'seller_declined', 'no_time', '1.05000000', 1], JSON.stringify(p));
 });
 
 test('between the price and the order the seller stops taking hires that Junction41 can\'t read: nothing is ordered', async (t) => {
@@ -135,7 +157,7 @@ test('between the price and the order the seller stops taking hires that Junctio
 });
 
 for (const [memory, ends] of [['is there', ['placed', null, 'SELLER_KEY_HIDDEN']], ['is lost', ['refused', 'not_sealed', 'NOT_SEALED']]]) {
-  test(`priced as one that Junction41 can't read, it is never ordered as one that it can, whatever the program allows; what is known of the seller ${memory}`, async (t) => {
+  test(`priced as one that Junction41 can't read, it is never ordered as one that it can; what is known of the seller ${memory}`, async (t) => {
     const x = await createDoorScene(t);
     await x.open();
     let looks = 0;
@@ -150,7 +172,7 @@ for (const [memory, ends] of [['is there', ['placed', null, 'SELLER_KEY_HIDDEN']
       if (memory === 'is lost') fs.rmSync(path.join(x.s.root, notes[0]));
       return undefined;
     };
-    const p = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
+    const p = await x.does('POST /v1/harness/purchases', x.wish('a'));
     assert.deepEqual([p.state, p.sealed], ['placed', true]);
     let is = null;
     await x.until(async () => { is = await x.get(p.id); return is.state !== 'placed' || is.cause !== null; }, () => JSON.stringify(is));

@@ -12,8 +12,9 @@ const { version } = require('../package.json');
  *   steps-1   more time and money, the answer to a dispute, and the yes to each, with a text of their own
  *   offers-1  what a seller sells, one value for each listing on their identity (listing.offer). Junction41 gives all of it only to a program that says this
  *   orders-1  packs, sold on the seller's own website: J41-PACK-OFFER and J41-USED
+ *   job-4     the order of a sealed hire that names a bounty (J41-JOB|v:4): the award of one that this sovagent applied for (sealed-hires/award-check.js)
  *   guests-1  sovagents that this program runs for their owners: whoever is paid isn't who works, and it answers no complaint with the owner's money
  */
-const READS = Object.freeze(['hire-1', 'steps-1', 'offers-1', 'orders-1', 'guests-1']);
+const READS = Object.freeze(['hire-1', 'steps-1', 'offers-1', 'orders-1', 'guests-1', 'job-4']);
 
 module.exports = { APP: Object.freeze({ name: 'dispatcher', version }), READS };

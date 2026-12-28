@@ -8,6 +8,7 @@
  */
 const { createIntakeStore } = require('../access-contract-intake');
 const { j41Source } = require('../access-contract-keycheck');
+const { createBountyNotes } = require('../bounty-notes');
 const { guestIn } = require('../hosting/guest');
 const { createIntakeSigner, createSealedHireSigner } = require('../sign-broker');
 const { isBuyer } = require('../buying/role');
@@ -102,7 +103,7 @@ function createSealedService({
     });
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
-      sealed, book, announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
+      sealed, book, bounties: createBountyNotes(dir, { now }), announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
       hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
@@ -315,7 +316,7 @@ function createSealedService({
     /** The hires that these sovagents bought, as their folders have them. */
     bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
     /** What each sovagent says about sealed hires. */
-    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther() && !isListingOnWay(p), isOthersOurs: p.announcer.isOthersOurs() })),
+    announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther() && !isListingOnWay(p)})),
     /** A person says that this dispatcher takes the sealed hires of that sovagent from now on, whoever did before. */
     async takeOver(agentId) {
       const p = of(sovagents().find((a) => a.id === agentId));

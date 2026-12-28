@@ -35,7 +35,6 @@ const writerOf = (d, who, writes) => async (plan) => {
   Object.assign(identity.contentmultimap, vdxfAdditions);
   return { written: true, txid: 'ab'.repeat(32) };
 };
-const othersOf = (d) => d.service.announced().map((a) => a.isOthersOurs);
 const saysOf = (d) => d.service.announced().map((a) => [a.sovguard, a.isListingOther, a.code]);
 const capsOf = (d, who) => /\bhires-v2,(sovguard-\w+)/.exec(d.j41.bindings.get(who.iAddress).binding)[1];
 
@@ -180,7 +179,7 @@ test('a listing that was just written from here is no disagreement, and it is re
   assert.equal(saysOf(d)[0][1], true);
 });
 
-test('one\'s own reads the sealed hires; the listing isn\'t touched, so Junction41\'s goes on reading the others, and that is no disagreement', async (t) => {
+test('one\'s own SovGuard: the listing isn\'t touched, and that it says yes to Junction41\'s is no disagreement', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   let settings = setting({ selling: OURS });
   const d = await dispatcher(t, { settings: () => settings });
@@ -192,16 +191,16 @@ test('one\'s own reads the sealed hires; the listing isn\'t touched, so Junction
     d.ahead += 2 * 3600_000;
     await d.service.putMark(one, writerOf(d, one, writes));
     await d.service.announce(one);
-    return [capsOf(d, one), guardOn(d, one)[0], saysOf(d)[0][1], othersOf(d)[0], writes.length];
+    return [capsOf(d, one), guardOn(d, one)[0], saysOf(d)[0][1], writes.length];
   };
-  assert.deepEqual(await next(OURS), ['sovguard-j41', true, false, false, 1]);
-  assert.deepEqual(await next(own), ['sovguard-own', true, false, true, 1]);
-  assert.match(announcedLines(d.service.announced())[0], /In sealed hires your own SovGuard reads what the buyer sends, in the others Junction41's/);
+  assert.deepEqual(await next(OURS), ['sovguard-j41', true, false, 1]);
+  assert.deepEqual(await next(own), ['sovguard-own', true, false, 1]);
+  assert.match(announcedLines(d.service.announced())[0], /takes sealed hires \(no server of Junction41 reads it, and your own SovGuard reads what the buyer sends\)$/, 'there is no other kind of hire that Junction41\'s could read');
   Object.assign(d.chain.get(one.iAddress).contentmultimap, textAdditions('agent.services', JSON.stringify([LISTING]), { network: 'verustest', form: 'new' }));
-  assert.deepEqual(await next(own), ['sovguard-own', null, false, false, 1], 'by hand: nobody reads the others');
-  assert.doesNotMatch(announcedLines(d.service.announced())[0], /in the others|something else/);
-  assert.deepEqual(await next(OURS), ['sovguard-j41', true, false, false, 2], 'and the next choice is written again');
-  assert.deepEqual(await next(OFF), ['sovguard-off', false, false, false, 3]);
+  assert.deepEqual(await next(own), ['sovguard-own', null, false, 1], 'by hand');
+  assert.doesNotMatch(announcedLines(d.service.announced())[0], /something else/);
+  assert.deepEqual(await next(OURS), ['sovguard-j41', true, false, 2], 'and the next choice is written again');
+  assert.deepEqual(await next(OFF), ['sovguard-off', false, false, 3]);
 });
 
 test('first the mark, then the key, and the listing says it only after the key does: a buyer goes by the key', async (t) => {

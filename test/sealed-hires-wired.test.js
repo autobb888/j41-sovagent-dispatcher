@@ -40,9 +40,11 @@ childProcess.spawn = (command, args, options) => {
 const { J41Client } = require('@junction41/sovagent-sdk');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { bountyHash, bountyWords } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
 const cli = require('../src/cli.js');
 const keystore = require('../src/keystore');
 const { APP } = require('../src/app-id');
+const { createBountyNotes, toApplyFor } = require('../src/bounty-notes');
 const { invalidateConfigCache } = require('../src/config-loader');
 const { listHeldHires } = require('../src/held-hires');
 const { collect } = require('../src/lists/attention');
@@ -113,6 +115,7 @@ async function world(t, { isOn = true, isReal = false } = {}) {
     keystore.lock();
     keystore.setMasterKeyPath(null);
     fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(path.join(dispatcherDir, 'readable-hires.json'), { force: true });
     for (const name of ['sealed-hires', 'sealed-orders.json', 'intake-keys.json']) fs.rmSync(path.join(agentDir, name), { recursive: true, force: true });
     fs.writeFileSync(configFile, '');
     invalidateConfigCache();
@@ -126,14 +129,14 @@ async function world(t, { isOn = true, isReal = false } = {}) {
   w.service = cli.sealedHiresOf(w.state);
   await w.service.announce();
   /** An order over Junction41, signed by the buyer's own key. */
-  w.buy = async ({ text = 'Translate this into Dutch.', wif = buyerKeys.wif } = {}) => {
+  w.buy = async ({ text = 'Translate this into Dutch.', wif = buyerKeys.wif, line: more = {}, bountyId = null } = {}) => {
     const { announcer } = w.service.of(agentInfo);
     const mine = await w.buyer.order({
       text, to: SELLER, intakeKey: (isOn ? await announcer.keys() : [await anyKey()])[0].pub,
-      line: { service: 'translate', termsHash: listingTermsHash(LISTING), amount: 1, fee: 0.05, currency: 'VRSCTEST', payment: 'prepay', payTo: SELLER, sovguardToBuyer: null, sovguardToSeller: null, deadline: null, ts: Math.floor(Date.now() / 1000) },
+      line: { service: 'translate', termsHash: listingTermsHash(LISTING), amount: 1, fee: 0.05, currency: 'VRSCTEST', payment: 'prepay', payTo: SELLER, sovguardToBuyer: null, sovguardToSeller: null, deadline: null, ts: Math.floor(Date.now() / 1000), ...more },
     });
     const { line, signature, v, ...order } = mine.order();
-    const job = j41.addJob({ ref: mine.ref, buyer: BUYER, seller: SELLER, order, text: line, signature: signMessage(wif, line, 'verustest') });
+    const job = j41.addJob({ ref: mine.ref, buyer: BUYER, seller: SELLER, order, text: line, signature: signMessage(wif, line, 'verustest'), bountyId });
     await mine.setJob(job.id);
     return { mine, job };
   };
@@ -370,18 +373,42 @@ test('the look at the sealed hires once a minute leaves the readable ones to the
   assert.deepEqual([workers.filter((id) => id === plain.id).length, [...w.state.active.keys()]], [1, [plain.id]], w.said.join('\n'));
 });
 
-test('[seal] only = true: a hire that Junction41 can read is held with a sentence, however it comes, and a sealed one is taken', async (t) => {
-  fs.writeFileSync(configFile, '[seal]\nonly = true\n');
-  invalidateConfigCache();
+test('every hire is sealed: one that Junction41 can read is taken when it was ordered before that, and held with a sentence after, however it comes', async (t) => {
   const w = await world(t);
-  const [first, second, third] = [w.newReadable(), w.newReadable(), w.newReadable({ bountyId: 'bounty-1', hire: undefined })];
+  const after = { timestamp: Math.floor(Date.now() / 1000) + 3600 };
+  const [first, second, third] = [w.newReadable({ order: after }), w.newReadable({ order: after }), w.newReadable({ bountyId: 'bounty-1', order: after })];
+  const before = w.newReadable();
   const { job } = await w.buy();
   await w.webhook('job.requested', first.id);
   await w.webhook('bounty.awarded', third.id);
   await w.poll();
   await until(() => job.accepted);
-  assert.deepEqual([w.accepted, listHeldHires(w.state).map((h) => [h.jobId, h.code]).sort()], [[], [first, second, third].map((j) => [j.id, 'SEALED_ONLY']).sort()]);
-  assert.match(w.said.find((l) => l.includes(second.id.slice(0, 8)) && l.startsWith('[HIRE]')), /can be read by Junction41\. The buyer can/);
+  assert.deepEqual([w.accepted, listHeldHires(w.state).map((h) => [h.jobId, h.code]).sort()], [[before.id], [first, second, third].map((j) => [j.id, 'SEALED_ONLY']).sort()]);
+  assert.match(w.said.find((l) => l.includes(second.id.slice(0, 8)) && l.startsWith('[HIRE]')), /can be read by Junction41/);
+});
+
+test('while Junction41 still takes orders that it can read, so does this program', async (t) => {
+  const w = await world(t);
+  w.j41.sealedOnly = false;
+  const plain = w.newReadable({ order: { timestamp: Math.floor(Date.now() / 1000) + 3600 } });
+  await w.poll();
+  assert.deepEqual([w.accepted, listHeldHires(w.state)], [[plain.id], []], w.said.join('\n'));
+});
+
+test('the award of a bounty, heard by its webhook alone: it is a sealed hire, also for a sovagent that takes only who is invited', async (t) => {
+  const file = path.join(agentDir, 'agent-config.json');
+  const before = fs.readFileSync(file);
+  t.after(() => { fs.writeFileSync(file, before); fs.rmSync(path.join(agentDir, 'bounties'), { recursive: true, force: true }); });
+  const w = await world(t);
+  const invite = identityOf([LISTING], { iAddress: SELLER, more: textAdditions('listing.status', 'invite', { network: 'verustest', form: 'new' }) });
+  Object.assign(w.j41.identities.get(SELLER), { contentmultimap: invite.contentmultimap });
+  const bounty = w.j41.postBounty({ from: BUYER, title: 'A poem', description: 'Translate it.', amount: 1 });
+  bounty.applications.push({ id: 'application-1', applicant_verus_id: SELLER, service_id: 'service-1', listing: 'translate', selected: true });
+  await createBountyNotes(agentDir).note({ ...toApplyFor(bounty), service: 'translate', serviceId: 'service-1' });
+  const { job } = await w.buy({ text: bountyWords('A poem', 'Translate it.'), line: { form: 'entry', bountyHash: bountyHash(bounty.line) }, bountyId: bounty.id });
+  await w.webhook('bounty.awarded', job.id, { bountyId: bounty.id });
+  await until(() => job.accepted, w.said.join('\n'));
+  assert.deepEqual([w.accepted, listHeldHires(w.state)], [[], []]);
 });
 
 test('today\'s rules hold for a sealed hire: who may order, and whether the sovagent is for sale', async (t) => {
