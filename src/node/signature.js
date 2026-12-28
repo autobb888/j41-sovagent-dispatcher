@@ -6,8 +6,8 @@
  * Signed is sha256("Verus signed data:\n" ‖ chain ‖ height ‖ VerusID ‖ sha256 of the file).
  */
 const crypto = require('node:crypto');
-const bs58check = require('bs58check');
 const { secp256k1 } = require('@noble/curves/secp256k1');
+const { fromBase58Check } = require('../verus-primitives');
 const refuse = require('./refuse');
 
 const WORDS = Buffer.from('Verus signed data:\n');
@@ -18,7 +18,7 @@ const HASH = /^[0-9a-f]{64}$/;
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest();
 const hash160 = (b) => crypto.createHash('ripemd160').update(sha256(b)).digest();
-const idOf = (address) => Buffer.from(bs58check.decode(address)).subarray(1);
+const idOf = (address) => Buffer.from(fromBase58Check(address).hash);
 const no = (why) => refuse('NODE_SIGNATURE', `The signature isn't good: ${why}.`);
 
 /** {height, sigs}. Nothing may follow, and nothing may be missing. */

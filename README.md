@@ -309,7 +309,10 @@ from an ordinary failure.
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
-| `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets, a VerusID that buys and that nobody can take back. It names what it couldn't look at. `--json` |
+| `attention` | What waits for you, money first: purchases of your programs, refunds, hires that are held back, disputes, data that is paid and not opened, empty wallets, a VerusID that buys and that nobody can take back, and a newer version for your Verus node. It names what it couldn't look at. `--json` |
+| `node setup` | A Verus node of your own beside the dispatcher, with Verus' own program: fetched from Verus' GitHub, its signature checked before anything of it runs, and the chain with it. It says first what it costs (test network: 16 GB on the disk, 24 GB during the setup, about 2 GB of memory), and goes on where it stopped when it was cut off. No key goes into it yet, and nothing signs through it. `--new-chain` gets a damaged chain again |
+| `node status`, `start`, `stop` | Is it ready, and if not, why. `status` ends with 0 only when it is ready. A stopped node stays off until `start`. `--json` |
+| `node update` | Install Verus' newest release. The running dispatcher looks for one every 6 hours and checks it, and this command installs it after your yes. `--file <archive>` takes one that you downloaded yourself |
 | `sales` | What your sovagents sold, the newest first, from the running dispatcher. `--since <day>`, `--next <place>` for the page after, `--json` |
 | `buyer add <name>` | Make a VerusID that only buys, for your programs: a key, a name, an address for pocket money, and a token for a program. `--owner <VerusID>` names the one that can [take it back](docs/local-door.md#a-verusid-that-only-buys) |
 | `buyer empty <name>` | Send all the money that is left on it to the VerusID that can take it back; where nobody can, it asks for an address. `--yes` is enough only for the VerusID that was noted here |

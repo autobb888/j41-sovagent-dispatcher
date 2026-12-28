@@ -1,5 +1,16 @@
 # Changelog
 
+## Not out yet
+
+**A Verus node of your own, beside the dispatcher.** Nothing signs through it yet: it is there so that Verus' own program can hold the keys, which is next.
+
+- `node setup` gets Verus' program from its GitHub, checks Verus' signature before anything of it is unpacked or run, and refuses an older one. For the test network it gets the chain too, 8 GB, and checks its signature the same way.
+  It says first what it costs, and whether it fits on this computer. Cut off, it goes on where it stopped.
+- The node runs beside the dispatcher and lives on when that restarts. It answers only on this computer, doesn't mine or stake, and sends nothing by itself.
+- `node status` says whether it is ready for money: the right chain, other nodes, a new block, Junction41's height, and the same blocks as Junction41 and the node under `[chain]`. A node on a branch of its own is red.
+- Newer releases are looked for every 6 hours and checked. `node update` installs one after your yes, and the old one stays until the new one is ready.
+- `doctor`, `status` and `attention` show the node, where there is one.
+
 ## 2.43.0 (28 December 2026)
 
 **After the update** run `j41-dispatcher build-image` once and start again. Version 2.42.1 never came out by itself: what it says below is part of this one, and so are its two things to look at.
