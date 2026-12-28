@@ -354,6 +354,53 @@ test('more money: the words are here a moment before the request itself, and it 
   assert.ok(looks >= 5 && looks <= 20, `${looks} looks in ten minutes`);
 });
 
+const REASON = (id, amount) => ({ id, kind: 'extension_reason', text: 'Go on.', about: { amount, currency: 'VRSCTEST', tokens: null } });
+/** Counts how often the requests of a hire are asked for. */
+const countLooks = (s) => {
+  const seen = { looks: 0 };
+  const get = s.program.client.getExtensions.bind(s.program.client);
+  s.program.client.getExtensions = (...a) => { seen.looks += 1; return get(...a); };
+  return seen;
+};
+
+test('more money: a buyer who writes words for it every minute, and never asks, costs hardly more looks than one who does so once', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  const seen = countLooks(s);
+  for (let minute = 0; minute < 30; minute += 1) {
+    await h.buyer.say(REASON(`w${minute}`, '5'));
+    for (let i = 0; i < 6; i += 1) { await s.program.poll(); s.pass(10_000); }
+  }
+  assert.ok(seen.looks >= 30 && seen.looks <= 70, `${seen.looks} looks in half an hour: two for each message, and a few`);
+});
+
+test('more money: with a clock that was set back, words without a request are looked for as rarely as before', async (t) => {
+  const s = await createSellerScene(t);
+  const h = await s.hired();
+  await h.buyer.say(REASON('r', '5'));
+  await s.program.poll();
+  s.pass(-3_600_000);
+  await h.buyer.say({ id: 'w', kind: 'chat', text: 'Are you there?' });
+  await s.program.poll();
+  const seen = countLooks(s);
+  for (let i = 0; i < 60; i += 1) { s.pass(10_000); await s.program.poll(); } // ten minutes
+  assert.ok(seen.looks <= 4, `${seen.looks} looks in ten minutes`);
+});
+
+test('more money: a hire that waits after a failure isn\'t looked at sooner because of words without a request', async (t) => {
+  const s = await createSellerScene(t, { isRealTime: true });
+  const h = await s.hired();
+  s.worker.refuse = true;
+  await h.buyer.say(REASON('r', '5'));
+  await h.buyer.say({ id: 'w', kind: 'chat', text: 'Are you there?' });
+  await s.program.poll();
+  const { code, until } = stateOf(s, h.job);
+  assert.equal(code, 'HIRE_NOT_HANDLED');
+  const seen = countLooks(s);
+  await new Promise((go) => { setTimeout(go, 2600); });
+  assert.deepEqual([seen.looks, stateOf(s, h.job).until], [0, until], 'the wait is as long as it was');
+});
+
 test('more money, when the buyer hadn\'t seen the last question: a person decides; and with no room it waits', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();

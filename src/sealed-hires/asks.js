@@ -102,7 +102,7 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
     /**
      * Answers what can be answered by itself. Gives `waits`: [{ code, rowId, amount, currency }] for a person, `isLater`: some of it is
      * tried again, and `news`: what the worker has to hear of ({ key, step }). `told(news)` after it has.
-     * `wordsSince`: when the newest words came that have no request yet. They come first, and a look right after them can be too early.
+     * `unasked`: when the words came that have no request yet. They come first, and a look right after them can be too early.
      * What Junction41 calls paid is news once `look(part)` has seen its payment. `unseen`: what it said of those where it hasn't.
      */
     async settle(hire, look = async () => ({ ok: true })) {
@@ -150,8 +150,8 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
         if (row.status === 'paid') { if (await isSeen(row, s.amount)) news.push({ key: `more-${row.id}`, own: id, paidRow: row.id, step: { what: 'more', ...about } }); } else if (row.status === 'approved' && !s.isAgreed) news.push({ key: `agreed-${row.id}`, own: id, isAgreed: true, step: { what: 'agreed', ...about } });
         else if (NEVER.has(row.status)) news.push({ key: `nomore-${row.id}`, own: id, paidRow: row.id, isRefused: true, step: { what: 'no_more', ...about } });
       }
-      const wordsSince = Math.max(0, ...asksOf(hire).filter((a) => !a.isSettled && !a.rowId && !named.has(a.commit)).map((a) => a.at));
-      return { waits, isLater, news, unseen, wordsSince };
+      const unasked = asksOf(hire).filter((a) => !a.isSettled && !a.rowId && !named.has(a.commit)).map((a) => a.at);
+      return { waits, isLater, news, unseen, unasked };
     },
     /** The newest rework of this hire that costs something, as its payment is looked for. `price`: what this side offered it for. */
     async rework(hire, o) {

@@ -29,8 +29,12 @@ const { endWork } = require('./worker-end');
 const FIRST_WAIT_MS = 60_000;
 const LONGEST_WAIT_MS = 30 * 60_000;
 const ASK_AGAIN_MS = 5 * 60_000;
-/** The buyer's words for a request came, and the request itself isn't there yet: the first look for it after them. Each next one waits as long as they have been here. */
+/**
+ * The buyer's words for a request came, and the request itself isn't there yet: how long until the next look for it. The first is after two seconds, and each next
+ * one waits as long as the words have been here. The oldest of the last five minutes counts, so that many words make no more looks. A clock that was set back makes none.
+ */
 const ASK_SOON_MS = 2000;
+const waitForAsk = (ages) => { const young = ages.filter((ms) => ms >= 0 && ms < ASK_AGAIN_MS); return young.length ? Math.max(ASK_SOON_MS, ...young) : ASK_AGAIN_MS; };
 const PAY_AGAIN_MS = 30_000;
 const DAY_MS = 24 * 3600 * 1000;
 /** So many workers may end without the work of a round. What stopped three of them stops the next one too. */
@@ -341,16 +345,16 @@ function createSeller({
   /** Requests for more money, on both sides. */
   async function settleAsks(s, hire, job, isAsked) {
     if (!isAsked && !asks.isOpen(hire)) { s.asks = []; s.unseen = []; s.askAt = 0; return; }
-    const { waits, isLater, news, unseen, wordsSince } = await asks.settle(hire, (part) => checkPayment(job, { buyer: hire.facts().from, part }));
+    const { waits, isLater, news, unseen, unasked } = await asks.settle(hire, (part) => checkPayment(job, { buyer: hire.facts().from, part }));
     for (const item of news) { await tellWorker(hire, job, item.key, item.step); await asks.told(hire, item); }
     s.asks = waits;
     s.unseen = unseen;
     if (unseen.length) s.payAt = now() + PAY_AGAIN_MS;
     // That a request was refused changes nothing in the list of jobs, so without webhooks only asking shows it.
-    const soon = wordsSince ? Math.min(ASK_AGAIN_MS, Math.max(ASK_SOON_MS, now() - wordsSince)) : ASK_AGAIN_MS;
+    const soon = waitForAsk(unasked.map((at) => now() - at));
     s.askAt = isLater ? now() : asks.isOpen(hire) || waits.length ? now() + soon : 0;
     clearTimeout(s.askTimer);
-    if (soon < ASK_AGAIN_MS) s.askTimer = setTimeout(() => kick(s), soon).unref(); // the next poll may be a minute away, and the buyer's command waits
+    if (soon < ASK_AGAIN_MS) s.askTimer = setTimeout(() => kick(s, false), soon + 5).unref(); // the next poll may be a minute away, and the buyer's command waits
     for (const { code, what, amount, currency, rowId } of waits) {
       if (s.toldAsks.has(`${rowId} ${code}`)) continue;
       s.toldAsks.add(`${rowId} ${code}`);
@@ -460,8 +464,8 @@ function createSeller({
     })();
     return s.running;
   }
-  /** Something of this hire changed here: it is looked at once more, after what runs now. */
-  const kick = (s) => { setImmediate(() => { run(s, { isForced: true }).catch((e) => log(`[HIRE] ${s.jobId} ${codeOf(e)}`)); }); };
+  /** Something of this hire changed here: it is looked at once more, after what runs now. Not `isForced`: only if a look is due, and it doesn't wait after a failure. */
+  const kick = (s, isForced = true) => { setImmediate(() => { run(s, { isForced }).catch((e) => log(`[HIRE] ${s.jobId} ${codeOf(e)}`)); }); };
 
   return {
     me,
