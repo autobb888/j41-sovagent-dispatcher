@@ -14,7 +14,7 @@ const { signDatahashOffline } = require('@junction41/sovagent-sdk/dist/identity/
 const { addressesOf } = require('../../src/key-names');
 const { createRig, canRun, HERE, HOUR } = require('./rig');
 const { createBetween } = require('./between');
-const { good, listingContent } = require('./scene');
+const { good, listingContent, writesOnTheirList } = require('./scene');
 const { WORK, standInModel, serviceOf, step, until } = require('./sealed-scene');
 
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
@@ -119,7 +119,7 @@ test('the limits of --yes, and the payment list that a dying program holds', { s
   const byMcp = async (m, jobId) => { const j = await jobOf(jobId); return m.tool('j41_send_multi_payment', { outputs: [{ address: j.payment_address, amount: Number(j.amount) }, { address: rig.fee.address, amount: Number(j.platform_fee_amount ?? 0.05) }] }); };
   /** It pays only what it has agreed to itself. */
   const orderedByMcp = async (text) => {
-    const id = await (async () => { const is = await mcp.tool('j41_create_job', { sellerVerusId: sam.iAddress, serviceId: service, description: text, amount: 1, currency: 'VRSCTEST' }); assert.equal(is.isError, false, JSON.stringify(is)); return is.id ?? is.jobId ?? is.job?.id; })();
+    const id = await (async () => { const orders = () => mcp.tool('j41_create_job', { sellerVerusId: sam.iAddress, serviceId: service, description: text, amount: 1, currency: 'VRSCTEST' }); let is = await orders(); if (is.isError && /on your list/.test(is.error)) { writesOnTheirList(is.error); is = await orders(); } assert.equal(is.isError, false, JSON.stringify(is)); return is.id ?? is.jobId ?? is.job?.id; })();
     await until('the seller to take it', async () => (await jobOf(id)).status === 'accepted', 120_000);
     return id;
   };
