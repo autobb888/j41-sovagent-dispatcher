@@ -20,7 +20,7 @@ function takePart(file) {
   const { signer, params, from } = is();
   Object.assign(require(path.join(SRC, 'signers')), { RELEASES: signer, TESTNET_BOOTSTRAP: signer, PARAMS: params });
   Object.assign(require(path.join(SRC, 'get')).FROM, from);
-  require(path.join(SRC, 'room')).lookHere = () => is().here;
+  require(path.join(SRC, 'room')).lookHere = (folder) => { fs.statfsSync(folder); return is().here; };
   Object.assign(require(path.join(SRC, 'service')), { pickKind: async () => is().kind, lingers: async () => is().lingers, makeLinger: async () => {} });
 }
 

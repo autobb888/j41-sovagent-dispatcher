@@ -1087,8 +1087,9 @@ asked once, by the first command that makes a key (`quickstart`, `setup`, `init`
 | Ready | in about 30 minutes, more with a slow connection. You can go on meanwhile | at once. One small file is fetched |
 | Private payments | off until they can go through the node safely | as before |
 
-Enter takes the node. `--light` on these commands answers without a question, and `--yes` takes the node. If a node doesn't fit on your computer, the
-command says so and ends, and nothing is chosen for you. The node has run on Linux with an x64 processor; on macOS and Windows it is not tried yet.
+Enter takes the node. `--light` on these commands takes our own code without a question; `setup --yes`, and a run without a terminal, take the node. If
+a node doesn't fit on your computer, the command says so and ends, and nothing is chosen for you. The node has run on Linux with an x64 processor; on
+macOS and Windows it is not tried yet.
 
 | Command | What it does |
 |---|---|

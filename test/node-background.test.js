@@ -128,11 +128,11 @@ test('stopSetup ends the one in the background, and not one that somebody called
 
   w.verus.net.asked.length = 0;
   const byHand = spawn(process.execPath, [CLI, 'node', 'setup', '--yes'], { env: w.env, stdio: 'ignore' });
+  const isOver = new Promise((r) => { byHand.on('close', r); });
   assert.equal(await w.atTheChain(), byHand.pid);
   assert.equal(setupNow(w).isRunning, true);
   await stopSetup(w);
   const [isAlive, now] = [(byHand.exitCode ?? byHand.signalCode) === null, setupNow(w)];
-  const isOver = new Promise((r) => { byHand.on('close', r); });
   byHand.kill('SIGKILL');
   await isOver;
   assert.deepEqual([isAlive, now.isRunning], [true, true]);

@@ -127,6 +127,29 @@ test('the guided setup and the owner\'s list: on a full installation they use no
   assert.deepEqual([said.full.keys.status, said.full.waits, said.full.notAsked], ['pass', ['writer'], []], JSON.stringify(said.full));
 });
 
+test('the guided setup asks the node whether signing works, where that signs, and uses no key of ours for it', (t) => {
+  const w = installation(t, 'full');
+  const { status, stdout, stderr } = w.run(['-e', `(async () => {
+    const { setupChecks, STATE_FILE } = require(${at('setup-guided.js')});
+    const dir = ${JSON.stringify(w.dir)};
+    const identity = { iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg', name: 'writer.agentplatform@', primaryAddresses: [${JSON.stringify(g.GOLDEN_ADDRESS)}] };
+    require('node:fs').writeFileSync(require('node:path').join(dir, STATE_FILE), JSON.stringify({ v: 1, steps: { identity } }));
+    const said = [];
+    for (const state of [{ isUp: true, line: 'It is ready.' }, { isUp: false, line: 'The node is stopped. j41-dispatcher node start' }]) {
+      require(${at('node', 'parts.js')}).here = () => ({ node: { state: () => state, look: async () => state } });
+      said.push((await setupChecks({ dir, procNetTcp: () => null })).find((r) => r.id === 'setup.keys'));
+    }
+    console.log(JSON.stringify(said));
+    process.exit(0);
+  })()`]);
+  assert.equal(status, 0, stderr);
+  const [up, down] = JSON.parse(stdout.trim().split('\n').pop());
+  assert.equal(up.status, 'pass', up.detail);
+  assert.match(up.detail, /; your Verus node signs$/);
+  assert.deepEqual([down.status, down.detail, down.fix], ['warn', 'your Verus node can\'t sign now: The node is stopped. j41-dispatcher node start', 'j41-dispatcher node status']);
+  assert.deepEqual(w.counted(), { fullKey: 2 });
+});
+
 test('the menu\'s door has the node', (t) => {
   const w = installation(t, 'full');
   const { status, stdout, stderr } = w.run(['-e', `(async () => {

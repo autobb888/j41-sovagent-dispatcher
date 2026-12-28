@@ -7,9 +7,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { askLine } = require('../ask');
+const files = require('../disk-files');
 const { startSetup, stopSetup } = require('../node/background');
 const { chainHave } = require('../node/get');
 const { here } = require('../node/parts');
+const refuse = require('../node/refuse');
 const roomOf = require('../node/room');
 const service = require('../node/service');
 const settings = require('../node/settings');
@@ -27,7 +29,10 @@ const DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
  */
 async function chooseHere({ door, isLight, isYes }) {
   if (!isLight && door.state().mode === 'light') return 'light';
+  const { J41_SIGNING_MODE: said } = process.env;
+  if (isLight && said && said !== 'light') throw refuse('SIGNING_ENV', `J41_SIGNING_MODE says "${said}", and that goes before --light. Take it out of the environment and call the same command again. Nothing was changed.`);
   const { root, network, node } = here();
+  files.makeFolder(DIR()); // on a new computer nothing is there whose disk could be looked at
   const look = () => roomOf.lookHere(fs.existsSync(root) ? root : DIR());
   return chooseSigning({
     door, agentsDir: path.join(DIR(), 'agents'), network, isLight, isYes, ask: process.stdin.isTTY ? askLine : null, say: (line) => console.log(line),

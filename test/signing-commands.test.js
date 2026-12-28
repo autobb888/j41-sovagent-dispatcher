@@ -12,7 +12,7 @@ process.env.NODE_ENV = 'test'; // cli.js gives its commands, and runs none
 test.after(() => fs.rmSync(process.env.HOME, { recursive: true, force: true }));
 const { program } = require('../src/cli.js');
 const { needs } = require('../src/node/room');
-const { needOf, NEEDS, waitBefore } = require('../src/signer/commands');
+const { chooseHere, needOf, NEEDS, waitBefore } = require('../src/signer/commands');
 
 const names = (at, before = '') => at.commands.flatMap((c) => [`${before}${c.name()}`, ...names(c, `${before}${c.name()} `)]);
 /** A command as the program has it, called with that. */
@@ -46,6 +46,14 @@ test('what pays or writes on the chain waits for money, what only signs waits fo
   const texts = [['hire', ['me', 'x@']], ['guest add', ['a']], ['deactivate', ['a'], { platformOnly: true }]];
   const nothing = [['wallet', []], ['wallet', ['list']], ['wallet', ['sweep', 'a'], { dryRun: true }], ['keys', ['move'], { dryRun: true }], ['offer', ['list', 'a']], ['packs', ['list', 'a']], ['pay', ['me', 'job'], { json: true }], ['node status'], ['node setup'], ['refunds', ['list']], ['toString']];
   assert.deepEqual([...of(money).map(([, need]) => need), ...of(texts).map(([, need]) => need), ...of(nothing).map(([, need]) => need)], [...money.map(() => 'money'), ...texts.map(() => 'texts'), ...nothing.map(() => null)]);
+});
+
+test('--light against the environment: refused, because light would be saved and the node would sign', async (t) => {
+  process.env.J41_SIGNING_MODE = 'full';
+  t.after(() => { delete process.env.J41_SIGNING_MODE; });
+  const { doorHere } = require('../src/signer/here');
+  await assert.rejects(chooseHere({ door: doorHere(), isLight: true }), { code: 'SIGNING_ENV' });
+  assert.equal(fs.existsSync(path.join(process.env.HOME, '.j41', 'dispatcher', 'config.toml')), false, 'nothing is saved');
 });
 
 test('where our own code signs, no command waits', () => {

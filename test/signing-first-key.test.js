@@ -65,6 +65,7 @@ test('no room, or no service that stays on, and nobody at a terminal: exit code 
   const commands = [['init', '-n', '1'], ['setup', 'agent-1', 'newbie', '--yes', ...PROFILE], ['buyer', 'add', 'agent-1']];
   const nothing = async (why) => {
     for (const command of commands) {
+      fs.rmSync(w.dir, { recursive: true, force: true }); // the very first command on a computer
       const { code, out } = await w.run(...command);
       assert.equal(code, 1, out);
       assert.match(out, why);
@@ -134,6 +135,7 @@ test('quickstart asks first of all, and setup after it doesn\'t ask again', only
   const first = await w.run('quickstart');
   assert.equal(first.code, 0, first.out);
   assert.ok(first.out.indexOf('Who signs for your sovagents') < first.out.indexOf('What are you listing?'));
+  assert.equal(w.mode(), 'light', first.out);
   assert.doesNotMatch(first.out, /is being set up/);
   const second = await w.run('setup', 'agent-1', 'newbie', '--yes', ...PROFILE);
   assert.equal(second.code, 0, second.out);
