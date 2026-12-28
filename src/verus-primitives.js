@@ -8,7 +8,13 @@ const { createRequire } = require('node:module');
 
 const ofSdk = createRequire(require.resolve('@junction41/sovagent-sdk'));
 
+const primitives = ofSdk('verus-typescript-primitives');
+
+/** The i-address of an identity of which only the name is saved, or undefined without one: Verus makes it out of the name. */
+const addressOfName = (identity, network) => (identity ? primitives.toIAddress(identity, network === 'verus' ? 'VRSC' : 'VRSCTEST') : undefined);
+
 module.exports = {
-  ...ofSdk('verus-typescript-primitives'),
+  ...primitives,
+  addressOfName,
   fromBase58Check: ofSdk('verus-typescript-primitives/dist/utils/address.js').fromBase58Check,
 };

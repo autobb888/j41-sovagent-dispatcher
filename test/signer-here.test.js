@@ -26,7 +26,8 @@ const { withoutComments } = require('./helpers/without-comments');
 const SRC = path.join(__dirname, '..', 'src');
 const at = (...file) => JSON.stringify(path.join(SRC, ...file));
 const LINE = 'The node is ready: block 1155210, 8 peers.';
-const madeUp = { state: () => ({ code: 'NODE_READY', line: LINE, isUp: true, isReady: true, isRed: false, isSetUp: true, warnings: [], comparedWith: [] }) };
+/** It says which node was asked. */
+const madeUp = { call: async () => { throw Object.assign(new Error('this one'), { code: 'NODE_THIS_ONE' }); }, state: () => ({ code: 'NODE_READY', line: LINE, isUp: true, isReady: true, isRed: false, isSetUp: true, warnings: [], comparedWith: [] }) };
 
 test('a choice that is made in this very program holds at once, and one in the environment goes before it', () => {
   const door = doorHere();
@@ -56,7 +57,7 @@ test('it is the door of this folder and of this network, with this dispatcher\'s
   editDispatcherConfig((doc) => { doc.signing = { mode: 'full' }; });
   assert.deepEqual([door.state().line, asked], [`Signing: your own Verus node. ${LINE}`, 1]);
   await door.create('helper');
-  await assert.rejects(door.key('helper').signMessage('t'), { code: 'SIGNER_NOT_YET' }, 'the handle knows the node');
+  await assert.rejects(door.key('helper').signMessage('t'), { code: 'NODE_THIS_ONE', isSignerAway: true }, 'the handle knows the node');
   await assert.rejects(door.key('writer').signMessage('t'), /j41-dispatcher signing full/);
 
   editDispatcherConfig((doc) => { doc.signing = { mode: 'light' }; doc.platform = { network: 'verus' }; });
@@ -130,7 +131,7 @@ test('the guided setup and the owner\'s list: on a full installation they use no
 test('the menu\'s door has the node', (t) => {
   const w = installation(t, 'full');
   const { status, stdout, stderr } = w.run(['-e', `(async () => {
-    require(${at('node', 'parts.js')}).here = () => ({ node: { state: () => ({ code: 'NODE_READY', line: ${JSON.stringify(LINE)}, isUp: true, isReady: true }) } });
+    require(${at('node', 'parts.js')}).here = () => ({ node: { call: async () => { throw Object.assign(new Error('this one'), { code: 'NODE_THIS_ONE' }); }, state: () => ({ code: 'NODE_READY', line: ${JSON.stringify(LINE)}, isUp: true, isReady: true }) } });
     const { default: inquirer } = await import(${JSON.stringify(require.resolve('inquirer'))});
     inquirer.prompt = async ([q]) => ({ [q.name]: q.name === 'choice' ? 'quit' : '' });
     Object.defineProperty(process.stdin, 'isTTY', { value: true });
@@ -141,7 +142,7 @@ test('the menu\'s door has the node', (t) => {
   })()`]);
   assert.equal(status, 0, stderr);
   assert.match(stdout, new RegExp(`Signing: your own Verus node\\. ${LINE}`));
-  assert.match(stdout, /^SIGNER_NOT_YET$/m, 'and its handles ask that one');
+  assert.match(stdout, /^NODE_THIS_ONE$/m, 'and its handles ask that one');
   assert.deepEqual(w.counted(), { fullKey: 1 });
 });
 

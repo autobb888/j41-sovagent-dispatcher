@@ -188,6 +188,9 @@ const TRANSIENT_PATTERNS = [
  * forever and silently — the pathology this module exists to stop.
  */
 function classifyInboxFailure(err) {
+  // Whoever signs was away (src/signer/): nothing was signed, and that says nothing about the item.
+  if (err?.isSignerAway === true) return 'transient';
+
   // Funding is checked FIRST, ahead of the TX_REJECTED branch, so that this
   // function and isFundingFailure() can never disagree. They did: an error whose
   // MESSAGE said "insufficient funds" but which also carried code TX_REJECTED

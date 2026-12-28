@@ -17,13 +17,10 @@ const identityUpdate = require('../identity-update');
 const { generateKeypair } = require('../keygen');
 const { namesToWrite } = require('../key-names');
 const saplingSign = require('../sapling-sign');
-const { toIAddress } = require('../verus-primitives');
+const { addressOfName } = require('../verus-primitives');
 const { isBlock, noLastBlock } = require('../payment-expiry');
 const { createPermits } = require('./permits');
 const { isBuyer } = require('../buying/role');
-
-/** Which identity a write goes to, when only the name is saved: Verus makes the i-address out of the name. */
-const addressOfName = (identity, network) => (identity ? toIAddress(identity, network === 'verus' ? 'VRSC' : 'VRSCTEST') : undefined);
 
 /**
  * @param {{id: string, wif: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, role?: string, newNames?: () => Promise<boolean>, guestOf?: () => object|null}} o

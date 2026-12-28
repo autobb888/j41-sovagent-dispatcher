@@ -120,7 +120,13 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
     const guestOf = () => guestIn(dir);
     if (mode === 'full') {
       const { wif, encrypted, address, pubkey, iAddress, identity, role } = docOf(file);
-      return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), guestOf }), insist) : null;
+      /** Hands the key to `put`, which gives it to the node. The mark says so first: a key that is in a node has none that denies it. */
+      const giveKey = async (put) => {
+        const { wif: key } = readingOf(file, () => readKeysFile(file));
+        writeMark(dir, { isGiven: true });
+        return put(key);
+      };
+      return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), giveKey, newNames, guestOf }), insist) : null;
     }
     const { wif, iAddress, identity, role } = readingOf(file, () => readKeysFile(file));
     return wif ? guarded(lightKey({ id, wif, network, iAddress, identity, role, newNames, guestOf }), insist) : null;

@@ -180,10 +180,11 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
   try {
     signed = await opts.key.buildIdentityUpdate({ ...buildArgs, vdxfAdditions: additions });
   } catch (buildErr) {
+    if (buildErr?.isSignerAway) throw buildErr; // nobody signed: that says nothing about the item
     try {
       await opts.key.buildIdentityUpdate({ ...buildArgs, vdxfAdditions: Object.create(null) });
-    } catch {
-      throw buildErr;
+    } catch (again) {
+      throw again?.isSignerAway ? again : buildErr; // whose fault the first one was isn't known then
     }
     const err = new Error(`tx build failed: ${buildErr && buildErr.message ? buildErr.message : buildErr}`);
     err.code = 'TALLY_TX_BUILD';
