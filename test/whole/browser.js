@@ -12,6 +12,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { clearFolder } = require('../helpers/clear-folder');
 
 const BROWSER = process.env.J41_TEST_BROWSER ?? '';
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -119,7 +120,7 @@ async function startBrowser({ port }) {
     newVisitor: async () => (await send('Target.createBrowserContext')).browserContextId,
     async close() {
       if (child.exitCode === null) { const gone = new Promise((r) => { child.once('exit', r); }); child.kill(); await gone; }
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }); // its helpers write a moment longer
+      await clearFolder(profile); // its helpers write a moment longer
     },
   };
 }
