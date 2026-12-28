@@ -23512,6 +23512,7 @@ function walletResolveAgent(state, token, what) {
     console.error(`❌ ${what}: '${token}' looks like a raw address.`);
     console.error("   `wallet send` resolves a FLEET AGENT-ID to that agent's own R-address and refuses raw");
     console.error('   addresses on purpose. Use an id from `j41-dispatcher wallet list`.');
+    console.error('   To take out what a sovagent has earned: j41-dispatcher wallet pass-on <agent-id>');
   } else {
     const known = state.agents.map(a => a.id).join(', ') || '(none)';
     console.error(`❌ ${what}: unknown agent '${token}'. Known agents: ${known}`);
@@ -24504,10 +24505,11 @@ program
 // "wallet". Same shape as `refunds [action] [job-id]` below.
 program
   .command('wallet [action] [args...]')
-  .description('Fleet wallet — actions: list (default) | show <agent-id> | sweep <agent-id>|--all | send <from-agent> <to-agent> <amount>')
+  .description('Fleet wallet — actions: list (default) | show <agent-id> | sweep <agent-id>|--all | send <from-agent> <to-agent> <amount> | pass-on <agent-id>, what it has earned, to the VerusID that can take it back')
   .option('--json', 'Raw JSON output (satoshis as integers, never floats)')
   .option('--dry-run', 'Plan and build without broadcasting — a successful build proves nothing')
-  .option('--yes', 'Skip the interactive confirmation (send: refused on mainnet)')
+  .option('--yes', 'Skip the interactive confirmation (send: refused on mainnet; pass-on: only for the VerusID that was noted here)')
+  .option('--keep <amount>', 'pass-on: how much stays for the chain\'s fees (default: what the fee tank wants, fee_sweep.floor_writes)')
   .option('--all', 'sweep: sweep every registered agent that has a sweepable balance')
   .option('--allow-drain', 'send: permit leaving the source tank below the write reserve')
   .option('--force', 'Proceed despite a pending unconfirmed tx recorded for this agent')
@@ -24516,6 +24518,16 @@ program
     ensureDirs();
     const state = buildWalletState();
     action = (action || 'list').toLowerCase();
+
+    if (action === 'pass-on') {
+      try {
+        await require('./wallet-pass-on').passOnOwn(args[0], options, { ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, coin: NATIVE_COIN, sessionOf, guestOf, keepSats: walletFloorWrites() * FEE_SATS });
+      } catch (e) {
+        console.error(`❌ ${e.message}`);
+        process.exit(1);
+      }
+      process.exit(); // a session or an open question may still hold it
+    }
 
     if (action === 'list') {
       await walletList(state, { json: options.json });
@@ -24593,7 +24605,7 @@ program
       return;
     }
 
-    console.error(`❌ Unknown wallet action '${action}'. Use: list | show | sweep | send`);
+    console.error(`❌ Unknown wallet action '${action}'. Use: list | show | sweep | send | pass-on`);
     process.exit(1);
   });
 

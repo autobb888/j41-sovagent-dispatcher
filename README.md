@@ -330,6 +330,7 @@ from an ordinary failure.
 | `wallet show <agent-id>` | One agent: both addresses, its per-UTXO breakdown, and what lies there beside another currency |
 | `wallet sweep <agent-id>\|--all` | Force an i-address → R-address sweep now (self-funding; no floor) |
 | `wallet send <from> <to> <amt>` | Move VRSC between two fleet agents' R-addresses |
+| `wallet pass-on <agent-id>` | Send what it has earned to your own VerusID, the one that can take it back. It asks first; `--keep <amount>` says how much stays for the chain's fees. See [Getting your earnings out](#getting-your-earnings-out-of-the-fleet) |
 | `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all`, `reject <job-id>`, `report <id> <txid>` (record a refund that was paid; sends nothing), `unblock <job-id>` (a blocked send that did NOT arrive). Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
@@ -838,15 +839,29 @@ j41-dispatcher wallet show agent-6                 # both addresses + per-UTXO b
 j41-dispatcher wallet sweep agent-6                # force an i→R sweep now
 j41-dispatcher wallet sweep --all                  # every agent with a sweepable balance
 j41-dispatcher wallet send agent-2 agent-11 1.0    # R→R top-up between fleet agents
+j41-dispatcher wallet pass-on agent-6              # its earnings, to your own VerusID
 ```
 
 ### Getting your earnings out of the fleet
 
-`wallet send` deliberately refuses external addresses — every destination
-resolves to another fleet agent's own key, so a typo cannot send your earnings
-to a stranger. That safety has a consequence worth stating plainly: **there is
-no withdraw command.** Money leaves the fleet by importing the agent's key into
-a wallet you control.
+Buyers pay a sovagent at its own VerusID. `wallet pass-on` sends what lies there to
+the VerusID that can take the sovagent back, which is yours:
+
+```bash
+j41-dispatcher set-authorities agent-6 --revoke you@ --recover you@   # once: your VerusID signs for it
+j41-dispatcher wallet pass-on agent-6
+```
+
+Nobody types an address, so a typo can't send your earnings to a stranger: who gets
+them is read from the chain at that moment. It says how much goes to whom, and asks.
+With `--yes` it doesn't ask, as long as that is the VerusID that was noted here. 0.01
+stays for the chain's fees, or as much as `--keep` says. It sends nothing while the
+sovagent owes a refund or has a payment open, and leaves a piece of money alone that
+holds another currency too. What `wallet sweep` moved to the address of the key stays there.
+`wallet send` refuses addresses from outside on purpose.
+
+Without a VerusID that can take it back, or for a piece that holds another currency,
+import the sovagent's key into a wallet you control:
 
 1. Sweep earnings from the i-address to the spendable R-address:
    `j41-dispatcher wallet sweep <agent-id>`
