@@ -1,7 +1,8 @@
 'use strict';
 // A release over open hires: Junction41 and the dispatchers are those of before, with a hire that is being worked on, a rented box, bought data that isn't
 // open yet and an order that isn't paid yet. Then Junction41's tables get their new form while requests come in, it starts as the new version, and the
-// dispatchers follow, each in its same home. Then back to the dispatcher of before. J41_RIG_LIVE: a built Junction41 of before. J41_RIG_OLD241: 2.41.0.
+// dispatchers follow, each in its same home. Then back to the dispatcher of before, which can't read an order in the new form, and to this one again.
+// J41_RIG_LIVE: a built Junction41 of before. J41_RIG_OLD242: the dispatcher of before.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,8 +13,8 @@ const { good, listingContent, dataset, rowsTo, dataSeller, publish, saleOf, unti
 const { WORK, standInModel, serviceOf, step, until } = require('./sealed-scene');
 
 const LIVE = process.env.J41_RIG_LIVE;
-const OLD = process.env.J41_RIG_OLD241;
-const skip = (!canRun() && 'no built Junction41 (README.md)') || (!(LIVE && OLD) && 'J41_RIG_LIVE and J41_RIG_OLD241 name nothing of before');
+const OLD = process.env.J41_RIG_OLD242;
+const skip = (!canRun() && 'no built Junction41 (README.md)') || (!(LIVE && OLD) && 'J41_RIG_LIVE and J41_RIG_OLD242 name nothing of before');
 const BOX = { name: 'A box', serviceType: 'gpu-rental', description: 'A whole box with SSH, for an hour', category: 'compute', price: 1, currency: COIN, turnaround: '1 hour', paymentTerms: 'prepay', sovguard: false };
 
 /** The company that a seller rents their boxes from. `boxes`: every one that was ever ordered. */
@@ -148,11 +149,19 @@ test('a release over open hires, and back to the dispatcher of before: nothing i
   console.log(`  ${during.length} requests meanwhile, the slowest ${Math.max(...during.map((r) => r.ms))} ms, ${wrong.length} without a good answer ${JSON.stringify(wrong.slice(0, 5))}`);
   assert.deepEqual(wrong, []);
   await step('the dispatchers of before go on with it', () => ask(work, 'second question'));
-  await step('Junction41 starts as the new version', async () => { await rig.j41.stop(); await rig.j41.start(); });
+  const atStop = {};
+  await step('Junction41 starts as the new version', async () => {
+    atStop.from = requests.seen.length;
+    await rig.j41.stop();
+    await new Promise((r) => { setTimeout(r, 200); });
+    atStop.to = requests.seen.length;
+    await rig.j41.start();
+  });
   await step('the dispatchers of before go on with that one too', () => ask(work, 'third question'));
   await requests.stop();
   console.log(`  answers since: ${JSON.stringify(requests.seen.reduce((n, r) => ({ ...n, [r.status]: (n[r.status] ?? 0) + 1 }), {}))}`);
-  assert.deepEqual(requests.seen.filter((r) => typeof r.status === 'number' && r.status >= 500), []);
+  const isClosing = (r, i) => r.status === 503 && i >= atStop.from && i < atStop.to; // a server that ends says so on a line that is still open
+  assert.deepEqual(requests.seen.filter((r, i) => typeof r.status === 'number' && r.status >= 500 && !isClosing(r, i)), []);
 
   await step('each dispatcher is stopped, and starts as this version in the same home', async () => { for (const c of all) await move(c, HERE); ben.code = HERE; });
   await step('the hire goes on', () => ask(work, 'fourth question'));
@@ -184,14 +193,17 @@ test('a release over open hires, and back to the dispatcher of before: nothing i
 
   const open = await step('a new hire with this version', () => toWork('A short poem about rain'));
   await step('back to the dispatcher of before, in the middle of it', async () => { for (const c of all) await move(c, OLD); ben.code = OLD; });
-  await step('it goes on', () => ask(open, 'a question after the way back'));
-  await step('and ends well', () => finish(open));
-  assert.equal(asked('A short poem about rain'), 1);
+  await step('it can\'t read what the buyer signed in the new form, says so, and leaves the hire alone', () => until('its word for it', () => new RegExp(`job ${open.slice(0, 8)} for sam is paid, and nothing is started for it: what the buyer signed for it isn't the text of a hire`).test(sam.said()), 120_000));
+  await step('a new hire goes on as before', async () => { const next = await toWork('A song about hail'); await ask(next, 'a question beside it'); await finish(next); });
   assert.deepEqual(company.boxes.map((b) => b.isGone), [false]);
   await step('data can be bought as before', async () => {
     const is = await paid('hire', 'ben', dora.identity, '--dataset', 'pears', '--where', 'n:lte:3', '--pay');
     assert.equal((await saleOf(rig, is.jobId)).stage, 'released');
   });
+  await step('this version again', async () => { for (const c of all) await move(c, HERE); ben.code = HERE; });
+  await step('the hire that waited goes on', () => ask(open, 'a question after the way back'));
+  await step('and ends well', () => finish(open));
+  assert.equal(asked('A short poem about rain'), 1, 'the order is worked on once');
   await step('the box is given back when its time is over', async () => {
     await rig.passTime(65 * 60_000);
     await until('the box to be given back', () => company.boxes.every((b) => b.isGone), 180_000);

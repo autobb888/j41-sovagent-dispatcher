@@ -82,7 +82,7 @@ test('an AI buys work and data through its person\'s dispatcher', { skip, timeou
     assert.deepEqual(entries.map((e) => [e.listingId, e.name, e.sellerName, e.warning, e.purchase.available, e.purchase.total]), [[letters, 'Letters', sue.identity, null, true, '1.05000000']]);
     const price = has(await ai.tool('gateway_price', { kind: 'agent', seller: sue.iAddress, listingId: letters, maxTotal: '2' }), { price: '1.00000000', fee: '0.05000000', total: '1.05000000', readers: [NOBODY], warning: null, needsYes: true });
     assert.equal('warningUnknown' in price, false, 'Junction41 said of the seller that there is none');
-    assert.match(price.terms.lines.join(' '), /You can complain up to 1 hour after a delivery\./);
+    assert.match(price.terms.lines.join(' '), /You can complain up to 24 hours after a delivery\./);
   });
 
   const first = await step('above the limit: it waits, the person sees it in their terminal and says yes, and the work comes', async () => {

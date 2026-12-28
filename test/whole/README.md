@@ -31,7 +31,7 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `ordinary-more.test.js` | The limits of `--yes`, a program that dies while it pays, a message that SovGuard holds back, nobody pays or too late, a record that somebody else signed, ten starts, another address |
 | `sealed-money.test.js` | A sealed hire of an uneven price that is extended, disputed and paid back to the satoshi, and the dispute after it |
 | `boxed.test.js` | A hire that Junction41 can read, with its worker in a real job container (`J41_RIG_IMAGE`), which reaches Junction41 by https and by another address |
-| `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, and back to the dispatcher before |
+| `update.test.js` | The release over a hire, a rental and an unpaid order: the tables while requests come in, then the programs, back to the dispatcher before, and to this one again |
 | `server-back.test.js` | Junction41 goes back to the version before over open hires of the new forms, and forward again, with the same dispatchers: what goes on, what waits, and that nothing is paid twice |
 | `pack.test.js` | Packs on a seller's website, in a real browser: sold, used, ended halfway and paid back; a wrong amount, one that came three times, another one beside it, a dispatcher that is killed, an order that nobody pays. Then every payment between two people |
 | `bounty.test.js` | A bounty on Junction41's website, in a real browser, with a phone and a wallet: three apply, one with 2.42.0, one closes, two are hired in one go, one of them is killed before the payment. Then one between two dispatchers, awarded in the menu, and a card of wanted data up to the opened rows. Then every payment between two people |
@@ -68,7 +68,7 @@ The sealed runs need sealed hires to be on (`src/sealed-hires/announce.js`), and
 |---|---|
 | `J41_TEST_BROWSER` | The program of a Chromium (`browser.js`). It opens no window and reaches nothing but the rig. `LD_LIBRARY_PATH`, if it needs libraries of its own |
 | `J41_RIG_WEBSITE` | A checkout of Junction41's website, with its packages. For packs, the seller's page is its page for that then; without it, a small one with the same rules. `bounty.test.js` is skipped without it |
-| `J41_RIG_OLD242` | For `bounty.test.js` and `sealed-forms.test.js`: the folder of dispatcher 2.42.0 with its packages |
+| `J41_RIG_OLD242` | For `bounty.test.js`, `sealed-forms.test.js` and `update.test.js`: the folder of dispatcher 2.42.0 with its packages |
 | `J41_SHOTS` | A folder for pictures of what a buyer sees |
 
 With `createRig({ hasNames: true })` the parts of a run have https addresses, `https://amy.rig.test` for the dispatcher of amy: `names.js` leads there, with a certificate
