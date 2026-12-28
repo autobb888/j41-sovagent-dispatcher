@@ -156,6 +156,7 @@ async function nodeWallet(t, { identities = () => [], coins = () => [], height =
         (e) => r.writeHead(500).end(JSON.stringify({ result: null, error: { code: e.rpcCode ?? -1, message: e.message } })));
     });
   });
+  server.keepAliveTimeout = 600_000; // else the next question of a busy machine meets a connection that is just being closed
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   w.url = `http://127.0.0.1:${server.address().port}`;

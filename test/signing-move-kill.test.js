@@ -110,7 +110,7 @@ test('signing full, killed right before each step', only, async (t) => {
     prepare: (w) => w.lay.light(),
     check(is) {
       is.who.forEach((who, i) => {
-        assert.notEqual([is.mode, who].join(' '), 'light null', 'before the setting says so, our own code signs on');
+        assert.notDeepEqual([is.mode, who], ['light', null], 'before the setting says so, our own code signs on');
         if (who === 'light') assert.ok(is.hasLight, 'our own code signs, and is gone');
         if (who === 'full') assert.ok(is.wallet.wifs.length === 2 && is.wallet.from === 1000, `the node signs for ${i} and can't`);
       });
