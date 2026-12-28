@@ -89,13 +89,14 @@ test('a copied folder gets a login, a port and a name of its own', only, async (
   const e = { ...d, root: copy, node: undefined };
   const node = createNode(e);
   assert.equal(node.state().code, 'NODE_MOVED');
-  t.after(() => node.stop());
-  assert.equal((await setUp(e)).code, 'NODE_READY');
-  const [a, b] = [s.readLogin(root, 'verustest'), s.readLogin(copy, 'verustest')];
-  assert.notEqual(a.password, b.password);
-  assert.notEqual(a.port, b.port);
-  assert.ok(b.port >= 21000 && b.port < 30000, String(b.port));
-  assert.equal((await d.node.look()).isReady, true, 'the first one runs on');
+  try {
+    assert.equal((await setUp(e)).code, 'NODE_READY');
+    const [a, b] = [s.readLogin(root, 'verustest'), s.readLogin(copy, 'verustest')];
+    assert.notEqual(a.password, b.password);
+    assert.notEqual(a.port, b.port);
+    assert.ok(b.port >= 21000 && b.port < 30000, String(b.port));
+    assert.equal((await d.node.look()).isReady, true, 'the first one runs on');
+  } finally { await node.stop(); } // before the folder goes: afterwards nobody could tell its keeper
 });
 
 test('the chain anew: the wallet stays', only, async (t) => {
