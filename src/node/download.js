@@ -57,7 +57,7 @@ async function fetchPiece({ url, about, file, from, to, signal }) {
     let at = from;
     for await (const d of res.body) {
       if (at + d.length > to + 1) throw new Error('longer than its piece');
-      await file.write(d, 0, d.length, at);
+      for (let from = 0; from < d.length;) from += (await file.write(d, from, d.length - from, at + from)).bytesWritten; // a full disk takes a part first
       at += d.length;
       timer.refresh();
     }

@@ -23,11 +23,22 @@ test('a large file comes in pieces and is whole', async (t) => {
   const { s, to, dir } = await place(t);
   const seen = [];
   await fetchLarge({ url: `${s.url}/big`, to, onProgress: (p) => seen.push(p), ...SMALL });
-  assert.deepEqual(fs.readFileSync(to), bytes);
+  assert.ok(fs.readFileSync(to).equals(bytes));
   assert.deepEqual(fs.readdirSync(dir), ['big'], 'nothing is left beside it');
   assert.equal(ranges(s).length, 10);
   assert.deepEqual(seen.at(-1), { done: 100_000, total: 100_000 });
   assert.equal(await sha256Of(to), crypto.createHash('sha256').update(bytes).digest('hex'));
+});
+
+test('a disk that takes only a part of what it is given: the rest is written too', async (t) => {
+  const { s, to } = await place(t);
+  const handle = await fs.promises.open(__filename, 'r');
+  const its = Object.getPrototypeOf(handle);
+  await handle.close();
+  const { write } = its;
+  t.mock.method(its, 'write', function part(d, from, length, at) { return write.call(this, d, from, Math.min(length, 700), at); });
+  await fetchLarge({ url: `${s.url}/big`, to, ...SMALL });
+  assert.ok(fs.readFileSync(to).equals(bytes));
 });
 
 test('cut off in the middle, it goes on where it stopped', async (t) => {
@@ -38,7 +49,7 @@ test('cut off in the middle, it goes on where it stopped', async (t) => {
   const before = ranges(s).length;
   const seen = [];
   await fetchLarge({ url: `${s.url}/big`, to, onProgress: ({ done }) => seen.push(done), ...SMALL });
-  assert.deepEqual(fs.readFileSync(to), bytes);
+  assert.ok(fs.readFileSync(to).equals(bytes));
   assert.ok(seen[0] >= 50_000, 'what was there counts from the start');
   assert.ok(ranges(s).length - before <= 5, `asked ${ranges(s).length - before} pieces again`);
 });
@@ -46,7 +57,7 @@ test('cut off in the middle, it goes on where it stopped', async (t) => {
 test('a connection that breaks is tried again; one that always breaks ends it, and says that nothing is lost', async (t) => {
   const { s, to } = await place(t, { breaks: 4 });
   await fetchLarge({ url: `${s.url}/big`, to, ...SMALL });
-  assert.deepEqual(fs.readFileSync(to), bytes);
+  assert.ok(fs.readFileSync(to).equals(bytes));
   fs.rmSync(to);
   s.files['/big'].breaks = 1e9;
   await assert.rejects(fetchLarge({ url: `${s.url}/big`, to, ...SMALL }), { code: 'NODE_DOWNLOAD', message: /goes on where it stopped/ });
@@ -59,7 +70,7 @@ test('another file at the same place since: what was fetched before isn\'t mixed
   const other = crypto.randomBytes(100_000);
   s.files['/big'] = { bytes: other, etag: '"2"' };
   await fetchLarge({ url: `${s.url}/big`, to, ...SMALL });
-  assert.deepEqual(fs.readFileSync(to), other);
+  assert.ok(fs.readFileSync(to).equals(other));
 });
 
 test('it is replaced while it comes: that ends it, with nothing kept', async (t) => {
