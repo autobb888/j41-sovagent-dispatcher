@@ -461,7 +461,7 @@ test('guest end says that the node keeps its key, where a Verus node signs', asy
     const out = said.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
     said.mock.restore();
     assert.match(out, /You don't run tester\.agentplatform@ any more/);
-    assert.equal(out.includes('Its key stays in your Verus node, because a node can\'t forget one. It opens nothing any more once'), mode === 'full', out);
+    assert.equal(out.includes('Its key stays in the wallet of your Verus node until that is made anew, because a node can\'t forget one. It opens nothing any more once'), mode === 'full', out);
   }
 });
 

@@ -668,14 +668,21 @@ async function runDoctor(opts = {}) {
       `@junction41/dispatcher ${deps.packageVersion}`));
   }
 
-  // signing: which way runs, in the door's own words (src/signer). Information, never a fault.
-  if (opts.signing) checks.push(mkCheck('signing', 'Keys', 'pass', opts.signing.line));
+  // signing: which way runs, in the door's own words (src/signer), and whether it can
+  const { signing } = opts;
+  const isNodeSigning = signing?.mode === 'full';
+  if (signing) {
+    const status = signing.isFault ? 'fail' : isNodeSigning && !opts.verusNode?.isReady ? 'warn' : 'pass';
+    checks.push(mkCheck('signing', 'Keys', status, signing.line, status === 'pass' ? null : isNodeSigning ? 'j41-dispatcher node status' : 'j41-dispatcher signing'));
+  }
 
-  // the Verus node of this dispatcher, where one was set up (src/node/)
+  // the Verus node of this dispatcher, where one was set up (src/node/). Where it signs, the line above has said how it is
   if (opts.verusNode) {
     const n = opts.verusNode;
-    const unchecked = n.isPortChecked ? [] : ['On this system it can\'t be checked whose program answers at its port.'];
-    checks.push(mkCheck('verus-node', 'Verus node', n.isRed ? 'fail' : n.isReady && !n.notes.length ? 'pass' : 'warn', [n.line, ...n.notes, ...unchecked].join(' '), n.isRed || !n.isReady || n.notes.length ? 'j41-dispatcher node status' : null));
+    const more = [...n.notes, ...(n.isPortChecked ? [] : ['On this system it can\'t be checked whose program answers at its port.'])];
+    const status = n.isRed && !isNodeSigning ? 'fail' : (n.isReady || isNodeSigning) && !n.notes.length ? 'pass' : 'warn';
+    const detail = [...(isNodeSigning ? [] : [n.line]), ...more].join(' ');
+    if (detail) checks.push(mkCheck('verus-node', 'Verus node', status, detail, status === 'pass' ? null : 'j41-dispatcher node status'));
   }
 
   // docker
@@ -903,7 +910,12 @@ async function runDoctor(opts = {}) {
     checks.push(mkCheck('identity', 'Identities', 'pass', formatIdentitySummary(identities)));
   }
 
-  checks.push(backupCheck(identities, agentsDir, deps.fs));
+  const backup = backupCheck(identities, agentsDir, deps.fs);
+  if (isNodeSigning) {
+    if (backup.status === 'skip') Object.assign(backup, { status: 'pass', detail: '' });
+    backup.detail = [backup.detail, 'The node\'s folder needs no backup: keys.json has the keys.'].filter(Boolean).join(' ');
+  }
+  checks.push(backup);
 
   // fee-tank
   const tanks = identities.map((r) => r.feeTank).filter(Boolean);
@@ -1102,6 +1114,7 @@ async function runDoctor(opts = {}) {
     generatedAt,
     version: String(deps.packageVersion),
     os: osInfo,
+    ...(signing && { signing: { mode: signing.mode, isChosen: signing.isChosen, hasLight: signing.hasLight, code: signing.code } }),
     checks,
     identities,
     nextCommand,

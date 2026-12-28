@@ -132,7 +132,7 @@ function registerGuestCommands(program, d) {
       const { isInactive } = await endGuest(g, await d.parts());
       say(`✅ You don't run ${g.note?.name ?? g.id} any more. ${owner} was told. Leave your dispatcher running until the hires that are there are over.`);
       if (isInactive === false) say('   Its VerusID doesn\'t say yet that it takes no hires. Junction41 takes none for it all the same.');
-      if (d.door.state().mode === 'full') say(`   Its key stays in your Verus node, because a node can't forget one. It opens nothing any more once ${owner} has taken the name back with a key of their own.`);
+      if (d.door.state().mode === 'full') say(`   Its key stays in the wallet of your Verus node until that is made anew, because a node can't forget one. It opens nothing any more once ${owner} has taken the name back with a key of their own.`);
       say(`   Has money landed at its address? j41-dispatcher guest list`);
     }));
 

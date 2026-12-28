@@ -1587,7 +1587,8 @@ async function doctorLiveInputs() {
     } catch { return []; }
   });
   const modelEnds = require('./model-check.js').modelEndsOf(listRegisteredAgents(), loadAgentConfig, cfg);
-  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), verusNode: await require('./node/parts').nodeNow(), setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
+  const verusNode = await require('./node/parts').nodeNow(); // before the door is asked, which knows only what was seen
+  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), verusNode, setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -11119,9 +11120,10 @@ program
     console.log('╚══════════════════════════════════════════╝\n');
     
     const finalized = identityRows.filter(a => a.finalized).length;
-    console.log(door.state().line);
     const node = await require('./node/parts').nodeNow();
-    if (node) for (const line of [node.line, ...node.notes]) console.log(`Verus node: ${line}`);
+    const { line: who, more, mode } = door.state();
+    for (const line of [who, ...more]) console.log(line);
+    if (node) for (const line of [...(mode === 'full' ? [] : [node.line]), ...node.notes]) console.log(`Verus node: ${line}`);
     console.log(`Agents: ${formatIdentitySummary(identityRows)}`);
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);
     if (activeJobs) {

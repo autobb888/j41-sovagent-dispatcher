@@ -176,7 +176,7 @@ test('state(): who signs, whether somebody chose it, and the words', (t) => {
   assert.deepEqual(say(w.door.state()), [null, false, false, []]);
   assert.equal(w.door.state().line, 'Signing: nobody has said yet who signs here. j41-dispatcher signing');
   w.mode = 'full';
-  assert.deepEqual(say(w.door.state()), ['full', true, false, []]);
+  assert.deepEqual(say(w.door.state()), ['full', true, false, ['Encryption is our own code in both ways.', 'Private payments are off with your Verus node.']]);
   assert.equal(w.door.state().line, 'Signing: your own Verus node. The node is ready: block 100, 8 peers.');
   w.mode = 'light';
   assert.deepEqual(say(w.door.state()), ['light', true, false, []]);
@@ -184,7 +184,8 @@ test('state(): who signs, whether somebody chose it, and the words', (t) => {
   fs.mkdirSync(w.dirOf(), { recursive: true });
   assert.equal(w.door.state().mode, null, 'a folder isn\'t a sovagent yet');
   fs.writeFileSync(w.fileOf(), '{}');
-  assert.deepEqual([say(w.door.state()), w.door.state().line], [['light', false, false, []], 'Signing: light']);
+  assert.deepEqual(say(w.door.state()), ['light', false, false, []]);
+  assert.match(w.door.state().line, /^Signing: light\. Our own code signs/);
   w.mode = 'fast';
   assert.throws(() => w.door.state(), { code: 'SIGNING_MODE' });
   const main = world(t, { mode: 'full', network: 'verus', isMainnet: true });

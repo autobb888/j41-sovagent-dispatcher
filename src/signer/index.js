@@ -15,6 +15,7 @@ const { readKeysFile, writeKeysFile } = require('../keys-file');
 const refuse = require('../node/refuse');
 const { fullKey } = require('./full');
 const { lightKey } = require('./light');
+const { hasLight, hasOlder } = require('./light-package');
 const { readMark, writeMark } = require('./marks');
 const { modeOf, whoSigns } = require('./mode');
 
@@ -52,7 +53,7 @@ function guarded(handle, insist) {
 
 /** Why nobody signs with this key, with the command that puts it right. */
 function whyNobody({ id, mode, mark, dir }) {
-  if (mode === 'full' && isDone(dir)) return `${id} was run here for somebody else, and that is over. So its key isn't in your Verus node, and nobody signs with it here.`;
+  if (mode === 'full' && isDone(dir)) return `${id} was run here for somebody else, and that is over. So its key isn't in your Verus node, and nobody signs with it here. If money still lies at its address, our own code can send it on: j41-dispatcher signing light.`;
   if (mode === 'full') return `The key of ${id} isn't with your Verus node yet. This goes on with it: j41-dispatcher signing full.`;
   const why = mark === 'full' ? `The key of ${id} is with your Verus node, and the settings don't say that it signs.` : `Who signs for ${id} can't be read (signing.json beside its keys.json).`;
   return `${why} Say who it is: j41-dispatcher signing full (your node) or j41-dispatcher signing light (our own code).`;
@@ -133,21 +134,32 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
     return wif ? guarded(lightKey({ id, wif, address, publicKey: pubkey, network, iAddress, identity, role, newNames, guestOf, count: () => ids().length }), insist) : null;
   }
 
-  /** The words for who signs. */
-  function lineOf(mode) {
-    if (mode === 'full') return `Signing: your own Verus node. ${given(node)?.state().line ?? 'This program doesn\'t know it.'}`;
-    if (mode === null) return 'Signing: nobody has said yet who signs here. j41-dispatcher signing';
-    return `Signing: light${isMainnet ? ' (experimental: our own code, not yet reviewed by anybody outside)' : ''}`;
+  /** A move to the node that was begun and isn't through. */
+  const isMoving = () => ids().map((id) => path.join(agentsDir, id)).some((dir) => ['moving', 'full'].includes(readMark(dir).state) && !isDone(dir));
+
+  /** What there is to say about who signs: {code, line, isFault, more}. */
+  function wordsFor(mode) {
+    if (mode === null) return { code: 'SIGNING_NOT_CHOSEN', line: 'Signing: nobody has said yet who signs here. j41-dispatcher signing', isFault: false, more: [] };
+    if (mode === 'full') {
+      const is = given(node)?.state() ?? { code: 'NODE_UNKNOWN', line: 'This program doesn\'t know it.' };
+      return { code: is.code, line: `Signing: your own Verus node. ${is.line}`, isFault: is.isRed === true, more: ['Encryption is our own code in both ways.', 'Private payments are off with your Verus node.'] };
+    }
+    const light = `Signing: light${isMainnet ? ' (experimental)' : ''}`;
+    const as = (code, rest, isFault = false) => ({ code, line: `${light}${rest}`, isFault, more: [] });
+    if (!hasLight()) return as('LIGHT_NOT_HERE', `, but ${hasOlder() ? 'a newer version of its code is needed' : 'the code for it isn\'t here'}. Fetch it: j41-dispatcher signing light. Or let a Verus node of your own sign: j41-dispatcher signing full`, true);
+    if (isMoving()) return as('SIGNING_MOVING', '. Moving to your Verus node isn\'t finished: j41-dispatcher signing full goes on with it.');
+    return as('LIGHT', '. Our own code signs, which nobody outside has reviewed. The usual way is a Verus node of your own: j41-dispatcher signing full');
   }
 
   return Object.freeze({
     /**
      * Who signs, and the words for it. `mode`: 'light', 'full', or null where nobody has said it and there is no key yet. `isChosen`: somebody has
-     * said it. `more`: what else there is to say, a line each.
+     * said it. `hasLight`: our own signing code is here. `code`: 'LIGHT', 'LIGHT_NOT_HERE', 'SIGNING_MOVING', 'SIGNING_NOT_CHOSEN', or the node's as it was
+     * looked at last. `isFault`: nobody can sign like that. `more`: what else there is to say, a line each.
      */
     state() {
       const { mode, isChosen } = setNow();
-      return { mode, isChosen, experimental: Boolean(isMainnet) && mode === 'light', line: lineOf(mode), more: [] };
+      return { mode, isChosen, hasLight: hasLight(), experimental: Boolean(isMainnet) && mode === 'light', ...wordsFor(mode) };
     },
 
     /**

@@ -53,7 +53,7 @@ test('it is the door of this folder and of this network, with this dispatcher\'s
   const door = doorHere();
   await door.create('writer');
   assert.ok(fs.existsSync(path.join(HOME, '.j41', 'dispatcher', 'agents', 'writer', 'keys.json')));
-  assert.deepEqual([door.state().line, door.key('writer').network, asked], ['Signing: light', 'verustest', 0]);
+  assert.deepEqual([door.state().code, door.key('writer').network, asked], ['LIGHT', 'verustest', 0]);
   editDispatcherConfig((doc) => { doc.signing = { mode: 'full' }; });
   assert.deepEqual([door.state().line, asked], [`Signing: your own Verus node. ${LINE}`, 1]);
   await door.create('helper');
@@ -61,7 +61,7 @@ test('it is the door of this folder and of this network, with this dispatcher\'s
   await assert.rejects(door.key('writer').signMessage('t'), /j41-dispatcher signing full/);
 
   editDispatcherConfig((doc) => { doc.signing = { mode: 'light' }; doc.platform = { network: 'verus' }; });
-  assert.deepEqual([doorHere().state().line, doorHere().key('writer').network], ['Signing: light (experimental: our own code, not yet reviewed by anybody outside)', 'verus']);
+  assert.deepEqual([doorHere().state().line.split('. ')[0], doorHere().key('writer').network], ['Signing: light (experimental)', 'verus']);
   editDispatcherConfig((doc) => { delete doc.platform; delete doc.signing; });
 });
 

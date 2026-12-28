@@ -151,11 +151,12 @@ test('a damaged file is named, and the error has no part of it', (t) => {
   }
 });
 
+const LIGHT = 'Our own code signs, which nobody outside has reviewed. The usual way is a Verus node of your own: j41-dispatcher signing full';
 test('an unknown mode stops', () => {
   const at = { agentsDir: '/dev/shm/none', network: 'verustest', config: { signing: { mode: 'light' } } };
   assert.throws(() => createDoor({ ...at, config: { signing: { mode: 'fast' } } }), (e) => e.code === 'SIGNING_MODE' && e.message === 'signing.mode "fast" isn\'t known: this version signs with "light" or "full".');
-  assert.deepEqual(createDoor(at).state(), { mode: 'light', isChosen: true, experimental: false, line: 'Signing: light', more: [] });
-  assert.deepEqual(createDoor({ ...at, network: 'verus', isMainnet: true }).state(), { mode: 'light', isChosen: true, experimental: true, line: 'Signing: light (experimental: our own code, not yet reviewed by anybody outside)', more: [] });
+  assert.deepEqual(createDoor(at).state(), { mode: 'light', isChosen: true, hasLight: true, experimental: false, code: 'LIGHT', line: `Signing: light. ${LIGHT}`, isFault: false, more: [] });
+  assert.deepEqual(createDoor({ ...at, network: 'verus', isMainnet: true }).state(), { mode: 'light', isChosen: true, hasLight: true, experimental: true, code: 'LIGHT', line: `Signing: light (experimental). ${LIGHT}`, isFault: false, more: [] });
 });
 
 // ── in the program itself ───────────────────────────────────────────────────

@@ -322,6 +322,12 @@ function mainMenuChoices(status = {}, money = {}, identityRows = []) {
   ];
 }
 
+/** Who signs. The node is looked at first: the door knows only what was seen. */
+async function whoSigns() {
+  const verusNode = await require('./node/parts').nodeNow();
+  return { signing: door.state(), verusNode };
+}
+
 async function mainMenu(inquirer) {
   const agents = getAgents();
   const status = getDispatcherStatus();
@@ -330,6 +336,7 @@ async function mainMenu(inquirer) {
 
   const dispatcherVersion = require('../package.json').version;
   const identityRows = classifyIdentities(AGENTS_DIR);
+  const { signing } = await whoSigns();
   console.clear();
   console.log('╔══════════════════════════════════════════════════╗');
   console.log(`║  J41 Dispatcher v${dispatcherVersion.padEnd(8)} — Setup & Management    ║`);
@@ -337,7 +344,7 @@ async function mainMenu(inquirer) {
   console.log(`\n  Agents: ${formatIdentitySummary(identityRows)}`);
   console.log(`  Dispatcher: ${status.running ? `running (PID ${status.pid})` : 'stopped'}`);
   console.log(`  Runtime: ${config.runtime || 'docker'}`);
-  console.log(`  ${door.state().line}`);
+  for (const line of [signing.line, ...signing.more]) console.log(`  ${line}`);
   console.log(`  Global LLM: ${cfg.llm.provider || '(not configured)'}`);
   console.log(`  Executor: ${cfg.executor.type || 'local-llm'} (global default — per-agent overrides via [3])`);
 
@@ -932,7 +939,7 @@ async function doctorScreen(inquirer) {
     const apiUrl = loadCfg().platform && loadCfg().platform.api_url;
     outboundSshV1 = await fetchOutboundSshV1({ apiUrl });
   } catch { outboundSshV1 = false; }
-  const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled, nvidiaRuntime, outboundSshV1, signing: door.state(), verusNode: await require('./node/parts').nodeNow() });
+  const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled, nvidiaRuntime, outboundSshV1, ...await whoSigns() });
   console.log(formatDoctorTable(report));
   await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
 }
@@ -974,7 +981,7 @@ async function statusScreen(inquirer) {
       const { fetchOutboundSshV1 } = require('./compute-edge');
       outboundSshV1 = await fetchOutboundSshV1({ apiUrl });
     } catch { outboundSshV1 = false; }
-    const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled: !!(cfg.compute && cfg.compute.enabled), outboundSshV1, signing: door.state(), verusNode: await require('./node/parts').nodeNow() });
+    const report = await runDoctor({ llm, modelEnds: endingModels(), computeEnabled: !!(cfg.compute && cfg.compute.enabled), outboundSshV1, ...await whoSigns() });
     console.log(formatDoctorTable(report));
   } catch (e) {
     console.log(`  doctor failed: ${e.message}\n`);
@@ -4293,6 +4300,9 @@ async function main() {
 
           if (_ready.ok) {
             console.log(`\n  ✅ Dispatcher started (PID ${child.pid})\n  Logs: tail -f ${DISPATCHER_LOG}\n`);
+          } else if (_ready.reason === 'exit' && door.state().code === 'LIGHT_NOT_HERE') {
+            const count = door.list().filter((id) => door.facts(id).hasKey).length;
+            console.log(`\n  ❌ Not started. ${require('./signer/light-package').whatIsMissing(count).replace(/\n/g, '\n  ')}\n     Nothing is lost. Hires that are open wait until you start again.\n`);
           } else if (_ready.reason === 'exit') {
             console.log(`\n  ❌ Dispatcher exited immediately (code ${_ready.code}).`);
             // F7 follow-up — local runtime now refuses to START (2.21.0), and this
