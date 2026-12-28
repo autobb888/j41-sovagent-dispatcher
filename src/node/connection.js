@@ -79,7 +79,9 @@ function createConnection({ root, network, uid = process.getuid?.() }) {
     if (answer?.error) {
       const { code } = answer.error;
       if (code === LOADING) throw refuse('NODE_STARTING', 'The node is starting.', { wasSent: false });
-      throw refuse('NODE_SAID_NO', `The node said no to ${method}: ${cleaned(answer.error.message, params)}`, { rpcCode: Number.isInteger(code) ? code : null, wasSent: true });
+      // To a key even a part of the node's words could be a part of the key.
+      const why = method === 'importprivkey' ? `error ${Number(code)}` : cleaned(answer.error.message, params);
+      throw refuse('NODE_SAID_NO', `The node said no to ${method}: ${why}`, { rpcCode: Number.isInteger(code) ? code : null, wasSent: true });
     }
     if (!answer || typeof answer !== 'object' || Array.isArray(answer) || answer.result === undefined) throw refuse('NODE_ANSWER', `The node's answer to ${method} can't be read.`, { wasSent: true });
     return answer.result;
