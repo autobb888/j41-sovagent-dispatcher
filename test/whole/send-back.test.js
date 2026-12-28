@@ -1,7 +1,7 @@
 'use strict';
 // A buyer sends the work of a readable hire back, three times, with every program real: while the worker still waits, after it has left, and while the seller's
 // dispatcher is started anew in the middle of it. Each time the model reads the reason and the work comes once more. The fourth time Junction41 says no.
-// One seller has a door and hears it by webhook, the other one by the poll.
+// In a second hire the clock is faster than the new work. One seller has a door and hears it by webhook, the other one by the poll.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -116,5 +116,29 @@ for (const [who, door] of [['sue', DOOR], ['sam', undefined]]) {
       await untilStatus('completed');
     });
     assert.doesNotMatch(seller.said(), /isn't done again/);
+
+    await step('another hire, whose time runs out while its work is done again: the seller reads that, and what is left to do', async () => {
+      await rig.passTime(40_000); // 30 seconds between two payments
+      const other = await until('a second hire', async () => { const is = (await ben.cli('hire', 'ben', seller.identity, '--service', service, '--amount', '1', '--description', 'A poem about ice', '--pay', '--wait', '--yes', '--json')).json; if (!is.jobId) throw new Error(JSON.stringify(is)); return is.jobId; }, 200_000);
+      const is = (...these) => until(`the second hire to be ${these.join(' or ')}`, async () => { const { status } = await jobOf(rig, other); if (!these.includes(status)) throw new Error(`it is ${status}; ${who} said: ${seller.said().slice(-1500)}`); return status; }, 180_000);
+      await is('in_progress');
+      await until('its work', () => asked('ice') > 0, 120_000);
+      await (await ben.client()).request('POST', `/v1/jobs/${other}/end-session`, { reason: 'enough' });
+      await is('delivered');
+      const { delivery_hash: old } = await jobOf(rig, other);
+      model.hold = 'ice is not wet';
+      const { code, out } = await ben.types(`j41-dispatcher send-back ben ${other} --reason "ice is not wet"`, [[/\(y\/N\)/, 'y']]);
+      assert.equal(code, 0, out);
+      await until('the model to be asked', () => asked('ice is not wet') > 0, 120_000);
+      await rig.passTime(25 * HOUR);
+      await until('Junction41 to close it', async () => (await jobOf(rig, other)).status !== 'in_progress' || (await rig.passTime(6 * 60_000), false), 300_000);
+      model.hold = null;
+      const item = await until('the seller to read it', async () => (await seller.cli('attention', '--json')).json.items.find((x) => x.id === other), 120_000);
+      console.log(`  the seller reads: ${item.text}`);
+      assert.match(item.text, /isn't done again: the new work came too late\. Its time is over, so nothing can be handed in any more/);
+      assert.equal(item.do, `j41-dispatcher ctl held-refund --job ${other}`);
+      const { status, delivery_hash: left } = await jobOf(rig, other);
+      assert.deepEqual([status, left], ['delivered', old], 'the work that came back is still the one that lies there');
+    });
   });
 }
