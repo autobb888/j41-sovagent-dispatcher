@@ -4,7 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const utxolib = require('@bitgo/utxo-lib');
 const { runOwnNoteProof } = require('../src/shield-run');
-const { serializeV4, parseV4, signTransparentInputs, OUTPUT_DESC_LEN } = require('../src/sapling-sign');
+const { serializeV4, parseV4, OUTPUT_DESC_LEN } = require('../src/sapling-sign');
+const { openLight } = require('../src/signer/light-package');
 const { keyOf } = require('./helpers/key-of');
 
 const SCRIPT = '76a91400112233445566778899aabbccddeeff0011223388ac';
@@ -115,7 +116,7 @@ test('a round trip shields, signs in process, then spends the note back', async 
   assert.equal(signed.valueBalance, -5_000_000n);
   assert.ok(signed.inputs[0].scriptSig.length > 0);
   const prevouts = [{ script: Buffer.from(SCRIPT, 'hex'), satoshis: 20_000_000 }];
-  assert.equal(calls.broadcast[0], signTransparentInputs({ hex: calls.unsigned, wif: WIF, networkName: 'verustest', prevouts }).hex, 'the same bytes as the key itself signs');
+  assert.equal(calls.broadcast[0], openLight().signerOf({ wif: WIF, network: 'verustest' }).signInputs({ hex: calls.unsigned, prevouts }).hex, 'the same bytes as the key itself signs');
   const encoded = JSON.stringify({ result, spend: calls.spend, broadcast: calls.broadcast });
   assert.equal(encoded.includes(SEED), false);
   assert.equal(encoded.includes(WIF), false);

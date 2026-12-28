@@ -16,8 +16,9 @@ const SIGNATURE = '.signature.txt';
 
 const no = (why) => refuse('NODE_ARCHIVE', `This isn't an archive as Verus publishes it: ${why}.`);
 
-async function filesOfTar(bytes) {
-  const raw = await gunzip(bytes, { maxOutputLength: MOST });
+/** [{name, isFile, bytes}] of a .tar.gz, which has at most `most` bytes unpacked. */
+async function filesOfTar(bytes, { most = MOST } = {}) {
+  const raw = await gunzip(bytes, { maxOutputLength: most });
   const extract = tar.extract();
   const files = [];
   await new Promise((done, fail) => {
@@ -99,4 +100,4 @@ async function daemonIn(inner) {
   return found[0].bytes;
 }
 
-module.exports = { openRelease, daemonIn };
+module.exports = { openRelease, daemonIn, filesOfTar };

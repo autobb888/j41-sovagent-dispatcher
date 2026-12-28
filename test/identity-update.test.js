@@ -65,7 +65,7 @@ test('the broker job-record executor and the reputation tally use the guarded bu
   const src = (f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8');
   // The executor builds with the key handle it is given, whose builder is the guarded one (test/signer-door.test.js, test/sign-broker-door.test.js).
   assert.match(src('broker-executors.js'), /await ctx\.key\.buildIdentityUpdate\(\{/);
-  assert.match(src('signer/light.js'), /buildIdentityUpdate: async \(p\) => identityUpdate\.buildIdentityUpdateTx\(/);
+  assert.match(src('signer/light.js'), /async buildIdentityUpdate\(p\) \{[\s\S]+?return identityUpdate\.buildIdentityUpdateTx\(/);
   assert.equal(src('reputation-tally-inbox.js').match(/await opts\.key\.buildIdentityUpdate\(\{/g).length, 2);
 });
 
@@ -103,6 +103,18 @@ test('the guard compares serialized values: a re-encoded key it does not own is 
   const { Identity } = require('verus-typescript-primitives');
   assert.throws(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [STATUS] }), /contentmultimap:/);
   assert.doesNotThrow(() => idUpdate.assertIdentityCarried(prev, Identity.fromJson(json), { ownedKeys: [REVIEW] }));
+});
+
+test('what comes back signed is looked at again: a signer that writes something else is refused', (t) => {
+  const { openLight } = require('../src/signer/light-package');
+  const real = (of) => openLight().signerOf(of);
+  t.after(() => idUpdate.signWith(real));
+  const key = testKey();
+  const build = () => idUpdate.buildIdentityUpdateTx({ wif: key.wif, identityData: realIdentityData({}, key), utxos: utxosFor(key).utxos, network: 'verustest', vdxfAdditions: { [STATUS]: [makeSubDD(STATUS, 'active')] } });
+  assert.ok(build());
+  const other = Buffer.from(realIdentityData({ [REVIEW]: [makeSubDD(REVIEW, '{"r":1}')] }, key).prevOutput.scriptHex, 'hex');
+  idUpdate.signWith((of) => ({ address: real(of).address, signIdentityWrite: (p) => real(of).signIdentityWrite({ ...p, script: other }) }));
+  assert.throws(build, { code: 'IDENTITY_WRITE_REFUSED' });
 });
 
 // ── fix round 2: the guard, field by field, on crafted identities (m-a) ──────

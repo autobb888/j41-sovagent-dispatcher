@@ -7,10 +7,10 @@ const {
   parseV4,
   serializeV4,
   transparentSighash,
-  signTransparentInputs,
   writeInt64,
   OUTPUT_DESC_LEN,
 } = require('../src/sapling-sign');
+const { openLight } = require('../src/signer/light-package');
 
 function sampleTx() {
   const tx = new utxolib.Transaction(utxolib.networks.verustest);
@@ -144,18 +144,23 @@ test('signing fills the scriptSig and leaves the shielded bytes in place', () =>
     shieldedOutputs: [shielded],
     bindingSig: binding,
   });
-  const signed = signTransparentInputs({
-    hex: unsigned.toString('hex'),
-    wif: key.toWIF(),
-    networkName: 'verustest',
-    prevouts: [{ script: PREV, satoshis: 10_000_000 }],
-  });
+  const signer = openLight().signerOf({ wif: key.toWIF(), network: 'verustest' });
+  const signed = signer.signInputs({ hex: unsigned.toString('hex'), prevouts: [{ script: PREV, satoshis: 10_000_000 }] });
   assert.equal(signed.ok, true);
   assert.equal(signed.hex.includes(key.toWIF()), false);
   const parsed = parseV4(signed.hex);
-  assert.ok(parsed.inputs[0].scriptSig.length > 0);
+  const [signature, publicKey] = utxolib.script.decompile(parsed.inputs[0].scriptSig);
+  const hash = transparentSighash({ ...parsed, inputIndex: 0, scriptCode: PREV, amount: 10_000_000 });
+  assert.deepEqual(publicKey, key.getPublicKeyBuffer());
+  assert.ok(key.verify(hash, utxolib.ECSignature.parseScriptSignature(signature).signature), 'it signs this input, with its amount');
   assert.equal(parsed.valueBalance, -5_000_000n);
   assert.deepEqual(parsed.shieldedOutputs[0], shielded);
   assert.deepEqual(parsed.bindingSig, binding);
   assert.equal(serializeV4(parsed).toString('hex'), signed.hex);
+
+  const refused = (hex, prevouts) => { const { ok, code } = signer.signInputs({ hex, prevouts }); return [ok, code]; };
+  assert.deepEqual(refused('00', []), [false, 'SHIELD_TX_SHAPE']);
+  assert.deepEqual(refused(unsigned.toString('hex'), []), [false, 'SHIELD_INPUTS']);
+  assert.deepEqual(refused(unsigned.toString('hex'), [{ script: PREV, satoshis: 0 }]), [false, 'SHIELD_INPUTS']);
+  assert.deepEqual(refused(unsigned.toString('hex'), [{ script: PREV.toString('hex'), satoshis: 1 }]), [false, 'SHIELD_INPUTS']);
 });

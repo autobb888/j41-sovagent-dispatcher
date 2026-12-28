@@ -1,0 +1,29 @@
+{
+  "name": "@junction41/light-signer",
+  "version": "1.0.0",
+  "description": "The light signing of the Junction41 dispatcher. The dispatcher fetches it by itself when its owner chooses light signing; there is nothing to install.",
+  "license": "MIT",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/autobb888/j41-sovagent-dispatcher.git",
+    "directory": "packages/light-signer"
+  },
+  "homepage": "https://github.com/autobb888/j41-sovagent-dispatcher",
+  "bugs": {
+    "url": "https://github.com/autobb888/j41-sovagent-dispatcher/issues"
+  },
+  "keywords": [
+    "j41",
+    "junction41",
+    "verus"
+  ]
+}

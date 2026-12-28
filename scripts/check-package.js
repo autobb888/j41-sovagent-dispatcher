@@ -6,6 +6,8 @@
  *
  *   node scripts/check-package.js [--with <packed.tgz>]…      packs this folder; needs the network, touches no ~/.j41
  *
+ * The dispatcher comes without the code for light signing. It is packed too, and the second half fetches it as `signing light` does.
+ *
  * --with: a package of ours that isn't on npm yet, such as the SDK. A registry on 127.0.0.1 answers for it and sends every
  * other question to npm.
  */
@@ -71,7 +73,8 @@ async function main() {
     const at = path.join(prefix, 'lib', 'node_modules', ...packed.name.split('/'));
     const version = await run('j41-dispatcher', ['--version'], { cwd: dir, env });
     if (!version.text.includes(packed.version)) throw new Error(`j41-dispatcher --version says: ${version.text.slice(-500)}`);
-    const smoke = spawnSync(process.execPath, [path.join(__dirname, 'check-package-inside.js'), at], { cwd: dir, env, encoding: 'utf8' });
+    const [light] = Object.values(JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', dir], { cwd: path.join(ROOT, 'packages', 'light-signer'), env, encoding: 'utf8' })));
+    const smoke = spawnSync(process.execPath, [path.join(__dirname, 'check-package-inside.js'), at, path.join(dir, light.filename)], { cwd: dir, env, encoding: 'utf8' });
     process.stdout.write(smoke.stdout);
     if (smoke.status) throw new Error(`the installed package doesn't work:\n${smoke.stderr.slice(-2000)}`);
     console.log(`${packed.name} ${packed.version}: installed by npm, and it works (${packed.filename}, ${packed.integrity.slice(0, 24)}…)`);

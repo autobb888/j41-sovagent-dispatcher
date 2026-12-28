@@ -103,7 +103,7 @@ test('in light it counts: a login and a payment by the real program, a delivery,
   const { programs, silent, lines } = readCount(f.file);
   assert.deepEqual([programs, silent], [['cli.js pay', 'worker.js'], []]);
   // Light signs with the SDK's copies. Our own ones are there for other things, and nothing here signs with them.
-  const used = [...NAMES.libraries.filter((name) => name.endsWith('(SDK)')), 'lightKey', 'throwawayKey'];
+  const used = [...NAMES.libraries.filter((name) => name.endsWith('(SDK)')), 'lightKey', 'openLight', 'throwawayKey'];
   const ofUs = new Set(lines.filter((l) => l.call && !l.from.startsWith('test/')).map((l) => l.call)); // the helpers read their golden key with our own copy
   assert.deepEqual([...ofUs].sort(), used.sort());
   for (const name of ['secp256k1.sign (SDK)', 'ECPair.fromWIF (SDK)', 'TransactionBuilder.prototype.sign (SDK)', 'lightKey']) assert.ok(ofPayment[name] > 0, `the login and the payment: ${name}`);
@@ -113,9 +113,9 @@ test('in light it counts: a login and a payment by the real program, a delivery,
   for (const secret of [g.goldenWif(), g.GOLDEN_KEY.toString('hex'), g.GOLDEN_ADDRESS, JOB, 'agent-1', 'setup probe', 'ab'.repeat(32), s.address]) assert.ok(!text.includes(secret));
   for (const line of lines.filter((l) => l.call)) {
     assert.deepEqual(Object.keys(line), ['call', 'from']);
-    assert.match(line.from, /^(?:(?:src|test|@junction41\/sovagent-sdk\/dist)\/[\w./-]+\.js|worker\.js):\d+$/);
+    assert.match(line.from, /^(?:(?:src|test|packages\/light-signer|@junction41\/sovagent-sdk\/dist)\/[\w./-]+\.js|worker\.js):\d+$/);
   }
-  assert.ok(lines.some((l) => l.from?.startsWith('src/identity-update.js:')) && lines.some((l) => l.from?.startsWith('src/signer/light.js:')));
+  assert.ok(lines.some((l) => l.from?.startsWith('packages/light-signer/index.js:')) && lines.some((l) => l.from?.startsWith('src/signer/light.js:')));
 });
 
 test('a program that it isn\'t in is named', async (t) => {

@@ -35,6 +35,7 @@ const { executeFeeSweep } = require('../../src/fee-tank');
 const { shieldedPayLine } = require('../../src/hire-shield');
 const { buildIdentityUpdateTx, decodeIdentityScriptHex } = require('../../src/identity-update');
 const broker = require('../../src/sign-broker');
+require('../../src/signer/light-package'); // who signs those writes
 const { executeSend } = require('../../src/wallet');
 
 const FIXTURES = path.join(__dirname, '..', 'fixtures');

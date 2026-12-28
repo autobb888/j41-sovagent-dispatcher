@@ -128,8 +128,8 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
       };
       return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), giveKey, newNames, guestOf }), insist) : null;
     }
-    const { wif, iAddress, identity, role } = readingOf(file, () => readKeysFile(file));
-    return wif ? guarded(lightKey({ id, wif, network, iAddress, identity, role, newNames, guestOf }), insist) : null;
+    const { wif, address, pubkey, iAddress, identity, role } = readingOf(file, () => readKeysFile(file));
+    return wif ? guarded(lightKey({ id, wif, address, publicKey: pubkey, network, iAddress, identity, role, newNames, guestOf, count: () => ids().length }), insist) : null;
   }
 
   /** The words for who signs. */

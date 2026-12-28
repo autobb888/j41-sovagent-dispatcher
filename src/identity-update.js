@@ -344,6 +344,10 @@ function assertIsPrimary(address, { prev, identityData }) {
   }
 }
 
+let signerOf = () => { throw refuse('No code that signs a write on an identity is loaded here. Nothing was signed.'); };
+/** Who signs here: `of({wif, network})` gives {address, signIdentityWrite}. src/signer/light-package.js says it, and in a job container nobody does. */
+const signWith = (of) => { signerOf = of; };
+
 /**
  * Same parameters and result as the SDK's buildIdentityUpdateTx (a signed raw tx hex). Builds from the spent identity
  * output's bytes, replaces only the keys in `vdxfAdditions`, and runs the guard on the signed tx. `iAddress` is that of the
@@ -355,43 +359,18 @@ function assertIsPrimary(address, { prev, identityData }) {
  * for the content (the SDK's identityUpdateFee).
  */
 function buildIdentityUpdateTx(params) {
-  const { prev, script: idOutputScript, fee, owns } = planIdentityWrite(params);
-  const { wif, identityData, utxos, network = 'verustest' } = params;
-  const net = networkOf(network);
-  const keyPair = utxolib.ECPair.fromWIF(wif, net);
-  try {
-    const agentAddress = keyPair.getAddress();
-    const agentScript = utxolib.address.toOutputScript(agentAddress, net);
-    assertIsPrimary(agentAddress, { prev, identityData });
-    const { selected, total } = coinsForFee(utxos, agentAddress, fee, network);
-
-    const txb = new utxolib.TransactionBuilder(net);
-    txb.setVersion(4);
-    const expiry = (Number.isInteger(params.expiryHeight) && params.expiryHeight > 0)
-      ? params.expiryHeight
-      : (identityData.blockHeight + IDENTITY_EXPIRY_DELTA);
-    txb.setExpiryHeight(expiry);
-    txb.setVersionGroupId(0x892f2085);
-    txb.addOutput(idOutputScript, 0);
-    for (const u of selected) txb.addInput(Buffer.from(u.txid, 'hex').reverse(), u.vout, 0xffffffff, agentScript);
-    const change = total - fee;
-    if (change > 0) txb.addOutput(agentScript, change);
-    const prevScript = Buffer.from(identityData.prevOutput.scriptHex, 'hex');
-    txb.addInput(Buffer.from(identityData.prevOutput.txid, 'hex').reverse(), identityData.prevOutput.vout, 0xffffffff, prevScript);
-    const SIGHASH_ALL = utxolib.Transaction.SIGHASH_ALL;
-    for (let i = 0; i < selected.length; i++) txb.sign(i, keyPair, undefined, SIGHASH_ALL, selected[i].satoshis);
-    txb.sign(selected.length, keyPair, undefined, SIGHASH_ALL, Math.round((identityData.prevOutput.value || 0) * SATS_PER_COIN));
-    const hex = txb.build().toHex();
-
-    // The guard, on what was actually signed.
-    assertIdentityCarried(prev, identityInTx(hex, network), owns);
-    return hex;
-  } finally {
-    try {
-      const d = keyPair.d;
-      if (d && d.words && typeof d.words.fill === 'function') d.words.fill(0);
-    } catch { /* best-effort */ }
-  }
+  const { prev, script, fee, owns } = planIdentityWrite(params);
+  const { wif, identityData, utxos, network = 'verustest', expiryHeight } = params;
+  const signer = signerOf({ wif, network });
+  assertIsPrimary(signer.address, { prev, identityData });
+  const { selected, total } = coinsForFee(utxos, signer.address, fee, network);
+  const hex = signer.signIdentityWrite({
+    script, coins: selected, change: total - fee, prevOutput: identityData.prevOutput,
+    expiryHeight: Number.isInteger(expiryHeight) && expiryHeight > 0 ? expiryHeight : identityData.blockHeight + IDENTITY_EXPIRY_DELTA,
+  });
+  // The guard, on what was actually signed.
+  assertIdentityCarried(prev, identityInTx(hex, network), owns);
+  return hex;
 }
 
 const sdkUpdate = require('@junction41/sovagent-sdk/dist/identity/update.js');
@@ -413,6 +392,7 @@ installIdentityWriteGuard();
 
 module.exports = {
   buildIdentityUpdateTx,
+  signWith,
   planIdentityWrite,
   assertIsPrimary,
   coinsForFee,
