@@ -10490,6 +10490,7 @@ program
       console.log(`   Keep a copy of ${MASTER_KEY_PATH} with the passphrase, and with every backup of your sovagents.`);
       console.log('   The passphrase opens only this file, and this file opens all the rest. Without it such a backup can\'t be opened.');
       console.log('   Copies of this folder from before open without the passphrase. Make a new one and delete the old ones.');
+      if (door.state().mode === 'full') console.log(`   ${require('./signer/move').NODE_COPY}`);
     };
     if (fs.existsSync(MASTER_KEY_PATH)) {
       // A master key alone does not mean the pool is encrypted. encrypt-keys
@@ -24161,6 +24162,10 @@ require('./skills/command').registerSkillCommands(program, {
 }
 
 require('./node/command').registerNodeCommands(program, () => require('./node/parts').here(), { ask: askYes, print: emitBuyerJson });
+require('./signer/command').registerSigningCommand(program, () => ({
+  door, isLocal: () => RUNTIME === 'local', unlock: ensureKeystoreUnlockedIfEncrypted,
+  junction41: () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl: J41_API_URL }); },
+}));
 
 // What the programs bought through the local door (src/door/), from the running dispatcher.
 program

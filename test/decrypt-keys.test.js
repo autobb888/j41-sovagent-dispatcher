@@ -397,6 +397,16 @@ test('encrypt-keys for a folder that is plain: not while a dispatcher runs, whic
   w.opens();
 });
 
+test('encrypt-keys where the Verus node signs: it says at its end that the node\'s copy stays readable, and nowhere else', async (t) => {
+  for (const [mode, says] of [['full', true], ['light', false]]) {
+    const w = await plain(t);
+    fs.writeFileSync(path.join(w.dir, 'config.toml'), `[signing]\nmode = "${mode}"\n`);
+    const r = await atTerminal(w);
+    assert.equal(r.code, 0, r.text);
+    assert.equal(/Your passphrase protects keys\.json, but not that copy\. Use an encrypted disk\./.test(r.text), says, r.text);
+  }
+});
+
 test('encrypt-keys makes no new master key where something was locked with another one, as in a backup without it', async (t) => {
   const w = await locked(t);
   const put = path.join(w.dir, 'elsewhere.json');

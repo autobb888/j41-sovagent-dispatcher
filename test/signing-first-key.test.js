@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const toml = require('@iarna/toml');
 const { setupNow, stopSetup } = require('../src/node/background');
@@ -161,6 +162,44 @@ test('register --finalize waits for money too, before it writes on the chain', o
   assert.equal(run.code, 0, run.out);
   assert.match(run.out, /✅ Finalize stage/);
   assert.ok(w.rig.j41.broadcasts.length > 0, run.out);
+});
+
+test('`signing`: from light to the node, which is set up for it, and back; the key is the same all the time', only, async (t) => {
+  const w = await place(t);
+  assert.equal((await w.run('setup', 'agent-1', 'newbie', '--light', '--yes', ...PROFILE)).code, 0);
+  const { address } = w.rig.facts();
+  assert.match((await w.run('signing')).out, /^Signing: light/m);
+  const wrong = await w.run('signing', 'node');
+  assert.deepEqual([wrong.code, wrong.out], [1, '❌ `signing` takes full (a Verus node of your own signs) or light (our own code signs). Without either it says who signs now.\n']);
+  const nobody = await w.run('signing', 'full'); // no terminal, and no --yes
+  assert.deepEqual([nobody.code, w.mode(), setupNow(w).isRunning], [1, 'light', false], nobody.out);
+
+  const full = w.rig.start('signing', 'full', '--yes');
+  assert.ok(await until(() => /Waiting for your Verus node/.test(full.out), 60_000), full.out);
+  assert.match(full.out, /· The node is set up first: about 30 minutes[^]*GB free on the disk now and \d+ GB for good\./);
+  const other = await w.run('signing', 'light', '--yes');
+  assert.equal(other.code, 1);
+  assert.match(other.out, /Another command changes who signs just now/);
+  assert.deepEqual([w.mode(), w.mark('agent-1')], ['light', 'light']);
+  w.verus.open();
+  await full.done;
+  assert.equal(full.code, 0, full.out);
+  assert.match(full.out, /✓ The node is ready\n✓ 1 key is in the node\n.*\n✓ The node has looked at the chain from block 5001 on\n✓ The node signs for agent-1\n\n✅ Your Verus node signs now\. Start again: j41-dispatcher start\n$/);
+  assert.deepEqual([w.mode(), w.mark('agent-1'), fs.existsSync(path.join(w.dir, 'light-signer')), w.rig.facts().address], ['full', 'full', false, address]);
+  assert.match((await w.run('signing')).out, /^Signing: your own Verus node\..*is ready/m);
+
+  const dispatcher = net.createServer((c) => c.end());
+  await new Promise((r) => { dispatcher.listen(path.join(w.dir, 'control.sock'), r); });
+  const runs = await w.run('signing', 'light', '--yes');
+  await new Promise((r) => { dispatcher.close(r); });
+  assert.deepEqual([runs.code, runs.out], [1, '❌ Your dispatcher runs and signs with the node. Stop it, then call this once more: j41-dispatcher ctl shutdown\n']);
+  const wallet = path.join(w.root, 'data', 'wallet.dat');
+  fs.writeFileSync(wallet, 'BDB');
+  const light = await w.run('signing', 'light', '--yes');
+  assert.equal(light.code, 0, light.out);
+  assert.match(light.out, /✅ Our own code signs now\. Start again: j41-dispatcher start\n/);
+  assert.deepEqual([w.mode(), w.mark('agent-1'), fs.existsSync(wallet), w.rig.facts().address, fs.existsSync(path.join(w.dir, 'light-signer'))], ['light', 'light', false, address, true]);
+  assert.match((await w.run('node', 'status')).out, /stopped/);
 });
 
 test('--light where the file can\'t be fetched: no key is made and nothing is saved; with a connection the same command goes through', only, async (t) => {

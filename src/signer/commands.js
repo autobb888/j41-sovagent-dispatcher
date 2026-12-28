@@ -6,8 +6,10 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { askLine } = require('../ask');
+const { askLine, askYes } = require('../ask');
 const files = require('../disk-files');
+const { hasLocked } = require('../keys-migrate');
+const { dispatcherRuns } = require('../lock-leftovers');
 const { startSetup, stopSetup } = require('../node/background');
 const { chainHave } = require('../node/get');
 const { here } = require('../node/parts');
@@ -16,8 +18,8 @@ const roomOf = require('../node/room');
 const service = require('../node/service');
 const settings = require('../node/settings');
 const { stayOn } = require('../node/setup');
-const { chooseSigning } = require('./choose');
-const { fetchLight, hasLight } = require('./light-package');
+const { chooseSigning, saveMode } = require('./choose');
+const { dropLight, fetchLight, hasLight } = require('./light-package');
 const { waitForNode } = require('./wait');
 
 /** Of `--light`, in each command that makes a key. */
@@ -27,21 +29,25 @@ const DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 /** Our own signing code, fetched where it isn't here yet. Only a person's own words lead here. */
 const getLight = async () => { if (!hasLight()) await fetchLight(); };
 
+/** This computer, by the disk that the node is on, or will be. */
+const lookAt = (root) => roomOf.lookHere(fs.existsSync(root) ? root : DIR());
+/** Does a node fit here? Gives what to know about the room, and throws where it doesn't. */
+const roomFor = ({ root, network }) => () => roomOf.insistOnRoom({ network, hasChain: settings.readNote(root)?.hasChain, have: chainHave(root) }, lookAt(root));
+
 /**
  * Settles who signs, before a key is made. Throws where the command has to end.
- * @param {{door: object, isLight?: boolean, isYes?: boolean}} o - as chooseSigning's
+ * @param {{door: object, isLight?: boolean, isFull?: boolean, isYes?: boolean}} o - as chooseSigning's
  */
-async function chooseHere({ door, isLight, isYes }) {
-  if (!isLight && door.state().mode === 'light') return 'light';
+async function chooseHere({ door, isLight, isFull, isYes }) {
+  if (!isLight && !isFull && door.state().mode === 'light') return 'light';
   const { J41_SIGNING_MODE: said } = process.env;
   if (isLight && said && said !== 'light') throw refuse('SIGNING_ENV', `J41_SIGNING_MODE says "${said}", and that goes before --light. Take it out of the environment and call the same command again. Nothing was changed.`);
   const { root, network, node } = here();
   files.makeFolder(DIR()); // on a new computer nothing is there whose disk could be looked at
-  const look = () => roomOf.lookHere(fs.existsSync(root) ? root : DIR());
   return chooseSigning({
-    door, agentsDir: path.join(DIR(), 'agents'), network, isLight, isYes, ask: process.stdin.isTTY ? askLine : null, say: (line) => console.log(line),
-    system: look().system,
-    room: () => roomOf.insistOnRoom({ network, hasChain: settings.readNote(root)?.hasChain, have: chainHave(root) }, look()),
+    door, agentsDir: path.join(DIR(), 'agents'), network, isLight, isFull, isYes, ask: process.stdin.isTTY ? askLine : null, say: (line) => console.log(line),
+    system: lookAt(root).system,
+    room: roomFor({ root, network }),
     stayOn: async () => stayOn({ kind: await service.pickKind() }),
     startSetup: () => startSetup({ root }),
     stopSetup: async () => {
@@ -50,6 +56,53 @@ async function chooseHere({ door, isLight, isYes }) {
     },
     fetchLight: getLight,
   });
+}
+
+/** The node starts where it should run and doesn't, and is set up where there is none. Returns when it is good for money. */
+async function untilNodeIsReady({ root, node }) {
+  const { code } = await node.look();
+  if (code === 'NODE_MOVED') await startSetup({ root });
+  if (['NODE_STOPPED', 'NODE_OFF', 'NODE_GAVE_UP', 'NODE_SETTINGS'].includes(code)) {
+    const letGo = await settings.hold(root);
+    try {
+      if (code === 'NODE_SETTINGS') await node.stop();
+      await node.start();
+    } finally { letGo(); }
+  }
+  // Who signs isn't settled yet, or this wouldn't be called.
+  await waitForNode({ door: { state: () => ({ mode: 'full' }), mayTakeLight: () => false }, node, root, need: 'money' });
+}
+
+/**
+ * This computer, for a change of who signs (move.js).
+ * @param {object} o - of cli.js: `door`, `isLocal()`, `unlock()`, `junction41()`: a client of it without a login
+ */
+function movingParts({ door, isLocal, unlock, junction41, say = (line) => console.log(line) }) {
+  const { root, network, node } = here();
+  const [dir, agentsDir] = [DIR(), path.join(DIR(), 'agents')];
+  return {
+    door, dir, agentsDir, root, network, node, say, isLocal, unlock, isTerminal: Boolean(process.stdin.isTTY),
+    ask: (question) => askYes(question, { undone: 'nothing was changed', end: () => {} }),
+    runs: () => dispatcherRuns(dir),
+    isEncrypted: () => hasLocked(agentsDir, { isHireKeyHere: true }),
+    hasNode: () => settings.readNote(root)?.isSetUp === true,
+    room: roomFor({ root, network }),
+    choose: (o) => chooseHere({ door, ...o }),
+    nodeForMoney: () => untilNodeIsReady({ root, node }),
+    async stopNode() {
+      await stopSetup({ root });
+      const letGo = await settings.hold(root);
+      try { await node.stop(); } finally { letGo(); }
+    },
+    /** `ofNode`, or Junction41 where the node doesn't answer. */
+    chainWithoutNode: async (ofNode) => ((await node.look()).isUp ? ofNode : {
+      height: async () => (await junction41().getChainInfo()).blockHeight,
+      confirmations: async (txid) => Number((await junction41().getTxStatus(txid)).confirmations) || 0,
+      leaving: async () => [],
+    }),
+    save: saveMode,
+    light: { has: hasLight, fetch: getLight, drop: dropLight },
+  };
 }
 
 /** Waits until the node of this dispatcher can sign texts, or is good for money. Returns at once where our own code signs. */
@@ -102,4 +155,4 @@ function waitBefore(command, { door, stop }) {
   return nodeFor(need, { door }).catch(({ code, message }) => stop({ code, message }));
 }
 
-module.exports = { chooseHere, LIGHT_HELP, meanwhile, needOf, NEEDS, nodeFor, waitBefore };
+module.exports = { chooseHere, LIGHT_HELP, meanwhile, movingParts, needOf, NEEDS, nodeFor, waitBefore };

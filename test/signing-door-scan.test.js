@@ -36,6 +36,8 @@ const HIDES = 'a list of words that must not be shown: it hides a key and reads 
 const CHECKS = 'checks signatures of others and needs no key for it';
 const PUBLIC = 'looks only at public fields, or whether the key is encrypted; `doctor` and the first setup do so before anything is unlocked';
 const PATH_ONLY = 'has the path of the file and reads nothing of it';
+const INTO_NODE = '`signing full` puts the key into this dispatcher\'s own Verus node, the only place that it ever goes to';
+const LOOKS_FOR = '`signing light` looks whether a file of the node still has the key';
 const HOST_SIGNS = 'in a job container: it asks the host for each signature and holds no key';
 const LOCAL = 'local mode (--dev-unsafe, development only): the job runs as a process on the host and reads the key itself; the same file runs in the job image, where there is none';
 const NAMED = [
@@ -43,6 +45,12 @@ const NAMED = [
   { file: 'src/signer/light.js', reason: 'the door itself: a handle signs with the key that it was made with' },
   { file: 'src/signer/light-package.js', reason: 'the door itself: it opens our own signing code, which the handles of light.js sign with' },
   { file: 'src/signer/full.js', reason: 'the door itself: a handle whose functions are the node\'s, with no key in it' },
+  { file: 'src/signer/into-node.js', line: "const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');", reason: CHECKS },
+  { file: 'src/signer/into-node.js', line: "const { readKeysFile } = require('../keys-file');", reason: INTO_NODE },
+  { file: 'src/signer/into-node.js', line: "await node.call('importprivkey', [readKeysFile(path.join(s.dir, 'keys.json')).wif, s.id, false]);", reason: INTO_NODE },
+  { file: 'src/signer/move.js', line: "const { readKeysFile } = require('../keys-file');", reason: LOOKS_FOR },
+  { file: 'src/signer/move.js', line: "const found = filesWithKey(d.root, all.map((s) => ({ id: s.id, wif: readKeysFile(path.join(s.dir, 'keys.json')).wif })));", reason: LOOKS_FOR },
+  { file: 'src/signer/node-wallet-files.js', reason: LOOKS_FOR },
   { file: 'src/keys-file.js', reason: BEHIND },
   { file: 'src/keys-migrate.js', reason: BEHIND },
   { file: 'src/keygen.js', reason: BEHIND },

@@ -52,4 +52,17 @@ function writeNote(agentDir, patch) {
 /** Whether the end of its hosting is so near that its hires, and its owner's change of mind, still count here. */
 const isLately = (guest, now) => now - Date.parse(guest.endedAt) < AFTER_END_MS;
 
-module.exports = { guestIn, isLately, keepGuest, readNote, writeNote };
+/**
+ * Is there nothing more to sign for the guest in this folder? Its owner has taken the name back, or it ended before it took any hire, or long ago. False
+ * for one's own sovagent, and where that can't be read.
+ */
+function isDone(agentDir, now = Date.now()) {
+  const guest = guestIn(agentDir);
+  if (!guest?.endedAt) return false;
+  let note;
+  try { note = readNote(agentDir); } catch { return false; }
+  // `published`, the step before `live`, has a transaction already.
+  return note?.step === 'gone' || (note?.step === 'ended' && !note.liveAt && !note.txid) || !isLately(guest, now);
+}
+
+module.exports = { guestIn, isDone, isLately, keepGuest, readNote, writeNote };

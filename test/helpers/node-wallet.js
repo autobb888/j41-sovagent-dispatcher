@@ -37,6 +37,7 @@ async function nodeWallet(t, { identities = () => [], coins = () => [], height =
 
   const usual = {
     getblockcount: () => height(),
+    getaddressmempool: () => [],
     getblockhash: () => 'a'.repeat(64),
     importprivkey([wif, , rescan]) {
       if (rescan !== false) throw no(-1, 'the test takes no look back here');

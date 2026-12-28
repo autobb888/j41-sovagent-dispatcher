@@ -46,7 +46,7 @@ const saveMode = (mode) => editDispatcherConfig((doc) => { doc.signing = { ...do
  * @param {object} o
  * @param {object} o.door, o.agentsDir - src/signer/, and the folder that it works on
  * @param {'verustest'|'verus'} o.network
- * @param {boolean} [o.isLight], [o.isYes] - `--light`, `--yes`
+ * @param {boolean} [o.isLight], [o.isFull], [o.isYes] - `--light`; `signing full`, also where light was chosen; `--yes`
  * @param {((question: string) => Promise<string|null>)|null} [o.ask] - null: there is no terminal
  * @param {string} o.system - as 'linux-x64'
  * @param {() => string[]} o.room - throws where a node doesn't fit, else what to know about the room
@@ -54,9 +54,9 @@ const saveMode = (mode) => editDispatcherConfig((doc) => { doc.signing = { ...do
  * @param {() => Promise<void>} o.startSetup, o.stopSetup - of the node, in the background
  * @param {() => Promise<void>} o.fetchLight - gets the code that signs light, if it isn't here. Its error says why not
  */
-async function chooseSigning({ door, agentsDir, network, isLight = false, isYes = false, ask = null, say, system, room, stayOn, startSetup, stopSetup, fetchLight, save = saveMode }) {
+async function chooseSigning({ door, agentsDir, network, isLight = false, isFull = false, isYes = false, ask = null, say, system, room, stayOn, startSetup, stopSetup, fetchLight, save = saveMode }) {
   const { mode } = door.state();
-  if (mode && !isLight) return mode;
+  if (mode && !isLight && !(isFull && mode === 'light')) return mode;
 
   const light = async () => {
     if (mode === 'full' && !door.mayTakeLight()) throw refuse('SIGNING_IS_FULL', 'Your Verus node signs here. To change that: j41-dispatcher signing light');
@@ -92,4 +92,4 @@ async function chooseSigning({ door, agentsDir, network, isLight = false, isYes 
   return 'full';
 }
 
-module.exports = { chooseSigning, withOtherWay };
+module.exports = { chooseSigning, saveMode, withOtherWay };

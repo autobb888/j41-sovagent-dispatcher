@@ -9,7 +9,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { guestIn } = require('../hosting/guest');
+const { guestIn, isDone } = require('../hosting/guest');
 const { generateKeypair } = require('../keygen');
 const { readKeysFile, writeKeysFile } = require('../keys-file');
 const refuse = require('../node/refuse');
@@ -51,7 +51,8 @@ function guarded(handle, insist) {
 }
 
 /** Why nobody signs with this key, with the command that puts it right. */
-function whyNobody({ id, mode, mark }) {
+function whyNobody({ id, mode, mark, dir }) {
+  if (mode === 'full' && isDone(dir)) return `${id} was run here for somebody else, and that is over. So its key isn't in your Verus node, and nobody signs with it here.`;
   if (mode === 'full') return `The key of ${id} isn't with your Verus node yet. This goes on with it: j41-dispatcher signing full.`;
   const why = mark === 'full' ? `The key of ${id} is with your Verus node, and the settings don't say that it signs.` : `Who signs for ${id} can't be read (signing.json beside its keys.json).`;
   return `${why} Say who it is: j41-dispatcher signing full (your node) or j41-dispatcher signing light (our own code).`;
@@ -101,7 +102,7 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
    * stops with a sentence, and doesn't sign the old way.
    */
   function insistOn(kind, id, dir) {
-    const look = () => { const { mode } = setNow(); const mark = readMark(dir).state; return { id, mode, mark, who: whoSigns(mode, mark) }; };
+    const look = () => { const { mode } = setNow(); const mark = readMark(dir).state; return { id, dir, mode, mark, who: whoSigns(mode, mark) }; };
     const { who: atFirst } = look();
     return () => {
       const is = look();
