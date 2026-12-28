@@ -194,6 +194,10 @@ test('a no of the node says what it means', async () => {
     const spent = await no(name);
     assert.deepEqual([spent.code, spent.isSignerAway], ['NODE_COIN_SPENT', true]);
   }
+  // Spent by a payment that is in no block yet: the node says "too little", and somebody who has money mustn't read that.
+  const { params, calls } = payments()['less than Junction41 says'];
+  calls.at(-1).answer = null;
+  await assert.rejects(payThroughNode({ ...params, call: replay(calls) }), { code: 'NODE_COIN_SPENT', isSignerAway: true });
   const lost = await no(TWO, {}, { change: (method) => { if (method === 'fundrawtransaction') throw Object.assign(new Error('The node said no: x'), { code: 'NODE_SAID_NO', rpcCode: -1 }); } });
   assert.deepEqual([lost.code, lost.isSignerAway], ['NODE_SAID_NO', undefined], 'that is about the payment, not about the node');
   const key = await no('a key that the node lacks');

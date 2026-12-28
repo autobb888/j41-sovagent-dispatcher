@@ -63,16 +63,20 @@ function choose({ coins, spendOneOf, need }) {
   return { first: spendOneOf && selected.length > 1 ? selected[0] : null, selected, total };
 }
 
-/** What a no of the node means here. */
+const coinIsSpent = () => refuse('NODE_COIN_SPENT', 'One of these coins is spent already, and Junction41\'s list doesn\'t say so yet. Nothing was signed. Try again in a few minutes.', AWAY);
+
+/** What a no of the node means here. A coin that a payment has spent which is in no block yet is "too little" for it. */
 async function because(e, { ask, selected, need }) {
   if (e.code !== 'NODE_SAID_NO') return e;
-  if (e.rpcCode === TOO_LITTLE) {
-    let have = 0;
-    for (const c of selected) have += satsOf((await ask('gettxout', [c.txid, c.vout, true]))?.value ?? 0);
-    return new Error(`Insufficient funds: need ${need} satoshis, have ${have}`);
+  if (e.rpcCode === SPENT) return coinIsSpent();
+  if (e.rpcCode !== TOO_LITTLE) return e;
+  let have = 0;
+  for (const c of selected) {
+    const coin = await ask('gettxout', [c.txid, c.vout, true]);
+    if (!coin) return coinIsSpent();
+    have += satsOf(coin.value);
   }
-  if (e.rpcCode !== SPENT) return e;
-  return refuse('NODE_COIN_SPENT', 'One of these coins is spent already, and Junction41\'s list doesn\'t say so yet. Nothing was signed. Try again in a few minutes.', AWAY);
+  return new Error(`Insufficient funds: need ${need} satoshis, have ${have}`);
 }
 
 /** `coins` without those of `spendOneOf` that are spent. Junction41's list can be behind, and "none of them can be spent" is said to be a payment that went through. */
