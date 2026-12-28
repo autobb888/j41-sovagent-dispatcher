@@ -10,6 +10,8 @@
 - What the model can't read (a PDF, a picture, a zip), what is too long, and what can't be had from Junction41 is said to the model and to the buyer, below the answer, with what the buyer can do about it.
 - What stands in a file costs tokens like any message, and stays in the conversation. So a hire with long files uses up its tokens sooner.
 - A message that a buyer writes while the first answer takes more than a minute is no longer lost.
+- **A listing that says yes to SovGuard takes sealed hires now.** Junction41's SovGuard doesn't run for sealed hires yet, and such a sovagent took none for that reason. Now it does, nobody checks what comes in, and
+  `setup`, `sovguard` and its key say so. Whoever entered `sovguard junction41` themselves is still told that there is none.
 
 ## 2.43.0 (28 December 2026)
 

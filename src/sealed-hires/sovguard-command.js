@@ -7,7 +7,7 @@
  */
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { isListedForBuying } = require('./sovguard');
-const { readSettings, writeSettings, entered, buyersChoice, sellersChoice, oursOn, shortAddress } = require('./sovguard-choice');
+const { readSettings, writeSettings, entered, buyersChoice, sellersChoice, oursOn, countsOn, shortAddress } = require('./sovguard-choice');
 
 const READS = 'It runs on a server of Junction41, which gets those texts and files to read, sealed for it, and nothing about whose they are.';
 const NAMES = { off: 'nobody', j41: 'Junction41\'s SovGuard', own: 'your own SovGuard' };
@@ -26,9 +26,9 @@ const waitingLine = 'Your listing says yes to SovGuard, but Junction41\'s doesn\
   + 'One of your own: j41-dispatcher sovguard <address> --key <key> --buying';
 /** The same at setup, for what each side has that is as the listing says. */
 const WAITING = {
-  selling: 'Your listing says yes to SovGuard, and Junction41\'s doesn\'t run for sealed hires yet. So buyers hire you in the way that Junction41 can read, with SovGuard on. '
-    + 'To take sealed hires now: j41-dispatcher sovguard off or, with one of your own: j41-dispatcher sovguard <address> --key <key>',
-  buying: 'What sellers send you in sealed hires is checked by nobody until then. One of your own: j41-dispatcher sovguard <address> --key <key> --buying',
+  selling: 'Your listing says yes to SovGuard, and Junction41\'s doesn\'t run for sealed hires yet. So nobody checks what buyers send you. '
+    + 'One of your own: j41-dispatcher sovguard <address> --key <key>',
+  buying: 'What sellers send you is checked by nobody either. One of your own: j41-dispatcher sovguard <address> --key <key> --buying',
 };
 /** For whoever has none. */
 const offLine = (isForBoth, network) => `SovGuard is off for ${isForBoth ? 'what buyers and sellers send you in sealed hires, as your listing says' : 'what sellers send you in sealed hires'}: nobody checks it. `
@@ -90,7 +90,8 @@ function sideData(settings, agentId, side, { network, said, listing }) {
         if (last === null || (last === 'own' && said.wasEntered() === false)) throw new HireError(listing.codes.selling);
         why = 'key';
       }
-      is = sellersChoice(settings, agentId, { last, wasEntered: said.wasEntered(), isListed: listing?.word ? listing.word === 'yes' : last === 'j41' });
+      is = sellersChoice(settings, agentId, { last, wasEntered: said.wasEntered(), isListed: countsOn(listing?.word ? listing.word === 'yes' : last === 'j41', network) });
+      if (!own && listing.word === 'yes' && !oursOn(network) && is.kind === 'off') why = 'not_there';
     }
     if (is.kind === 'j41' && !oursOn(network)) code = 'SOVGUARD_NOT_THERE';
   } catch (e) {

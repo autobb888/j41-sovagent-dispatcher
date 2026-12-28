@@ -148,14 +148,15 @@ test('without a choice the command says for each side whether it is on, and why'
   ]);
 });
 
-test('while Junction41\'s isn\'t there, a listing\'s yes stops no order: off for buying, and said why', async (t) => {
+test('while Junction41\'s isn\'t there, a listing\'s yes stops no hire: off on both sides, and said why', async (t) => {
   noneOfOurs(t);
   const { says } = commandFor({ one: sovagent({ listing: 'yes' }), two: sovagent({ listing: 'HIRE_LISTING_UNREAD' }) });
   const now = await says({});
-  assert.match(now, /  one\n    what buyers send: on, Junction41's SovGuard \(your listing on the chain says yes\)\n      SOVGUARD_NOT_THERE: [^\n]*\n    what sellers send: off \(your listing on the chain says yes, but Junction41's doesn't run for sealed hires yet\)\n/);
+  assert.match(now, /  one\n    what buyers send: off \(your listing on the chain says yes, but Junction41's doesn't run for sealed hires yet\)\n    what sellers send: off \(your listing on the chain says yes, but Junction41's doesn't run for sealed hires yet\)\n/);
   assert.match(now, /  two\n[^]*what sellers send: off \(Junction41's doesn't run for sealed hires yet\)\n/);
   const { agents } = JSON.parse(await says({ json: true }));
   assert.deepEqual(agents.map((a) => a.buying), [{ is: 'off', why: 'not_there', isEntered: false, code: null }, { is: 'off', why: 'not_there', isEntered: false, code: null }]);
+  assert.deepEqual(agents.map((a) => [a.selling.is, a.selling.why, a.selling.code]), [['off', 'not_there', null], [null, null, 'HIRE_LISTING_UNREAD']]);
 });
 
 test('the chain is asked only for what nobody entered', async () => {
@@ -270,7 +271,7 @@ test('setup asks nobody where there is no terminal, where a listing or an entry 
   noneOfOurs(t);
   const early = await setupWith({ answer: '' });
   assert.deepEqual([early.asked, early.lines.length, /^SovGuard is off for what sellers send you[^\n]*Junction41's doesn't run for sealed hires yet[^\n]*<address>/.test(early.lines[0])], [[], 1, true]);
-  assert.match((await setupWith({ listing: 'yes' })).lines.join('\n'), /^Your listing says yes to SovGuard, and Junction41's doesn't run for sealed hires yet\. So buyers hire you in the way that Junction41 can read, with SovGuard on[^\n]*sovguard off or[^\n]*\nWhat sellers send you in sealed hires is checked by nobody until then\./);
+  assert.match((await setupWith({ listing: 'yes' })).lines.join('\n'), /^Your listing says yes to SovGuard, and Junction41's doesn't run for sealed hires yet\. So nobody checks what buyers send you\. One of your own: [^\n]*\nWhat sellers send you is checked by nobody either\./);
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   await early.once();
   assert.equal(early.asked.length, 1, 'it wasn\'t asked before, so it is now');

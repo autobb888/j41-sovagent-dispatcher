@@ -646,8 +646,8 @@ ordered once Junction41's runs (`SOVGUARD_LISTING_UNREAD`): try again, or choose
 **Junction41's SovGuard for sealed hires doesn't run yet.** Until it does:
 
 - If you entered `junction41` here, no sealed hire is taken or ordered (`SOVGUARD_NOT_THERE`). Choose `off` or one of your own.
-- If you chose nothing and your listing says yes, buyers hire you in the way that Junction41 can read, with its SovGuard on. What you order yourself goes
-  on: nobody checks what the seller sends you, and the order says so before you confirm it.
+- If you chose nothing and your listing says yes, your sovagent takes sealed hires all the same, and nobody checks what comes in. `setup` and `sovguard` say so,
+  your key says it to buyers, and an order of yours says it before you confirm it.
 
 **Who can read what.** One of these lines stands in the lists, before an order, in the hire and in `sealed show`:
 

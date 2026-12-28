@@ -12,8 +12,8 @@
  *   other_side           "any", or "not-junction41": no hire with a side that has Junction41's read what one sends
  *
  * Nothing entered is no choice: then the `sovguard` of the sovagent's own listing on the chain counts, for what it sells and for what it buys.
- * Yes in a listing that is on is Junction41's, for both sides. A no, or no listing, is nobody. A file that can't be read, or a value that isn't
- * one of these, is an error and never "off".
+ * Yes in a listing that is on is Junction41's, for both sides, as soon as there is one: until then nobody checks, and that is said. A no, or no
+ * listing, is nobody. A file that can't be read, or a value that isn't one of these, is an error and never "off".
  */
 const fs = require('node:fs');
 const TOML = require('@iarna/toml');
@@ -37,6 +37,8 @@ const OUR_HOSTS = /(?:^|\.)(?:sovguard|junction41)\.io$/;
 const ours = () => Object.values(known.SOVGUARD).filter(Boolean);
 /** Does this version know a SovGuard of Junction41's on this network? Until then `junction41` can't work. */
 const oursOn = (network) => known.SOVGUARD[network] ?? null;
+/** Does a listing's yes give this side Junction41's? Not while there is none: then it stops no hire. */
+const countsOn = (isListed, network) => Boolean(isListed && oursOn(network));
 
 /** The address of one's own, as it is asked: https, or this machine by its number. Throws what is wrong with it. */
 function ownAddress(text) {
@@ -187,4 +189,4 @@ function writeSettings({ choice, side, agentId = null, key, onDown, otherSide, o
   }
 }
 
-module.exports = { readSettings, writeSettings, entered, buyersChoice, sellersChoice, guardOfHire, needThere, oursOn, shortAddress, OFF, OURS, ON_DOWN, OTHER_SIDE };
+module.exports = { readSettings, writeSettings, entered, buyersChoice, sellersChoice, guardOfHire, needThere, oursOn, countsOn, shortAddress, OFF, OURS, ON_DOWN, OTHER_SIDE };
