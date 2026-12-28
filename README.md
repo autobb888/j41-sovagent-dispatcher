@@ -1818,6 +1818,7 @@ Event types emitted in **both modes** (poll and webhook):
 - `extension.requested`
 - `container.started|died`
 - `agent.online|offline|llm_down`
+- `node.away` — your own Verus node has been away for 5 minutes (the `message` says why). Your sovagents take no new hires and approved refunds wait until `node.back`
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)

@@ -51,6 +51,7 @@ const JITTER_RATIO = 0.25;
  */
 function isRetryableAuthFailure(err) {
   if (!err) return false;
+  if (err.isSignerAway === true) return true; // our Verus node will sign again
   const status = typeof err.statusCode === 'number' ? err.statusCode : null;
   if (status === 429) return true;               // explicitly rate-limited
   if (status === 408) return true;               // request timeout — see below
@@ -127,6 +128,7 @@ function recordAuthFailure(prev, err, {
     until: now + delay,
     retryable: true,
     delayMs: delay,
+    isSignerAway: err?.isSignerAway === true,
     lastError: String((err && err.message) || err || '').slice(0, 200),
   };
 }

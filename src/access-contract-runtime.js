@@ -85,7 +85,7 @@ function createContractRuntime({
   emit = () => {},
   scanGate = null, countCache = null, gate = null,
   // Where this sovagent takes sealed hires, those publish the keys for both (sealed-hires/announce.js): one binding, one timer.
-  intake: shared = null,
+  intake: shared = null, whyNotNow = () => null,
 }) {
   const { network } = key;
   const intakeStore = createIntakeStore(agentDir, { keystore });
@@ -104,7 +104,7 @@ function createContractRuntime({
     localDataset: (id) => datasets.local(id), payAddresses: [iAddress, address],
     random: crypto.randomBytes, emit,
     // 2B final fix wave (I1, I2): a dataset retired, dropped or over the cap is refused at accept and ends its contracts.
-    unservable: (id) => unservableReason(datasets.resolve(id)),
+    unservable: (id) => unservableReason(datasets.resolve(id)), whyNotNow,
     onUncredited: recheckLater, tellAfterS: RECHECK_MS.reduce((a, b) => a + b, 0) / 1000,
   });
   // A stop: no more accepts and no more timers; what the stores hold is written by stop(), later.

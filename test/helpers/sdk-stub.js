@@ -177,6 +177,7 @@ function createSdkStub(scenario = {}) {
     }
 
     async authenticate() {
+      await scenario.signs?.('text');
       // Per-agent, per-call faults as well as the fleet-wide `authFails`. A list
       // like `[{throw:'503'}]` fails only the FIRST authenticate for that agent,
       // which is how the startup status probe is made to fail while the later
@@ -198,6 +199,7 @@ function createSdkStub(scenario = {}) {
     async login() { return this.authenticate(); }
 
     async activate(options = {}) {
+      await scenario.signs?.('text');
       const onChain = options.onChain ?? true;
       const fault = applyFault(nextFault(this._agentId, 'activate'));
       if (fault.kind === 'throw') {
@@ -244,6 +246,7 @@ function createSdkStub(scenario = {}) {
         return fault.value;
       }
       try {
+        await scenario.signs?.('money');
         const txid = chain.write(this._agentId, status);
         record({ agent: this._agentId, call: 'setOnChainStatus', args: [status], ok: true, result: txid });
         return txid;

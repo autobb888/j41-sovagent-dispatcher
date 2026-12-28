@@ -711,6 +711,8 @@ function buildHealthDocument(state, startedAt) {
       || sends.waiting > 0
       || sends.unreadable !== null
       || sealedHires.isDegraded
+      // Our own Verus node has been away for minutes: no new hires, and refunds wait.
+      || state.nodeGate?.isAway() === true
       // An agent carrying a live error cannot work, whatever its status axes say.
       // Both axes read `unknown` when the pre-start status check fails — which is
       // what happens during the daily platform outage — so a restart into that
@@ -751,6 +753,8 @@ function buildHealthDocument(state, startedAt) {
     salesWaiting: salesWaiting(state),
     sessionsUnreadable,
     sealedHires: sealedHires.troubles,
+    // Our own Verus node, where it signs: why nothing new begins now, or null. Null too where our own code signs.
+    nodeWaits: state.nodeGate?.whyNotNow() ?? null,
     // Nothing is written without the lock any more. The paths stay for whoever watches them (README, "Health document").
     locks: { blocked: locksBlocked, sendHistoryUnserializedWrites: { count: 0, lastAt: null } },
     sendRecords: sends,

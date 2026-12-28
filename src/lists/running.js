@@ -76,7 +76,8 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
   }
 
   return {
-    node: () => state.verusNode?.state() ?? null,
+    /** One that has been away for a while needs somebody, whatever the reason (node-gate.js). */
+    node: () => { const s = state.verusNode?.state() ?? null; return s && state.nodeGate?.isAway() ? { ...s, isRed: true } : s; },
     book,
     agentIds: () => agents().map((a) => a.id),
     jobsOf,

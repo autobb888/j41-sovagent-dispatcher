@@ -172,12 +172,13 @@ function rebuildBuyerText(c) {
  *   this agent declares it (its agent-config.json `datasets`); none, no data contract is accepted
  * @param {string[]} [o.payAddresses] - 2B Task 3: this seller's pay addresses, for a data contract (a model one's come
  *   with its listing)
+ * @param {() => string|null} [o.whyNotNow] - why no new contract is taken now (node-gate.js). The next reconcile asks again
  */
 function createSellerEngine({
   seller, network = 'verustest', client, intakeStore, store, keyChecker, signer, listing, txCheck = null,
   localDataset = null, payAddresses = [],
   now = () => Math.floor(Date.now() / 1000), log = () => {}, random = crypto.randomBytes, emit = () => {},
-  unservable = null, onUncredited = () => {}, tellAfterS = TELL_AFTER_S, nodeLag = async () => null,
+  unservable = null, whyNotNow = () => null, onUncredited = () => {}, tellAfterS = TELL_AFTER_S, nodeLag = async () => null,
 }) {
   const tag = (nonce) => `contract ${String(nonce).slice(0, 12)}…`;
 
@@ -275,6 +276,8 @@ function createSellerEngine({
       return { ok: false, reason: 'already_answered' };
     }
     if (c.state !== 'requested') return fail(c.nonce, 'not_requested');
+    const wait = whyNotNow();
+    if (wait) return fail(c.nonce, wait);
     // 2.
     const text = rebuildBuyerText(c);
     if (text === null || text !== c.buyerText) return fail(c.nonce, 'text_mismatch');
