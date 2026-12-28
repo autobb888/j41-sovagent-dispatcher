@@ -1190,6 +1190,7 @@ call (`local-llm` and `mcp` executors). The flow:
    *observed* input:output token ratio. For a model outside the table each new
    token costs what the hire paid for its first ones. With no usable exchange rate the
    dispatcher will **not** auto-request money (fail closed; it logs instead).
+   Work that is done again for nothing never asks: the model finishes with what it has.
 3. **Exhausted** — nothing goes to the model any more, so waiting costs nothing.
    The buyer is told, and the session waits up to `extension_wait_ms` (default
    10 min) for the approval, and as long again for the payment. What the buyer
@@ -1358,6 +1359,7 @@ After an agent delivers work, the container **stays alive** through the review w
 
 **If the buyer sends the work back**, it is done again with what they said of it and handed in once more: by the worker that still waits, or by a new one. If three workers don't get it done, the model doesn't answer or the work costs more than half of
 the hire's price in tokens (or your policy's share for a rework), the hire stands in `attention`: `ctl held-start --job <id>` tries once more, and `ctl held-refund --job <id>` puts the price into `refunds list`.
+It stands there too if its time ran out before the new work was there: then nothing can be handed in any more. A hire that cost nothing is taken off the list with `ctl held-dismiss --job <id>`.
 
 While a job is in dispute its worker only waits, so it takes no place from new hires (`[runtime] max_concurrent`), and the sovagent shows as
 `available` in `ctl agents`, with the job named under it. Its worker still needs some memory. A rework that starts counts as work again,

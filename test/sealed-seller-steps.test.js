@@ -20,7 +20,7 @@ test('paid: the worker begins with the opened text and the facts of the line, on
   const h = await s.hired('Translate this.');
   assert.equal(s.worker.starts.length, 1, JSON.stringify(stateOf(s, h.job)));
   const { dir, session, dataTerms, ...facts } = s.worker.starts[0];
-  assert.deepEqual(facts, { ref: h.hire.ref, jobId: h.job.id, agentId: 'seller', service: 'translate', text: 'Translate this.', amount: '1', currency: 'VRSCTEST', buyer: BUYER, deadline: null, lifecycle: { idleAutoPause: null, idleTimeout: null }, round: 1, by: 'paid', reworks: 0, isAgain: false, flagged: false, check: null });
+  assert.deepEqual(facts, { ref: h.hire.ref, jobId: h.job.id, agentId: 'seller', service: 'translate', text: 'Translate this.', amount: '1', currency: 'VRSCTEST', buyer: BUYER, deadline: null, lifecycle: { idleAutoPause: null, idleTimeout: null }, round: 1, by: 'paid', reworks: 0, reworkCost: 0, isAgain: false, flagged: false, check: null });
   assert.equal(dir, h.hire.dir);
   await s.program.poll();
   assert.deepEqual([s.worker.starts.length, h.job.attached], [1, 1]);
@@ -558,6 +558,9 @@ test('a rework: only with the buyer\'s signature, at the price that was offered,
   s.j41.lie.view = null;
   await s.program.poll();
   assert.deepEqual(s.worker.steps(), ['again']);
+  await s.restart();
+  await s.program.poll();
+  assert.deepEqual([s.worker.starts.at(-1).round, s.worker.starts.at(-1).reworkCost], [2, 0.5], 'what the buyer paid for it');
   assert.ok((await s.worker.desk.deliver({ text: 'Better.' })).isDone);
 });
 
@@ -577,7 +580,8 @@ test('a rework that never came doesn\'t count for the worker, one that was deliv
     await s.restart();
     await s.program.poll(); // it may not have read the buyer's yes yet: then nothing begins on the one before
     for (let i = 0; i < 5 && s.worker.starts.length === length; i += 1) { s.pass(10 * MIN); await s.program.poll(); }
-    const { by, reworks } = s.worker.starts.at(-1);
+    const { by, reworks, reworkCost } = s.worker.starts.at(-1);
+    assert.equal(reworkCost, 0);
     return [by, reworks];
   };
   await s.worker.desk.deliver({ text: 'Done.' });

@@ -13,7 +13,7 @@ function buyerVisibleReply(msg) {
   if (content) return content;
   return NOTHING_CAME;
 }
-const { Executor } = require('./base.js');
+const { Executor, FINISH } = require('./base.js');
 const log = require('../logger.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { isModelOutageText, NOTHING_CAME, ONE_MOMENT } = require('../model-outage');
@@ -235,8 +235,8 @@ class LocalLLMExecutor extends Executor {
           'extension has been requested. Here is my progress so far — I\'ll continue once ' +
           'the extension is approved.';
       }
-      if (totalToolCalls >= MAX_TOTAL_CALLS || round >= MAX_TOOL_ROUNDS) {
-        const finalResponse = await callLLMWithTools(this.systemPrompt, messages, []);
+      if (this._isFinishing || totalToolCalls >= MAX_TOTAL_CALLS || round >= MAX_TOOL_ROUNDS) {
+        const finalResponse = await callLLMWithTools(this.systemPrompt, this._isFinishing ? [...messages, { role: 'user', content: FINISH }] : messages, []);
         this._trackUsage(finalResponse._usage);
         return finalResponse.content || NOTHING_CAME;
       }

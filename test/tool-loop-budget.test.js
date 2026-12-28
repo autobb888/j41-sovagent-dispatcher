@@ -21,7 +21,7 @@ const model = http.createServer((req, res) => {
     const body = JSON.parse(text);
     const results = body.messages.filter((m) => m.role === 'tool').length;
     seen.push({ results, hasTools: !!body.tools, asked: body.messages.filter((m) => m.role === 'user').map((m) => m.content) });
-    const steps = next(results);
+    const steps = body.tools ? next(results) : null;
     const message = steps
       ? { role: 'assistant', content: null, tool_calls: steps.map((n) => ({ id: `c${n}`, type: 'function', function: { name: 'workspace_step', arguments: JSON.stringify({ n }) } })) }
       : { role: 'assistant', content: `done after ${results} steps` };
@@ -82,6 +82,19 @@ for (const name of ['the local model', 'mcp']) {
     ex.increaseBudget(300);
     assert.equal(await ex.handleMessage('do all four'), 'done after 4 steps');
     assert.deepEqual(ran, [1, 2, 3, 4]);
+  });
+
+  test(`${name}: told to finish, it answers with what it has and takes no more tools; the next work has its tools again`, async () => {
+    const { ex, ran } = start(name);
+    ex.setBudget(100, 80, () => ex.finishNow()); // two calls, and it is at 80 of 100
+    assert.equal(await ex.handleMessage('do all four'), 'done after 2 steps');
+    assert.equal(ex._budgetGateHit, false);
+    assert.deepEqual([ran, seen.map((s) => s.hasTools)], [[1, 2], [true, true, false]]);
+    assert.match(seen[2].asked.at(-1), /nearly used up/);
+    assert.deepEqual(ex.conversationLog.map((m) => m.content), ['do all four', 'done after 2 steps'], 'that line is no part of the conversation');
+    ex.setBudget(1000, 80, () => ex.finishNow());
+    await ex.handleMessage('and again');
+    assert.equal(seen[3].hasTools, true);
   });
 
   test(`${name}: another message than the one that was stopped takes nothing over from it`, async () => {

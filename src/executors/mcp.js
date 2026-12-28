@@ -18,7 +18,7 @@
 
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { Executor } = require('./base.js');
+const { Executor, FINISH } = require('./base.js');
 const { resolveLLMConfig, logModel, needsModel } = require('./local-llm.js');
 const { scanUntrusted } = require('../sovguard-context.js');
 const { plainLines } = require('./greeting');
@@ -221,8 +221,8 @@ class MCPExecutor extends Executor {
         this._stoppedLoop = { messages, round };
         return this.budgetExhaustedMessage();
       }
-      const isLast = round >= MAX_TOOL_ROUNDS;
-      const llmResponse = await this._callLLM(messages, isLast ? [] : this.openaiTools);
+      const isLast = this._isFinishing || round >= MAX_TOOL_ROUNDS;
+      const llmResponse = await this._callLLM(this._isFinishing ? [...messages, { role: 'user', content: FINISH }] : messages, isLast ? [] : this.openaiTools);
 
       // No tool calls — return the text response
       if (isLast || !llmResponse.tool_calls || llmResponse.tool_calls.length === 0) {

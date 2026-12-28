@@ -324,3 +324,17 @@ test('a folder that the worker closed is deleted all the same, and what a link i
   clearWork(w.dir);
   assert.deepEqual([hasWork(w.dir), fs.readdirSync(outside), fs.statSync(outside).mode & 0o777], [false, ['kept'], fs.statSync(outside).mode & 0o777]);
 });
+
+test('a worker reads what its round is: which one, why, and what its buyer paid for it', async (t) => {
+  const { createStartWork } = require('../src/sealed-hires/worker');
+  const { dir, sealed } = setUp(t);
+  let reads = null;
+  let goes;
+  const launch = async ({ way }) => {
+    reads = JSON.parse(fs.readFileSync(path.join(way, 'hire.json'), 'utf8'));
+    return { ended: new Promise((go) => { goes = go; }), end: async () => {} };
+  };
+  await createStartWork({ launcher: { launch }, log() {}, lookMs: 5 })({ ref: 'r', jobId: 'j', agentId: 'agent-1', dir, text: 'Translate this.', amount: 1, round: 2, by: 'rework', reworks: 1, reworkCost: 0.5 }, { ...sealed, gone() {} });
+  goes({ code: 0 });
+  assert.deepEqual([reads.round, reads.by, reads.reworks, reads.reworkCost], [2, 'rework', 1, 0.5]);
+});

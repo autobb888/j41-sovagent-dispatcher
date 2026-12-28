@@ -33,6 +33,9 @@ const workOf = (job) => job?.signatures?.delivery ?? job?.delivery?.hash ?? job?
 /** Junction41's clock closes a hire as delivered too, with the work that lies there. Is it still the `work` that came back? */
 const isClosedWith = (job, work) => job?.status === 'delivered' && Boolean(work) && workOf(job) === work;
 
+/** Does the hire still wait for the work of the round that it showed as `back`? The time of that delivery may be gone by `now`. */
+const isStillBack = (now, back) => isSentBack(now) && workOf(now) === workOf(back) && (!now.timestamps?.delivered || roundOf(now) === roundOf(back));
+
 /** The status under which it is remembered what a worker was told and how often one was started: each round is a status of its own. */
 const statusKey = (job) => { const round = roundOf(job); return round ? `${SENT_BACK} ${round}` : job?.status; };
 
@@ -42,11 +45,14 @@ const statusKey = (job) => { const round = roundOf(job); return round ? `${SENT_
  */
 async function readRound(client, job, { readChat = readChatSince } = {}) {
   const since = platformMs(job.timestamps?.delivered);
-  const from = Number.isFinite(since) ? since : platformMs(job.timestamps?.created ?? job.createdAt);
+  const hasTime = Number.isFinite(since);
+  const from = hasTime ? since : platformMs(job.timestamps?.created ?? job.createdAt);
   const chat = await readChat(client, job.id, Number.isFinite(from) ? from : 0, { attempts: 3 });
-  const isWhy = (m) => m.senderVerusId === job.buyerVerusId && typeof m.content === 'string' && m.content.startsWith(SAID);
-  const at = chat.findLastIndex(isWhy);
-  return { words: chat[at]?.content.slice(SAID.length).trim() || null, isAnswered: chat.slice(at + 1).some((m) => m.senderVerusId !== job.buyerVerusId && m.content === READ_WHY) };
+  const at = chat.findLastIndex((m) => m.senderVerusId === job.buyerVerusId && typeof m.content === 'string' && m.content.startsWith(SAID));
+  const answers = chat.slice(at + 1).filter((m) => m.senderVerusId === job.sellerVerusId).map((m) => m.content);
+  // Without that time the last reason may be about an earlier delivery: then its seller has written the new work after it.
+  if (!hasTime && answers.some((text) => text !== READ_WHY)) return { words: null, isAnswered: false };
+  return { words: chat[at]?.content.slice(SAID.length).trim() || null, isAnswered: answers.includes(READ_WHY) };
 }
 
 /** What the model is asked. */
@@ -70,4 +76,4 @@ function adviceFor({ jobId, reason, isClosed, paid }) {
   };
 }
 
-module.exports = { SAID, READ_WHY, NOT_REDONE, LEFT, LOST, isSentBack, workOf, isClosedWith, roundOf, statusKey, isSentBackKey, readRound, instructionFor, whyLeft, adviceFor };
+module.exports = { SAID, READ_WHY, NOT_REDONE, LEFT, LOST, isSentBack, workOf, isStillBack, isClosedWith, roundOf, statusKey, isSentBackKey, readRound, instructionFor, whyLeft, adviceFor };

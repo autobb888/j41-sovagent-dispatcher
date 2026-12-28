@@ -192,7 +192,7 @@ test('a failed re-auth degrades to the deliverable rather than losing the rework
   assert.equal(agent.sent.length, 0);
 });
 
-test('rework DOES request a budget extension — the platform allows them during rework since 2026-08-07', async () => {
+test('a rework that was paid for asks for a budget extension, and one for nothing is finished with what there is', async () => {
   // Was the opposite assertion until backend fixed it: both the create and approve
   // endpoints allowlisted only in_progress/paused, so a rework extension could never
   // be granted. The previous version of this test mocked `agent.requestExtension`,
@@ -207,8 +207,11 @@ test('rework DOES request a budget extension — the platform allows them during
   };
 
   await resumeJob(JOB, agent, 'soul', ex, () => {}, REWORK, 1080);
+  assert.deepEqual([ex._lastExtensionAttemptAt, ex._isFinishing], [undefined, true], 'nobody pays for it');
 
+  await resumeJob(JOB, agent, 'soul', ex, () => {}, REWORK, 1080, { mayAsk: true });
   assert.ok(ex._lastExtensionAttemptAt, 'crossing the rework warning threshold must attempt an extension');
+  assert.equal(ex._isFinishing, false);
 });
 
 test('an outage sentence is not packaged as the rework', async () => {

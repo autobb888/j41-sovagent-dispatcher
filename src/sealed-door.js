@@ -365,7 +365,7 @@ class SealedDoor extends EventEmitter {
     for (const { message } of this.chat) this.#want(message?.files ?? []);
     for (const id of this.away) this.#later(this.chat.find((m) => m.id === id));
     if (this.hasDelivered) return;
-    if (round > 1 && this.againIn.has(round)) this.events.push({ type: 'dispute.rework_accepted', data: {} });
+    if (round > 1 && this.againIn.has(round)) this.events.push({ type: 'dispute.rework_accepted', data: { reworkCost: this.hire.reworkCost } });
     if (this.endedIn === round) this.events.push({ type: 'end_session_request' });
   }
 
@@ -413,7 +413,7 @@ class SealedDoor extends EventEmitter {
   }
 
   #told({ what, round, why, finishMs }) {
-    if (what === 'again' && round === this.hire.round) this.events.push({ type: 'dispute.rework_accepted', data: {} });
+    if (what === 'again' && round === this.hire.round) this.events.push({ type: 'dispute.rework_accepted', data: { reworkCost: this.hire.reworkCost } });
     if (what === 'more') this.events.push({ type: 'paid_more' });
     if (what === 'end') this.events.push({ type: 'end_session_request' });
     if (what === 'time') this.events.push({ type: 'session_ending' });
