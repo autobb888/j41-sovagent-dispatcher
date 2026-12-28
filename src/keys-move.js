@@ -129,7 +129,7 @@ const entryOfRow = (row) => ({
 });
 
 /**
- * The offers of a seller who moves: { offers: [{ id, hex }], left }. `rows` are their listings at Junction41: a model or a computer may stand
+ * The offers of a seller who moves: { offers: [{ id, hex, isPausedThere? }], left }. `rows` are their listings at Junction41: a model or a computer may stand
  * only there. `left` says what doesn't go along, and why. A listing that can't be sold as it is doesn't keep the others; any other fault does.
  */
 function offersFrom(held, rows, network) {
@@ -151,7 +151,7 @@ function offersFrom(held, rows, network) {
     try {
       const id = offers.idFor(entry.name, made.map((o) => o.id));
       const { offer, left: fields } = offers.offerOfEntry(entry, { id, network, percent });
-      made.push({ id, hex: offers.hexOf(offer) });
+      made.push({ id, hex: offers.hexOf(offer), ...(elsewhere.includes(entry) && offer.status === 'inactive' && { isPausedThere: true }) });
       if (fields.length) left.push(`${JSON.stringify(entry.name)}: ${fields.join(', ')} (nobody keeps to it, so an offer has no word for it)`);
     } catch (e) {
       if (!e.isUnsold) throw e;
@@ -301,10 +301,15 @@ const offerLine = (o) => `    ${o.id}  ${Buffer.from(o.hex, 'hex').toString('utf
 /** What is missing of a move that was cut off. */
 function restLines(agent, { missing, isClosed, updates }, network) {
   const total = costOf(updates);
+  const paused = missing.filter((o) => o.isPausedThere).map((o) => o.id);
   return [
     `\n${agent.id}  ${agent.identity}`,
     '  It has moved to offers, but its move was cut off.',
     ...(missing.length ? [`  These listings aren't there yet (${missing.length}):`, ...missing.map(offerLine)] : []),
+    ...(paused.length ? [
+      `  Paused at Junction41, and so in ${paused.length === 1 ? 'its offer' : 'their offers'} too: ${paused.join(', ')}. The cut-off itself can have done that, because Junction41 pauses what isn't among the offers.`,
+      `  If you still sell ${paused.length === 1 ? 'it' : 'them'}, run this afterwards: j41-dispatcher activate ${agent.id}`,
+    ] : []),
     ...(isClosed ? ['  It takes no hires since then. Once the rest is in a block, it takes hires again.'] : []),
     `  It takes ${plural(updates.length, 'transaction')} and costs ${inCoins(total)} ${coin(network)}.`,
   ];

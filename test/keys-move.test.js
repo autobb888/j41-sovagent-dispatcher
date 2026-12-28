@@ -756,6 +756,23 @@ test('a move that was cut off and whose note is gone: it says what is missing, a
   assert.match(n.said.at(-1), /it has moved to offers already\. There is nothing to do/);
 });
 
+test('a move that was cut off and whose note is gone: a listing that Junction41 has paused since then is named, with how it is opened again', async (t) => {
+  for (const [status, isNamed] of [['inactive', true], ['active', false]]) {
+    const rows = [{ ...ROW }];
+    const chain = chainOf(LONG, { rows });
+    chain.client.getMyServices = async () => ({ data: structuredClone(rows) });
+    await machine(t, chain, { deps: { sleep: async () => { chain.mine(); throw new Error('stopped'); } } }).run();
+    assert.equal(chain.offers().duskseek, undefined, 'the one that only Junction41 has is still missing');
+    rows[0].status = status; // Junction41 pauses what isn't among the offers
+    const look = machine(t, chain);
+    assert.equal(await look.run({ dryRun: true }), true, look.text());
+    const n = machine(t, chain);
+    assert.equal(await n.run(), true, n.text());
+    for (const m of [look, n]) assert.equal(/Paused at Junction41, and so in its offer too: duskseek\.[^]*j41-dispatcher activate maple/.test(m.text()), isNamed, m.text());
+    assert.equal(chain.offers().duskseek.status, status);
+  }
+});
+
 test('a move that was cut off, and whose listings came there by another way: it is still closed, so the rest is that it opens again', async (t) => {
   const chain = chainOf(LONG);
   const m = machine(t, chain, { deps: { sleep: async () => { chain.mine(); throw new Error('stopped'); } } });
