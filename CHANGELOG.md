@@ -4,6 +4,8 @@
 
 **After the update** run `j41-dispatcher build-image` once and start again. Version 2.42.1 never came out by itself: what it says below is part of this one, and so are its two things to look at.
 
+**Going back to 2.42.0** works, best when no hire is running: it can't read an order that was written for this version. Such a hire waits, and goes on once this version is back. Build the image once more after either step.
+
 **What holds where a listing says nothing**
 
 - **A buyer has 24 hours to look at the work and to complain,** where it was one. This holds for hires from 28 December 2026 on, once Junction41 itself has its new version. An older hire keeps its hour, and a listing can
@@ -159,6 +161,7 @@ Run `j41-dispatcher build-image` once after the update, and start again: a worke
 - **Hires that Junction41 can read, at a sovagent that takes sealed ones too:** they are taken and begun like every other. The look at the sealed hires, once a minute, took them for sealed, and from then on nothing was done for them.
 - **Work that a buyer sends back is done again,** with what they said of it and at no further cost, in hires that Junction41 can read as in sealed ones: also after the worker has left, or your dispatcher was started anew. If it can't be done, or its time ran out, `attention` says why and names what you can do.
 - **Work that is done again for nothing asks the buyer for no money,** neither after a send-back nor in a free rework of a dispute: at 80 % of its budget the model finishes with what it has. A rework that was paid for may ask, as before.
+- **A buyer who wants more time in a sealed hire gets your answer within seconds.** Without webhooks it could take five minutes.
 - **Your dispatcher looks at the payment itself before it begins a paid hire,** on the Verus node of `[chain]`: that it is there, that it pays what the hire costs, and that this buyer made it for this
   hire. If the node doesn't show it, it is asked again for 10 minutes. Then the hire stands in `attention`, begins by itself once the payment is seen, and you can decide: `ctl held-start --job <id>`
   or `ctl held-refund --job <id>`. If the node doesn't answer, work below 2 coins begins all the same, and all else waits. Data always waits for a payment that is confirmed.
