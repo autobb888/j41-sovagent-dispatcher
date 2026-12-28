@@ -239,13 +239,16 @@ test('without it a command that pays says so, and nothing is asked, noted or sen
   assert.deepEqual([paid.status, s.broadcasts.length], [0, 1], JSON.stringify(paid.out));
 });
 
-test('an address in keys.json that isn\'t the one of its key: nothing is signed', async (t) => {
-  const c = computer(t, { isCheckout: true });
-  const file = path.join(c.home, 'agents', 'writer', 'keys.json');
-  put(file, JSON.stringify({ wif: g.goldenWif(), address: OTHER, network: 'verustest' }));
-  const key = c.door.createDoor({ agentsDir: path.join(c.home, 'agents'), network: 'verustest', config: { signing: { mode: 'light' } } }).key('writer');
-  await assert.rejects(key.signMessage('t'), { code: 'KEYS_FILE_WRONG' });
-  await assert.rejects(key.buildPayment({ toAddress: OTHER, amount: 1, utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: 5e8 }], expiryHeight: 100 }), { code: 'KEYS_FILE_WRONG' });
-  put(file, JSON.stringify({ wif: g.goldenWif(), network: 'verustest' }));
-  assert.equal(c.door.createDoor({ agentsDir: path.join(c.home, 'agents'), network: 'verustest', config: { signing: { mode: 'light' } } }).key('writer').address, OWN, 'an old file that has none: the key says it');
+test('with it the address is the one of the key, whatever keys.json says; without it the one of keys.json', async (t) => {
+  const c = computer(t);
+  const agentsDir = path.join(c.home, 'agents');
+  const key = (doc) => { put(path.join(agentsDir, 'writer', 'keys.json'), JSON.stringify({ network: 'verustest', ...doc })); return c.door.createDoor({ agentsDir, network: 'verustest', config: { signing: { mode: 'light' } } }).key('writer'); };
+  const wrong = key({ wif: g.goldenWif(), address: OTHER, pubkey: '02aa' });
+  assert.deepEqual([wrong.address, wrong.publicKey], [OTHER, '02aa']);
+  const older = key({ wif: g.goldenWif() });
+  assert.throws(() => older.address, { code: 'LIGHT_NOT_HERE' }, 'an old file that has none');
+  put(c.file);
+  assert.deepEqual([wrong.address, wrong.publicKey, older.address], [OWN, PUBLIC_KEY, OWN]);
+  const damaged = key({ wif: `${g.goldenWif().slice(0, -1)}${g.goldenWif().endsWith('1') ? '2' : '1'}`, address: OWN });
+  assert.throws(() => damaged.address, (e) => !e.message.includes(g.goldenWif().slice(0, 20)));
 });

@@ -121,7 +121,8 @@ test('the guided setup and the owner\'s list: on a full installation they use no
     })()`]);
     assert.equal(status, 0, stderr);
     said[mode] = JSON.parse(stdout.trim().split('\n').pop());
-    assert.deepEqual(w.counted(), { [`${mode}Key`]: 1 }, 'the address stands in keys.json');
+    if (mode === 'full') assert.deepEqual(w.counted(), { fullKey: 1 });
+    else assert.ok(w.counted()['ECPair.fromWIF (SDK)'] > 0, 'light works the address out from the key');
   }
   assert.deepEqual(said.full, said.light);
   assert.deepEqual([said.full.keys.status, said.full.waits, said.full.notAsked], ['pass', ['writer'], []], JSON.stringify(said.full));

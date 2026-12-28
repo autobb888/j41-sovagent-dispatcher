@@ -133,7 +133,7 @@ test('a keys.json without a key, and one that doesn\'t say its address', (t) => 
   fs.writeFileSync(w.fileOf(), JSON.stringify({ identity: 'x@' }));
   assert.equal(w.door.key('writer'), null);
   fs.writeFileSync(w.fileOf(), JSON.stringify({ wif: g.goldenWif(), identity: 'x@' }));
-  assert.throws(() => w.door.key('writer').address, (e) => e.code === 'KEYS_FILE_INCOMPLETE' && !e.message.includes(g.goldenWif()));
+  assert.throws(() => w.door.key('writer').address, (e) => e.code === 'KEYS_FILE_INCOMPLETE' && e.isSignerAway && !e.message.includes(g.goldenWif()));
 });
 
 test('the setting and the mark are read again before each signature', async (t) => {

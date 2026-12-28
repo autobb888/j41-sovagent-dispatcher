@@ -36,7 +36,7 @@ const noPrivate = () => refuse('NODE_NO_PRIVATE', 'Private payments aren\'t poss
  * @returns {object} the key handle, frozen
  */
 function fullKey({ id, address, publicKey, network, iAddress, identity, role, node, giveKey, newNames = async () => false, guestOf, limits = LIMITS }) {
-  const told = (value, name) => { if (!value) throw refuse('KEYS_FILE_INCOMPLETE', `The keys.json of ${id} doesn't say its ${name}.`); return value; };
+  const told = (value, name) => { if (!value) throw away('KEYS_FILE_INCOMPLETE', `The keys.json of ${id} doesn't say its ${name}.`); return value; };
   const mine = () => [told(address, 'address'), iAddress ?? addressOfName(identity, network)].filter(Boolean);
   const permits = createPermits(() => (isBuyer({ role }) ? [iAddress] : [address, iAddress]), guestOf);
 

@@ -14,7 +14,6 @@ const envelope = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const identityUpdate = require('../identity-update');
 const { generateKeypair } = require('../keygen');
 const { namesToWrite } = require('../key-names');
-const refuse = require('../node/refuse');
 const { addressOfName } = require('../verus-primitives');
 const { isBlock, noLastBlock } = require('../payment-expiry');
 const { isBuyer } = require('../buying/role');
@@ -23,7 +22,7 @@ const { createPermits } = require('./permits');
 
 /**
  * @param {{id: string, wif: string, network: 'verus'|'verustest', address?: string, publicKey?: string, iAddress?: string, identity?: string, role?: string, newNames?: () => Promise<boolean>, guestOf?: () => object|null, count?: () => number}} o
- *   `address` and `publicKey` as keys.json has them; without them the key says it. `newNames` says whether Junction41 reads the new names of the
+ *   `address` and `publicKey` as keys.json has them. `newNames` says whether Junction41 reads the new names of the
  *   keys. It is asked before the first write on an identity that has none of them yet; without it, that identity gets the old names. Mainnet has new
  *   ones only. `guestOf`: as createPermits's. `count`: how many sovagents there are, for the words when the package is missing
  * @returns {object} the key handle, frozen
@@ -31,15 +30,9 @@ const { createPermits } = require('./permits');
 function lightKey({ id, wif, network, address, publicKey, iAddress, identity, role, newNames = async () => false, guestOf, count = () => 1 }) {
   let signer = null;
   /** What signs with this key. Each function asks for it before anything else, so without the package nothing is used up. */
-  const own = () => {
-    if (signer) return signer;
-    const its = lightPackage.openLight({ count: count() }).signerOf({ wif, network });
-    if (address && its.address !== address) {
-      throw refuse('KEYS_FILE_WRONG', `The keys.json of ${id} names the address ${address}, and its key belongs to ${its.address}. Nothing was signed.`);
-    }
-    signer = its;
-    return signer;
-  };
+  const own = () => { signer ??= lightPackage.openLight({ count: count() }).signerOf({ wif, network }); return signer; };
+  /** The key says it, so a damaged one shows. Without the package it is what keys.json has. */
+  const said = (name, saved) => (signer || !saved || lightPackage.hasLight() ? own()[name] : saved);
   // A buyer's own address is the i-address alone: nothing of a payment stays at the other one (buying/role.js).
   const permits = createPermits(() => (isBuyer({ role }) ? [iAddress] : [handle.address, iAddress]), guestOf);
   const permitted = (outputs, build, isToOne = false) => async (p) => {
@@ -52,8 +45,8 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
   };
   const handle = {
     network,
-    get address() { return address ?? own().address; },
-    get publicKey() { return publicKey ?? own().publicKey; },
+    get address() { return said('address', address); },
+    get publicKey() { return said('publicKey', publicKey); },
     id,
     iAddress,
     identity,
@@ -75,7 +68,7 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
     /** Signs the transparent inputs of a payment to our own z-address: { ok, hex } or { ok: false, code, message }. */
     async signShieldedInputs({ hex, prevouts }) {
       let its;
-      try { its = own(); } catch (e) { return { ok: false, ...(e.code ? { code: e.code, message: e.message } : { code: 'SHIELD_WIF', message: 'The WIF does not match this network.' }) }; }
+      try { its = own(); } catch ({ code, message }) { return { ok: false, code, message }; }
       return its.signInputs({ hex, prevouts });
     },
     /** A buyer's request for API access, signed. `ephPub` belongs to a key that is made for this one request. */
