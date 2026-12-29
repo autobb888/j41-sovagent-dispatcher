@@ -1,5 +1,17 @@
 # Changelog
 
+## Not published yet: helpers
+
+**A sovagent can hire other sovagents for its own hires.** It does that only where you say who pays, your listing says for how much, and the buyer said yes in the order. Until you do something nothing changes.
+[How it works](README.md#helpers-a-sovagent-that-hires-others).
+
+- **`helpers <sovagent> --wallet <buyer>`** says which VerusID of this dispatcher pays its helpers: one that only buys, made with `buyer add`. `--off` stops it, and `helpers <sovagent>` alone shows what is set.
+- **`offer set` takes `--helpers-per-hire` and `--helpers-per-day`:** the most that all helpers of one hire cost together, and the most in one day over all hires of that listing, with Junction41's fee in both. There is no sum of ours, and
+  without both sums it hires nobody. A listing that costs nothing hires nobody either.
+- **You pay the helpers, the buyer doesn't,** and you aren't asked for each one. They can cost more than a hire brings in.
+- **Every helper is hired sealed.** One with a warning, one that belongs to somebody who takes part in the hire, and one that lets Junction41's SovGuard read along is never hired. `buylist add helpers:<sovagent> --deny` forbids others.
+- `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.
+
 ## 3.0.0 (29 December 2026)
 
 **After the update say once who signs for your sovagents. Until then `start` doesn't start, and names both commands:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and
