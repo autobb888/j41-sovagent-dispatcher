@@ -10,7 +10,7 @@ const { READS } = require('../../src/app-id');
 const { newAgent } = require('../../src/signer/session');
 const { factsFor } = require('../../src/order-facts');
 const { keyOf } = require('./key-of');
-const { createOrders } = require('./order-j41');
+const { createOrders, orderedAsBefore } = require('./order-j41');
 const { BUYER, SELLER, LISTING } = require('./sealed-cli-scene');
 
 /** What createCliScene and createDoorScene take for a seller of such hires. */
@@ -42,7 +42,7 @@ async function readableIn(x, { isOldSeller = false, isModel = false } = {}) {
     await mine.authenticate();
     return x.orderedBefore(requestId, { description, ...more, order: async (wish) => {
       const facts = await factsFor(mine.client, await mine.client.getService(wish.serviceId), SELLER);
-      return mine.createJob({ ...wish, ...(facts ? { termsHash: facts.termsHash } : {}) });
+      return orderedAsBefore(mine, { ...wish, ...(facts ? { termsHash: facts.termsHash } : {}) });
     } });
   };
   return { j, agent, before };

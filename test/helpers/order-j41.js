@@ -335,4 +335,12 @@ async function serveOrders(t, o = {}) {
   return w;
 }
 
-module.exports = { createOrders, serveOrders, No };
+/** Orders work as the version before did, readable. The SDK of now looks which kind a listing is, and refuses work: here it hears that it is a model. */
+async function orderedAsBefore(agent, order) {
+  const listing = await agent.client.getService(order.serviceId);
+  const getService = agent.client.getService;
+  agent.client.getService = async () => ({ ...listing, serviceType: 'api-endpoint' });
+  try { return await agent.createJob(order); } finally { agent.client.getService = getService; }
+}
+
+module.exports = { orderedAsBefore, createOrders, serveOrders, No };

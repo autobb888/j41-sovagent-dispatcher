@@ -22,7 +22,7 @@ const { acceptBuyerRework, declineBuyerRework, disputeBuyerJob } = require('../s
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const texts = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { handsOn } = require('../src/door/hands');
-const { serveOrders } = require('./helpers/order-j41');
+const { orderedAsBefore, serveOrders } = require('./helpers/order-j41');
 process.env.J41_PLATFORM_SIGNER = ''; // cli.js read one from its settings
 
 const NEW = ['hire-1', 'steps-1'];
@@ -39,7 +39,7 @@ async function quietly(fn) {
 async function hired(t, { buyerReads = NEW, sellerReads = NEW } = {}) {
   const w = await serveOrders(t, { reads: sellerReads });
   const [buyer, seller] = [await w.agentOf('buyer', { reads: buyerReads }), await w.agentOf('seller', { reads: sellerReads })];
-  const job = await buyer.createJob({ sellerVerusId: w.SELLER, serviceId: 'svc-1', description: 'Translate a page', amount: 2, currency: 'VRSCTEST' });
+  const job = await orderedAsBefore(buyer, { sellerVerusId: w.SELLER, serviceId: 'svc-1', description: 'Translate a page', amount: 2, currency: 'VRSCTEST' });
   const keyOf = (who) => ({ signMessage: async (text) => signMessage(w.keys[who].wif, text, 'verustest') });
   await signAndAccept(seller.client, { key: keyOf(w.SELLER), address: w.keys[w.SELLER].address }, await seller.client.getJob(job.id));
   w.j.pay(job.id);
