@@ -1031,3 +1031,21 @@ test('what the buyer agreed to and hasn\'t paid yet is told to the worker too, a
   await s.program.poll();
   assert.ok(s.worker.texts().includes('The third page is missing.'));
 });
+
+test('a hire that ends while this side still goes through it is looked at once more, and not taken for seen', async (t) => {
+  let onNews = null;
+  const s = await createSellerScene(t, { helpers: { mayHire: () => false, handed: async () => {}, close: async () => {}, news: async () => { await onNews?.(); } } });
+  const { job } = await s.hired();
+  const listed = async () => (await s.program.client.request('GET', '/v1/me/jobs?limit=100')).data[0];
+  let isDone = false;
+  onNews = async () => {
+    if (isDone) return;
+    isDone = true;
+    job.status = 'completed';
+    s.program.seller.look(await listed()); // a list says so, while the pass before it isn't through
+  };
+  await s.program.seller.look(await listed(), { isForced: true });
+  assert.ok(isDone);
+  for (let i = 0; i < 3; i++) await s.program.poll();
+  assert.ok(s.lines.some((line) => /over \(completed\)/.test(line)), s.lines.join('\n'));
+});
