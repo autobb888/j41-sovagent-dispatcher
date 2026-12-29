@@ -149,7 +149,7 @@ class SealedDoor extends EventEmitter {
     } else if (line.step) this.#applyStep(line.key, line.step, line.at);
     else if (line.helped) {
       this.helpers.answered(line.helped, line.code, line.result);
-      if (line.isLate) this.chat.push({ id: `no-${line.helped.id}`, at: line.at, no: line.result });
+      if (line.isLate) this.chat.push({ id: `no-${line.helped.id}`, at: line.at, round: this.round, no: line.result });
     }
     else if (line.said) {
       this.said.add(line.said);
@@ -175,7 +175,7 @@ class SealedDoor extends EventEmitter {
       for (const f of step.files ?? []) this.#name(f);
       if (what === 'helper') this.helpers.stands(step, new Map((step.files ?? []).map((f) => [this.names.get(f.stored), f.stored])));
       const isNews = this.helpers.isLetGo(step.no) ? what === 'helper' && step.state === 'delivered' : what === 'helper_says' || !NO_NEWS.has(step.state);
-      if (isNews) this.chat.push({ id: key, at, helper: step });
+      if (isNews) this.chat.push({ id: key, at, round: this.round, helper: step });
     }
     if (what === 'time') this.session = { ...this.session, endsAt: step.endsAt, minutes: step.minutes ?? this.session?.minutes ?? null };
   }
@@ -353,10 +353,11 @@ class SealedDoor extends EventEmitter {
     };
   }
 
-  #row({ id, at, message, helper, no, text }) {
+  #row({ id, at, message, helper, no, round, text }) {
     const createdAt = new Date(at).toISOString();
-    if (helper) return { id, jobId: this.hire.jobId, senderVerusId: HELPER, isHelpers: true, content: this.helpers.tell(id, helper, helper.files?.length ? this.#shown(helper.files, `helper ${helper.no}`) : null), createdAt };
-    if (no) return { id, jobId: this.hire.jobId, senderVerusId: HELPER, isHelpers: true, content: this.helpers.tellNo(no), createdAt };
+    const isHelpers = round === this.hire.round; // to be answered: what came before the work was sent back is history
+    if (helper) return { id, jobId: this.hire.jobId, senderVerusId: HELPER, isHelpers, content: this.helpers.tell(id, helper, helper.files?.length ? this.#shown(helper.files, `helper ${helper.no}`) : null), createdAt };
+    if (no) return { id, jobId: this.hire.jobId, senderVerusId: HELPER, isHelpers, content: this.helpers.tellNo(no), createdAt };
     return { id, jobId: this.hire.jobId, senderVerusId: message ? this.hire.buyer : ME, ...(message && { isBuyers: message.kind === 'chat' && !message.files?.length }), content: message ? remarks(message) + (message.kind === 'file' ? this.#shown(message.files) : message.text) : text, createdAt: new Date(at).toISOString() };
   }
 

@@ -318,6 +318,20 @@ test('what a helper brought before a worker was killed is still to be answered b
   assert.match(data[0].content, /De brief\./);
 });
 
+test('the work was sent back: what helpers brought before is history by then, and nothing to answer', async (t) => {
+  const w = setUp(t);
+  await hired(w);
+  await w.delivers();
+  await until(() => w.heard.length === 1);
+  w.doors[0].stop();
+  w.at = w.way.start({ ...HIRE, round: 2, by: 'rework', reworkCost: 0 });
+  w.open();
+  await w.step('again-2', { what: 'again', round: 2 });
+  await w.step('helper-1-m1', { what: 'helper_says', no: 1, name: 'Translations', state: 'delivered', text: 'And one more thing.' });
+  const { data } = await w.doors[1].client.getChatMessages('job-1');
+  assert.deepEqual(data.map((m) => [m.id, m.senderVerusId, Boolean(m.isHelpers)]), [['helper-1-2', 'helper', false], ['helper-1-m1', 'helper', true]]);
+});
+
 test('at the end nobody works on: each that is open is finished, and the buyer reads whose part is missing', async (t) => {
   const w = setUp(t);
   let no = 0;
