@@ -24,6 +24,8 @@ const NAME = '@junction41/light-signer';
 const MOST = 1024 * 1024;
 
 const folder = () => path.join(os.homedir(), '.j41', 'dispatcher', 'light-signer');
+/** The same, as people read it. */
+const FOLDER = '~/.j41/dispatcher/light-signer';
 const fetched = () => path.join(folder(), LIGHT.version, 'index.js');
 const inCheckout = path.join(__dirname, '..', '..', 'packages', 'light-signer', 'index.js');
 
@@ -100,4 +102,4 @@ async function fetchLight({ from = process.env.npm_config_registry || 'https://r
 /** Takes it away. A program that runs already keeps what it has loaded, and the door (index.js) lets none of that sign once the node does. */
 const dropLight = () => fs.rmSync(folder(), { recursive: true, force: true });
 
-module.exports = { LIGHT, hasLight, hasOlder, whatIsMissing, openLight, fetchLight, dropLight };
+module.exports = { FOLDER, LIGHT, hasLight, hasOlder, whatIsMissing, openLight, fetchLight, dropLight };

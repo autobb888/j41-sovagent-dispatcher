@@ -20,6 +20,7 @@ const { needs } = require('../node/room');
 const { untrusted } = require('../untrusted');
 const { addressOfName } = require('../verus-primitives');
 const { lookBack, prove, putIn } = require('./into-node');
+const { FOLDER } = require('./light-package');
 const { readMark, writeMark } = require('./marks');
 const { filesWithKey, oldWallets, setAside } = require('./node-wallet-files');
 const { openWork } = require('./open-work');
@@ -162,7 +163,7 @@ async function signFull(d, { isYes = false } = {}) {
 const toLightText = (n, isInNode) => `
 Our own code will sign for ${count(n)}. Nobody outside has reviewed it, and for what is on the chain you rely on Junction41's word.
 
-  · It isn't part of the dispatcher. One small file is fetched from npm, checked, and kept in ~/.j41/dispatcher/light-signer
+  · It isn't part of the dispatcher. One small file is fetched from npm, checked, and kept in ${FOLDER}
   · The dispatcher never fetches it by itself. That keeps this program from using it, and no more: whoever has a shell
     on this computer, a person or an AI, can read keys.json and sign with a program of their own.
 ${isInNode ? '  · The node stops, and its wallet file with your keys is put aside. Hires that are open go on afterwards.\n' : ''}`;

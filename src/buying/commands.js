@@ -29,7 +29,7 @@ const SORTED = {
   ...all(['recover', 'set-authorities', 'brand', 'warnings', 'wallet', 'inspect', 'doctor', 'logs', 'sealed', 'sovguard', 'ctl', 'respond-dispute', 'decline', 'deactivate', 'service-remove', 'datasets list'], FINE),
   // About no sovagent, or about all of them, and then a buyer is left out where it has to be (role.js, sellersOf).
   ...all(['config', 'quickstart', 'init', 'check-authorities', 'activate-all', 'deactivate-all', 'buyers', 'listings', 'browse', 'query', 'providers', 'listing', 'datasets', 'dashboard', 'build-image', 'start',
-    'encrypt-keys', 'decrypt-keys', 'change-passphrase', 'status', 'privacy', 'list-bounties', 'contracts', 'spend', 'events', 'approvals', 'purchases', 'attention', 'node', 'node setup', 'node status', 'node update', 'node start', 'node stop', 'sales', 'buylist', 'refunds', 'buyer', 'skill',
+    'encrypt-keys', 'decrypt-keys', 'change-passphrase', 'status', 'privacy', 'list-bounties', 'contracts', 'spend', 'events', 'approvals', 'purchases', 'attention', 'node', 'node setup', 'node status', 'node update', 'node start', 'node stop', 'signing', 'sales', 'buylist', 'refunds', 'buyer', 'skill',
     'skill check', 'skill show', 'skill add', 'skill updates', 'skill trust', 'guest', 'guest add', 'guest list', 'guest end', 'guest pass-on', 'hosted', 'hosted list', 'hosted agree', 'hosted stop',
     'hosted start', 'hosted answer', 'hosted pay', 'hosted have', 'hosted end', 'hosted own'], FINE),
 };
