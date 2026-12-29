@@ -44,7 +44,7 @@ function notesOf({ dir, sovagents, network }) {
     try { passed = readNote(folder)?.passedOn ?? []; } catch { /* a guest whose note is broken: whatever pays from its address says so */ }
     for (const p of passed.filter((x) => x.rawhex)) found.push({ what: 'payment', id, name: p.txid, txid: p.txid, lastBlock: lastBlockOf(p.rawhex, network), at: p.at });
   }
-  for (const { key, agentId } of refunds.collect({ dir }).items.filter((r) => r.state === 'blocked')) {
+  for (const { key, agentId } of refunds.collect({ dir }).items.filter((r) => r.state === 'blocked' || r.state === 'on_its_way')) {
     const marker = refunds.readMarker(dir, key) ?? {};
     found.push({ what: 'refund', id: agentId, name: key, txid: marker.txid ?? null, lastBlock: null, at: marker.unreadable ? null : marker.sentAt ?? marker.at });
   }

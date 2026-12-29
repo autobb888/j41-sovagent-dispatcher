@@ -360,7 +360,7 @@ function program(s, entries) {
     chainSource: s.o.source,
     _testAgentSession: {
       sendCurrency: async (to, amount) => { sends.push([to, amount]); return 'ab'.repeat(32); },
-      client: { ...s.o.client, getDispute: noDispute, getChainInfo: async () => ({ blockHeight: 5000 }), sendChatMessage: async () => {}, resolveNames: async () => ({}), request: async () => ({ data: [] }) },
+      client: { ...s.o.client, getTxStatus: async (txid) => ({ txid, confirmations: 1 }), getDispute: noDispute, getChainInfo: async () => ({ blockHeight: 5000 }), sendChatMessage: async () => {}, resolveNames: async () => ({}), request: async () => ({ data: [] }) },
     },
   };
   return { state, sends };

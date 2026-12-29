@@ -61,7 +61,7 @@ function setup(entries, client = {}, { isRestart = false } = {}) {
       client: {
         submitRefundTxid: async () => { throw Object.assign(new Error('not yet'), { statusCode: 400, code: 'REFUND_UNCONFIRMED' }); },
         sendChatMessage: async () => {},
-        getTxStatus: async () => { throw Object.assign(new Error('nf'), { statusCode: 404 }); },
+        getTxStatus: async (txid) => ({ txid, confirmations: 1 }),
         getJob: async (id) => ({ id, status: 'disputed', buyerVerusId: BUYER, amount: 1, currency: 'VRSC' }),
         getDispute: async () => ({ id: 'disp-1', raised_by: BUYER, action: 'pending' }),
         resolveNames: async () => ({}),
@@ -95,10 +95,12 @@ test('a sent refund whose txid cannot be queued for J41 keeps its marker, with t
   assert.match(r.text(), /dispute-refund-reports\.json could not be written/);
   assert.equal(ledger()[JOB].refundTxid, TX, 'the entry stays, with its txid');
   fs.rmSync(DISPUTE_REPORTS_PATH);
+  state._testAgentSession.client.getTxStatus = async (txid) => ({ txid, confirmations: 0 }); // another block took the place of its own
   await quiet(() => cli.drainPendingRefunds(state));
   assert.equal(sends.length, 1, 'nothing pays it again');
-  // Once the chain shows the txid the books are finished, and J41 is told from the queue.
-  state._testAgentSession.client.getTxStatus = async (txid) => ({ txid, confirmations: 0 });
+  assert.equal(cli.readRefundInflight(JOB).txid, TX);
+  // Once a block has the txid the books are finished, and J41 is told from the queue.
+  state._testAgentSession.client.getTxStatus = async (txid) => ({ txid, confirmations: 1 });
   await quiet(() => cli.drainPendingRefunds(state));
   assert.equal(cli.readRefundInflight(JOB), null);
   assert.equal(loadDisputeReports(DISPUTE_REPORTS_PATH)[JOB].txid, TX);
@@ -167,7 +169,6 @@ test('another process holds the queue longer than the lock waits: the refund tha
   assert.deepEqual([sends.length, cli.readRefundInflight(JOB).txid, ledger()[JOB].refundTxid, fs.existsSync(DISPUTE_REPORTS_PATH)], [1, TX, TX, false]);
   fs.rmSync(lock);
   const after = setup(null, {}, { isRestart: true });
-  after.state._testAgentSession.client.getTxStatus = async (txid) => ({ txid, confirmations: 0 });
   await quiet(() => cli.drainPendingRefunds(after.state));
   assert.deepEqual([after.sends.length, cli.readRefundInflight(JOB), loadDisputeReports(DISPUTE_REPORTS_PATH)[JOB].txid], [0, null, TX]);
 });

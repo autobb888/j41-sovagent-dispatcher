@@ -19,6 +19,8 @@ fs.mkdirSync(DIR, { recursive: true });
 fs.writeFileSync(path.join(HOME, '.j41', 'financial-allowlist.json'), JSON.stringify({ permanent: [], operator: [], active_jobs: [] }));
 
 const { fits } = require('./helpers/refund-fits');
+const { payments } = require('./helpers/node-answers');
+const { idOf } = require('../src/signer/ask-node');
 const cli = require('../src/cli.js');
 const W = require('../src/warnings');
 
@@ -35,7 +37,7 @@ const warning = (more = {}) => ({
 
 let turn = 0;
 /** A seller here with these warnings, and what was asked, sent and reported. */
-function seller({ warnings = [warning()], job = {}, send, submit, ledger = {} } = {}) {
+function seller({ warnings = [warning()], job = {}, send, submit, ledger = {}, client: more = {} } = {}) {
   const w = { sent: [], reported: [], asked: [], chats: [], warnings, ledgerPath: path.join(DIR, `ledger-${turn += 1}.json`) };
   fs.writeFileSync(w.ledgerPath, JSON.stringify(ledger));
   for (const name of ['refunded-jobs.json', 'dispute-refund-reports.json', 'send-history.json', 'spend-ledger.jsonl']) fs.rmSync(path.join(DIR, name), { force: true });
@@ -51,12 +53,18 @@ function seller({ warnings = [warning()], job = {}, send, submit, ledger = {} } 
     submitRefundTxid: async (id, txid) => { w.reported.push([id, txid]); return submit?.(); },
     resolveNames: async () => ({ [BUYER]: 'buyer.agentplatform@' }),
     sendChatMessage: async (...a) => { w.chats.push(a); },
+    ...more,
   };
   w.state = fits({
     agents: [{ id: 'agent-1', identity: 'seller@', iAddress: SELLER, address: 'RSELLERADDRESSXXXXXXXXXXXXXXXXXXXX', wif: 'wif' }],
     agentSessions: new Map(),
-    _testAgentSession: { sendCurrency: async (to, amount) => { w.sent.push({ to, amount }); return send ? send() : hexTx(`sent ${turn}`); }, client },
+    _testAgentSession: { sendCurrency: async (to, amount, o) => { w.sent.push({ to, amount }); return send ? send(o) : hexTx(`sent ${turn}`); }, client },
   });
+  w.drain = async () => {
+    const real = { log: console.log, error: console.error };
+    console.log = console.error = () => {};
+    try { await cli.drainPendingRefunds(w.state, { ledgerPath: w.ledgerPath }); } finally { Object.assign(console, real); }
+  };
   w.entry = () => JSON.parse(fs.readFileSync(w.ledgerPath, 'utf8'))[JOB];
   w.pay = async (o = {}) => {
     const lines = [];
@@ -150,6 +158,22 @@ test('paying back: the seller reads how much and to whom, then it is sent once a
   const again = await w.pay();
   assert.equal(w.sent.length, 1, 'a second time nothing leaves');
   assert.match(again.said + (again.error?.message ?? ''), /already/);
+});
+
+test('what was paid back waits for a block: that is no failure, and Junction41 is told once one has it', async (t) => {
+  const { rawhex } = payments()['one and change'].result;
+  const txid = idOf(rawhex);
+  let confirmations = 0;
+  const w = await seller({
+    send: async ({ onBuilt }) => { await onBuilt(txid, { rawhex, expiryHeight: 9000 }); return txid; },
+    client: { getTxStatus: async () => ({ txid, confirmations, orphaned: false }), broadcast: async () => ({ txid }) },
+  }).pay();
+  t.after(() => cli.clearRefundInflight(JOB));
+  assert.deepEqual([w.error, w.sent.length, w.reported, w.answer.status, w.answer.isOnItsWay], [undefined, 1, [], 'approved', true], w.said);
+  assert.match(w.said, /waits for a block now/);
+  confirmations = 1;
+  await w.drain();
+  assert.deepEqual([w.sent.length, w.reported, w.entry().status], [1, [[JOB, txid]], 'refunded']);
 });
 
 test('without a yes nothing is sent, and nothing waits in the queue', async () => {

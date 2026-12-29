@@ -85,6 +85,11 @@ test('a signed payment is over only when both sources are far enough behind its 
     'the own source knows it': { source: { getTransaction: async () => is } },
     'there is no own source': { source: { getHeight: undefined, getTransaction: undefined } },
   })) assert.equal(await ask(paid, more), false, what);
+  // The block that had it was replaced, and by now nothing can take it back.
+  const theirs = { getTxStatus: async () => ({ ...is, orphaned: true }) };
+  const ours = { getTransaction: async () => ({ ...is, blockhash: 'aa', height: -1 }) };
+  assert.deepEqual(await Promise.all([{ client: theirs, source: ours }, { client: theirs }, { source: ours }].map((more) => ask(paid, more))), [true, true, true]);
+  assert.equal(await ask(paid, { client: theirs, source: { getTransaction: async () => ({ ...is, blockhash: 'aa', confirmations: 1 }) } }), false, 'another block has it');
   // One of an older version has no last block: it can still be mined, however long it takes.
   const tx = utxolib.Transaction.fromHex(paid.rawhex, utxolib.networks[NET]);
   tx.expiryHeight = 0;

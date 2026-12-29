@@ -32,7 +32,7 @@ function refund(t, jobId, sends, client = {}, nodeGate = undefined) {
   const r = { sent: 0, said: '', marker: () => cli.readRefundInflight(jobId), places: () => cli.loadSendHistory().global.length };
   const state = fits({
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iAgentSelf', address: 'RAgentSelf' }], agentSessions: new Map(), nodeGate,
-    _testAgentSession: { sendCurrency: async () => { r.sent += 1; return (sends.length > 1 ? sends.shift() : sends[0])(); }, client: { sendChatMessage: async () => {}, ...client } },
+    _testAgentSession: { sendCurrency: async () => { r.sent += 1; return (sends.length > 1 ? sends.shift() : sends[0])(); }, client: { sendChatMessage: async () => {}, getTxStatus: async (txid) => ({ txid, confirmations: 1 }), ...client } },
   }, { addresses: ['iBuyerTest'] });
   for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => { r.said += `${a.join(' ')}\n`; });
   r.round = (opts) => { r.said = ''; return cli.drainPendingRefunds(state, opts); };
@@ -41,6 +41,8 @@ function refund(t, jobId, sends, client = {}, nodeGate = undefined) {
   t.after(() => cli.clearRefundInflight(jobId));
   return r;
 }
+/** Junction41, which doesn't know the transaction. */
+const unknown = { getTxStatus: async () => { throw Object.assign(new Error('unknown'), { code: 'TX_NOT_FOUND', statusCode: 404 }); } };
 const settled = () => new Promise((r) => { setTimeout(r, 20); });
 
 const notBuilt = () => Object.assign(new Error('The node said no to createrawtransaction: expiryheight must be at least 104.'), { code: 'NODE_SAID_NO', isUnsent: true });
@@ -85,7 +87,7 @@ test('while the node isn\'t ready no refund is begun, and one line says so. One 
   assert.deepEqual([r.sent, r.marker(), r.places(), r.isOwed(), r.isWalletFree()], [0, null, 1, true, true], r.said); // the place is the other one's
   assert.equal(r.said.split('\n').filter((l) => l.includes(why)).join(), `  [refund] 1 approved refund(s) wait. ${why}`);
   assert.doesNotMatch(r.said, /refund\(s\) to send/);
-  assert.deepEqual([cli.readRefundInflight(other), /the ambiguous send is on-chain/.test(r.said)], [null, true], r.said);
+  assert.deepEqual([cli.readRefundInflight(other), /a block has (?:cd){32}, so it is refunded/.test(r.said)], [null, true], r.said);
   why = null;
   await r.round();
   assert.deepEqual([r.sent, r.places(), r.isOwed()], [1, 2, false], r.said);
@@ -113,7 +115,7 @@ for (const [what, error] of [
   ['it couldn\'t be built, and may have left', () => Object.assign(notBuilt(), { broadcastAmbiguous: true })],
 ]) {
   test(`${what}: the marker stays, and no round sends it again`, async (t) => {
-    const r = refund(t, 'job-maybe', [async () => { throw error(); }]);
+    const r = refund(t, 'job-maybe', [async () => { throw error(); }], unknown);
     await r.round();
     assert.ok(r.marker());
     assert.doesNotMatch(r.said, NEXT_ROUND);
@@ -123,7 +125,7 @@ for (const [what, error] of [
 
   test(`${what}, and it shows late: the same`, async (t) => {
     let fail;
-    const r = refund(t, 'job-maybe-late', [() => new Promise((_resolve, reject) => { fail = reject; })]);
+    const r = refund(t, 'job-maybe-late', [() => new Promise((_resolve, reject) => { fail = reject; })], unknown);
     await r.round({ sendDeadlineMs: 20 });
     fail(error());
     await settled();

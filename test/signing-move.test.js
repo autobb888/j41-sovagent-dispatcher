@@ -146,6 +146,7 @@ const OPEN = {
   'one of the wallet': [(s) => put(s, 'agents/writer/wallet-pending.json', { txid: TXID, at: minutesAgo(5) }), /A payment of writer is on its way \((?:ab){32}\)/],
   'a stamp of the wallet that can\'t be read': [(s) => put(s, 'agents/writer/wallet-pending.json', '{'), /A payment of writer is on its way \(wallet-pending\.json\)/],
   'a refund': [(s) => put(s, 'refund-locks/job-2.inflight.json', { jobId: 'job-2', at: minutesAgo(5), amount: 1 }), /A refund is being sent, or may have been \(job-2\)\. It has to be through first: j41-dispatcher refunds list/],
+  'a refund that waits for a block': [(s) => { put(s, 'pending-refunds.json', { 'job-7': { status: 'approved', agentInfoId: 'writer', refundAmount: 1 } }); put(s, 'refund-locks/job-7.inflight.json', { jobId: 'job-7', at: minutesAgo(5), amount: 1, txid: TXID, rawhex: 'aa', sentAt: minutesAgo(4) }); }, /A refund of writer is being sent, or may have been \(job-7\)/],
   'a refund whose note can\'t be read': [(s) => put(s, 'refund-locks/job-2.inflight.json', '{'), /A refund is being sent, or may have been \(job-2\)/],
   'a refund for a hosted sovagent': [(s) => put(s, 'hosted-refunds.json', { 'dispute:job-3:1': { jobId: 'job-3', txid: TXID, rawhex: 'zz', at: new Date(minutesAgo(5)).toISOString() } }), /A refund is being sent, or may have been \(job-3\)/],
   'what a host passes on': [(s) => put(s, 'agents/writer/guest.json', { step: 'live', passedOn: [{ txid: TXID, rawhex: 'zz', at: new Date(minutesAgo(5)).toISOString() }] }), /A payment of writer is on its way \((?:ab){32}\)/],

@@ -82,6 +82,7 @@ function fakeJ41(legs) {
         throw j41Error(404, 'NO_ROUTE');
       },
       sendChatMessage: async (jobId, text) => { j.chat.push({ jobId, text }); },
+      getTxStatus: async (txid) => ({ txid, confirmations: 1 }), // a block has each at once: refund-sent-again.test.js has what comes before
       submitRefundTxid: async () => { throw new Error('the dispute route must not be used for a stranded payment'); },
       getJob: async (id) => { if (!j.jobs) throw new Error('getJob must not be needed'); j.asked.push(id); if (!j.jobs[id]) throw new Error('fetch failed'); return j.jobs[id]; },
       getDispute: async () => { throw j.jobs ? Object.assign(new Error('No dispute found for this job'), { statusCode: 404 }) : new Error('getDispute must not be needed'); },

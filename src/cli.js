@@ -14152,6 +14152,9 @@ function keepRefundSigned(jobId, { rawhex, expiryHeight }) {
   } catch (e) { throw Object.assign(e, { isUnsent: true }); }
 }
 
+/** Was this refund sent, and waits for a block? */
+const isRefundOnItsWay = (m) => !inflightSendRunning(m) && require('./lists/refunds').isOnItsWay(m);
+
 /** From now on the lists say so, and no round sends it again. Only into the marker that was looked at: a person may have unblocked it meanwhile. */
 function noteRefundOver(jobId, { rawhex }) {
   const cur = readRefundInflight(jobId);
@@ -14312,13 +14315,13 @@ function releaseSendLock(jobId) {
 /**
  * Attempt a single pending refund entry.  On success, removes the entry from
  * the durable ledger.  On failure, leaves it for the next startup drain.
- * Returns true if the refund was sent successfully (or should be dropped).
+ * Returns true if the refund was sent and a block has it (or should be dropped).
  *
  * Idempotency: a jobId in refunded-jobs.json is never paid again, even if the
  * platform still reports it non-terminal (e.g. submitRefundTxid failed after the
- * on-chain send). The on-chain send is the point of no return, so it is the
- * point at which we durably mark the job refunded — BEFORE recording on the
- * platform — so a crash in between can never trigger a second send.
+ * on-chain send). The on-chain send is the point of no return, so the signed transaction
+ * is on disk before it leaves (its in-flight marker), and a crash can never trigger a
+ * second send. The job counts as refunded once a block has it (bookRefund).
  */
 // Item 21 (Task 5b): once the SDK resends a broadcast with the same bytes, a refund send can take
 // ~95 s, and ~210 s through 429s. The daemon's drain waits at most this long; after that the send
@@ -14332,31 +14335,67 @@ const REFUND_RECORD_DEADLINE_MS = 30_000;
 const REFUND_RECORD_RETRY_MS = process.env.NODE_ENV === 'test' ? 0 : 2000;
 
 /**
- * The bookkeeping of a refund that left, the same for every way a send is found to have landed (the
- * send itself, a send that outlived the drain's deadline, an ambiguous one the chain now shows): the
- * txid on the marker, the refunded set, the txid in the ledger entry, the txid queued for J41
- * (queueRefundReport), the spend counted, and only then the in-flight marker cleared.
+ * A refund was sent: the marker says so, and the spend is counted, once. It doesn't count as refunded before a block has it (bookRefund), so the marker
+ * stays with the signed transaction and what that needs.
+ */
+function noteRefundSent(jobId, entry, txid) {
+  const cur = readRefundInflight(jobId);
+  // Counted after the broadcast, not before: a send that failed to build never left the host and
+  // must not use the buyer's hourly budget. Also appends the broadcast-outcome ledger line (P3).
+  if (!cur?.sentAt) recordSendOutcome({ kind: 'refund', jobId, toAddress: entry.payTo || entry.buyerAddress, amount: entry.refundAmount, txid });
+  if (!cur || cur.unreadable) return;
+  try {
+    markRefundInflight(jobId, { ...cur, txid, running: false, sentAt: cur.sentAt ?? Date.now(), failedAt: undefined, lastError: undefined, spentAt: undefined });
+  } catch { /* the marker still stands: what was signed is in it */ }
+}
+
+/** Does a block that counts have this transaction? Our own Verus node says it where there is one, else Junction41. No answer: not yet. */
+async function isInBlock({ key }, client, txid) {
+  try {
+    if (key?.ownNode) {
+      const tx = await key.ownNode.call('getrawtransaction', [txid, 1]);
+      return tx?.txid === txid && Boolean(tx.blockhash) && tx.confirmations > 0;
+    }
+    const is = await client.getTxStatus(txid);
+    // Fix round 1, M5: only an answer naming exactly this txid. A confirmed answer about another tx
+    // proves nothing about this refund.
+    return typeof is?.txid === 'string' && is.txid.toLowerCase() === txid.toLowerCase() && is.confirmations > 0 && !is.orphaned;
+  } catch { return false; }
+}
+
+/**
+ * A refund counts once it is in a block: only then it is noted, and Junction41 and the buyer are told. The same for every way that it was sent. Until then
+ * its marker stays, and each round sends the same transaction again (resolveInflightRefund). Returns true when it is noted.
+ */
+async function bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath) {
+  if (!await isInBlock(agentInfo, agent.client, txid)) return false;
+  if (txidOfMarker(readRefundInflight(jobId)) !== txid) return false; // noted by somebody else meanwhile
+  noteRefundSent(jobId, entry, txid);
+  if (!finalizeRefundSent(jobId, entry, txid, ledgerPath)) return false; // said why; the marker stays
+  // The txid is already queued on disk (finalizeRefundSent), so an answer of "not yet" loses nothing: the
+  // sweeps submit the same txid until J41 has recorded it. Never sends money again.
+  await reportSentRefund(agent, jobId, entry, txid, ledgerPath);
+  await tellBuyerRefunded(state, agent, jobId, entry, txid);
+  return true;
+}
+
+/**
+ * The bookkeeping of a refund that a block has: the refunded set, the txid in the ledger entry, the txid
+ * queued for J41 (queueRefundReport), and only then the in-flight marker cleared.
  *
  * Fix round 1, I4: the marker is cleared only when refunded-jobs.json AND the ledger entry were
  * really written (both writers report it). They used to swallow a full disk, and the marker went
  * anyway, leaving an approved entry with no txid and nothing to stop the next drain paying again.
- * Now a failed write leaves the marker, carrying the txid (written first), and says so loudly;
- * the next drain finishes this once the chain shows that txid. Returns true when cleared.
+ * Now a failed write leaves the marker, and says so loudly; the next drain finishes this.
+ * Returns true when cleared.
  */
 function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
   const short = refundKeyShort(jobId);
   entry.refundTxid = txid;
-  try {
-    const cur = readRefundInflight(jobId);
-    if (cur && !cur.unreadable) markRefundInflight(jobId, { ...cur, txid, running: false, sentAt: Date.now() });
-  } catch { /* the marker still stands, without the txid: the log line below names it */ }
   const refundedOk = markJobRefunded(jobId);
   const ledgerOk = updatePendingRefunds((m) => { if (m[jobId]) m[jobId].refundTxid = txid; }, ledgerPath);
   // Before the marker goes: from here on the queue is what tells J41 (merge 2.38.0).
   const reportOk = queueRefundReport(jobId, entry, txid);
-  // Counted after the broadcast, not before: a send that failed to build never left the host and
-  // must not use the buyer's hourly budget. Also appends the broadcast-outcome ledger line (P3).
-  recordSendOutcome({ kind: 'refund', jobId, toAddress: entry.payTo || entry.buyerAddress, amount: entry.refundAmount, txid });
   if (refundedOk && ledgerOk && reportOk) {
     clearRefundInflight(jobId);
     return true;
@@ -14364,7 +14403,7 @@ function finalizeRefundSent(jobId, entry, txid, ledgerPath) {
   const failed = [!refundedOk && 'refunded-jobs.json', !ledgerOk && 'pending-refunds.json',
     !reportOk && path.basename(isStrandedEntry(entry) ? STRANDED_REPORTS_PATH : DISPUTE_REPORTS_PATH)].filter(Boolean).join(' and ');
   console.error(`  [refund] ⛔ ${short}: refund ${txid} was SENT, but ${failed} could not be written.`);
-  console.error(`  [refund]    TXID ${txid}. The in-flight marker stays and blocks any resend; the next drain records it once the chain shows this txid.`);
+  console.error(`  [refund]    TXID ${txid}. The in-flight marker stays and blocks a second payment; the next drain records it.`);
   return false;
 }
 
@@ -14446,6 +14485,9 @@ async function tellBuyerRefunded(state, agent, key, entry, txid) {
   }
 }
 
+/** What is said of a refund that was sent just now. */
+const COUNTS_LATER = 'It counts as refunded once a block has it. The dispatcher looks every 5 minutes while it runs, and notes it by itself.';
+
 const { wasNeverSent } = require('./money-outcome');
 /** What is said of a refund that was certainly never sent (wasNeverSent). */
 const neverSentLine = (short, e) => `  [refund] ❌ ${short}: ${e.message} Nothing was sent. It is tried again at the next round.`;
@@ -14455,7 +14497,7 @@ const neverSentLine = (short, e) => `  [refund] ❌ ${short}: ${e.message} Nothi
  * in-flight marker kept every other attempt off this refund until now, and `wallet`, the lock of the wallet
  * that pays, every other payment off the coins.
  */
-function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, wallet) {
+async function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, wallet) {
   const short = refundKeyShort(jobId);
   try {
     if (outcome.ok) {
@@ -14464,9 +14506,10 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, w
         console.error(`  [refund] ⛔ ${short}: the late send returned no txid — still BLOCKED; verify the buyer address on-chain.`);
         return;
       }
-      if (!finalizeRefundSent(jobId, entry, outcome.txid, ledgerPath)) return; // said why; the marker stays
-      console.log(`  [refund] ✅ ${short}: the late send landed: ${outcome.txid}. J41 is told on the next sweep.`);
-      tellBuyerRefunded(state, agent, jobId, entry, outcome.txid).catch(() => { /* never throws */ });
+      noteRefundSent(jobId, entry, outcome.txid);
+      wallet.release();
+      const isBooked = await bookRefund(state, agent, state.agents.find((a) => a.id === entry.agentInfoId) ?? {}, jobId, entry, outcome.txid, ledgerPath);
+      console.log(`  [refund] ✅ ${short}: the late send landed: ${outcome.txid}.${isBooked ? '' : ` ${COUNTS_LATER}`}`);
       return;
     }
     const e = outcome.error;
@@ -14490,31 +14533,27 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, w
 }
 
 /**
- * Item 19: an in-flight marker whose transaction is known (`txid`: txidOfMarker). If Junction41 knows it,
- * the refund left. If not, the same signed transaction goes out once more: only that one can ever pay it, however often it is
- * sent. Once no block can take it any more that ends, and a person unblocks the refund. Then finish its bookkeeping (it goes to the platform like any sent refund). Returns true when resolved.
+ * Item 19: an in-flight marker whose transaction is known (`txid`: txidOfMarker). If a block has it, it is noted. If not, the same signed transaction
+ * goes out once more: only that one can ever pay it, however often it is sent. Once no block can take it any more that ends, and a person unblocks the
+ * refund. Returns true when it is noted.
  */
 async function resolveInflightRefund(state, jobId, entry, marker, txid, ledgerPath) {
   const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
   if (!agentInfo) return false;
-  // Fix round 1, M5: only an answer naming exactly this txid. A confirmed answer about another tx
-  // proves nothing about this refund.
-  const names = (is) => typeof is?.txid === 'string' && is.txid.toLowerCase() === txid.toLowerCase();
-  let isThere;
-  let isNow = false;
   try {
-    const { client } = await getAgentSession(state, agentInfo);
-    isThere = names(await client.getTxStatus(txid).catch(() => null));
-    if (!isThere && marker.rawhex) {
-      if (marker.isOver) return false;
-      if (await isRefundOver(state, jobId, marker, txid)) { noteRefundOver(jobId, marker); return false; }
-      try { isNow = names(await client.broadcast(marker.rawhex)); } catch (e) { await noteRefundRefused(state, jobId, marker, txid, client, e); }
+    const agent = await getAgentSession(state, agentInfo);
+    if (await bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath)) {
+      updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], { status: 'refunded', refundedAt: new Date().toISOString() }); }, ledgerPath); // `refunds list --all` shows it
+      console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: a block has ${txid}, so it is refunded.`);
+      return true;
     }
-  } catch { return false; }
-  if (!isThere && !isNow) return false;
-  if (!finalizeRefundSent(jobId, entry, txid, ledgerPath)) return false;
-  console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: ${isNow ? `sent again as ${txid}, the same transaction` : `the ambiguous send is on-chain as ${txid} — recorded, not sent again`}.`);
-  return true;
+    if (!marker.rawhex || marker.isOver || !readRefundInflight(jobId)) return false;
+    if (await isRefundOver(state, jobId, marker, txid)) { noteRefundOver(jobId, marker); return false; }
+    try {
+      if ((await agent.client.broadcast(marker.rawhex))?.txid?.toLowerCase() === txid.toLowerCase()) noteRefundSent(jobId, entry, txid);
+    } catch (e) { await noteRefundRefused(state, jobId, marker, txid, agent.client, e); }
+  } catch { /* the next round asks again */ }
+  return false;
 }
 
 /**
@@ -14537,7 +14576,10 @@ async function isRefundOver(state, jobId, marker, txid) {
   if (!agentInfo || !marker.rawhex) return false;
   try {
     const { client } = await getAgentSession(state, agentInfo);
-    const [signed, sources, { DEAD_AFTER_BLOCKS, isOver, spentElsewhere }] = [{ rawhex: marker.rawhex, txid, network: J41_NETWORK }, { client, source: chainSourceOf(state) }, require('./payment-expiry')];
+    const own = chainSourceOf(state);
+    // Where no node is named, which only mainnet allows, Junction41's word counts, as everywhere there: else such a refund had no end.
+    const source = own.describe?.().state === 'not_configured' ? { getHeight: async () => (await client.getChainInfo())?.blockHeight, getTransaction: async () => null } : own;
+    const [signed, sources, { DEAD_AFTER_BLOCKS, isOver, spentElsewhere }] = [{ rawhex: marker.rawhex, txid, network: J41_NETWORK }, { client, source }, require('./payment-expiry')];
     return await isOver(signed, sources) || (Boolean(marker.spentAt) && await spentElsewhere(signed, sources) >= marker.spentAt + DEAD_AFTER_BLOCKS);
   } catch { return false; }
 }
@@ -14738,19 +14780,14 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       for (const line of refundInflightGuidance(jobId, '  [refund]    ', readRefundInflight(jobId))) console.error(line);
       return false;
     }
-    // Recorded immediately after the irreversible send, BEFORE the platform call that could fail.
-    // A failed write inside finalizeRefundSent leaves the marker (with the txid), which blocks.
-    const finalized = finalizeRefundSent(jobId, entry, txid, ledgerPath);
+    // Noted immediately after the irreversible send, BEFORE anything that could fail.
+    noteRefundSent(jobId, entry, txid);
     console.log(`  [refund] ✅ Refund TX: ${txid}`);
+    const finalized = await bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath);
+    if (!finalized && !entry.refundTxid) console.log(`  [refund]    ${COUNTS_LATER}`);
 
-    // Tell J41 which transaction refunded this (a dispute refund, or a stranded payment). The txid is
-    // already queued on disk (finalizeRefundSent), so an answer of "not yet" loses nothing: the
-    // sweeps submit the same txid until J41 has recorded it. Never sends money again.
-    await reportSentRefund(agent, jobId, entry, txid, ledgerPath);
-    await tellBuyerRefunded(state, agent, jobId, entry, txid);
-
-    // Record final status on the in-memory entry (drain removes from ledger on success). A send whose
-    // local record could not be written stays in the ledger, blocked by its marker.
+    // Record final status on the in-memory entry (drain removes from ledger on success). One that no block has yet, or whose
+    // local record could not be written, stays in the ledger, blocked by its marker.
     if (finalized) {
       entry.status = 'refunded';
       entry.refundedAt = new Date().toISOString();
@@ -14785,6 +14822,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
         console.error(`  [refund] ❌ ${short}: send failed BEFORE broadcast (${e.message}).`);
         console.error(isFree ? '  [refund]    Nothing was sent. Fund the agent and it will retry on the next drain.'
           : '  [refund]    Nothing was sent by this attempt. The in-flight marker on file is another send\'s, so it stays and blocks a resend until that send settles.');
+        if (isFree && require('./kept-coins').keptCoins().size) console.error('  [refund]    Some money may be held for another refund or payment that no block has yet. It comes free by itself once that one is over.');
       }
     } else if (readRefundInflight(jobId)) {
       noteRefundInflightFailure(jobId, e.message, e && e.txid);
@@ -14884,6 +14922,11 @@ async function drainPendingRefundsOnce(state, opts = {}) {
     if (inflightSendRunning(m)) {
       console.log(`  [refund] ⏳ ${id.substring(0, 8)}: a send of this refund is still running (process ${m.pid}); its outcome is recorded when it settles.`);
       for (const line of foreignHolderAdvice(id, markerOwner(m))) console.log(`           ${line}`);
+      continue;
+    }
+    if (isRefundOnItsWay(m)) {
+      console.log(`  [refund] ⏳ ${id.substring(0, 8)}: ${m.amount} ${m.currency || ''} to ${untrusted(m.buyerAddress, 60)}.`);
+      for (const line of refundInflightGuidance(id, '           ', m)) console.log(line);
       continue;
     }
     const why = m.unreadable ? `has an UNREADABLE marker (${m.error || 'parse failed'})`
@@ -15184,6 +15227,7 @@ function refundInflightGuidance(id, pad = '', m = null) {
         anew(`From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on (one comes about every minute) send the refund anew`), isPaidOtherwise,
       ];
     }
+    if (isRefundOnItsWay(m)) return [`${pad}It was sent as ${txid}, and no block has it yet. It counts as refunded once one has. Until then the same transaction is sent again at each round: it can pay the buyer only once.`];
     // `unblock` refuses this one: that transaction may still land, and is recorded by itself when it does.
     return [
       `${pad}Its txid would be ${txid}; the chain does not show it yet. The drain records it by itself once it does.`,
@@ -15868,6 +15912,12 @@ async function refundsReport(state, key, txid, ledgerPath) {
   txid = String(txid).toLowerCase();
   const entry = loadPendingRefunds(ledgerPath)[key];
   if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
+  const sent = readRefundInflight(key);
+  if (entry && isRefundOnItsWay(sent)) { // noted once a block has it, and until then no other one takes its place
+    if (sent.txid.toLowerCase() !== txid) throw new Error(`this dispatcher sent ${sent.txid} for ${key}, and it may still confirm. Another transaction is accepted in its place once that one can't get into a block any more, about an hour after it was sent`);
+    for (const line of refundInflightGuidance(key, '[refunds] ', sent)) console.log(line);
+    return { recorded: false, queued: true };
+  }
   if (isStrandedEntry(entry) || String(key).startsWith(STRANDED_PREFIX)) return refundsReportStranded(state, key, txid, entry, ledgerPath);
   return refundsReportJob(state, key, txid, entry, ledgerPath);
 }
@@ -16064,12 +16114,22 @@ function refundsList(state, opts = {}, ledgerPath) {
     for (const id of orphans) {
       const m = readRefundInflight(id) || {};
       console.log(`   ${id}  ${m.amount ?? '?'} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60) || '(unknown)'}`);
-      for (const line of refundInflightGuidance(id, '      ', { ...m, txid: txidOfMarker(m), rawhex: undefined })) console.log(line); // no round sends it: the queue doesn't have it
+      for (const line of refundInflightGuidance(id, '      ', { ...m, txid: txidOfMarker(m), rawhex: undefined, sentAt: undefined })) console.log(line); // no round sends it: the queue doesn't have it
     }
   }
-  if (blocked.length) {
-    console.log(`\n⛔ ${blocked.length} refund(s) BLOCKED — a send failed and we cannot tell whether it broadcast.`);
-    for (const e of blocked) {
+  const onTheWay = blocked.filter((e) => e.status === 'approved' && isRefundOnItsWay(readRefundInflight(e.jobId)));
+  const isOnTheWay = new Set(onTheWay.map((e) => e.jobId));
+  if (onTheWay.length) {
+    console.log(`\n⏳ ${onTheWay.length} refund(s) on the way: sent, and no block has them yet. There is nothing to do.`);
+    for (const e of onTheWay) {
+      const m = readRefundInflight(e.jobId) || {};
+      console.log(`   ${e.jobId.substring(0, 8)}  ${m.amount} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60)}`);
+      for (const line of refundInflightGuidance(e.jobId, '      ', m)) console.log(line);
+    }
+  }
+  if (blocked.length > onTheWay.length) {
+    console.log(`\n⛔ ${blocked.length - onTheWay.length} refund(s) BLOCKED — a send failed and we cannot tell whether it broadcast.`);
+    for (const e of blocked.filter(({ jobId }) => !isOnTheWay.has(jobId))) {
       const m = readRefundInflight(e.jobId) || {};
       console.log(`   ${e.jobId.substring(0, 8)}  ${m.amount} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60)}`);
       if (m.lastError) console.log(`      last error: ${m.lastError}`);
@@ -16104,7 +16164,7 @@ function refundsList(state, opts = {}, ledgerPath) {
       `${(e.jobId || '').substring(0, 10).padEnd(W.job)} ` +
       `${(e.agentInfoId || '').substring(0, 8).padEnd(W.agent)} ` +
       `${amount.padEnd(W.amt)} ` +
-      `${(isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
+      `${(isOnTheWay.has(e.jobId) ? 'SENT-no-block-yet' : isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
       `${age.padEnd(W.age)} ${buyer}`
     );
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
@@ -16213,6 +16273,7 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
   const entry = ledger[jobId];
   if (!entry) throw new Error(`No pending refund entry for job ${jobId}`);
+  if (isRefundOnItsWay(readRefundInflight(jobId))) throw new Error(`The refund of ${jobId} was already sent, so it can't be taken back. \`j41-dispatcher refunds\` shows how it is`);
 
   entry.status = 'rejected';
   entry.rejectedReason = opts.reason || 'owner-rejected';
@@ -16291,7 +16352,7 @@ async function payBackForWarning(state, id, { agentId, confirm }, ledgerPath = P
     isFiled = true;
   }, ledgerPath);
   if (!written || !isFiled) no('REFUND_WAITS', `It couldn't be put into the queue of the refunds${written ? ', because another refund of this hire came first' : ''}. \`j41-dispatcher refunds\` shows it. Nothing was sent.`);
-  return refundsApprove(state, jobId, { yes: true }, ledgerPath);
+  return { ...await refundsApprove(state, jobId, { yes: true }, ledgerPath), isOnItsWay: isRefundOnItsWay(readRefundInflight(jobId)) };
 }
 
 async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
@@ -16330,6 +16391,10 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     console.error(`[refunds] ⏳ ${refundKeyShort(jobId)}: this refund is being sent right now (process ${_inflight.pid}); that send is still running.`);
     console.error('  Wait until it is done, then look at `j41-dispatcher refunds list`. Nothing was changed.');
     for (const line of foreignHolderAdvice(jobId, markerOwner(_inflight))) console.error(`  ${line}`);
+    return entry;
+  }
+  if (isRefundOnItsWay(_inflight)) {
+    for (const line of refundInflightGuidance(jobId, `[refunds] ${refundKeyShort(jobId)}: `, _inflight)) console.log(line);
     return entry;
   }
   if (_inflight) {
@@ -16620,6 +16685,8 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     // Sent, but a local file could not be written (said above). The entry stays, blocked by its
     // in-flight marker; the daemon's drain finishes the record and never sends again.
     console.log(`[refunds] ✅ Sent for ${refundKeyShort(jobId)}: ${entry.refundTxid} — its local record is not complete; the drain finishes it.`);
+  } else if (isRefundOnItsWay(readRefundInflight(jobId))) {
+    console.log(`[refunds] ✅ Sent for ${refundKeyShort(jobId)}: ${readRefundInflight(jobId).txid}, and it waits for a block now.`);
   }
   return entry;
 }
@@ -16637,7 +16704,10 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
   // remainder sat unsent.
   // Exclude in-flight entries here too, so `--all` neither attempts them nor reports
   // them as failures — they need the operator to check the chain (`refunds list` says what to do).
-  const inflightIds = Object.keys(ledger).filter(id => readRefundInflight(id));
+  const isOnItsWay = (id) => isRefundOnItsWay(readRefundInflight(id));
+  const onTheWay = Object.keys(ledger).filter(isOnItsWay).length;
+  if (onTheWay) console.log(`[refunds] ${onTheWay} refund(s) were sent and wait for a block: nothing to do for them.`);
+  const inflightIds = Object.keys(ledger).filter(id => readRefundInflight(id) && !isOnItsWay(id));
   const waiting = Object.keys(ledger).filter(id => !readRefundInflight(id) && !(ledger[id].agentInfoId && guestOf({ id: ledger[id].agentInfoId }))
     && (ledger[id].status === 'pending_approval' || ledger[id].status === 'approved'));
   // Money that fits nothing may be the seller's own, so it needs a yes by its id.
@@ -16674,9 +16744,9 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
     const entry = await refundsApprove(state, jobId, { ...opts, payUnconfirmed: false }, ledgerPath);
     results.push({ jobId, entry });
   }
-  const _sent = results.filter(r => r.entry && r.entry.status === 'refunded').length;
+  const _sent = results.filter(r => r.entry && (r.entry.status === 'refunded' || isOnItsWay(r.jobId))).length;
   const _noMoney = results.filter(r => r.entry && r.entry.held).length;
-  const _unsent = results.filter(r => r.entry && r.entry.status === 'approved' && !r.entry.held).length;
+  const _unsent = results.filter(r => r.entry && r.entry.status === 'approved' && !r.entry.held && !isOnItsWay(r.jobId)).length;
   const _held = results.length - _sent - _unsent - _noMoney;
   console.log(`[refunds] approve-all: ${_sent} sent, ${_unsent} approved but NOT yet sent, ${_held} held for review`
     + (_noMoney ? `, ${_noMoney} held (\`refunds list\` says why)` : ''));
@@ -24971,7 +25041,7 @@ program
           confirm: async (told) => { console.log(told); return options.yes || askYes('\n  Pay it back? (y/N) ', { undone: 'nothing was sent' }); },
         });
         if (!paid) console.log('Nothing was sent.');
-        else if (paid.status && paid.status !== 'refunded') process.exitCode = 1; // it said why
+        else if (paid.status && paid.status !== 'refunded' && !paid.isOnItsWay) process.exitCode = 1; // it said why
       } else if (what === 'answer') {
         const says = warnings.sentence(text);
         const { client } = await warnings.findWarning({ agents: state.agents, agentId: options.agent, id, clientOf, seen: warnings.seenIn(DISPATCHER_DIR) });
@@ -25059,15 +25129,13 @@ program
       if (signedAs && !await isRefundOver(state, jobId, m, signedAs)) {
         const sentAt = Number.isFinite(Number(m.sentAt)) && m.sentAt ? new Date(Number(m.sentAt)).toISOString() : null;
         console.error(`❌ ${jobId.substring(0, 8)}: not unblocked. This refund's marker names txid ${signedAs}${sentAt ? `, sent ${sentAt}` : ''}.`);
-        if (sentAt) {
-          console.error('   The refund was sent; only the local bookkeeping after it failed (a disk or permission error). Fix the disk,');
-          console.error('   and the next drain records it once the chain shows this txid, then clears the marker. Nothing is sent again.');
-        } else {
+        if (sentAt) console.error('   The refund was sent, and the next drain records it once a block has it. Unblocking would let the drain pay it a second time.');
+        else {
           console.error(`   A send of this refund broadcast as ${signedAs} and its outcome is not known: it may still land. The next drain`);
-          console.error('   records it once the chain shows this txid. Unblocking would let the drain pay it a second time.');
-          if (m.spentAt) console.error(`   Something else spent the money that it was to pay with. From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on this command unblocks it.`);
-          else if (m.rawhex) console.error(`   Until then the same transaction is sent again at each round.${m.expiryHeight ? ` After block ${m.expiryHeight} it can't be mined any more, and a little later this command unblocks it.` : ''}`);
+          console.error('   records it once a block has it. Unblocking would let the drain pay it a second time.');
         }
+        if (m.spentAt) console.error(`   Something else spent the money that it was to pay with. From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on this command unblocks it.`);
+        else if (m.rawhex) console.error(`   Until then the same transaction is sent again at each round.${m.expiryHeight ? ` After block ${m.expiryHeight} it can't be mined any more, and a little later this command unblocks it.` : ''}`);
         process.exit(1);
       }
       console.log(`\n[refunds] Blocked refund for ${jobId}`);

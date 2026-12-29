@@ -39,7 +39,7 @@ const STEPS_OF = {
   pending_approval: ['approve', 'reject'], held: ['anyway', 'reject'], maybe_paid: ['report', 'not_these', 'reject'], approved: ['approve', 'reject'], needs_review: ['report', 'reject'], blocked: ['report', 'unblock'], owner_pays: ['off'], not_found: ['report'], not_accepted: ['report'],
 };
 const STATE = {
-  pending_approval: 'waits for your yes', held: 'held', maybe_paid: 'may be paid', approved: 'goes out', needs_review: 'pay it yourself', owner_pays: 'its owner pays', blocked: 'may have been sent', not_recorded: 'sent', not_found: 'sent, not found', not_accepted: 'not accepted',
+  pending_approval: 'waits for your yes', held: 'held', maybe_paid: 'may be paid', approved: 'goes out', needs_review: 'pay it yourself', owner_pays: 'its owner pays', blocked: 'may have been sent', on_its_way: 'sent, waits for a block', not_recorded: 'sent', not_found: 'sent, not found', not_accepted: 'not accepted',
 };
 
 /**

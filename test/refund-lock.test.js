@@ -177,6 +177,7 @@ test('a hire\'s payment and a refund of the same wallet at the same moment, in t
       }
       if (at === 'GET /v1/jobs/job-golden-1') return ok({ id: 'job-golden-1', status: 'disputed', buyerVerusId: BUYER, sellerVerusId: ME, amount: 2, currency: 'VRSCTEST', payment: { txid: '99'.repeat(32) } });
       if (at === 'GET /v1/jobs/job-golden-1/extensions') return ok([]);
+      if (net.taken.some((hex) => at === `GET /v1/tx/status/${idOf(hex)}`)) return ok({ txid: at.split('/').pop(), confirmations: 1 });
       if (at === 'POST /v1/jobs/job-golden-1/dispute/refund-txid') return ok({ status: 'recorded', txid: body.txid });
       return false;
     };

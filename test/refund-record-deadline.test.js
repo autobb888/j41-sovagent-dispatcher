@@ -83,8 +83,8 @@ function entry(over = {}) {
   };
 }
 
-/** A session whose sendCurrency follows `send()` and whose submitRefundTxid follows `submit`. */
-function session({ send = async () => TX, submit = [], txStatus = null, dispute = {} } = {}) {
+/** A session whose sendCurrency follows `send()` and whose submitRefundTxid follows `submit`. `txStatus` null: Junction41 doesn't know the transaction. */
+function session({ send = async () => TX, submit = [], txStatus = (txid) => ({ txid, confirmations: 1, orphaned: false }), dispute = {} } = {}) {
   const calls = { send: 0, submit: [], txStatus: [], getDispute: 0 };
   const plan = submit.slice();
   const s = {
@@ -267,22 +267,22 @@ test('19: next SDK: an ambiguous send keeps err.txid in the marker; the drain re
   assert.equal(readRefundInflight('job-r7').txid, TX2);
 
   // Not on-chain yet: still blocked, nothing sent.
-  const notYet = session();
+  const notYet = session({ txStatus: null });
   await drainPendingRefunds(stateWith(notYet), { sendDeadlineMs: 5000 });
   assert.equal(notYet.calls.send, 0);
   assert.deepEqual(notYet.calls.txStatus, [TX2]);
   assert.ok(readRefundInflight('job-r7'));
 
   // The chain shows it: finished, dropped, and J41 gets that txid from the sweep.
-  const seen = session({ txStatus: (txid) => ({ txid, confirmations: 0 }) });
+  const seen = session();
   await drainPendingRefunds(stateWith(seen), { sendDeadlineMs: 5000 });
   assert.equal(seen.calls.send, 0);
-  assert.equal(waiting()['job-r7'].txid, TX2);
+  assert.deepEqual(seen.calls.submit, [TX2], 'told at once, since a block has it');
   await sweepDisputesForRefund(stateWith(seen));
-  assert.deepEqual(seen.calls.submit, [TX2]);
+  assert.deepEqual(seen.calls.submit, [TX2], 'and once');
   assert.equal(readRefundInflight('job-r7'), null);
   assert.ok(refunded().includes('job-r7'));
-  assert.equal(ledger()['job-r7'], undefined);
+  assert.equal(ledger()['job-r7'].status, 'refunded');
 });
 
 test('19/M5: a tx-status answer for another txid does not count as on-chain, however confirmed', async () => {
@@ -335,13 +335,13 @@ test('21: a send past the deadline: two drains, an approve and a stale-snapshot 
   assert.ok(refunded().includes('job-h1'));
   assert.equal(ledger()['job-h1'].refundTxid, TX);
 
-  assert.equal(waiting()['job-h1'].txid, TX, 'queued for J41 by the late settle itself');
+  assert.deepEqual(sess.calls.submit, [TX], 'told to J41 by the late settle itself');
 
   await drainPendingRefunds(state, { sendDeadlineMs: 50 });
   await sweepDisputesForRefund(state);
   assert.equal(sess.calls.send, 1);
   assert.deepEqual(sess.calls.submit, [TX]);
-  assert.equal(ledger()['job-h1'], undefined);
+  assert.equal(ledger()['job-h1'].status, 'refunded', 'as J41 has it recorded');
 });
 
 test('21: while a send hangs, a second attempt finds the lock held by a live process and stands down', async () => {

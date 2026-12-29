@@ -28,9 +28,16 @@ async function lastBlockFor(client) {
   return lastBlockAfter(height);
 }
 
+/** Is this transaction in no block that counts, and waiting for none, for both of them? One whose block was replaced is still named with that block. */
+async function isNowhere(txid, { client, source }) {
+  if (!await client.getTxStatus(txid).then((is) => is?.orphaned === true, (e) => e?.code === 'TX_NOT_FOUND')) return false;
+  const tx = await source.getTransaction(txid);
+  return tx === null || (Boolean(tx.blockhash) && !(tx.confirmations > 0));
+}
+
 /**
- * Can this signed payment never be mined any more? Only when its last block is DEAD_AFTER_BLOCKS behind for Junction41 and for the own source, and neither
- * knows it. No answer: false.
+ * Can this signed payment never be mined any more? Only when its last block is DEAD_AFTER_BLOCKS behind for Junction41 and for the own source, and it is
+ * nowhere for both. No answer: false.
  * @param {object} o - `client`: Junction41, `source`: the owner's own look at the chain (access-contract-keycheck.js)
  */
 async function isOver({ rawhex, txid, network }, { client, source }) {
@@ -40,8 +47,7 @@ async function isOver({ rawhex, txid, network }, { client, source }) {
     if (tx.getId() !== txid || !isBlock(tx.expiryHeight)) return false; // one without a last block can be mined for ever
     const isBehind = (height) => isBlock(height) && height >= tx.expiryHeight + DEAD_AFTER_BLOCKS;
     if (!isBehind((await client.getChainInfo())?.blockHeight) || !isBehind(await source.getHeight())) return false;
-    const isUnknown = await client.getTxStatus(txid).then(() => false, (e) => e?.code === 'TX_NOT_FOUND');
-    return isUnknown && await source.getTransaction(txid) === null;
+    return await isNowhere(txid, { client, source });
   } catch { return false; }
 }
 
@@ -55,8 +61,7 @@ async function spentElsewhere({ rawhex, txid }, { client, source }) {
     for (const { txid: from, vout } of outpoints(coinsOf(rawhex))) {
       if (!((await source.getTransaction(from))?.confirmations > 0) || await source.isUnspent(from, vout)) continue;
       // Asked after that: it may be this very payment that has spent it.
-      const isUnknown = await client.getTxStatus(txid).then(() => false, (e) => e?.code === 'TX_NOT_FOUND') && await source.getTransaction(txid) === null;
-      return isUnknown ? await source.getHeight() : null;
+      return await isNowhere(txid, { client, source }) ? await source.getHeight() : null;
     }
     return null;
   } catch { return undefined; }

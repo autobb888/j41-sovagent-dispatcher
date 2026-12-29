@@ -32,6 +32,12 @@ function txidIn(m) {
   try { return require('../signer/ask-node').idOf(m.rawhex); } catch { return null; }
 }
 
+/**
+ * Was it sent, and waits for a block? It counts once one has it, and goes on by itself. One that can't get there any more, or whose money something else
+ * spent, needs a person, and so does one of an older version, whose signed transaction isn't here: nobody could say when that one is over.
+ */
+const isOnItsWay = (m) => Boolean(m?.sentAt && m.rawhex) && !m.isOver && !m.spentAt && txidIn(m) !== null;
+
 /** The keys of markers that no entry of the queue belongs to: what is left where the queue was lost. */
 function markersWithout(dir, keys) {
   let names = [];
@@ -65,6 +71,7 @@ function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isOver, spe
       : TXID.test(txid ?? '')
       ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. ${isKept ? 'The same transaction is sent again by itself until it does, and then it is noted.' : 'It is noted by itself once it does.'}`, do: run(`report ${key} <txid>`) }
       : { isYours: true, text: 'It may have been sent, and nobody can say. Look at that address on the chain. If the money arrived, report it; if it didn\'t, unblock it, and it is sent again.', do: run(`report ${key} <txid>`), or: run(`unblock ${key}`) };
+    case 'on_its_way': return { isYours: false, text: `It was sent as ${txid}, and no block has it yet. Until one has, the same transaction is sent again by itself. Then it counts as refunded, and is noted.`, do: null };
     case 'pending_approval': return { isYours: true, text: `It waits for your yes.${reason ? ` ${said(reason)}` : ''}`, do: run(`approve ${key}`), or: run(`reject ${key}`) };
     case 'held': return { isYours: true, text: `It is held: ${said(reason, 400)}. It is asked about again by itself. Only if you know that you were paid, and that this address is the buyer's, send it anyway.`, do: run(`approve ${key} --pay-unconfirmed`), or: run(`reject ${key}`) };
     case 'maybe_paid': return { isYours: true, text: `${said(reason, 1000)}. Nothing is sent meanwhile. Look at it on the chain. If it paid this refund, report it. If it didn't, say so at a terminal, and the refund goes out.`, do: run(`report ${key} ${txids.length === 1 ? said(txids[0], 64) : '<txid>'}`), or: run(`approve ${key}`) };
@@ -107,7 +114,7 @@ function collect({ dir, all = false }) {
   const { isBlocked, visible } = choose(entries, markerOf, { all });
   for (const e of visible) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
-    items.push(itemOf(e.jobId, marker ? 'blocked' : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
+    items.push(itemOf(e.jobId, marker ? (e.status === 'approved' && isOnItsWay(marker) ? 'on_its_way' : 'blocked') : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
       jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: txidIn(marker) ?? e.refundTxid,
     }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker), isKept: Boolean(marker?.rawhex), isOver: Boolean(marker?.isOver), spentAt: marker?.spentAt, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
   }
@@ -129,4 +136,4 @@ function collect({ dir, all = false }) {
   return { items, next: null, notAsked };
 }
 
-module.exports = { collect, choose, readMarker, markerPath, markersWithout, txidIn };
+module.exports = { collect, choose, isOnItsWay, readMarker, markerPath, markersWithout, txidIn };

@@ -311,7 +311,7 @@ function legAdvice(key, legState, queueStatus) {
     case 'sent':
       return `The refund has been sent and is waiting for J41 to record it (${key}). Nothing to do: do not approve or pay it again. ${ends}`;
     case 'approved':
-      return `Do NOT pay it back by hand. Its refund is approved and has not gone out yet (${key}); see \`j41-dispatcher refunds list\`. ${ends}`;
+      return `Do NOT pay it back by hand. Its refund is approved and has not gone out yet, or waits for a block (${key}); see \`j41-dispatcher refunds list\`. ${ends}`;
     case 'needs_review':
       return `Its refund is filed as needs_review (${key}): this dispatcher cannot send it, and \`refunds approve\` refuses it. ` +
         `It is a support case: see the reason in \`j41-dispatcher refunds list\`. Once the buyer has been refunded by hand, record it with: ${report}. ${ends}`;

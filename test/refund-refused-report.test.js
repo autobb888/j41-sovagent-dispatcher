@@ -59,7 +59,7 @@ function setup(entries, { answer = null, client = {} } = {}) {
       client: {
         submitRefundTxid: async (job, txid) => { submits.push(txid); const a = typeof j.answer === 'function' ? j.answer(txid) : j.answer; if (a) throw a; return { ok: true }; },
         sendChatMessage: async () => {},
-        getTxStatus: async () => { throw j41Error(404, 'NOT_FOUND'); },
+        getTxStatus: async (txid) => ({ txid, confirmations: 1 }),
         getJob: async (id) => ({ id, status: 'disputed', buyerVerusId: BUYER, amount: 1, currency: 'VRSC', buyerPayAddress: BUYER }),
         getDispute: async () => ({ id: 'disp-1', raised_by: BUYER, action: 'refund', refundPercent: 100 }),
         resolveNames: async () => ({}),

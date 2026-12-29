@@ -296,7 +296,7 @@ function dispatcher(w, rows) {
   };
   const state = {
     agents: [{ ...w.agent, identity: 'pippin@', address: w.key.address, wif: w.key.wif }], agentSessions: new Map(), chainSource: w.node, packOrders: w.orders, emitEvent() {},
-    _testAgentSession: { client: { ...w.client, request, getChainInfo: async () => ({ blockHeight: 5000 }) }, sendCurrency: async (to, amount) => { sends.push([to, amount]); return 'c'.repeat(64); } },
+    _testAgentSession: { client: { ...w.client, request, getTxStatus: async (txid) => ({ txid, confirmations: 1 }), getChainInfo: async () => ({ blockHeight: 5000 }) }, sendCurrency: async (to, amount) => { sends.push([to, amount]); return 'c'.repeat(64); } },
   };
   _resetDispatcherRateLimit(false);
   for (const file of [LEDGER, path.join(DIR, 'refunded-jobs.json'), path.join(DIR, 'stranded-reports.json')]) fs.rmSync(file, { force: true });
