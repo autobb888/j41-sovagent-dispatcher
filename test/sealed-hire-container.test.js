@@ -14,7 +14,8 @@ const path = require('node:path');
 
 const image = process.env.J41_SEALED_IMAGE;
 
-test('a whole hire in a job container: it answers, reads a file, is killed and goes on, delivers and is gone', { skip: !image && 'J41_SEALED_IMAGE names no image', timeout: 300_000 }, async (t) => {
+/** The way into a container, with a made-up model that it reaches by a socket: there is no network in it. `walls()`: how it was closed. */
+async function boxesOf(t) {
   const Docker = require('dockerode');
   // The walls as the dispatcher builds them, with the stock profile for system calls.
   fs.mkdirSync(path.join(os.homedir(), '.j41', 'dispatcher'), { recursive: true });
@@ -23,7 +24,7 @@ test('a whole hire in a job container: it answers, reads a file, is killed and g
   const { inContainers } = require('../src/sealed-hires/launch');
   const { sealedEnv } = require('../src/sealed-hires/worker-env');
   const { madeUpModel } = require('./helpers/made-up-model');
-  const { createWorkScene, settingsFor, SOUL } = require('./helpers/sealed-work-scene');
+  const { settingsFor } = require('./helpers/sealed-work-scene');
 
   const mine = fs.mkdtempSync(path.join(os.tmpdir(), 'm-'));
   t.after(() => fs.rmSync(mine, { recursive: true, force: true }));
@@ -38,16 +39,21 @@ test('a whole hire in a job container: it answers, reads a file, is killed and g
     settings: ({ jobId, agentId }, at) => ({ env: { ...sealedEnv(settingsFor({ url: 'http://model.test/v1' }), { jobId, agentId, ...at }), NODE_OPTIONS: '--require /test/model.js' }, leave: () => {} }),
   });
   t.after(() => launcher.clearOld());
+  return { launcher, model, docker, mine, walls: () => walls, mineNow: () => docker.listContainers({ all: true, filters: { label: [`j41.sealed.dispatcher=${home}`] } }) };
+}
+
+test('a whole hire in a job container: it answers, reads a file, is killed and goes on, delivers and is gone', { skip: !image && 'J41_SEALED_IMAGE names no image', timeout: 300_000 }, async (t) => {
+  const { createWorkScene, SOUL } = require('./helpers/sealed-work-scene');
+  const { launcher, model, docker, mine, walls, mineNow } = await boxesOf(t);
   const s = await createWorkScene(t, { launcher });
   assert.equal(s.o.startWork.box, 'container');
-  const mineNow = () => docker.listContainers({ all: true, filters: { label: [`j41.sealed.dispatcher=${home}`] } });
 
   const h = await s.works('Translate MARKER-ORDER.');
   await h.hears('Answer to: Translate MARKER-ORDER.');
   const [box] = await mineNow();
   const is = await docker.getContainer(box.Id).inspect();
   assert.deepEqual([is.HostConfig.LogConfig.Type, is.HostConfig.ReadonlyRootfs, is.HostConfig.CapDrop, is.HostConfig.NetworkMode, is.Config.User], ['none', true, ['ALL'], 'none', `${process.getuid()}:${process.getgid()}`]);
-  assert.ok(walls.SecurityOpt.some((x) => x.startsWith('seccomp=')) && walls.SecurityOpt.includes('no-new-privileges:true'));
+  assert.ok(walls().SecurityOpt.some((x) => x.startsWith('seccomp=')) && walls().SecurityOpt.includes('no-new-privileges:true'));
   assert.deepEqual(is.Mounts.map((m) => [m.Destination, m.RW]).sort(), [['/app/hire', false], ['/app/job', true], ['/test', false]]);
   // Nothing in it opens a hire, a wallet or Junction41.
   const inside = (...args) => execFileSync('docker', ['exec', box.Id, ...args], { encoding: 'utf8', stdio: 'pipe' });
@@ -78,4 +84,40 @@ test('a whole hire in a job container: it answers, reads a file, is killed and g
   await s.goes(() => s.j41.attestations.length === 1);
   assert.equal(s.j41.attestations[0].box, 'container');
   assert.equal(fs.existsSync(h.work), false);
+});
+
+test('a sovagent in a job container hires a helper, is killed, and delivers what that one sent', { skip: !image && 'J41_SEALED_IMAGE names no image', timeout: 300_000 }, async (t) => {
+  const { createHelpersScene } = require('./helpers/helpers-scene');
+  const { createWorkScene } = require('./helpers/sealed-work-scene');
+  const { reader } = require('./helpers/sealed-scene');
+  const { launcher, model, docker, mineNow } = await boxesOf(t);
+  model.answer = (asked) => {
+    if (asked.startsWith('Write three letters.')) return { tool: 'find_helper', args: { words: 'translation' } };
+    if (asked.startsWith('These offer something like it')) return { tool: 'hire_helper', args: { listing: 1, task: 'Translate this page into Dutch.' } };
+    if (asked.startsWith('Hired, as helper 1')) return 'PART ONE';
+    if (asked.includes('has delivered its part')) return { tool: 'deliver_helper_file', args: { helper: 1, file: 'page-2.txt' } };
+    if (asked.startsWith('The buyer gets it')) return { tool: 'finish_helper', args: { helper: 1 } };
+    return asked.startsWith('You are done with it') ? 'PART TWO' : `Answer to: ${asked}`;
+  };
+  const x = await createHelpersScene(t, { createScene: createWorkScene, launcher });
+  const got = reader();
+  const reads = (words) => x.s.goes(async () => { await x.carol.receive(got); return got.texts().some((m) => m?.includes(words)); }, `the buyer never read: ${words}`);
+  await reads('PART ONE');
+  const [box] = await mineNow();
+  await x.works();
+  await docker.getContainer(box.Id).kill();
+  await x.s.goes(() => x.s.program.seller.list()[0].code === 'WORKER_ENDED');
+  x.s.pass(61_000); // another one begins after a minute
+  x.job = { status: 'delivered' };
+  await x.delivered();
+  await reads('PART TWO');
+  assert.notEqual((await mineNow())[0].Id, box.Id);
+  assert.equal(x.purchases().length, 1);
+  x.s.program.seller.askedToEnd(x.main.id);
+  await x.s.goes(() => x.main.status === 'delivered');
+  await x.carol.receive(got);
+  const delivery = got.messages.find((m) => m.kind === 'delivery');
+  assert.match(delivery.text, /PART ONE[^]*PART TWO/);
+  assert.deepEqual(got.messages.find((m) => m.kind === 'file' && m.hash === delivery.about.manifest).files.map((f) => f.name), ['helper-1-page-2.txt']);
+  await x.s.goes(async () => (await mineNow()).length === 0, 'the container stayed');
 });
