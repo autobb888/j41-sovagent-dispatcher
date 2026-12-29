@@ -74,7 +74,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     const asked = listingPriceIn(listing, tools.coin);
     if (!asked.ok || !(Number(asked.price) > 0)) return { refuse: 'currency_not_taken' };
     const price = text(Number(asked.price));
-    if (!tools.sealedAreOn()) return { refuse: 'not_sealed' };
+    if (!tools.sealedAreOn()) return { refuse: 'not_sealed', cause: 'SEALED_OFF_HERE' };
     let plan;
     try {
       plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || '-' });
@@ -83,7 +83,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
       const reason = reasonOf(e);
       return { refuse: reason === 'error' ? 'not_sealed' : reason, cause: e.code };
     }
-    if (!plan.isSealed) return { refuse: 'not_sealed' };
+    if (!plan.isSealed) return { refuse: 'not_sealed', cause: 'NOT_SEALED' };
     const runner = await runnerOf(tools, agent.client, q.seller);
     if (runner.refuse) return runner;
     const facts = plan.listing;

@@ -7,6 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createDoorScene, once } = require('./helpers/door-scene');
 const { identityOf, LISTING } = require('./helpers/sealed-seller-scene');
+const { causeOf, reasonOf } = require('../src/door/codes');
+const { createWork } = require('../src/door/work');
 const { door: { terms: { sellerPicks } } } = require('../src/junction41-rules');
 
 test('from the price to the files, and accepted', async (t) => {
@@ -54,7 +56,7 @@ test('from the price to the files, and accepted', async (t) => {
   assert.ok(!fs.readFileSync(path.join(x.dir, 'harness-events.jsonl'), 'utf8').includes('Translate this'));
 });
 
-test('work is only bought sealed: a seller who takes no such hires isn\'t hired, whatever an old rule says; and who still says readableBy is told', async (t) => {
+test('work is only bought sealed: a seller who takes no such hires isn\'t hired, whatever an old rule says', async (t) => {
   const x = await createDoorScene(t, { isMarked: false, sellerIsOn: false });
   const file = path.join(x.dir, 'buylists.json');
   const lists = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -63,12 +65,41 @@ test('work is only bought sealed: a seller who takes no such hires isn\'t hired,
   await x.open();
   const no = await x.goesTo((await x.does('POST /v1/harness/purchases', x.wish('a'))).id, 'refused');
   assert.deepEqual([no.state, no.reason, x.ordered.length], ['refused', 'not_sealed', 0]);
-  const { idempotencyKey: _, ...body } = x.wish('b', { readableBy: 'junction41' });
-  for (const is of [await x.call('POST /v1/harness/purchases/price', body), await x.call('POST /v1/harness/purchases', x.wish('b', { readableBy: 'junction41' })), await x.call('POST /v1/harness/purchases', x.wish('b', { readableBy: 'x' }))]) {
-    assert.deepEqual([is.status, is.code], [400, 'bad_request'], JSON.stringify(is.body));
-    assert.match(is.body.error, /readableBy isn't there any more: a sovagent's work is only bought sealed.* Leave it out\. Nothing was bought/);
+  assert.equal(no.cause, 'NOT_SEALED');
+});
+
+test('who still says that Junction41 may read it is hired for as everybody else: one sealed hire and no readable order, and the same key is the same purchase with and without it', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  const may = { readableBy: 'junction41' };
+  const { idempotencyKey: _, ...body } = x.wish('a');
+  const price = await x.does('POST /v1/harness/purchases/price', body);
+  assert.deepEqual(await x.does('POST /v1/harness/purchases/price', { ...body, ...may }), price);
+  assert.equal(price.sealed, true);
+
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', may));
+  assert.equal((await x.does('POST /v1/harness/purchases', x.wish('a'))).id, id);
+  assert.equal((await x.does('POST /v1/harness/purchases', x.wish('a', may))).id, id);
+  assert.equal((await x.call('POST /v1/harness/purchases', x.wish('a', { ...may, text: 'Something else' }))).code, 'idempotency_conflict');
+  const p = await x.goesTo(id, 'delivered');
+  assert.deepEqual([p.sealed, x.ordered.length, x.readable.length, x.j41.jobs.size, new Set(x.broadcasts).size], [true, 0, 0, 1, 1], JSON.stringify(p));
+
+  for (const readableBy of ['x', null, true, ['junction41']]) {
+    for (const at of ['POST /v1/harness/purchases/price', 'POST /v1/harness/purchases']) {
+      const is = await x.call(at, at.endsWith('price') ? { ...body, readableBy } : x.wish('b', { readableBy }));
+      assert.deepEqual([is.status, is.code], [400, 'bad_request'], JSON.stringify([at, readableBy, is.body]));
+    }
   }
-  assert.deepEqual([(await x.does('GET /v1/harness/purchases')).length, x.ordered.length, x.j41.jobs.size], [1, 0, 0]);
+  assert.equal((await x.does('GET /v1/harness/purchases')).length, 1);
+});
+
+test('a purchase that can\'t be bought sealed says why: off here, off at Junction41, or the seller\'s key', async () => {
+  const listing = { id: 'svc-1', agentId: 'i1', verusId: 'i1', serviceType: 'agent', status: 'active', price: 1, currency: 'VRSCTEST', acceptedCurrencies: [] };
+  const client = { getService: async () => listing };
+  const work = createWork({ tools: { openBuyer: async () => ({ agent: { client } }), coin: 'VRSCTEST', sealedAreOn: () => false } });
+  assert.deepEqual(await work.offer({ kind: 'agent', seller: 'i1', listingId: 'svc-1', text: 'x' }, 'one'), { refuse: 'not_sealed', cause: 'SEALED_OFF_HERE' });
+  const refused = { code: 'HIRE_ORDER_NOT_TAKEN', why: 'SEALED_HIRES_OFF' };
+  assert.deepEqual([reasonOf(refused), causeOf(refused), reasonOf({ code: 'SELLER_KEY_OLD' })], ['not_sealed', 'SEALED_HIRES_OFF', 'not_sealed']);
 });
 
 test('a purchase of the version before that Junction41 can read: what was ordered goes on to its end, and its key gives it back', async (t) => {
@@ -79,6 +110,22 @@ test('a purchase of the version before that Junction41 can read: what was ordere
   assert.deepEqual([p.sealed, p.spent, p.readers, x.ordered.length, x.broadcasts.length], [false, '1.05000000', ['Junction41 can read this hire'], 0, 1]);
   assert.equal(x.readable[0].payment.txid !== null, true);
   assert.equal((await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }))).id, id);
+  assert.equal((await x.does('POST /v1/harness/purchases', x.wish('a'))).id, id, 'also without the word that it was asked with');
+});
+
+test('one that the version before kept as `readable`, because it waited for a yes: it is given back so, and after the yes it is asked anew and bought sealed', async (t) => {
+  const x = await createDoorScene(t, {});
+  const id = await x.boughtBefore('a', { order: null, state: 'pending_approval', reason: 'readable', isOwners: false, todo: null, orderBy: null, expiresAt: new Date(Date.now() + 3600_000).toISOString() });
+  await x.open();
+  const kept = await x.get(id);
+  assert.deepEqual([kept.state, kept.reason, kept.sealed], ['pending_approval', 'readable', false]);
+  assert.equal((await x.owner(`POST /v1/owner/approvals/${id}/approve`)).status, 200);
+  await x.until(async () => (await x.get(id)).reason === 'price_changed', () => 'it was never asked anew');
+  const anew = await x.get(id);
+  assert.deepEqual([anew.state, anew.sealed, x.readable.length, x.j41.jobs.size, x.broadcasts.length], ['pending_approval', true, 0, 0, 0], JSON.stringify(anew));
+  assert.equal((await x.owner(`POST /v1/owner/approvals/${id}/approve`)).status, 200);
+  const p = await x.goesTo(id, 'delivered');
+  assert.deepEqual([p.sealed, p.reason, x.readable.length, x.j41.jobs.size], [true, null, 0, 1], JSON.stringify(p));
 });
 
 test('one that was agreed to before and not ordered yet is never ordered readable: it is looked at anew, and bought sealed or not at all', async (t) => {

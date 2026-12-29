@@ -52,8 +52,13 @@ const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'editio
 const isText = (v, most) => typeof v === 'string' && v.trim() !== '' && v.length <= most;
 const bad = (message) => { throw callError('bad_request', message); };
 
-/** Until every hire was sealed a program could say that Junction41 may read this one. */
-const noReadable = (body) => { if (body?.readableBy !== undefined) bad('readableBy isn\'t there any more: a sovagent\'s work is only bought sealed, so that Junction41 can\'t read it. Leave it out. Nothing was bought'); };
+/**
+ * Until every hire was sealed a program could say `readableBy: "junction41"`: Junction41 may read this one. Nobody makes use of that any more, and it
+ * may still be there. So it is the same purchase with it and without, also one that the version before kept with the hash of both.
+ */
+const MAY_READ = { readableBy: 'junction41' };
+const hashOf = (body) => createHash('sha256').update(canonical(body)).digest('hex');
+function hashesOf({ readableBy: _, ...body }) { return [hashOf(body), hashOf({ ...body, ...MAY_READ })]; }
 
 /** What a program asks for, checked: the body without its key. */
 function readRequest(body, { isPrice = false } = {}) {
@@ -62,6 +67,7 @@ function readRequest(body, { isPrice = false } = {}) {
   if (!SELLER.test(String(b.seller))) bad('seller is an i-address');
   if (!isText(b.listingId, 128)) bad('listingId is needed');
   if (b.purpose !== undefined && !(typeof b.purpose === 'string' && b.purpose.length <= PURPOSE_MAX)) bad(`purpose is a text with at most ${PURPOSE_MAX} characters`);
+  if (b.readableBy !== undefined && b.readableBy !== MAY_READ.readableBy) bad('readableBy is "junction41", or not there. It does nothing any more: every hire of work is sealed');
   let maxTotal = null;
   if (b.maxTotal !== undefined || !isPrice) {
     try { maxTotal = amountText(typeof b.maxTotal === 'string' ? b.maxTotal : NaN); } catch { bad('maxTotal is needed: the most that this may cost with the fee, as a text like "2.5"'); }
@@ -256,21 +262,20 @@ function createDoor({
     const { idempotencyKey: key, ...rest } = body && typeof body === 'object' ? body : {};
     if (!KEY.test(String(key ?? ''))) bad('idempotencyKey is 1 to 128 letters, digits, dots, colons, dashes or underscores');
     const q = readRequest(rest);
-    const bodyHash = createHash('sha256').update(canonical(rest)).digest('hex');
+    const hashes = hashesOf(rest);
     const id = book.idOf(harnessId, key);
     const p = await runner.inTurn(id, async () => {
       if (book.isDamaged(id)) throw callError('purchase_unreadable', 'What this dispatcher kept of the purchase with this key can\'t be read. Nothing new was bought.');
       const known = book.get(id);
-      if (known && known.bodyHash !== bodyHash) throw callError('idempotency_conflict', 'This idempotencyKey was used for another purchase');
-      if (known) return known; // also one from before that says readableBy: it goes on
-      noReadable(rest);
+      if (known && !hashes.includes(known.bodyHash)) throw callError('idempotency_conflict', 'This idempotencyKey was used for another purchase');
+      if (known) return known;
       room(harnessId);
       const is = await judge(harnessId, q);
       room(harnessId, is.state);
       const more = decided({ id, harnessId }, is);
       let made;
       try {
-        made = book.create({ id, harnessId, bodyHash, ...q, begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more, ...(more.state === 'refused' ? NO_WORDS : {}) });
+        made = book.create({ id, harnessId, bodyHash: hashes[0], ...q, begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more, ...(more.state === 'refused' ? NO_WORDS : {}) });
       } catch (e) { giveBack({ harnessId }, more.taken); throw e; }
       tell(made);
       return made;
@@ -282,7 +287,6 @@ function createDoor({
   /** What it would cost, and whether the owner would be asked. Nothing is kept. `warning` is the listing's own word, if it has one. */
   async function price(harnessId, body) {
     const { idempotencyKey: _, ...rest } = body && typeof body === 'object' ? body : {};
-    noReadable(rest);
     const { offer, state, reason, cause } = await judge(harnessId, readRequest(rest, { isPrice: true }));
     return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, ...offer, listing: undefined, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
   }

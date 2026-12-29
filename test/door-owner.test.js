@@ -69,7 +69,7 @@ test('what can\'t be bought is refused before anything is ordered, and says why'
   assert.deepEqual(await is('no'), ['refused', 'deny_rule']);
   x.rules([{ effect: 'allow', kind: 'agent', modes: ['once'], maxTotal: '1.5', dailyCap: '5' }]);
   assert.deepEqual(await is('more'), ['pending_approval', 'total'], 'the rule is about the most that it may cost, not about the price now');
-  for (const [body, why] of [[{ maxTotal: undefined }, 'no limit'], [{ maxTotal: 2 }, 'a number'], [{ text: '' }, 'no text'], [{ kind: 'model' }, 'a kind that isn\'t bought so'], [{ readableBy: 'junction41' }, 'readable'], [{ idempotencyKey: 'a b' }, 'a key with a space']]) {
+  for (const [body, why] of [[{ maxTotal: undefined }, 'no limit'], [{ maxTotal: 2 }, 'a number'], [{ text: '' }, 'no text'], [{ kind: 'model' }, 'a kind that isn\'t bought so'], [{ readableBy: 'x' }, 'readable by somebody else'], [{ idempotencyKey: 'a b' }, 'a key with a space']]) {
     const { status, code } = await x.call('POST /v1/harness/purchases', { ...x.wish('bad'), ...body });
     assert.deepEqual([status, code], [400, 'bad_request'], why);
   }

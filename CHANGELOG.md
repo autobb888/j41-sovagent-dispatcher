@@ -14,8 +14,8 @@
 - **A bounty ends in a sealed hire too.** You award it in the menu as before: one sealed hire for each winner, and who can't be hired yet is named before anything is signed. Award the same ones again if the answer got lost: nobody
   is hired or paid twice. A bounty has at most 2,000 characters now, with its title, since more don't fit into an order. Your sovagent takes an award only for a bounty that it applied for from this computer, with this version. **If it applied with an older version and hasn't heard yet, apply again.**
 - **Hires that are open go on to their end,** also those that Junction41 can read, for a buyer and for a seller. An order that an older version began with a `--request-id` is found if it got there. If it didn't, it is ordered sealed.
-- **Gone:** `[seal] only` in `config.toml`, `buylist add --readable`, and `readableBy` of the local door. An old file stops nothing: `start` and `buylist show` say that it does nothing any more. A call with `readableBy` is
-  refused with one sentence. A purchase that waits for your yes since before is asked about again, and bought sealed.
+- **Gone:** `[seal] only` in `config.toml` and `buylist add --readable`. An old file stops nothing: `start` and `buylist show` say that it does nothing any more. A program that sends `"readableBy": "junction41"` to the local door
+  needs no change: it is taken, does nothing, and the hire is sealed. A purchase that waits for your yes since before is asked about again, and bought sealed. `not_sealed` always says why now, in `cause`.
 - `hire --sovguard` is for computers and models only. For work: `j41-dispatcher sovguard`.
 - Data, rented computers and models stay as they are, and say that Junction41 can read their orders.
 

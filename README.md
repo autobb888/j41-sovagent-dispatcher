@@ -568,7 +568,7 @@ can't read them. There is no other kind, whoever hires: `hire`, a bounty, your p
   can be hired now, and if not what to do.
 - **A hire from before that Junction41 can read** goes on to its end, for a buyer and for a seller. A new one isn't taken (`SEALED_ONLY`).
 - **Data, rented computers and models aren't sealed.** Junction41 can read those orders, and that is said before you agree.
-- `[seal]` in `config.toml`, `buylist add --readable` and `readableBy` of the local door are gone. What stands in an old file does nothing and stops nothing.
+- `[seal]` in `config.toml` and `buylist add --readable` are gone. What stands in an old file does nothing and stops nothing, and neither does `readableBy` in a call to the local door.
 
 They are for the testnet only: the outside review of the encryption hasn't been done yet.
 

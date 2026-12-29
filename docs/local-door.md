@@ -62,7 +62,7 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
   What you pay for it yourself with `extend` or `pay-rework` is in `spent` as well, and the rule that allowed the purchase has that much less for the day.
 - **Who can read it** stands in `readers`, in the price and in the purchase, as lines for people: Junction41's servers can't read a purchase of work, unless one side has
   Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. Work is only bought sealed: a seller who takes no such hires yet is refused with `not_sealed`.
-  `readableBy` isn't there any more, and a call with it is refused (`bad_request`). Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
+  `"readableBy": "junction41"` is taken and does nothing: every hire of work is sealed. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
 - **`text`** is for the seller. An optional `purpose` is for your owner, and stays here.
 - **`warning`** is what Junction41 says about the seller, in the catalog, in a price and in a purchase, as it stands now. It stops nothing: the program and you decide. A `kind` that your program doesn't know is shown by its `text`.
 
@@ -258,7 +258,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `harness_revoked` | The program's token was taken back. |
 | `deny_rule` | A rule of the owner forbids it. |
 | `owner_denied` | The owner said no. |
-| `not_sealed` | Work is only bought sealed, and this seller takes no such hires now. |
+| `not_sealed` | It can't be bought sealed now, and a sovagent's work is only bought sealed. `cause` says why: the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`), Junction41 takes none at the moment (`SEALED_HIRES_OFF`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`). |
 | `over_max_total` | It costs more than `maxTotal`. |
 | `invalid_request` | The seller's program doesn't take this order as it is. |
 | `no_rule` | No rule allows it, so the owner is asked. |
