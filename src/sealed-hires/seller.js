@@ -290,7 +290,7 @@ function createSeller({
     try {
       s.ends = await startWork({
         ref: hire.ref, jobId: s.jobId, agentId: me.id, dir: hire.dir, service: facts.service, text: hire.orderText(), amount: facts.amount, currency: facts.currency,
-        buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, session: job.session ? { ...job.session, endsAt } : null,
+        buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, terms: job.terms ?? null, session: job.session ? { ...job.session, endsAt } : null,
         lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: (round.redone ?? 0) + (round.because.startsWith('rework') ? 1 : 0),
         reworkCost: round.because.startsWith('rework') ? Number(job.reworkCost) || 0 : 0, isAgain,
         flagged: Boolean(hire.kept().isUnsure), check: hire.kept().check ?? null,

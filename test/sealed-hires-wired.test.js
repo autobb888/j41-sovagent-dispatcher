@@ -21,7 +21,7 @@ fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(agentDir, 'agent-config.json'), JSON.stringify({ executor: 'webhook' })); // no model is asked whether it is up
 fs.writeFileSync(path.join(dispatcherDir, 'config.json'), JSON.stringify({ runtime: 'local' }));
 const configFile = path.join(dispatcherDir, 'config.toml');
-fs.writeFileSync(configFile, '');
+fs.writeFileSync(configFile, '[budget]\nvrsc_usd_rate = 1\n'); // cli.js reads it once, as it is loaded
 test.after(async () => {
   await new Promise((r) => { setTimeout(r, 100); }); // a worker's log file may still be opening
   fs.rmSync(HOME, { recursive: true, force: true });
@@ -39,6 +39,7 @@ childProcess.spawn = (command, args, options) => {
 
 const { J41Client } = require('@junction41/sovagent-sdk');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { estimateJobCost } = require('@junction41/sovagent-sdk/dist/pricing/calculator.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { bountyHash, bountyWords } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
 const cli = require('../src/cli.js');
@@ -155,21 +156,49 @@ async function anyKey() {
   return generateSealKeys(crypto.randomBytes(32), { fromIAddr: SELLER, toIAddr: SELLER, index: 0 });
 }
 
-test('the real worker, started by the dispatcher as it runs: it answers, delivers and leaves, with the settings of this sovagent and its own words', async (t) => {
-  const model = await madeUpModel(t);
+/** The real worker of this sovagent, with a made-up model. */
+async function withRealWorker(t, model, more = {}) {
   const file = path.join(agentDir, 'agent-config.json');
   const before = fs.readFileSync(file);
   isRealWorker = true;
   t.after(() => { fs.writeFileSync(file, before); fs.rmSync(path.join(agentDir, 'SOUL.md'), { force: true }); isRealWorker = false; });
-  fs.writeFileSync(file, JSON.stringify({ executor: 'local-llm', llmProvider: 'custom', llmBaseUrl: model.url, llmModel: 'made-up', llmApiKey: 'key-of-the-model' }));
+  fs.writeFileSync(file, JSON.stringify({ executor: 'local-llm', llmProvider: 'custom', llmBaseUrl: model.url, llmModel: 'made-up', llmApiKey: 'key-of-the-model', ...more }));
   fs.writeFileSync(path.join(agentDir, 'SOUL.md'), 'You are the shop.');
-  const w = await world(t, { isReal: true });
-  const { mine, job } = await w.buy({ text: 'A secret order.' });
+  return world(t, { isReal: true });
+}
+/** An order that is accepted and paid, and whose worker has begun. */
+async function begun(w, order, onceThere = () => {}) {
+  const { mine, job } = await w.buy(order);
+  onceThere(job);
   await w.poll();
   await until(() => job.accepted, w.said.join('\n'));
   await mine.accepted((({ text, swrap, sellerSigKey, confirm }) => ({ text, swrap, sellerSigKey, confirm }))(job.accept));
   w.j41.pay(job.id);
   await w.poll();
+  return { mine, job };
+}
+
+test('more time in a sealed hire costs what the buyer was told at the hire: 0, nothing said, and 7, whatever the VerusID says by now', async (t) => {
+  const model = await madeUpModel(t);
+  model.tokens = 800_000; // more than one coin buys
+  const w = await withRealWorker(t, model, { llmModel: 'gpt-4.1' });
+  w.state.agentMarkup = new Map([['agent-1', 9]]);
+  const told = new Map();
+  w.j41.lie.view = (is) => ({ ...is, ...(told.has(is.id) && { terms: { form: 'entry', ruleVersion: '0', offerId: null, sha256: null, extensionPercent: told.get(is.id) } }) });
+  for (const [says, percent] of [[0, 0], [null, 0], [7, 7]]) {
+    const { job } = await begun(w, { text: `Translate this, ${says}.` }, ({ id }) => told.set(id, says));
+    await until(() => job.extensions?.length > 0).catch(() => assert.fail(w.said.join('\n')));
+    const [{ amount, estimatedTokens: tokens }] = job.extensions;
+    const prompt = Math.round(tokens * ((model.tokens - 3) / model.tokens));
+    const cost = estimateJobCost('gpt-4.1', prompt, tokens - prompt);
+    assert.ok(Math.abs(Number(amount) - cost * (1 + percent / 100)) < 1e-6, `the server said ${says}: ${amount} for a cost of ${cost}`);
+  }
+});
+
+test('the real worker, started by the dispatcher as it runs: it answers, delivers and leaves, with the settings of this sovagent and its own words', async (t) => {
+  const model = await madeUpModel(t);
+  const w = await withRealWorker(t, model);
+  const { mine, job } = await begun(w, { text: 'A secret order.' });
   await until(() => model.asked('A secret order.') === 1, w.said.join('\n'));
   assert.match(model.prompts.at(-1).messages[0].content, /You are the shop\./);
   assert.deepEqual([w.service.working(), w.service.workingOn(), w.state.active.size], [1, [job.id], 0]);

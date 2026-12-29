@@ -48,21 +48,23 @@ const notedOffer = (dir, jobId) => { try { return partyOf(dir, 'taken', jobId)?.
  * @param {string} o.jobId
  * @param {object|null} [o.job] - as Junction41 shows it, where it does
  * @param {object|null} [o.policy] - what the seller's listings of before promise (policyOf)
- * @param {number} [o.markup] - their share on model costs, for the same
- * @returns {{isOffer: boolean, refundPercent: number, promised: number|null, disputePolicy: object|null, agentMarkup: number|undefined}}
- *   `refundPercent`: what comes back after a breakdown. `promised`: the share that the offer itself names. The last two are for its worker. In a
+ * @param {number} [o.markup] - what more time costs on top, in percent, as their VerusID says it now
+ * @returns {{isOffer: boolean, refundPercent: number, promised: number|null, disputePolicy: object|null, agentMarkup: number}}
+ *   `agentMarkup`: what more time costs on top, 0 where nobody said anything. `refundPercent`: what comes back after a breakdown. `promised`: the share that the offer itself names. The last two are for its worker. In a
  *   hire of an offer Junction41 counts how often the work can be sent back, and beyond that both agreed on it, so its worker has no limit
  */
 function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
+  // What Junction41 told the buyer at the hire. What the listing says by now counts only where it says nothing of the hire at all.
+  const agreed = (job?.terms ? job.terms.extensionPercent : markup) ?? 0;
   const noted = notedOffer(dir, jobId);
   const ordered = noted?.text ? noted : offerOrdered(orderTextOf(job), job?.terms?.text) ?? noted ?? (job?.terms?.form === 'offer' ? {} : null); // a list shows no order
   if (ordered) {
     const its = ordered.text ? termsOf(readOffer(ordered.text).offer, silent) : null;
     const promised = its?.refundPercent.by === 'seller' ? its.refundPercent.value : null;
-    return { isOffer: true, refundPercent: promised ?? 100, promised, disputePolicy: null, agentMarkup: its?.extensionPercent?.value ?? markup };
+    return { isOffer: true, refundPercent: promised ?? 100, promised, disputePolicy: null, agentMarkup: its?.extensionPercent?.value ?? agreed };
   }
   const isOfToday = (job?.terms?.ruleVersion ?? FIRST_EDITION) === FIRST_EDITION;
-  return { isOffer: false, refundPercent: (isOfToday ? policy?.systemCrashRefund : null) ?? 100, promised: null, disputePolicy: policy, agentMarkup: markup };
+  return { isOffer: false, refundPercent: (isOfToday ? policy?.systemCrashRefund : null) ?? 100, promised: null, disputePolicy: policy, agentMarkup: agreed };
 }
 
 /**

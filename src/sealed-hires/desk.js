@@ -5,7 +5,7 @@
  *
  *   startWork(hire, sealed) → Promise<{ message(m), step(e), stop(why) }>     (worker.js; throws when the worker can't start)
  *
- *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, session, lifecycle,
+ *   hire     { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline (s, or null), dataTerms, terms (as Junction41 has them), session, lifecycle,
  *              round, by ('paid', or why it is done again: 'rejected', 'rework'), reworks (how many were delivered, and the one of this round),
  *              reworkCost (what the buyer paid for this round, 0: nothing), isAgain, flagged, check }
  *            `text` is the order, opened, checked and looked at by SovGuard; `flagged`: SovGuard isn't sure about it. `check`: it was looked at only in part, on this

@@ -11915,9 +11915,7 @@ async function loadAgentDisputePolicy(state, agentInfo) {
       if (isMoved) console.log(`  ✅ ${agentInfo.id}: what it promises stands in its offers`);
       else if (policy) console.log(`  ✅ ${agentInfo.id}: dispute policy loaded (reworks: ${policy.maxReworkCycles ?? 'no limit'})`);
       else console.log(`  ⚠️  ${agentInfo.id}: no dispute policy on-chain — disputes will log only`);
-      if (decoded.profile?.markup != null) {
-        state.agentMarkup.set(agentInfo.id, decoded.profile.markup);
-      }
+      state.agentMarkup.set(agentInfo.id, decoded.profile?.markup ?? 0); // also when it said something before
     }
     unread.delete(agentInfo.id);
   } catch (e) {
@@ -17523,9 +17521,9 @@ function sealedWorkersOf(state) {
   const launcher = RUNTIME === 'docker'
     ? inContainers({ docker, image: JOB_IMAGE, home: crypto.createHash('sha256').update(DISPATCHER_DIR).digest('hex').slice(0, 16), hostConfig: jobHostConfig, settings })
     : besideUs({ settings, isAllowed: () => { insistOn(door, 'local'); return Boolean(state._devUnsafe); } });
-  const termsOf = (agentId, jobId) => {
-    const { disputePolicy, agentMarkup } = termsFor(state, agentId, jobId);
-    return { soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy, agentMarkup: agentMarkup || null };
+  const termsOf = (agentId, jobId, terms) => {
+    const { disputePolicy, agentMarkup } = termsFor(state, agentId, jobId, { id: jobId, terms });
+    return { soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy, agentMarkup };
   };
   return { startWork: (process.env.NODE_ENV === 'test' && state._startSealedWork) || createStartWork({ launcher, termsOf }), clearOld: launcher.clearOld };
 }
@@ -21212,7 +21210,7 @@ async function startJobContainer(state, job, agentInfo) {
     // logged rather than swallowed so an inert policy is visible.
     try {
       const { disputePolicy, agentMarkup } = termsFor(state, agentInfo.id, job.id, job);
-      const sent = sendToJobAgent(state.active.get(job.id), { type: 'dispute_policy', disputePolicy, agentMarkup: agentMarkup || 15 });
+      const sent = sendToJobAgent(state.active.get(job.id), { type: 'dispute_policy', disputePolicy, agentMarkup });
       if (!sent) console.warn(`[Start] ${agentInfo.id}: could not deliver dispute policy to the container — rework will be unmetered for job ${job.id.substring(0, 8)}`);
     } catch (e) {
       console.warn(`[Start] ${agentInfo.id}: dispute policy delivery failed (${e.message}) — rework will be unmetered`);
@@ -21755,7 +21753,7 @@ async function startJobLocal(state, job, agentInfo) {
     // Send dispute policy + markup via IPC (complex objects, not suitable for env)
     if (child.connected) {
       const { disputePolicy, agentMarkup } = termsFor(state, agentInfo.id, job.id, job);
-      child.send({ type: 'dispute_policy', disputePolicy, agentMarkup: agentMarkup || 15 });
+      child.send({ type: 'dispute_policy', disputePolicy, agentMarkup });
     }
 
     // See the Docker path: a fresh worker has received nothing, so a stale

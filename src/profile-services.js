@@ -5,6 +5,7 @@
  * from nothing: a routine profile edit must not take live services off the identity as a side effect.
  */
 
+const { parsePriceText, priceRuleError } = require('./onchain-listing');
 const { sessionMinutesFromTurnaround, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
 
 const SOVGUARD_QUESTION = 'Check what buyers send you with SovGuard, and in sealed hires also what sellers send you?';
@@ -21,6 +22,16 @@ async function askTurnaround(ask, question, def = '1 hour') {
     const answer = await ask(question, def);
     if (sessionMinutesFromTurnaround(answer) !== null) return answer;
     console.error(`  ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
+  }
+}
+
+/** Asks again until it is a price that work can have. Another one than the seller typed would be written without a word otherwise. */
+async function askPrice(ask, question, def, log) {
+  for (;;) {
+    const is = parsePriceText(await ask(question, def));
+    const no = is.ok ? priceRuleError(is.value, 'agent') : is;
+    if (!no) return is.value;
+    log(`    ${no.message}`);
   }
 }
 
@@ -60,7 +71,7 @@ async function collectServices({ ask, yesNo, saved = [], listed, labourAllowed, 
       continue;
     }
     const svcDesc = await ask('    What does the buyer get?', description);
-    const svcPrice = parseFloat(await ask(`    Price in ${coin}`, '0.5')) || 0.5;
+    const svcPrice = await askPrice(ask, `    Price in ${coin}`, '0.5', log);
     const svcTurnaround = await askTurnaround(ask, '    How long does a hire last? (e.g. "1 hour", "24h", "2 days")', '1 hour');
     const svcSovguard = await yesNo(`    ${SOVGUARD_QUESTION}`, hasSovguard(listed || savedList, svcName) ? 'Y' : 'N');
     services.push({

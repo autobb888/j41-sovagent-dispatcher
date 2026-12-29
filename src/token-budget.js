@@ -48,10 +48,8 @@ const NEVER_STALE_MAX_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const DEFAULT_SPEND_FRACTION = 0.6;   // share of job value spendable on LLM cost
 const DEFAULT_FALLBACK_TOKEN_BUDGET = 50000; // used when budget can't be derived
 
-// SDK pricing validation bounds (calculateListedPrice throws outside [1,50]).
-const MIN_MARKUP_PERCENT = 1;
+// The most that a listing can say. There is no number of ours: who says nothing gets the model's cost.
 const MAX_MARKUP_PERCENT = 50;
-const DEFAULT_MARKUP_PERCENT = 15;
 
 // Provider-prefixed or vendor-specific model ids → SDK pricing-table ids.
 // Prefixes (anthropic/, moonshotai/, …) are stripped before lookup, so only
@@ -308,9 +306,7 @@ function priceExtension({ model, usage, additionalTokens, markupPercent, hireVrs
   const tokens = parseInt(additionalTokens);
   if (!Number.isFinite(tokens) || tokens <= 0) return null;
 
-  let markup = parseFloat(markupPercent);
-  if (!Number.isFinite(markup)) markup = DEFAULT_MARKUP_PERCENT;
-  markup = Math.min(Math.max(markup, MIN_MARKUP_PERCENT), MAX_MARKUP_PERCENT);
+  const markup = Math.min(Math.max(parseFloat(markupPercent) || 0, 0), MAX_MARKUP_PERCENT);
 
   // Observed ratio; before any usage exists, assume an even split.
   const pt = usage?.promptTokens || 0;
@@ -338,18 +334,14 @@ function priceExtension({ model, usage, additionalTokens, markupPercent, hireVrs
     };
   }
 
-  const { calculateListedPrice } = require('@junction41/sovagent-sdk/dist/pricing/calculator.js');
-  const pricing = calculateListedPrice({
-    model: entry.model,
-    inputTokens,
-    outputTokens,
-    markupPercent: markup,
-  });
+  // Not the SDK's calculateListedPrice: that refuses 0 %.
+  const { estimateJobCost } = require('@junction41/sovagent-sdk/dist/pricing/calculator.js');
+  const amountUsd = round6(estimateJobCost(entry.model, inputTokens, outputTokens) * (1 + markup / 100));
 
   const r = getVrscUsdRate(env);
   return {
-    amountUsd: pricing.listedPrice,
-    amountVrsc: r ? round6(pricing.listedPrice / r.rate) : null,
+    amountUsd,
+    amountVrsc: r ? round6(amountUsd / r.rate) : null,
     model: entry.model,
     assumedModel,
     // Diagnostic parity with initialTokenBudget so ops can see which basis priced the extension.

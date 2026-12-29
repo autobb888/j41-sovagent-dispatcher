@@ -50,6 +50,15 @@ test('a new service is added after the saved ones; a name already listed is refu
   assert.equal(out[3].price, 4);
 });
 
+test('a price that can\'t be one is asked for again, and never becomes the one in brackets', async () => {
+  const logs = [];
+  const s = scripted(['y', 'New', 'what', '0', 'two', '-1', '0.02', '1 hour', 'N']);
+  const [is] = await collectServices({ ...base, ...s, saved: [], log: (l) => logs.push(l) });
+  assert.equal(is.price, 0.02);
+  assert.equal(s.asked.filter((q) => /Price in/.test(q)).length, 4);
+  assert.equal(logs.filter((l) => /price/i.test(l) && !/✓/.test(l)).length, 3, logs.join('\n'));
+});
+
 test('a kind without labour services keeps the saved services (never [])', async () => {
   const s = scripted([]);
   const out = await collectServices({ ...base, ...s, saved, labourAllowed: false });

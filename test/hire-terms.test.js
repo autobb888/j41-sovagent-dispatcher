@@ -73,6 +73,19 @@ test('a worker does what both agreed on in a hire of an offer, however often, an
   assert.deepEqual([termsOfHire({ dir, jobId: 'job-9', job: before, policy: OLD, markup: 9 })].map((x) => [x.disputePolicy, x.agentMarkup]), [[OLD, 9]]);
 });
 
+test('what more time costs on top is what was said at the hire: 0 stays 0, nothing said is 0, and what the listing says by now counts only where Junction41 says nothing', (t) => {
+  const dir = folder(t);
+  const percentOf = (job, says = { markup: 9 }) => termsOfHire({ dir, jobId: job?.id ?? 'job-1', job, policy: null, ...says }).agentMarkup;
+  const agent = (extensionPercent) => offerWith(null, { agent: { length: '60m', ...(extensionPercent !== undefined && { extensionPercent }) } });
+  assert.deepEqual([0, undefined, 7].map((n) => percentOf(hireOf(agent(n)))), [0, 0, 7], 'the offer that the buyer signed');
+  const entry = (extensionPercent) => newJob({ buyer, terms: { form: 'entry', ruleVersion: '0', sha256: null, text: null, extensionPercent } });
+  assert.deepEqual([0, null, 7].map((n) => percentOf(entry(n))), [0, 0, 7], 'a listing of before');
+  const unread = hireOf(agent(7));
+  Object.assign(unread.terms, { text: writeOffer(agent(3)), extensionPercent: 5 });
+  assert.equal(percentOf(unread), 5, 'another text than the one that was ordered');
+  assert.deepEqual([percentOf(null), percentOf(newJob({ buyer })), percentOf(null, {}), percentOf(null, { markup: null })], [9, 9, 0, 0]);
+});
+
 test('what a seller promised before their move is kept for the hires from before it', (t) => {
   const dir = folder(t);
   const chain = (map) => ({ identity: { contentmultimap: map } });
@@ -175,6 +188,16 @@ test('while the promises of a sovagent can\'t be read it takes no hire, readable
   isAway = false;
   await quiet(() => cli.loadAgentDisputePolicy(state, me));
   assert.deepEqual([stillFailed(state, [me]).length, state.disputePolicy.get('agent-1'), await accept('new-1'), signed, state.heldHires.size], [0, OLD, true, ['new-1'], 0]);
+});
+
+test('a percent that a VerusID doesn\'t say any more is 0 for the dispatcher that runs, not the one of before', async () => {
+  let says = 9;
+  const about = (key, text) => textAdditions(key, text, { network: NETWORK, form: 'new' });
+  const state = running({ getMyIdentity: async () => ({ contentmultimap: { ...about('listing.displayname', 'Shop'), ...(says !== null && about('agent.markup', String(says))) } }) });
+  const read = async () => { await quiet(() => cli.loadAgentDisputePolicy(state, state.agents[0])); return state.agentMarkup.get('agent-1'); };
+  const seen = [await read()];
+  for (says of [0, 7, null]) seen.push(await read());
+  assert.deepEqual(seen, [9, 0, 7, 0]);
 });
 
 test('a dispatcher that runs writes the offers of a seller anew after 150 updates, and only of one who has moved', async () => {

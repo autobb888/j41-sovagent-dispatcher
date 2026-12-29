@@ -49,7 +49,7 @@ test('at a terminal with nothing but Enter: no promise is asked for or written, 
   assert.deepEqual(first.policy, { kind: 'agent' });
   assert.deepEqual(first.dispute, { maxReworkCycles: 2 });
   assert.deepEqual(first.session, { duration: 7200, tokenLimit: 200000 });
-  assert.equal(first.markup, 1);
+  assert.equal(first.markup, undefined, 'nobody said it, so nothing comes on top');
   assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window|private/i.test(k)), []);
   assert.deepEqual(asked.filter((q) => PROMISES.test(q)), []);
 

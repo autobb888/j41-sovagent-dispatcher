@@ -6,10 +6,10 @@
 
 /**
  * What a new listing starts with without a question. Each of these counts, and left out it would make the hires of a new seller other
- * ones: reworks without a limit, half an hour of chat after a delivery, more tokens at a price for 10,000 (Junction41 has no other
- * number then), and 15 % on top of an extension.
+ * ones: reworks without a limit, half an hour of chat after a delivery, and more tokens at a price for 10,000 (Junction41 has no other
+ * number then). What more time costs on top isn't here: nothing said is nothing on top.
  */
-const START = { markup: 1, duration: 7200, tokenLimit: 200000, maxReworkCycles: 2 };
+const START = { duration: 7200, tokenLimit: 200000, maxReworkCycles: 2 };
 
 /**
  * Asks for them if the seller wants that.
@@ -19,13 +19,13 @@ const START = { markup: 1, duration: 7200, tokenLimit: 200000, maxReworkCycles: 
 async function askTerms({ ask, yesNo, log = console.log }) {
   const terms = { ...START };
   let unasked = START;
-  log(`\n  A new listing starts with ${START.markup} % on model costs, sessions of ${START.duration / 3600} hours, and ${START.maxReworkCycles} reworks for a hire.`);
+  log(`\n  A new listing starts with nothing on top of model costs, sessions of ${START.duration / 3600} hours, and ${START.maxReworkCycles} reworks for a hire.`);
   log(`  Buyers are shown what more tokens cost as if your price were for ${START.tokenLimit}: that is no limit.`);
   log('  What your identity says about that already stays.');
   if (await yesNo('  Configure advanced settings? (pricing markup, sessions, reworks)', 'N')) {
     unasked = {};
     log('\n── Pricing ──');
-    terms.markup = Math.max(1, Math.min(50, parseInt(await ask('  Markup on LLM costs (% above base cost, 1-50)', String(START.markup)), 10) || START.markup));
+    terms.markup = Math.max(0, Math.min(50, parseInt(await ask('  Markup on LLM costs (% above base cost, 0-50)', '0'), 10) || 0)) || undefined; // 0 is what nothing says
     log('\n── Sessions ──');
     terms.duration = Math.round((parseFloat(await ask('  Max session duration (hours)', String(START.duration / 3600))) || START.duration / 3600) * 3600);
     terms.tokenLimit = parseInt(await ask('  How many tokens is your price for? (sets what more of them cost, no limit)', String(START.tokenLimit)), 10) || START.tokenLimit;

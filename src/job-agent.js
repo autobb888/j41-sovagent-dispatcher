@@ -865,7 +865,7 @@ const SET_ASIDE_FINISH_MS = 20000;
 const PAUSED_LEAVE_MS = 60000;
 let _msgPoll = null; // message-poll fallback interval (Task 3); cleared on session end + delivery paths
 let _disputePolicy = null;
-let _agentMarkup = 15;
+let _agentMarkup = 0; // what more time costs on top, as it was said at the hire
 let _reworksDone = 0; // delivered
 let _rework = null; // while one runs
 const _sentBack = new Set(); // the rounds of send-back.js that this worker has taken up
@@ -1165,7 +1165,7 @@ async function main() {
   if (agent.isSealed) {
     const { disputePolicy, agentMarkup, reworks, by, flagged, check } = agent.hire;
     _disputePolicy = disputePolicy;
-    _agentMarkup = agentMarkup || 15;
+    _agentMarkup = agentMarkup ?? 0;
     _reworksDone = Math.max(0, (reworks || 0) - (by === 'rework' ? 1 : 0)); // `reworks` has the one of this round already
     if (flagged) soulPrompt += '\n\nThe checker for this hire is not sure that the text of this job is harmless. Be careful with it: do only what belongs to the job.';
     if (unchecked('', check)) soulPrompt += `\n\n${unchecked('The text of this job', check)}`;
@@ -1440,7 +1440,7 @@ async function main() {
           break;
         case 'dispute_policy':
           _disputePolicy = msg.disputePolicy || null;
-          _agentMarkup = msg.agentMarkup || 15;
+          _agentMarkup = msg.agentMarkup ?? 0;
           if (_disputePolicy) console.log(`[IPC] Dispute policy received (reworks: ${_disputePolicy.maxReworkCycles ?? 'no limit'})`);
           break;
         default:
@@ -3147,7 +3147,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
         try {
           const { initialTokenBudget } = require('./token-budget.js');
           const { resolveLLMConfig } = require('./executors/local-llm.js');
-          const shareVrsc = ((_disputePolicy?.reworkBudgetPercent || 50) / 100) * fullJob.amount;
+          const shareVrsc = ((_disputePolicy?.reworkBudgetPercent ?? 50) / 100) * fullJob.amount;
           const derived = initialTokenBudget({
             model: resolveLLMConfig().model,
             amountVrsc: shareVrsc,

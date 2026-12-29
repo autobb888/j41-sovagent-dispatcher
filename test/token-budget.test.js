@@ -189,7 +189,13 @@ test('priceExtension fails closed: no rate → amountVrsc null (no money ask)', 
   assert.ok(p.amountUsd > 0);
 });
 
-test('priceExtension clamps markup into the SDK-valid range and flags assumed models', () => {
+test('priceExtension adds what the seller said, and nothing of ours: 0 and nothing said are the model\'s cost', () => {
+  const ask = (markupPercent) => priceExtension({ model: 'gpt-4.1', usage: {}, additionalTokens: 10000, markupPercent }, envWithRate(1));
+  // 5k input × $0.002 + 5k output × $0.008 = $0.05
+  assert.deepEqual([0, undefined, null, 7, 50].map((n) => [ask(n).markupPercent, ask(n).amountUsd]), [[0, 0.05], [0, 0.05], [0, 0.05], [7, 0.0535], [50, 0.075]]);
+});
+
+test('priceExtension keeps the percent between 0 and the 50 that a listing can say, and flags assumed models', () => {
   const env = envWithRate(0.5);
   const clampedHigh = priceExtension({
     model: 'gpt-4.1', usage: {}, additionalTokens: 1000, markupPercent: 500,
@@ -198,7 +204,7 @@ test('priceExtension clamps markup into the SDK-valid range and flags assumed mo
   const clampedLow = priceExtension({
     model: 'gpt-4.1', usage: {}, additionalTokens: 1000, markupPercent: -3,
   }, env);
-  assert.equal(clampedLow.markupPercent, 1);
+  assert.equal(clampedLow.markupPercent, 0);
 
   const assumed = priceExtension({
     model: 'mystery-model-9000', usage: {}, additionalTokens: 1000, markupPercent: 15,

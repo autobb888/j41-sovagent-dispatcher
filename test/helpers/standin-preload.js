@@ -37,10 +37,12 @@ const FORWARD = ['getChainInfo', 'getIdentityHistory', 'getJob', 'getDispute', '
 const responses = {};
 for (const m of FORWARD) responses[m] = (args, { agentRec }) => rpc(agentRec && agentRec.iAddress, m, args);
 
-/** `disputePolicy` of an agent: what stands on its VerusID. */
+/** `disputePolicy` and `markup` of an agent: what stands on its VerusID. */
 responses.getMyIdentity = (args, { agentRec }) => {
-  const { disputePolicy } = agents.find((a) => a.id === agentRec?.id) ?? {};
-  return disputePolicy ? { contentmultimap: require('../../src/onchain-listing').textAdditions('terms.dispute', JSON.stringify(disputePolicy), { network: 'verustest', form: 'new' }) } : { data: {} };
+  const { disputePolicy, markup } = agents.find((a) => a.id === agentRec?.id) ?? {};
+  const says = (name, value) => (value === undefined ? {} : require('../../src/onchain-listing').textAdditions(name, value, { network: 'verustest', form: 'new' }));
+  const contentmultimap = { ...says('terms.dispute', disputePolicy && JSON.stringify(disputePolicy)), ...says('agent.markup', markup === undefined ? markup : String(markup)) };
+  return Object.keys(contentmultimap).length ? { contentmultimap } : { data: {} };
 };
 
 const stub = createSdkStub({ agents, responses });
@@ -84,6 +86,7 @@ class J41Agent extends stub.modules.J41Agent {
     if (role === 'worker' && fs.existsSync(dies) && text.includes(fs.readFileSync(dies, 'utf8'))) { fs.rmSync(dies); process.exit(1); }
     return said;
   }
+  async requestMore(jobId, o) { return rpc(this.iAddress, 'requestMore', [jobId, o]); }
   /** Its hires have no signed steps: the yes goes as before. */
   async approveMore(jobId, { id }) { return rpc(this.iAddress, 'approveExtension', [jobId, id]); }
   async stop() { clearInterval(this._chat); }
