@@ -23,7 +23,7 @@ const { homeOf, runWrites } = require('./helpers/write-run');
 const WORDS = 'text message desc description words title expr params why card.json offer.json'.split(' ');
 /** or something else. A name that is in neither has to be sorted here. */
 const OTHER = `
-  VerusID, action, addr, address, agent, agent-id, agentId, amount, answer, archive, args, bool, bounty-id, buyer-agent-id, bytes, c, cat, category, choice,
+  VerusID, action, addr, address, agent, agent-id, agentId, amount, answer, archive, args, bool, bounty-id, buyer, buyer-agent-id, bytes, c, cat, category, choice,
   code, coin, coins, command, cost, csv, currency, date, day, days, dir, dns, field, field:asc|desc, field:op:value, fields, file, fingerprint,
   folder, hash, host:port, how, i-address, id, identity, identity-name, job, job-id, jobId, json, json|default, kind, length, level, lines, list, listing,
   mb, method, min, minutes, mode, models, n, n/m, name, name or i-address, name:type, names, number, offer, other, path, pct, percent, place, policy,
