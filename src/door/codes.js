@@ -20,7 +20,7 @@ const EVENTS = [...[...OPEN, ...ENDS].map((state) => `purchase.${state}`), ...Ob
 /** What a run of src/buy refuses, as a reason. Every other code of theirs is `error`, with the code in `cause`. */
 const REASON_OF = {
   OVER_MAX_TOTAL: 'over_max_total', OFFER_CHANGED: 'offer_changed',
-  NOT_SEALED: 'not_sealed', SEALED_ONLY: 'not_sealed', SEALED_HIRES_OFF: 'not_sealed', SELLER_KEY_HIDDEN: 'not_sealed', SELLER_KEY_OLD: 'not_sealed', SELLER_KEY_WRONG: 'not_sealed',
+  NOT_SEALED: 'not_sealed', SEALED_ONLY: 'not_sealed', SEALED_HIRES_OFF: 'not_sealed', SELLER_KEY_HIDDEN: 'not_sealed', SELLER_KEY_OLD: 'not_sealed', CLOCK_WRONG: 'not_sealed', SELLER_KEY_WRONG: 'not_sealed',
   LISTING_PRICE: 'price_changed', SELLER_PRICE: 'price_changed', AMOUNT_NOT_PRICE: 'price_changed', DATASET_PRICE_CHANGED: 'price_changed', OPEN_ORDER_COSTS_MORE: 'price_changed',
   CURRENCY_NOT_ACCEPTED: 'currency_not_taken', SELLER_LISTING: 'not_for_sale', DATASET_NOT_FOUND: 'not_for_sale', SKILL_NOT_FOUND: 'not_for_sale', SKILL_IS_FREE: 'not_for_sale',
   SELLER_REVOKED: 'seller_revoked', SELLER_DIFFERS: 'seller_mismatch', DATASET_UNAVAILABLE: 'seller_unavailable', PAY_NOBODY: 'seller_unavailable',

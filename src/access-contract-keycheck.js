@@ -13,7 +13,7 @@
  *   and the epoch floor, which never goes down and lives on disk. A pass is cached until the earlier of the binding's
  *   exp and one hour, and records the seller as v2 (sticky): the legacy grant path then refuses it (use_contract).
  *
- * Reasons: chain_mismatch, chainvue_unreachable, wrong_chain, height_mismatch, revoked, bad_signature, stale, expired,
+ * Reasons: chain_mismatch, chainvue_unreachable, wrong_chain, height_mismatch, revoked, bad_signature, stale, expired, clock (signed later than it is here),
  * epoch_rollback, and no_binding when Junction41 serves none for the seller. `caps` is what the binding says that the seller
  * takes, also of one that is refused, and `keysSince` the height since which the seller has the keys that it was checked with.
  */
@@ -364,8 +364,9 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
     const t = now();
     if (exp <= t) return refuse('expired');
     const freshTs = Number(f[4]);
-    if (freshTs < t - FRESH_MAX_AGE_SECONDS || freshTs > t + CLOCK_SKEW_SECONDS) return refuse('stale');
+    if (freshTs < t - FRESH_MAX_AGE_SECONDS) return refuse('stale');
     if (epoch < state.floor(seller) || epoch < minEpoch) return refuse('epoch_rollback');
+    if (freshTs > t + CLOCK_SKEW_SECONDS) return refuse('clock'); // signed later than it is here
     state.raiseFloor(seller, epoch);
     state.markV2(seller, t);
     const verusAddress = new Uint8Array(Buffer.from(addrHex, 'hex'));

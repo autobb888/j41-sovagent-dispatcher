@@ -20,12 +20,12 @@ const { createPublished, MARK } = require('./published');
 
 const FILE = 'sealed-sellers.json';
 const SOON_MS = 60_000;
-/** A binding that only ran out was signed by the seller all the same. */
-const RAN_OUT = new Set(['expired', 'stale']);
+/** A binding that only ran out, or is ahead of this computer's clock, was signed by the seller all the same. */
+const RAN_OUT = new Set(['expired', 'stale', 'clock']);
 const SOVGUARD = { 'sovguard-off': 'off', 'sovguard-own': 'own', 'sovguard-j41': 'j41' };
 /** What a key check refuses, as a buyer has to hear it. */
 const REFUSED = {
-  expired: 'SELLER_KEY_OLD', stale: 'SELLER_KEY_OLD', bad_signature: 'SELLER_KEY_WRONG', epoch_rollback: 'SELLER_KEY_WRONG', revoked: 'SELLER_REVOKED',
+  expired: 'SELLER_KEY_OLD', stale: 'SELLER_KEY_OLD', clock: 'CLOCK_WRONG', bad_signature: 'SELLER_KEY_WRONG', epoch_rollback: 'SELLER_KEY_WRONG', revoked: 'SELLER_REVOKED',
 };
 
 /** The sellers that are known to take sealed hires, and the newest key of each, for all sovagents of this computer. */

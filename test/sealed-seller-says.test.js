@@ -74,6 +74,10 @@ test('a binding that is there has to be the seller\'s, new enough and whole, or 
   put({});
   s.pass(30 * 24 * 3600_000);
   await refuses(s, 'SELLER_KEY_OLD'); // it says hires-v2, so an old one is no "they don't take them"
+  s.pass(-31 * 24 * 3600_000);
+  await refuses(s, 'CLOCK_WRONG'); // nor is one from tomorrow
+  put({ bindingSig: good.freshSig });
+  await refuses(s, 'SELLER_KEY_WRONG'); // a wrong key is that first, whatever the clock says
 });
 
 test('an older key than the one that was used before isn\'t taken', async (t) => {

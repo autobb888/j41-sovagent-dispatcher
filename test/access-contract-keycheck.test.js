@@ -158,7 +158,7 @@ test('a good binding passes and gives the seller\'s public key; each failure has
   assert.equal(await reason(await sel.sign(cur, T0, { freshTs: T0 + 60 - 7 * DAY })), undefined, 'exactly 7 days old passes');
   assert.equal(await reason(await sel.sign(cur, T0, { freshTs: T0 + 60 - 7 * DAY - 1 })), 'stale');
   assert.equal(await reason(await sel.sign(cur, T0, { freshTs: T0 + 60 + 300 })), undefined, 'five minutes ahead passes');
-  assert.equal(await reason(await sel.sign(cur, T0, { freshTs: T0 + 60 + 301 })), 'stale', 'from the future');
+  assert.equal(await reason(await sel.sign(cur, T0, { freshTs: T0 + 60 + 301 })), 'clock', 'from the future');
   const exp = Number(body.binding.split('|')[9]);
   assert.equal(await reason(body, { now: exp - 1 }), undefined);
   assert.equal(await reason(body, { now: exp }), 'expired');
