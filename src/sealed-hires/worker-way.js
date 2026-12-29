@@ -65,13 +65,13 @@ const FORMS = {
   file: { stored: (v) => typeof v === 'string' && STORED.test(v) },
   deliver: { round: (v) => isCount(v, 1000) && v > 0, text: (v) => isText(v, LIMITS.text), files: (v) => Array.isArray(v) && v.length <= LIMITS.files && v.every(isFile) },
   more: { id: (v) => typeof v === 'string' && ID.test(v), amount: (v) => typeof v === 'string' && AMOUNT.test(v), tokens: (v) => v === null || isCount(v, 1e9), why: (v) => isText(v, LIMITS.text) },
-  find_helper: { category: (v) => v === null || isText(v, 100), words: (v) => typeof v === 'string' && Buffer.byteLength(v) <= 1000 },
+  find_helper: { id: (v) => typeof v === 'string' && ID.test(v), category: (v) => v === null || isText(v, 100), words: (v) => typeof v === 'string' && Buffer.byteLength(v) <= 1000 },
   hire_helper: {
     id: (v) => typeof v === 'string' && ID.test(v), turn: (v) => isCount(v), seller: isIAddress, listing: (v) => typeof v === 'string' && LISTING.test(v),
     text: (v) => isText(v, LIMITS.text), maxTotal: (v) => typeof v === 'string' && AMOUNT.test(v),
   },
   tell_helper: { id: (v) => typeof v === 'string' && ID.test(v), no: (v) => isCount(v, 1e6), text: (v) => isText(v, LIMITS.text) },
-  finish_helper: { no: (v) => isCount(v, 1e6), rating: (v) => v === null || (isCount(v, 5) && v > 0), text: (v) => v === null || isText(v, LIMITS.text) },
+  finish_helper: { id: (v) => typeof v === 'string' && ID.test(v), no: (v) => isCount(v, 1e6), rating: (v) => v === null || (isCount(v, 5) && v > 0), text: (v) => v === null || isText(v, LIMITS.text) },
   pause: {},
   usage: { promptTokens: isCount, completionTokens: isCount, totalTokens: isCount, llmCalls: isCount },
   note: { code: (v) => Object.hasOwn(NOTES, String(v)) },
@@ -111,7 +111,7 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
   let beat = null; // what the worker wrote last to show that it still turns
   let still = 0; // so many looks it has been the same
   const waits = new Map(); // number of an ask -> { until, tries }
-  const beside = new Map(); // number -> a file that is fetched now
+  const beside = new Map(); // number -> { lane, run } of an ask that is done now beside the rest
   const asked = []; // when the last asks were looked at
   const told = new Set();
   let ending = { refused: null, isModelAway: false }; // of the worker that runs: why it may leave without its work
@@ -271,24 +271,36 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
 
   const isFull = () => { while (asked.length && asked[0] <= now() - MINUTE) asked.shift(); return asked.length >= LIMITS.asksInAMinute; };
 
-  /** One look at all that lies there. A file is fetched beside the rest: it may take minutes, and an answer doesn't wait for it. */
+  /**
+   * One look at all that lies there. A file is fetched beside the rest: it may take minutes, and an answer doesn't wait for it. So are the asks for
+   * helpers, one after the other: a helper that nobody can be asked about holds up no word to the buyer, and not the work.
+   */
   async function look() {
+    let isHelperAsked = false;
     for (const n of open()) {
+      const { until = 0, lane = laneOf(n) } = beside.has(n) ? { lane: beside.get(n).lane } : waits.get(n) ?? {};
+      if (lane === 'helper') {
+        if (isHelperAsked || isOver) continue; // once the worker has ended, the next one of this hire asks
+        isHelperAsked = true;
+      }
       if (beside.has(n)) continue;
-      const wait = waits.get(n);
-      const isFetch = wait?.isFetch ?? isFileAsk(n);
-      if (wait?.until > now()) { if (isFetch) continue; return; }
+      if (until > now()) { if (lane) continue; return; }
       if (isFull()) return;
       asked.push(now());
-      if (isFetch) {
-        beside.set(n, handle(n).then((isDone) => { if (!isDone) waits.get(n).isFetch = true; }).finally(() => { beside.delete(n); }));
+      if (lane) {
+        const run = handle(n).then((isDone) => { if (!isDone) waits.get(n).lane = lane; }).finally(() => { beside.delete(n); });
+        beside.set(n, { lane, run });
         continue;
       }
       if (!await handle(n)) return;
     }
   }
-  function isFileAsk(n) {
-    try { return readAsk(theirs.read(['asks'], fileOf(n), LIMITS.ask)).what === 'file'; } catch { return false; }
+  /** What is done beside the rest: 'file' or 'helper', else null. */
+  function laneOf(n) {
+    try {
+      const { what } = readAsk(theirs.read(['asks'], fileOf(n), LIMITS.ask));
+      return what === 'file' ? what : what.endsWith('_helper') ? 'helper' : null;
+    } catch { return null; }
   }
 
   /** It takes nothing, and says nothing either. Counted in looks and not by the clock: a machine that slept isn't a worker that hangs. */
@@ -333,7 +345,7 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
       await running;
       running = null;
       await lookSafely();
-      await Promise.all(beside.values());
+      await Promise.all([...beside.values()].map(({ run }) => run));
     },
     /** What it said, or what was refused to it, that explains why it ended without its work. */
     ending: () => ending,

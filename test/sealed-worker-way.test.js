@@ -124,7 +124,7 @@ test('an ask in another form gets a code and nothing else, and what comes after 
 
 const SELLER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
 const HIRE = { what: 'hire_helper', id: 'h1', turn: 0, seller: SELLER, listing: 'svc-9', text: 'Translate the second page.', maxTotal: '1.5' };
-const [FIND, TELL, FINISH] = [{ what: 'find_helper', category: null, words: 'dutch' }, { what: 'tell_helper', id: 'h2', no: 1, text: 'And the title.' }, { what: 'finish_helper', no: 1, rating: 5, text: null }];
+const [FIND, TELL, FINISH] = [{ what: 'find_helper', id: 'h0', category: null, words: 'dutch' }, { what: 'tell_helper', id: 'h2', no: 1, text: 'And the title.' }, { what: 'finish_helper', id: 'h3', no: 1, rating: 5, text: null }];
 
 test('its asks for helpers go to its desk as they are, and it reads the answer', async (t) => {
   const w = setUp(t);
@@ -148,6 +148,37 @@ test('an ask for a helper says who, for what and for how much, and nothing else:
   await until(() => w.done(wrong.length));
   wrong.forEach((ask, i) => assert.equal(w.done(i + 1)?.code, 'WORKER_ASK_WRONG', JSON.stringify(ask).slice(0, 120)));
   assert.deepEqual(w.did, []);
+});
+
+test('an ask for a helper that can\'t be answered yet holds up nothing but what comes behind it for helpers', async (t) => {
+  let isAway = true;
+  const did = [];
+  const w = setUp(t, {
+    answer: async ({ id }) => { did.push(id); return { sent: true }; }, deliver: async () => { did.push('work'); return { isDone: true }; },
+    helper: async ({ what, id }) => { did.push(`${what} ${id}`); return isAway ? { isDone: false, laterMs: 1000 } : { isDone: true, code: null, result: {} }; },
+  });
+  w.ask(1, FIND);
+  w.ask(2, { what: 'say', id: 'a1', text: 'Good morning.' });
+  w.ask(3, HIRE);
+  w.ask(4, { what: 'deliver', round: 1, text: 'Goede morgen.', files: [] });
+  w.go();
+  await until(() => w.done(4));
+  assert.deepEqual([did.sort(), w.done(1), w.done(3)], [['a1', 'find h0', 'work'], null, null]);
+  isAway = false;
+  await until(() => w.done(3));
+  assert.deepEqual(did.slice(-2), ['find h0', 'hire h1']);
+});
+
+test('once its worker has ended, nobody is hired for it any more: the next one of the hire asks', async (t) => {
+  const w = setUp(t);
+  w.ask(1, HIRE);
+  w.ask(2, { what: 'say', id: 'a1', text: 'Good morning.' });
+  await w.end.halt();
+  assert.deepEqual([w.did.map(([what]) => what), w.done(1), w.done(2)?.code], [['answer'], null, null]);
+  w.end.start({ v: 1, text: 'Translate this.' });
+  w.go();
+  await until(() => w.done(1));
+  assert.deepEqual(w.did.map(([what]) => what), ['answer', 'helper']);
 });
 
 test('no link and no pipe in its folder is followed or read, whichever part of the path it is', async (t) => {

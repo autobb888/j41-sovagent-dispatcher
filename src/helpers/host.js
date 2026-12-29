@@ -189,10 +189,11 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
       if (same) throw Object.assign(new HelperError('HELPERS_RUNNING'), { more: { no: same.no } });
       const left = leftOf(limits.perHire, purchasesOf(hire));
       if (satsOf(left) === 0n) throw new HelperError('HELPERS_LIMIT');
+      const isAll = satsOf(maxTotal) >= satsOf(left); // it may cost all that is left, and not only what the worker saw
       note = await hire.change((kept) => {
         const all = (kept.helpers ??= []);
         const key = `${hire.ref.slice(0, 32)}-${all.length + 1}`;
-        const is = { no: all.length + 1, id, key, purchase: calls.numberOf(sovagent, key), seller, listing, text, maxTotal: satsOf(maxTotal) < satsOf(left) ? maxTotal : left, at: new Date(now()).toISOString() };
+        const is = { no: all.length + 1, id, key, purchase: calls.numberOf(sovagent, key), seller, listing, text, maxTotal: isAll ? left : maxTotal, isAll, at: new Date(now()).toISOString() };
         all.push(is);
         return is;
       });
@@ -200,8 +201,11 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     const p = await calls.place(sovagent, { idempotencyKey: note.key, seller: note.seller, listingId: note.listing, text: note.text, maxTotal: note.maxTotal },
       { sovagent, ref: hire.ref, jobId: hire.jobId, listing: hire.facts().service });
     const is = shown(note, p);
-    if (p.state !== 'refused') return is;
-    const code = p.reason === 'helper_refused' ? p.cause : p.reason === 'over_max_total' ? 'HELPERS_LIMIT' : 'HELPERS_NOT_HIRED';
+    if (p.state !== 'refused') {
+      if (!note.isTaken) await hire.change((kept) => { kept.helpers[note.no - 1].isTaken = true; });
+      return is;
+    }
+    const code = p.reason === 'helper_refused' ? p.cause : p.reason !== 'over_max_total' ? 'HELPERS_NOT_HIRED' : note.isAll ? 'HELPERS_LIMIT' : 'HELPERS_PRICE';
     const no = new HelperError(code);
     throw Object.assign(no, { more: { ...is, says: code === 'HELPERS_NOT_HIRED' && is.says ? `${no.message} ${is.says}` : no.message } });
   }
@@ -265,7 +269,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   // ── what comes of it ────────────────────────────────────────────────────────────────────────────────────────────
 
   const storedAs = (p, f) => crypto.createHash('sha256').update(`${p.id} ${p.delivery?.round ?? 0} ${f.no} ${f.sha256}`).digest('hex').slice(0, 32);
-  const isToTell = (p) => p.begun && !['placed', 'paying'].includes(p.state);
+  /** Not what the worker had as the answer to its ask: that it is ordered, or that the door said no at once. */
+  const isToTell = (note, p) => (p.begun || note.isTaken) && !['placed', 'paying'].includes(p.state);
 
   /** What is new of one helper, handed to `put(key, step)`, and noted once that has it. The same thing has the same key each time. */
   async function newsOf(hire, note, put) {
@@ -273,7 +278,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (!p) return;
     await takeBackWord(hire, note, p);
     for (const ask of p.asks.filter((a) => !a.code && a.what !== 'rework')) p = await calls.decline(p, ask.id); // the owner's sums are for what was agreed to
-    if (isToTell(p) && p.jobId && (p.lastNo ?? 0) > (note.heard ?? 0)) {
+    if (isToTell(note, p) && p.jobId && (p.lastNo ?? 0) > (note.heard ?? 0)) {
       let last = note.heard ?? 0;
       for (const m of await calls.messages(p, last)) {
         last = Math.max(last, m.no);
@@ -282,7 +287,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
       await hire.change((kept) => { kept.helpers[note.no - 1].heard = last; });
     }
     const is = [p.state, p.reason, p.cause, p.delivery?.round ?? 0].join(' ');
-    if (!isToTell(p) || note.told?.is === is) return;
+    if (!isToTell(note, p) || note.told?.is === is) return;
     const files = calls.files(p).map((f) => ({ stored: storedAs(p, f), name: f.name, type: 'application/octet-stream', size: f.size, no: f.no }));
     const n = (note.told?.n ?? 0) + 1;
     if (files.length) await hire.change((kept) => { for (const f of files) (kept.helperFiles ??= {})[f.stored] = { purchase: p.id, no: f.no, round: p.delivery.round }; });

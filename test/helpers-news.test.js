@@ -97,6 +97,19 @@ test('the worker hears how its helper stands, once for each change, and gets the
   assert.deepEqual(await x.s.worker.desk.getFile({ stored: now.stored, into }), { size: 11 });
 });
 
+test('one that was taken, and is refused before anything was ordered: the worker hears it, and doesn\'t wait for it', async (t) => {
+  const x = await createHelpersScene(t);
+  assert.equal((await x.engage()).result.state, 'placed');
+  x.move(last(x).id, { state: 'refused', reason: 'offer_changed', todo: null });
+  await x.until(() => x.got().length === 1);
+  assert.deepEqual([x.got()[0].no, x.got()[0].state], [1, 'refused']);
+
+  x.their.price = '9';
+  assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_PRICE');
+  await x.s.program.poll();
+  assert.equal(x.got().length, 1, 'this no was the answer already');
+});
+
 test('what a helper writes reaches the worker as a helper\'s words, and never as a message of the buyer\'s', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();

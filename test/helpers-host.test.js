@@ -172,6 +172,12 @@ test('all helpers of the hire together stay within its sum, whatever the worker 
   assert.deepEqual(x.today(), { letters: '210000000' });
 });
 
+test('dearer by now than the list said: the worker hears that, and not that nothing is left', async (t) => {
+  const x = await createHelpersScene(t);
+  x.their.price = '1.5';
+  await isNo(x, 'HELPERS_PRICE', { maxTotal: '1.05' });
+});
+
 test('a search tells Junction41 a category at most, and shows only who can be hired for what is left', async (t) => {
   const x = await createHelpersScene(t);
   const other = (id, more) => ({ ...x.their, id, verusId: HELPER, name: `Listing ${id}`, description: 'Dutch letters', ...more });
