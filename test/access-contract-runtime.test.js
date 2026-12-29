@@ -80,6 +80,36 @@ test('sellerListing reads the terms, hash, SovGuard switch and pay addresses fro
   assert.equal(await sellerListing({ client, iAddress: SELLER, payAddresses: [SELLER], listingId: 'svc-1' }), null);
 });
 
+test('a contract is only accepted on the listing that the seller\'s own Verus node shows: another one from Junction41 is answered with nothing, and looked at again', async (t) => {
+  const { sellerKey, buyerKey } = { sellerKey: testKey(), buyerKey: testKey() };
+  const client = fakeClient({ sellerKey, buyerKey });
+  const node = { services: [{ ...ENTRY, contractTerms: termsFromFlags({ modes: 'metered_term', unit: 'token', price: '0.0009', terms: '30:1', capacity: '3/2', tokenizer: 'j41-utf8-4', minDeposit: '0.0001' }).raw }], isDown: false };
+  const said = [];
+  const rt = createContractRuntime({
+    iAddress: SELLER, address: sellerKey.address, key: keyOf(sellerKey), agentDir: fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-')),
+    keystore: { isUnlocked: () => false }, client, now: () => NOW, log: (line) => said.push(line),
+    chainvue: {
+      ...kc.j41Source(client), describe: () => ({ state: 'configured' }),
+      getIdentityNow: async (who) => { if (node.isDown) throw new Error('down'); return { iAddress: who, identity: identityWith(node.services).data.identity }; },
+    },
+  });
+  t.after(() => rt.stop());
+  await rt.first;
+  const intake = await require('../src/access-contract-intake').currentIntake({ store: rt.intakeStore, seller: SELLER, now: NOW });
+  const req = await makeContractRequest({ buyer: BUYER, buyerKey, seller: SELLER, sellerIntakePub: intake.keypair.pub, listing: 'svc-1',
+    termsHash: termsHash(TERMS), pay: sellerKey.address, feePay: FEE, ts: NOW });
+  client.records.set(req.record.id, req.record);
+  const ask = () => rt.onContractEvent('contract.requested', req.record.id);
+  for (const [change, reason] of [[{}, 'listing_differs'], [{ isDown: true }, 'listing_unchecked'], [{ isDown: false, services: [] }, 'listing_differs']]) {
+    Object.assign(node, change);
+    const is = await ask();
+    assert.deepEqual([is.ok, is.reason], [false, reason], JSON.stringify(is));
+  }
+  assert.deepEqual(client.calls.answers, [], 'nothing was signed');
+  node.services = [ENTRY];
+  assert.deepEqual(await ask(), { ok: true, action: 'accepted' });
+});
+
 test('the runtime publishes its intake binding at start and answers a request end to end', async () => {
   const sellerKey = testKey();
   const buyerKey = testKey();

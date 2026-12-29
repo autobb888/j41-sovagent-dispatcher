@@ -13,6 +13,7 @@ const { isBuyer } = require('./buying/role');
 const { coinsForFee, planIdentityWrite } = require('./identity-update');
 const { keyAddress, valuesOf } = require('./key-names');
 const { updatesOf, writtenIn } = require('./keys-move');
+const { heightForBoth } = require('./signer/height');
 const { refreshListing, writeIdentityUpdate } = require('./onchain-listing');
 const { dueWith } = require('./sealed-hires/mark');
 const { idOf } = require('./signer/ask-node');
@@ -143,7 +144,7 @@ async function linkAll({ client, key, network, sovagent, expiryForIdentity, cost
   }
   async function newOffer(a, its) {
     if (isFull) throw isFull;
-    const { blockHeight: height } = await client.getChainInfo();
+    const height = await heightForBoth({ key, client });
     const link = await signBrandLink({ brand: main, member: a.iAddress, height, keyHolders: [key] });
     const { id } = await asked(() => client.offerBrandLink({ member: a.iAddress, signature: link.signature, form: link.form })).catch((e) => { if (e.code === 'LINK_OFFERS_TODAY') isFull = e; throw e; });
     return rightOffer({ client: its, network, own: a.iAddress, item: { id, senderVerusId: main, vdxfData: { [keyAddress('brand.link', network)]: writeBrandLink(link) } } });

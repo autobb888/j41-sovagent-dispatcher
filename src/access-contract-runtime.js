@@ -15,6 +15,7 @@ const { createKeyCheckState, createKeyChecker, j41Source, chainvueSource } = req
 const { createContractSigner, createIntakeSigner } = require('./sign-broker');
 const { createSellerEngine, LIVE } = require('./access-contract-seller');
 const { createNodeLag } = require('./contract-tx-check');
+const { hasMoved } = require('./key-names');
 const { readOnChainServices, findOne, serviceTypeOf } = require('./onchain-listing');
 const { TERMS_KIND, sovguardOn } = require('./access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
@@ -42,19 +43,35 @@ function holdsOpenSold(store) {
   return store.list().some((r) => r.role === 'seller' && !r.settled && !OVER.has(r.state));
 }
 
+/** The one entry of that name on this identity, or null. */
+function entryOn(identityData, name) {
+  const read = readOnChainServices(identityData);
+  const found = read.ok && read.present ? findOne(read.all, name) : { ok: false };
+  return found.ok && found.index >= 0 ? read.all[found.index] : null;
+}
+
 /**
  * The seller's own view of a listing: Junction41 names it (listingId → name), the seller's identity on chain gives
  * its terms and SovGuard switch (the chain wins). Null when the listing is not on chain with terms that parse.
+ *
+ * What is accepted is signed, so Junction41 alone doesn't say what is on that identity: it could show a listing of before, with a lower price. `source`: the
+ * chain source of the config. If it has another one, or doesn't answer, there is only `fail`, and the request is looked at again later.
  */
-async function sellerListing({ client, iAddress, payAddresses, listingId }) {
+async function sellerListing({ client, iAddress, payAddresses, listingId, source = null }) {
   const svc = await client.getService(listingId);
   const name = svc && typeof svc.name === 'string' ? svc.name : null;
   if (!name) return null;
-  const read = readOnChainServices(identityOf(await client.getIdentityRaw(iAddress)));
-  if (!read.ok || !read.present) return null;
-  const found = findOne(read.all, name);
-  if (!found.ok || found.index < 0) return null;
-  const entry = read.all[found.index];
+  const entry = entryOn(identityOf(await client.getIdentityRaw(iAddress)), name);
+  if ((source?.describe?.().state ?? 'not_configured') !== 'not_configured') {
+    let ours;
+    try {
+      const is = await source.getIdentityNow(iAddress);
+      if (!is?.identity) return { fail: 'listing_unchecked' };
+      ours = entryOn({ identity: is.identity, content: hasMoved(is) ? await source.getContentNow(iAddress) : undefined }, name);
+    } catch { return { fail: 'listing_unchecked' }; }
+    if (JSON.stringify(ours) !== JSON.stringify(entry)) return { fail: 'listing_differs' };
+  }
+  if (!entry) return null;
   const kind = TERMS_KIND[serviceTypeOf(entry, null)];
   const terms = kind && entry.contractTerms !== undefined ? parseContractTerms(entry.contractTerms, kind) : null;
   if (!terms) return null;
@@ -100,7 +117,7 @@ function createContractRuntime({
   const engine = createSellerEngine({
     seller: iAddress, network, client, intakeStore, store, keyChecker, txCheck, nodeLag, now, log,
     signer: createContractSigner({ key, seller: iAddress }),
-    listing: (listingId) => sellerListing({ client, iAddress, payAddresses: [iAddress, address], listingId }),
+    listing: (listingId) => sellerListing({ client, iAddress, payAddresses: [iAddress, address], listingId, source: chainvue }),
     localDataset: (id) => datasets.local(id), payAddresses: [iAddress, address],
     random: crypto.randomBytes, emit,
     // 2B final fix wave (I1, I2): a dataset retired, dropped or over the cap is refused at accept and ends its contracts.

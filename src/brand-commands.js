@@ -10,6 +10,7 @@ const { brandLinkSigned, signBrandLink } = require('@junction41/sovagent-sdk/dis
 const { keysOfAnswer } = require('@junction41/sovagent-sdk/dist/signing/identity-signed.js');
 const { isWritten: isKeyWritten, keyAddress } = require('./key-names');
 const { refreshListing, writeIdentityUpdate } = require('./onchain-listing');
+const { heightForBoth, heightNow } = require('./signer/height');
 const { untrusted } = require('./untrusted');
 const { createWarnings, marked } = require('./warning-mark');
 
@@ -189,7 +190,7 @@ async function runBrand({ action, other, options = {}, sovagent, client, key, ne
     const e = await effectOf({ client, network, own, named: other, as: 'main' });
     tell([`Offer ${account(e.them)} a link to ${account(e.main)}:`, ...saysOf(e)]);
     if (!(await confirm('Sign and send it?'))) return say('Nothing was signed.');
-    const { blockHeight: height } = await client.getChainInfo();
+    const height = await heightForBoth({ key, client });
     const { signature, form } = await signBrandLink({ brand: own, member: e.them.id, height, keyHolders: [key] });
     const offer = await asked(() => client.offerBrandLink({ member: e.them.id, signature, form }));
     return say(`✅ Offered. It counts once ${account(e.them)} has said yes, which it can until ${untrusted(offer.expiresAt, 40)}: in the wallet, or with j41-dispatcher brand sign <sovagent> ${untrusted(offer.id, 60)}`);
@@ -217,7 +218,7 @@ async function runBrand({ action, other, options = {}, sovagent, client, key, ne
   if (!ending.length) throw refuse('NO_LINK', options.all ? `No account belongs to ${sovagent}. Nothing was written.` : `${untrusted(other, 100)} doesn't belong to ${sovagent}. Nothing was written.`);
   if (ending.length > 1 && !options.all) throw refuse('WHO', `More than one account has that name. Name its i-address: ${ending.map(account).join(', ')}`);
   tell([`${options.all ? `Every link to ${sovagent} ends` : `The link of ${account(ending[0])} ends`}${options.all ? ` (${ending.length} now)` : ''}. A new one needs a new offer, and a yes to it.`]);
-  const { blockHeight: height } = await client.getChainInfo();
+  const height = await heightNow({ key, client });
   const ended = writeBrandEnded({ v: 1, ...(options.all ? { linksFrom: height } : { ended: [{ member: ending[0].id, height }] }) });
   return say(`✅ Written (${await write('brand.ended', ended, 'End it?')}). It ends when 30 blocks are on top.`);
 }

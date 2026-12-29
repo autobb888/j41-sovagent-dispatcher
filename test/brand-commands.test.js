@@ -20,8 +20,9 @@ const ME = prim.Identity.fromJson(realIdentityData({}, mine).identity).getIdenti
 const me = () => ({ key: keyOf({ ...mine, iAddress: ME }), id: ME });
 
 /** Junction41 for one account here: what it answers, and what it was asked and given. */
-function world({ chain = movedChain([REVIEW], mine, { height: HEIGHT }), links = {}, effect = {}, keys = {}, inbox = [], page, noted = null } = {}) {
-  const { key, id } = me();
+function world({ chain = movedChain([REVIEW], mine, { height: HEIGHT }), links = {}, effect = {}, keys = {}, inbox = [], page, noted = null, node } = {}) {
+  const { key: light, id } = me();
+  const key = node ? Object.create(light, { ownNode: { value: node } }) : light;
   const w = { chain, offered: [], done: [], said: [], asked: [], key, id };
   const main = effect.main ?? { id, name: 'mine@' };
   const member = effect.member ?? { id: THEIRS, name: 'theirs@' };
@@ -148,6 +149,20 @@ test('end: the main account ends the link of one member, found on any page, or a
   assert.deepEqual(readBrandEnded(all.under('brand.ended')[0]).value, { v: 1, linksFrom: HEIGHT });
   assert.equal((await world({ links: { members: [them] } }).run('end', 'nobody@')).wrong.code, 'NO_LINK');
   assert.equal((await world({ links: { members: [them] } }).run('end')).wrong.code, 'WHO');
+});
+
+test('where our own Verus node signs, the block in what is signed and written is its own, whatever Junction41 says', async () => {
+  const them = { id: THEIRS, name: 'theirs@', state: 'counting' };
+  const withNode = (height, theirs) => {
+    const w = world({ links: { members: [them] }, node: { call: async (method) => { assert.equal(method, 'getblockcount'); return height; } } });
+    w.chain.client.getChainInfo = async () => ({ blockHeight: theirs });
+    return w;
+  };
+  const signedAt = async (...heights) => { const w = await withNode(...heights).run('offer', THEIRS); return readBrandLink(writeBrandLink({ v: 1, brand: w.id, ...w.offered[0] })).value.height; };
+  assert.equal(await signedAt(HEIGHT, HEIGHT + 500_000), HEIGHT);
+  assert.equal(await signedAt(HEIGHT + 2, HEIGHT), HEIGHT, 'Junction41 is behind, and takes no block that it doesn\'t know');
+  const ends = async (...heights) => readBrandEnded((await withNode(...heights).run('end', undefined, { options: { all: true } })).under('brand.ended')[0]).value.linksFrom;
+  assert.deepEqual([await ends(HEIGHT, HEIGHT + 9), await ends(HEIGHT, 7)], [HEIGHT, HEIGHT], 'a link that was made since doesn\'t stay');
 });
 
 test('an account that sells nothing here yet can be written too: what stands on it stays', async () => {

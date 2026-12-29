@@ -311,6 +311,7 @@ function createSellerEngine({
     } else if (c.kind === 'model') {
       l = await listing(c.listingId);
       if (!l) return refuse(c, 'no_listing');
+      if (l.fail) return fail(c.nonce, l.fail);
     } else {
       return refuse(c, 'kind_not_available');
     }
