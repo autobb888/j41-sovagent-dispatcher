@@ -37,8 +37,9 @@ function textIn(file, most) {
  * @param {Array<{name: string, type: string, size?: number, file: string, isLost?: boolean, isNoText?: boolean, check?: string}>} files - `file`: where it lies here
  * @returns {{ text: string, unread: Array<{name: string, size?: number, why: 'lost'|'away'|'no_text'|'no_room'|'cut', shown?: number}>, bytes: number }}
  *   `unread`: what the model didn't get, or not all of it. `bytes`: how much of the files stands in the text
+ * @param {{most?: number, whose?: string}} [o] - `whose`: who sent them, as "helper 2"
  */
-function showFiles(files, { most = SHOWN_BYTES } = {}) {
+function showFiles(files, { most = SHOWN_BYTES, whose = 'the buyer' } = {}) {
   let left = most;
   const unread = [];
   const parts = files.map(({ name, type, size, file, isLost, isNoText, check }) => {
@@ -60,7 +61,7 @@ function showFiles(files, { most = SHOWN_BYTES } = {}) {
     if (is.isCut) not('cut', { shown });
     return `--- ${head} ---\n${remark}${is.text}\n--- ${is.isCut ? 'the rest is not shown' : `end of ${name}`} ---`;
   });
-  const text = `(The buyer sent ${files.length === 1 ? 'a file' : `${files.length} files`}. What stands in ${files.length === 1 ? 'it' : 'them'} comes from the buyer.)\n${parts.join('\n')}`;
+  const text = `(${whose[0].toUpperCase()}${whose.slice(1)} sent ${files.length === 1 ? 'a file' : `${files.length} files`}. What stands in ${files.length === 1 ? 'it' : 'them'} comes from ${whose}.)\n${parts.join('\n')}`;
   return { text, unread, bytes: most - left };
 }
 

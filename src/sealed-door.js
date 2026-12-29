@@ -17,17 +17,23 @@ const { platformMs } = require('./answer-journal');
 const { ifThere, makeFolder, replace, withFile } = require('./disk-files');
 const { showFiles, unchecked } = require('./files-for-model');
 const { fileOf, LIMITS, numberOf } = require('./sealed-way');
+const { WorkerHelpers } = require('./worker-helpers');
 
 const LOG = 'hire-log.jsonl';
 const ME = 'sovagent';
+const HELPER = 'helper';
 const LOOK_MS = 500;
 /** So long a message about files waits for them. After that it goes to the model without, and they come after it. */
 const FILES_WAIT_MS = 60_000;
 const ANSWER_WAIT_MS = 20_000;
+/** The lists are read, or a purchase is looked at, before there is an answer about a helper. */
+const HELPER_WAIT_MS = 60_000;
 /** So often the dispatcher is shown that this program still turns. */
 const BEAT_MS = 5000;
 
 const REASONS = new Set(['rejection_reason', 'dispute_reason']);
+/** Of a helper: it may have brought something, or its part is missing. That it works, or that it is through with it, needs nobody's answer. */
+const NO_NEWS = new Set(['placed', 'paying', 'working', 'needs_answer', 'completed']);
 const wellFormed = (text) => String(text ?? '').toWellFormed();
 const readJson = (file) => ifThere(() => JSON.parse(fs.readFileSync(file, 'utf8')));
 
@@ -49,11 +55,13 @@ function copyFile(from, to) {
   }));
 }
 
+const filesOf = ({ message, helper }) => message?.files ?? helper?.files ?? [];
+
 class SealedDoor extends EventEmitter {
   /** @param {{way: string, work: string, onReplaced?: () => void, lookMs?: number, filesWaitMs?: number}} o - `onReplaced`: another worker has this hire now */
-  constructor({ way, work, now = Date.now, onReplaced = () => process.exit(0), lookMs = LOOK_MS, filesWaitMs = FILES_WAIT_MS, answerWaitMs = ANSWER_WAIT_MS }) {
+  constructor({ way, work, now = Date.now, onReplaced = () => process.exit(0), lookMs = LOOK_MS, filesWaitMs = FILES_WAIT_MS, answerWaitMs = ANSWER_WAIT_MS, helperWaitMs = HELPER_WAIT_MS }) {
     super();
-    Object.assign(this, { way, work, now, onReplaced, lookMs, filesWaitMs, answerWaitMs });
+    Object.assign(this, { way, work, now, onReplaced, lookMs, filesWaitMs, answerWaitMs, helperWaitMs });
     this.isSealed = true;
     this.maxText = Infinity; // the dispatcher cuts it: only there it is known how much one message holds
     this.iAddress = ME;
@@ -64,6 +72,7 @@ class SealedDoor extends EventEmitter {
     this.chatClient = { isConnected: true, joinedRooms: new Set([this.hire.jobId]) };
     this.last = 0; // the time of the newest line
     this.keys = new Set(); // what came
+    this.helpers = new WorkerHelpers({ hire: this.hire, ask: (...a) => this.#askHelper(...a), isAsking: () => [...this.open.values()].some(({ ask }) => ask.what === 'hire_helper'), handOn: (...a) => this.#handOn(...a) });
     this.chat = [];
     this.said = new Set();
     this.names = new Map(); // `stored` of a file -> its name here
@@ -84,6 +93,7 @@ class SealedDoor extends EventEmitter {
 
     this.events = [];
     this.waiting = []; // messages that came before anybody listened
+    this.resting = []; // what helpers brought while the hire is paused: only the buyer has it go on
     this.hears = null;
     this.handing = Promise.resolve();
     this.open = new Map(); // number of an ask -> { ask, done, settle }
@@ -135,8 +145,12 @@ class SealedDoor extends EventEmitter {
     } else if (line.away) this.away.add(line.away);
     else if (line.came) { // the files of a message that the model has already: a message of its own, so that it is answered
       this.away.delete(line.came);
-      this.chat.push({ id: `${line.came}-files`, at: line.at, message: this.chat.find((m) => m.id === line.came).message });
+      this.chat.push({ ...this.chat.find((m) => m.id === line.came), id: `${line.came}-files`, at: line.at });
     } else if (line.step) this.#applyStep(line.key, line.step, line.at);
+    else if (line.helped) {
+      this.helpers.answered(line.helped, line.code, line.result);
+      if (line.isLate) this.chat.push({ id: `no-${line.helped.id}`, at: line.at, no: line.result });
+    }
     else if (line.said) {
       this.said.add(line.said);
       this.chat.push({ id: line.said, at: line.at, text: line.text });
@@ -157,6 +171,11 @@ class SealedDoor extends EventEmitter {
     if (what === 'more') this.paid.push({ key, id: ask.id, amount: step.amount, tokens: step.by === 'seller' ? step.tokens ?? null : null, round: this.round });
     if (what === 'again') { this.round = step.round; this.againIn.add(step.round); }
     if (what === 'end') this.endedIn = this.round;
+    if (what === 'helper' || what === 'helper_says') {
+      for (const f of step.files ?? []) this.#name(f);
+      if (what === 'helper') this.helpers.stands(step, new Map((step.files ?? []).map((f) => [this.names.get(f.stored), f.stored])));
+      if (what === 'helper_says' || !NO_NEWS.has(step.state)) this.chat.push({ id: key, at, helper: step });
+    }
     if (what === 'time') this.session = { ...this.session, endsAt: step.endsAt, minutes: step.minutes ?? this.session?.minutes ?? null };
   }
 
@@ -207,6 +226,33 @@ class SealedDoor extends EventEmitter {
   /** The answer, or null after a while: it stays asked for. */
   #within(done, ms = this.answerWaitMs) {
     return Promise.race([done, new Promise((resolve) => { setTimeout(resolve, ms, null).unref(); })]);
+  }
+
+  /**
+   * What is asked of the dispatcher about helpers. The same id is one ask, also for the next worker. Null while nobody can say: a no that comes after that
+   * is told as a message, since the model has gone on by then.
+   */
+  async #askHelper(ask, waitMs = this.helperWaitMs) {
+    const { answers } = this.helpers;
+    if (!answers.has(ask.id)) {
+      const isIt = (a) => a.id === ask.id && a.what === ask.what;
+      const done = this.#openAsk(isIt)?.done ?? this.#ask(ask);
+      const open = this.#openAsk(isIt);
+      open.isWaited = true;
+      await this.#within(done, waitMs);
+      open.isWaited = false;
+    }
+    return answers.get(ask.id) ?? null;
+  }
+  /** A file that a helper sent, beside what this worker made. By reading and writing, and whole before it has its name. */
+  async #handOn(stored, no) {
+    let its = this.names.get(stored);
+    while (Buffer.byteLength(its) > 200) its = its.slice(1); // its end says what it is
+    const name = `helper-${no}-${its}`;
+    makeFolder(this.at('out'));
+    copyFile(this.at('files', this.names.get(stored)), this.at(`${stored}.tmp`));
+    fs.renameSync(this.at(`${stored}.tmp`), this.at('out', name));
+    return name;
   }
 
   /** With an `id` it is said once, whatever comes with the same id later. */
@@ -306,16 +352,19 @@ class SealedDoor extends EventEmitter {
     };
   }
 
-  #row({ id, at, message, text }) {
-    return { id, jobId: this.hire.jobId, senderVerusId: message ? this.hire.buyer : ME, content: message ? remarks(message) + (message.kind === 'file' ? this.#shown(message.files) : message.text) : text, createdAt: new Date(at).toISOString() };
+  #row({ id, at, message, helper, no, text }) {
+    const createdAt = new Date(at).toISOString();
+    if (helper) return { id, jobId: this.hire.jobId, senderVerusId: HELPER, isHelpers: true, content: this.helpers.tell(id, helper, helper.files?.length ? this.#shown(helper.files, `helper ${helper.no}`) : null), createdAt };
+    if (no) return { id, jobId: this.hire.jobId, senderVerusId: HELPER, isHelpers: true, content: this.helpers.tellNo(no), createdAt };
+    return { id, jobId: this.hire.jobId, senderVerusId: message ? this.hire.buyer : ME, ...(message && { isBuyers: message.kind === 'chat' && !message.files?.length }), content: message ? remarks(message) + (message.kind === 'file' ? this.#shown(message.files) : message.text) : text, createdAt: new Date(at).toISOString() };
   }
 
   /** The files of a message, as they are told to the model. */
-  #shown(files) {
+  #shown(files, whose) {
     return showFiles(files.map(({ stored, type, size }) => {
       const name = this.names.get(stored);
       return { name, type, size, file: this.at('files', name), isLost: this.lost.has(stored), check: this.checks.get(stored) };
-    })).text;
+    }), whose && { whose }).text;
   }
 
   // ── what comes ──────────────────────────────────────────────────────────────
@@ -326,7 +375,7 @@ class SealedDoor extends EventEmitter {
   /** What came before this start and isn't finished. */
   #standing() {
     const { round } = this.hire;
-    for (const { message } of this.chat) this.#want(message?.files ?? []);
+    for (const entry of this.chat) this.#want(filesOf(entry));
     for (const id of this.away) this.#later(this.chat.find((m) => m.id === id));
     if (this.hasDelivered) return;
     if (round > 1 && this.againIn.has(round)) this.events.push({ type: 'dispute.rework_accepted', data: { reworkCost: this.hire.reworkCost } });
@@ -361,7 +410,7 @@ class SealedDoor extends EventEmitter {
         n = next;
       }
     } finally {
-      for (const line of fresh) if (line.message) this.#heard(line); else this.#told(line.step);
+      for (const line of fresh) if (line.message) this.#heard(line); else this.#told(line.step, line.key);
       if (n > 0) replace(this.at('has.json'), JSON.stringify({ n }));
       this.has = n;
     }
@@ -376,12 +425,18 @@ class SealedDoor extends EventEmitter {
     this.#hand(entry);
   }
 
-  #told({ what, round, why, finishMs }) {
+  #told({ what, round, why, finishMs }, key) {
+    const news = this.chat.find((m) => m.helper && m.id === key);
+    if (news) { this.#want(filesOf(news)); this.#hand(news); }
     if (what === 'again' && round === this.hire.round) this.events.push({ type: 'dispute.rework_accepted', data: { reworkCost: this.hire.reworkCost } });
     if (what === 'more') this.events.push({ type: 'paid_more' });
     if (what === 'end') this.events.push({ type: 'end_session_request' });
     if (what === 'time') this.events.push({ type: 'session_ending' });
-    if (what === 'paused' || what === 'resumed') { this.isPaused = what === 'paused'; this.events.push({ type: what }); }
+    if (what === 'paused' || what === 'resumed') {
+      this.isPaused = what === 'paused';
+      this.events.push({ type: what });
+      if (!this.isPaused) for (const entry of this.resting.splice(0)) this.#hand(entry);
+    }
     if (what !== 'stop') return;
     if (why === 'dispatcher_stops') this.events.push({ type: 'set_aside', finishMs });
     else if (why === 'finish') this.events.push({ type: 'shutdown' });
@@ -390,6 +445,9 @@ class SealedDoor extends EventEmitter {
 
   /** One message after the other to whoever listens, or will. */
   #hand(entry) {
+    const isOfHelper = Boolean(entry.helper || entry.no);
+    if (isOfHelper && this.hasDelivered) return; // nobody works on any more
+    if (isOfHelper && this.isPaused) { this.resting.push(entry); return; }
     if (!this.hears) { this.waiting.push(entry); return; }
     this.handing = this.handing.then(async () => {
       await new Promise(setImmediate); // what is left from before this start comes first
@@ -411,7 +469,7 @@ class SealedDoor extends EventEmitter {
     }
     return this.waits.get(entry.id);
   }
-  #hasFiles({ message }) { return (message?.files ?? []).every((f) => this.lost.has(f.stored) || fs.existsSync(this.at('files', this.names.get(f.stored)))); }
+  #hasFiles(entry) { return filesOf(entry).every((f) => this.lost.has(f.stored) || fs.existsSync(this.at('files', this.names.get(f.stored)))); }
   async #until(entry, until) {
     while (!this.#hasFiles(entry) && !this.isStopped && this.now() < until) await new Promise((go) => { setTimeout(go, this.lookMs); });
     return this.#hasFiles(entry);
@@ -428,6 +486,14 @@ class SealedDoor extends EventEmitter {
     }
   }
 
+  /** What stands of it in the log: not what may still be spent, and only the words of a no. */
+  #helped({ what, id, no }, { code, found, categories, says, name, state, total, no: its }, { isWaited }) {
+    const isLate = !isWaited && what === 'hire_helper' && Boolean(code);
+    const result = code ? { says } : what === 'find_helper' ? { found, categories } : { no: its, name, state, total };
+    this.#note({ helped: { what, id, no }, code, result, ...(isLate && { isLate }) });
+    if (isLate) this.#hand(this.chat.find((m) => m.id === `no-${id}`));
+  }
+
   /** What the dispatcher did of what was asked. */
   #takeAnswers() {
     if (this.open.size === 0) return;
@@ -442,6 +508,7 @@ class SealedDoor extends EventEmitter {
       }
       if (ask.what === 'file' && is.code) this.lost.add(ask.stored);
       if (ask.what === 'more' && is.code) this.#note({ refused: `more-${ask.id}` });
+      if (ask.what.endsWith('_helper')) this.#helped(ask, is, this.open.get(n));
       if (ask.what === 'deliver') this.#note({ delivery: ask.round, isTaken: true, code: is.code });
       fs.rmSync(this.at('asks', fileOf(n)), { force: true });
       for (const i of (ask.files ?? []).keys()) fs.rmSync(this.at('send', `${n}-${i}`), { force: true });
