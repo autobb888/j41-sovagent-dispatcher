@@ -68,6 +68,14 @@ test('start refuses an image that doesn\'t run as the user of this computer, say
   assert.match(r.calls, new RegExp(`^run --rm --network none --user ${process.getuid()}:${process.getgid()} `, 'm'));
 });
 
+test('start refuses where Docker itself can\'t start the image, with Docker\'s own reason, and says nothing of the user or of building it again', async () => {
+  const r = await cli(['start'], { label: VERSION, until: BANNER, runs: `echo "docker: Error response from daemon: no space left on device" >&2; exit 125` });
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, /Refusing to start: Docker can't start the job image j41\/job-agent:latest: docker: Error response from daemon: no space left on device/);
+  assert.doesNotMatch(r.out, /your user|build-image/);
+  assert.deepStrictEqual([r.pid, r.boots], [false, false]);
+});
+
 test('start goes on with an image of its own version, and never asks in local mode', async () => {
   assert.ok((await cli(['start'], { label: VERSION, until: BANNER })).out.includes(BANNER));
   const local = await cli(['start', '--dev-unsafe'], { label: '2.37.5', runtime: 'local', until: BANNER });

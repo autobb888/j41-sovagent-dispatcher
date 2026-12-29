@@ -8108,8 +8108,9 @@ program
       // It runs as whoever runs this program, and that may be somebody whom its files are closed to.
       const is = await checkImageRuns({ image: JOB_IMAGE });
       if (is.state === 'fails' && !(await needsNoWorker())) {
-        console.error(`\n❌ Refusing to start: the job image ${JOB_IMAGE} doesn't run as your user (${process.getuid()}): ${untrusted(is.why, 200)}`);
+        console.error(`\n❌ Refusing to start: ${is.isDockers ? `Docker can't start the job image ${JOB_IMAGE}` : `the job image ${JOB_IMAGE} doesn't run as your user (${process.getuid()})`}: ${untrusted(is.why, 200)}`);
         console.error('   Every hire would be paid for and never answered. Nothing was accepted.');
+        if (is.isDockers) process.exit(1); // building it again mends nothing there
         console.error('');
         console.error('   Build it again (a few minutes):');
         console.error('     j41-dispatcher build-image');
