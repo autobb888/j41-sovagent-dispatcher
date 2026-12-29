@@ -10,7 +10,6 @@ const { METHODS } = require('../../src/node/index');
 const refuse = require('../../src/node/refuse');
 const { createDoor } = require('../../src/signer/index');
 const { readMark, writeMark } = require('../../src/signer/marks');
-const { chainOf } = require('../../src/signer/move');
 const { nodeWallet } = require('./node-wallet');
 const { realIdentityData, testKey } = require('./real-identity');
 
@@ -83,7 +82,7 @@ async function moving(t, sovagents, { mode = 'light' } = {}) {
     choose: async (o) => { event('choose', JSON.stringify(o)); s.mode = o.isLight ? 'light' : 'full'; return s.mode; },
     nodeForMoney: async () => { event('node'); if (s.nodeFault) throw s.nodeFault; },
     stopNode: async () => { event('stop'); s.wallet.isAway = true; },
-    chainWithoutNode: async () => s.chain ?? chainOf(s.node),
+    chainWithoutNode: async (ofNode) => s.chain ?? (s.wallet.isAway ? { height: async () => 5000, confirmations: async () => null, leaving: async () => [] } : ofNode),
     save: (to) => { event('save', to); s.mode = to; },
     light: {
       has: () => s.hasLight,

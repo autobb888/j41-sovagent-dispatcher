@@ -195,6 +195,15 @@ test('`signing`: from light to the node, which is set up for it, and back; the k
   assert.deepEqual([runs.code, runs.out], [1, '❌ Your dispatcher runs and signs with the node. Stop it, then call this once more: j41-dispatcher ctl shutdown\n']);
   const wallet = path.join(w.root, 'data', 'wallet.dat');
   fs.writeFileSync(wallet, 'BDB');
+  // The node is stopped, so Junction41 is asked about the payment that is on its way.
+  assert.equal((await w.run('node', 'stop')).code, 0);
+  const txid = 'ab'.repeat(32);
+  fs.mkdirSync(path.join(w.dir, 'payments'), { recursive: true });
+  fs.writeFileSync(path.join(w.dir, 'payments', 'job-1.json'), JSON.stringify({ v: 1, jobId: 'job-1', buyer: 'agent-1', state: 'sent', txid, rawhex: 'aa', expiryHeight: 5030, at: Date.now() }));
+  const open = await w.run('signing', 'light', '--yes');
+  assert.match(open.out, /❌ A payment of agent-1 is on its way \((?:ab){32}\)\. It has to be through first: j41-dispatcher wallet show agent-1/);
+  assert.deepEqual([open.code, w.mode(), w.mark('agent-1'), fs.existsSync(wallet)], [1, 'full', 'full', true]);
+  w.rig.j41.more[`GET /v1/tx/status/${txid}`] = () => [200, { data: { txid, confirmations: 1 } }];
   const light = await w.run('signing', 'light', '--yes');
   assert.equal(light.code, 0, light.out);
   assert.match(light.out, /✅ Our own code signs now\. Start again: j41-dispatcher start\n/);
