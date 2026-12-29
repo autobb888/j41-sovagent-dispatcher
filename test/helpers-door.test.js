@@ -11,6 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 require('../src/hosting/who-runs').runnerOf = async () => ({});
 const { createDoor } = require('../src/door');
+const { createRequests } = require('../src/hire-requests');
 const { createBuyLists, createRuleSpend } = require('../src/harness-buylist');
 
 const HELPER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
@@ -44,7 +45,7 @@ function world(t) {
   x.door = createDoor({
     dir, buylists, ruleSpend: x.spend, registry: null, buyerAgentOf: () => 'wallet', harnessRevoked: () => x.revoked, audit: (e) => x.audit.push(e), emit: (type, { state, reason }) => x.told.push([type, reason ?? state]), tools,
     payMore: null, paymentOnFile: async () => null, makeData: ({ move }) => { x.move = move; return null; }, most: () => { if (x.most instanceof Error) throw x.most; return x.most; }, enter: () => (x.pays ? () => {} : null), now: () => x.time,
-    helpers: { tellBuyer: async () => { x.onTell?.(); }, look: async (q) => { x.looked = q; x.onLook?.(); if (x.limits instanceof Error) throw x.limits; return x.limits; }, textOf: () => 'Translate this letter.' },
+    helpers: { tellBuyer: async () => { x.onTell?.(); }, look: async (q) => { x.looked = q; x.onLook?.(); if (x.limits instanceof Error) throw x.limits; return x.limits; }, textOf: () => (x.words ? x.words() : 'Translate this letter.') },
   });
   t.after(() => { x.door.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
   x.wish = (key, more = {}) => ({ idempotencyKey: key, kind: 'agent', seller: HELPER, listingId: 'svc-h', text: 'Translate this letter.', maxTotal: '3', ...more });
@@ -169,6 +170,37 @@ test('one that its seller hasn\'t answered yet is taken back at Junction41, and 
   await ordered(x);
   x.limits = { cause: 'HELPERS_HIRE_OVER' };
   assert.deepEqual([...said(await x.goes('ended')), x.cancels], ['ended', 'helper_refused', 'HELPERS_HIRE_OVER', 1]);
+});
+
+test('a sum that was lowered before anything was ordered counts too, also where the helper\'s listing is as it was', async (t) => {
+  for (const limits of [{ perHire: '1', perDay: '10' }, { perHire: '3', perDay: '1' }]) {
+    const x = world(t);
+    const p = await x.buy('1');
+    await new Promise((go) => { setTimeout(go, 20); });
+    const asked = x.asked.length;
+    x.time += 2 * 60_000; // what was looked at then counts no more
+    Object.assign(x, { limits, pays: true, onTell: () => assert.fail('nobody is told of one that isn\'t hired') });
+    x.door.heard('job-h');
+    x.door.start();
+    for (let i = 0; x.is(p).state === 'placed' && i < 100; i++) await new Promise((go) => { setTimeout(go, 10); });
+    assert.deepEqual([...said(x.is(p)), x.today()], [...LIMIT, { letters: '0' }]);
+    assert.ok(x.asked.length > asked, 'it was looked at once more');
+  }
+});
+
+test('an order whose hire is gone from this computer ends unpaid, and isn\'t tried for ever', async (t) => {
+  const x = world(t);
+  const p = await x.buy('1');
+  await new Promise((go) => { setTimeout(go, 20); });
+  const requests = createRequests(path.join(x.dir, 'agents', 'wallet'));
+  await requests.hold(`door-${p.id}`, async () => {}); // makes its folder
+  requests.write(`door-${p.id}`, { ref: 'c'.repeat(64) }); // it left, and nobody heard whether it came
+  x.door.book.change(p.id, { begun: true });
+  x.words = () => { throw Object.assign(new Error('gone'), { code: 'HIRE_GONE' }); };
+  Object.assign(x, { limits: { cause: 'HELPERS_HIRE_OVER' }, pays: true });
+  x.door.start();
+  for (let i = 0; x.is(p).state === 'placed' && i < 100; i++) await new Promise((go) => { setTimeout(go, 10); });
+  assert.deepEqual([...said(x.is(p)), x.is(p).todo, x.is(p).paid, x.today()], ['ended', 'helper_refused', 'HELPERS_HIRE_OVER', null, [], { letters: '0' }]);
 });
 
 test('where the hire can\'t be looked at before the payment, nothing is paid, and it is tried again', async (t) => {

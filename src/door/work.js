@@ -167,7 +167,12 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
     const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(p.cancelled === 'not_ordered' || p.forHire ? { cause: p.cause } : {}), ...(sent?.txid ? asPaid(p, sent.txid) : {}) }); return {}; };
     if (!p.jobId) {
       if (!mayBeOut(p)) return end();
-      const { jobId, ordered, retryable } = await order(p, false); // finds the hire that was ordered
+      let found;
+      try { found = await order(p, false); } catch (e) { // finds the hire that was ordered
+        if (e.code !== 'HIRE_GONE') throw e;
+        return end(); // the words of a helper's order went with the hire that it was for. If it came, it stands there unpaid, and nobody pays it any more
+      }
+      const { jobId, ordered, retryable } = found;
       if (!jobId && (retryable || ordered === 'unknown')) return { again: WALLET_AGAIN_MS };
       if (!jobId) return end();
       p = move(p.id, { jobId });

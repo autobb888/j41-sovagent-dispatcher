@@ -334,6 +334,8 @@ function createDoor({
   }
 
   // ── the steps ───────────────────────────────────────────────────────────────────────────────────────────────────
+  /** Is this helper too dear for what its hire, or the listing's day, may cost now? Its own total is in both already. */
+  const isOverSums = (p, { perHire, perDay }) => !isWithin(perHire, besides(p), p.offer.total) || BigInt(spend.today(p.harnessId, now())[p.ruleId] ?? 0) > satsOf(perDay);
   /** Before the first order: is it still what somebody said yes to? Gives null if it isn't bought now. */
   async function stillGood(p) {
     if (harnessRevoked(p.harnessId)) { move(p.id, { state: 'refused', reason: 'harness_revoked' }); return null; }
@@ -343,7 +345,7 @@ function createDoor({
     const differs = (k) => JSON.stringify(is.offer[k]) !== JSON.stringify(p.offer[k]);
     const isOtherSale = is.offer && SAME.some(differs);
     const isOtherOffer = is.offer && (differs('terms') || isOther(p.offer.listing, is.offer.listing));
-    if (isAllowed(p) && p.taken.length && is.offer && !isOtherSale && !isOtherOffer) return p;
+    if (isAllowed(p) && p.taken.length && is.offer && !isOtherSale && !isOtherOffer && !(p.forHire && isOverSums(p, is.limits))) return p;
     // Their price or their terms are others by now, it isn't sold any more, or the rules are others. A listing that says something else now is the
     // owner's to agree to, whatever a rule allows.
     p = forgetTaken(p);
@@ -372,8 +374,7 @@ function createDoor({
     if (m.decision === 'deny') return takeBack(p, 'deny_rule');
     if (p.forHire) {
       const is = await helpers.look(p, p); // the hire may be over by now, or in dispute, and the owner may have lowered a sum
-      const isOver = !is.cause && (!isWithin(is.perHire, besides(p), p.offer.total) || BigInt(spend.today(p.harnessId, now())[p.ruleId] ?? 0) > satsOf(is.perDay));
-      const cause = isOver ? 'HELPERS_LIMIT' : is.cause;
+      const cause = is.cause ?? (isOverSums(p, is) ? 'HELPERS_LIMIT' : null);
       return cause ? takeBack(p, 'helper_refused', cause) : p;
     }
     if (isAllowed(p, m)) return p;
