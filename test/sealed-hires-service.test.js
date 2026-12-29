@@ -295,10 +295,13 @@ test('a key that arrived while its answer got lost isn\'t sent twice; one whose 
   await d.minute();
   assert.deepEqual([d.is().isAnnounced, d.sent()], [true, 1]);
   isLost = false;
+  d.ahead += 3 * 24 * 3600_000;
+  await d.service.announce(d.one); // the hourly round
+  assert.deepEqual([d.is().isAnnounced, d.sent()], [true, 2], 'a buyer wants to see that it was signed in the last days');
   d.after.primaryaddresses = [d.sovagents[1].address]; // the owner gave it another key, and the paper of the old one opens nothing for a buyer
   await d.service.stop();
   await d.start();
-  assert.deepEqual([d.is().isAnnounced, d.sent()], [true, 2]);
+  assert.deepEqual([d.is().isAnnounced, d.sent()], [true, 3]);
 });
 
 test('its words change and the new key doesn\'t arrive: it is sent again in the next minute, and until then nobody says that it is there', async (t) => {
