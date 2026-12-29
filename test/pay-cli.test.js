@@ -126,7 +126,8 @@ test('who is paid must be the seller by the Verus node that this computer asks, 
     const good = await run(command);
     assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
     const who = ['getinfo', `getidentity ${SELLER}`];
-    assert.deepEqual(s.asked, [...who, 'getblockcount', 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
+    const kind = isHire ? [who[1]] : []; // before the order: is this listing really a model?
+    assert.deepEqual(s.asked, [...who, 'getblockcount', ...kind, 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
     assert.ok(pays(s.broadcasts[0], s.job.payment.address));
 
     const thief = await scene(t);
@@ -189,12 +190,11 @@ test('hire with a name: the Verus node says who that is, before there is a job',
   const unknown = await scene(t, { noted: null, names: {} });
   assert.deepEqual([(await unknown.run(named())).out.code, unknown.s.ordered], ['SELLER_NOT_FOUND', []], 'a name that nobody has');
 
-  // Nothing is paid now, so a model may be ordered while the node is away: who it is, is settled when it is paid.
+  // Nothing is paid now, but nobody else says whether this is a model at all, and Junction41 could read the order.
   const later = await scene(t, { noted: null, chainIsDown: true });
   assert.deepEqual([(await later.run(named('--pay'))).out.code, later.s.ordered], ['PAY_NOT_CHECKED', []]);
   const free = (await later.run(named())).out;
-  assert.deepEqual([free.ok, later.s.ordered.length], [true, 1]);
-  assert.equal((await later.run(['pay', 'agent-1', JOB])).out.code, 'PAY_SELLER_UNKNOWN');
+  assert.deepEqual([free.ok, free.code, free.retryable, later.s.ordered], [false, 'LISTING_KIND_UNREAD', true, []]);
 });
 
 test('hire: an order that gets the number of an earlier one from somebody else isn\'t paid', async (t) => {
