@@ -68,7 +68,12 @@ async function running(what) {
     'POST /v1/me/inbox/in-1/accept': () => ({ success: true, status: 'accepted' }),
     'POST /v1/me/inbox/in-2/accept': () => ({ success: true, status: 'accepted' }),
     'GET /v1/me/identity/raw': () => g.identityParams({ from: 'identity-output-21-keys.json' }).identityData,
-    'POST /v1/tx/broadcast': ({ rawhex }) => { broadcasts.push(rawhex); return { txid: idOf(rawhex) }; },
+    'POST /v1/tx/broadcast': ({ rawhex }) => {
+      const txid = idOf(rawhex);
+      broadcasts.push(rawhex);
+      answers[`GET /v1/tx/status/${txid}`] = () => ({ txid, confirmations: 1 }); // a block has it at once
+      return { txid };
+    },
     'GET /v1/jobs/job-golden-1': () => ({ id: 'job-golden-1', status: 'disputed', buyerVerusId: BUYER, sellerVerusId: ME, amount: 2, currency: 'VRSCTEST', payment: { txid: '99'.repeat(32) } }),
     'GET /v1/jobs/job-golden-1/extensions': () => [],
     'POST /v1/jobs/job-golden-1/dispute/refund-txid': ({ txid }) => ({ status: 'recorded', txid }),
