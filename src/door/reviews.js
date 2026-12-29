@@ -2,7 +2,8 @@
 /**
  * The review of a purchase that a program writes. Everybody can read one, it stands under the name of the sovagent that bought, and a program may have
  * its words from what a stranger delivered. So it waits for the owner, who reads all of it before their yes: harness-approvals.js has it in its queue.
- * `[door] reviews = "send"` in config.toml lets each one out by itself.
+ * `[door] reviews = "send"` in config.toml lets each one out by itself. Not one with words about a helper (`forHire`): whoever wrote them has read the
+ * sealed task of a buyer, and it may have told them what to write. Stars alone go.
  *
  * A purchase has one. While it waits another text takes its place, under the next number: the owner answers to a number, so a yes is never to words that
  * they didn't read. That it may go is on the disk before it goes. Then it is sent until Junction41 has it, where the same review counts once.
@@ -110,7 +111,7 @@ function createReviews({ book, inTurn, buyerOf, harnessRevoked, tell, audit, set
       if (review && review.rating === rating && review.text === text) return p;
       const made = { no: (review?.no ?? 0) + 1, rating, text, cause: null, at: iso() };
       if (isLate(p)) return put(p, { ...made, state: 'not_possible', cause: 'TOO_LATE', text: null });
-      const isFree = goesByItself();
+      const isFree = goesByItself() && !(p.forHire && text);
       const next = put(p, { ...made, state: isFree ? 'sending' : 'waiting' });
       note(next, isFree ? 'allow' : 'queue', isFree ? 'setting' : 'system', { reason: 'review' });
       return isFree ? send(p.id) : next;

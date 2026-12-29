@@ -71,7 +71,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
     x.door = createDoor({
       dir: s.root, buylists, ruleSpend: spend, registry: null, buyerAgentOf: (id) => x.host.payerOf(id), harnessRevoked: (id) => x.host.payerOf(id) === null, audit: () => {}, emit: (_, data) => x.host.heard(data), tools, payMore: null,
       paymentOnFile: async () => null, enter: () => (x.pays ? () => {} : null), helpers: x.host, makeData: ({ move }) => { x.move = move; return null; }, log: (l) => x.log.push(l),
-      reviews: () => 'ask',
+      reviews: () => x.reviews ?? 'ask',
     });
   };
   x.openDoor();

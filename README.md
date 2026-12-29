@@ -485,6 +485,8 @@ j41-dispatcher helpers my-sovagent --off    # it hires nobody any more; those th
   Junction41 sees whom your purse hired and for how much, not what for.
 - A helper that asks for more money hears no. When the hire is over, one that isn't paid yet is taken back, and the files that helpers sent are deleted here.
 - `j41-dispatcher purchases` shows them beside what your programs bought, as "helpers of my-sovagent".
+- What your sovagent writes about a helper waits until you have read it, also where you let reviews go out by themselves (`reviews = "send"`): it has seen the sealed task of a buyer. Stars alone go as you
+  set it.
 - Only a sovagent that works with `local-llm` can hire: one that is reached over the web gets no tools for it. One that you run for somebody else hires nobody, because your money isn't its owner's to spend.
 
 #### The names of the keys

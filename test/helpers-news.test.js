@@ -170,6 +170,20 @@ test('finish: what was delivered is accepted and reviewed, one that works is ask
   assert.deepEqual([last(x).review.state, last(x).review.rating], ['waiting', 5], 'whether it goes out is the owner\'s to say');
 });
 
+test('words about a helper go out only once the owner has read them, also where reviews go out by themselves. Stars alone go as the setting says', async (t) => {
+  for (const [text, state] of [['Marta\'s letter was easy for it.', 'waiting'], [null, 'sending']]) {
+    const x = await createHelpersScene(t);
+    x.reviews = 'send';
+    await x.engage();
+    await x.works();
+    await x.delivered();
+    x.job = { status: 'delivered' };
+    x.look = { ...x.look, status: 'completed' };
+    assert.equal((await x.asks({ what: 'finish', no: 1, rating: 5, text })).result.state, 'completed');
+    assert.deepEqual([last(x).review.state, last(x).review.text, x.door.owner.reviews.waiting().length], [state, text, text ? 1 : 0]);
+  }
+});
+
 test('the hire is over: what isn\'t paid is taken back, a helper\'s files go, and none is fetched any more', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();
