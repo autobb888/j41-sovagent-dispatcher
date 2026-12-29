@@ -47,6 +47,7 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {object} o.tools - this computer, as for src/buy
  * @param {(id: string, patch: object) => object} o.move - changes a purchase, and tells of it
  * @param {(purchase: object) => string} [o.textOf] - its words. Those for a helper don't lie in the purchase
+ * @param {(purchase: object) => Promise<void>} [o.beforeOrder] - what has to be done before anything of it leaves this computer. When it throws, nothing does
  * @param {(o: object) => Promise<object>} o.payMore - pays an extension or a rework. With `isOnlyAsked` it says whether that could be paid
  * @param {(purchase: object) => Promise<object|null>} o.paymentOnFile - what this computer noted of its payment (hire-payment.js)
  * @param {(purchase: object) => {what: string, txid: string, amount: number, at: number}[]} o.paidOnTop - what it noted of payments for more time and reworks
@@ -55,7 +56,7 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {{back: (purchase: object) => void, byHand: (purchase: object, amount: string, at: number) => object}} o.takeMore - the day's sum of the rule that a further payment is counted in
  * @param {(purchase: object) => boolean} o.isStuck - its step hasn't got on for a while
  */
-function createWork({ tools, move, textOf = (p) => p.text, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
+function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async () => {}, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: p.kind === 'agent' && p.offer.sealed } });
@@ -143,7 +144,10 @@ function createWork({ tools, move, textOf = (p) => p.text, payMore, paymentOnFil
 
   async function buy(p) {
     if (!p.jobId) {
-      if (!p.begun) p = move(p.id, { begun: true }); // from here the order may exist
+      if (!p.begun) {
+        await beforeOrder(p);
+        p = move(p.id, { begun: true }); // from here the order may exist
+      }
       return bought(p, await order(p, true));
     }
     const at = await standing(p);

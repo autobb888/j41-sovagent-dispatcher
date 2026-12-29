@@ -108,7 +108,7 @@ function readRequest(body, { isPrice = false } = {}) {
  * @param {() => (() => void)|null} [o.enter] - counts a payment, so that a stop waits for it
  * @param {(agentId: string) => boolean} [o.hasNews] - does Junction41 tell this sovagent of changes by itself now?
  * @param {() => string} [o.reviews] - `[door] reviews` of config.toml: see reviews.js
- * @param {{look: Function, textOf: Function}} [o.helpers] - for the purchases with `forHire`: may this one be bought now, and its words (helpers/host.js)
+ * @param {{look: Function, textOf: Function, tellBuyer: Function}} [o.helpers] - for the purchases with `forHire`: may this one be bought now, its words, and that the buyer of that hire knows of it (helpers/host.js)
  */
 function createDoor({
   dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, paidOnTop, enter, hasNews, reviews: setting, helpers = null, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
@@ -200,7 +200,7 @@ function createDoor({
 
   /** A step of it hasn't got on for a while. */
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
-  const work = createWork({ tools, move, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
+  const work = createWork({ tools, move, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), beforeOrder: async (p) => { if (p.forHire) await helpers.tellBuyer(p); }, payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
   const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
   const kinds = { agent: work, ...(data ? { data, skill: data } : {}) };
 

@@ -40,6 +40,7 @@ function minutesOf(value) {
   const offer = offerIn(value);
   return offer ? offerMinutes(offer) : sessionMinutesFromTurnaround(JSON.parse(value ?? '{}').turnaround);
 }
+const plain = (amount) => amount.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 const wordsOf = (text) => [...new Set(String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])];
 
 /**
@@ -110,11 +111,37 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     return limits;
   }
 
-  /** The words of a purchase: they lie in the hire that it is for, encrypted like all of it. */
-  function textOf(p) {
-    const note = notesOf(hiresOf(p.forHire.sovagent)?.sealed.open(p.forHire.ref) ?? { kept: () => ({}) }).find((n) => n.purchase === p.id);
+  /** The hire that a purchase is for, and what is noted of it there. */
+  function placeOf(p) {
+    const hire = hiresOf(p.forHire.sovagent)?.sealed.open(p.forHire.ref);
+    const note = hire && notesOf(hire).find((n) => n.purchase === p.id);
     if (!note) throw Object.assign(new Error('The hire that this was bought for isn\'t here any more'), { code: 'HIRE_GONE' });
-    return note.text;
+    return { hire, note };
+  }
+  /** The words of a purchase: they lie in the hire that it is for, encrypted like all of it. */
+  const textOf = (p) => placeOf(p).note.text;
+
+  const whoIs = (note, p) => `${untrusted(p.offer?.listingName ?? note.listing, 80)}, by ${untrusted(p.offer?.sellerName ?? note.seller, 80)}`;
+  /**
+   * For the door, right before the first order: the buyer reads in the chat who gets a part of their task, and what it costs. Throws while Junction41
+   * doesn't have that message, and then nothing is ordered. Said again it is the same message; at another price it is one more.
+   */
+  async function tellBuyer(p) {
+    const { hire, note } = placeOf(p);
+    const text = `I'm giving a part of this to a helper: ${whoIs(note, p)}, for ${plain(p.offer.total)} ${p.offer.currency}. I pay that, you don't.`;
+    const n = await hire.change((kept) => {
+      const said = (kept.helpers[note.no - 1].said ??= []);
+      if (!said.includes(text)) said.push(text);
+      return said.indexOf(text) + 1;
+    });
+    const is = await hire.say({ id: `helper-${note.no}-said${n}`, kind: 'chat', text });
+    if (!is.sent) throw notNow(is.why ?? is.code);
+  }
+  /** They were told, and then nothing was ordered: they read that too. */
+  async function takeBackWord(hire, note, p) {
+    if (!note.said || note.isUnsaid || p.jobId || calls.isOpen(p)) return;
+    await hire.say({ id: `helper-${note.no}-none`, kind: 'chat', text: `${whoIs(note, p)}, wasn't hired after all, and got nothing from me.` });
+    await hire.change((kept) => { kept.helpers[note.no - 1].isUnsaid = true; });
   }
 
   /** Is there anything that its worker could ask for? Whether somebody may be hired now is looked at when it asks. */
@@ -240,19 +267,11 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   const storedAs = (p, f) => crypto.createHash('sha256').update(`${p.id} ${p.delivery?.round ?? 0} ${f.no} ${f.sha256}`).digest('hex').slice(0, 32);
   const isToTell = (p) => p.begun && !['placed', 'paying'].includes(p.state);
 
-  /** The buyer reads in the chat that somebody else got a part of their task, once the order for it is out. Said again it is the same message. */
-  async function sayToBuyer(hire, note, p) {
-    if (note.isSaid || !p.jobId) return;
-    const [name, seller] = [untrusted(p.offer.listingName ?? note.listing, 80), untrusted(p.offer.sellerName ?? note.seller, 80)];
-    await hire.say({ id: `helper-${note.no}`, kind: 'chat', text: `I gave a part of this to a helper: ${name}, by ${seller}. I pay them.` });
-    await hire.change((kept) => { kept.helpers[note.no - 1].isSaid = true; });
-  }
-
   /** What is new of one helper, handed to `put(key, step)`, and noted once that has it. The same thing has the same key each time. */
   async function newsOf(hire, note, put) {
     let p = calls.get(note.purchase);
     if (!p) return;
-    await sayToBuyer(hire, note, p);
+    await takeBackWord(hire, note, p);
     for (const ask of p.asks.filter((a) => !a.code && a.what !== 'rework')) p = await calls.decline(p, ask.id); // the owner's sums are for what was agreed to
     if (isToTell(p) && p.jobId && (p.lastNo ?? 0) > (note.heard ?? 0)) {
       let last = note.heard ?? 0;
@@ -300,7 +319,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
 
   return {
     // for the door
-    look, textOf,
+    look, textOf, tellBuyer,
     isHelpers: (harnessId) => sovagentOf(harnessId) !== null,
     /** Who pays for this program of the door, or null: nobody was chosen, or the sovagent isn't here. */
     payerOf: (harnessId) => partsFor(sovagentOf(harnessId))?.wallet.id ?? null,

@@ -44,7 +44,7 @@ function world(t) {
   x.door = createDoor({
     dir, buylists, ruleSpend: x.spend, registry: null, buyerAgentOf: () => 'wallet', harnessRevoked: () => x.revoked, audit: (e) => x.audit.push(e), emit: (type, { state, reason }) => x.told.push([type, reason ?? state]), tools,
     payMore: null, paymentOnFile: async () => null, makeData: ({ move }) => { x.move = move; return null; }, enter: () => (x.pays ? () => {} : null), now: () => x.time,
-    helpers: { look: async (q) => { x.looked = q; x.onLook?.(); if (x.limits instanceof Error) throw x.limits; return x.limits; }, textOf: () => 'Translate this letter.' },
+    helpers: { tellBuyer: async () => { x.onTell?.(); }, look: async (q) => { x.looked = q; x.onLook?.(); if (x.limits instanceof Error) throw x.limits; return x.limits; }, textOf: () => 'Translate this letter.' },
   });
   t.after(() => { x.door.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
   x.wish = (key, more = {}) => ({ idempotencyKey: key, kind: 'agent', seller: HELPER, listingId: 'svc-h', text: 'Translate this letter.', maxTotal: '3', ...more });

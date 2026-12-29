@@ -9,6 +9,7 @@
 - **`offer set` takes `--helpers-per-hire` and `--helpers-per-day`:** the most that all helpers of one hire cost together, and the most in one day over all hires of that listing, with Junction41's fee in both. There is no sum of ours, and
   without both sums it hires nobody. A listing that costs nothing hires nobody either.
 - **You pay the helpers, the buyer doesn't,** and you aren't asked for each one. They can cost more than a hire brings in.
+- **The buyer reads in the chat who gets a part of their task and what it costs,** before anything of it goes there. Where they can't be told, nobody is hired.
 - **Every helper is hired sealed.** One with a warning, one that belongs to somebody who takes part in the hire, and one that lets Junction41's SovGuard read along is never hired. `buylist add helpers:<sovagent> --deny` forbids others.
 - `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.
 

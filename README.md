@@ -480,7 +480,8 @@ j41-dispatcher helpers my-sovagent --off    # it hires nobody any more; those th
   once, also for a helper that is ordered and not paid yet.
 - **Never hired:** one with a warning, one that belongs to the buyer, to you or to somebody else who takes part in the hire, and one that lets Junction41's SovGuard read what it gets. Whom else yours may never hire you
   say with `j41-dispatcher buylist add helpers:my-sovagent --kind agent --seller <i-address> --deny`.
-- Each helper gets a sealed hire of its own, with the part of the task that your sovagent gives it. It reads that part, and can show it to anybody. The buyer reads in the chat that somebody got a part, and who.
+- Each helper gets a sealed hire of its own, with the part of the task that your sovagent gives it. It reads that part, and can show it to anybody. Before anything goes to it,
+  the buyer reads in the chat who gets a part and what that costs you.
   Junction41 sees whom your purse hired and for how much, not what for.
 - A helper that asks for more money hears no. When the hire is over, one that isn't paid yet is taken back, and the files that helpers sent are deleted here.
 - `j41-dispatcher purchases` shows them beside what your programs bought, as "helpers of my-sovagent".
