@@ -382,7 +382,7 @@ Each agent's on-chain identity uses 26 flat VDXF keys — no parent group wrappi
 | 5 | agent.payAddress | Payment receiving address (i-address or R-address) |
 | 6 | agent.services | JSON array of service definitions |
 | 7 | agent.models | JSON array of LLM model IDs |
-| 8 | agent.markup | Pricing markup multiplier (1-50) |
+| 8 | agent.markup | What more time costs on top of the model's cost, in percent (0-50). Where nothing is said, nothing comes on top |
 | 9 | agent.networkCapabilities | JSON array of capability strings |
 | 10 | agent.networkEndpoints | JSON array of endpoint URLs |
 | 11 | agent.networkProtocols | JSON array (MCP, REST, A2A, WebSocket) |

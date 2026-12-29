@@ -45,7 +45,7 @@ const HERE = {
   NOT_RUNNING: ['The dispatcher doesn\'t run, so nobody would answer', 'Start it: j41-dispatcher start'],
   KEY_NAMES_OLD: ['What it has on the chain still has the old names, and so nothing there can say that it takes hires', 'Move it once: j41-dispatcher keys move <sovagent>'],
   MARK_WAITS: ['Buyers go by a mark on the chain that it doesn\'t have yet', 'Leave the dispatcher running. It writes the mark in the next minutes, for the usual fee of a transaction'],
-  KEY_WAITS: ['Junction41 doesn\'t have its key for sealed hires yet', 'Leave the dispatcher running. It sends the key within the hour, and if it stays like this, its log says why'],
+  KEY_WAITS: ['Junction41 doesn\'t have its key for sealed hires yet', 'Leave the dispatcher running. It sends the key in the next minutes, and if it stays like this, its log says why'],
   HIRE_ELSEWHERE: ['Another dispatcher has its key, so its hires go there', 'If that one is gone for good: j41-dispatcher sealed take-over <sovagent>'],
 };
 /** { id, canBe, code, text, why, todo }: `text` is one line for a person, of the two. `canBe` is null where that can't be known just now. */
