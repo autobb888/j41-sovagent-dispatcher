@@ -1,7 +1,8 @@
 'use strict';
 /**
  * A refund counts once it is in a block. Until then its marker keeps the signed transaction, whether that is out or may be, and each round sends the same one
- * again. No round ever signs a second one, and nobody hears before that the buyer has the money.
+ * again. No round ever signs a second one, and nobody hears before that the buyer has the money. That block can still be replaced: what was signed is kept,
+ * with the money that it needs, until it is ten blocks deep.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -43,6 +44,7 @@ const IN_A_BLOCK = { confirmations: 1, orphaned: false };
  * `r.is`: what Junction41 says of the transaction, null while it doesn't know it. `r.told`: what the buyer was told.
  */
 function refund(t, jobId, send, again = [], client = {}) {
+  fs.rmSync(path.join(DIR, 'refund-locks'), { recursive: true, force: true });
   cli._resetDispatcherRateLimit(false);
   cli.updatePendingRefunds((m) => {
     for (const id of Object.keys(m)) delete m[id];
@@ -166,7 +168,7 @@ test('without its signed transaction, as an older version left it, nobody says t
   assert.deepEqual([r.isOwed(), r.listed().state, r.listed().isYours], [true, 'blocked', true], r.said);
   r.is = IN_A_BLOCK;
   await r.round();
-  assert.deepEqual([r.isOwed(), r.isRefunded(), r.marker()], [false, true, null], r.said);
+  assert.deepEqual([r.isOwed(), r.isRefunded(), r.marker(), fs.existsSync(KEPT('job-before'))], [false, true, null, false], r.said);
 });
 
 test('no node is named, as mainnet allows: Junction41\'s word makes an end of it, and silence doesn\'t', async (t) => {
@@ -249,6 +251,156 @@ test('all at once: what was sent isn\'t counted as waiting for a place in the ho
   await cli.refundsApproveAll(r.state, { yes: true });
   assert.match(r.said, /approve-all: 1 sent, 0 approved but NOT yet sent/);
   assert.doesNotMatch(r.said, /rate limit/);
+});
+
+const KEPT = (jobId) => path.join(DIR, 'refund-locks', `${jobId}.kept.json`);
+const deep = (confirmations) => ({ confirmations, orphaned: false });
+const sorted = (coins) => [...coins].sort();
+
+test('its first block is replaced after it counted: its money was kept, the same one goes out again, and it is let go ten blocks deep', async (t) => {
+  const r = refund(t, 'job-lost', async () => TXID, [async () => { throw refusedForGood(); }, async () => ({ txid: TXID })]);
+  const COINS = sorted(coinsOf(RAW));
+  r.is = IN_A_BLOCK;
+  await r.round();
+  assert.deepEqual([r.isRefunded(), r.isOwed(), r.marker(), r.told.length, r.listed()], [true, false, null, 1, undefined], 'it counts, and nothing is to be said of it');
+  assert.deepEqual(sorted(keptCoins()), COINS, 'another write on the VerusID leaves them alone');
+  const { getTxStatus } = r.state._testAgentSession.client;
+  r.state._testAgentSession.client.getTxStatus = async () => { throw new Error('ECONNREFUSED'); };
+  await r.round();
+  r.state._testAgentSession.client.getTxStatus = async () => ({ txid: 'ab'.repeat(32), confirmations: 0, orphaned: true });
+  await r.round();
+  assert.deepEqual([r.sentAgain, r.listed(), r.said], [[], undefined, ''], 'nobody said that it is gone');
+  r.state._testAgentSession.client.getTxStatus = getTxStatus;
+
+  for (const [times, is] of [[1, null], [2, REPLACED], [3, WAITS]]) { // the block is gone, and with it the transaction
+    r.is = is;
+    await r.round();
+    assert.deepEqual([r.signed, r.sentAgain, sorted(keptCoins())], [1, Array(times).fill(RAW), COINS], r.said);
+    assert.deepEqual([r.isRefunded(), r.isOwed(), r.marker(), r.told.length], [true, false, null, 1], 'it still counts');
+    assert.match(r.said, new RegExp(`job-lost: It was refunded as ${TXID}, and no block has that one now`));
+    if (times === 1) assert.match(r.said, /was sent again, and it didn't work: missing inputs/);
+  }
+  const { state, isYours, do: command, text, txid, amount, agentId } = r.listed();
+  assert.deepEqual([state, isYours, command, txid, amount, agentId], ['on_its_way', false, null, TXID, '1', 'agent-1']);
+  assert.match(text, /The same transaction is sent again by itself until a block has it/);
+  r.said = '';
+  cli.refundsList(r.state);
+  assert.match(r.said, /1 refund\(s\) whose block the chain replaced[^]*job-lost {2}1 VRSC → iBuyerTest\n.*no block has that one now/);
+  await assert.rejects(() => cli.refundsReport(r.state, 'job-lost', 'ab'.repeat(32)), new RegExp(`sent ${TXID} for job-lost, and it may still confirm`));
+  assert.deepEqual(await cli.refundsReport(r.state, 'job-lost', TXID), { recorded: false, queued: true });
+
+  for (const depth of [1, 9]) {
+    r.is = deep(depth);
+    await r.round();
+    assert.deepEqual([r.sentAgain.length, r.listed(), sorted(keptCoins()), fs.existsSync(KEPT('job-lost'))], [3, undefined, COINS, true], `${depth} deep`);
+  }
+  r.is = deep(10);
+  await r.round();
+  assert.deepEqual([r.signed, r.sentAgain.length, [...keptCoins()], fs.existsSync(KEPT('job-lost')), r.told.length], [1, 3, [], false, 1]);
+});
+
+test('with a Verus node of our own, that one says how deep it is', async (t) => {
+  const r = refund(t, 'job-deep', async () => TXID, [async () => ({ txid: TXID })]);
+  let say = { txid: TXID, blockhash: 'aa', confirmations: 1 };
+  r.state.agents[0].key = { ownNode: { call: async () => { if (say instanceof Error) throw say; return say; } } };
+  await r.round();
+  assert.deepEqual([r.isRefunded(), fs.existsSync(KEPT('job-deep'))], [true, true]);
+  r.is = deep(50); // Junction41 may be on another branch
+  for (const [times, its] of [[0, new Error('ECONNREFUSED')], [0, Object.assign(new Error('it starts'), { code: 'NODE_SAID_NO', rpcCode: -28 })], [1, { txid: TXID, blockhash: 'aa', confirmations: 0 }], [2, { txid: TXID }],
+    [3, Object.assign(new Error('no such transaction'), { code: 'NODE_SAID_NO', rpcCode: -5 })], [3, { txid: TXID, blockhash: 'bb', confirmations: 9 }]]) {
+    say = its;
+    await r.round();
+    assert.deepEqual([r.sentAgain.length, fs.existsSync(KEPT('job-deep')), r.isRefunded()], [times, true, true], JSON.stringify(its));
+  }
+  say = { txid: TXID, blockhash: 'bb', confirmations: 10 };
+  await r.round();
+  assert.equal(fs.existsSync(KEPT('job-deep')), false);
+});
+
+test('its block was replaced, and no other one can have it any more: that is said, its money is free, and the seller notes what they paid instead', async (t) => {
+  let height = LAST + 9;
+  const r = refund(t, 'job-never', async () => TXID, [async () => { throw refusedForGood(); }], { getChainInfo: async () => ({ blockHeight: height }) });
+  const { getTransaction } = r.state.chainSource;
+  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, isUnspent: async () => true, getTransaction: async (txid) => (txid === TXID ? null : getTransaction(txid)) };
+  r.is = IN_A_BLOCK;
+  await r.round();
+  r.is = null;
+  await r.round();
+  assert.deepEqual([r.sentAgain.length, r.listed().state], [1, 'on_its_way'], 'a block too early');
+  height = LAST + 10;
+  for (let round = 0; round < 2; round++) {
+    await r.round();
+    assert.deepEqual([r.signed, r.sentAgain.length, r.isRefunded(), r.isOwed(), [...keptCoins()]], [1, 1, true, false, []], r.said);
+    assert.match(r.said, /no other one can have it any more, so the buyer has nothing of it[^]*j41-dispatcher refunds report job-never <txid>/);
+  }
+  assert.deepEqual([r.listed().state, r.listed().isYours, r.listed().do], ['lost', true, 'j41-dispatcher refunds report job-never <txid>']);
+  r.said = '';
+  cli.refundsList(r.state);
+  assert.match(r.said, /1 refund\(s\) that the chain lost[^]*refunds report job-never <txid>/);
+  await assert.rejects(() => cli.refundsReport(r.state, 'job-never', TXID), /can't get into a block any more/);
+  const theirs = 'ab'.repeat(32);
+  assert.deepEqual(await cli.refundsReport(r.state, 'job-never', theirs), { recorded: true });
+  assert.deepEqual([r.listed(), fs.existsSync(KEPT('job-never')), r.signed, r.isRefunded()], [undefined, false, 1, true]);
+  await r.round();
+  assert.deepEqual([r.signed, r.sentAgain.length], [1, 1], 'and nothing is sent');
+});
+
+test('both were wrong about its end: a block has it after all, and nothing is said of it any more', async (t) => {
+  const r = refund(t, 'job-back', async () => TXID, []);
+  r.is = IN_A_BLOCK;
+  await r.round();
+  fs.writeFileSync(KEPT('job-back'), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT('job-back'), 'utf8')), goneAt: 1, isOver: true, spentAt: 5 }));
+  assert.equal(r.listed().state, 'lost');
+  await r.round();
+  assert.match(r.said, new RegExp(`job-back: a block has ${TXID} again`));
+  assert.equal(r.listed(), undefined);
+  assert.deepEqual(sorted(keptCoins()), sorted(coinsOf(RAW)));
+});
+
+test('something from outside spent its money after the block was gone: ten blocks later that is its end', async (t) => {
+  let height = LAST - 40;
+  const r = refund(t, 'job-taken', async () => TXID, [async () => { throw refusedForGood(); }], { getChainInfo: async () => ({ blockHeight: height }) });
+  const { getTransaction } = r.state.chainSource;
+  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, isUnspent: async () => false, getTransaction: async (txid) => (txid === TXID ? null : { ...await getTransaction(txid), confirmations: 100 }) };
+  r.is = IN_A_BLOCK;
+  await r.round();
+  r.is = null;
+  for (const [h, state] of [[LAST - 40, 'on_its_way'], [LAST - 31, 'on_its_way'], [LAST - 30, 'lost']]) {
+    height = h;
+    await r.round();
+    assert.equal(r.listed().state, state, `block ${h - LAST}`);
+  }
+});
+
+test('what was signed can\'t be kept for the time after its block: then it isn\'t noted yet, and the next round does it', async (t) => {
+  const r = refund(t, 'job-full', async () => TXID, [async () => assert.fail('sent again')]);
+  const { renameSync } = fs;
+  let isFull = true;
+  t.mock.method(fs, 'renameSync', (from, to) => { if (isFull && String(to).endsWith('.kept.json')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); return renameSync(from, to); });
+  r.is = IN_A_BLOCK;
+  await r.round();
+  assert.deepEqual([r.marker()?.rawhex, r.told], [RAW, []], r.said);
+  assert.match(r.said, /was SENT, but job-full\.kept\.json could not be written/);
+  isFull = false;
+  await r.round();
+  assert.deepEqual([r.marker(), r.isRefunded(), fs.existsSync(KEPT('job-full')), r.told.length, r.signed], [null, true, true, 1, 1], r.said);
+  isFull = true; // and full again as its block goes: it is sent all the same
+  r.is = null;
+  r.state._testAgentSession.client.broadcast = async (hex) => { r.sentAgain.push(hex); return { txid: TXID }; };
+  await r.round();
+  assert.deepEqual(r.sentAgain, [RAW]);
+});
+
+test('one that the seller reports by hand is kept as well, and only what this program signed for it', async (t) => {
+  const r = refund(t, 'job-hand', async () => { throw alone(); }, []);
+  await r.round();
+  r.is = IN_A_BLOCK;
+  assert.equal((await cli.refundsReport(r.state, 'job-hand', TXID)).recorded, true);
+  assert.deepEqual([r.marker(), sorted(keptCoins())], [null, sorted(coinsOf(RAW))]);
+  const other = refund(t, 'job-other-tx', async () => { throw alone(); }, []);
+  await other.round();
+  assert.equal((await cli.refundsReport(other.state, 'job-other-tx', 'ab'.repeat(32))).recorded, true);
+  assert.deepEqual([other.marker(), fs.existsSync(KEPT('job-other-tx'))], [null, false]);
 });
 
 test('too little money, and some is held for another refund: that is said beside what to do', async (t) => {

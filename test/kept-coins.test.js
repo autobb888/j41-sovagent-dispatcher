@@ -51,6 +51,7 @@ const put = (name, what, ageMs = 0) => {
   if (ageMs) fs.utimesSync(file, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));
 };
 const MARKER = 'refund-locks/job-1.inflight.json';
+const KEPT = 'refund-locks/job-1.kept.json';
 const note = (rawhex, more = {}) => ({ v: 1, state: 'sending', txid: 'c3'.repeat(32), at: Date.now(), rawhex, expiryHeight: LAST, ...more });
 
 /** A session of a sovagent with these coins. `height`: Junction41's, or null where it doesn't say. */
@@ -84,6 +85,7 @@ test('what a signed refund or payment spends isn\'t in the list that anything el
     const [big, small] = [await signed(BIG), await signed(SMALL)];
     for (const [what, name, kept] of [
       ['a refund', MARKER, { jobId: 'job-1', at: 1, rawhex: big, expiryHeight: LAST }],
+      ['a refund that counts already, until it is deep enough', KEPT, { jobId: 'job-1', at: 1, rawhex: big, expiryHeight: LAST, countedAt: 2 }],
       ['a hire', 'payments/job-1.json', note(big)],
       ['more time', 'payments/extensions-job-1/ext-1.json', note(big)],
       ['a rework', 'payments/rework-job-1/ext-1.json', note(big)],
@@ -170,9 +172,46 @@ test('full: the node picks for a write by itself, and never the coin of a refund
     p.node.locked.clear();
   }
   await p.write();
-  fs.rmSync(path.join(DIR, MARKER));
+  fs.renameSync(path.join(DIR, MARKER), path.join(DIR, KEPT)); // it counts, and its block can still be replaced
+  assert.ok(!spends(await p.write()).includes(at(BIG)));
+  fs.rmSync(path.join(DIR, KEPT));
   assert.ok(spends(await p.write()).includes(at(BIG)), 'the refund is through or over: its coin is free, and the node hears that too');
   assert.deepEqual([...p.node.locked], []);
+});
+
+test('a refund that counts loses its block, and the nodes lose the transaction: a write on the VerusID leaves its coin alone, and the same one goes out again', async (t) => {
+  const cli = require('../src/cli.js');
+  const { fits } = require('./helpers/refund-fits');
+  for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, () => {});
+  for (const full of [true, false]) {
+    const p = await writer(t, { full });
+    fs.writeFileSync(path.join(HOME, '.j41', 'financial-allowlist.json'), JSON.stringify({ permanent: [{ address: SOMEBODY, added: '2026-01-01T00:00:00.000Z' }], operator: [], active_jobs: [] }));
+    const rawhex = await signed(BIG);
+    const txid = Transaction.fromHex(rawhex, networks.verustest).getId();
+    let deep = 1; // null: no node knows it
+    const w = { signed: 0, sentAgain: [], told: 0 };
+    const none = (code, more) => { throw Object.assign(new Error('unknown'), { code, ...more }); };
+    const state = fits({
+      agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iAgentSelf', address: 'RAgentSelf', ...(full && { key: { ownNode: { call: async () => (deep === null ? none('NODE_SAID_NO', { rpcCode: -5 }) : { txid, blockhash: 'aa', confirmations: deep }) } } }) }], agentSessions: new Map(),
+      _testAgentSession: {
+        sendCurrency: async (_to, _amount, { onBuilt }) => { w.signed += 1; await onBuilt(txid, { rawhex, expiryHeight: LAST }); return txid; },
+        client: { sendChatMessage: async () => { w.told += 1; }, getTxStatus: async () => (deep === null ? none('TX_NOT_FOUND', { statusCode: 404 }) : { txid, confirmations: deep, orphaned: false }), broadcast: async (hex) => { w.sentAgain.push(hex); return { txid }; } },
+      },
+    }, { addresses: [SOMEBODY] });
+    cli._resetDispatcherRateLimit(false);
+    cli.updatePendingRefunds((m) => { m['job-1'] = { status: 'approved', agentInfoId: 'agent-1', buyerAddress: SOMEBODY, orphan: { currency: 'VRSCTEST', jobAmount: 1 }, refundAmount: 0.5, refundPercent: 50 }; });
+    await cli.drainPendingRefunds(state);
+    assert.deepEqual([w.signed, cli.loadRefundedJobs().has('job-1'), cli.readRefundInflight('job-1')], [1, true, null], 'it counts');
+    deep = null;
+    const its = spends(await p.write());
+    assert.ok(its.includes(at(SMALL)) && !its.includes(at(BIG)), 'the write in between');
+    await cli.drainPendingRefunds(state);
+    assert.deepEqual([w.signed, w.sentAgain, w.told], [1, [rawhex], 1]);
+    assert.ok(!spends(await p.write()).includes(at(BIG)));
+    deep = DEAD_AFTER_BLOCKS;
+    await cli.drainPendingRefunds(state);
+    assert.deepEqual([w.signed, w.sentAgain.length, fs.existsSync(path.join(DIR, KEPT))], [1, 1, false]);
+  }
 });
 
 test('full: a write that takes a kept coin all the same isn\'t given out', async (t) => {

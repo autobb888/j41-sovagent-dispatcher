@@ -45,7 +45,7 @@ function notesOf({ dir, sovagents, network }) {
     for (const p of passed.filter((x) => x.rawhex)) found.push({ what: 'payment', id, name: p.txid, txid: p.txid, lastBlock: lastBlockOf(p.rawhex, network), at: p.at });
   }
   for (const { key, agentId } of refunds.collect({ dir }).items.filter((r) => r.state === 'blocked' || r.state === 'on_its_way')) {
-    const marker = refunds.readMarker(dir, key) ?? {};
+    const marker = refunds.readMarker(dir, key) ?? refunds.keptRefunds(dir).find((is) => is.jobId === key) ?? {};
     found.push({ what: 'refund', id: agentId, name: key, txid: marker.txid ?? null, lastBlock: null, at: marker.unreadable ? null : marker.sentAt ?? marker.at });
   }
   const hosted = path.join(dir, 'hosted-refunds.json');

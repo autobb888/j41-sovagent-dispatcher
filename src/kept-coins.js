@@ -24,11 +24,11 @@ const isRecent = (file) => { try { return Date.now() - fs.statSync(file).mtimeMs
 
 /** The signed transactions of this dispatcher that nobody has called over. */
 function signedHere(dir) {
-  const markers = path.join(dir, 'refund-locks');
+  const refunds = path.join(dir, 'refund-locks'); // those that wait for a block, and those that count already and could still lose theirs (lists/refunds.js)
   const payments = path.join(dir, 'payments');
   const folders = [payments, ...namesIn(payments).filter((name) => OF_ONE_JOB.test(name)).map((name) => path.join(payments, name))];
   return [
-    ...namesIn(markers).filter((name) => name.endsWith('.inflight.json')).map((name) => docOf(path.join(markers, name))).filter((m) => !m?.isOver),
+    ...namesIn(refunds).filter((name) => /\.(?:inflight|kept)\.json$/.test(name)).map((name) => docOf(path.join(refunds, name))).filter((m) => !m?.isOver),
     ...folders.flatMap((folder) => namesIn(folder).filter((name) => name.endsWith('.json')).map((name) => path.join(folder, name)).filter(isRecent).map(docOf)),
     ...Object.values(docOf(path.join(dir, 'hosted-refunds.json')) ?? {}),
   ].map((doc) => doc?.rawhex).filter(Boolean);

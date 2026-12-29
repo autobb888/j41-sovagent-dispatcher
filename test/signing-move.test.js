@@ -147,6 +147,7 @@ const OPEN = {
   'a stamp of the wallet that can\'t be read': [(s) => put(s, 'agents/writer/wallet-pending.json', '{'), /A payment of writer is on its way \(wallet-pending\.json\)/],
   'a refund': [(s) => put(s, 'refund-locks/job-2.inflight.json', { jobId: 'job-2', at: minutesAgo(5), amount: 1 }), /A refund is being sent, or may have been \(job-2\)\. It has to be through first: j41-dispatcher refunds list/],
   'a refund that waits for a block': [(s) => { put(s, 'pending-refunds.json', { 'job-7': { status: 'approved', agentInfoId: 'writer', refundAmount: 1 } }); put(s, 'refund-locks/job-7.inflight.json', { jobId: 'job-7', at: minutesAgo(5), amount: 1, txid: TXID, rawhex: 'aa', sentAt: minutesAgo(4) }); }, /A refund of writer is being sent, or may have been \(job-7\)/],
+  'a refund whose block was replaced': [(s) => put(s, 'refund-locks/job-8.kept.json', { jobId: 'job-8', agentInfoId: 'writer', at: minutesAgo(50), amount: 1, txid: TXID, rawhex: 'aa', sentAt: minutesAgo(40), goneAt: minutesAgo(1) }), /A refund of writer is being sent, or may have been \(job-8\)/],
   'a refund whose note can\'t be read': [(s) => put(s, 'refund-locks/job-2.inflight.json', '{'), /A refund is being sent, or may have been \(job-2\)/],
   'a refund for a hosted sovagent': [(s) => put(s, 'hosted-refunds.json', { 'dispute:job-3:1': { jobId: 'job-3', txid: TXID, rawhex: 'zz', at: new Date(minutesAgo(5)).toISOString() } }), /A refund is being sent, or may have been \(job-3\)/],
   'what a host passes on': [(s) => put(s, 'agents/writer/guest.json', { step: 'live', passedOn: [{ txid: TXID, rawhex: 'zz', at: new Date(minutesAgo(5)).toISOString() }] }), /A payment of writer is on its way \((?:ab){32}\)/],
@@ -172,6 +173,8 @@ test('what is through, or can\'t get into a block any more, holds up nothing', a
   put(s, 'payments/job-3.json', { v: 1, txid: null, state: 'building', at: minutesAgo(1) });
   put(s, 'payments/job-4.json', note({ jobId: 'job-4', txid: 'cd'.repeat(32) })); // the node has it in a block
   put(s, 'agents/writer/wallet-pending.json', { txid: 'cd'.repeat(32), at: minutesAgo(5) });
+  put(s, 'refund-locks/job-9.kept.json', { jobId: 'job-9', agentInfoId: 'writer', at: minutesAgo(130), txid: TXID, rawhex: 'aa', sentAt: minutesAgo(121), goneAt: minutesAgo(90) }); // too long ago for any block
+  put(s, 'refund-locks/job-6.kept.json', { jobId: 'job-6', agentInfoId: 'writer', at: minutesAgo(5), txid: TXID, rawhex: 'aa', sentAt: minutesAgo(4), countedAt: minutesAgo(1) }); // a block has it
   put(s, 'refund-locks/job-5.inflight.json', { jobId: 'job-5', at: minutesAgo(121) }); // nobody knows how it ended, and nothing of it can come any more
   s.wallet.answers.getrawtransaction = ([txid]) => (txid === 'cd'.repeat(32) ? { txid, confirmations: 1 } : undefined);
   assert.equal(await signFull(s.d), 0, s.text());
