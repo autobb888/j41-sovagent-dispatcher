@@ -183,7 +183,7 @@ wait_for(p, 'duration|Session', 10)
 type_text(p, '3600')
 check('Duration', True)
 
-wait_for(p, 'Token limit', 10)
+wait_for(p, 'How many tokens', 10)
 type_text(p, '100000')
 check('Token limit', True)
 
@@ -214,7 +214,7 @@ for i in range(20):
 p.send(ENTER); time.sleep(0.5)
 check('Service category', True)
 
-wait_for(p, 'Turnaround', 10)
+wait_for(p, 'How long a hire lasts', 10)
 type_text(p, 'instant')
 check('Turnaround', True)
 
