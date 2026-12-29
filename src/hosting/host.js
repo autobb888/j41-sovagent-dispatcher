@@ -28,6 +28,8 @@ const { advertisedIdentity } = require('../listing-kind');
 const { refreshListing, writeIdentityUpdate } = require('../onchain-listing');
 const { isPlainCoin } = require('../plain-coins');
 const { whoseIdentity } = require('../register-identity');
+const { areOn } = require('../sealed-hires/announce');
+const { MARK } = require('../sealed-hires/published');
 const { untrusted } = require('../untrusted');
 const { readOwnersFolder } = require('./files');
 const { guestIn, isLately, keepGuest, readNote, writeNote } = require('./guest');
@@ -224,15 +226,19 @@ async function isAsAgreed(g, view, { door, chain, network }) {
 
 const hex = (text) => Buffer.from(text, 'utf8').toString('hex');
 
-/** The first update of its VerusID: the profile, and the one listing that both signed, byte for byte. Null once that stands there. */
+/**
+ * The first update of its VerusID: the profile, and the one listing that both signed, byte for byte. Null once that stands there. The mark that it takes sealed
+ * hires (sealed-hires/mark.js) goes along: without it nobody can hire it, and in a write of its own it costs a second fee and some blocks more.
+ */
 function planFirst(data, { profile, listing, tip, network }) {
   const key = (name) => keyAddress(name, network);
   if ((valuesOf(data.identity, 'listing.offer', network) ?? []).includes(listing) || data.content?.values?.some((v) => v.key === 'listing.offer' && v.value === listing)) return { ok: true, vdxfAdditions: null };
   const said = buildAgentContentMultimap(profile, [], undefined, { network, form: 'new' });
   for (const name of ['agent.services', 'listing.kind', 'listing.status', 'listing.host']) delete said[key(name)];
+  const mark = areOn({ isMainnet: network === 'verus' }) ? { [key('listing.sealkeys')]: [makeSubDD(key('listing.sealkeys'), MARK)] } : {};
   return {
     ok: true,
-    vdxfAdditions: { ...said, [key('listing.since')]: [hex(String(tip + 1))], [key('listing.kind')]: [hex('agent')], [key('listing.offer')]: [listing], [key('listing.status')]: [makeSubDD(key('listing.status'), 'active')] },
+    vdxfAdditions: { ...said, ...mark, [key('listing.since')]: [hex(String(tip + 1))], [key('listing.kind')]: [hex('agent')], [key('listing.offer')]: [listing], [key('listing.status')]: [makeSubDD(key('listing.status'), 'active')] },
   };
 }
 
@@ -282,7 +288,7 @@ async function endGuest(g, deps) {
   } catch { return { isInactive: false }; }
 }
 
-/** The next steps of one guest, as far as they go now. True when it takes hires from now on. */
+/** The next steps of one guest, as far as they go now. True when its listing is written, so that a running dispatcher takes it in. */
 async function step(g, view, deps) {
   if (['refused', 'ended'].includes(view.state)) {
     endHere(g, { at: view.endedAt ?? undefined, says: view.state === 'refused' ? `${view.ownerName} said no. Offer it again with: j41-dispatcher guest add ${g.id}` : 'the agreement is over, before it took hires.' });
@@ -295,8 +301,8 @@ async function step(g, view, deps) {
   if (!['born', 'published'].includes(g.note.step) && !await register(g, view, deps)) return false;
   if (g.note.step === 'born' && !await isAsAgreed(g, view, deps)) return false;
   if (!await publish(g, deps)) return false;
-  g.note = writeNote(g.dir, { step: 'live', why: null, liveAt: new Date().toISOString() });
-  g.say(`takes hires now. ${view.ownerName} is paid for them.`);
+  g.note = writeNote(g.dir, { step: 'live', why: null, liveAt: new Date().toISOString(), isNew: true });
+  g.say('your dispatcher takes hires for it once its listing is in a block, in a few minutes.'); // and says so then (running.js)
   return true;
 }
 

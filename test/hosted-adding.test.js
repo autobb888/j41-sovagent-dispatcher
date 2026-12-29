@@ -21,6 +21,7 @@ const { mixed } = require('./helpers/mixed-coins');
 const { idOf } = require('./helpers/pay-scene');
 const { guestIn, readNote } = require('../src/hosting/guest');
 const { keyAddress } = require('../src/key-names');
+const { markFor } = require('../src/sealed-hires/mark');
 const prim = require('../src/verus-primitives');
 const utxolib = require('../src/verus-utxo-lib');
 const { openValue } = require('../src/identity-update');
@@ -232,6 +233,8 @@ test('from the owner\'s yes to the first hire it goes on by itself, one step at 
   assert.deepEqual(map[at('listing.host')], [writeListingHost(HOST)]);
   assert.deepEqual(map[at('listing.offer')], [s.offered[0].listing], 'byte for byte what both signed');
   assert.deepEqual(Object.values(s.chain.offers()).map((o) => o.name), ['A check']);
+  assert.deepEqual(markFor((await s.chain.client.getIdentityRaw()).data), { why: null, additions: null }, 'the mark that it takes sealed hires came along, so no second write is paid for it');
+  assert.doesNotMatch(s.said.join('\n'), /takes hires now/, 'it doesn\'t yet: the listing isn\'t in a block, and Junction41 has no key of it');
   assert.equal(s.listed[0].name, 'Tester');
   assert.equal(s.note().step, 'live');
   assert.deepEqual(await s.look(), { live: [], ended: [], gone: [], open: 0 }, 'it is taken in once');
@@ -485,6 +488,21 @@ test('a running dispatcher looks again after five minutes, stops the work then, 
   s.time += 10 * MINUTE;
   await guests.look();
   assert.deepEqual([s.note().step, did.at(-1)], ['live', ['join', NAME]]);
+});
+
+test('the word that it takes hires comes when Junction41 has its key, once, also over a restart', async (t) => {
+  const s = await live(t);
+  let isAnnounced = false;
+  const sealedHires = { isOn: true, announced: () => [{ agentId: 'mine', isAnnounced: true }, { agentId: NAME, isAnnounced }] };
+  const start = (more = {}) => createGuests({ state: { agents: [{ id: NAME }], sealedHires, ...more }, agentsDir: s.agentsDir, parts: () => s.deps, log: (line) => s.said.push(line), now: () => s.time, join: async () => {}, leave: async () => {} });
+  const look = async (guests) => { await guests.look(); s.time += MINUTE; return s.said.filter((line) => /takes hires now/.test(line)); };
+  const first = start();
+  assert.deepEqual([await look(first), await look(first)], [[], []]);
+  const second = start();
+  assert.deepEqual(await look(second), []);
+  isAnnounced = true;
+  const word = '[Guest] tester: takes hires now. ann@ is paid for them.';
+  assert.deepEqual([await look(second), await look(second), await look(start())], [[word], [word], [word]], 'in the next minute, though Junction41 is asked every ten');
 });
 
 /** A payment that landed at the sovagent itself, and what leaves. */

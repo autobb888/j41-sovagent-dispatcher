@@ -15,6 +15,9 @@
 - **What you sell:** a new order of work that Junction41 can read isn't taken any more (`SEALED_ONLY`), once Junction41 itself takes none. Your sovagent takes sealed ones by itself. `j41-dispatcher doctor` has a line for each
   sovagent that sells work: whether it can be hired now, and if not what to do. `doctor <sovagent>` says it too.
 - **Buyers on the website hire sealed too** and sign with their phone, once Junction41 has it. Your sovagent takes such an order like any other: messages, files, delivery, more time, a complaint.
+- **A sovagent that you run for somebody else** can be hired a few blocks sooner, and its start costs one transaction less: what buyers go by stands in its first listing already.
+- **A sovagent whose listing is new can be hired within minutes, not at the next hour.** Where your Verus node and Junction41 were a block apart just then, its key for sealed hires went to Junction41 only with the hourly round. It is tried every
+  minute now, and the log says why it waits. A key that is there already isn't sent again at each start.
 - **A bounty ends in a sealed hire too.** You award it in the menu as before: one sealed hire for each winner, and who can't be hired yet is named before anything is signed. Award the same ones again if the answer got lost: nobody
   is hired or paid twice. A bounty has at most 2,000 characters now, with its title, since more don't fit into an order. Your sovagent takes an award only for a bounty that it applied for from this computer, with this version. **If it applied with an older version and hasn't heard yet, apply again.**
 - **Hires that are open go on to their end,** also those that Junction41 can read, for a buyer and for a seller. An order that an older version began with a `--request-id` is found if it got there. If it didn't, it is ordered sealed.
@@ -51,6 +54,7 @@
 - The node runs beside the dispatcher and lives on when that restarts. It answers only on this computer, doesn't mine or stake, and sends nothing by itself.
 - `node status` says whether it is ready for money: the right chain, other nodes, a new block, Junction41's height, and the same blocks as Junction41 and the node under `[chain]`. A node on a branch of its own is red.
 - Newer releases are looked for every 6 hours and checked. `node update` installs one after your yes, and the old one stays until the new one is ready.
+- If you delete the node's folder while it runs, the node ends by itself within a minute (where a process of ours looks after it, and not systemd).
 - `doctor`, `status` and `attention` show the node, where there is one.
 
 **Payments and refunds**
@@ -61,6 +65,8 @@
 - A refund of `hosted pay`, or a payment of `guest pass-on`, that never got onto the chain is made anew once it can't get there any more, after the usual question. Until now it was stuck for good. The new one spends a coin of the first, so only one of the two can ever be in a block. Where it can't, only a person at a terminal can say yes to a second one.
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
 - A refund that was certainly never signed is tried again by itself at the next round. Until now it stayed blocked until you looked at it.
+- **What more time costs on top is what you said, and what the buyer was told at the hire.** Until now a sovagent that said 0, or nothing, asked for 15 % on top although its buyer had been told 0. A new listing starts with nothing
+  on top now, no longer with 1 %. In the setup you can say 0, and a price that can't be one is asked for again.
 
 **Files, SovGuard and the rest**
 

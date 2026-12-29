@@ -1,7 +1,7 @@
 'use strict';
 /** Guests in a running dispatcher: whom it works for from the start, how many hires of one it does at once, and who comes and goes while it runs. */
 const path = require('node:path');
-const { guestIn, isLately, readNote } = require('./guest');
+const { guestIn, isLately, readNote, writeNote } = require('./guest');
 const { guestsIn, lookAfter } = require('./host');
 const { nameThem } = require('./pass-on');
 const { ownerName } = require('./refunds');
@@ -64,11 +64,21 @@ function createGuests({ state, agentsDir, parts, join, leave, log = console.log,
       try { await nameThem(g, (await p.signedIn(g.note.host)).client, { ...p, now, say: (line) => log(`[Guest] ${g.id}: ${line}`) }); } catch { /* at the next round */ }
     }
   }
+  /** The word that it takes hires, once, and only when it is true: its listing is in a block then, and Junction41 has its key for sealed hires. */
+  function sayWhoTakesHires(here) {
+    for (const { id, dir } of here.filter(({ note }) => note.step === 'live' && note.isNew)) {
+      const sealed = state.sealedHires;
+      if (!state.agents.some((a) => a.id === id) || !sealed || (sealed.isOn && !sealed.announced().some((a) => a.agentId === id && a.isAnnounced))) continue;
+      writeNote(dir, { isNew: null });
+      log(`[Guest] ${id}: takes hires now. ${untrusted(ownerName(dir), 100)} is paid for them.`);
+    }
+  }
   /** @param {boolean} [isNow] - Junction41 said that something happened */
   async function look(isNow = false) {
     if (state.shuttingDown) return;
     if (busy) { if (isNow) last = 0; await busy; return; }
     const here = guestsIn(agentsDir).filter(({ note, guest }) => note && (note.step !== 'gone' || isLately(guest, now())));
+    sayWhoTakesHires(here);
     const isComing = here.some(({ id, note }) => OPEN.has(note.step) || note.takenSince || (note.step === 'live' && !state.agents.some((a) => a.id === id)));
     if (!here.length || (!isNow && now() - last < (isComing ? 55_000 : 595_000))) return;
     last = now();

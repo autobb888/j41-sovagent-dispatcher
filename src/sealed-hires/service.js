@@ -15,7 +15,7 @@ const { isBuyer } = require('../buying/role');
 const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
 const { paidForFailed } = require('./disputes');
-const { codeOf } = require('./errors');
+const { codeOf, SENTENCES } = require('./errors');
 const { createSealedHires } = require('./index');
 const { createLoop } = require('./loop');
 const { markFor, noteAnnounced } = require('./mark');
@@ -107,7 +107,7 @@ function createSealedService({
       hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
-    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), followed: new Set(), isMarked: false, markAt: 0, tried: { due: null, until: 0 } };
+    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), followed: new Set(), isMarked: false, markAt: 0, troubles: new Set(), tried: { due: null, until: 0 } };
   }
 
   /**
@@ -253,9 +253,9 @@ function createSealedService({
       return true;
     },
 
-    /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once, and so is the mark that has come. */
+    /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once, so is the mark that has come, and what couldn't be said before is tried again. */
     async tick() {
-      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.isStale() || isMarkDue(p) || isListingOnWay(p) || isKeyBack(p)).map((p) => this.announce(p.agentInfo))]);
+      await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.hasFailed() || p.announcer.isStale() || isMarkDue(p) || isListingOnWay(p) || isKeyBack(p)).map((p) => this.announce(p.agentInfo))]);
     },
     /** The keys of all sovagents, brought up to date: at the start, every hour, and when a listing changed. `isListingNew`: this one's was written just now. */
     async announce(agentInfo = null, { isListingNew = false } = {}) {
@@ -263,7 +263,12 @@ function createSealedService({
         if (isListingNew) p.wroteListing = now();
         if (agentInfo) p.published.forget();
         if ((!isOn && !needsContracts(p.agentInfo)) || isBuyer(p.agentInfo)) continue; // one that only buys has nothing to announce
-        await p.announcer.tick().catch((e) => log(`[Sealed hire] ${p.agentInfo.id} ${codeOf(e)}: its key for orders isn't up to date at Junction41. It is tried again.`));
+        try { await p.announcer.tick(); p.troubles.clear(); } catch (e) {
+          const code = codeOf(e);
+          if (p.troubles.has(code)) continue; // said already, and it is tried every minute
+          p.troubles.add(code);
+          log(`[Sealed hire] ${p.agentInfo.id} ${code}: its key for orders isn't up to date at Junction41. It is tried again every minute.${SENTENCES[code] ? ` ${SENTENCES[code].replace(/\. It is tried again$/, '')}.` : ''}`);
+        }
       }
     },
     /**

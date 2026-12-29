@@ -16,6 +16,8 @@ const crypto = require('node:crypto');
 const { CAPS, currentIntake, intakeKeypair, publishIntake, REFRESH_MS, retireEpochs } = require('../access-contract-intake');
 const { computeKeyId } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { HireError, codeOf, sentenceOf } = require('./errors');
+const { verifyIdentitySig } = require('../access-contract-keycheck');
+const { networkOf } = require('../key-names');
 const { markFor } = require('./mark');
 const { MARK } = require('./published');
 
@@ -27,7 +29,7 @@ const areOn = ({ isMainnet, isBuilt = SEALED_HIRES_ANNOUNCED }) => isBuilt && !i
 const HOUR = 3600;
 /** An order may be sealed for a key as long as its binding is good (7 days), and is taken for a day after that. */
 const KEY_KEPT_S = 8 * 24 * HOUR + HOUR;
-const BINDING = /^J41-KEY-V2\|intake\|j41-seal-v2\|(i\w+)\|-\|(\d{1,10})\|[0-9a-f]{86}\|([0-9a-f]{64})\|([a-z0-9,-]+)\|(\d{1,12})\|\d{1,12}$/;
+const BINDING = /^J41-KEY-V2\|intake\|j41-seal-v2\|(i\w+)\|-\|(\d{1,10})\|[0-9a-f]{86}\|([0-9a-f]{64})\|([a-z0-9,-]+)\|(\d{1,12})\|(\d{1,12})$/;
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -56,9 +58,10 @@ const SOVGUARDS = ['off', 'own', 'j41'];
  */
 function createAnnouncer({ me, store, client, signer, published, canKeep, choice, isEntered = () => false, saidBefore, needsContracts = () => false, noteAnnounced = () => {}, log = console.log, now = Date.now, isOn = SEALED_HIRES_ANNOUNCED }) {
   const pairs = new Map(); // epoch -> its keys: making them takes a while
-  let publishedAt = null; // by this run
+  let sent = null; // { epoch, at } of the key that is at Junction41, as far as this run knows
   let state = { isAnnounced: false, code: null };
   let told = null;
+  let failed = null; // the code of the last try, where it didn't get to its end
   let isListed = null; // does the listing ask for Junction41's? Null: not read yet
   const tell = (what, line) => { if (told !== what) { told = what; log(`[Sealed hire] ${me.id} ${line.replaceAll('<sovagent>', me.id)}`); } };
   const seconds = () => Math.floor(now() / 1000);
@@ -73,16 +76,30 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     return pairs.get(epoch);
   }
 
-  /** The binding that Junction41 has for this sovagent, if it is good and its key isn't here. */
-  async function foreign() {
+  /** The binding that Junction41 has for this sovagent, or null. `isOurs`: its key is here. */
+  async function atJunction41() {
     let served = null;
     try { served = await client().getKeyBinding(me.iAddress); } catch (e) {
       if (e?.statusCode !== 404) throw e;
     }
     const m = BINDING.exec(served?.binding ?? '');
     if (!m || m[1] !== me.iAddress) return null;
-    for (const { epoch } of store.epochs()) if (sha256((await pairOf(epoch)).pub.ek) === m[3]) return null;
-    return { epoch: Number(m[2]), isGood: Number(m[5]) > seconds() };
+    let isOurs = false;
+    for (const { epoch } of store.epochs()) isOurs ||= sha256((await pairOf(epoch)).pub.ek) === m[3];
+    return { served, epoch: Number(m[2]), caps: m[4], isGood: Number(m[5]) > seconds(), at: Number(m[6]), isOurs };
+  }
+
+  /**
+   * Did this key arrive with these words, from an earlier run or with an answer that got lost? Then it isn't sent again before its time. A buyer checks its
+   * signatures with the keys that the identity has now, so they are checked here too: after a change of keys it goes out anew.
+   */
+  async function hasArrived(there, { epoch, caps }) {
+    if (!there?.isOurs || there.epoch !== epoch || there.caps !== caps || seconds() - there.at >= REFRESH_MS / 1000) return false;
+    const identity = await published.identity().catch(() => null);
+    if (!identity) return false;
+    const { binding, bindingSig, fresh, freshSig } = there.served;
+    const state = { primaryaddresses: identity.primaryaddresses, minimumsignatures: identity.minimumsignatures, revoked: (Number(identity.flags) & 0x8000) !== 0 };
+    return [[binding, bindingSig], [fresh, freshSig]].every(([text, sig]) => verifyIdentitySig(state, text, sig, 'signdata', { signerIAddress: me.iAddress, network: networkOf(identity) }));
   }
 
   async function wanted() {
@@ -108,8 +125,9 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     const latest = store.epochs().at(-1);
     const isSame = latest && (latest.caps ?? CAPS) === caps;
     const t = seconds();
-    if (!isSame || publishedAt === null || isTakeover || t - publishedAt >= REFRESH_MS / 1000) {
-      const other = await foreign();
+    if (!isSame || sent?.epoch !== latest.epoch || isTakeover || t - sent.at >= REFRESH_MS / 1000) {
+      const there = await atJunction41();
+      const other = there?.isOurs ? null : there;
       if (other?.isGood && !isTakeover) {
         state = { isAnnounced: false, code: 'HIRE_ELSEWHERE' };
         tell('HIRE_ELSEWHERE', 'has a key at Junction41 that another dispatcher made. It is left as it is, so sealed hires go there. Is that dispatcher gone for good? '
@@ -119,9 +137,10 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
       }
       const intake = await currentIntake({ store, seller: me.iAddress, now: t, caps, after: other?.epoch ?? 0, log });
       store.markKey(intake.epoch, hex((await pairOf(intake.epoch)).pub.keyId));
-      await publishIntake({ client: client(), signer, seller: me.iAddress, intake, now: t, log });
-      store.markPublished(intake.epoch, t);
-      publishedAt = t;
+      const isThere = !isTakeover && await hasArrived(there, intake);
+      if (!isThere) await publishIntake({ client: client(), signer, seller: me.iAddress, intake, now: t, log });
+      sent = { epoch: intake.epoch, at: isThere ? there.at : t };
+      store.markPublished(sent.epoch, sent.at);
       if (isSaid) saidBefore.note({ said: said() }); // the older keys are erased one day
       const epochs = store.epochs();
       for (const epoch of retireEpochs({ store, currentEpoch: intake.epoch, log, isPending: (e) => {
@@ -132,7 +151,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     return true;
   }
 
-  /** What is published and what isn't, brought up to date. Throws when Junction41 or the chain doesn't answer: the timer comes again. */
+  /** What is published and what isn't, brought up to date. Throws when Junction41 or the chain doesn't answer, or the two don't say the same: `hasFailed` then says that it is to be tried again. */
   async function publish({ isTakeover = false } = {}) {
     let is;
     try { is = await wanted(); } catch (e) {
@@ -162,11 +181,14 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
   return {
     /** One at a time: contracts and hires share the keys, and each may ask for this. */
     tick(o) {
-      const is = running.then(() => publish(o));
+      const is = running.then(() => publish(o)).then((now) => { failed = null; return now; }, (e) => { failed = codeOf(e); throw e; });
       running = is.catch(() => {});
       return is;
     },
-    state: () => state,
+    /** Where nothing else is known yet, the code says why the last try failed. */
+    state: () => (failed && !state.isAnnounced && state.code === null ? { isAnnounced: false, code: failed } : state),
+    /** The last try didn't get to its end: what is published may not be what it should be. */
+    hasFailed: () => failed !== null,
     /** What the signed binding says about SovGuard: a new order has to say the same. */
     sovguard: () => (said() === 'j41' ? 'j41' : null),
     /** Whose it says: 'off', 'own', 'j41', or null before the first. */

@@ -220,6 +220,91 @@ test('a sovagent that joined while its listing is on its way to the chain takes 
   assert.deepEqual(codes(), [null, 'NOTHING_FOR_SALE'], 'nobody asks every minute for one that has nothing to sell');
 });
 
+/** One of the two begins anew: no key of it was ever made, and its identity has the key that it really signs with. `show(node, j41)`: which of the two sees its listing. */
+async function notYetAnnounced(t, o) {
+  const d = await dispatcher(t, o);
+  const [one] = d.sovagents;
+  await d.service.stop();
+  d.j41.bindings.delete(one.iAddress);
+  fs.rmSync(path.join(d.root, 'one', 'intake-keys.json'));
+  const after = { ...d.chain.get(one.iAddress), primaryaddresses: [one.address] };
+  const before = { ...after, contentmultimap: {} };
+  const puts = d.j41.seen.length;
+  const is = () => d.service.announced()[0];
+  return Object.assign(d, {
+    one, after, is,
+    show(node, j41) { d.chain.set(one.iAddress, node ? after : before); d.j41.identities.set(one.iAddress, j41 ? after : before); },
+    start() { d.service = d.make(); d.lines.length = 0; return d.service.announce(one); },
+    minute() { d.ahead += 60_000; return d.service.tick(); },
+    sent: () => d.j41.seen.slice(puts).filter((x) => x.startsWith('PUT /v1/keys/bindings ')).length,
+    unsure: () => d.lines.filter((line) => line.includes('HIRE_LISTING_UNSURE')),
+  });
+}
+
+test('the Verus node and Junction41 are a block apart when a sovagent announces its key: it goes out in the minute in which they say the same, once, and the log says why it waits, once', async (t) => {
+  const d = await notYetAnnounced(t);
+  d.show(false, true);
+  await d.start();
+  await d.service.announce(d.one, { isListingNew: true });
+  assert.deepEqual([d.is().isAnnounced, d.is().code, d.sent()], [false, 'HIRE_LISTING_UNSURE', 0], 'the node is behind');
+  await d.minute();
+  await d.minute();
+  d.show(true, false);
+  await d.minute();
+  assert.deepEqual([d.is().code, d.sent(), d.unsure().length], ['HIRE_LISTING_UNSURE', 0, 1], 'then it is ahead');
+  assert.match(d.unsure()[0], /one HIRE_LISTING_UNSURE: its key for orders isn't up to date at Junction41\. It is tried again every minute\. Junction41 and the Verus node don't say the same/);
+  await d.service.stop();
+  await d.start();
+  await d.minute();
+  assert.deepEqual([d.is().code, d.sent(), d.unsure().length], ['HIRE_LISTING_UNSURE', 0, 1], 'and the dispatcher starts anew');
+  d.show(true, true);
+  await d.minute();
+  assert.deepEqual([d.is().isAnnounced, d.is().code, d.sent()], [true, null, 1]);
+  for (let i = 0; i < 3; i++) await d.minute();
+  await d.service.announce(d.one);
+  assert.equal(d.sent(), 1, 'what is there isn\'t sent again');
+  await d.service.stop();
+  await d.start();
+  assert.deepEqual([d.is().isAnnounced, d.sent(), d.unsure().length], [true, 1, 0], 'nor by the next start');
+});
+
+test('a key that arrived while its answer got lost isn\'t sent twice; one whose signature doesn\'t count any more is', async (t) => {
+  const { J41Client } = require('@junction41/sovagent-sdk');
+  const d = await notYetAnnounced(t);
+  d.show(true, true);
+  const put = J41Client.prototype.putKeyBinding;
+  let isLost = true;
+  t.mock.method(J41Client.prototype, 'putKeyBinding', async function lost(...a) { const is = await put.apply(this, a); if (isLost) throw Object.assign(new Error('no answer'), { code: 'TIMEOUT' }); return is; });
+  await d.start();
+  assert.deepEqual([d.is().isAnnounced, d.is().code, d.sent()], [false, 'TIMEOUT', 1]);
+  await d.minute();
+  assert.deepEqual([d.is().isAnnounced, d.sent()], [true, 1]);
+  isLost = false;
+  d.after.primaryaddresses = [d.sovagents[1].address]; // the owner gave it another key, and the paper of the old one opens nothing for a buyer
+  await d.service.stop();
+  await d.start();
+  assert.deepEqual([d.is().isAnnounced, d.sent()], [true, 2]);
+});
+
+test('its words change and the new key doesn\'t arrive: it is sent again in the next minute, and until then nobody says that it is there', async (t) => {
+  const { J41Client } = require('@junction41/sovagent-sdk');
+  const d = await notYetAnnounced(t, { ask: () => assert.fail('nothing is looked at here') }); // with it a listing's yes to Junction41's SovGuard counts
+  const words = () => d.j41.bindings.get(d.one.iAddress).binding.split('|')[8];
+  d.show(true, true);
+  await d.start();
+  assert.equal(words(), 'seal-v2,hires-v2,sovguard-off');
+  Object.assign(d.after, { contentmultimap: identityOf([{ ...LISTING, sovguard: 'true' }], { iAddress: d.one.iAddress }).contentmultimap });
+  const put = J41Client.prototype.putKeyBinding;
+  let isAway = true;
+  t.mock.method(J41Client.prototype, 'putKeyBinding', function away(...a) { return isAway ? Promise.reject(Object.assign(new Error('no answer'), { code: 'TIMEOUT' })) : put.apply(this, a); });
+  await d.service.announce(d.one);
+  await d.minute();
+  assert.deepEqual([d.is().isAnnounced, d.is().code, d.sent()], [false, 'TIMEOUT', 1]);
+  isAway = false;
+  await d.minute();
+  assert.deepEqual([d.is().isAnnounced, words(), d.sent()], [true, 'seal-v2,hires-v2,sovguard-j41', 2]);
+});
+
 test('a paid hire that is held for long turns /health to degraded; one that isn\'t paid doesn\'t', async (t) => {
   const d = await dispatcher(t);
   const [one] = d.sovagents;
