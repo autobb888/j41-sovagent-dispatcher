@@ -11745,7 +11745,7 @@ async function runHireabilityDoctor(agentId, options) {
 }
 
 /** Does this session still say what its sovagent reads? That changes when its owner names a wallet for helpers, or takes it away (helpers/setting.js). */
-const saysTheSame = ({ client }, key) => !key?.reads || !client?.reads || String(client.reads) === String(key.reads());
+const saysTheSame = ({ client }, key) => !key?.reads || !Array.isArray(client?.reads) || String(client.reads) === String(key.reads());
 
 async function getAgentSession(state, agentInfo) {
   if (process.env.NODE_ENV === 'test' && state._testAgentSession) return state._testAgentSession;
