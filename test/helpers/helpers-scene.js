@@ -65,7 +65,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
     chain: () => ({ getIdentityNow: async (i) => (x.identities[i] ? { iAddress: i, identity: x.identities[i] } : null) }), warnings: { of: async (all) => new Map(all.map((i) => [i, x.warned.has(i) ? x.warned.get(i) : null])) },
     getCategories: async () => { if (x.categories instanceof Error) throw x.categories; return x.categories; },
     getServices: async (o) => { x.searched.push(o); return { data: [x.their, ...x.others].slice(o.offset, o.offset + o.limit) }; },
-    saleOf: (l) => ({ available: l.hireable !== false && l.currency === 'VRSCTEST', takesSealedHires: l.takesSealedHires, total: (Number(l.price) * 1.05).toFixed(8) }), common: [PLATFORM], log: (l) => x.log.push(l), setTimer: (fn) => { x.again = fn; return {}; },
+    saleOf: (l) => ({ available: l.hireable !== false && l.currency === 'VRSCTEST', takesSealedHires: l.takesSealedHires, total: (Number(l.price) * 1.05).toFixed(8) }), common: [PLATFORM], now: () => Date.now() + (x.later ?? 0), log: (l) => x.log.push(l), setTimer: (fn) => { x.again = fn; return {}; },
   });
   late.of = x.host.of('writer');
   x.openDoor = () => {
