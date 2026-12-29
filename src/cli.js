@@ -22,7 +22,7 @@ if (nodeMajor(process.version) < 20) {
 // Every identity write in this process goes through the dispatcher's guarded builder (carries the private address,
 // refuses to change what a write does not own). Requiring it replaces the vendored SDK's builder, so the SDK's own
 // writes (status, sales-mode, inbox, authorities) are guarded too. Before anything else loads the SDK.
-require('./identity-update.js').installIdentityWriteGuard();
+require('./identity-update.js');
 
 const { Command, Option } = require('commander');
 const fs = require('fs');
@@ -7858,6 +7858,13 @@ program
   .option('--fee-sweep-floor <writes>', `Sweep when an agent can afford fewer than this many on-chain writes (default: ${DEFAULT_FLOOR_WRITES})`)
   .option('--fee-sweep-interval <minutes>', 'Minutes between fee-tank checks (default: 30)')
   .action(async (options) => {
+    // Before anything is written, unlocked or asked: an older dispatcher signed with our own code, and that isn't part of this one.
+    const light = require('./signer/light-package');
+    const inLight = door.state().mode === 'light' ? listRegisteredAgents().length : 0;
+    if (inLight && !light.hasLight()) {
+      console.error(`❌ Not started. ${light.whatIsMissing(inLight)}\n   Nothing is lost. Hires that are open wait until you start again.`);
+      process.exit(1);
+    }
     installEarlySignalHandlers(); // M4: until the real handlers are registered at the end of boot
     ensureDirs();
     if (process.env.NODE_ENV !== 'test') {
@@ -7963,6 +7970,11 @@ program
       if (buysOnly) for (const line of BUYS_ONLY_LINES) console.log(`  ${line}`);
       return buysOnly;
     };
+    const never = RUNTIME === 'local' ? notWithNode(door, 'local') : null;
+    if (never && !(await needsNoWorker())) {
+      console.error(`\n❌ ${never.message}`);
+      process.exit(1);
+    }
     if (RUNTIME === 'local' && !_devUnsafe && !(await needsNoWorker())) {
       console.error('\n❌ Refusing to start: runtime is "local", which gives containers ZERO isolation.');
       console.error('   Nothing was accepted and no buyer can pay into this fleet.');
@@ -7970,11 +7982,6 @@ program
       console.error('   Fix one of these:');
       console.error('     • Install Docker and switch back:  j41-dispatcher config --runtime docker');
       console.error('     • Development only, accepting no isolation:  j41-dispatcher start --dev-unsafe');
-    const never = RUNTIME === 'local' ? notWithNode(door, 'local') : null;
-    if (never && !(await needsNoWorker())) {
-      console.error(`\n❌ ${never.message}`);
-      process.exit(1);
-    }
       console.error('');
       console.error('   Local mode was most likely selected automatically by the installer because');
       console.error('   Docker was not found on this machine.');
@@ -10668,6 +10675,12 @@ program
     const { parseVrscAmount } = require('./wallet');
     const { FEE_SATS } = require('./fee-tank');
     const { liveShieldProof, outputScriptFor } = require('./shield-live');
+    const never = notWithNode(door, 'private');
+    if (never) {
+      if (options.json) process.stdout.write(`${JSON.stringify({ ok: false, ...never })}\n`);
+      else console.error(`❌ ${never.message}`);
+      process.exit(1);
+    }
     if (typeof options.amount !== 'string' || !options.amount) {
       console.error('shield-proof needs --amount as a decimal coin string');
       process.exit(1);
@@ -10678,12 +10691,6 @@ program
       process.exit(1);
     }
     let feeSats = FEE_SATS;
-    const never = notWithNode(door, 'private');
-    if (never) {
-      if (options.json) process.stdout.write(`${JSON.stringify({ ok: false, ...never })}\n`);
-      else console.error(`❌ ${never.message}`);
-      process.exit(1);
-    }
     if (typeof options.fee === 'string') {
       const fee = parseVrscAmount(options.fee);
       if (!fee.ok) {
@@ -10924,6 +10931,8 @@ program
       }
       process.exit(safe.ok ? 0 : 1);
     };
+    const never = notWithNode(door, 'private');
+    if (never) finish({ ok: false, code: never.code, message: never.message });
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
       console.error('This payment only runs on testnet.');
@@ -10934,8 +10943,6 @@ program
     try { keys = loadAgentKeys(agentId); }
     catch (error) {
       console.error(error.message);
-    const never = notWithNode(door, 'private');
-    if (never) finish({ ok: false, code: never.code, message: never.message });
       process.exit(1);
     }
     if (!keys || !keys.key || !keys.address) {
@@ -21489,6 +21496,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
 
 async function startJobLocal(state, job, agentInfo) {
   if (!isValidJobId(job.id)) { console.error(`[security] Refusing job with invalid id: ${String(job.id).slice(0,40)}`); return; }
+  insistOn(door, 'local'); // `start` said it already; who signs, or what is sold, may have changed since
   // Security gate: block local mode unless --dev-unsafe was passed
   if (!state._devUnsafe) {
     console.error('');
@@ -21499,7 +21507,6 @@ async function startJobLocal(state, job, agentInfo) {
     console.error('  To use local mode for development ONLY:');
     console.error('    j41-dispatcher start --dev-unsafe');
     console.error('');
-  insistOn(door, 'local'); // `start` said it already; who signs, or what is sold, may have changed since
     console.error('  For production: switch to docker runtime:');
     console.error('    j41-dispatcher config --runtime docker');
     console.error('  ============================================================');
@@ -25311,6 +25318,8 @@ async function runGuidedSetupCli() {
     process.exit(1);
   }
 }
+
+if (process.env.NODE_ENV !== 'test') require('./signer/sdk-closed').closeSdkSigning(); // this is the program, and no test that only reads this file
 
 if (process.env.NODE_ENV === 'test') {
   module.exports = { doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,

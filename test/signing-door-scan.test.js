@@ -43,6 +43,7 @@ const NAMED = [
   { file: 'src/signer/light.js', reason: 'the door itself: a handle signs with the key that it was made with' },
   { file: 'src/signer/light-package.js', reason: 'the door itself: it opens our own signing code, which the handles of light.js sign with' },
   { file: 'src/signer/full.js', reason: 'the door itself: a handle whose functions are the node\'s, with no key in it' },
+  { file: 'src/signer/sdk-closed.js', reason: 'names what signs in the SDK, so that nothing calls it' },
   { file: 'src/keys-file.js', reason: BEHIND },
   { file: 'src/keys-migrate.js', reason: BEHIND },
   { file: 'src/keygen.js', reason: BEHIND },

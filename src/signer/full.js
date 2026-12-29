@@ -18,8 +18,8 @@ const { addressOfName } = require('../verus-primitives');
 const { AWAY, asking, noKey, satsOf } = require('./ask-node');
 const { writeThroughNode } = require('./node-identity');
 const { payThroughNode } = require('./node-payment');
-const { createPermits } = require('./permits');
 const { NOT } = require('./not-with-node');
+const { createPermits } = require('./permits');
 
 /** How long the node may take for a text, and for a payment or a write, with all that is asked for it. */
 const LIMITS = { text: 5_000, money: 30_000 };

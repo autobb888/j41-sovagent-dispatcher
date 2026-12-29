@@ -188,6 +188,8 @@ async function main() {
     process.exit(1);
   }
 
+  // It signs with the key that it was handed, and that is our own code: where that isn't here, or a Verus node signs, nothing is asked or paid.
+  try { require('../src/signer/light-package.js').openLight(); } catch (e) { console.error(`❌ ${e.message}`); process.exit(1); }
   const agent = new J41Agent({ app: APP, apiUrl: API_URL, wif: WIF, identityName: IDENTITY, iAddress: I_ADDRESS });
   await agent.authenticate();
   spellAnswers(agent.client);
@@ -215,6 +217,7 @@ async function main() {
 }
 
 if (require.main === module) {
+  require('../src/signer/sdk-closed.js').closeSdkSigning();
   main().catch((e) => { console.error(e); process.exit(1); });
 }
 

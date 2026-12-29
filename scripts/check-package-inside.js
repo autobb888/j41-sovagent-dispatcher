@@ -32,6 +32,8 @@ async function main() {
   const { buildIdentityUpdateTx } = from('./src/identity-update.js');
   assert.equal(from('@junction41/sovagent-sdk/dist/identity/update.js').buildIdentityUpdateTx, buildIdentityUpdateTx, "the SDK's own writes go through the dispatcher's builder");
   const light = from('./src/signer/light-package.js');
+  const sdk = from('@junction41/sovagent-sdk/dist/index.js');
+  from('./src/signer/sdk-closed.js').closeSdkSigning(); // as the program does it
   const utxolib = from('./src/verus-utxo-lib.js');
   const { Identity, IdentityScript } = from('./src/verus-primitives.js');
   const parent = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
@@ -51,10 +53,12 @@ async function main() {
     });
     if (!light.hasLight()) {
       assert.throws(build, { code: 'LIGHT_NOT_HERE' }, 'an installed dispatcher has no code that signs');
+      assert.throws(() => sdk.signMessage(wif, 'a text'), { code: 'LIGHT_NOT_HERE' }, 'and the SDK in it doesn\'t either');
       const server = await registryWith(process.argv[3]);
       try { await light.fetchLight({ from: `http://127.0.0.1:${server.address().port}` }); } finally { server.close(); }
     }
     const tx = utxolib.Transaction.fromHex(build(), net);
+    assert.equal(sdk.verifyMessage('a text', address, sdk.signMessage(wif, 'a text', network), network), true);
     const written = new IdentityScript();
     written.fromBuffer(tx.outs[0].script);
     assert.deepEqual(Object.keys(written.getIdentity().toJson().contentmultimap), [review]);

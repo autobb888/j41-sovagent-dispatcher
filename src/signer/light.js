@@ -31,8 +31,10 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
   let signer = null;
   /** What signs with this key. Each function asks for it before anything else, so without the package nothing is used up. */
   const own = () => { signer ??= lightPackage.openLight({ count: count() }).signerOf({ wif, network }); return signer; };
-  /** The key says it, so a damaged one shows. Without the package it is what keys.json has. */
-  const said = (name, saved) => (signer || !saved || lightPackage.hasLight() ? own()[name] : saved);
+  /** The key says it, so a damaged one shows. Where our code doesn't sign it is what keys.json has. */
+  const said = (name, saved) => {
+    try { return own()[name]; } catch (e) { if (saved && e.code === 'LIGHT_NOT_HERE') return saved; throw e; }
+  };
   // A buyer's own address is the i-address alone: nothing of a payment stays at the other one (buying/role.js).
   const permits = createPermits(() => (isBuyer({ role }) ? [iAddress] : [handle.address, iAddress]), guestOf);
   const permitted = (outputs, build, isToOne = false) => async (p) => {

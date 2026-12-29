@@ -17,6 +17,7 @@ const identityUpdate = require('../identity-update');
 const { filesOfTar } = require('../node/archive');
 const { fetchSmall } = require('../node/download');
 const refuse = require('../node/refuse');
+const { reopenSdkSigning } = require('./sdk-closed');
 
 /** `sha512`: that of index.js itself. The version goes up when the file changes, and only then. */
 const LIGHT = { version: '1.0.0', sha512: '6050ad9b40ee55032d2a0520cc503c4e6ac4951dddda9d6ea7e46c472b2872d5ef8943a84e267c60f6744f3853f2e63a63592f64a1248aa9c905cc76e4edbfd4' };
@@ -56,15 +57,24 @@ function whatIsMissing(count = 1) {
 }
 
 let opened = null;
-/** The package, with what it needs in it: {signerOf}. Exactly the bytes that were compared are run, and they get no `require`. */
+/**
+ * The package, with what it needs in it: {signerOf}. Exactly the bytes that were compared are run, and they get no `require`. Never where the dispatcher on
+ * this computer is set to sign with its Verus node, whoever asks. `count`: as whatIsMissing's
+ */
 function openLight({ count } = {}) {
-  if (opened) return opened;
-  const is = found();
-  if (!is) throw refuse('LIGHT_NOT_HERE', `${whatIsMissing(count)}\n   Nothing was signed.`, { isSignerAway: true });
-  const its = { exports: {} };
-  vm.compileFunction(is.bytes.toString('utf8'), ['module', 'exports'], { filename: is.file })(its, its.exports);
-  const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-holder.js');
-  opened = its.exports({ localKeyHolder, utxolib: require('../verus-utxo-lib'), sapling: require('../sapling-sign') });
+  const door = require('./here').doorHere();
+  if (door.state().mode === 'full') {
+    throw refuse('LIGHT_NOT_HERE', 'Your own Verus node signs here, and our own code doesn\'t. Nothing was signed. To change that: j41-dispatcher signing light', { isSignerAway: true });
+  }
+  const is = opened ? null : found();
+  if (!opened && !is) throw refuse('LIGHT_NOT_HERE', `${whatIsMissing(count ?? (door.list().length || 1))}\n   Nothing was signed.`, { isSignerAway: true });
+  reopenSdkSigning();
+  if (!opened) {
+    const its = { exports: {} };
+    vm.compileFunction(is.bytes.toString('utf8'), ['module', 'exports'], { filename: is.file })(its, its.exports);
+    const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-holder.js');
+    opened = its.exports({ localKeyHolder, utxolib: require('../verus-utxo-lib'), sapling: require('../sapling-sign') });
+  }
   return opened;
 }
 // Writes that the SDK makes by itself are built there, and that file is in the job image too, where nothing signs.
