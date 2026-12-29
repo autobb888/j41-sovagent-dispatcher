@@ -21,7 +21,7 @@ const { offerIn } = require('../order-facts');
 const { sessionMinutesFromTurnaround } = require('../session-length');
 const { untrusted } = require('../untrusted');
 const { markOf } = require('../warning-mark');
-const { AT_WORK, circleOf, isBuyersWord, isInTime, isTied, leftOf, lowerOf } = require('./checks');
+const { AT_WORK, circleOf, isInTime, isTied, leftOf, lowerOf, turnOf } = require('./checks');
 const { satsOf } = require('../door/money');
 const { sovagentOf } = require('./door-calls');
 const { HelperError } = require('./errors');
@@ -157,11 +157,15 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     return { ...own, limits };
   };
 
-  /** The order, in the first round, or a message of the buyer's own: looked up in this side's own record. `turn`: 0, or the number of that message. */
-  async function isBuyersTurn(hire, turn) {
-    if (turn === 0) return (hire.kept().round?.no ?? 0) === 1;
-    const { entries } = await hire.history({ after: turn - 1, limit: 1 });
-    return entries[0]?.no === turn && isBuyersWord(entries[0]);
+  /**
+   * Somebody is hired because of the order, in the first round, or of the buyer's own last words: while nothing else went to the worker after them. That is
+   * this side's own record, made before the worker has a thing, so it doesn't matter what the worker says about it.
+   */
+  const isBuyersTurn = (hire) => { const { turn } = hire.kept(); return turn === undefined ? (hire.kept().round?.no ?? 0) === 1 : turn !== null; };
+  async function handed(hire, item) {
+    if (hire.facts().helpers !== true) return;
+    const turn = turnOf(item);
+    if (turn !== undefined && turn !== hire.kept().turn) await hire.change((kept) => { kept.turn = turn; });
   }
 
   /** A purchase as the worker hears of it. `says`: what it means, in our words. */
@@ -180,12 +184,12 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     }
   };
 
-  /** One more helper, or the one that this ask made before. `turn`: what the worker answers with it, see isBuyersTurn. */
-  async function engage(sovagent, hire, { id, turn, seller, listing, text, maxTotal }) {
+  /** One more helper, or the one that this ask made before. */
+  async function engage(sovagent, hire, { id, seller, listing, text, maxTotal }) {
     let note = notesOf(hire).find((n) => n.id === id);
     if (!note) {
       const { limits } = await allowed(sovagent, hire);
-      if (!await isBuyersTurn(hire, turn)) throw new HelperError('HELPERS_TURN');
+      if (!isBuyersTurn(hire)) throw new HelperError('HELPERS_TURN');
       const same = notesOf(hire).find((n) => n.seller === seller && n.listing === listing && calls.isOpen(calls.get(n.purchase)));
       if (same) throw Object.assign(new HelperError('HELPERS_RUNNING'), { more: { no: same.no } });
       const left = leftOf(limits.perHire, purchasesOf(hire));
@@ -339,7 +343,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
       if (forHire) hiresOf(forHire.sovagent)?.seller.heard(forHire.jobId);
     },
     /** For the hires of one sovagent: what its workers ask for, and what is due when something in a hire changes. */
-    of: (sovagent) => ({ mayHire: (hire) => mayHire(sovagent, hire), asks: asksOf(sovagent), news: (hire, put) => news(sovagent, hire, put), close, getFile, isFile: (hire, stored) => Object.hasOwn(hire.kept().helperFiles ?? {}, stored) }),
+    of: (sovagent) => ({ mayHire: (hire) => mayHire(sovagent, hire), asks: asksOf(sovagent), news: (hire, put) => news(sovagent, hire, put), handed, close, getFile, isFile: (hire, stored) => Object.hasOwn(hire.kept().helperFiles ?? {}, stored) }),
   };
 }
 

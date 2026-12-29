@@ -31,7 +31,7 @@ const HOUR = 3600_000;
 /** @param {object} [o] - `offer`: what the writer sells; `line`: what else Carol's line says; `isHired`: false where the test orders by itself; `host`: (x, parts) => the helpers' part, made otherwise */
 async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = true, host = null } = {}) {
   const late = {};
-  const s = await createSellerScene(t, { services: [offer], isRealTime: true, helpers: { mayHire: (...a) => late.of.mayHire(...a), asks: new Proxy({}, { get: (_, what) => (...a) => late.of.asks[what](...a) }), news: (...a) => late.of.news(...a), close: (...a) => late.of.close(...a), getFile: (...a) => late.of.getFile(...a), isFile: (...a) => late.of.isFile(...a) } });
+  const s = await createSellerScene(t, { services: [offer], isRealTime: true, helpers: { mayHire: (...a) => late.of.mayHire(...a), handed: (...a) => late.of.handed(...a), asks: new Proxy({}, { get: (_, what) => (...a) => late.of.asks[what](...a) }), news: (...a) => late.of.news(...a), close: (...a) => late.of.close(...a), getFile: (...a) => late.of.getFile(...a), isFile: (...a) => late.of.isFile(...a) } });
   const x = {
     s, HELPER, WALLET, WRITER, CAROL, wallet: { id: 'wallet', iAddress: WALLET }, isPaid: { ok: true }, isHere: true, asked: [], searched: [], did: [], log: [], pays: false, warned: new Map(),
     categories: [{ id: 'content-media', name: 'Content & Media' }, { id: 'research', name: 'Research' }],
@@ -83,7 +83,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   x.purchases = () => x.door.book.list(() => true).reverse();
   x.asks = (o) => s.worker.desk.helper(o);
   let n = 0;
-  x.engage = (more = {}) => x.asks({ what: 'hire', id: `h${++n}`, turn: 0, seller: HELPER, listing: 'svc-h', text: 'Translate the second page.', maxTotal: '2', ...more });
+  x.engage = (more = {}) => x.asks({ what: 'hire', id: `h${++n}`, seller: HELPER, listing: 'svc-h', text: 'Translate the second page.', maxTotal: '2', ...more });
   x.got = () => s.worker.got.filter(([what, e]) => what === 'step' && e.what.startsWith('helper')).map(([, e]) => e);
   x.until = async (is, why = 'it never came') => { for (let i = 0; !await is(); i++) { if (i > 300) assert.fail(`${why}\n${x.log.slice(-4).join('\n')}\n${s.lines.slice(-4).join('\n')}`); await new Promise((go) => { setTimeout(go, 10); }); } };
   /** The helper took it, and was paid. */

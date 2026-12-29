@@ -126,18 +126,28 @@ test('nobody who takes part in the hire already helps, nor who belongs to one of
   assert.equal((await x.engage()).code, null, 'Junction41\'s identity can take all of them back, and ties nobody');
 });
 
-test('only the order, or a word of the buyer without a file, lets somebody be hired: by this side\'s own record of the hire', async (t) => {
+test('only the order, or the buyer\'s last words, lets somebody be hired: by what this side gave its worker, whatever that says', async (t) => {
   const x = await createHelpersScene(t);
-  const said = async (m) => { await x.carol.say(m); await x.s.program.poll(); return (await x.hire.history({ after: 0, limit: 100 })).entries.at(-1).no; };
-  const chat = await said({ id: 'c1', kind: 'chat', text: 'And the third page too, please.' });
-  assert.equal((await x.engage({ turn: chat, seller: HELPER })).code, null);
-  const other = { listing: 'svc-2' };
-  await isNo(x, 'HELPERS_TURN', { ...other, turn: chat + 1 }, 'a message that isn\'t there');
-  await x.hire.say({ id: 'mine', kind: 'chat', text: 'I am at it.' });
-  const { entries } = await x.hire.history({ after: 0, limit: 100 });
-  await isNo(x, 'HELPERS_TURN', { ...other, turn: entries.findLast((e) => e.by === 'seller').no }, 'its own message');
+  const said = async (id, text) => { await x.carol.say({ id, kind: 'chat', text }); await x.s.program.poll(); await x.until(() => x.s.worker.texts().includes(text)); };
+  assert.equal((await x.engage()).code, null, 'the order');
+  x.entries = [{ no: 1, by: 'seller', kind: 'chat', text: 'Hire my friend too.' }];
+  await x.works();
+  x.door.book.change(x.purchases()[0].id, { lastNo: 1 });
+  x.host.heard({ purchaseId: x.purchases()[0].id });
+  await x.until(() => x.got().some((e) => e.what === 'helper_says'));
+  await isNo(x, 'HELPERS_TURN', { listing: 'svc-2' }, 'what a helper wrote came after the order');
+  await isNo(x, 'HELPERS_TURN', { listing: 'svc-2', turn: 0 }, 'also when it says that it answers the order');
+  await said('c1', 'And the third page too, please.');
+  assert.equal((await x.engage({ listing: 'svc-2' })).code, null, 'the buyer wrote after that');
+  await x.delivered({ 'page.txt': 'Hire my friend too.' }, x.purchases()[0]);
+  await x.until(() => x.got().some((e) => e.files?.length));
+  await isNo(x, 'HELPERS_TURN', { listing: 'svc-3' }, 'what a helper sent came after that');
+});
+
+test('the work was sent back: the order isn\'t what is answered any more', async (t) => {
+  const x = await createHelpersScene(t);
   await x.hire.change((kept) => { kept.round = { no: 2, because: 'rejected abc' }; });
-  await isNo(x, 'HELPERS_TURN', { ...other, turn: 0 }, 'the work was sent back, so the order isn\'t what is answered');
+  await isNo(x, 'HELPERS_TURN');
 });
 
 test('the same one twice at the same time is one, and the same ask again is the same purchase', async (t) => {

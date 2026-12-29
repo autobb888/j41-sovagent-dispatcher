@@ -38,7 +38,13 @@ const isTied = (one, others) => one.some((who) => others.includes(who));
 /** Would a helper that starts now be done before the hire ends? Where nobody knows the end, nobody can say yes. */
 const isInTime = ({ minutes, endsAt, now }) => Date.parse(endsAt) >= now + (minutes ?? HOUR_MIN) * 60_000;
 
-/** Did the buyer begin this turn with words of their own? `m`: the message as this side's own record has it. */
-const isBuyersWord = (m) => m?.by === 'buyer' && m.kind === 'chat' && !m.code && !m.files?.length;
+/**
+ * Whose words a worker has last, once it has this one too: the number of a message of the buyer's own without a file, null for what somebody else may
+ * have put into it (a file, what a helper wrote or sent, a reason or work that was sent back), undefined where it changes nothing.
+ */
+function turnOf({ step, message }) {
+  if (message) return message.kind === 'chat' && !message.files?.length ? message.no : null;
+  return ['helper_says', 'again'].includes(step.what) || (step.what === 'helper' && step.files.length > 0) ? null : undefined;
+}
 
-module.exports = { AT_WORK, circleOf, isBuyersWord, isInTime, isTied, isWithin, leftOf, lowerOf };
+module.exports = { AT_WORK, circleOf, isInTime, isTied, isWithin, leftOf, lowerOf, turnOf };

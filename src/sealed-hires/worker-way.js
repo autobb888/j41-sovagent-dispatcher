@@ -67,7 +67,7 @@ const FORMS = {
   more: { id: (v) => typeof v === 'string' && ID.test(v), amount: (v) => typeof v === 'string' && AMOUNT.test(v), tokens: (v) => v === null || isCount(v, 1e9), why: (v) => isText(v, LIMITS.text) },
   find_helper: { id: (v) => typeof v === 'string' && ID.test(v), category: (v) => v === null || isText(v, 100), words: (v) => typeof v === 'string' && Buffer.byteLength(v) <= 1000 },
   hire_helper: {
-    id: (v) => typeof v === 'string' && ID.test(v), turn: (v) => isCount(v), seller: isIAddress, listing: (v) => typeof v === 'string' && LISTING.test(v),
+    id: (v) => typeof v === 'string' && ID.test(v), seller: isIAddress, listing: (v) => typeof v === 'string' && LISTING.test(v),
     text: (v) => isText(v, LIMITS.text), maxTotal: (v) => typeof v === 'string' && AMOUNT.test(v),
   },
   tell_helper: { id: (v) => typeof v === 'string' && ID.test(v), no: (v) => isCount(v, 1e6), text: (v) => isText(v, LIMITS.text) },

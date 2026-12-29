@@ -292,6 +292,7 @@ function createSeller({
   async function drain(s, hire) {
     if (!s.ends) return;
     await inboxOf(hire).drain(async ({ key, step, message }) => {
+      await helpers?.handed(hire, { step, message });
       if (step) await s.ends.step({ key, ...step }); else await s.ends.message(message);
     }).catch((e) => { throw new HireError('HIRE_NOT_HANDLED', { why: codeOf(e), laterMs: waitOf(e) ?? undefined }); });
   }

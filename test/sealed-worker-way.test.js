@@ -123,7 +123,7 @@ test('an ask in another form gets a code and nothing else, and what comes after 
 });
 
 const SELLER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
-const HIRE = { what: 'hire_helper', id: 'h1', turn: 0, seller: SELLER, listing: 'svc-9', text: 'Translate the second page.', maxTotal: '1.5' };
+const HIRE = { what: 'hire_helper', id: 'h1', seller: SELLER, listing: 'svc-9', text: 'Translate the second page.', maxTotal: '1.5' };
 const [FIND, TELL, FINISH] = [{ what: 'find_helper', id: 'h0', category: null, words: 'dutch' }, { what: 'tell_helper', id: 'h2', no: 1, text: 'And the title.' }, { what: 'finish_helper', id: 'h3', no: 1, rating: 5, text: null }];
 
 test('its asks for helpers go to its desk as they are, and it reads the answer', async (t) => {
@@ -138,9 +138,9 @@ test('its asks for helpers go to its desk as they are, and it reads the answer',
 test('an ask for a helper says who, for what and for how much, and nothing else: no limit, no address and no yes of the worker\'s own', async (t) => {
   const w = setUp(t);
   const wrong = [
-    ...[{ helpers: true }, { perHire: '100' }, { payTo: SELLER }, { ref: 'x' }, { seller: 'words@' }, { seller: [SELLER] }, { listing: '../svc' }, { maxTotal: 2 }, { maxTotal: '0' }, { maxTotal: '1e9' }, { maxTotal: '-1' }, { turn: '0' }, { turn: -1 },
+    ...[{ helpers: true }, { perHire: '100' }, { payTo: SELLER }, { ref: 'x' }, { seller: 'words@' }, { seller: [SELLER] }, { listing: '../svc' }, { maxTotal: 2 }, { maxTotal: '0' }, { maxTotal: '1e9' }, { maxTotal: '-1' }, { turn: 0 }, { turn: -1 },
       { text: '' }, { text: 'é'.repeat(LIMITS.text / 2 + 1) }, { id: '' }].map((more) => ({ ...HIRE, ...more })),
-    (({ maxTotal: _, ...rest }) => rest)(HIRE), (({ turn: _, ...rest }) => rest)(HIRE),
+    (({ maxTotal: _, ...rest }) => rest)(HIRE), (({ text: _, ...rest }) => rest)(HIRE),
     { ...FIND, category: 7 }, { ...FIND, words: 'x'.repeat(1001) }, { ...FIND, seller: SELLER }, { ...TELL, no: '1' }, { ...TELL, text: ' ' }, { ...FINISH, rating: 0 }, { ...FINISH, rating: 6 }, { ...FINISH, rating: 4.5 }, { ...FINISH, refund: true },
   ];
   wrong.forEach((ask, i) => w.ask(i + 1, ask));

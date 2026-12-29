@@ -3,7 +3,7 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { circleOf, isBuyersWord, isInTime, isTied, isWithin, leftOf, lowerOf } = require('../src/helpers/checks');
+const { circleOf, isInTime, isTied, isWithin, leftOf, lowerOf, turnOf } = require('../src/helpers/checks');
 
 const open = (total) => ({ paid: [], spent: '0.00000000', endedAt: null, offer: { total } });
 const paid = (spent, more = {}) => ({ paid: [{ what: 'price' }], spent, endedAt: null, offer: { total: '1.05000000' }, ...more });
@@ -48,11 +48,11 @@ test('two identities belong together by themselves, by a key, or by one who can 
   assert.deepEqual(circleOf({ iAddress: 'iA', identity: {}, state: { primaryaddresses: ['Rone'] } }), ['iA', 'Rone']);
 });
 
-test('only words of the buyer without a file begin a turn in which somebody can be hired', () => {
-  const m = { no: 4, by: 'buyer', kind: 'chat', text: 'And now in French.' };
-  assert.equal(isBuyersWord(m), true);
-  for (const [other, why] of [[{ by: 'seller' }, 'its own'], [{ kind: 'file' }, 'a file'], [{ files: [{ name: 'a' }] }, 'with a file'], [{ kind: 'rejection_reason' }, 'sent back'], [{ code: 'SOVGUARD_STOPPED' }, 'held back'], [{ kind: 'dispute_reason' }, 'a dispute'], [{ kind: undefined, event: 'x' }, 'an event']]) {
-    assert.equal(isBuyersWord({ ...m, ...other }), false, why);
-  }
-  assert.equal(isBuyersWord(undefined), false);
+test('whose words the worker has last: the buyer\'s own, somebody else\'s, or still those from before', () => {
+  const chat = { no: 4, kind: 'chat', text: 'And now in French.' };
+  assert.equal(turnOf({ message: chat }), 4);
+  assert.equal(turnOf({ message: { ...chat, files: [] } }), 4);
+  for (const message of [{ ...chat, kind: 'file' }, { ...chat, files: [{ name: 'a' }] }, { ...chat, kind: 'rejection_reason' }]) assert.equal(turnOf({ message }), null);
+  for (const step of [{ what: 'helper_says', text: 'x' }, { what: 'helper', state: 'delivered', files: [{ name: 'a' }] }, { what: 'again', round: 2 }]) assert.equal(turnOf({ step }), null);
+  for (const step of [{ what: 'helper', state: 'working', files: [] }, { what: 'time' }, { what: 'paused' }]) assert.equal(turnOf({ step }), undefined);
 });
