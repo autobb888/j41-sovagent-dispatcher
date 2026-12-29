@@ -163,6 +163,8 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
   await new Promise((r) => (docker ? server.listen(path.join(home, 'standin.sock'), r) : server.listen(0, '127.0.0.1', r)));
   const url = docker ? await docker.url(path.join(home, 'standin.sock')) : `http://127.0.0.1:${server.address().port}`;
+  // The model is here too, and Junction41 has an address of its own: a sovagent whose model is called through Junction41 takes no hires.
+  const apiUrl = docker ? 'https://junction41.example' : url.replace('127.0.0.1', 'localhost');
 
   // The dispatcher starts its workers with `node` from PATH: this one loads the stand-in first.
   const bin = path.join(home, 'bin');
@@ -196,7 +198,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     const configFile = path.join(dir, 'config.toml');
     const [signing = ''] = /^\[signing\][^[]*/m.exec(fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : '') ?? [];
     fs.writeFileSync(configFile, [
-      '[platform]', `api_url = "${url}"`, 'network = "verustest"',
+      '[platform]', `api_url = "${apiUrl}"`, 'network = "verustest"',
       '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${controlPort}`,
       'require_finalize = false', `max_concurrent = ${places}`, `mode = "${isBoxed ? 'docker' : 'local'}"`,
       '[poll]', 'interval_ms = 1000', ...toml, signing, '',

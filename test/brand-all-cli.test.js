@@ -10,7 +10,7 @@ const { readBrandLink } = require('@junction41/sovagent-sdk/dist/brands/index.js
 const { needOf } = require('../src/signer/commands');
 const { brandWorld } = require('./helpers/brand-world');
 
-const NAMES_THERE = path.join(__dirname, 'fixtures', 'brand-names-there.js');
+const NAMES_AWAY = path.join(__dirname, 'fixtures', 'brand-names-away.js');
 const OWNER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
 
 async function rig(t, names) {
@@ -29,7 +29,7 @@ async function rig(t, names) {
   const go = (args, { isThere = true, on } = {}) => new Promise((resolve) => {
     const env = { ...process.env, HOME: home, J41_API_URL: w.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1', J41_SIGNING_MODE: 'light' };
     delete env.NODE_ENV;
-    const child = spawn(process.execPath, [...(isThere ? ['--require', NAMES_THERE] : []), path.join(__dirname, '..', 'src', 'cli.js'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [...(isThere ? [] : ['--require', NAMES_AWAY]), path.join(__dirname, '..', 'src', 'cli.js'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     children.add(child);
     let said = '';
     for (const from of [child.stdout, child.stderr]) from.on('data', (text) => { said += text; });

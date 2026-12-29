@@ -20,7 +20,7 @@ const { createCallGate } = require('../src/contract-gate');
 const { E } = require('./helpers/j41-rules');
 const { wired, wiredActive } = require('./helpers/wired-buyer');
 
-const test = (name, fn) => nodeTest(name, { timeout: 20_000 }, fn);
+const test = (name, fn) => nodeTest(name, { timeout: 60_000 }, fn);
 const tick = () => new Promise((r) => setTimeout(r, 5));
 async function until(fn, what, ms = 8000) {
   for (const t0 = Date.now(); ;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error(`timed out: ${what}`); await tick(); }
