@@ -89,8 +89,8 @@ const NEVER_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENET
   'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'CERT_UNTRUSTED', 'CERT_REJECTED', 'CERT_SIGNATURE_FAILURE', 'CERT_CHAIN_TOO_LONG',
   'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT',
   'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'INVALID_CA', 'INVALID_PURPOSE', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID',
-  // Wiring fix wave: the other end does not speak TLS.
-  'ERR_SSL_WRONG_VERSION_NUMBER']);
+  // Wiring fix wave: the other end does not speak TLS. The second is what Node 22.22.2 (OpenSSL 3.5.5) says for the same.
+  'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_PACKET_LENGTH_TOO_LONG']);
 /** Node's words for a connection cut during the TLS handshake (its code, ECONNRESET, is also a reset after the request). */
 const CUT_IN_HANDSHAKE = 'Client network socket disconnected before secure TLS connection was established';
 /** True when a relayed call failed before anything of it was written. */
