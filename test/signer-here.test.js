@@ -100,7 +100,7 @@ function installation(t, mode) {
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: 'local' }));
   const file = path.join(home, 'count.jsonl');
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('J41_') && k !== 'NODE_ENV'));
-  const run = (args) => spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 90_000, env: countingEnv(file, { ...clean, HOME: home, DOCKER_HOST: 'tcp://127.0.0.1:1', J41_ALLOW_INSECURE: '1' }) });
+  const run = (args, env) => spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 90_000, env: countingEnv(file, { ...clean, ...env, HOME: home, DOCKER_HOST: 'tcp://127.0.0.1:1', J41_ALLOW_INSECURE: '1' }) });
   return { dir, run, counted: () => readCount(file).calls };
 }
 
@@ -128,27 +128,49 @@ test('the guided setup and the owner\'s list: on a full installation they use no
   assert.deepEqual([said.full.keys.status, said.full.waits, said.full.notAsked], ['pass', ['writer'], []], JSON.stringify(said.full));
 });
 
-test('the guided setup asks the node whether signing works, where that signs, and uses no key of ours for it', (t) => {
-  const w = installation(t, 'full');
+/** Step 2 of the guided setup, once for each of `changes`: code that runs before it, in the same program. */
+function stepTwo(w, changes, env) {
   const { status, stdout, stderr } = w.run(['-e', `(async () => {
     const { setupChecks, STATE_FILE } = require(${at('setup-guided.js')});
     const dir = ${JSON.stringify(w.dir)};
-    const identity = { iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg', name: 'writer.agentplatform@', primaryAddresses: [${JSON.stringify(g.GOLDEN_ADDRESS)}] };
+    const identity = { iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg', name: 'writer.agentplatform@', agentId: 'writer', primaryAddresses: [${JSON.stringify(g.GOLDEN_ADDRESS)}] };
     require('node:fs').writeFileSync(require('node:path').join(dir, STATE_FILE), JSON.stringify({ v: 1, steps: { identity } }));
     const said = [];
-    for (const state of [{ isUp: true, line: 'It is ready.' }, { isUp: false, line: 'The node is stopped. j41-dispatcher node start' }]) {
-      require(${at('node', 'parts.js')}).here = () => ({ node: { state: () => state, look: async () => state } });
-      said.push((await setupChecks({ dir, procNetTcp: () => null })).find((r) => r.id === 'setup.keys'));
+    for (const change of [${changes.map((change) => `() => { ${change} }`)}]) {
+      change();
+      const { status, detail, fix } = (await setupChecks({ dir, procNetTcp: () => null })).find((r) => r.id === 'setup.keys');
+      said.push([status, detail, fix]);
     }
     console.log(JSON.stringify(said));
     process.exit(0);
-  })()`]);
+  })()`], env);
   assert.equal(status, 0, stderr);
-  const [up, down] = JSON.parse(stdout.trim().split('\n').pop());
-  assert.equal(up.status, 'pass', up.detail);
-  assert.match(up.detail, /; your Verus node signs$/);
-  assert.deepEqual([down.status, down.detail, down.fix], ['warn', 'your Verus node can\'t sign now: The node is stopped. j41-dispatcher node start', 'j41-dispatcher node status']);
-  assert.deepEqual(w.counted(), { fullKey: 2 });
+  return JSON.parse(stdout.trim().split('\n').pop());
+}
+const nodeIs = (state) => `require(${at('node', 'parts.js')}).here = () => ({ node: { state: () => (${state}), look: async () => (${state}) } });`;
+const HAS_KEY = 'this machine\'s key in writer is a primary key of writer.agentplatform@; the signing broker answers, and ';
+/** The broker without its rule for texts that look like one of Junction41, and one that isn't there. */
+const BROKER_IS = [`require(${at('sign-broker.js')}).signGenericMessage = async () => ({ ok: true, signature: 's' });`, `delete require(${at('sign-broker.js')}).signGenericMessage;`];
+
+test('the guided setup asks the broker without any key, and the node whether it is there, where that signs', (t) => {
+  const w = installation(t, 'full');
+  const [up, down, ...broken] = stepTwo(w, [nodeIs('{ isUp: true, line: "It is ready." }'), nodeIs('{ isUp: false, line: "The node is stopped. j41-dispatcher node start" }'), ...BROKER_IS]);
+  assert.deepEqual(up, ['pass', `${HAS_KEY}your Verus node signs`, null]);
+  assert.deepEqual(down, ['fail', 'your Verus node can\'t sign now: The node is stopped. j41-dispatcher node start', 'j41-dispatcher node status']);
+  for (const [status, detail] of broken) assert.deepEqual([status, /^signing broker missing: /.test(detail)], ['fail', true], detail);
+  assert.deepEqual(w.counted(), { fullKey: 4 });
+});
+
+test('in light the guided setup says whether our own code is here, and signs nothing to find out', (t) => {
+  const w = installation(t, 'light');
+  const [here, ...broken] = stepTwo(w, ['', ...BROKER_IS]);
+  assert.deepEqual(here, ['pass', `${HAS_KEY}our own signing code is here`, null]);
+  for (const [status, detail] of broken) assert.deepEqual([status, /^signing broker missing: /.test(detail)], ['fail', true], detail);
+  assert.deepEqual(Object.keys(w.counted()).filter((call) => /sign\b/.test(call)), []);
+
+  const [[status, detail, fix]] = stepTwo(installation(t, 'light'), [''], { J41_LIGHT_FETCHED: '1' });
+  assert.deepEqual([status, detail], ['fail', 'nobody signs here yet: our own signing code isn\'t on this computer']);
+  assert.match(fix, /^j41-dispatcher signing full \(.*\) or j41-dispatcher signing light \(.*\), then j41-dispatcher setup$/);
 });
 
 test('the menu\'s door has the node', (t) => {

@@ -71,7 +71,7 @@ function makeDeps(dir, over = {}) {
   if (!over.noKey) writeLocalKey(dir, 'agent-b', over.wif || MATCH.wif);
   const deps = {
     dir, io: i, ask: s.ask, port: 9843, now: () => Date.parse('2026-12-14T10:00:00Z'),
-    brokerProbe: () => ({ ok: true, detail: 'the signing broker signs' }),
+    brokerProbe: () => ({ ok: true, detail: 'the signing broker answers' }),
     sources: sources(),
     identityExists: async (text) => (text === 'alice' || text === 'alice@' || text === IADDR ? { iAddress: IADDR, name: 'alice@', primaryAddresses: [MATCH.address] } : null),
     procNetTcp: () => null,
@@ -288,7 +288,7 @@ test('a missing broker stops setup at step 2 and doctor names it', async () => {
     assert.match(k.detail, /J41_SIGNING_BROKER=0/);
     delete process.env.J41_SIGNING_BROKER;
     const on = (await setupChecks(rest)).find((x) => x.id === 'setup.keys');
-    assert.deepEqual([on.status, /the signing broker signs$/.test(on.detail)], ['pass', true], on.detail);
+    assert.deepEqual([on.status, /the signing broker answers, and our own signing code is here$/.test(on.detail)], ['pass', true], on.detail);
   } finally {
     if (prev === undefined) delete process.env.J41_SIGNING_BROKER; else process.env.J41_SIGNING_BROKER = prev;
   }

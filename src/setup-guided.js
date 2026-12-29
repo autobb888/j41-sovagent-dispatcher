@@ -122,22 +122,25 @@ const stepOf = (n) => STEPS[n - 1];
 // ---------------------------------------------------------------------------------------------------------------------
 // The default dependencies (production). Tests pass their own.
 
-/** Can whoever signs here sign now: the Verus node, or our own code in a process of its own? */
+/**
+ * Does the signing broker answer, and is whoever signs here there? No key is used for it: the broker is asked for a text that it has to refuse, and whether a
+ * sovagent's own key signs shows at its first login. {ok, detail}, with `lacks: 'node' | 'light'` where the broker is fine and nobody can sign.
+ */
 async function defaultBrokerProbe() {
-  if (require('./signer/here').doorHere().state().mode === 'full') {
-    const { isUp, line } = await require('./node/parts').here().node.look();
-    return isUp ? { ok: true, detail: 'your Verus node signs' } : { ok: false, isNode: true, detail: line };
-  }
   if (process.env.J41_SIGNING_BROKER === '0') return { ok: false, detail: 'J41_SIGNING_BROKER=0 turns the signing broker off' };
   try {
     require('./sign-channel-host');
-    const { signGenericMessage } = require('./sign-broker');
-    // The probe never touches a real key.
-    const r = await signGenericMessage({ message: 'j41 setup probe', key: require('./signer/light').throwawayKey('verustest') });
-    return r.ok ? { ok: true, detail: 'the signing broker signs' } : { ok: false, detail: `the signing broker refused a probe: ${r.reason}` };
+    const r = await require('./sign-broker').signGenericMessage({ message: 'J41-SETUP|probe', key: null });
+    if (r.code !== 'PROTOCOL_SHAPED') return { ok: false, detail: `the signing broker didn't refuse what it must never sign (${r.code ?? 'it signed'})` };
   } catch (e) {
     return { ok: false, detail: `the signing broker is not available: ${String((e && e.message) || e).slice(0, 160)}` };
   }
+  const { mode, hasLight } = require('./signer/here').doorHere().state();
+  if (mode === 'full') {
+    const { isUp, line } = await require('./node/parts').here().node.look();
+    return isUp ? { ok: true, detail: 'the signing broker answers, and your Verus node signs' } : { ok: false, lacks: 'node', detail: line };
+  }
+  return hasLight ? { ok: true, detail: 'the signing broker answers, and our own signing code is here' } : { ok: false, lacks: 'light', detail: 'our own signing code isn\'t on this computer' };
 }
 
 /** Where the dispatcher's own sockets and its peers' are, on Linux: uids of connections made to the gateway port. */
@@ -261,7 +264,11 @@ async function checkKeys(d, state) {
       `in Verus Mobile, add this machine's R-address as a primary address of ${ident.name} (update identity), or run j41-dispatcher setup again with the VerusID this machine's key belongs to`, { next: 'j41-dispatcher setup' });
   }
   const probe = await d.brokerProbe();
-  if (probe.isNode) return res(step, 'fail', `your Verus node can't sign now: ${probe.detail}`, 'j41-dispatcher node status', { next: 'j41-dispatcher node status' });
+  if (probe.lacks === 'node') return res(step, 'fail', `your Verus node can't sign now: ${probe.detail}`, 'j41-dispatcher node status', { next: 'j41-dispatcher node status' });
+  if (probe.lacks === 'light') {
+    return res(step, 'fail', `nobody signs here yet: ${probe.detail}`,
+      'j41-dispatcher signing full (a Verus node of your own, the usual way) or j41-dispatcher signing light (our own code, which is fetched for it), then j41-dispatcher setup', { next: 'j41-dispatcher signing' });
+  }
   if (!probe.ok) {
     return res(step, 'fail', `signing broker missing: ${probe.detail}`, 'reinstall the dispatcher (npm install -g @junction41/dispatcher) and unset J41_SIGNING_BROKER=0, then run: j41-dispatcher doctor', { next: 'npm install -g @junction41/dispatcher' });
   }

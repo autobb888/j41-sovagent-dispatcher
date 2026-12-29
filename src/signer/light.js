@@ -12,7 +12,6 @@
 // Asked for at each call, never copied: tests listen on these modules.
 const envelope = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const identityUpdate = require('../identity-update');
-const { generateKeypair } = require('../keygen');
 const { namesToWrite } = require('../key-names');
 const { addressOfName } = require('../verus-primitives');
 const { isBlock, noLastBlock } = require('../payment-expiry');
@@ -84,7 +83,4 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
   return Object.freeze(handle);
 }
 
-/** The handle of a new key that is never stored: whoever tries out whether signing works needs none of a sovagent. */
-const throwawayKey = (network) => lightKey({ id: 'throwaway', wif: generateKeypair(network).wif, network });
-
-module.exports = { lightKey, throwawayKey };
+module.exports = { lightKey };

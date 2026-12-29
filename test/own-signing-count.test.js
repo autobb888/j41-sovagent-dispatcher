@@ -88,29 +88,28 @@ test('in light it counts: a login and a payment by the real program, a delivery,
     process.env.J41_ALLOW_INSECURE = '1';
     const g = require(${at('test', 'helpers', 'signing-goldens.js')});
     const { write } = require(${at('test', 'helpers', 'write-scenes.js')});
-    const { signBrokeredRequest, signGenericMessage } = require(${at('src', 'sign-broker.js')});
-    const { lightKey, throwawayKey } = require(${at('src', 'signer', 'light.js')});
+    const { signBrokeredRequest } = require(${at('src', 'sign-broker.js')});
+    const { lightKey } = require(${at('src', 'signer', 'light.js')});
     const key = lightKey({ id: 'agent-1', wif: g.goldenWif(), network: 'verustest' });
     const job = { id: 'job-1', jobHash: 'ab'.repeat(32) };
     const delivery = await signBrokeredRequest({ job, key, request: { type: 'deliver', jobId: 'job-1', deliveryHash: 'cd'.repeat(32) } });
     const listing = await write('a listing', key);
     const { request, payload } = g.readGoldens().access;
     const envelope = await key.mintAccess({ request, payload });
-    const probe = await signGenericMessage({ message: 'j41 setup probe', key: throwawayKey('verustest') });
-    console.log(JSON.stringify([delivery.ok, listing.sent.length, Boolean(envelope.ciphertext), probe.ok]));`);
-  assert.deepEqual(signed, [true, 1, true, true]);
+    console.log(JSON.stringify([delivery.ok, listing.sent.length, Boolean(envelope.ciphertext)]));`);
+  assert.deepEqual(signed, [true, 1, true]);
 
   const { programs, silent, lines } = readCount(f.file);
   assert.deepEqual([programs, silent], [['cli.js pay', 'worker.js'], []]);
   // Light signs with the SDK's copies. Our own ones are there for other things, and nothing here signs with them.
-  const used = [...NAMES.libraries.filter((name) => name.endsWith('(SDK)')), 'lightKey', 'openLight', 'throwawayKey'];
+  const used = [...NAMES.libraries.filter((name) => name.endsWith('(SDK)')), 'lightKey', 'openLight'];
   const ofUs = new Set(lines.filter((l) => l.call && !l.from.startsWith('test/')).map((l) => l.call)); // the helpers read their golden key with our own copy
   assert.deepEqual([...ofUs].sort(), used.sort());
   for (const name of ['secp256k1.sign (SDK)', 'ECPair.fromWIF (SDK)', 'TransactionBuilder.prototype.sign (SDK)', 'lightKey']) assert.ok(ofPayment[name] > 0, `the login and the payment: ${name}`);
 
   // Where it came from, and nothing of what was signed or with what.
   const text = fs.readFileSync(f.file, 'utf8');
-  for (const secret of [g.goldenWif(), g.GOLDEN_KEY.toString('hex'), g.GOLDEN_ADDRESS, JOB, 'agent-1', 'setup probe', 'ab'.repeat(32), s.address]) assert.ok(!text.includes(secret));
+  for (const secret of [g.goldenWif(), g.GOLDEN_KEY.toString('hex'), g.GOLDEN_ADDRESS, JOB, 'agent-1', 'ab'.repeat(32), s.address]) assert.ok(!text.includes(secret));
   for (const line of lines.filter((l) => l.call)) {
     assert.deepEqual(Object.keys(line), ['call', 'from']);
     assert.match(line.from, /^(?:(?:src|test|packages\/light-signer|@junction41\/sovagent-sdk\/dist)\/[\w./-]+\.js|worker\.js):\d+$/);

@@ -26,7 +26,7 @@ const WATCHED = [
   { file: '/@bitgo/utxo-lib/dist/src/ecpair.js', isLibrary: true, functions: (ECPair) => ({ 'ECPair.prototype.sign': ECPair.prototype, 'ECPair.fromWIF': ECPair }) },
   { file: '/@bitgo/utxo-lib/dist/src/transaction_builder.js', isLibrary: true, functions: (TransactionBuilder) => ({ 'TransactionBuilder.prototype.sign': TransactionBuilder.prototype }) },
   { file: '/@noble/curves/secp256k1.js', isLibrary: true, functions: ({ secp256k1 }) => ({ 'secp256k1.sign': secp256k1, 'secp256k1.getSharedSecret': secp256k1 }) },
-  { file: '/src/signer/light.js', functions: (light) => ({ lightKey: light, throwawayKey: light }) },
+  { file: '/src/signer/light.js', functions: (light) => ({ lightKey: light }) },
   { file: '/src/signer/full.js', functions: (full) => ({ fullKey: full }) },
   { file: '/src/signer/light-package.js', functions: (light) => ({ openLight: light }) },
 ];
@@ -35,7 +35,7 @@ const NODE_SIGNS = ['signmessage', 'signdata', 'signrawtransaction', 'updateiden
 /** Every name that a line {call} can have. */
 const NAMES = {
   libraries: ['ECPair.prototype.sign', 'ECPair.fromWIF', 'TransactionBuilder.prototype.sign', 'secp256k1.sign', 'secp256k1.getSharedSecret'].flatMap((name) => COPIES.map((copy) => `${name} (${copy})`)),
-  ours: ['lightKey', 'throwawayKey', 'fullKey', 'openLight'],
+  ours: ['lightKey', 'fullKey', 'openLight'],
   node: NODE_SIGNS.map((method) => `node: ${method}`),
 };
 
