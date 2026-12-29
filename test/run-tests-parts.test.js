@@ -1,6 +1,6 @@
 'use strict';
 // The suite is long, so GitHub gives each of eight computers a part of it. Node's own way to do that (--test-shard) goes by the place of a file in the list: every
-// new file moves all that come after it, and one day the slowest ones met in one part, which didn't end in time.
+// new file moves all that come after it, and one day several of the slowest met in one part, which didn't end in time.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

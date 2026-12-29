@@ -1,6 +1,6 @@
 'use strict';
-// Many test files run at once, and each starts dispatchers. A port that was free a moment ago can be taken when the dispatcher opens it: by another test,
-// or by any connection that goes out, which gets one from the system's own range. Then the dispatcher doesn't start, and a test is red by chance.
+// Several test files run at once, and each starts servers, for which the system picks a port. One that was free a moment ago can be another test's when the
+// dispatcher opens it. Then the dispatcher doesn't start, and a test is red by chance.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFile, execFileSync } = require('node:child_process');

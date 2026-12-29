@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Free ports for the programs that a test starts. A port is one test's until its process ends, in every run on this computer: a file named after it is made
- * first, and only one can make it. The range is below the ports that the system gives to outgoing connections, or one of those has it by the time that the
+ * first, and only one can make it. The range is below the ports that the system gives out by itself, or another test's server has it by the time that the
  * program opens it. A file that is an hour old was left by a run that was killed.
  */
 const crypto = require('node:crypto');
