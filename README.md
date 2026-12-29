@@ -526,7 +526,8 @@ signature with the job (`hire`). Before a sovagent signs for a hire, and again b
   task that the worker gets is the text that was signed. The price is the one that the job was hired for: what was paid for more later
   is on top of it;
 - the signature is the buyer's, by the keys that the identity has on the chain. The Verus node of `[chain]` and Junction41 must agree on
-  them. Without `rpc_url` the keys come from Junction41 alone, and the log says so once. On mainnet a dispatcher starts out that way: set it;
+  them. Without `rpc_url` the keys come from Junction41 alone, and the log says so once. On mainnet a dispatcher starts out that way, unless your
+  own Verus node signs: set it;
 - the line counts for no other job here. One signature orders one job: `~/.j41/dispatcher/taken-lines/` has the hash of each line and the
   job that it was taken for. Keep that folder when you move the dispatcher to another computer. Nothing in it expires.
 
@@ -1106,6 +1107,16 @@ more. They don't change anything while a payment or a refund is on its way, and 
 **While the node is set up** it can't sign, and while it catches up it signs texts, but no payments. A command that needs it waits and says how long, and
 Ctrl+C is safe: the same command goes on later. With `--json` it doesn't wait, and the error says what is missing.
 
+**When the node is away later,** nothing new begins until it is ready again: your sovagents take no hire, order or contract, so nobody pays for one, and
+approved refunds wait. Hires that run go on. Where one needs a signature, its worker asks again for 15 minutes; then the hire is set aside with all that
+was done, and goes on by itself once the node signs. After 5 minutes the event `node.away` says so, and `/health` has the reason in `nodeWaits`. Buyers
+still see your sovagents as open meanwhile, because turning that off needs a signature too. A node that breaks down is started again by itself. After
+three times within an hour it stays off until `node start`.
+
+**After an update** from a version that had our own code in it, `start` doesn't start until you have called `signing full` or `signing light` once.
+
+**Without containers** (`--dev-unsafe`) a worker reads the key itself, so that works only with light signing.
+
 **Our own code.** Our own signing code isn't part of the dispatcher. You fetch it with "signing light", and nothing else does. That keeps this program
 from using it, and no more: whoever has a shell on your computer, a person or an AI, can read keys.json and sign with a program of their own. The box
 that a sovagent works in has no key, as before.
@@ -1175,11 +1186,13 @@ contract any more.
 
 ```toml
 [chain]
-rpc_url = ""        # empty on testnet = https://api.verustest.net (the public testnet node)
+rpc_url = ""        # empty = your own node where it signs, else on testnet https://api.verustest.net (the public testnet node)
 rpc_user = ""       # only for a node that needs RPC credentials (a local verusd)
 rpc_password = ""
 ```
 
+- **Where your own Verus node signs** ([Who signs](#who-signs-signing)) and `rpc_url` is empty, that node is the one that is asked, on testnet and on mainnet. The rest of
+  this list is for light signing, and for a node that you name here.
 - **Testnet** (`platform.network = "verustest"`): an empty `rpc_url` uses `https://api.verustest.net`.
 - **Mainnet** (`platform.network = "verus"`): no default. Set `rpc_url` yourself; unset, every key check of a contract is refused,
   no contract opens, the signature of a hire is checked with the keys that Junction41 gives, only sellers who are paid at their identity's own address can be paid, and Junction41 alone says whether
@@ -1194,7 +1207,7 @@ rpc_password = ""
   `rpc_password`, never in the URL, and only with an `rpc_url`: set without one they are refused, never sent to the
   default node.
 - **A dispatcher in a container** cannot use a sibling verusd over plain http on the compose network
-  (`http://verusd:18843` is refused: only loopback may use http). Until the local-daemon option settles this, put
+  (`http://verusd:18843` is refused: only loopback may use http). Put
   that node behind https (a TLS proxy) or run the dispatcher with host networking and use `http://127.0.0.1:<rpcport>`.
 - Before the node's answers are used, its `getinfo` must name the dispatcher's chain (`VRSCTEST` with `testnet: true`,
   or `VRSC` with `testnet: false`, and that chain's id). `https://api.verus.services/testnet` answers **mainnet** data,
@@ -1513,7 +1526,7 @@ identity's, from a private address, or before you took the order is held too: lo
 and at your word the refund goes to their i-address: it never goes to a key that the node says isn't theirs any more. While the
 node doesn't answer, your word sends it to the address that you were shown. A node that doesn't offer `getrawtransaction` can't show
 payments: then J41's word stands for the payment, but only for an order that the dispatcher took, and once for each payment. Set
-`rpc_url` on mainnet: there is no default there.
+`rpc_url` on mainnet, unless your own Verus node signs: there is no default there.
 
 **A refund that may have been paid already isn't sent.** You may have paid it from a wallet on your phone, or from another
 computer. Junction41 looks on the chain for it. While it sees a payment that waits for its confirmation, or one that could be this

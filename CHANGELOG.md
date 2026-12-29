@@ -2,8 +2,8 @@
 
 ## Not out yet
 
-**After the update your dispatcher asks you once how it goes on, and `start` waits for that:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and `j41-dispatcher signing light` goes on
-as before. Our own signing code isn't part of the dispatcher any more, so `signing light` fetches it. Nothing is lost meanwhile: hires that are open wait until you start again. Run
+**After the update say once who signs for your sovagents. Until then `start` doesn't start, and names both commands:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and
+`j41-dispatcher signing light` goes on as before. Our own signing code isn't part of the dispatcher any more, so `signing light` fetches it. Nothing is lost meanwhile: hires that are open wait until you start again. Run
 `j41-dispatcher build-image` once too, before that start.
 
 **Going back to an older version:** call `signing light` first, then install it. Otherwise 2.40.0 to 2.43.0 refuse to start, and say why.
@@ -17,11 +17,16 @@ as before. Our own signing code isn't part of the dispatcher any more, so `signi
 - Our own signing code isn't part of the dispatcher. You fetch it with "signing light", and nothing else does. That keeps this program from using it, and no more: whoever has a shell on your computer, a person or an AI, can read keys.json and
   sign with a program of their own. The box that a sovagent works in has no key, as before.
 - Still ours with a node: what is encrypted for buyers and sellers, reading and checking what the node has built, and signing functions that lie inside the SDK and are switched off.
-- Private payments are off with a node, until they can go through it safely.
+- **While the node isn't ready nothing new begins:** no hire, order or contract is taken, so nobody pays for one, and approved refunds wait. What is there goes on, and what is left out is caught up by itself. After 5 minutes the event `node.away`
+  says so, and `/health` has the reason in `nodeWaits`. `start` waits half a minute for the node and says how it is.
+- Work that needs a signature then asks again for 15 minutes. After that the hire is set aside with all that was done, and goes on by itself once the node signs.
+- What the node signed goes out through the node first, and Junction41 gets a copy.
+- The node also says what is on the chain, on mainnet too, unless you named another one under `[chain]`.
+- Private payments are off with a node, until they can go through it safely. Workers without containers (`--dev-unsafe`) aren't possible with a node.
 - `signing full` and `signing light` change who signs, also later. Until its last step the old way signs on, and wherever such a command is cut off, the same one goes on. The node looks back at the chain once, so money from before it had
-  the keys can be spent too, and it has to show for each sovagent that it can sign. A payment or a refund that is on its way has to be through first: the command names it.
+  the keys can be spent too, and it has to show for each sovagent that it can sign. A payment or a refund that is on its way has to be through first: the command names it. While `signing light` puts the node's keys away, no dispatcher starts.
 - A sovagent that you run for somebody else goes along. One whose hosting is over (its name was taken back, it never took hires, or the end is 60 days ago) stays out of the node.
-- `signing`, `status`, `doctor` and the menu say who signs and how the node is. If our own code signs and isn't here, `doctor` calls that a fault, because `start` won't start. `doctor --json` has it as `signing`.
+- `signing`, `start`, `status`, `doctor` and the menu say who signs and how the node is, and `signing` and `start` name the sovagents for which nobody signs. If our own code signs and isn't here, `doctor` calls that a fault, because `start` won't start. `doctor --json` has it as `signing`.
 - On macOS and Windows the node is not tried yet. If something is odd, tell us, or choose light.
 
 **The node itself**
