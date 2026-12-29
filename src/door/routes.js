@@ -130,10 +130,10 @@ function purchaseOf(entry, listing, { kinds, coin }) {
 }
 
 /**
- * @param {{door: object, registry: object, buylists: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, warnings?: object, now?: () => number}} o
+ * @param {{door: object, registry: object, harnessName?: (id: string) => string|null, buylists: object, buyerAgentOf: Function, identityOf: Function, version: string, coin: string, warnings?: object, now?: () => number}} o
  *   `warnings`: createWarnings of warning-mark.js
  */
-function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, version, coin, warnings = null, now = Date.now }) {
+function doorRoutes({ door, registry, harnessName: nameOf = (id) => { try { return registry.get(id).name; } catch { return null; } }, buylists, buyerAgentOf, identityOf, version, coin, warnings = null, now = Date.now }) {
   const { files, program, owner } = door;
   const bothOf = (runBy) => (runBy ? [runBy.host, runBy.owner] : []);
   /** `viewOf` of each purchase, with what is noted now about its seller, and about who runs that for its owner. */
@@ -242,7 +242,6 @@ function doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf, versio
   ];
 
   const ofOwner = (p, ...more) => ({ ...view(p, ...more), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, ruleId: p.ruleId, paid: p.paid, ...(p.review && { review: { id: reviewIdOf(p), ...reviewOf(p), text: p.review.text } }) });
-  const nameOf = (id) => { try { return registry.get(id).name; } catch { return null; } };
   routes.push(
     {
       method: 'GET', path: '/v1/owner/purchases', handler: guard(async ({ url }) => {

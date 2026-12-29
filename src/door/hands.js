@@ -7,6 +7,7 @@
  *   fetch(into)          the delivery's files and words, saved below `into`
  *   messages(after)      what was written, and say(text, key)
  *   accept, sendBack, withdraw, cancel
+ *   end(text)            the seller stops now and delivers what there is
  *   dispute(text, note)  `note` hears the signature of the complaint, and isComplaint(signature) says whether that one is what stands now
  *   costOf(askId)        what the seller asks for now, or null
  *   agree(askId)         yes to it: what is paid for it; decline(askId)
@@ -93,6 +94,7 @@ function sealedHands({ buyer, commands, hire, job }) {
       if (isDone && signature) note(signature);
     },
     withdraw: () => kept(() => commands.withdraw(hire)),
+    end: (text) => kept(() => commands.end(hire, text)),
     cancel: () => kept(() => commands.cancel(hire)),
     costOf: async (id) => sumOf((await buyer.state(hire, await buyer.view(hire))).asks.find((a) => a.rowId === id)?.amount),
     agree: (id) => buyer.agree(hire, id),
@@ -171,6 +173,7 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
       }
     },
     sendBack: (text) => client.rejectDelivery(job.id, text),
+    end: (text) => client.requestEndSession(job.id, text),
     dispute: async (text, note) => { must(await disputeBuyerJob({ client, keys, key: noting(key, note), jobId: job.id, reason: text })); },
     async withdraw() {
       const timestamp = Math.floor(Date.now() / 1000);

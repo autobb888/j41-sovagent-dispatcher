@@ -21,6 +21,9 @@
  * payment. The hire itself goes on meanwhile, and only what was paid on top is held, begun or paid back.
  *
  * Where no node is set, or it looks up no transactions, what Junction41 says counts, and the log says so once.
+ *
+ * Before the sovagent hires a helper (src/helpers), a stricter look: a payment in a block, seen by a node of one's own. Money that goes out
+ * doesn't come back, and the payment of a small hire can still die.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -89,6 +92,7 @@ function blocksFor(price, { isData }) {
  * @param {number|string} o.price - what the hire cost when it was taken
  * @param {number|null} [o.orderedAt] - when it was ordered, in seconds; null: not known
  * @param {boolean} [o.isData]
+ * @param {number} [o.least] - so many confirmations at least, also where Junction41 waits for fewer
  * @param {object} o.source - the chain source (access-contract-keycheck.js)
  * @param {(txid: string, since: number) => string|null} [o.jobPaying] - the job that a transaction paid for (job-payment-notes.js)
  * @param {(txid: string) => string|null} [o.contractPaying] - the access contract that it paid for
@@ -96,7 +100,7 @@ function blocksFor(price, { isData }) {
  * @param {(txid: string) => string|null} [o.usedFor] - what else of this hire that transaction paid for, in words
  * @returns {Promise<{is: 'fits'|'doesnt'|'no_answer', why?: string, isJunction41?: true}>} `isJunction41`: no node says anything about payments here
  */
-async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isData = false, source, jobPaying = () => null, contractPaying = () => null, part = null, usedFor = () => null }) {
+async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isData = false, least = 0, source, jobPaying = () => null, contractPaying = () => null, part = null, usedFor = () => null }) {
   const ask = async (fn) => {
     try { return await fn(); } catch (e) {
       if (looksUpNothing(e)) throw new NoLookup();
@@ -124,7 +128,7 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
     const confirmations = Number(tx?.confirmations) || 0;
     // One whose block was replaced still names that block.
     if (!tx || tx.txid !== txid || confirmations < 0 || (tx.blockhash && confirmations < 1)) doesnt(`${NODE} doesn't show the payment ${txid}`);
-    const needed = blocksFor(price, { isData });
+    const needed = Math.max(least, blocksFor(price, { isData }));
     if (confirmations < needed) doesnt(`${NODE} shows the payment ${txid} with ${confirmations} confirmation${confirmations === 1 ? '' : 's'}, and it needs ${needed}`);
     if (orderedAt !== null && Number.isFinite(tx.blocktime) && tx.blocktime < orderedAt - PREDATES_S) doesnt(`the payment ${txid} was made on ${onDay(tx.blocktime)}, and ${it} was only ordered on ${onDay(orderedAt)}`);
     await isEnough(tx, txid, BigInt(cost));
@@ -248,6 +252,19 @@ function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null
     return no(NOT_THERE, `Junction41 says that ${it} is paid, and that can't be seen: ${look.why}. It begins by itself once it can`, more);
   }
 
+  /**
+   * Is the payment of this hire in a block, by a node of one's own? Asked before a helper is hired for it. Neither the owner's word to begin without
+   * the payment counts here, nor Junction41's, nor what was seen when the hire began.
+   */
+  async function inBlock(seller, job, hire) {
+    if (isFree(hire.price)) return no(NOT_THERE, 'the hire costs nothing, so no payment stands behind it');
+    if (![null, undefined, 'rejected'].includes(refundOf(job.id))) return no('HIRE_REFUND_WAITS', 'its refund stands in your list: j41-dispatcher refunds list');
+    const look = await lookAtPayment({ job, seller: { ...seller, owner: ownerOf(seller) }, source: chain(), ...records(seller), ...hire, least: 1 });
+    if (look.isJunction41) return no(NOT_CHECKED, 'No Verus node here looks up payments ([chain] rpc_url)');
+    if (look.is === 'fits') return { ok: true };
+    return no(look.is === 'doesnt' ? NOT_THERE : NOT_CHECKED, look.why);
+  }
+
   /** The owner has it begin without the payment. False for what isn't held for its payment, and for data. */
   function allow(jobId, part = null) {
     const key = keyOf(jobId, part);
@@ -258,7 +275,7 @@ function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null
     return true;
   }
 
-  return { atStart, allow, isData: (jobId) => Boolean(waits.get(jobId)?.isData) };
+  return { atStart, inBlock, allow, isData: (jobId) => Boolean(waits.get(jobId)?.isData) };
 }
 
 module.exports = { lookAtPayment, createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf, blocksFor };

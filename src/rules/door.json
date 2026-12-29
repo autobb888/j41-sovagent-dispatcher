@@ -61,6 +61,7 @@
   "dispute_rejected": "The seller refused the dispute.",
   "dispute_withdrawn": "The program took its dispute back.",
   "failed": "It couldn't be completed.",
+  "helper_refused": "Only where a sovagent buys help for one of its own hires, never in a purchase of your program: it isn't bought, or was taken back before it was paid. `cause` says why.",
   "error": "Something else: see `cause`."
  },
  "causes": {

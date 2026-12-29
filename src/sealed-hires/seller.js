@@ -85,10 +85,11 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {(o: {jobId: string, code: string, job: object}) => string|void} [o.onFailed] - the hire was given up. What it answers stands in the log: who gives the money back, where that isn't this seller
  * @param {(jobId: string) => boolean} [o.goesOnAfterFailing] - a person wants it to be tried again
  * @param {(o: {jobId: string, who: string, amount: string, line: string, offer?: string}) => void} [o.notePayer] - `offer`: the bytes of the one that was ordered. Throws where this job was another's before
+ * @param {object|null} [o.helpers] - those that this sovagent hires for its hires (src/helpers/host.js, `of`)
  * @param {() => boolean} [o.takesOrders] - false: hires that are here go on, and no new one is taken
  */
 function createSeller({
-  sealed, book, bounties, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false,
+  sealed, book, bounties, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false, helpers = null,
   takesOrders = () => true, onFailed = () => {}, goesOnAfterFailing = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now,
 }) {
   const { me } = sealed;
@@ -300,7 +301,7 @@ function createSeller({
     if (!hasRoom()) { s.stage = 'queued'; tell(s, 'queued', 'paid. It begins when a place for a worker is free.'); return; }
     const facts = hire.facts();
     const isAgain = Boolean(hire.kept().hasWorked);
-    const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, kick: () => { kick(s); }, gone: ({ code = 'WORKER_ENDED', ...how } = {}) => {
+    const desk = createDesk({ hire, steps, client, round: () => hire.kept().round.no, helpers, kick: () => { kick(s); }, gone: ({ code = 'WORKER_ENDED', ...how } = {}) => {
         if (!s.ends) return;
         s.ends = null;
         const { delivery } = hire.kept();
@@ -313,7 +314,7 @@ function createSeller({
         buyer: facts.from, deadline: facts.deadline, dataTerms: facts.dataTerms, terms: job.terms ?? null, session: job.session ? { ...job.session, endsAt } : null,
         lifecycle: { idleAutoPause: job.lifecycle?.idleAutoPause ?? null, idleTimeout: job.lifecycle?.idleTimeout ?? null }, round: round.no, by: round.because.split(' ')[0], reworks: (round.redone ?? 0) + (round.because.startsWith('rework') ? 1 : 0),
         reworkCost: round.because.startsWith('rework') ? Number(job.reworkCost) || 0 : 0, isAgain,
-        flagged: Boolean(hire.kept().isUnsure), check: hire.kept().check ?? null,
+        flagged: Boolean(hire.kept().isUnsure), check: hire.kept().check ?? null, mayHire: helpers?.mayHire(hire) ?? false,
       }, desk);
       s.endsAt = endsAt;
     } catch (e) {
@@ -403,6 +404,7 @@ function createSeller({
       await steps.goOn(hire, status);
       await stopWork(s, status);
       s.stage = 'over';
+      await helpers?.close(hire); // first: what it signs is that nothing of the hire is left with a worker
       await endWork({ hire, jobId: s.jobId, client, attest, now });
       tell(s, status, `over (${status}).`);
       return;
@@ -437,6 +439,7 @@ function createSeller({
       await s.ends.step({ key: `end-of-time-${Date.parse(endsAt)}`, what: 'time', endsAt, minutes });
       s.toldEnd = endsAt;
     }
+    await helpers?.news(hire, (key, step) => tellWorker(hire, job, key, step));
     await drain(s, hire);
     const stuck = waiting.find((w) => w.code);
     if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined, ...(stuck.said && { sentence: stuck.said }) });
@@ -562,6 +565,11 @@ function createSeller({
       };
     },
 
+    /** Something of this hire changed elsewhere on this computer. */
+    heard(jobId) {
+      const s = [...states.values()].find((x) => x.jobId === jobId);
+      if (s) kick(s);
+    },
     /** The buyer ends the session, and gave no reason with it: the worker brings what it has. */
     async askedToEnd(jobId) {
       const s = [...states.values()].find((x) => x.jobId === jobId);

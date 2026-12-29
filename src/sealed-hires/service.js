@@ -68,11 +68,12 @@ const ASKS = /extension|budget/;
  * @param {() => object} [o.settings] - [sovguard] of config.toml (sovguard-choice.js)
  * @param {(agentInfo: object) => boolean} [o.needsContracts] - it sells access by contract, which needs the same key
  * @param {(agentInfo: object) => {joinJob: Function, leaveJob: Function}|null} [o.chatOf] - its connection to Junction41's chat (agent-chat.js), where it has one
+ * @param {(id: string) => object|null} [o.helpersOf] - those that a sovagent hires for its hires (src/helpers/host.js, `of`)
  * @param {() => boolean} [o.isStopping]
  */
 function createSealedService({
   sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, onFailed = () => {}, goesOnAfterFailing = () => false,
-  needsContracts = () => false, chatOf = () => null,
+  needsContracts = () => false, chatOf = () => null, helpersOf = () => null,
   isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask, settings, sovguardTimes,
 }) {
   const parts = new Map(); // sovagent id -> its parts
@@ -103,6 +104,7 @@ function createSealedService({
     });
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
+      helpers: helpersOf(id),
       sealed, book, bounties: createBountyNotes(dir, { now }), announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
       hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });

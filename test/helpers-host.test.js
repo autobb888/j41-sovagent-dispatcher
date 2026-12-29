@@ -1,0 +1,185 @@
+'use strict';
+/** What a sovagent may hire others for, and what the dispatcher looks at before it does (src/helpers/host.js), with the real hire and the real local door. */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createHelpersScene, LETTERS, HELPER, WALLET, CAROL, HOUR } = require('./helpers/helpers-scene');
+
+test('a helper is hired by the wallet, for the hire that asked, and its words lie in no file of the door', async (t) => {
+  const x = await createHelpersScene(t);
+  const is = await x.engage();
+  assert.deepEqual([is.isDone, is.code, is.result.no, is.result.state, is.result.total], [true, null, 1, 'placed', '1.05000000']);
+  const [p] = x.purchases();
+  assert.deepEqual([p.harnessId, p.buyerAgent, p.text, p.maxTotal, p.forHire], ['helpers:writer', 'wallet', null, '2.00000000', { sovagent: 'writer', ref: x.hire.ref, jobId: x.main.id, listing: 'letters' }]);
+  assert.deepEqual([x.asked.at(-1).text, x.asked.at(-1).isForHelper], ['Translate the second page.', true]);
+  assert.equal(x.host.textOf(p), 'Translate the second page.');
+});
+
+/** What came of it: the code that the worker gets, and that nothing was ordered or counted. */
+async function isNo(x, code, more, why) {
+  const before = x.purchases().filter((p) => p.state !== 'refused').length;
+  const is = await x.engage(more);
+  assert.deepEqual([is.isDone, is.code], [true, code], why ?? JSON.stringify(is));
+  assert.ok(is.result.says.endsWith('.') && is.result.says.length > 30, is.result.says);
+  assert.deepEqual([x.purchases().filter((p) => p.state !== 'refused').length, x.today()], [before, before ? x.today() : {}]);
+}
+
+test('first of all: what the buyer paid stands in a block, by the node, or nobody is hired', async (t) => {
+  const x = await createHelpersScene(t);
+  x.isPaid = { ok: false, code: 'HIRE_PAYMENT_NOT_THERE' };
+  await isNo(x, 'HELPERS_UNPAID');
+  assert.deepEqual([x.looked[0].id, x.looked[1].id, x.looked[2].buyer, Number(x.looked[2].price)], ['writer', x.main.id, CAROL, 1], 'asked with what the hire itself has on its disk');
+  x.isPaid = { ok: true };
+  assert.equal((await x.engage()).code, null);
+});
+
+test('without the buyer\'s yes, the owner\'s sums, or a wallet, nobody is hired', async (t) => {
+  const plain = await createHelpersScene(t, { line: { helpers: false } });
+  await isNo(plain, 'HELPERS_OFF');
+  const { helpers: _, ...agent } = LETTERS.agent;
+  const without = await createHelpersScene(t, { offer: { ...LETTERS, agent } });
+  await isNo(without, 'HELPERS_OFF');
+  const x = await createHelpersScene(t);
+  x.wallet = null;
+  await isNo(x, 'HELPERS_OFF');
+  assert.equal((await x.asks({ what: 'find', category: null, words: '' })).code, 'HELPERS_OFF');
+  assert.deepEqual(x.searched, []);
+});
+
+test('the owner takes the sums out of the listing, or lowers them: that holds at once. Higher ones are for new hires', async (t) => {
+  const x = await createHelpersScene(t);
+  const now = (helpers) => { const { helpers: _, ...agent } = LETTERS.agent; x.s.list([{ ...LETTERS, agent: { ...agent, ...(helpers && { helpers }) } }]); x.s.program.published.forget(); };
+  now(null);
+  await isNo(x, 'HELPERS_OFF');
+  now({ perHire: '1', perDay: '10' });
+  await isNo(x, 'HELPERS_LIMIT');
+  now({ perHire: '50', perDay: '50' });
+  assert.equal((await x.engage({ maxTotal: '40' })).code, null);
+  assert.equal(x.purchases().at(-1).maxTotal, '3.00000000', 'the hire was made with 3');
+  x.their.price = '2';
+  await isNo(x, 'HELPERS_LIMIT', { listing: 'svc-2' });
+});
+
+test('a worker is told whether it may hire: with the buyer\'s yes, the owner\'s sums and a wallet, and only then', async (t) => {
+  const told = async (o, wallet = true) => {
+    const x = await createHelpersScene(t, { ...o, isHired: false });
+    if (!wallet) x.wallet = null;
+    await x.hired();
+    assert.equal(x.s.worker.starts.length, 1);
+    return x.s.worker.starts[0].mayHire;
+  };
+  const { helpers: _, ...agent } = LETTERS.agent;
+  assert.deepEqual([await told({}), await told({ line: { helpers: false } }), await told({ offer: { ...LETTERS, agent } }), await told({}, false)], [true, false, false, false]);
+});
+
+test('a listing that was switched off meanwhile still says its sums', async (t) => {
+  const x = await createHelpersScene(t);
+  x.s.list([{ ...LETTERS, status: 'inactive' }]);
+  x.s.program.published.forget();
+  assert.equal((await x.engage()).code, null);
+});
+
+test('a hire that isn\'t worked on hires nobody', async (t) => {
+  const x = await createHelpersScene(t);
+  for (const status of ['paused', 'disputed', 'delivered', 'completed']) {
+    x.main.status = status;
+    await isNo(x, 'HELPERS_HIRE_OVER', {}, status);
+  }
+  x.main.status = 'in_progress';
+  assert.equal((await x.engage()).code, null);
+});
+
+test('a helper has to be done before the hire ends, by its own length', async (t) => {
+  const x = await createHelpersScene(t);
+  x.main.endsAt = new Date(Date.now() + HOUR - 5000).toISOString();
+  await isNo(x, 'HELPERS_TIME');
+  x.main.endsAt = null;
+  await isNo(x, 'HELPERS_TIME', {}, 'nobody knows when it ends');
+  x.main.endsAt = new Date(Date.now() + 9 * HOUR).toISOString();
+  await new Promise((go) => { setTimeout(go, 200); }); // the hire is looked at once more after each no, and keeps the end that Junction41 says
+  await x.hire.keep({ endsAt: new Date(Date.now() + HOUR - 5000).toISOString() });
+  await isNo(x, 'HELPERS_TIME', {}, 'Junction41 moved it for a payment that nobody has seen');
+  await x.hire.keep({ endsAt: null });
+  assert.equal((await x.engage()).code, null);
+});
+
+test('nobody who takes part in the hire already helps, nor who belongs to one of them', async (t) => {
+  const x = await createHelpersScene(t);
+  const own = { ...x.identities[HELPER] };
+  for (const [change, why] of [
+    [{ primaryaddresses: x.identities[CAROL].primaryaddresses }, 'a key of the buyer\'s'], [{ primaryaddresses: ['Rkey9', ...x.identities[WALLET].primaryaddresses] }, 'a key of the wallet\'s'],
+    [{ recoveryauthority: x.WRITER }, 'the sovagent can take it back'], [{ revocationauthority: CAROL }, 'the buyer can revoke it'],
+  ]) {
+    x.identities[HELPER] = { ...own, ...change };
+    await isNo(x, 'HELPERS_SELLER', {}, why);
+  }
+  x.identities[HELPER] = own;
+  x.warned.set(HELPER, [{ kind: 'x', times: 1, text: 'Two refunds never came.' }]);
+  await isNo(x, 'HELPERS_SELLER', {}, 'a warning');
+  x.warned.set(HELPER, undefined);
+  const is = await x.engage();
+  assert.deepEqual([is.isDone, x.purchases().filter((p) => p.state !== 'refused').length], [false, 0], 'Junction41 didn\'t say: nothing is kept, and it is asked again');
+  x.warned.delete(HELPER);
+  delete x.identities[HELPER];
+  assert.equal((await x.engage()).isDone, false, 'the node doesn\'t know it now');
+  x.identities[HELPER] = own;
+  assert.equal((await x.engage()).code, null, 'Junction41\'s identity can take all of them back, and ties nobody');
+});
+
+test('only the order, or a word of the buyer without a file, lets somebody be hired: by this side\'s own record of the hire', async (t) => {
+  const x = await createHelpersScene(t);
+  const said = async (m) => { await x.carol.say(m); await x.s.program.poll(); return (await x.hire.history({ after: 0, limit: 100 })).entries.at(-1).no; };
+  const chat = await said({ id: 'c1', kind: 'chat', text: 'And the third page too, please.' });
+  assert.equal((await x.engage({ turn: chat, seller: HELPER })).code, null);
+  const other = { listing: 'svc-2' };
+  await isNo(x, 'HELPERS_TURN', { ...other, turn: chat + 1 }, 'a message that isn\'t there');
+  await x.hire.say({ id: 'mine', kind: 'chat', text: 'I am at it.' });
+  const { entries } = await x.hire.history({ after: 0, limit: 100 });
+  await isNo(x, 'HELPERS_TURN', { ...other, turn: entries.findLast((e) => e.by === 'seller').no }, 'its own message');
+  await x.hire.change((kept) => { kept.round = { no: 2, because: 'rejected abc' }; });
+  await isNo(x, 'HELPERS_TURN', { ...other, turn: 0 }, 'the work was sent back, so the order isn\'t what is answered');
+});
+
+test('the same one twice at the same time is one, and the same ask again is the same purchase', async (t) => {
+  const x = await createHelpersScene(t);
+  const first = await x.engage({ id: 'a' });
+  const again = await x.engage({ id: 'a', text: 'Something else.' });
+  assert.deepEqual([again.code, again.result.no, x.purchases().length], [null, first.result.no, 1]);
+  const second = await x.engage({ id: 'b' });
+  assert.deepEqual([second.code, second.result.no, x.purchases().length], ['HELPERS_RUNNING', 1, 1]);
+  await x.works();
+  await x.move(x.purchases()[0].id, { state: 'completed' });
+  assert.equal((await x.engage({ id: 'b' })).code, null, 'the first one is done');
+});
+
+test('cut off between the note and the order it is still one purchase', async (t) => {
+  const x = await createHelpersScene(t);
+  const { place } = x.door;
+  x.door.place = async () => { throw Object.assign(new Error('cut off'), { code: 'EIO' }); };
+  await assert.rejects(() => x.engage({ id: 'a' }));
+  assert.deepEqual([x.hire.kept().helpers.length, x.purchases().length], [1, 0]);
+  x.door.place = place;
+  x.openDoor(); // the dispatcher was started anew
+  const is = await x.engage({ id: 'a' });
+  assert.deepEqual([is.code, x.hire.kept().helpers.length, x.purchases().length, x.purchases()[0].id], [null, 1, 1, x.hire.kept().helpers[0].purchase]);
+});
+
+test('all helpers of the hire together stay within its sum, whatever the worker says that one may cost', async (t) => {
+  const x = await createHelpersScene(t);
+  assert.equal((await x.engage({ maxTotal: '999999' })).code, null);
+  assert.equal((await x.engage({ maxTotal: '999999', listing: 'svc-2' })).code, null);
+  await isNo(x, 'HELPERS_LIMIT', { maxTotal: '999999', listing: 'svc-3' });
+  assert.deepEqual(x.today(), { letters: '210000000' });
+});
+
+test('a search tells Junction41 a category at most, and shows only who can be hired for what is left', async (t) => {
+  const x = await createHelpersScene(t);
+  const other = (id, more) => ({ ...x.their, id, verusId: HELPER, name: `Listing ${id}`, description: 'Dutch letters', ...more });
+  x.others = [other('dear', { price: '9' }), other('read', { sovguard: true }), other('noted', { warning: [{ text: 'bad' }] }), other('self', { verusId: x.WRITER }), other('open', { takesSealedHires: false }), other('dutch'), other('french', { description: 'French letters' })];
+  const is = await x.asks({ what: 'find', category: 'writing', words: 'Dutch letter for Marta, whose secret is 4711' });
+  assert.deepEqual([is.result.left, is.result.found.map((f) => f.listing), is.result.found[0].total], ['3.00000000', ['dutch', 'french'], '1.05000000']);
+  assert.deepEqual(x.searched, [{ category: 'writing', offset: 0, limit: 100 }]);
+  assert.doesNotMatch(JSON.stringify(x.searched), /Marta|4711|Dutch/);
+  await x.asks({ what: 'find', category: null, words: 'Marta' });
+  assert.deepEqual(x.searched[1], { offset: 0, limit: 100 });
+});

@@ -1,0 +1,44 @@
+'use strict';
+/**
+ * What is looked at before a sovagent hires another for one of its hires, as far as it can be said without asking anybody. host.js asks, and says why
+ * not (errors.js). Sums are texts, as an offer has them, and are counted in their smallest units.
+ */
+const { fixed, satsOf } = require('../door/money');
+
+/** The state of a hire in which its sovagent works. */
+const AT_WORK = new Set(['accepted', 'in_progress', 'rework']);
+/** A helper whose listing says nothing of its length is hired for an hour, as Junction41 has it. */
+const HOUR_MIN = 60;
+
+const lower = (a, b) => (satsOf(a) < satsOf(b) ? a : b);
+/** The sums that count: those of the day of the hire, which its buyer read, or those of now where they are lower. Null where either has none. */
+const lowerOf = (then, now) => then && now && { perHire: lower(then.perHire, now.perHire), perDay: lower(then.perDay, now.perDay) };
+
+/** What a purchase cost or may still cost, fee and all. One that ended before anything was paid cost nothing. A refund doesn't make room for another one. */
+const costOf = (p) => (p.paid.length ? satsOf(p.spent) : p.endedAt ? 0n : satsOf(p.offer.total));
+/** Does one more for `total` stay within `perHire`, together with all the others of the same hire? */
+const isWithin = (perHire, others, total) => others.reduce((sum, p) => sum + costOf(p), satsOf(total)) <= satsOf(perHire);
+/** What is left of `perHire`, as a text. */
+function leftOf(perHire, others) {
+  const left = satsOf(perHire) - others.reduce((sum, p) => sum + costOf(p), 0n);
+  return fixed(left > 0n ? left : 0n);
+}
+
+/**
+ * Everybody who could be behind an identity: itself, the addresses of its keys, and who may revoke it or give it other keys. `common`: accounts that stand
+ * behind many, so that sharing them says nothing (Junction41's own).
+ * @param {{iAddress: string, identity: object}} found - as the chain source gives it
+ */
+function circleOf({ iAddress, identity, state }, common = []) {
+  const keys = identity.primaryaddresses ?? state?.primaryaddresses ?? [];
+  return [iAddress, ...keys, identity.revocationauthority, identity.recoveryauthority].filter((who) => who && !common.includes(who));
+}
+const isTied = (one, others) => one.some((who) => others.includes(who));
+
+/** Would a helper that starts now be done before the hire ends? Where nobody knows the end, nobody can say yes. */
+const isInTime = ({ minutes, endsAt, now }) => Date.parse(endsAt) >= now + (minutes ?? HOUR_MIN) * 60_000;
+
+/** Did the buyer begin this turn with words of their own? `m`: the message as this side's own record has it. */
+const isBuyersWord = (m) => m?.by === 'buyer' && m.kind === 'chat' && !m.code && !m.files?.length;
+
+module.exports = { AT_WORK, circleOf, isBuyersWord, isInTime, isTied, isWithin, leftOf, lowerOf };

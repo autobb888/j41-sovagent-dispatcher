@@ -133,6 +133,11 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
       }
       return found && isFit(found) ? found : look(await read(AGAIN_MS));
     },
+    /** The offer with that id, on or off, as every source has it: { value, termsHash, … }. Null where it is gone, or this seller has listings of the form before. */
+    offer: async (id) => agreed(await read(), (i) => {
+      const its = hasMoved(i) ? offerNamed(i, id) : null;
+      return its && { value: its.hex, termsHash: its.termsHash };
+    }),
     /** Does the chain have a listing with that name at all, on or off? By the newest that can be had: nothing is kept long for a no. */
     isNamed: async (name) => agreed(await read(AGAIN_MS), (i) => allOf(i).some((entry) => entry.name === name)),
     payTo: async () => payToOf(await read()),

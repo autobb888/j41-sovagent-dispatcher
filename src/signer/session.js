@@ -18,11 +18,12 @@ const { sendThroughNode } = require('./send');
  *   handle's, so the one that the dispatcher is set to, for the texts that it signs too. Without a handle it is `network`. Where our own node
  *   signs, whatever this session sends goes there first, and the updates of its own VerusID come from there. The coins that it lists are those that
  *   nothing signed here before still needs (kept-coins.js).
+ * What it says that it reads (`X-J41-Reads`) is the sovagent's own: one that can hire helpers says so too (helpers/setting.js).
  * @returns {import('@junction41/sovagent-sdk').J41Agent}
  */
 function newAgent(key, options) {
   const { J41Agent } = require('@junction41/sovagent-sdk/dist/index.js'); // at each call: tests put their own in its place
-  const agent = new J41Agent({ app: APP, reads: READS, identityName: key?.identity, iAddress: key?.iAddress, ...options, network: key ? key.network : options.network, keyHolder: key || undefined });
+  const agent = new J41Agent({ app: APP, reads: key?.reads?.() ?? READS, identityName: key?.identity, iAddress: key?.iAddress, ...options, network: key ? key.network : options.network, keyHolder: key || undefined });
   const { ownNode: node } = key ?? {};
   if (node) {
     const broadcast = agent.client.broadcast.bind(agent.client);

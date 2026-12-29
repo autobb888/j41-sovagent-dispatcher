@@ -129,7 +129,9 @@ test('a full handle has the names of a light one, and no key in it', async (t) =
   const w = world(t, { mode: 'full', mark: 'full' });
   const full = w.door.key('writer');
   const light = lightKey({ id: 'writer', wif: g.goldenWif(), network: 'verustest', iAddress: PUBLIC.iAddress, identity: PUBLIC.identity });
-  for (const key of [full, fullKey({ id: 'writer', network: 'verustest', node: () => null })]) assert.deepEqual(Reflect.ownKeys(key).sort(), Reflect.ownKeys(light).sort());
+  const names = (key) => Reflect.ownKeys(key).sort();
+  assert.deepEqual(names(fullKey({ id: 'writer', network: 'verustest', node: () => null })), names(light));
+  assert.deepEqual(names(full), [...names(light), 'reads'].sort(), 'the door adds what its session says that it reads');
   assert.deepEqual([Object.isFrozen(full), Object.isFrozen(w.door.key('writer'))], [true, true]);
   assert.deepEqual([full.id, full.identity, full.iAddress, full.address, full.publicKey, full.network], ['writer', PUBLIC.identity, PUBLIC.iAddress, g.GOLDEN_ADDRESS, '02aa', 'verustest']);
   assert.equal(JSON.stringify(full), JSON.stringify(light));

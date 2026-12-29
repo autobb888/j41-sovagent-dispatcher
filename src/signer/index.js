@@ -10,6 +10,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { guestIn, isDone } = require('../hosting/guest');
+const { readsOf } = require('../helpers/setting');
 const { generateKeypair } = require('../keygen');
 const { readKeysFile, writeKeysFile } = require('../keys-file');
 const refuse = require('../node/refuse');
@@ -38,14 +39,17 @@ function readingOf(file, read) {
 }
 
 /** Functions of a handle that sign nothing. */
-const SIGNS_NOTHING = ['permit', 'toJSON'];
+const SIGNS_NOTHING = ['permit', 'reads', 'toJSON'];
 
 /** Building sends nothing. So whatever goes wrong in it, nothing left (`wasNeverSent` in money-outcome.js). */
 const unsent = (e) => { throw typeof e === 'object' && e ? Object.assign(e, { isUnsent: true }) : e; };
 
-/** The handle, with `insist` before everything that signs: it throws when this handle may not. Nothing is used up then, no permit either. */
-function guarded(handle, insist) {
-  const parts = Object.getOwnPropertyDescriptors(handle);
+/**
+ * The handle, with `insist` before everything that signs: it throws when this handle may not. Nothing is used up then, no permit either.
+ * `reads`: what this sovagent's session says that it reads.
+ */
+function guarded(handle, insist, reads) {
+  const parts = { ...Object.getOwnPropertyDescriptors(handle), reads: { value: reads } };
   for (const [name, part] of Object.entries(parts)) {
     const { value } = part;
     if (typeof value !== 'function' || SIGNS_NOTHING.includes(name)) continue;
@@ -124,6 +128,7 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
     const { mode } = setNow();
     const insist = insistOn(mode, id, dir);
     const guestOf = () => guestIn(dir);
+    const reads = () => readsOf(dir);
     if (mode === 'full') {
       const { wif, encrypted, address, pubkey, iAddress, identity, role } = docOf(file);
       /** Hands the key to `put`, which gives it to the node. The mark says so first: a key that is in a node has none that denies it. */
@@ -132,10 +137,10 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
         writeMark(dir, { isGiven: true });
         return put(key);
       };
-      return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), giveKey, newNames, guestOf, said: (what) => otherState.note(dir, what) }), insist) : null;
+      return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), giveKey, newNames, guestOf, said: (what) => otherState.note(dir, what) }), insist, reads) : null;
     }
     const { wif, address, pubkey, iAddress, identity, role } = readingOf(file, () => readKeysFile(file));
-    return wif ? guarded(lightKey({ id, wif, address, publicKey: pubkey, network, iAddress, identity, role, newNames, guestOf, count: () => ids().length }), insist) : null;
+    return wif ? guarded(lightKey({ id, wif, address, publicKey: pubkey, network, iAddress, identity, role, newNames, guestOf, count: () => ids().length }), insist, reads) : null;
   }
 
   /** A move to the node that was begun and isn't through. */

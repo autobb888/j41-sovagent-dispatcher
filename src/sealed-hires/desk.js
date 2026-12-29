@@ -19,15 +19,18 @@
  *   step(e)      { key, what, … }, the same way: 'again' { round, by: 'rejected'|'rework' }, 'agreed' { by, amount, currency, tokens, id } not paid yet,
  *                'more' (the same, paid for), 'no_more' { id }, 'end' (the buyer ends it: bring what there is), 'paused', 'resumed', 'time' { endsAt, minutes }
  *                (the session ends then: it was set, or moved because more was paid for or SovGuard was away)
+ *                'helper' { no, name, state, says, files } and 'helper_says' { no, name, text }: of one that was hired with `helper`. Its words and files are another
+ *                seller's, and no order of the buyer's
  *   stop(why)    the hire is over, or the dispatcher stops: resolves when the worker has ended
  */
+const { HelperError } = require('../helpers/errors');
 const { HireError } = require('./errors');
 
 const need = (id) => { if (typeof id !== 'string' || !/^[\x21-\x7e]{1,150}$/.test(id)) throw new HireError('HIRE_VALUE', { field: 'id' }); return id; };
 
 const COUNTS = ['promptTokens', 'completionTokens', 'totalTokens', 'llmCalls'];
 
-function createDesk({ hire, steps, client, round, kick, gone }) {
+function createDesk({ hire, steps, client, round, kick, gone, helpers = null }) {
   const { currency } = hire.facts();
   const take = async (id, step) => { const is = await steps.take(hire, id, step); kick(); return is; };
   return {
@@ -36,6 +39,7 @@ function createDesk({ hire, steps, client, round, kick, gone }) {
     sendFiles: ({ id, files }) => hire.sendFiles({ id: `files-${need(id)}`, files }),
     /** A file that a message named, by its `stored`: it lies at `path` in `into` when this resolves, whole and checked. Never make a path of its `name`. */
     getFile: async ({ stored, into }) => {
+      if (helpers?.isFile(hire, stored)) return helpers.getFile(hire, { stored, into }); // one that a helper delivered
       const file = Object.hasOwn(hire.kept().files ?? {}, stored) ? hire.kept().files[stored] : null;
       if (!file) throw new HireError('HIRE_FILE_NONE');
       return hire.getFile({ file, into });
@@ -54,6 +58,11 @@ function createDesk({ hire, steps, client, round, kick, gone }) {
     /** The worker needs more money to go on. When it is paid, `step({ what: 'more', id })` says so. */
     askMore: ({ id, amount, tokens = null, why }) => take(`more-${need(id)}`, { what: 'extension', amount, currency, tokens, words: { kind: 'extension_reason', text: why, about: { amount, currency, tokens } } }),
     askBudget: ({ id, amount, breakdown = null, why }) => take(`more-${need(id)}`, { what: 'budget', amount, currency, words: { kind: 'budget_reason', text: why, about: { amount, currency, breakdown } } }),
+    /**
+     * Another sovagent that does a part of this, paid by the owner's wallet (src/helpers/host.js). `what`: find, hire, tell or finish. Its answer is a code and
+     * what the worker needs of it; what comes of a helper is a `step`: 'helper' (how it stands, with its files) and 'helper_says' (its words).
+     */
+    helper: ({ what, ...o }) => (helpers ? helpers.asks[what](hire, o) : { isDone: true, code: 'HELPERS_OFF', result: { says: new HelperError('HELPERS_OFF').message } }),
     /** Ends the session, with a reason for the buyer. */
     end: ({ why }) => take(`end-${round()}`, { what: 'end', words: why ? { kind: 'end_reason', text: why } : null }),
     /** The hire rests. Junction41 takes it at most three times. */

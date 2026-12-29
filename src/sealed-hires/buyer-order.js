@@ -18,6 +18,8 @@ const { askedOf, satsOf } = require('./order-check');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
+/** A helper of one of one's own hires is ordered without Junction41's SovGuard on either side: whoever hired the sovagent was told that Junction41 doesn't read what helpers get. */
+const NOT_OURS = Object.freeze({ kind: 'off' });
 const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
 
 /**
@@ -74,12 +76,12 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     await sealed.drop(hire.ref);
   }
 
-  async function make(id, wish, says, { listing, guard, isEntered }) {
+  async function make(id, wish, says, { listing, guard, entered }) {
     const saysForm = listing.form === 'offer' || Boolean(wish.bounty) || await says.readsForm(); // an offer has no other order, nor has a bounty
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
-      sovguard.noteBought(isEntered ? guard.kind : null);
+      sovguard.noteBought(entered);
       const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
         service: wish.service, ...(saysForm && { form: listing.form }), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(satsOf(wish.amount))), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
         sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(), ...(wish.bounty && { bountyHash: wish.bounty }),
@@ -124,15 +126,15 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return { hire, job, requestId: id };
   }
 
-  /** No order where this buyer doesn't want Junction41's SovGuard to read what they send. */
-  const refuseOurs = (toSeller) => { if (toSeller === 'j41' && sovguard.refusesOurs()) throw new HireError('SOVGUARD_OTHER_SIDE'); };
+  /** No order where this buyer doesn't want Junction41's SovGuard to read what they send, and none for a helper. */
+  const refuseOurs = (toSeller, isForHelper) => { if (toSeller === 'j41' && (isForHelper || sovguard.refusesOurs())) throw new HireError('SOVGUARD_OTHER_SIDE'); };
 
   /**
    * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
    * `listing`, its text on the chain with the hash that is signed, and `order()`, which orders on those terms and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
-   * name on the chain, or the `id` of an offer; `deadline` in seconds or null.
+   * name on the chain, or the `id` of an offer; `deadline` in seconds or null. `isForHelper`: it is for one of the hires that this dispatcher works on (src/helpers).
    */
-  async function plan({ requestId = randomUUID(), ...o }) {
+  async function plan({ requestId = randomUUID(), isForHelper = false, ...o }) {
     if (!requests.isId(requestId)) throw new HireError('HIRE_VALUE', { field: 'request-id' });
     let wish;
     try { wish = wishOf({ deadline: null, ...o }); } catch { throw new HireError('HIRE_VALUE', { field: 'amount' }); }
@@ -140,13 +142,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const before = isReadable ? null : madeBefore(requestId, wish);
     if (before) {
       const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = before.facts();
-      if (!before.jobId) refuseOurs(toSeller);
+      if (!before.jobId) refuseOurs(toSeller, isForHelper);
       return {
         isSealed: true, isAgain: true, jobId: before.jobId ?? null, requestId, sovguard: { toBuyer, toSeller, mine: before.guard?.kind ?? null },
         async order() {
           try { return { ...await send(before, requestId), isAgain: true }; } catch (e) {
             if (e.code !== 'HIRE_ORDER_NOT_TAKEN' || e.why !== 'INVALID_TIMESTAMP') throw e;
-            const anew = await plan({ requestId, ...o }); // it never got there, and is too old by now
+            const anew = await plan({ requestId, isForHelper, ...o }); // it never got there, and is too old by now
             if (anew.listing && anew.listing.termsHash !== before.facts().termsHash) throw new HireError('OFFER_CHANGED');
             return anew.order();
           }
@@ -158,15 +160,16 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep({ isNew: true });
     if (trouble) throw new HireError(trouble.code);
-    const { guard, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
+    const { guard: chosen, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
+    const guard = isForHelper && chosen.kind === 'j41' ? NOT_OURS : chosen;
     const isEntered = Boolean(sovguard.entered('buying'));
-    refuseOurs(says.sovguard);
+    refuseOurs(says.sovguard, isForHelper);
     if (wish.bounty && !await says.readsAward()) throw new HireError('SELLER_NO_BOUNTY');
     const listing = await says.listing(wish.service);
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
     const asked = askedOf(listing.entry, wish.currency);
     if (!asked || satsOf(wish.amount) < asked) throw new HireError('SELLER_PRICE');
-    const makeIt = () => make(requestId, wish, says, { listing, guard, isEntered });
+    const makeIt = () => make(requestId, wish, says, { listing, guard, entered: isEntered ? chosen.kind : null });
     return {
       isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },

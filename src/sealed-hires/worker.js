@@ -23,7 +23,7 @@ const FINISH_MS = 18_000;
  */
 function createStartWork({ launcher, termsOf = () => ({}), log = (line) => console.log(line), now = Date.now, ...times }) {
   async function startWork(hire, sealed) {
-    const { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline, terms = null, session, lifecycle, round, by, reworks, reworkCost, isAgain, flagged, check = null } = hire;
+    const { ref, jobId, agentId, dir, service, text, amount, currency, buyer, deadline, terms = null, session, lifecycle, round, by, reworks, reworkCost, isAgain, flagged, check = null, mayHire = false } = hire;
     const say = (line) => log(`[HIRE] ${jobId} for ${agentId}, sealed: ${line}`);
     let box = null;
     let isStopping = false;
@@ -32,7 +32,7 @@ function createStartWork({ launcher, termsOf = () => ({}), log = (line) => conso
 
     const { soul = '', disputePolicy = null, agentMarkup = 0 } = termsOf(agentId, jobId, terms);
     const at = way.start({
-      v: 1, ref, jobId, service, text, amount: String(amount), currency, buyer, deadline, session, lifecycle, round, by, reworks, reworkCost, isAgain, flagged, check,
+      v: 1, ref, jobId, service, text, amount: String(amount), currency, buyer, deadline, session, lifecycle, round, by, reworks, reworkCost, isAgain, flagged, check, mayHire,
       disputePolicy, agentMarkup, soul,
     });
     box = await launcher.launch({ hire: { ref, jobId, agentId, session, lifecycle }, ...at });

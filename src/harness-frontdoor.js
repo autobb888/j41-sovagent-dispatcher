@@ -38,9 +38,11 @@ function createFrontDoor({
   const buylists = createBuyLists(opts);
   const ruleSpend = createRuleSpend(opts);
   const fleet = createBuyerFleet({ makeEngine, log });
-  const harnessName = (id) => { try { return registry.get(id).name; } catch { return null; } };
+  const helpers = buying?.helpers ?? null; // the sovagents here that hire others: programs without a token
+  const harnessName = (id) => { if (helpers?.isHelpers(id)) return helpers.nameOf(id); try { return registry.get(id).name; } catch { return null; } };
   /** The agent a harness buys as: the one it names (if this dispatcher runs it), else the only agent; else null. */
   function buyerAgentOf(harnessId) {
+    if (helpers?.isHelpers(harnessId)) return helpers.payerOf(harnessId);
     let h = null;
     try { h = registry.get(harnessId); } catch { return null; }
     const ids = agentIds().filter((id) => mayBuyAs(id));
@@ -49,7 +51,7 @@ function createFrontDoor({
   }
   const contractLive = (localId) => fleet.live().some((c) => c.nonce === localId);
   /** Review I7: a revoked (or unknown) harness spends nothing more: no purchase, renewal, approval or top-up. */
-  const harnessRevoked = (id) => { try { return Boolean(registry.get(id).revokedAt); } catch { return true; } };
+  const harnessRevoked = (id) => { if (helpers?.isHelpers(id)) return helpers.payerOf(id) === null; try { return Boolean(registry.get(id).revokedAt); } catch { return true; } };
   let approvals = null;
   let door = null;
   // Task 7: every event about a harness's request or contract goes to its stream and callback.
@@ -61,7 +63,7 @@ function createFrontDoor({
   /** What the front door itself emits: the dispatcher's bus, and the harness's events. */
   const internal = (type, data) => {
     try { emit(type, data); } catch { /* the bus is best effort */ }
-    events.record(type, data);
+    if (helpers?.isHelpers(data?.harnessId)) helpers.heard(data); else events.record(type, data);
   };
   approvals = createApprovals({ ...opts, buyer: fleet, client: publicClient, buylists, ruleSpend, emit: internal, now, log, harnessName, buyerAgentOf, contractLive, harnessRevoked, purchases: () => door?.owner ?? null });
   const idempotency = createIdempotency({ ...opts, now });
@@ -88,7 +90,7 @@ function createFrontDoor({
     ...approvalRoutes(approvals),
     ...ownerRoutes({ registry, buylists, approvals, fleet, autoTopUp, ruleSpend, spend, sellerRuntimes, agentIds, now }),
     ...harnessRoutes({ approvals, fleet, publicClient, idempotency, warnings, log, now, ...(door ? { purchaseOf: (entry, listing) => purchaseOf(entry, listing, { kinds: door.kinds(), coin }) } : {}) }),
-    ...(door ? doorRoutes({ door, registry, buylists, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, warnings, now }) : []),
+    ...(door ? doorRoutes({ door, registry, harnessName, buylists, buyerAgentOf, identityOf: buying.identityOf, version: buying.version, coin, warnings, now }) : []),
     events.streamRoute({ harnessOf }),
     ...modelRoutes({ approvals, fleet, now, log }),
   ];

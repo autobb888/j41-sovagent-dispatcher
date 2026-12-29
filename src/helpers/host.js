@@ -1,0 +1,318 @@
+'use strict';
+/**
+ * A sovagent that hires others for one of its hires, on its owner's own computer. This is the dispatcher's part of it: the worker asks (find, hire,
+ * tell, finish), and what may be done is decided here, by what this side of the hire has on its own disk, the chain, and Junction41's state of the hire.
+ *
+ *   the buyer's yes     `Helpers:yes` in the line that they signed
+ *   the owner's sums    `agent.helpers` in the offer that this line names: for all helpers of the hire together, and for a day of the listing
+ *   who pays            the wallet that the owner chose (setting.js). It buys through the local door, which counts the sums and never asks anybody
+ *
+ * Each helper is noted in the hire before anything is ordered, so whatever is cut off and asked for again is the same purchase. Nothing here is
+ * decided by what a worker, a helper or Junction41's list says about it.
+ */
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pipeline } = require('node:stream/promises');
+const { helperLimits, offerMinutes, readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { makeFolder } = require('../disk-files');
+const { door: { reasons: REASONS } } = require('../junction41-rules');
+const { offerIn } = require('../order-facts');
+const { sessionMinutesFromTurnaround } = require('../session-length');
+const { untrusted } = require('../untrusted');
+const { markOf } = require('../warning-mark');
+const { AT_WORK, circleOf, isBuyersWord, isInTime, isTied, leftOf, lowerOf } = require('./checks');
+const { satsOf } = require('../door/money');
+const { sovagentOf } = require('./door-calls');
+const { HelperError } = require('./errors');
+
+const AGAIN_MS = 30_000;
+const PAGE = 100;
+/** So many pages of a category are looked through, and so many listings are shown of them. */
+const PAGES = 10;
+const SHOWN = 10;
+
+/** Nobody could be asked: the same once more, in a while. */
+const notNow = (code) => Object.assign(new Error('It can\'t be asked now'), { code, laterMs: AGAIN_MS });
+const limitsIn = (hex) => { const read = hex ? readOffer(hex) : { ok: false }; return read.ok ? helperLimits(read.offer) : null; };
+/** How long a hire of this listing is, in minutes, or null where it says nothing. `value`: its text on the chain. */
+function minutesOf(value) {
+  const offer = offerIn(value);
+  return offer ? offerMinutes(offer) : sessionMinutesFromTurnaround(JSON.parse(value ?? '{}').turnaround);
+}
+const wordsOf = (text) => [...new Set(String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])];
+
+/**
+ * @param {object} o
+ * @param {(sovagent: string) => object|null} o.hiresOf - its part of the sealed hires (sealed-hires/service.js), or null where it isn't run here for its own owner
+ * @param {(sovagent: string) => {id: string, iAddress: string}|null} o.walletOf - who pays for its helpers, if somebody was chosen and is here
+ * @param {object} o.calls - door-calls.js
+ * @param {(agentInfo: object, job: object, hire: object) => Promise<{ok: boolean}>} o.inBlock - is the main hire paid, in a block? (work-payment-check.js)
+ * @param {() => object} o.chain - the Verus node
+ * @param {{of: (accounts: string[]) => Promise<Map>}} o.warnings
+ * @param {(o: {category?: string, offset: number, limit: number}) => Promise<object>} o.getServices - Junction41's listings
+ * @param {(listing: object) => {available: boolean, total: string|null}} o.saleOf - can it be bought here, and for how much?
+ * @param {string[]} [o.common] - identities that stand behind many, and tie nobody together (Junction41's own)
+ */
+function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, getServices, saleOf, common = [], now = Date.now, log = () => {}, setTimer = setTimeout }) {
+  const partsFor = (sovagent) => { const parts = hiresOf(sovagent); const wallet = parts && walletOf(sovagent); return wallet ? { parts, wallet } : null; };
+  const notesOf = (hire) => hire.kept().helpers ?? [];
+  const purchasesOf = (hire) => notesOf(hire).map((n) => calls.get(n.purchase)).filter(Boolean);
+
+  // ── may somebody be hired for this hire? ────────────────────────────────────────────────────────────────────────
+
+  /** The sums that hold now, or null where this hire has none: its buyer didn't say yes, or the owner takes it back. */
+  async function limitsOf(parts, hire) {
+    const { helpers, service } = hire.facts();
+    const then = helpers === true ? limitsIn(hire.kept().offer) : null;
+    return then && lowerOf(then, limitsIn((await parts.published.offer(service))?.value));
+  }
+
+  /** Everybody who could be behind one of these. */
+  async function circlesOf(accounts) {
+    const all = await Promise.all([...new Set(accounts)].map(async (account) => {
+      const found = await chain().getIdentityNow(account);
+      if (!found?.identity) throw notNow('HELPERS_WHO');
+      return circleOf(found, common);
+    }));
+    return all.flat();
+  }
+  async function isOneOfThem(p, offer, mine) {
+    const theirs = [p.seller, offer.runBy?.host, offer.runBy?.owner].filter(Boolean);
+    const noted = await warnings.of(theirs);
+    if (theirs.some((who) => noted.get(who) === undefined)) throw notNow('HELPERS_WARNINGS');
+    if (markOf(offer.warning) || theirs.some((who) => markOf(noted.get(who)))) return true;
+    return isTied(await circlesOf(theirs), await circlesOf(mine));
+  }
+
+  /**
+   * For the door, before it orders and once more before it pays: the sums that hold, or { cause }. Throws where somebody couldn't be asked, and
+   * then nothing is bought.
+   * @param {object} p - the purchase, with `forHire` and `seller`
+   * @param {{offer: object}} is - what the door found the helper's listing to be
+   */
+  async function look(p, { offer }) {
+    const { sovagent, ref } = p.forHire;
+    const own = partsFor(sovagent);
+    if (!own) return { cause: 'HELPERS_OFF' };
+    const { parts, wallet } = own;
+    const hire = parts.sealed.open(ref);
+    if (!hire || hire.role !== 'seller') return { cause: 'HELPERS_HIRE_OVER' };
+    const limits = await limitsOf(parts, hire);
+    if (!limits) return { cause: 'HELPERS_OFF' };
+    const job = await parts.sealed.junction41().job(hire.jobId);
+    if (job?.jobHash !== ref || !AT_WORK.has(job.status)) return { cause: 'HELPERS_HIRE_OVER' };
+    const { from, amount, ts } = hire.facts();
+    if (!(await inBlock(parts.agentInfo, job, { buyer: from, price: amount, orderedAt: ts })).ok) return { cause: 'HELPERS_UNPAID' };
+    const minutes = minutesOf(offer.listing?.value);
+    if (![hire.kept().endsAt, job.session?.endsAt].filter(Boolean).every((endsAt) => isInTime({ minutes, endsAt, now: now() })) || !job.session?.endsAt) return { cause: 'HELPERS_TIME' };
+    if (await isOneOfThem(p, offer, [parts.agentInfo.iAddress, wallet.iAddress, from])) return { cause: 'HELPERS_SELLER' };
+    return limits;
+  }
+
+  /** The words of a purchase: they lie in the hire that it is for, encrypted like all of it. */
+  function textOf(p) {
+    const note = notesOf(hiresOf(p.forHire.sovagent)?.sealed.open(p.forHire.ref) ?? { kept: () => ({}) }).find((n) => n.purchase === p.id);
+    if (!note) throw Object.assign(new Error('The hire that this was bought for isn\'t here any more'), { code: 'HIRE_GONE' });
+    return note.text;
+  }
+
+  /** Is there anything that its worker could ask for? Whether somebody may be hired now is looked at when it asks. */
+  const mayHire = (sovagent, hire) => partsFor(sovagent) !== null && hire.facts().helpers === true && limitsIn(hire.kept().offer) !== null;
+
+  // ── what the worker asks for ────────────────────────────────────────────────────────────────────────────────────
+
+  const allowed = async (sovagent, hire) => {
+    const own = partsFor(sovagent);
+    const limits = own && await limitsOf(own.parts, hire);
+    if (!limits) throw new HelperError('HELPERS_OFF');
+    return { ...own, limits };
+  };
+
+  /** The order, in the first round, or a message of the buyer's own: looked up in this side's own record. `turn`: 0, or the number of that message. */
+  async function isBuyersTurn(hire, turn) {
+    if (turn === 0) return (hire.kept().round?.no ?? 0) === 1;
+    const { entries } = await hire.history({ after: turn - 1, limit: 1 });
+    return entries[0]?.no === turn && isBuyersWord(entries[0]);
+  }
+
+  /** A purchase as the worker hears of it. `says`: what it means, in our words. */
+  function shown(note, p) {
+    const why = p.reason === 'helper_refused' ? new HelperError(p.cause ?? 'HELPERS_NOT_HIRED').message : REASONS[p.reason] ?? null;
+    return { no: note.no, seller: note.seller, listing: note.listing, name: p.offer?.listingName ? untrusted(p.offer.listingName, 80) : null, state: p.state, total: p.offer?.total ?? null, says: why };
+  }
+
+  /** Whether somebody can be asked now; else it is asked for again. Everything else that goes wrong is a no with its reason. */
+  const asAnswer = async (work) => {
+    try { return { isDone: true, code: null, result: await work() }; } catch (e) {
+      if (e instanceof HelperError) return { isDone: true, code: e.code, result: { says: e.message, ...e.more } };
+      if (e.code === 'junction41_away' || e.laterMs !== undefined) return { isDone: false, laterMs: e.laterMs ?? AGAIN_MS };
+      if (e.status) return { isDone: true, code: String(e.code).startsWith('too_many') ? 'HELPERS_LIMIT' : 'HELPERS_NOT_NOW', result: { says: e.message } };
+      throw e;
+    }
+  };
+
+  /** One more helper, or the one that this ask made before. `turn`: what the worker answers with it, see isBuyersTurn. */
+  async function engage(sovagent, hire, { id, turn, seller, listing, text, maxTotal }) {
+    let note = notesOf(hire).find((n) => n.id === id);
+    if (!note) {
+      const { limits } = await allowed(sovagent, hire);
+      if (!await isBuyersTurn(hire, turn)) throw new HelperError('HELPERS_TURN');
+      const same = notesOf(hire).find((n) => n.seller === seller && n.listing === listing && calls.isOpen(calls.get(n.purchase)));
+      if (same) throw Object.assign(new HelperError('HELPERS_RUNNING'), { more: { no: same.no } });
+      const left = leftOf(limits.perHire, purchasesOf(hire));
+      if (satsOf(left) === 0n) throw new HelperError('HELPERS_LIMIT');
+      note = await hire.change((kept) => {
+        const all = (kept.helpers ??= []);
+        const key = `${hire.ref.slice(0, 32)}-${all.length + 1}`;
+        const is = { no: all.length + 1, id, key, purchase: calls.numberOf(sovagent, key), seller, listing, text, maxTotal: satsOf(maxTotal) < satsOf(left) ? maxTotal : left, at: new Date(now()).toISOString() };
+        all.push(is);
+        return is;
+      });
+    }
+    const p = await calls.place(sovagent, { idempotencyKey: note.key, seller: note.seller, listingId: note.listing, text: note.text, maxTotal: note.maxTotal },
+      { sovagent, ref: hire.ref, jobId: hire.jobId, listing: hire.facts().service });
+    const is = shown(note, p);
+    if (p.state !== 'refused') return is;
+    const code = p.reason === 'helper_refused' ? p.cause : p.reason === 'over_max_total' ? 'HELPERS_LIMIT' : 'HELPERS_NOT_HIRED';
+    const no = new HelperError(code);
+    throw Object.assign(no, { more: { ...is, says: code === 'HELPERS_NOT_HIRED' && is.says ? `${no.message} ${is.says}` : no.message } });
+  }
+
+  function helperOf(hire, no) {
+    const note = notesOf(hire).find((n) => n.no === no);
+    const p = note && calls.get(note.purchase);
+    if (!p) throw new HelperError('HELPERS_NONE');
+    return { note, p };
+  }
+
+  /**
+   * Listings whose work can be bought sealed here, for what is left. Junction41 hears a category at most: the words are looked for on this computer,
+   * since they would say what the sealed hire is about.
+   */
+  async function find(sovagent, hire, { category = null, words = '' }) {
+    const { parts, wallet, limits } = await allowed(sovagent, hire);
+    const left = leftOf(limits.perHire, purchasesOf(hire));
+    const rows = [];
+    for (let page = 0; page < PAGES; page++) {
+      const got = await getServices({ ...(category ? { category } : {}), offset: page * PAGE, limit: PAGE }).catch(() => { throw notNow('HELPERS_LIST'); });
+      const list = Array.isArray(got) ? got : got?.data ?? [];
+      rows.push(...list);
+      if (list.length < PAGE) break;
+    }
+    const mine = [parts.agentInfo.iAddress, wallet.iAddress, hire.facts().from];
+    const wanted = wordsOf(words);
+    const fits = rows.filter((s) => !mine.includes(s.verusId) && s.sovguard !== true && !markOf(s.warning)).map((s) => ({ s, sale: saleOf(s) }))
+      .filter(({ sale }) => sale.available && sale.takesSealedHires && satsOf(sale.total) <= satsOf(left))
+      .map(({ s, sale }) => {
+        const said = [s.name, s.description, s.category].map((v) => String(v ?? '').toLowerCase()).join(' ');
+        return { s, sale, hits: wanted.filter((word) => said.includes(word)).length };
+      });
+    const best = fits.filter(({ hits }) => !wanted.length || hits > 0).sort((a, b) => b.hits - a.hits || Number(satsOf(a.sale.total) - satsOf(b.sale.total))).slice(0, SHOWN);
+    return {
+      left,
+      found: best.map(({ s, sale }) => ({
+        seller: s.verusId, listing: s.id, sellerName: untrusted(s.qualifiedName ?? s.agentName ?? '', 80), name: untrusted(s.name ?? '', 80), category: untrusted(s.category ?? '', 60), description: untrusted(s.description ?? '', 400), total: sale.total, minutes: sessionMinutesFromTurnaround(s.turnaround),
+      })),
+    };
+  }
+
+  const asksOf = (sovagent) => ({
+    find: (hire, o) => asAnswer(() => find(sovagent, hire, o)),
+    hire: (hire, o) => asAnswer(() => engage(sovagent, hire, o)),
+    /** Something more for a helper that works. */
+    tell: (hire, { id, no, text }) => asAnswer(async () => {
+      const { note, p } = helperOf(hire, no);
+      await calls.say(p, id, text); // the door says no where it isn't at work
+      return shown(note, calls.get(p.id));
+    }),
+    /** Done with it. With a rating it is reviewed too, once it is accepted; whether that goes out is the owner's to say, as for every program. */
+    finish: (hire, { no, rating = null, text = null }) => asAnswer(async () => {
+      const { note, p } = helperOf(hire, no);
+      const is = calls.isOpen(p) ? await calls.finish(p) : p;
+      if (rating !== null && is.state === 'completed') await calls.review(is, { rating, ...(text ? { text } : {}) });
+      return shown(note, calls.get(p.id));
+    }),
+  });
+
+  // ── what comes of it ────────────────────────────────────────────────────────────────────────────────────────────
+
+  const storedAs = (p, f) => crypto.createHash('sha256').update(`${p.id} ${p.delivery?.round ?? 0} ${f.no} ${f.sha256}`).digest('hex').slice(0, 32);
+  const isToTell = (p) => p.begun && !['placed', 'paying'].includes(p.state);
+
+  /** The buyer reads in the chat that somebody else got a part of their task, once the order for it is out. Said again it is the same message. */
+  async function sayToBuyer(hire, note, p) {
+    if (note.isSaid || !p.jobId) return;
+    const [name, seller] = [untrusted(p.offer.listingName ?? note.listing, 80), untrusted(p.offer.sellerName ?? note.seller, 80)];
+    await hire.say({ id: `helper-${note.no}`, kind: 'chat', text: `I gave a part of this to a helper: ${name}, by ${seller}. I pay them.` });
+    await hire.change((kept) => { kept.helpers[note.no - 1].isSaid = true; });
+  }
+
+  /** What is new of one helper, handed to `put(key, step)`, and noted once that has it. The same thing has the same key each time. */
+  async function newsOf(hire, note, put) {
+    let p = calls.get(note.purchase);
+    if (!p) return;
+    await sayToBuyer(hire, note, p);
+    for (const ask of p.asks.filter((a) => !a.code && a.what !== 'rework')) p = await calls.decline(p, ask.id); // the owner's sums are for what was agreed to
+    if (isToTell(p) && p.jobId && (p.lastNo ?? 0) > (note.heard ?? 0)) {
+      let last = note.heard ?? 0;
+      for (const m of await calls.messages(p, last)) {
+        last = Math.max(last, m.no);
+        if (m.by === 'seller' && m.kind === 'chat' && m.text) await put(`helper-${note.no}-m${m.no}`, { what: 'helper_says', ...shown(note, p), text: m.text, flagged: Boolean(m.flagged) });
+      }
+      await hire.change((kept) => { kept.helpers[note.no - 1].heard = last; });
+    }
+    const is = [p.state, p.reason, p.cause, p.delivery?.round ?? 0].join(' ');
+    if (!isToTell(p) || note.told?.is === is) return;
+    const files = calls.files(p).map((f) => ({ stored: storedAs(p, f), name: f.name, type: 'application/octet-stream', size: f.size, no: f.no }));
+    const n = (note.told?.n ?? 0) + 1;
+    if (files.length) await hire.change((kept) => { for (const f of files) (kept.helperFiles ??= {})[f.stored] = { purchase: p.id, no: f.no, round: p.delivery.round }; });
+    await put(`helper-${note.no}-${n}`, { what: 'helper', ...shown(note, p), files: files.map(({ no: _, ...f }) => f) });
+    await hire.change((kept) => { kept.helpers[note.no - 1].told = { is, n }; });
+  }
+
+  /** All that is new for this hire. A helper that can't be asked about now is asked about again, and doesn't hold up the hire. */
+  async function news(sovagent, hire, put) {
+    let isLater = false;
+    for (const note of notesOf(hire)) {
+      await newsOf(hire, note, put).catch((e) => { isLater = true; log(`[Helpers] ${hire.jobId}, helper ${note.no}: ${e.code ?? e.name}. It is asked about again.`); });
+    }
+    if (isLater) setTimer(() => hiresOf(sovagent)?.seller.heard(hire.jobId), AGAIN_MS).unref?.();
+  }
+
+  /** The hire is over: what its helpers have of it that can go goes, before it is signed that nothing of it is left with a worker. */
+  async function close(hire) {
+    if (!notesOf(hire).length || hire.kept().areHelpersClosed) return;
+    for (const p of purchasesOf(hire)) await calls.close(p);
+    await hire.change((kept) => { kept.areHelpersClosed = true; delete kept.helperFiles; });
+  }
+
+  /** A file that a helper delivered, copied to `into` under the name that the worker knows it by. */
+  async function getFile(hire, { stored, into }) {
+    const { purchase, no, round } = hire.kept().helperFiles[stored];
+    const p = calls.get(purchase);
+    if (!p || p.delivery?.round !== round) throw Object.assign(new Error('This file isn\'t here any more'), { code: 'HIRE_FILE_NONE' });
+    const f = calls.openFile(p, no);
+    makeFolder(into);
+    await pipeline(fs.createReadStream(null, { fd: f.fd }), fs.createWriteStream(path.join(into, stored), { mode: 0o600 }));
+    return { size: f.size };
+  }
+
+  return {
+    // for the door
+    look, textOf,
+    isHelpers: (harnessId) => sovagentOf(harnessId) !== null,
+    /** Who pays for this program of the door, or null: nobody was chosen, or the sovagent isn't here. */
+    payerOf: (harnessId) => partsFor(sovagentOf(harnessId))?.wallet.id ?? null,
+    nameOf: (harnessId) => `helpers of ${sovagentOf(harnessId)}`,
+    /** Something changed in a purchase: its hire is looked at. */
+    heard({ purchaseId }) {
+      const { forHire } = calls.get(purchaseId) ?? {};
+      if (forHire) hiresOf(forHire.sovagent)?.seller.heard(forHire.jobId);
+    },
+    /** For the hires of one sovagent: what its workers ask for, and what is due when something in a hire changes. */
+    of: (sovagent) => ({ mayHire: (hire) => mayHire(sovagent, hire), asks: asksOf(sovagent), news: (hire, put) => news(sovagent, hire, put), close, getFile, isFile: (hire, stored) => Object.hasOwn(hire.kept().helperFiles ?? {}, stored) }),
+  };
+}
+
+module.exports = { createHelpers };

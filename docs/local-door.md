@@ -293,6 +293,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `dispute_rejected` | The seller refused the dispute. |
 | `dispute_withdrawn` | The program took its dispute back. |
 | `failed` | It couldn't be completed. |
+| `helper_refused` | Only where a sovagent buys help for one of its own hires, never in a purchase of your program: it isn't bought, or was taken back before it was paid. `cause` says why. |
 | `error` | Something else: see `cause`. |
 
 **The `cause` of `not_sealed`:** the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`), the clock of this computer is wrong (`CLOCK_WRONG`),

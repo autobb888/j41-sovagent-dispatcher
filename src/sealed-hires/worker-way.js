@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isFileName, isFileType } = require('@junction41/sovagent-sdk/dist/sealed-hire/manifest.js');
 const { ifThere, makeFolder, replace } = require('../disk-files');
+const { isIAddress } = require('../job-parties');
 const { deliveryWith, isFit, partsOf } = require('../sealed-measure');
 const { fileOf, LIMITS, NUMBER_MAX, numberOf, WAY, WORK } = require('../sealed-way');
 const { HireError, SENTENCES, codeOf } = require('./errors');
@@ -52,6 +53,7 @@ const IN_FILE = (name) => `The work is in the file ${name}: it is too long for a
 const IN_CHAT = 'The work is in the messages before this one: it is too long for one.';
 
 const ID = /^[\x21-\x7e]{1,120}$/;
+const LISTING = /^[A-Za-z0-9_-]{1,128}$/; // as Junction41 numbers them
 const STORED = /^[0-9a-f]{32}$/;
 const AMOUNT = /^(?=.*[1-9])\d{1,9}(?:\.\d{1,8})?$/;
 const isCount = (v, most = 1e12) => Number.isInteger(v) && v >= 0 && v <= most;
@@ -63,6 +65,13 @@ const FORMS = {
   file: { stored: (v) => typeof v === 'string' && STORED.test(v) },
   deliver: { round: (v) => isCount(v, 1000) && v > 0, text: (v) => isText(v, LIMITS.text), files: (v) => Array.isArray(v) && v.length <= LIMITS.files && v.every(isFile) },
   more: { id: (v) => typeof v === 'string' && ID.test(v), amount: (v) => typeof v === 'string' && AMOUNT.test(v), tokens: (v) => v === null || isCount(v, 1e9), why: (v) => isText(v, LIMITS.text) },
+  find_helper: { category: (v) => v === null || isText(v, 100), words: (v) => typeof v === 'string' && Buffer.byteLength(v) <= 1000 },
+  hire_helper: {
+    id: (v) => typeof v === 'string' && ID.test(v), turn: (v) => isCount(v), seller: isIAddress, listing: (v) => typeof v === 'string' && LISTING.test(v),
+    text: (v) => isText(v, LIMITS.text), maxTotal: (v) => typeof v === 'string' && AMOUNT.test(v),
+  },
+  tell_helper: { id: (v) => typeof v === 'string' && ID.test(v), no: (v) => isCount(v, 1e6), text: (v) => isText(v, LIMITS.text) },
+  finish_helper: { no: (v) => isCount(v, 1e6), rating: (v) => v === null || (isCount(v, 5) && v > 0), text: (v) => v === null || isText(v, LIMITS.text) },
   pause: {},
   usage: { promptTokens: isCount, completionTokens: isCount, totalTokens: isCount, llmCalls: isCount },
   note: { code: (v) => Object.hasOwn(NOTES, String(v)) },
@@ -210,6 +219,10 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
       return is;
     },
     more: ({ id, amount, tokens, why }) => sealed.askMore({ id, amount, tokens, why }),
+    find_helper: ({ what: _, ...o }) => sealed.helper({ what: 'find', ...o }),
+    hire_helper: ({ what: _, ...o }) => sealed.helper({ what: 'hire', ...o }),
+    tell_helper: ({ what: _, ...o }) => sealed.helper({ what: 'tell', ...o }),
+    finish_helper: ({ what: _, ...o }) => sealed.helper({ what: 'finish', ...o }),
     async pause() { await sealed.pause(); return { isDone: true }; },
     async usage({ what: _, ...counts }) { await sealed.usage(counts); return { isDone: true }; },
     async note({ code }) { if (code === 'MODEL_AWAY') ending.isModelAway = true; say(`its worker says that ${NOTES[code]}.`); return { isDone: true }; },

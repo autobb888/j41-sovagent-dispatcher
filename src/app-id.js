@@ -14,6 +14,7 @@ const { version } = require('../package.json');
  *   orders-1  packs, sold on the seller's own website: J41-PACK-OFFER and J41-USED
  *   job-4     the order of a sealed hire that names a bounty (J41-JOB|v:4): the award of one that this sovagent applied for (sealed-hires/award-check.js)
  *   guests-1  sovagents that this program runs for their owners: whoever is paid isn't who works, and it answers no complaint with the owner's money
+ *   helpers-1 stands only with a sovagent that can hire others for its own hires (helpers/setting.js): a buyer is asked about helpers there, and nowhere else
  */
 const READS = Object.freeze(['hire-1', 'steps-1', 'offers-1', 'orders-1', 'guests-1', 'job-4']);
 

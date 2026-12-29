@@ -215,6 +215,44 @@ function onTop({ what = 'rework', row = line(), no = null, price = 5, ...over } 
   return scene({ tx: payment({ txid: part.txid, blocktime: ORDERED + 2 * HOUR }), part, ...over });
 }
 
+test('before a helper is hired the payment of the main hire is in a block, whatever it costs, and no other word counts', async () => {
+  const says = async (over, set = () => {}) => {
+    const w = scene(over);
+    await set(w);
+    const is = await w.gate.inBlock(w.seller, w.job, w.hire);
+    return [is.ok, is.code ?? null, is.message ?? ''];
+  };
+  assert.deepEqual(await says({ price: 1 }), [true, null, '']);
+  assert.deepEqual(await says({}), [true, null, '']);
+
+  const no = [
+    [{ price: 1, tx: fresh() }, 'HIRE_PAYMENT_NOT_THERE', /0 confirmations, and it needs 1/], // one of 1 coin begins at once
+    [{ price: 20, tx: payment({ confirmations: 5, vout: [pays(SELLER, 20e8)] }) }, 'HIRE_PAYMENT_NOT_THERE', /5 confirmations, and it needs 6/],
+    [{ price: 1, tx: null }, 'HIRE_PAYMENT_NOT_THERE', /doesn't show the payment/],
+    [{ price: 1, tx: new Error('it is away') }, 'HIRE_PAYMENT_UNCHECKED', /did not answer/], // and that one begins on Junction41's word
+    [{ price: 1, source: { getTransaction: undefined } }, 'HIRE_PAYMENT_UNCHECKED', /No Verus node here looks up payments/],
+    [{ price: 0, job: { payment: null } }, 'HIRE_PAYMENT_NOT_THERE', /costs nothing/],
+  ];
+  for (const [over, code, why] of no) {
+    const [ok, is, message] = await says(over);
+    assert.deepEqual([ok, is], [false, code], String(why));
+    assert.match(message, why);
+  }
+
+  const begun = async (w) => { // the owner had it begin without the payment
+    await w.start();
+    w.pass(11);
+    await w.start();
+    assert.equal(w.gate.allow(w.job.id), true);
+    assert.deepEqual(await w.start(), { ok: true });
+  };
+  assert.deepEqual((await says({ tx: null }, begun)).slice(0, 2), [false, 'HIRE_PAYMENT_NOT_THERE']);
+  assert.deepEqual((await says({}, (w) => { w.refund = 'waits'; })).slice(0, 2), [false, 'HIRE_REFUND_WAITS'], 'its money goes back');
+  assert.deepEqual(await says({}, (w) => { w.refund = 'rejected'; }), [true, null, ''], 'the owner keeps it');
+  assert.deepEqual((await says({ tx: null }, (w) => { w.refund = 'rejected'; })).slice(0, 2), [false, 'HIRE_PAYMENT_NOT_THERE']);
+  assert.deepEqual((await says({ price: 1 }, async (w) => { await w.start(); w.tx = null; })).slice(0, 2), [false, 'HIRE_PAYMENT_NOT_THERE'], 'its block was replaced after the hire began');
+});
+
 test('a rework and extra time have a payment of their own: another price, another transaction, made after they were asked for', async () => {
   assert.deepEqual(await onTop().start(), { ok: true });
   assert.deepEqual(await onTop({ what: 'more' }).start(), { ok: true });

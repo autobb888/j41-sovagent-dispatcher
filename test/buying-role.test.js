@@ -26,8 +26,8 @@ const hashOf = (address) => utxolib.address.fromBase58Check(address).hash.toStri
 const agentsDir = path.join(HOME, 'agents');
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
-/** One sovagent on this computer, with 3 coins at its i-address and 5 at its key's own. Gives its session and what went out. */
-function world(id, facts) {
+/** One sovagent on this computer, with 3 coins at its i-address and 5 at its key's own, as Junction41 lists them. Gives its session and what went out. */
+function world(id, facts, { coins = [[ID, '77', 3], [g.GOLDEN_ADDRESS, '88', 5]] } = {}) {
   fs.mkdirSync(path.join(agentsDir, id), { recursive: true });
   fs.writeFileSync(path.join(agentsDir, id, 'keys.json'), JSON.stringify({ wif: g.goldenWif(), address: g.GOLDEN_ADDRESS, network: 'verustest', identity: `${id}.agentplatform@`, iAddress: ID, ...facts }));
   const keys = createDoor({ agentsDir, network: 'verustest' }).load(id);
@@ -35,7 +35,7 @@ function world(id, facts) {
   const sent = [];
   agent.login = async () => {};
   Object.assign(agent.client, {
-    getUtxos: async () => ({ utxos: [[ID, '77', 3], [g.GOLDEN_ADDRESS, '88', 5]].map(([address, tx, coins]) => ({ txid: tx.repeat(32), vout: 0, satoshis: coins * 1e8, height: 10, address })) }),
+    request: async (_, url) => { assert.match(url, /^\/v1\/tx\/utxos/); return { data: { utxos: coins.map(([address, tx, n]) => ({ txid: tx.repeat(32), vout: 0, satoshis: n * 1e8, height: 10, address })) } }; },
     getChainInfo: async () => ({ blockHeight: 1000 }),
     broadcast: async (rawhex) => { const tx = utxolib.Transaction.fromHex(rawhex, utxolib.networks.verustest); sent.push(tx); return { txid: tx.getId() }; },
   });
@@ -58,6 +58,21 @@ test('a buyer pays from its i-address, and what is left stays there, payment aft
   for (const tx of sent) assert.deepEqual(tx.outs.map((o) => [holds(o, SELLER), holds(o, ID)]), [[true, false], [false, true]]);
   await assert.rejects(pay(4), /nsufficient/, 'the coins at its key\'s own address stay where they are');
   assert.equal(sent.length, 2);
+});
+
+test('what was signed here and may still go through is left alone by one that buys too: no purchase of a program and no helper is paid with it', async (t) => {
+  const { sent, pay } = world('shop', { role: 'buyer' });
+  await pay(1); // spends the coin 77, and stands for a refund that waits for its ten blocks, or a payment on its way
+  const locks = path.join(HOME, '.j41', 'dispatcher', 'refund-locks');
+  fs.mkdirSync(locks, { recursive: true });
+  t.after(() => fs.rmSync(locks, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(locks, 'job-1.kept.json'), JSON.stringify({ v: 1, state: 'sent', txid: sent[0].getId(), at: Date.now(), rawhex: sent[0].toHex() }));
+  const again = world('shop-2', { role: 'buyer' }, { coins: [[ID, '77', 3], [ID, '99', 2]] });
+  await again.pay(1);
+  assert.deepEqual(from(again.sent[0]), ['99'.repeat(32)]);
+  const alone = world('shop-3', { role: 'buyer' }, { coins: [[ID, '77', 3]] });
+  await assert.rejects(alone.pay(1), /nsufficient|[Nn]o (?:coins|UTXO)/i);
+  assert.deepEqual(alone.sent, []);
 });
 
 test('one payment to a single address, as a refund: the same', async () => {

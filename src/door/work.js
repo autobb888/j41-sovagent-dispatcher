@@ -46,6 +46,7 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {object} o
  * @param {object} o.tools - this computer, as for src/buy
  * @param {(id: string, patch: object) => object} o.move - changes a purchase, and tells of it
+ * @param {(purchase: object) => string} [o.textOf] - its words. Those for a helper don't lie in the purchase
  * @param {(o: object) => Promise<object>} o.payMore - pays an extension or a rework. With `isOnlyAsked` it says whether that could be paid
  * @param {(purchase: object) => Promise<object|null>} o.paymentOnFile - what this computer noted of its payment (hire-payment.js)
  * @param {(purchase: object) => {what: string, txid: string, amount: number, at: number}[]} o.paidOnTop - what it noted of payments for more time and reworks
@@ -54,7 +55,7 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {{back: (purchase: object) => void, byHand: (purchase: object, amount: string, at: number) => object}} o.takeMore - the day's sum of the rule that a further payment is counted in
  * @param {(purchase: object) => boolean} o.isStuck - its step hasn't got on for a while
  */
-function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
+function createWork({ tools, move, textOf = (p) => p.text, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: p.kind === 'agent' && p.offer.sealed } });
@@ -77,7 +78,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     if (!tools.sealedAreOn()) return { refuse: 'not_sealed', cause: 'SEALED_OFF_HERE' };
     let plan;
     try {
-      plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || '-' });
+      plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || '-', isForHelper: Boolean(q.forHire) });
     } catch (e) {
       if (isAway(e) || !e.code) throw e;
       const reason = reasonOf(e);
@@ -137,7 +138,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
   const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
   const order = (p, pay) => runHire({
     tools, buyerAgentId: p.buyerAgent, seller: p.seller, isOldReadable: p.offer.sealed === false, acceptWaitMs: 0, ...quiet,
-    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: p.text, listing: p.offer.listing, runBy: p.offer.runBy ?? null },
+    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: textOf(p), listing: p.offer.listing, runBy: p.offer.runBy ?? null, isForHelper: Boolean(p.forHire) },
   });
 
   async function buy(p) {
@@ -159,7 +160,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
 
   /** The program or the owner takes it back. Money that went out before that isn't taken back: then it goes on as bought. */
   async function cancel(p) {
-    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(p.cancelled === 'not_ordered' ? { cause: p.cause } : {}), ...(sent?.txid ? asPaid(p, sent.txid) : {}) }); return {}; };
+    const end = (sent = null) => { move(p.id, { ...over('ended', p.cancelled), ...(p.cancelled === 'not_ordered' || p.forHire ? { cause: p.cause } : {}), ...(sent?.txid ? asPaid(p, sent.txid) : {}) }); return {}; };
     if (!p.jobId) {
       if (!mayBeOut(p)) return end();
       const { jobId, ordered, retryable } = await order(p, false); // finds the hire that was ordered
@@ -203,7 +204,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
       ? { state: 'needs_owner', reason: p.held.reason, cause: null, asks } : { state, reason: null, cause: null, asks, held: null });
     switch (is.status) {
       case 'completed': return over('completed', null);
-      case 'cancelled': return p.cancelled ? over('ended', p.cancelled) : is.declined ? { ...over(p.paid.length ? 'ended' : 'refused', 'seller_declined'), cause: is.declined } : is.isTaken || p.paid.length ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
+      case 'cancelled': return p.cancelled ? { ...over('ended', p.cancelled), ...(p.forHire && { cause: p.cause }) } : is.declined ? { ...over(p.paid.length ? 'ended' : 'refused', 'seller_declined'), cause: is.declined } : is.isTaken || p.paid.length ? over('ended', 'expired_unpaid') : over('refused', 'seller_silent');
       case 'resolved': return over('ended', 'refunded');
       case 'resolved_rejected': return over('ended', p.withdrawn ? 'dispute_withdrawn' : 'dispute_rejected');
       case 'failed': return over('ended', 'failed');

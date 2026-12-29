@@ -36,7 +36,7 @@ const LOOK_AGAIN_MS = 5000;
  * @param {string} o.seller - as it was typed: a name or an i-address
  * @param {object} o.options - as the command's. `pay` pays at once, `requestId` makes the same call again the same hire, `maxTotal` is the most
  *   that it may cost with the fee, `yes` means that nobody is asked and the spend gate decides. `listing`: { termsHash, value } of the listing
- *   that somebody said yes to before: on other terms nothing is ordered
+ *   that somebody said yes to before: on other terms nothing is ordered. `isForHelper`: see plan() in buyer-order.js. No command sets it
  * @param {(line: string) => void} o.say - what a person reads meanwhile
  * @param {(question: object) => Promise<boolean>} o.ask - asks a person for their yes; not called with `yes`
  * @param {(line: string) => void} [o.warn]
@@ -300,7 +300,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     let sealedBuyer = null;
     let sealedPlan = null;
     const planSealed = (id) => sealedBuyer.buyer.plan({
-      ...(id === undefined ? {} : { requestId: id }), seller: typed.who, service: nameOnChain(service), amount: String(options.amount), currency: options.currency, text: description,
+      ...(id === undefined ? {} : { requestId: id }), ...(options.isForHelper && { isForHelper: true }), seller: typed.who, service: nameOnChain(service), amount: String(options.amount), currency: options.currency, text: description,
     });
     if (isWork && !isReadableAgain) {
       if (isOldReadable) throw offerChanged([]);

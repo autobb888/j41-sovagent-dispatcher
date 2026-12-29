@@ -22,6 +22,7 @@ function setUp(t, desk = {}, more = {}) {
   const note = (what, result = { isDone: true }) => async (x) => { w.did.push([what, x]); return result; };
   w.sealed = {
     round: () => 1, answer: note('answer', { sent: true }), deliver: note('deliver'), askMore: note('askMore'), pause: note('pause'), usage: note('usage'),
+    helper: note('helper', { isDone: true, code: null, result: { no: 1 } }),
     getFile: async ({ stored, into }) => { w.did.push(['getFile', stored]); fs.writeFileSync(path.join(into, stored), 'words'); return { path: path.join(into, stored), name: 'a', type: 'text/plain', size: 5 }; },
     ...desk,
   };
@@ -119,6 +120,34 @@ test('an ask in another form gets a code and nothing else, and what comes after 
   assert.deepEqual(w.did, [['answer', { id: 'good', text: 'Good.' }]]);
   assert.equal(w.said.length, 2, 'each kind is said once, and none of its words');
   assert.ok(!/hello|passwd|secret/.test(w.said.join()));
+});
+
+const SELLER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
+const HIRE = { what: 'hire_helper', id: 'h1', turn: 0, seller: SELLER, listing: 'svc-9', text: 'Translate the second page.', maxTotal: '1.5' };
+const [FIND, TELL, FINISH] = [{ what: 'find_helper', category: null, words: 'dutch' }, { what: 'tell_helper', id: 'h2', no: 1, text: 'And the title.' }, { what: 'finish_helper', no: 1, rating: 5, text: null }];
+
+test('its asks for helpers go to its desk as they are, and it reads the answer', async (t) => {
+  const w = setUp(t);
+  [FIND, HIRE, TELL, FINISH].forEach((ask, i) => w.ask(i + 1, ask));
+  w.go();
+  await until(() => w.done(4));
+  assert.deepEqual(w.did, [FIND, HIRE, TELL, FINISH].map(({ what, ...rest }) => ['helper', { what: what.split('_')[0], ...rest }]));
+  assert.deepEqual([w.done(1), w.done(4)], [{ n: 1, code: null, no: 1 }, { n: 4, code: null, no: 1 }]);
+});
+
+test('an ask for a helper says who, for what and for how much, and nothing else: no limit, no address and no yes of the worker\'s own', async (t) => {
+  const w = setUp(t);
+  const wrong = [
+    ...[{ helpers: true }, { perHire: '100' }, { payTo: SELLER }, { ref: 'x' }, { seller: 'words@' }, { seller: [SELLER] }, { listing: '../svc' }, { maxTotal: 2 }, { maxTotal: '0' }, { maxTotal: '1e9' }, { maxTotal: '-1' }, { turn: '0' }, { turn: -1 },
+      { text: '' }, { text: 'é'.repeat(LIMITS.text / 2 + 1) }, { id: '' }].map((more) => ({ ...HIRE, ...more })),
+    (({ maxTotal: _, ...rest }) => rest)(HIRE), (({ turn: _, ...rest }) => rest)(HIRE),
+    { ...FIND, category: 7 }, { ...FIND, words: 'x'.repeat(1001) }, { ...FIND, seller: SELLER }, { ...TELL, no: '1' }, { ...TELL, text: ' ' }, { ...FINISH, rating: 0 }, { ...FINISH, rating: 6 }, { ...FINISH, rating: 4.5 }, { ...FINISH, refund: true },
+  ];
+  wrong.forEach((ask, i) => w.ask(i + 1, ask));
+  w.go();
+  await until(() => w.done(wrong.length));
+  wrong.forEach((ask, i) => assert.equal(w.done(i + 1)?.code, 'WORKER_ASK_WRONG', JSON.stringify(ask).slice(0, 120)));
+  assert.deepEqual(w.did, []);
 });
 
 test('no link and no pipe in its folder is followed or read, whichever part of the path it is', async (t) => {
@@ -346,7 +375,7 @@ test('a worker reads what its round is: which one, why, and what its buyer paid 
     reads = JSON.parse(fs.readFileSync(path.join(way, 'hire.json'), 'utf8'));
     return { ended: new Promise((go) => { goes = go; }), end: async () => {} };
   };
-  await createStartWork({ launcher: { launch }, log() {}, lookMs: 5 })({ ref: 'r', jobId: 'j', agentId: 'agent-1', dir, text: 'Translate this.', amount: 1, round: 2, by: 'rework', reworks: 1, reworkCost: 0.5 }, { ...sealed, gone() {} });
+  await createStartWork({ launcher: { launch }, log() {}, lookMs: 5 })({ ref: 'r', jobId: 'j', agentId: 'agent-1', dir, text: 'Translate this.', amount: 1, round: 2, by: 'rework', reworks: 1, reworkCost: 0.5, mayHire: true }, { ...sealed, gone() {} });
   goes({ code: 0 });
-  assert.deepEqual([reads.round, reads.by, reads.reworks, reads.reworkCost], [2, 'rework', 1, 0.5]);
+  assert.deepEqual([reads.round, reads.by, reads.reworks, reads.reworkCost, reads.mayHire], [2, 'rework', 1, 0.5, true]);
 });

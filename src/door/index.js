@@ -6,8 +6,12 @@
  *
  * What may be spent is settled here, before anything is ordered: the purchase's own `maxTotal`, the rule's largest total, and the
  * rule's sum for a day. Each is looked at and counted in one go, so two purchases can't both have the last of a day.
+ *
+ * A sovagent that hires others for one of its own hires buys here too (src/helpers), with `forHire` in its purchase. In place of the buy
+ * list its owner's sums in the listing decide, a rule that forbids counts all the same, and nobody is ever asked.
  */
 const { createHash } = require('node:crypto');
+const fs = require('node:fs');
 const { matchRule, ONCE } = require('../harness-buylist');
 const { canonical } = require('../harness-api');
 const { changesOf, isOther } = require('../order-facts');
@@ -17,6 +21,7 @@ const { doorNumber, doorTime, lengthOf } = require('../junction41-rules');
 const { DOOR, callError, isOver, reasonOf } = require('./codes');
 const { createFiles } = require('./files');
 const { createFollower } = require('./follower');
+const { isWithin } = require('../helpers/checks');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createReviews, isReview } = require('./reviews');
 const { createPurchaseRunner } = require('./run');
@@ -103,9 +108,10 @@ function readRequest(body, { isPrice = false } = {}) {
  * @param {() => (() => void)|null} [o.enter] - counts a payment, so that a stop waits for it
  * @param {(agentId: string) => boolean} [o.hasNews] - does Junction41 tell this sovagent of changes by itself now?
  * @param {() => string} [o.reviews] - `[door] reviews` of config.toml: see reviews.js
+ * @param {{look: Function, textOf: Function}} [o.helpers] - for the purchases with `forHire`: may this one be bought now, and its words (helpers/host.js)
  */
 function createDoor({
-  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, paidOnTop, enter, hasNews, reviews: setting, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
+  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, paidOnTop, enter, hasNews, reviews: setting, helpers = null, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
 }) {
   const book = createBook({ dir, now, log });
   const files = createFiles({ book, now });
@@ -154,9 +160,22 @@ function createDoor({
   };
 
   const tell = (p, type = `purchase.${p.state}`) => emit(type, { purchaseId: p.id, harnessId: p.harnessId, state: p.state, ...(p.reason ? { reason: p.reason } : {}) });
+  /** What a payment that left may hang on, or nobody can sign: only the owner can look into that. */
+  const FOR_OWNER = ['payment_unknown', 'identity_revoked'];
+  /**
+   * A purchase for one of a sovagent's own hires asks nobody. What would wait for the owner isn't bought then, or is taken back where it is ordered and
+   * not paid. Once something is paid, it is the owner's to look at like every other.
+   */
+  function askingNobody(p, patch) {
+    const isAsked = ['pending_approval', 'needs_owner'].includes(patch.state) && !FOR_OWNER.includes(patch.reason);
+    if (!p.forHire || !isAsked || p.paid.length || patch.paid?.length) return patch;
+    if (!p.begun) return { ...patch, state: 'refused', todo: null, expiresAt: null };
+    return { ...patch, state: 'placed', reason: null, cancelled: patch.reason, todo: 'cancel', expiresAt: null };
+  }
   /** Changes a purchase: first on the disk, then the day's sums and whoever listens. */
   function move(id, patch) {
     const before = book.get(id);
+    patch = askingNobody(before, patch);
     const isEnd = patch.state !== undefined && isOver(patch.state) && !before.endedAt;
     const back = isEnd && before.paid.length === 0 && !patch.paid?.length ? before.taken : [];
     const { redo = before.redo } = patch;
@@ -181,7 +200,7 @@ function createDoor({
 
   /** A step of it hasn't got on for a while. */
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
-  const work = createWork({ tools, move, payMore, paymentOnFile, paidOnTop, saveFiles: files.save, tellMessage, takeMore, isStuck, now });
+  const work = createWork({ tools, move, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
   const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
   const kinds = { agent: work, ...(data ? { data, skill: data } : {}) };
 
@@ -201,8 +220,13 @@ function createDoor({
       return { ...no(reasonOf(e), String(e.code)), buyerAgent };
     }
     if (offer.refuse) return { ...no(offer.refuse, offer.cause ?? null), wrong: offer.wrong, buyerAgent };
-    return { offer, buyerAgent, cause: null };
+    if (!q.forHire) return { offer, buyerAgent, cause: null };
+    let limits;
+    try { limits = await helpers.look(q, { offer, buyerAgent }); } catch (e) { throw away(e); }
+    return limits.cause ? { ...no('helper_refused', limits.cause), buyerAgent } : { offer, buyerAgent, limits, cause: null };
   }
+  /** All that was bought for the same hire as this one. */
+  const besides = (p) => book.list((other) => other.forHire?.ref === p.forHire.ref && other.id !== p.id);
   /** The owner's rules about it: `rule` where one allows it. */
   function match(harnessId, q, is) {
     if (is.state) return is;
@@ -211,6 +235,7 @@ function createDoor({
     if (harnessRevoked(harnessId)) return no('harness_revoked');
     const m = matchRule(buylists.get(harnessId), askOf(q, offer), spend.today(harnessId, now()));
     if (m.decision === 'deny') return { ...is, state: 'refused', reason: 'deny_rule' };
+    if (q.forHire) return { ...is, state: 'placed', reason: null, rule: { id: q.forHire.listing, dailyCap: is.limits.perDay } };
     if (m.decision === 'queue') return { ...is, state: 'pending_approval', reason: m.reason };
     return { ...is, state: 'placed', reason: null, rule: m.rule };
   }
@@ -224,23 +249,30 @@ function createDoor({
   /** A purchase as the rules are asked about it. */
   const askOf = (q, { total }) => ({ kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.datasetId ? { datasetId: q.datasetId } : {}), mode: ONCE, budget: plain(q.maxTotal ?? total), firstPayment: plain(total) });
   /** What the rules say now of a purchase that somebody said yes to. It has its part of the day already, so no sum of a day is looked at. */
-  const rulesFor = (p) => matchRule(buylists.get(p.harnessId), askOf(p, p.offer));
+  const rulesFor = (p) => {
+    const m = matchRule(buylists.get(p.harnessId), askOf(p, p.offer));
+    return p.forHire && m.decision !== 'deny' ? { decision: 'allow', rule: { id: p.ruleId } } : m;
+  };
   /** Does that yes still hold? The owner's own does, until a rule forbids it. */
   const isAllowed = (p, { decision, rule } = rulesFor(p)) => decision !== 'deny' && (p.isOwners || (decision === 'allow' && rule.id === p.ruleId));
 
-  /** What a decision writes into the purchase. A rule's sum for the day is counted here, before it is written. */
+  /**
+   * What a decision writes into the purchase. A rule's sum for the day is counted here, before it is written. For a helper so is the sum for its hire: two
+   * that were looked at in the same moment both come here, one after the other, and the second finds the first.
+   */
   function decided(p, is) {
     const at = now();
-    let { state, reason } = is;
+    let { state, reason, cause } = is;
     let taken = [];
     if (is.rule) {
-      if (spend.take(p.harnessId, is.rule, plain(is.offer.total), at)) taken = [{ ruleId: is.rule.id, amount: plain(is.offer.total), at }];
-      else { state = 'pending_approval'; reason = 'daily_cap'; }
+      const isRoom = !p.forHire || isWithin(is.limits.perHire, besides(p), is.offer.total);
+      if (isRoom && spend.take(p.harnessId, is.rule, plain(is.offer.total), at)) taken = [{ ruleId: is.rule.id, amount: plain(is.offer.total), at }];
+      else if (p.forHire) { state = 'refused'; reason = 'helper_refused'; cause = 'HELPERS_LIMIT'; } else { state = 'pending_approval'; reason = 'daily_cap'; }
     }
-    const by = is.rule ? `rule:${is.rule.id}` : 'rule:none';
+    const by = p.forHire ? 'helpers' : is.rule ? `rule:${is.rule.id}` : 'rule:none';
     audit({ action: { placed: 'allow', refused: 'refuse' }[state] ?? 'queue', by, requestId: p.id, harnessId: p.harnessId, decision: { placed: 'allow', refused: 'refuse' }[state] ?? 'queue', ...(reason ? { reason } : {}) });
     return {
-      state, reason, cause: is.cause, taken, ruleId: taken.length ? is.rule.id : null, isOwners: false, offer: is.offer ?? p.offer ?? null, buyerAgent: is.buyerAgent ?? p.buyerAgent ?? null,
+      state, reason, cause, taken, ruleId: taken.length ? is.rule.id : null, isOwners: false, offer: is.offer ?? p.offer ?? null, buyerAgent: is.buyerAgent ?? p.buyerAgent ?? null,
       todo: state === 'placed' ? 'buy' : null, expiresAt: state === 'pending_approval' ? iso(at + PENDING_MS) : null, endedAt: state === 'refused' ? iso(at) : null, judgedAt: at,
       orderBy: state === 'placed' ? p.orderBy ?? iso(at + ORDER_MS) : null, changes: null,
     };
@@ -257,12 +289,15 @@ function createDoor({
     if (state === 'pending_approval' && its.filter((p) => p.state === state).length >= PENDING_MAX) throw callError('too_many_pending', `At most ${PENDING_MAX} purchases wait for the owner at a time`);
   }
 
-  /** A program asks for a purchase: the one of this key, new or as it is. */
-  async function place(harnessId, body) {
+  /**
+   * A program asks for a purchase: the one of this key, new or as it is. `forHire`: { sovagent, ref, jobId, listing }, the hire that a sovagent here buys help
+   * for, and the listing that was hired. Only this program says it, no call from outside. Its words stay out of the purchase: they are a part of a sealed task.
+   */
+  async function place(harnessId, body, { forHire = null } = {}) {
     const { idempotencyKey: key, ...rest } = body && typeof body === 'object' ? body : {};
     if (!KEY.test(String(key ?? ''))) bad('idempotencyKey is 1 to 128 letters, digits, dots, colons, dashes or underscores');
-    const q = readRequest(rest);
-    const hashes = hashesOf(rest);
+    const q = { ...readRequest(rest), ...(forHire && { forHire }) };
+    const hashes = hashesOf(forHire ? { ...rest, text: null } : rest);
     const id = book.idOf(harnessId, key);
     const p = await runner.inTurn(id, async () => {
       if (book.isDamaged(id)) throw callError('purchase_unreadable', 'What this dispatcher kept of the purchase with this key can\'t be read. Nothing new was bought.');
@@ -272,10 +307,10 @@ function createDoor({
       room(harnessId);
       const is = await judge(harnessId, q);
       room(harnessId, is.state);
-      const more = decided({ id, harnessId }, is);
+      const more = decided({ id, harnessId, forHire }, is);
       let made;
       try {
-        made = book.create({ id, harnessId, bodyHash: hashes[0], ...q, begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more, ...(more.state === 'refused' ? NO_WORDS : {}) });
+        made = book.create({ id, harnessId, bodyHash: hashes[0], ...q, ...(forHire && { text: null }), begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more, ...(more.state === 'refused' ? NO_WORDS : {}) });
       } catch (e) { giveBack({ harnessId }, more.taken); throw e; }
       tell(made);
       return made;
@@ -322,12 +357,18 @@ function createDoor({
     return p;
   }
   /** An order that isn't to be paid any more is taken back at the seller, and ends with this reason. */
-  const takeBack = (p, why) => move(p.id, { cancelled: why, todo: 'cancel', ...(p.state === 'pending_approval' ? { state: 'placed', reason: null, cause: null, expiresAt: null } : {}) });
+  const takeBack = (p, why, cause = null) => move(p.id, { cancelled: why, todo: 'cancel', ...(cause && { cause }), ...(p.state === 'pending_approval' ? { state: 'placed', reason: null, cause: null, expiresAt: null } : {}) });
   /** It is ordered, and not paid. A rule that forbids it now stops it, and where the rule that allowed it is gone, the owner is asked. */
-  function stillAllowed(p) {
+  async function stillAllowed(p) {
     if (harnessRevoked(p.harnessId)) return takeBack(p, 'harness_revoked');
     const m = rulesFor(p);
     if (m.decision === 'deny') return takeBack(p, 'deny_rule');
+    if (p.forHire) {
+      const is = await helpers.look(p, p); // the hire may be over by now, or in dispute, and the owner may have lowered a sum
+      const isOver = !is.cause && (!isWithin(is.perHire, besides(p), p.offer.total) || BigInt(spend.today(p.harnessId, now())[p.ruleId] ?? 0) > satsOf(is.perDay));
+      const cause = isOver ? 'HELPERS_LIMIT' : is.cause;
+      return cause ? takeBack(p, 'helper_refused', cause) : p;
+    }
     if (isAllowed(p, m)) return p;
     p = forgetTaken(p);
     return move(p.id, decided(p, match(p.harnessId, p, { offer: p.offer, buyerAgent: p.buyerAgent, cause: null })));
@@ -335,7 +376,7 @@ function createDoor({
   const buyOf = (steps) => async (p) => {
     if (!p.jobId && p.orderBy && now() >= Date.parse(p.orderBy)) p = takeBack(p, 'not_ordered');
     else if (!p.begun) p = await stillGood(p);
-    else if (!(p.jobId && await paymentOnFile(p))) p = stillAllowed(book.get(p.id)); // a payment that left goes on
+    else if (!(p.jobId && await paymentOnFile(p))) p = await stillAllowed(book.get(p.id)); // a payment that left goes on
     return p?.todo === 'buy' ? steps.buy(p) : {};
   };
   /** Notes since when a step doesn't get on, and why, for the owner's list. It is tried again all the same. */
@@ -353,6 +394,7 @@ function createDoor({
       move(p.id, { state: 'needs_owner', reason: 'identity_revoked', cause: why });
       return { again: STUCK_AGAIN_MS };
     }
+    if (p.forHire && name !== 'cancel' && book.get(p.id).todo === 'cancel') return {}; // it is taken back at once
     noteStuck(p.id, is?.again >= SHORT_MS ? String(book.get(p.id).cause ?? 'WAITS') : null);
     return is;
   };
@@ -532,6 +574,8 @@ function createDoor({
       return hire.sendBack(text);
     }),
     dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : complain(hire, text, p))),
+    /** The seller stops now, and delivers what there is. */
+    end: step((p) => !isLikeData(p.kind) && at('working', 'needs_answer')(p), 'ended', (hire, why) => hire.end(why)),
     withdraw: (p) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       if (p.state !== 'disputed' || isTheirs(p)) throw wrong(p, 'taken out of a dispute');
@@ -602,13 +646,18 @@ function createDoor({
     return files.list(p);
   }
   /** One file for its program, open to be read. */
+  /** What it brought goes, and nothing more is fetched for it: the hire that it was bought for is over. */
+  function closeFiles(id) {
+    book.change(id, { isWithoutFiles: true, files: [] });
+    fs.rmSync(book.filesOf(id), { recursive: true, force: true });
+  }
   async function fileOf(p, no) {
     if (p.kind === 'skill') await refuseWithdrawn(p);
     return files.open(p, no);
   }
 
   return {
-    door: DOOR, book, files, filesOf, fileOf, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
+    door: DOOR, book, files, filesOf, fileOf, closeFiles, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
     /** One of this program's, or a 404 that says no more than for one that isn't there. */
     ofProgram(harnessId, id) {
       const p = book.get(String(id));
