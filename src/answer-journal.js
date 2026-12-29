@@ -20,6 +20,8 @@ const path = require('path');
 const JOURNAL_NAME = 'answered.json';
 /** In the job folder while a stop sets this hire aside: a worker that is sent SIGTERM looks for it. */
 const SET_ASIDE_MARK = 'set-aside';
+/** In the job folder once the dispatcher ends this hire for good and takes the folder away. Only then does a worker that is sent SIGTERM sign that all is deleted. */
+const OVER_MARK = 'over';
 const GREETING = '#greeting';
 const FIRST_WORK = '#first';
 const MAX_ANSWERED = 1000;
@@ -226,6 +228,6 @@ async function readChatSince(client, jobId, sinceMs, { maxPages = 20, attempts =
 }
 
 module.exports = {
-  JOURNAL_NAME, SET_ASIDE_MARK, GREETING, FIRST_WORK, SET_ASIDE_LINE, RESUME_MARGIN_MS,
+  JOURNAL_NAME, SET_ASIDE_MARK, OVER_MARK, GREETING, FIRST_WORK, SET_ASIDE_LINE, RESUME_MARGIN_MS,
   isSetAsideLine, platformMs, AnswerJournal, planResume, resumeSince, journalWrittenAt, readChatSince,
 };
