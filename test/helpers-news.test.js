@@ -188,10 +188,10 @@ test('the hire is over: what isn\'t paid is taken back, a helper\'s files go, an
   const x = await createHelpersScene(t);
   await x.engage();
   await x.works();
-  await x.delivered();
-  await x.until(() => x.got().some((e) => e.state === 'delivered'));
   await x.engage({ listing: 'svc-2' });
   const [one, two] = x.purchases();
+  await x.delivered(undefined, one);
+  await x.until(() => x.got().some((e) => e.state === 'delivered'));
   assert.ok(fs.existsSync(x.door.book.filesOf(one.id)));
   x.job = { status: 'cancelled' };
   x.main.status = 'completed';

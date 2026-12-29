@@ -16,7 +16,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { helperLimits, offerMinutes, readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { makeFolder } = require('../disk-files');
-const { door: { reasons: REASONS } } = require('../junction41-rules');
+const { door: { reasons: REASONS }, doorTime } = require('../junction41-rules');
 const { offerIn } = require('../order-facts');
 const { sessionMinutesFromTurnaround } = require('../session-length');
 const { untrusted } = require('../untrusted');
@@ -27,6 +27,8 @@ const { sovagentOf } = require('./door-calls');
 const { HelperError } = require('./errors');
 
 const AGAIN_MS = 30_000;
+/** An ask that nobody could answer for so long is a no: a helper is never worth the hire. */
+const UNSURE_MS = doorTime('unsure');
 const PAGE = 100;
 /** So many pages of a category are looked through, and so many listings are shown of them. */
 const PAGES = 10;
@@ -41,6 +43,12 @@ function minutesOf(value) {
   return offer ? offerMinutes(offer) : sessionMinutesFromTurnaround(JSON.parse(value ?? '{}').turnaround);
 }
 const plain = (amount) => amount.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+/** The door's reasons that are about the helper itself, as the worker hears them. All others are the owner's to know. */
+const THEIRS = {
+  not_for_sale: 'It isn\'t for sale any more.', seller_unavailable: 'It takes no work now.', seller_revoked: 'It takes no work any more.', seller_declined: 'It said no.', seller_silent: 'It didn\'t answer in time.',
+  seller_complained: 'It complained about this hire.', work_late: 'It is late.', refund_waits: 'It doesn\'t do its part any more.', refunded: 'It doesn\'t do its part any more.', failed: 'It couldn\'t do its part.',
+  files_missing: 'What it sent can\'t be opened.', cancelled: 'It was taken back before it began.',
+};
 const wordsOf = (text) => [...new Set(String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])];
 
 /**
@@ -146,7 +154,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   }
 
   /** Is there anything that its worker could ask for? Whether somebody may be hired now is looked at when it asks. */
-  const mayHire = (sovagent, hire) => partsFor(sovagent) !== null && hire.facts().helpers === true && limitsIn(hire.kept().offer) !== null;
+  const mayHire = (sovagent, hire) => partsFor(sovagent) !== null && hire.facts().helpers === true && Number(hire.facts().amount) > 0 && limitsIn(hire.kept().offer) !== null;
 
   // ── what the worker asks for ────────────────────────────────────────────────────────────────────────────────────
 
@@ -168,21 +176,46 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (turn !== undefined && turn !== hire.kept().turn) await hire.change((kept) => { kept.turn = turn; });
   }
 
-  /** A purchase as the worker hears of it. `says`: what it means, in our words. */
+  /** A purchase as the worker hears of it. `says`: what it means, in our words, where that is about the helper. */
   function shown(note, p) {
-    const why = p.reason === 'helper_refused' ? new HelperError(p.cause ?? 'HELPERS_NOT_HIRED').message : REASONS[p.reason] ?? null;
-    return { no: note.no, seller: note.seller, listing: note.listing, name: p.offer?.listingName ? untrusted(p.offer.listingName, 80) : null, state: p.state, total: p.offer?.total ?? null, says: why };
+    const says = !p.reason ? null : p.reason === 'helper_refused' ? new HelperError(p.cause ?? 'HELPERS_NOT_HIRED').message : THEIRS[p.reason] ?? new HelperError('HELPERS_NOT_HIRED').message;
+    return { no: note.no, seller: note.seller, listing: note.listing, name: p.offer?.listingName ? untrusted(p.offer.listingName, 80) : null, state: p.state, total: p.offer?.total ?? null, says };
+  }
+  /** What the worker doesn't hear, for the owner. */
+  function tellOwner(hire, note, { reason, cause = null }) {
+    if (reason && reason !== 'helper_refused' && !THEIRS[reason]) log(`[Helpers] ${hire.jobId}, helper ${note.no}: ${REASONS[reason] ?? reason}${cause ? ` (${cause})` : ''}`);
   }
 
-  /** Whether somebody can be asked now; else it is asked for again. Everything else that goes wrong is a no with its reason. */
-  const asAnswer = async (work) => {
-    try { return { isDone: true, code: null, result: await work() }; } catch (e) {
-      if (e instanceof HelperError) return { isDone: true, code: e.code, result: { says: e.message, ...e.more } };
-      if (e.code === 'junction41_away' || e.laterMs !== undefined) return { isDone: false, laterMs: e.laterMs ?? AGAIN_MS };
-      if (e.status) return { isDone: true, code: String(e.code).startsWith('too_many') ? 'HELPERS_LIMIT' : 'HELPERS_NOT_NOW', result: { says: e.message } };
+  const waits = new Map(); // an ask that can't be answered yet → since when
+  /** What becomes of an ask. One that nobody can answer now is asked again, for so long; everything else that goes wrong is a no with its reason. */
+  const asAnswer = async (hire, id, work) => {
+    const key = `${hire.ref} ${id}`;
+    const end = (code, result) => { waits.delete(key); return { isDone: true, code, result }; };
+    try { return end(null, await work()); } catch (e) {
+      if (e.code === 'junction41_away' || e.laterMs !== undefined) {
+        if (!waits.has(key)) waits.set(key, now());
+        if (now() - waits.get(key) < UNSURE_MS) return { isDone: false, laterMs: e.laterMs ?? AGAIN_MS };
+        const no = new HelperError(e.code === 'HELPERS_UNPAID' ? e.code : 'HELPERS_NOT_NOW');
+        return end(no.code, { says: no.message });
+      }
+      if (e instanceof HelperError) return end(e.code, { says: e.message, ...e.more });
+      if (e.status) { // a no of the door itself
+        const no = new HelperError(String(e.code).startsWith('too_many') ? 'HELPERS_TOO_MANY' : 'HELPERS_NOT_NOW');
+        log(`[Helpers] ${hire.jobId}: ${no.message} The local door says: ${e.message}`);
+        return end(no.code, { says: no.message });
+      }
       throw e;
     }
   };
+
+  /** What the buyer paid has to stand in a block. A hire may have begun before that, and then an ask of its first minutes waits for it. */
+  async function needPaid({ agentInfo, sealed }, hire) {
+    const { from, amount, ts } = hire.facts();
+    const job = await sealed.junction41().job(hire.jobId).catch(() => { throw notNow('HELPERS_HIRE'); });
+    if (!AT_WORK.has(job?.status)) return; // the door's look says what is with it
+    const is = await inBlock(agentInfo, job, { buyer: from, price: amount, orderedAt: ts });
+    if (!is.ok && is.code !== 'HIRE_REFUND_WAITS') throw notNow('HELPERS_UNPAID');
+  }
 
   /** One more helper, or the one that this ask made before. */
   async function engage(sovagent, hire, { id, seller, listing, text, maxTotal }) {
@@ -203,6 +236,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
         return is;
       });
     }
+    if (!calls.get(note.purchase)) await needPaid(hiresOf(sovagent), hire);
     const p = await calls.place(sovagent, { idempotencyKey: note.key, seller: note.seller, listingId: note.listing, text: note.text, maxTotal: note.maxTotal },
       { sovagent, ref: hire.ref, jobId: hire.jobId, listing: hire.facts().service });
     const is = shown(note, p);
@@ -212,7 +246,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     }
     const code = p.reason === 'helper_refused' ? p.cause : p.reason !== 'over_max_total' ? 'HELPERS_NOT_HIRED' : note.isAll ? 'HELPERS_LIMIT' : 'HELPERS_PRICE';
     const no = new HelperError(code);
-    throw Object.assign(no, { more: { ...is, says: code === 'HELPERS_NOT_HIRED' && is.says ? `${no.message} ${is.says}` : no.message } });
+    tellOwner(hire, note, p);
+    throw Object.assign(no, { more: { ...is, says: code === 'HELPERS_NOT_HIRED' && THEIRS[p.reason] ? `${no.message} ${is.says}` : no.message } });
   }
 
   function helperOf(hire, no) {
@@ -257,16 +292,16 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   }
 
   const asksOf = (sovagent) => ({
-    find: (hire, o) => asAnswer(() => find(sovagent, hire, o)),
-    hire: (hire, o) => asAnswer(() => engage(sovagent, hire, o)),
+    find: (hire, o) => asAnswer(hire, o.id, () => find(sovagent, hire, o)),
+    hire: (hire, o) => asAnswer(hire, o.id, () => engage(sovagent, hire, o)),
     /** Something more for a helper that works. */
-    tell: (hire, { id, no, text }) => asAnswer(async () => {
+    tell: (hire, { id, no, text }) => asAnswer(hire, id, async () => {
       const { note, p } = helperOf(hire, no);
       await calls.say(p, id, text); // the door says no where it isn't at work
       return shown(note, calls.get(p.id));
     }),
     /** Done with it. With a rating it is reviewed too, once it is accepted; whether that goes out is the owner's to say, as for every program. */
-    finish: (hire, { no, rating = null, text = null }) => asAnswer(async () => {
+    finish: (hire, { id, no, rating = null, text = null }) => asAnswer(hire, id, async () => {
       const { note, p } = helperOf(hire, no);
       const is = calls.isOpen(p) ? await calls.finish(p) : p;
       if (rating !== null && is.state === 'completed') await calls.review(is, { rating, ...(text ? { text } : {}) });
@@ -298,6 +333,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (!isToTell(note, p) || note.told?.is === is) return;
     const files = calls.files(p).map((f) => ({ stored: storedAs(p, f), name: f.name, type: 'application/octet-stream', size: f.size, no: f.no }));
     const n = (note.told?.n ?? 0) + 1;
+    tellOwner(hire, note, p);
     if (files.length) await hire.change((kept) => { for (const f of files) (kept.helperFiles ??= {})[f.stored] = { purchase: p.id, no: f.no, round: p.delivery.round }; });
     await put(`helper-${note.no}-${n}`, { what: 'helper', ...shown(note, p), files: files.map(({ no: _, ...f }) => f) });
     await hire.change((kept) => { kept.helpers[note.no - 1].told = { is, n }; });

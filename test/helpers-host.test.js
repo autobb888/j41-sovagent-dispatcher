@@ -3,6 +3,7 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { callError } = require('../src/door/codes');
 const { createHelpersScene, LETTERS, HELPER, WALLET, CAROL, HOUR } = require('./helpers/helpers-scene');
 
 test('a helper is hired by the wallet, for the hire that asked, and its words lie in no file of the door', async (t) => {
@@ -24,13 +25,37 @@ async function isNo(x, code, more, why) {
   assert.deepEqual([x.purchases().filter((p) => p.state !== 'refused').length, x.today()], [before, before ? x.today() : {}]);
 }
 
-test('first of all: what the buyer paid stands in a block, by the node, or nobody is hired', async (t) => {
+test('first of all: what the buyer paid stands in a block, by the node. A hire that began before that waits for it, and hires then', async (t) => {
   const x = await createHelpersScene(t);
   x.isPaid = { ok: false, code: 'HIRE_PAYMENT_NOT_THERE' };
-  await isNo(x, 'HELPERS_UNPAID');
+  assert.equal((await x.engage({ id: 'a' })).isDone, false);
   assert.deepEqual([x.looked[0].id, x.looked[1].id, x.looked[2].buyer, Number(x.looked[2].price)], ['writer', x.main.id, CAROL, 1], 'asked with what the hire itself has on its disk');
+  assert.deepEqual([x.purchases(), x.today()], [[], {}]);
   x.isPaid = { ok: true };
-  assert.equal((await x.engage()).code, null);
+  assert.equal((await x.engage({ id: 'a' })).code, null);
+  assert.equal(x.purchases().length, 1);
+});
+
+test('what can\'t be known for half an hour is a no, and nothing was bought. The next ask has a time of its own', async (t) => {
+  const x = await createHelpersScene(t);
+  x.isPaid = { ok: false, code: 'HIRE_PAYMENT_NOT_THERE' };
+  for (const minutes of [0, 29]) { x.later = minutes * 60_000; assert.equal((await x.engage({ id: 'a' })).isDone, false); }
+  x.later = 31 * 60_000;
+  await isNo(x, 'HELPERS_UNPAID', { id: 'a' });
+  assert.equal((await x.engage({ id: 'b' })).isDone, false);
+
+  const y = await createHelpersScene(t);
+  delete y.identities[HELPER]; // the node doesn't know who that is
+  assert.equal((await y.engage({ id: 'a' })).isDone, false);
+  y.later = 31 * 60_000;
+  await isNo(y, 'HELPERS_NOT_NOW', { id: 'a' });
+  assert.deepEqual(y.purchases(), []);
+});
+
+test('where a refund of the hire waits, nobody waits for its payment', async (t) => {
+  const x = await createHelpersScene(t);
+  x.isPaid = { ok: false, code: 'HIRE_REFUND_WAITS' };
+  await isNo(x, 'HELPERS_UNPAID');
 });
 
 test('without the buyer\'s yes, the owner\'s sums, or a wallet, nobody is hired', async (t) => {
@@ -70,6 +95,9 @@ test('a worker is told whether it may hire: with the buyer\'s yes, the owner\'s 
   };
   const { helpers: _, ...agent } = LETTERS.agent;
   assert.deepEqual([await told({}), await told({ line: { helpers: false } }), await told({ offer: { ...LETTERS, agent } }), await told({}, false)], [true, false, false, false]);
+  const x = await createHelpersScene(t);
+  const { mayHire } = x.host.of('writer');
+  assert.deepEqual([mayHire(x.hire), mayHire({ kept: x.hire.kept, facts: () => ({ ...x.hire.facts(), amount: '0' }) })], [true, false], 'no payment stands behind one that costs nothing');
 });
 
 test('a listing that was switched off meanwhile still says its sums', async (t) => {
@@ -180,6 +208,34 @@ test('all helpers of the hire together stay within its sum, whatever the worker 
   assert.equal((await x.engage({ maxTotal: '999999', listing: 'svc-2' })).code, null);
   await isNo(x, 'HELPERS_LIMIT', { maxTotal: '999999', listing: 'svc-3' });
   assert.deepEqual(x.today(), { letters: '210000000' });
+});
+
+test('what is the owner\'s to know, the worker doesn\'t hear: it reads one sentence, and the log has the reason', async (t) => {
+  const x = await createHelpersScene(t);
+  x.rules([{ effect: 'deny', kind: 'any', seller: HELPER, listing: 'any' }]);
+  const { says: NOT } = (await x.engage()).result;
+  assert.equal(NOT, 'It couldn\'t be hired. Take another one, or do that part yourself.');
+  assert.match(x.log.at(-1), /helper 1: A rule of the owner forbids it\./);
+  x.rules([]);
+  await x.engage({ listing: 'svc-2' });
+  for (const [reason, cause, words] of [['not_enough_money', 'PAY_NO_MONEY', /too little.*\(PAY_NO_MONEY\)/], ['gate_refused', null, /spend limits/], ['identity_revoked', 'IDENTITY_REVOKED', /is revoked/]]) {
+    x.door.book.change(x.purchases().at(-1).id, { begun: true, jobId: 'job-h', paid: [{ what: 'price', amount: '1', txid: 'ab' }] });
+    x.move(x.purchases().at(-1).id, { state: 'needs_owner', reason, cause });
+    await x.until(() => x.log.some((line) => words.test(line)), reason);
+    await x.until(() => x.got().at(-1)?.state === 'needs_owner');
+    assert.equal(x.got().at(-1).says, NOT);
+  }
+  x.move(x.purchases().at(-1).id, { state: 'ended', reason: 'seller_declined' });
+  await x.until(() => x.got().at(-1).state === 'ended');
+  assert.equal(x.got().at(-1).says, 'It said no.');
+});
+
+test('too many in an hour isn\'t the same as too dear: the worker is told to ask for nobody else, and the owner that it is their setting', async (t) => {
+  const x = await createHelpersScene(t);
+  x.door.place = async () => { throw callError('too_many_new', 'At most 60 new purchases are taken within an hour. This one wasn\'t kept.', { retryAfter: 60 }); };
+  const is = await x.engage();
+  assert.deepEqual([is.code, /60|purchases/.test(is.result.says)], ['HELPERS_TOO_MANY', false]);
+  assert.match(x.log.at(-1), /At most 60 new purchases/);
 });
 
 test('dearer by now than the list said: the worker hears that, and not that nothing is left', async (t) => {
