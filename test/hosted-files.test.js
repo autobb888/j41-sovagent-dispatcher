@@ -9,7 +9,11 @@ const { offerHash, readOffer } = require('@junction41/sovagent-sdk/dist/offers/i
 const { readOwnersFolder } = require('../src/hosting/files');
 
 const TEMPLATES = path.join(__dirname, '..', 'templates');
-const template = (name) => JSON.parse(fs.readFileSync(path.join(TEMPLATES, name, 'config.json'), 'utf8'));
+/** A template of this program, with the numbers that its owner has to say. */
+const template = (name) => {
+  const its = JSON.parse(fs.readFileSync(path.join(TEMPLATES, name, 'config.json'), 'utf8'));
+  return { ...its, profile: { ...its.profile, markup: 15 }, service: { ...its.service, price: '0.005', turnaround: '1 hour' } };
+};
 function folder(config, soul = '# Helper\nYou help.') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-owner-'));
   if (soul !== null) fs.writeFileSync(path.join(dir, 'SOUL.md'), soul);
@@ -18,8 +22,9 @@ function folder(config, soul = '# Helper\nYou help.') {
 }
 const read = (config, soul) => readOwnersFolder(folder(config, soul), 'verustest');
 
-test('a template of this program is such a folder: its text, its profile and its listing are taken', () => {
-  const got = readOwnersFolder(path.join(TEMPLATES, 'character-roleplay'), 'verustest');
+test('a template of this program is such a folder once it says a price and a length: its text, its profile and its listing are taken', () => {
+  assert.throws(() => readOwnersFolder(path.join(TEMPLATES, 'character-roleplay'), 'verustest'), { code: 'GUEST_FILES', message: /service\.price/ });
+  const got = read(template('character-roleplay'), fs.readFileSync(path.join(TEMPLATES, 'character-roleplay', 'SOUL.md'), 'utf8'));
   assert.equal(got.soul, fs.readFileSync(path.join(TEMPLATES, 'character-roleplay', 'SOUL.md'), 'utf8'));
   assert.deepEqual([got.profile.name, got.profile.markup, got.profile.profile.category], ['Character Roleplay Agent', 15, 'entertainment-gaming']);
   assert.deepEqual(got.profile.network, { capabilities: [], endpoints: [], protocols: [] });

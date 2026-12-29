@@ -12,12 +12,15 @@ const { factsFor } = require('../../src/order-facts');
 const { keyOf } = require('./key-of');
 const { createOrders, orderedAsBefore } = require('./order-j41');
 const { BUYER, SELLER, LISTING } = require('./sealed-cli-scene');
+const { identityOf } = require('./sealed-seller-scene');
 
 /** What createCliScene and createDoorScene take for a seller of such hires. */
 const READABLE = { isOn: false, isMarked: false, sellerIsOn: false };
 
 async function readableIn(x, { isOldSeller = false, isModel = false } = {}) {
-  const j = createOrders({ buyer: BUYER, seller: SELLER, addressOf: (by) => (by === BUYER ? x.me.address : x.s.keys.address), entry: { ...LISTING, price: '1' }, feeAddress: x.me.address });
+  const entry = { ...LISTING, price: '1', ...(isModel ? { serviceType: 'api-endpoint' } : {}) };
+  if (isModel) x.s.chain[SELLER] = identityOf([entry], { isMarked: false });
+  const j = createOrders({ buyer: BUYER, seller: SELLER, addressOf: (by) => (by === BUYER ? x.me.address : x.s.keys.address), entry, feeAddress: x.me.address });
   // This scene's buyer has the i-address of Junction41's own identity: the first question for its keys in a sign-in is about that one.
   let isSignIn = false;
   const isBuyersKeys = ({ at }) => {

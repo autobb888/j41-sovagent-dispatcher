@@ -162,10 +162,13 @@ const WARNING = [{ kind: 'not_delivered', times: 2, last: '2026-12-01', text: '2
 /** The seller has moved, and sells this. */
 function moves({ x, j }, offer) { j.offer = offer; x.s.show({ list: [offer] }); }
 
+/** The same, of a model: a hire of one is the kind that Junction41 can read. */
+const { agent: _, ...MODEL } = { ...OFFER, model: { models: [{ model: 'polyglot', in: '0.1', out: '0.2' }], currency: 'VRSCTEST' } };
+
 test('a seller who has moved: the buyer reads the warning and the terms before the yes, and the order names the offer', async (t) => {
   const s = await scene(t, { isModel: true });
   const { x, j } = s;
-  moves(s, OFFER);
+  moves(s, MODEL);
   j.warning = WARNING;
   const no = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['no'] });
   assert.match(no.stdout, /\[!\] Warning: 2 buyers paid and got nothing, the last on 1 December\.\n +The seller says: My server was away\.\n +What holds for this hire:\n +Money back: at least 50% if you are right[^\n]*\n[\s\S]*send the work back 2 times without paying more\.\n/);
@@ -173,7 +176,7 @@ test('a seller who has moved: the buyer reads the warning and the terms before t
   assert.equal(j.jobs.size, 0);
   const { jobId } = await s.does('HIRED', 'hire', 'one', SELLER, ...HIRE);
   const { service, form, termsHash } = readHireV1(j.jobs.get(jobId).hire.text);
-  assert.deepEqual({ service, form, termsHash }, (({ value, ...is }) => is)(offerFacts(OFFER)));
+  assert.deepEqual({ service, form, termsHash }, (({ value, ...is }) => is)(offerFacts(MODEL)));
 });
 
 test('work of the version before, ordered from an offer, goes on to its end', async (t) => {
@@ -184,7 +187,7 @@ test('work of the version before, ordered from an offer, goes on to its end', as
 
 test('a seller who gives nothing back: that is what the buyer reads first', async (t) => {
   const s = await scene(t, { isModel: true });
-  moves(s, { ...OFFER, terms: { refundPercent: 0 } });
+  moves(s, { ...MODEL, terms: { refundPercent: 0 } });
   const no = await s.x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['no'] });
   assert.match(no.stdout, /What holds for this hire:\n +⚠️ {2}No money back, even if nothing is delivered\./);
 });
@@ -192,8 +195,8 @@ test('a seller who gives nothing back: that is what the buyer reads first', asyn
 test('for a program: the terms stand in the answer, and with --terms nothing is ordered on other ones', async (t) => {
   const s = await scene(t, { isModel: true });
   const { x, j } = s;
-  moves(s, OFFER);
-  const { termsHash } = offerFacts(OFFER);
+  moves(s, MODEL);
+  const { termsHash } = offerFacts(MODEL);
   const other = await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', 'a'.repeat(64)]);
   assert.deepEqual([other.out.code, other.out.terms.sha256, other.out.ordered, j.jobs.size], ['OFFER_CHANGED', termsHash, false, 0], JSON.stringify(other.out));
   assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', 'no'])).out.code, 'BAD_TERMS');
@@ -204,14 +207,14 @@ test('for a program: the terms stand in the answer, and with --terms nothing is 
 test('an offer that changes while it is ordered: a person reads what is different, and with --terms nobody is asked', async (t) => {
   const s = await scene(t, { isModel: true });
   const { x, j } = s;
-  moves(s, OFFER);
+  moves(s, MODEL);
   let n = 0;
-  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) moves(s, { ...OFFER, terms: { refundPercent: 20 } }); };
+  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) moves(s, { ...MODEL, terms: { refundPercent: 20 } }); };
   const is = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'no'] });
   assert.match(is.stdout, /What is different:\n +terms\.refundPercent: 50 → 20\n +terms\.rework: 2 → \(nothing\)\n +What holds for this hire:\n +Money back: at least 20%/);
   assert.equal(j.jobs.size, 0);
   n = 0;
-  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) moves(s, OFFER); };
+  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) moves(s, MODEL); };
   const { termsHash } = offerFacts(j.offer);
   const no = await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', termsHash], { typed: ['yes', 'yes'], json: false });
   assert.deepEqual([j.jobs.size, /listing has changed since it was read/.test(no.stdout + no.stderr)], [0, true], no.stdout + no.stderr);

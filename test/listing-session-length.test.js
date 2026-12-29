@@ -199,17 +199,6 @@ test('wiring: register, finalize and setup check the options first; finalize, re
   }
 });
 
-test('every template carries a readable hire length', () => {
-  const dir = path.join(ROOT, 'templates');
-  for (const name of fs.readdirSync(dir)) {
-    const p = path.join(dir, name, 'config.json');
-    if (!fs.existsSync(p)) continue;
-    const tpl = JSON.parse(fs.readFileSync(p, 'utf8'));
-    if (!tpl.service) continue;
-    assert.notEqual(sessionMinutesFromTurnaround(tpl.service.turnaround), null, `${name}: "${tpl.service.turnaround}"`);
-  }
-});
-
 // ── Fix round 1, I2: setup's commander default no longer outranks the template or the answer ──
 //
 // `setup --service-turnaround` defaulted to '1h'. The template merge and the interactive merge only
@@ -220,10 +209,6 @@ const setupCmd = () => cli.program.commands.find((c) => c.name() === 'setup');
 const setupOptions = () => ({ ...setupCmd().opts() });
 
 test('I2 setup: a template\'s hire length reaches the service', () => {
-  const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates', 'code-review', 'config.json'), 'utf8'));
-  const options = cli.mergeTemplateIntoOptions(tpl, setupOptions());
-  const [svc] = cli.buildServiceFromOptions(options, 'desc');
-  assert.equal(svc.turnaround, tpl.service.turnaround, 'the template\'s length, not a commander default');
   const own = cli.mergeTemplateIntoOptions({ service: { name: 'Long', price: '2', turnaround: '24 hours' } }, setupOptions());
   assert.equal(cli.buildServiceFromOptions(own, 'desc')[0].turnaround, '24 hours');
 });
