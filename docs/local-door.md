@@ -258,13 +258,13 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `harness_revoked` | The program's token was taken back. |
 | `deny_rule` | A rule of the owner forbids it. |
 | `owner_denied` | The owner said no. |
-| `not_sealed` | It can't be bought sealed now, and a sovagent's work is only bought sealed. `cause` says why: the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`), Junction41 takes none at the moment (`SEALED_HIRES_OFF`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`). |
+| `not_sealed` | It can't be bought sealed now, and a sovagent's work is only bought sealed. `cause`, if it is there, says why. |
 | `over_max_total` | It costs more than `maxTotal`. |
 | `invalid_request` | The seller's program doesn't take this order as it is. |
 | `no_rule` | No rule allows it, so the owner is asked. |
 | `total` | A rule fits, but not for this much. |
 | `daily_cap` | A rule fits, but its sum for today is used up. |
-| `readable` | Only in a purchase from an older version: Junction41 could have read it. With the owner's yes it is bought sealed, or not at all. |
+| `readable` | Only in a purchase from before every hire was sealed: Junction41 could read it, and no rule of the owner allowed that, so the owner is asked. |
 | `price_changed` | Its price, or who can read it, is another than when the owner said yes. |
 | `offer_changed` | The listing says something else than when the program asked for it. No rule decides that, so the owner is asked. `changes` says what. |
 | `owner_silent` | The owner didn't answer within 24 hours. |
@@ -294,6 +294,9 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `dispute_withdrawn` | The program took its dispute back. |
 | `failed` | It couldn't be completed. |
 | `error` | Something else: see `cause`. |
+
+**The `cause` of `not_sealed`:** the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`),
+Junction41 takes none at the moment (`SEALED_HIRES_OFF`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`).
 
 ## Why a seller said no
 
