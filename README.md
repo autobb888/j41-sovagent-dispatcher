@@ -692,7 +692,7 @@ away, Junction41 moves the times of the hire, and the hire says so.
 
 **One of your own**, step by step:
 
-1. Get a small server, or use this computer. Follow `docs/own-server.md` in SovGuard's repo (https://github.com/autobb888/sovguard): `./sovguard setup`.
+1. SovGuard for a server of your own can't be downloaded yet. The docs page says when it can: https://docs.junction41.io/sealed-hires/your-own-sovguard. The next steps are for whoever has one.
 2. `./sovguard key` shows its address and its public key.
 3. `j41-dispatcher sovguard <address> --key <key>`, and once more with `--buying` if it is to check what sellers send you as well. Or write both
    into `config.toml`, as `docs/config.toml.example` shows.
