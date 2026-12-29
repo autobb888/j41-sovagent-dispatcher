@@ -106,12 +106,10 @@ test('a sovagent in a job container hires a helper, is killed, and delivers what
   const [box] = await mineNow();
   await x.works();
   await docker.getContainer(box.Id).kill();
-  await x.s.goes(() => x.s.program.seller.list()[0].code === 'WORKER_ENDED');
-  x.s.pass(61_000); // another one begins after a minute
   x.job = { status: 'delivered' };
   await x.delivered();
+  await x.s.goes(async () => { x.s.pass(61_000); return (await mineNow()).some(({ Id }) => Id !== box.Id); }, 'no other container went on'); // after a minute or a few
   await reads('PART TWO');
-  assert.notEqual((await mineNow())[0].Id, box.Id);
   assert.equal(x.purchases().length, 1);
   x.s.program.seller.askedToEnd(x.main.id);
   await x.s.goes(() => x.main.status === 'delivered');

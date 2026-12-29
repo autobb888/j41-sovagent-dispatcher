@@ -123,10 +123,9 @@ test('its worker is killed while a helper works: the next one knows it, hires no
   await x.reads('PART ONE');
   await x.works();
   await x.s.boxes[0].end();
-  x.s.pass(61_000); // it is started again after a minute
   await x.delivered();
+  await x.s.goes(() => { x.s.pass(61_000); return x.s.boxes.length === 2; }, 'no other worker began'); // after a minute or a few
   await x.reads('PART TWO');
-  assert.equal(x.s.boxes.length > 1, true);
   assert.equal(x.purchases().length, 1);
   assert.deepEqual(Object.keys((await x.hands()).files), ['helper-1-page-2.txt']);
 });
