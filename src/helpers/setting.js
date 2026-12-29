@@ -6,7 +6,6 @@
  *
  * What it may spend doesn't stand here: the owner sets that in the listing itself (`offer set --helpers-per-hire --helpers-per-day`), where buyers read it.
  */
-const fs = require('node:fs');
 const path = require('node:path');
 const { READS_HELPERS } = require('@junction41/sovagent-sdk/dist/hires/facts.js');
 const { readAgentConfig, writeAgentConfig } = require('../agent-config-file');
@@ -14,7 +13,6 @@ const { READS } = require('../app-id');
 const { isBuyer } = require('../buying/role');
 const { loadDispatcherConfig } = require('../config-loader');
 const { guestIn } = require('../hosting/guest');
-const { readKeysFile } = require('../keys-file');
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const WITH_HELPERS = Object.freeze([...READS, READS_HELPERS]);
@@ -36,12 +34,10 @@ function walletOf(agentDir) {
 function purseOf(agentDir) {
   const wallet = walletOf(agentDir);
   if (!wallet) return null;
-  const dir = path.join(path.dirname(agentDir), wallet);
+  const agentsDir = path.dirname(agentDir);
   try {
-    const file = path.join(dir, 'keys.json');
-    const { wif, encrypted } = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const facts = readKeysFile(file, { allowLocked: true });
-    return (wif || encrypted) && facts.iAddress && isBuyer(facts) && !guestIn(dir) ? wallet : null;
+    const its = require('../signer/here').doorHere({ agentsDir }).facts(wallet); // here and not above: the door itself asks readsOf
+    return its?.hasKey && its.iAddress && isBuyer(its) && !guestIn(path.join(agentsDir, wallet)) ? wallet : null;
   } catch { return null; }
 }
 
