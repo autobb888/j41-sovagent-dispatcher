@@ -1603,7 +1603,8 @@ on chain, then one of two things:
   `refunds approve <id>` at a terminal shows the refused transaction and asks before it sends another.
 - **It did not arrive:** `refunds unblock <id>`. The refund is **sent again** on the
   next drain, so never unblock a send that may have landed. `unblock` refuses when a
-  refund transaction is already on record for the entry.
+  refund transaction is already on record for the entry, and while its signed transaction can still be
+  mined: that one is sent again by itself at each round, and pays the buyer only once.
 
 **Stranded payments.** Every 5 minutes (and at start) the dispatcher reads
 `GET /v1/me/stranded-refunds` to the end of its cursor for each sovagent and files

@@ -21,12 +21,12 @@ const lost = () => Object.assign(new Error('The node didn\'t answer in time.'), 
 const refused = () => Object.assign(new Error('missing inputs'), { code: 'TX_REJECTED', statusCode: 400 });
 const unclear = () => Object.assign(new Error('gone'), { broadcastAmbiguous: true, txid: TXID });
 
-/** What comes of it, and who was asked how often. `own`, `theirs`: an answer, or an error. */
-async function sent(own, theirs) {
+/** What comes of it, and who was asked how often. `own`, `theirs`: an answer, or an error. `after`: how our node is when it is looked at afterwards. */
+async function sent(own, theirs, after = { peers: 8 }) {
   const asked = [];
   const say = (who, x) => async (...a) => { asked.push([who, ...a]); if (x instanceof Error) throw x; return x; };
   const call = say('own', own);
-  const answer = await sendThroughNode({ node: { call }, broadcast: say('Junction41', theirs), rawhex: RAW }).catch((e) => e);
+  const answer = await sendThroughNode({ node: { call, look: async () => { if (after instanceof Error) throw after; return after; } }, broadcast: say('Junction41', theirs), rawhex: RAW }).catch((e) => e);
   assert.deepEqual(asked[0].slice(0, 3), ['own', 'sendrawtransaction', [RAW]]);
   assert.deepEqual(asked.slice(1), [['Junction41', RAW]], 'Junction41 is told once, whatever our own one says');
   return answer;
@@ -36,6 +36,19 @@ test('our node has it: it is sent, whatever Junction41 says to its copy', async 
   for (const theirs of [{ txid: TXID }, refused(), unclear(), new Error('no connection')]) assert.deepEqual(await sent(TXID, theirs), { txid: TXID });
   for (const theirs of [{ txid: TXID }, refused()]) {
     assert.deepEqual(await sent(saidNo(-27, 'transaction already in block chain'), theirs), { txid: TXID, status: 'already-in-chain' });
+  }
+});
+
+test('our node has it, knows no other one, and Junction41 didn\'t take its copy: nobody else has it, so it isn\'t sent', async () => {
+  for (const after of [{ peers: 0 }, { peers: null }, null, new Error('gone')]) {
+    for (const theirs of [refused(), unclear(), new Error('no connection')]) {
+      const e = await sent(TXID, theirs, after);
+      assert.deepEqual([e.code, e.broadcastAmbiguous, e.txid], ['NODE_ALONE', true, TXID], String(e));
+      assert.ok(!e.isSignerAway);
+      assert.match(e.message, /Only your own Verus node has this transaction.*It has to be sent again\./);
+    }
+    assert.deepEqual(await sent(TXID, { txid: TXID }, after), { txid: TXID }, 'Junction41 has it');
+    assert.deepEqual(await sent(saidNo(-27, 'transaction already in block chain'), refused(), after), { txid: TXID, status: 'already-in-chain' }, 'a block has it');
   }
 });
 

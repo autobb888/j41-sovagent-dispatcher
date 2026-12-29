@@ -14114,20 +14114,35 @@ function noteRefundInflightFailure(jobId, message, txid = null, { running = fals
   } catch { /* best effort — the marker itself is what matters */ }
 }
 
+/** The signed transaction goes into this send's marker before it leaves, so that the same one can go out again. Throws where it can't be kept: then it doesn't leave. */
+function keepRefundSigned(jobId, { rawhex, expiryHeight }) {
+  try {
+    const cur = readRefundInflight(jobId);
+    if (!isOwnMarker(cur)) throw new Error('The marker of this refund isn\'t there any more.');
+    markRefundInflight(jobId, { ...cur, rawhex, expiryHeight });
+  } catch (e) { throw Object.assign(e, { isUnsent: true }); }
+}
+
+/** The transaction that a marker is about, or null: nobody can say, or its send is still out. */
+const txidOfMarker = (m) => (inflightSendRunning(m) ? null : require('./lists/refunds').txidIn(m));
+/** Did this process sign it? What comes after that was sent, or may have been, whatever the words of the error are. */
+const isSignedHere = (jobId) => { const m = readRefundInflight(jobId); return isOwnMarker(m) && Boolean(m.rawhex); };
+
 function clearRefundInflight(jobId) {
   try { fs.unlinkSync(refundInflightPath(jobId)); } catch { /* already gone */ }
 }
 
+const isOwnMarker = (m) => Boolean(m) && !m.unreadable && m.pid === process.pid && m.nonce === require('./steal-gate').BOOT_NONCE;
+
 /**
  * Fix round 4, F3: remove the marker THIS process just created, when it then found there was
- * nothing to send. Only a marker that names this process (pid and boot nonce) and no txid: any
- * other marker is another send's, or money that may have moved. Returns true when removed.
+ * nothing to send. Only a marker that names this process (pid and boot nonce) and no signed
+ * transaction (or one that surely didn't leave: `isUnsent`): any other marker is another send's,
+ * or money that may have moved. Returns true when removed.
  */
-function clearOwnRefundInflight(jobId) {
+function clearOwnRefundInflight(jobId, { isUnsent = false } = {}) {
   const m = readRefundInflight(jobId);
-  if (!m || m.unreadable) return false;
-  if (m.pid !== process.pid || m.nonce !== require('./steal-gate').BOOT_NONCE) return false;
-  if (m.txid != null) return false;
+  if (!isOwnMarker(m) || m.txid != null || (m.rawhex && !isUnsent)) return false;
   clearRefundInflight(jobId);
   return true;
 }
@@ -14421,7 +14436,7 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, w
     }
     const e = outcome.error;
     const isUnsent = wasNeverSent(e);
-    if (isUnsent || (!(e && e.broadcastAmbiguous) && isFundingFailure(e))) {
+    if (isUnsent || (!isSignedHere(jobId) && !(e && e.broadcastAmbiguous) && isFundingFailure(e))) {
       clearRefundInflight(jobId);
       giveBackSend({ kind: 'refund', jobId });
       console.error(isUnsent ? neverSentLine(short, e)
@@ -14440,32 +14455,43 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, w
 }
 
 /**
- * Item 19: an in-flight marker whose ambiguous send named its txid. If the chain knows that txid,
- * the refund left: finish its bookkeeping (it then goes to the platform like any sent refund).
- * Returns true when resolved.
+ * Item 19: an in-flight marker whose transaction is known (`txid`: txidOfMarker). If Junction41 knows it,
+ * the refund left. If not, the same signed transaction goes out once more: only that one can ever pay it, however often it is
+ * sent. Then finish its bookkeeping (it goes to the platform like any sent refund). Returns true when resolved.
  */
-async function resolveInflightRefund(state, jobId, entry, marker, ledgerPath) {
-  if (!marker || marker.unreadable || !isTxid(marker.txid)) return false;
+async function resolveInflightRefund(state, jobId, entry, marker, txid, ledgerPath) {
   const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
   if (!agentInfo) return false;
-  let st;
-  try {
-    const agent = await getAgentSession(state, agentInfo);
-    st = await agent.client.getTxStatus(marker.txid);
-  } catch { return false; }
   // Fix round 1, M5: only an answer naming exactly this txid. A confirmed answer about another tx
   // proves nothing about this refund.
-  const named = st && typeof st.txid === 'string' && st.txid.toLowerCase() === marker.txid.toLowerCase();
-  if (!named) return false;
-  if (!finalizeRefundSent(jobId, entry, marker.txid, ledgerPath)) return false;
-  console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: the ambiguous send is on-chain as ${marker.txid} — recorded, not sent again.`);
+  const names = (is) => typeof is?.txid === 'string' && is.txid.toLowerCase() === txid.toLowerCase();
+  let isThere;
+  let isNow = false;
+  try {
+    const { client } = await getAgentSession(state, agentInfo);
+    isThere = names(await client.getTxStatus(txid).catch(() => null));
+    if (!isThere && marker.rawhex) isNow = names(await client.broadcast(marker.rawhex));
+  } catch { return false; }
+  if (!isThere && !isNow) return false;
+  if (!finalizeRefundSent(jobId, entry, txid, ledgerPath)) return false;
+  console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: ${isNow ? `sent again as ${txid}, the same transaction` : `the ambiguous send is on-chain as ${txid} — recorded, not sent again`}.`);
   return true;
 }
 
+/** Can the transaction of a blocked refund never be mined any more, by Junction41 and by the owner's own look at the chain? No answer: false. */
+async function isRefundOver(state, jobId, marker, txid) {
+  const agentInfo = state.agents.find((a) => a.id === loadPendingRefunds()[jobId]?.agentInfoId);
+  if (!agentInfo || !marker.rawhex) return false;
+  try {
+    const { client } = await getAgentSession(state, agentInfo);
+    return await require('./payment-expiry').isOver({ rawhex: marker.rawhex, txid, network: J41_NETWORK }, { client, source: chainSourceOf(state) });
+  } catch { return false; }
+}
+
 /** Sends a refund that the owner approved and the spend gate let through. */
-async function sendRefund(agent, to, amount) {
+async function sendRefund(agent, jobId, to, amount) {
   const takeBack = permitFor(agent, { by: 'gate', purpose: 'refund', outputs: [{ address: to, amount }] });
-  try { return await agent.sendCurrency(to, amount); } finally { takeBack(); }
+  try { return await agent.sendCurrency(to, amount, { onBuilt: (_txid, built) => keepRefundSigned(jobId, built) }); } finally { takeBack(); }
 }
 
 async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_REFUNDS_PATH, opts = {}) {
@@ -14630,7 +14656,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     }
     console.log(`  [refund] 💸 Sending ${refundPercent}% refund: ${refundAmount} ${orphan.currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)} (job ${short})`);
     hasPlace = false;
-    const sending = sendRefund(agent, buyerAddress, refundAmount);
+    const sending = sendRefund(agent, jobId, buyerAddress, refundAmount);
     const out = sendDeadlineMs
       ? await withDeadline(sending, sendDeadlineMs)
       : await sending.then((value) => ({ state: 'value', value }), (error) => ({ state: 'error', error }));
@@ -14655,7 +14681,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       // 2.16.1 hands back JSON.stringify(body) for a 2xx without a txid: the daemon may have it.
       noteRefundInflightFailure(jobId, `send returned no txid: ${String(txid).slice(0, 120)}`);
       console.error(`  [refund] ⛔ ${short}: the send returned no txid (${String(txid).slice(0, 80)}) — it may have broadcast. BLOCKED to avoid paying twice.`);
-      for (const line of refundInflightGuidance(jobId, '  [refund]    ')) console.error(line);
+      for (const line of refundInflightGuidance(jobId, '  [refund]    ', readRefundInflight(jobId))) console.error(line);
       return false;
     }
     // Recorded immediately after the irreversible send, BEFORE the platform call that could fail.
@@ -14694,10 +14720,10 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     //  - NEVER SIGNED (wasNeverSent): whoever signs was away, it couldn't be built, or
     //    there was no last block for it. As the first, and there is nothing to fund.
     const isUnsent = wasNeverSent(e);
-    if (isUnsent || (!(e && e.broadcastAmbiguous) && isFundingFailure(e))) {
+    if (isUnsent || (!isSignedHere(jobId) && !(e && e.broadcastAmbiguous) && isFundingFailure(e))) {
       // Final review M9: only the marker THIS attempt created (pid, boot nonce, no txid). A throw
       // from before our create (the session, the gate) must not remove another send's marker.
-      const cleared = clearOwnRefundInflight(jobId);
+      const cleared = clearOwnRefundInflight(jobId, { isUnsent });
       if (cleared) hasPlace = true;
       const isFree = cleared || !readRefundInflight(jobId);
       if (isUnsent && isFree) console.error(neverSentLine(short, e));
@@ -14710,7 +14736,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       noteRefundInflightFailure(jobId, e.message, e && e.txid);
       console.error(`  [refund] ⛔ ${short}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);
       console.error('  [refund]    BLOCKED to avoid paying twice.');
-      for (const line of refundInflightGuidance(jobId, '  [refund]    ', e && e.txid)) console.error(line);
+      for (const line of refundInflightGuidance(jobId, '  [refund]    ', readRefundInflight(jobId))) console.error(line);
     } else {
       // We threw BEFORE the marker was written — no session, auth backoff, agent
       // missing, allowlist. Nothing was sent and nothing is blocked, so telling
@@ -14791,9 +14817,8 @@ async function drainPendingRefundsOnce(state, opts = {}) {
   for (const id of jobIds) {
     if (overBudget()) break;
     const m = readRefundInflight(id);
-    if (m && isTxid(m.txid) && pending[id].status === 'approved') {
-      await resolveInflightRefund(state, id, pending[id], m, ledgerPath);
-    }
+    const txid = txidOfMarker(m);
+    if (txid && pending[id].status === 'approved') await resolveInflightRefund(state, id, pending[id], m, txid, ledgerPath);
   }
 
   // Refuse anything that was mid-broadcast when we died. The marker means the
@@ -14811,8 +14836,8 @@ async function drainPendingRefundsOnce(state, opts = {}) {
       : m.lastError ? `failed mid-send (${m.lastError})` : 'was interrupted mid-send';
     const what = m.unreadable ? 'a refund' : `a refund of ${m.amount} ${m.currency || ''} to ${m.buyerAddress}`;
     console.error(`  [refund] ⛔ ${id.substring(0, 8)}: ${what} ${why}.`);
-    console.error('           NOT re-sending — it may already be on-chain.');
-    for (const line of refundInflightGuidance(id, '           ', m.txid)) console.error(line);
+    console.error(`           ${m.rawhex ? 'NOT paying it with a second transaction' : 'NOT re-sending'} — it may already be on-chain.`);
+    for (const line of refundInflightGuidance(id, '           ', m)) console.error(line);
   }
 
   // W3 (I1 d): a refund that is held (the Verus node does not show its money, or that the address is the buyer's) is asked about again when
@@ -15093,11 +15118,13 @@ function dispatcherSelfAddresses(state) {
  * marker). Two branches, and the one for a payment that ARRIVED comes first:
  * `unblock` re-sends, so it is only ever named for a payment that did NOT arrive.
  */
-function refundInflightGuidance(id, pad = '', txid = null) {
-  if (isTxid(txid)) {
+function refundInflightGuidance(id, pad = '', m = null) {
+  const txid = txidOfMarker(m);
+  if (txid) {
     // `unblock` refuses this one: that transaction may still land, and is recorded by itself when it does.
     return [
       `${pad}Its txid would be ${txid}; the chain does not show it yet. The drain records it by itself once it does.`,
+      ...(m.rawhex ? [`${pad}Until then the same transaction is sent again at each round: it can pay the buyer only once.`] : []),
       `${pad}The buyer was paid by another transaction: j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`,
     ];
   }
@@ -15974,7 +16001,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     for (const id of orphans) {
       const m = readRefundInflight(id) || {};
       console.log(`   ${id}  ${m.amount ?? '?'} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60) || '(unknown)'}`);
-      for (const line of refundInflightGuidance(id, '      ', m.txid)) console.log(line);
+      for (const line of refundInflightGuidance(id, '      ', { ...m, txid: txidOfMarker(m), rawhex: undefined })) console.log(line); // no round sends it: the queue doesn't have it
     }
   }
   if (blocked.length) {
@@ -15983,7 +16010,7 @@ function refundsList(state, opts = {}, ledgerPath) {
       const m = readRefundInflight(e.jobId) || {};
       console.log(`   ${e.jobId.substring(0, 8)}  ${m.amount} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60)}`);
       if (m.lastError) console.log(`      last error: ${m.lastError}`);
-      for (const line of refundInflightGuidance(e.jobId, '      ', m.txid)) console.log(line);
+      for (const line of refundInflightGuidance(e.jobId, '      ', m)) console.log(line);
     }
   }
 
@@ -16247,7 +16274,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     console.error(`  A previous attempt failed in a way that cannot tell us whether ${_inflight.amount} ` +
       `${_inflight.currency || NATIVE_COIN} reached ${_inflight.buyerAddress}.`);
     if (_inflight.lastError) console.error(`  Last error: ${_inflight.lastError}`);
-    for (const line of refundInflightGuidance(jobId, '  ', _inflight.txid)) console.error(line);
+    for (const line of refundInflightGuidance(jobId, '  ', _inflight)) console.error(line);
     return entry;
   }
 
@@ -24937,15 +24964,17 @@ program
       // Fix round 2 (minor): a marker naming a txid is never unblocked. With sentAt, finalize kept it
       // because the local writes after a SENT refund failed; without, an ambiguous send named its
       // txid and may still land. Either way unblocking lets the next drain pay it again.
-      if (isTxid(m.txid)) {
+      const signedAs = txidOfMarker(m);
+      if (signedAs && !await isRefundOver(state, jobId, m, signedAs)) {
         const sentAt = Number.isFinite(Number(m.sentAt)) && m.sentAt ? new Date(Number(m.sentAt)).toISOString() : null;
-        console.error(`❌ ${jobId.substring(0, 8)}: not unblocked. This refund's marker names txid ${m.txid}${sentAt ? `, sent ${sentAt}` : ''}.`);
+        console.error(`❌ ${jobId.substring(0, 8)}: not unblocked. This refund's marker names txid ${signedAs}${sentAt ? `, sent ${sentAt}` : ''}.`);
         if (sentAt) {
           console.error('   The refund was sent; only the local bookkeeping after it failed (a disk or permission error). Fix the disk,');
           console.error('   and the next drain records it once the chain shows this txid, then clears the marker. Nothing is sent again.');
         } else {
-          console.error(`   A send of this refund broadcast as ${m.txid} and its outcome is not known: it may still land. The next drain`);
+          console.error(`   A send of this refund broadcast as ${signedAs} and its outcome is not known: it may still land. The next drain`);
           console.error('   records it once the chain shows this txid. Unblocking would let the drain pay it a second time.');
+          if (m.rawhex) console.error(`   Until then the same transaction is sent again at each round.${m.expiryHeight ? ` After block ${m.expiryHeight} it can't be mined any more, and a little later this command unblocks it.` : ''}`);
         }
         process.exit(1);
       }
@@ -24953,7 +24982,7 @@ program
       console.log(`  Amount:  ${m.amount} ${m.currency || ''}`);
       console.log(`  To:      ${untrusted(m.buyerAddress, 60)}`);
       console.log(`  Marked:  ${new Date(m.at).toISOString()}${m.failedAt ? ` (failed ${new Date(m.failedAt).toISOString()})` : ''}`);
-      console.log(`  Txid:    none on file${m.sentAt ? ` (sent ${new Date(Number(m.sentAt)).toISOString()})` : ''}`);
+      console.log(`  Txid:    ${signedAs ? `${signedAs}, which nobody knows and which can't be mined any more` : 'none on file'}${m.sentAt ? ` (sent ${new Date(Number(m.sentAt)).toISOString()})` : ''}`);
       if (m.lastError) console.log(`  Error:   ${m.lastError}`);
       // A refund transaction on record for it means the send happened: unblocking
       // would pay a second time. That case is `refunds report`, never this.
@@ -24990,7 +25019,7 @@ program
         // refund, or a new send can have left its own marker. Only the marker shown above is cleared.
         const now = readRefundInflight(jobId);
         const late = refundsUnblockRefusal(jobId)
-          || (now && (now.at !== m.at || now.pid !== m.pid || isTxid(now.txid)) ? 'its in-flight marker changed while you were checking' : null);
+          || (now && (now.at !== m.at || now.pid !== m.pid || now.txid !== m.txid) ? 'its in-flight marker changed while you were checking' : null);
         if (late) {
           console.error(`❌ REFUSED: ${late}. Run \`j41-dispatcher refunds list\` and look again.`);
           process.exitCode = 1;
@@ -25178,7 +25207,7 @@ async function runGuidedSetupCli() {
 if (process.env.NODE_ENV !== 'test') require('./signer/sdk-closed').closeSdkSigning(); // this is the program, and no test that only reads this file
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { isRefundOver, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

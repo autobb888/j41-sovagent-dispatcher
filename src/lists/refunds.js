@@ -24,6 +24,13 @@ function readMarker(dir, key) {
   }
 }
 
+/** The transaction that a marker is about: the one that its send named, or the one that was signed when the program was cut off. Null where nobody can say. */
+function txidIn(m) {
+  if (TXID.test(m?.txid ?? '')) return m.txid;
+  if (!m?.rawhex || (m.failedAt && m.running !== true)) return null; // a send that failed without naming it was refused, and a person looks into it
+  try { return require('../signer/ask-node').idOf(m.rawhex); } catch { return null; }
+}
+
 /** The keys of markers that no entry of the queue belongs to: what is left where the queue was lost. */
 function markersWithout(dir, keys) {
   let names = [];
@@ -50,10 +57,10 @@ const run = (what) => `j41-dispatcher refunds ${what}`;
 const said = (v, most = 300) => untrusted(v ?? '', most);
 
 /** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
-function stepOf(state, key, { reason, txid, txids, isByHand, owner } = {}) {
+function stepOf(state, key, { reason, txid, txids, isByHand, isKept, owner } = {}) {
   switch (state) {
     case 'blocked': return TXID.test(txid ?? '')
-      ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. It is noted by itself once it does.`, do: run(`report ${key} <txid>`) }
+      ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. ${isKept ? 'The same transaction is sent again by itself until it does, and then it is noted.' : 'It is noted by itself once it does.'}`, do: run(`report ${key} <txid>`) }
       : { isYours: true, text: 'It may have been sent, and nobody can say. Look at that address on the chain. If the money arrived, report it; if it didn\'t, unblock it, and it is sent again.', do: run(`report ${key} <txid>`), or: run(`unblock ${key}`) };
     case 'pending_approval': return { isYours: true, text: `It waits for your yes.${reason ? ` ${said(reason)}` : ''}`, do: run(`approve ${key}`), or: run(`reject ${key}`) };
     case 'held': return { isYours: true, text: `It is held: ${said(reason, 400)}. It is asked about again by itself. Only if you know that you were paid, and that this address is the buyer's, send it anyway.`, do: run(`approve ${key} --pay-unconfirmed`), or: run(`reject ${key}`) };
@@ -98,12 +105,12 @@ function collect({ dir, all = false }) {
   for (const e of visible) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
     items.push(itemOf(e.jobId, marker ? 'blocked' : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
-      jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: marker?.txid ?? e.refundTxid,
-    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: marker?.txid, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
+      jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: txidIn(marker) ?? e.refundTxid,
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker), isKept: Boolean(marker?.rawhex), txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
   }
   for (const key of markersWithout(dir, isBlocked)) {
     const m = markerOf(key) ?? {};
-    items.push(itemOf(key, 'blocked', { jobId: jobOf(key, m), amount: m.amount, currency: m.currency, buyer: m.buyerAddress, since: m.at, txid: m.txid }, { txid: m.txid }));
+    items.push(itemOf(key, 'blocked', { jobId: jobOf(key, m), amount: m.amount, currency: m.currency, buyer: m.buyerAddress, since: m.at, txid: txidIn(m) }, { txid: txidIn(m) }));
   }
   for (const [load, name, isLate] of [
     [loadStrandedReports, 'stranded-reports.json', (r) => reportAgeMs(r) >= STALE_REPORT_MS], [loadDisputeReports, 'dispute-refund-reports.json', (r) => disputeAgeMs(r) >= STALE_DISPUTE_REPORT_MS],
@@ -119,4 +126,4 @@ function collect({ dir, all = false }) {
   return { items, next: null, notAsked };
 }
 
-module.exports = { collect, choose, readMarker, markerPath, markersWithout };
+module.exports = { collect, choose, readMarker, markerPath, markersWithout, txidIn };
