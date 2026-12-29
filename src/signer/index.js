@@ -40,6 +40,9 @@ function readingOf(file, read) {
 /** Functions of a handle that sign nothing. */
 const SIGNS_NOTHING = ['permit', 'toJSON'];
 
+/** Building sends nothing. So whatever goes wrong in it, nothing left (`wasNeverSent` in money-outcome.js). */
+const unsent = (e) => { throw typeof e === 'object' && e ? Object.assign(e, { isUnsent: true }) : e; };
+
 /** The handle, with `insist` before everything that signs: it throws when this handle may not. Nothing is used up then, no permit either. */
 function guarded(handle, insist) {
   const parts = Object.getOwnPropertyDescriptors(handle);
@@ -47,7 +50,7 @@ function guarded(handle, insist) {
     const { value } = part;
     if (typeof value !== 'function' || SIGNS_NOTHING.includes(name)) continue;
     // Whoever uses up a permit gets no promise, and everybody else does.
-    part.value = name === 'usePermit' ? (...a) => { insist(); return value(...a); } : async (...a) => { insist(); return value(...a); };
+    part.value = name === 'usePermit' ? (...a) => { insist(); return value(...a); } : async (...a) => { insist(); return name.startsWith('build') ? value(...a).catch(unsent) : value(...a); };
   }
   return Object.freeze(Object.defineProperties({}, parts));
 }

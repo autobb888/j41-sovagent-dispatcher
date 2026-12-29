@@ -16,11 +16,16 @@ const isBlock = (n) => Number.isSafeInteger(n) && n > 0;
 const noLastBlock = () => Object.assign(new Error('How far the chain is couldn\'t be found out, so nothing was signed. Try again in a few minutes.'), { code: 'PAYMENT_NO_LAST_BLOCK', retryable: true, passes: true });
 
 /** The last block for a payment made now: the newest one and 60, as sendCurrency has it. Throws when the height isn't known, and then nothing is paid. */
+function lastBlockAfter(height) {
+  if (!isBlock(height)) throw noLastBlock();
+  return height + DEFAULT_TX_EXPIRY_DELTA;
+}
+
+/** The same by Junction41's height. Where our own node signs, it takes its own (signer/full.js). */
 async function lastBlockFor(client) {
   let height;
   try { height = (await client.getChainInfo())?.blockHeight; } catch { /* no answer is no height */ }
-  if (!isBlock(height)) throw noLastBlock();
-  return height + DEFAULT_TX_EXPIRY_DELTA;
+  return lastBlockAfter(height);
 }
 
 /**
@@ -67,4 +72,4 @@ async function buildNext({ coins, build, ask }) {
   return { rawhex, coins: coinsOf(rawhex) };
 }
 
-module.exports = { buildNext, DEAD_AFTER_BLOCKS, isBlock, isOver, lastBlockFor, noLastBlock };
+module.exports = { buildNext, DEAD_AFTER_BLOCKS, isBlock, isOver, lastBlockAfter, lastBlockFor, noLastBlock };

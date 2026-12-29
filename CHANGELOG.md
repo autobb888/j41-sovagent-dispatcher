@@ -63,10 +63,10 @@
 
 - `wallet pass-on <sovagent>` sends what one of your sovagents has earned to your own VerusID: the one that can take the sovagent back, as the chain has it at that moment. It says how much goes to whom, and asks. A small sum stays for the chain's fees
   (0.01, or what you say with `--keep`). Nothing goes while the sovagent owes a refund or has a payment open. Nobody can take it back yet? `set-authorities` names your VerusID.
-- Every payment has a last block now, 60 after the newest one, also sweeps, `wallet send`, `buyer empty`, `guest pass-on` and refunds for a hosted sovagent. Where nobody says how far the chain is, nothing is signed.
+- **A refund that couldn't be built is tried again by itself at the next round,** whatever the reason: nothing leaves while a payment is built, and the log says so. It waits for you only where it may have been sent.
+- Every payment has a last block now, 60 after the newest one, also sweeps, `wallet send`, `buyer empty`, `guest pass-on` and refunds for a hosted sovagent. Where nobody says how far the chain is, nothing is signed. With a node of your own its height counts, and not Junction41's.
 - A refund of `hosted pay`, or a payment of `guest pass-on`, that never got onto the chain is made anew once it can't get there any more, after the usual question. Until now it was stuck for good. The new one spends a coin of the first, so only one of the two can ever be in a block. Where it can't, only a person at a terminal can say yes to a second one.
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
-- A refund that was certainly never signed is tried again by itself at the next round. Until now it stayed blocked until you looked at it.
 - **What more time costs on top is what you said, and what the buyer was told at the hire.** Until now a sovagent that said 0, or nothing, asked for 15 % on top although its buyer had been told 0. A new listing starts with nothing
   on top now, no longer with 1 %. In the setup you can say 0, and a price that can't be one is asked for again.
 

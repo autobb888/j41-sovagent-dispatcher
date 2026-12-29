@@ -43,7 +43,9 @@ function refund(t, jobId, sends, client = {}, nodeGate = undefined) {
 }
 const settled = () => new Promise((r) => { setTimeout(r, 20); });
 
-for (const [name, what, error] of [['away', 'whoever signs is away', away], ['no-block', 'there is no last block', noLastBlock]]) {
+const notBuilt = () => Object.assign(new Error('The node said no to createrawtransaction: expiryheight must be at least 104.'), { code: 'NODE_SAID_NO', isUnsent: true });
+
+for (const [name, what, error] of [['away', 'whoever signs is away', away], ['no-block', 'there is no last block', noLastBlock], ['not-built', 'the node can\'t build it', notBuilt]]) {
   test(`${what} while the refund is built: no marker stays, and the next round pays once`, async (t) => {
     const r = refund(t, `job-${name}`, [async () => { throw error(); }, async () => TX]);
     await r.round();
@@ -108,6 +110,7 @@ for (const [what, error] of [
   ['the payment may have left', () => Object.assign(new Error('no answer'), { broadcastAmbiguous: true })],
   ['it says that whoever signs was away, and that the payment may have left', () => away({ broadcastAmbiguous: true, txid: TX })],
   ['there was no last block, and the payment may have left', () => Object.assign(noLastBlock(), { broadcastAmbiguous: true })],
+  ['it couldn\'t be built, and may have left', () => Object.assign(notBuilt(), { broadcastAmbiguous: true })],
 ]) {
   test(`${what}: the marker stays, and no round sends it again`, async (t) => {
     const r = refund(t, 'job-maybe', [async () => { throw error(); }]);

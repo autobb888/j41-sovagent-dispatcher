@@ -14691,8 +14691,8 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     //    doubt is the one outcome we cannot undo. The next SDK flags this
     //    (err.broadcastAmbiguous) and names the txid, which the marker keeps
     //    so the drain can find it on-chain (item 19).
-    //  - NEVER SIGNED (wasNeverSent): whoever signs was away, or there was no last
-    //    block for it. As the first, and there is nothing to fund.
+    //  - NEVER SIGNED (wasNeverSent): whoever signs was away, it couldn't be built, or
+    //    there was no last block for it. As the first, and there is nothing to fund.
     const isUnsent = wasNeverSent(e);
     if (isUnsent || (!(e && e.broadcastAmbiguous) && isFundingFailure(e))) {
       // Final review M9: only the marker THIS attempt created (pid, boot nonce, no txid). A throw

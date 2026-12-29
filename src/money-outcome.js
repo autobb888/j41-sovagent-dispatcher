@@ -71,9 +71,9 @@ function sendFailure(err, { flagged = sdkFlagsBroadcastOutcome() } = {}) {
   return { ambiguous: true, txid: null };
 }
 
-/** Certainly nothing left: whoever signs was away, or there was no last block. Never true with `broadcastAmbiguous`. */
+/** Certainly nothing left: whoever signs was away, it couldn't be built (signer/index.js), or there was no last block. Never true with `broadcastAmbiguous`. */
 function wasNeverSent(e) {
-  return Boolean(e) && e.broadcastAmbiguous !== true && (e.isSignerAway === true || e.code === 'PAYMENT_NO_LAST_BLOCK');
+  return Boolean(e) && e.broadcastAmbiguous !== true && (e.isSignerAway === true || e.isUnsent === true || e.code === 'PAYMENT_NO_LAST_BLOCK');
 }
 
 function statusOf(e) {

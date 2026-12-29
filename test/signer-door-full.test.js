@@ -101,6 +101,30 @@ test('full and no node: every function says so, and nothing is signed light', as
   }
 });
 
+test('whatever goes wrong while a payment or a write is built, nothing left: the error says so, with the node and with our own code', async (t) => {
+  const { wasNeverSent } = require('../src/money-outcome');
+  const sayNo = (code) => async (method) => {
+    if (method === 'validateaddress') return { ismine: true, pubkey: '02aa' };
+    if (method === 'getblockcount') return 100;
+    throw Object.assign(new Error('expiryheight must be at least 104'), { code, rpcCode: -8, wasSent: true });
+  };
+  const coins = [{ txid: 'ab'.repeat(32), vout: 0, satoshis: 5e8, address: g.GOLDEN_ADDRESS, script: '' }];
+  for (const [mode, mark, code] of [['full', 'full', 'NODE_SAID_NO'], ['full', 'full', 'NODE_ANSWER'], ['light', 'light', undefined]]) {
+    const w = world(t, { mode, mark, node: { ...madeUpNode(), call: sayNo(code) } });
+    const key = w.door.key('writer');
+    for (const [name, p] of [
+      ['buildPayment', { ...OWN, utxos: coins }], ['buildMultiPayment', { ...OWN, utxos: coins }], ['buildPayment', { ...OWN, toAddress: 'nobody', utxos: coins }],
+      ['buildIdentityUpdate', { utxos: coins }],
+    ]) {
+      const e = await key[name](p).then(() => null, (x) => x);
+      if (mode === 'light' && name !== 'buildIdentityUpdate' && p.toAddress !== 'nobody') { assert.equal(e, null, 'our own code can build it'); continue; }
+      assert.ok(e, `${mode}, ${name}`);
+      assert.equal(wasNeverSent(e), true, `${mode}, ${name}: ${e.message}`);
+      assert.equal(wasNeverSent(Object.assign(e, { broadcastAmbiguous: true })), false, 'but where it may have left');
+    }
+  }
+});
+
 test('a full handle has the names of a light one, and no key in it', async (t) => {
   const w = world(t, { mode: 'full', mark: 'full' });
   const full = w.door.key('writer');

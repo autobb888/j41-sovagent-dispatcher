@@ -13,7 +13,7 @@ const { verifySigndataOffline } = require('@junction41/sovagent-sdk/dist/identit
 const { isBuyer } = require('../buying/role');
 const { namesToWrite } = require('../key-names');
 const refuse = require('../node/refuse');
-const { isBlock, noLastBlock } = require('../payment-expiry');
+const { lastBlockAfter } = require('../payment-expiry');
 const { addressOfName } = require('../verus-primitives');
 const { AWAY, asking, noKey, satsOf } = require('./ask-node');
 const { writeThroughNode } = require('./node-identity');
@@ -106,12 +106,12 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
     const outputs = outputsOf(p);
     const giveBack = permits.use(outputs, { changeAddress: p.changeAddress, isToOne });
     try {
-      if (!isBlock(p.expiryHeight)) throw noLastBlock();
       return await within(limits.money, async (ask) => {
         await insistOnKey(ask);
+        const expiryHeight = lastBlockAfter(await ask('getblockcount', [])); // what is handed in is Junction41's height and 60
         return payThroughNode({
           call: ask, outputs: outputs.map((o) => ({ address: o.address, satoshis: satsOf(o.amount) })), coins: p.utxos, spendOneOf: p.spendOneOf,
-          changeAddress: p.changeAddress || address, feeSats: p.fee ?? USUAL_FEE_SATS, expiryHeight: p.expiryHeight, own: mine(),
+          changeAddress: p.changeAddress || address, feeSats: p.fee ?? USUAL_FEE_SATS, expiryHeight, own: mine(),
         });
       });
     } catch (e) { giveBack(); throw e; }

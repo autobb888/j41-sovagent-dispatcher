@@ -89,9 +89,12 @@ test('a signature that isn\'t this sovagent\'s, or not of this text, is given to
 const recorded = payments();
 const coinsOf = (outputs) => outputs.map((o) => ({ address: o.address, amount: o.satoshis / 1e8 }));
 const known = (who = REAL) => ({ method: 'validateaddress', params: [who.address], answer: { ismine: true, pubkey: who.publicKey } });
+/** How far the node is: the last block of a payment is 60 further on. */
+const heightFor = ({ params }) => ({ method: 'getblockcount', params: [], answer: params.expiryHeight - 60 });
 /** A recorded payment, asked for as the rest of the program does: in coins, and with a permit. */
-function paying(name, { who = REAL, more = {}, o, first = [known()] } = {}) {
+function paying(name, { who = REAL, more = {}, o, first } = {}) {
   const { params, calls } = recorded[name];
+  first ??= [known(), heightFor(recorded[name])];
   const call = replay([...first, ...calls], o);
   const key = handle(who, call, more);
   const p = { outputs: coinsOf(params.outputs), utxos: params.coins, spendOneOf: params.spendOneOf, changeAddress: params.changeAddress, fee: params.feeSats, expiryHeight: params.expiryHeight };
@@ -116,24 +119,37 @@ test('a payment comes back as the SDK\'s builder gives it', async () => {
   // Of an older sovagent only the name is saved, and Verus makes its i-address out of that: a coin that lies there is its own.
   assert.equal(addressOfName('plan1228t9dh@', 'verustest'), REAL.iAddress);
   const there = { change: (method, a) => { if (method === 'getrawtransaction') for (const o of a.vout) o.scriptPubKey = { hex: plainScript(REAL.iAddress), addresses: [REAL.iAddress] }; } };
-  const named = handle({ ...REAL, iAddress: undefined, identity: 'plan1228t9dh@' }, replay([known(), ...recorded['one and change'].calls], there));
+  const named = handle({ ...REAL, iAddress: undefined, identity: 'plan1228t9dh@' }, replay([known(), heightFor(recorded['one and change']), ...recorded['one and change'].calls], there));
   named.permit({ by: 'typed', purpose: 'hire', outputs: p.outputs });
   assert.equal((await named.buildMultiPayment(p)).rawhex, recorded['one and change'].result.rawhex);
 });
 
-test('without a permit, or without a last block, the node isn\'t asked', async () => {
+test('without a permit the node isn\'t asked', async () => {
   const { key, call, p, allow } = paying('two and change');
   await assert.rejects(key.buildMultiPayment(p), { code: 'NO_PERMIT' });
   allow();
-  await assert.rejects(key.buildMultiPayment({ ...p, expiryHeight: undefined }), { code: 'PAYMENT_NO_LAST_BLOCK' });
   await assert.rejects(key.buildMultiPayment({ ...p, changeAddress: SOMEBODY }), { code: 'NO_PERMIT' });
   assert.deepEqual(call.asked, []);
   assert.equal((await key.buildMultiPayment(p)).rawhex, recorded['two and change'].result.rawhex, 'the permit is still there');
   await assert.rejects(key.buildMultiPayment(p), { code: 'NO_PERMIT' }, 'and now it is used up');
 });
 
+test('the last block is 60 after our own node\'s newest one, whatever Junction41 says of the height', async () => {
+  for (const expiryHeight of [undefined, 0, 7, 9_000_000]) {
+    const { key, p, allow } = paying('two and change');
+    allow();
+    assert.deepEqual(await key.buildMultiPayment({ ...p, expiryHeight }), recorded['two and change'].result, String(expiryHeight));
+  }
+  for (const answer of [null, 0, '1800']) {
+    const { key, call, p, allow } = paying('two and change', { first: [known(), { method: 'getblockcount', params: [], answer }] });
+    allow();
+    await assert.rejects(key.buildMultiPayment(p), { code: 'PAYMENT_NO_LAST_BLOCK' });
+    assert.deepEqual(call.methods(), ['validateaddress', 'getblockcount']);
+  }
+});
+
 test('the node goes away in the middle: the permit can be used again', async () => {
-  for (let goneAt = 0; goneAt <= recorded['two and change'].calls.length; goneAt++) {
+  for (let goneAt = 0; goneAt <= recorded['two and change'].calls.length + 1; goneAt++) {
     const { key, p, allow } = paying('two and change', { o: { goneAt } });
     allow();
     for (let twice = 0; twice < 2; twice++) await assert.rejects(key.buildMultiPayment(p), { code: 'NODE_OFF', isSignerAway: true, retryable: true });
