@@ -147,6 +147,18 @@ test('one that was sent late counts no sooner either, and the wallet is free mea
   assert.deepEqual([r.signed, r.sentAgain.length, r.isOwed(), r.isRefunded(), r.marker(), r.told.length], [1, 1, false, true, null, 1], r.said);
 });
 
+test('another program noted it while this one asked for its block: the buyer isn\'t told a second time', async (t) => {
+  const r = refund(t, 'job-twice', async () => TXID);
+  await r.round();
+  r.state._testAgentSession.client.getTxStatus = async (txid) => {
+    cli.updatePendingRefunds((m) => { m['job-twice'].status = 'refunded'; });
+    cli.clearRefundInflight('job-twice');
+    return { txid, ...IN_A_BLOCK };
+  };
+  await r.round();
+  assert.deepEqual([r.signed, r.sentAgain, r.told, r.isOwed()], [1, [], [], false], r.said);
+});
+
 test('without its signed transaction, as an older version left it, nobody says that it goes on by itself; a block ends it all the same', async (t) => {
   const r = refund(t, 'job-before', async () => assert.fail('signed again'), [async () => assert.fail('sent again')]);
   cli.markRefundInflight('job-before', { buyerAddress: 'iBuyerTest', amount: 1, currency: 'VRSC', txid: TXID, sentAt: Date.now() });
@@ -197,6 +209,10 @@ test('its block was replaced, and it can\'t get into another one any more: that 
   assert.deepEqual([r.marker().isOver, r.isOwed(), r.isRefunded(), r.told], [true, true, false, []], r.said);
   assert.deepEqual([r.listed().state, r.listed().isYours, r.listed().do], ['blocked', true, 'j41-dispatcher refunds unblock job-replaced']);
   assert.match(r.said, /Send the refund anew: j41-dispatcher refunds unblock job-replaced/);
+  const times = r.sentAgain.length;
+  height = null;
+  await r.round();
+  assert.deepEqual([r.marker().isOver, r.sentAgain.length], [true, times], 'over stays over, also while nobody says how far the chain is');
 });
 
 test('what the owner is told while it is on its way: it was sent, nothing is to be done, and it can\'t be taken back', async (t) => {
@@ -252,6 +268,7 @@ test('an answer that names another transaction, or none, ends nothing', async (t
   const r = refund(t, 'job-other', async () => { throw alone(); }, [async () => ({ txid: 'ab'.repeat(32) }), async () => ({}), async () => null]);
   for (let round = 0; round < 4; round++) await r.round();
   assert.deepEqual([r.signed, r.sentAgain.length, r.isRefunded(), r.marker()?.txid], [1, 3, false, TXID], r.said);
+  assert.deepEqual([r.marker().sentAt, r.listed().state], [undefined, 'blocked'], 'nor does it say that it was sent');
 });
 
 test('a block has it already: it is recorded, and not sent again', async (t) => {
@@ -371,6 +388,10 @@ test('something else spent its money: that is said at the first round, with the 
   assert.match(r.said, new RegExp(`From block ${FIRST + 10} on[^\n]*: j41-dispatcher refunds unblock job-spent`));
   assert.match(listed().text, new RegExp(`Something else spent the money .*From block ${FIRST + 10} on`));
   assert.equal(listed().do, 'j41-dispatcher refunds unblock job-spent');
+  const marker = r.marker();
+  cli.markRefundInflight('job-spent', { ...marker, sentAt: Date.now() }); // also one that had left as it should
+  assert.deepEqual([listed().state, listed().isYours], ['blocked', true]);
+  cli.markRefundInflight('job-spent', marker);
   w.height = FIRST + 9;
   await r.round();
   assert.deepEqual([r.marker().spentAt, r.marker().isOver, await isOver()], [FIRST, undefined, false], 'its block could still be replaced');
