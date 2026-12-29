@@ -126,7 +126,11 @@ test('away for five minutes: red, and one message. Back: one line', async (t) =>
   assert.equal(of('node.away').length, 1);
   assert.match(of('node.away')[0][1].message, /away for 5 minutes.*turning that off needs a signature/);
   assert.equal(r.lines(/^⛔ Your Verus node has been away/).length, 1);
+  let isTold = 0;
+  assert.equal(typeof r.state.sealedHires.nodeIsBack, 'function');
+  r.state.sealedHires.nodeIsBack = () => { isTold += 1; };
   await w.is(r, READY, 60_000);
+  assert.equal(isTold, 1, 'orders and hires that waited for it go on at once');
   assert.deepEqual([of('node.back').length, r.lines(IS_READY).length, r.health().status], [1, 1, 'ok']);
 });
 

@@ -1,9 +1,9 @@
 'use strict';
-/** The sovagent works with the text that the buyer signed: its lines stay lines. In the worker's log a buyer's text is one line. */
+/** The sovagent works with the text that the buyer signed: its lines stay lines. The worker's log says only how long it is. */
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buyersText, logLine } = require('../src/job-agent.js');
+const { buyersText, letters } = require('../src/job-agent.js');
 
 test('the text of a hire and of a message keeps its line breaks, tabs, spaces and letters', () => {
   const text = 'Translate these:\n\n1. "one" | two\r\n2.\tdrei é 剧情 👩‍👧\n \n    ';
@@ -16,7 +16,6 @@ test('control characters that no text needs are taken out, and a very long text 
   assert.equal(buyersText(undefined), '');
 });
 
-test('a text can\'t write a line of its own into the log', () => {
-  assert.equal(logLine('done\n✅ Job 1 accepted\r\n\tpaid', 100), 'done ✅ Job 1 accepted paid');
-  assert.equal(logLine('x'.repeat(200), 80), 'x'.repeat(80));
+test('a log says how long a text is, and nothing of what is in it', () => {
+  assert.deepEqual([letters('done\n✅'), letters(''), letters(undefined)], ['6 letters', '0 letters', '0 letters']);
 });

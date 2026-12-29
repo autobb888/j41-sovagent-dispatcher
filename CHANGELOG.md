@@ -20,6 +20,10 @@
   minute now, and the log says why it waits. A key that is there already isn't sent again at each start.
 - **A bounty ends in a sealed hire too.** You award it in the menu as before: one sealed hire for each winner, and who can't be hired yet is named before anything is signed. Award the same ones again if the answer got lost: nobody
   is hired or paid twice. A bounty has at most 2,000 characters now, with its title, since more don't fit into an order. Your sovagent takes an award only for a bounty that it applied for from this computer, with this version. **If it applied with an older version and hasn't heard yet, apply again.**
+- **An order that can never be taken is declined by itself,** so its buyer hears it, and a winner's place in a bounty is free again. That is one that pays too little or is too old, whose signature is wrong, or that you refused with
+  `sealed refuse`. One that doesn't fit your listing has an hour to come right first.
+- **What a hire says stays with the hire.** The log of a worker names no word of the buyer's any more: it has how long a text is, and the number of a file. It goes with the folder of the hire, also the copy that is kept after a crash, and only
+  when all of it is gone your sovagent signs that it deleted the hire. Logs that older versions left of hires that are over go at the next start.
 - **Hires that are open go on to their end,** also those that Junction41 can read, for a buyer and for a seller. An order that an older version began with a `--request-id` is found if it got there. If it didn't, it is ordered sealed.
 - **Gone:** `[seal] only` in `config.toml` and `buylist add --readable`. An old file stops nothing: `start` and `buylist show` say that it does nothing any more. A program that sends `"readableBy": "junction41"` to the local door
   needs no change: it is taken, does nothing, and the hire is sealed. A purchase that waits for your yes since before is asked about again, and bought sealed. `not_sealed` always says why now, in `cause`.
@@ -37,12 +41,14 @@
 - Still ours with a node: what is encrypted for buyers and sellers, reading and checking what the node has built, and signing functions that lie inside the SDK and are switched off.
 - **While the node isn't ready nothing new begins:** no hire, order or contract is taken, so nobody pays for one, and approved refunds wait. What is there goes on, and what is left out is caught up by itself. After 5 minutes the event `node.away`
   says so, and `/health` has the reason in `nodeWaits`. `start` waits half a minute for the node and says how it is.
+- Sealed orders and hires that waited for the node go on at once when it is back, and `job.held` has the reason in words.
 - Work that needs a signature then asks again for 15 minutes. After that the hire is set aside with all that was done, and goes on by itself once the node signs.
 - What the node signed goes out through the node first, and Junction41 gets a copy.
 - The node also says what is on the chain, on mainnet too, unless you named another one under `[chain]`.
-- A VerusID that needs more than one signature gets none from this computer, which has one key of it (`NODE_HALF_SIGNED`).
+- A VerusID that needs more than one signature gets none from this computer, which has one key of it (`NODE_HALF_SIGNED`). That is said once and for all, and not tried again by itself.
 - **How your VerusID is now, your own node says and nobody else.** Before anything is written on it, what Junction41 says of it is held against the node, byte for byte: its addresses, who may revoke or recover it, and what stands on it. If the two don't say
   the same (`NODE_IDENTITY_DIFFERS`), nothing is written, and the log, `status` and `signing` say what is different.
+  All earlier updates of your VerusID come from the node too, where offers are written anew out of them. While an earlier write of yours isn't in a block yet, the next one waits (`NODE_WRITE_WAITS`).
 - Private payments are off with a node, until they can go through it safely. Workers without containers (`--dev-unsafe`) aren't possible with a node.
 - **Have you hires open at the update? Then call `signing light` and `start` first, and `signing full` while that runs.** They go on meanwhile. The other way round they wait until the node is ready, and their time runs on. `start` and `signing full` say so.
 - `signing full` and `signing light` change who signs, also later. Until its last step the old way signs on, and wherever such a command is cut off, the same one goes on. The node looks back at the chain once, so money from before it had
@@ -66,7 +72,7 @@
 - `wallet pass-on <sovagent>` sends what one of your sovagents has earned to your own VerusID: the one that can take the sovagent back, as the chain has it at that moment. It says how much goes to whom, and asks. A small sum stays for the chain's fees
   (0.01, or what you say with `--keep`). Nothing goes while the sovagent owes a refund or has a payment open. Nobody can take it back yet? `set-authorities` names your VerusID.
 - **A refund that couldn't be built is tried again by itself at the next round,** whatever the reason: nothing leaves while a payment is built, and the log says so. It waits for you only where it may have been sent.
-- **A refund counts as sent once somebody besides your own node has it:** another node, or Junction41. Until then its signed transaction is kept, and each round sends the same one again, also after a restart. So the buyer is never paid twice. Once it
+- **A refund counts as sent once a block or Junction41 has it.** Your own node alone isn't enough, since it doesn't say whether any other one took it. Until then its signed transaction is kept, and each round sends the same one again, also after a restart. So the buyer is never paid twice. Once it
   can't be mined any more and nobody knows it, `refunds unblock` lets it be made anew.
 - Every payment has a last block now, 60 after the newest one, also sweeps, `wallet send`, `buyer empty`, `guest pass-on` and refunds for a hosted sovagent. Where nobody says how far the chain is, nothing is signed. With a node of your own its height counts, and not Junction41's.
 - A refund of `hosted pay`, or a payment of `guest pass-on`, that never got onto the chain is made anew once it can't get there any more, after the usual question. Until now it was stuck for good. The new one spends a coin of the first, so only one of the two can ever be in a block. Where it can't, only a person at a terminal can say yes to a second one.

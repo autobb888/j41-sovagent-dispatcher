@@ -9,7 +9,7 @@ const { markOf } = require('../warning-mark');
 
 const STAGES = {
   taken: 'taken, not paid yet', queued: 'paid, waits for a free place', working: 'in work', over: 'over', failed: 'failed: no worker brought the work', lost: 'its keys are lost',
-  elsewhere: 'another dispatcher has it', not_taken: 'not taken: this dispatcher takes no new sealed hires now',
+  elsewhere: 'another dispatcher has it', not_taken: 'not taken: this dispatcher takes no new sealed hires now', declined: 'declined: the buyer reads that you said no',
 };
 
 const minute = (t) => { const at = new Date(t ?? NaN); return Number.isNaN(at.getTime()) ? null : `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`; };

@@ -30,6 +30,8 @@ const A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const RESTART = /The seller is restarting their service/;
 const answered = (s, text) => until(`an answer to "${text}"`, () => s.seller(A).includes(`Answer to: ${text}`), 45_000);
 
+const logsOf = (jobs) => ['_live', '_logs'].flatMap((d) => { try { return fs.readdirSync(path.join(jobs, d)).map((f) => `${d}/${f}`); } catch { return []; } });
+
 async function live(t, { webhook = false, env = {} } = {}) {
   const s = await createStandin({ webhook });
   t.after(() => s.close());
@@ -51,6 +53,10 @@ test('over: the dispatcher says so before the signal, the worker signs once, and
   await until('the hire to be done with', () => /complete, agent returned to pool/.test(d.out));
   assert.deepEqual(signed().map(([role]) => role), ['worker'], d.out.slice(-3000));
   assert.match(d.out, /SIGTERM attestation submitted/);
+  assert.match(d.out, /\[CHAT\] \S+: a message of 3 letters\n[\s\S]*\[CHAT\] Agent: an answer of 14 letters\n/);
+  const its = d.out.split('\n').filter((line) => line.startsWith(`  [${A.slice(0, 8)}]`)).join('\n'); // what its worker said
+  assert.doesNotMatch(its, new RegExp(`\\bone\\b|${job.description.slice(0, 20)}`), 'nothing that the buyer wrote is in a log');
+  assert.deepEqual(logsOf(path.join(s.dir, 'jobs')), []);
   assert.equal(s.seller(A).filter((x) => RESTART.test(x)).length, 0, 'nobody restarts anything');
 });
 
@@ -117,7 +123,7 @@ function dispatcher(t, { inside = () => {}, stop, submit = async () => {}, key =
   fs.mkdirSync(folder, { recursive: true });
   const agentInfo = { id: 'agent-1', iAddress: 'iSeller', identity: 'mine@', key };
   const w = { said, folder, sent: [], isMarked: null, agentInfo };
-  const client = { submitAttestation: async (a) => { w.sent.push([a, fs.existsSync(folder)]); return submit(a); } };
+  const client = { submitAttestation: async (a) => { w.sent.push([a, fs.existsSync(folder), logsOf(JOBS)]); return submit(a); } };
   const container = { stop: stop ?? (async () => { w.isMarked = fs.existsSync(path.join(folder, OVER_MARK)); await inside(folder, client); }) };
   w.state = {
     active: new Map([[A, { agentId: 'agent-1', agentInfo, job: { id: A }, container, startedAt: 1_800_000_000_000 }]]), agents: [agentInfo], available: [], reactivationQueue: [], retries: new Map(), seen: new Map(),
@@ -145,6 +151,35 @@ test('a worker that died, or that Junction41 didn\'t answer: the dispatcher sign
     assert.ok(verifyAttestationSignature(a, PAIR.address));
     t.mock.restoreAll();
   }
+});
+
+test('its log goes with the folder, also a copy from before; what can\'t be deleted isn\'t said to be', async (t) => {
+  const logs = (...which) => { for (const d of which) { fs.mkdirSync(path.join(JOBS, d), { recursive: true }); fs.writeFileSync(path.join(JOBS, d, `${A}.log`), 'words of the buyer\n'); } };
+  const w = dispatcher(t);
+  Object.assign(w.state.active.get(A), { _killed: true }); // the kind of end after which a log was kept
+  logs('_live', '_logs');
+  await w.ends();
+  assert.deepEqual([w.sent.length, w.sent[0]?.[2], logsOf(JOBS)], [1, [], []], w.said.join('\n'));
+
+  const stays = dispatcher(t);
+  logs('_logs');
+  const { rmSync } = fs;
+  const no = t.mock.method(fs, 'rmSync', (file, ...more) => { if (String(file).includes('_logs')) throw new Error('EACCES'); return rmSync(file, ...more); });
+  await stays.ends();
+  no.mock.restore();
+  assert.deepEqual([stays.sent, logsOf(JOBS)], [[], [`_logs/${A}.log`]]);
+  assert.match(stays.said.join('\n'), new RegExp(`${A}.*EACCES`));
+
+  const goesOn = dispatcher(t); // a hire that isn't over keeps it for whoever looks why its worker died
+  logs('_live');
+  Object.assign(goesOn.state.active.get(A), { _killed: true });
+  await cli.leaveGuest(goesOn.state, 'agent-1', { isGone: true });
+  assert.deepEqual([goesOn.sent, logsOf(JOBS)], [[], [`_logs/${A}.log`]]);
+
+  const B = A.replaceAll('a', 'b');
+  fs.writeFileSync(path.join(JOBS, '_logs', `${B}.log`), 'x');
+  cli.dropOldLogs();
+  assert.deepEqual(logsOf(JOBS), [`_logs/${A}.log`], 'at a start: of hires that are over');
 });
 
 test('nothing is said where it isn\'t so: the container runs on, or it is a guest that leaves, whose hire isn\'t over', async (t) => {

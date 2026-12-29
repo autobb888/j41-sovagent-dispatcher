@@ -268,7 +268,7 @@ class LocalLLMExecutor extends Executor {
           args = {};
         }
 
-        console.log(`[WORKSPACE] Tool call: ${toolName}(${JSON.stringify(args).substring(0, 60)})`);
+        console.log(`[WORKSPACE] Tool call: ${toolName}`);
         if (!this.workspaceHandler) {
           messages.push({ role: 'tool', tool_call_id: toolCall.id, content: 'Workspace disconnected — tool no longer available.' });
           continue;

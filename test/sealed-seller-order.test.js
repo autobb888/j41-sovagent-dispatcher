@@ -9,6 +9,7 @@ const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/
 const { createSellerScene, LISTING, SELLER, BUYER } = require('./helpers/sealed-seller-scene');
 
 const DAY = 24 * 3600;
+const until = async (is) => { for (let i = 0; i < 200 && !is(); i++) await new Promise((go) => { setTimeout(go, 10); }); assert.ok(is()); };
 const only = (s) => s.program.seller.list()[0];
 
 test('an order that fits is taken: its keys are on the disk, the accept is signed, the payer noted', async (t) => {
@@ -33,11 +34,21 @@ test('an order in the newer line, which says what its terms are made of, is take
 });
 
 /** Nothing was opened, kept or answered for this order. */
-function untouched(s, job, code) {
+function untouched(s, job, code, { status = 'requested' } = {}) {
   assert.equal(only(s)?.code, code, only(s)?.sentence);
-  assert.deepEqual([job.status, job.accept, s.seller.list().length, s.worker.starts.length], ['requested', null, 0, 0], code);
+  assert.deepEqual([job.status, job.accept, s.seller.list().length, s.worker.starts.length], [status, null, 0, 0], code);
   assert.ok(s.lines.some((l) => l.includes(`${job.id} `) && l.includes(code)), `${code} is said once`);
 }
+
+/** It can never be taken: its buyer hears a no, with Junction41's own word for it and nothing else. */
+function declined(s, job, code) {
+  untouched(s, job, code, { status: 'cancelled' });
+  assert.deepEqual([only(s).stage, job.declined], ['declined', { reason: 'other' }]);
+  assert.deepEqual(s.j41.seen.filter((r) => /^POST \/v1\/jobs\/[^/ ]+\/decline /.test(r)).map((r) => JSON.parse(r.slice(r.lastIndexOf('{')))), [{ reason: 'other' }]);
+  assert.deepEqual(s.o.events.filter(([what]) => what === 'job.declined').map(([, e]) => [e.jobId, e.code]), [[job.id, code]]);
+}
+/** So is this one, if it stays so: what it was held against may have been some blocks behind. */
+const IF_IT_STANDS = ['HIRE_ORDER_LISTING', 'HIRE_ORDER_TERMS', 'HIRE_ORDER_PAYTO', 'HIRE_ORDER_SOVGUARD'];
 
 /** What the buyer signed, one value at a time. */
 const LINES = [
@@ -61,7 +72,13 @@ for (const [what, line, code] of LINES) {
     const s = await createSellerScene(t);
     const { job } = await s.buy('Words.', line);
     await s.program.poll();
-    untouched(s, job, code);
+    if (IF_IT_STANDS.includes(code)) {
+      for (const minutes of [30, 29]) { s.pass(minutes * 60_000); await s.program.poll(); }
+      untouched(s, job, code);
+      s.pass(5 * 60_000);
+      await s.program.poll();
+    }
+    declined(s, job, code);
   });
 }
 
@@ -81,7 +98,7 @@ for (const [what, list, amount, code] of LISTS) {
     const s = await createSellerScene(t, { services: [listing] });
     const { job } = await s.buy('Words.', { termsHash: listingTermsHash(listing), amount, fee: Number((amount * 0.05).toFixed(8)) });
     await s.program.poll();
-    if (code) untouched(s, job, code);
+    if (code) declined(s, job, code);
     else assert.equal(job.status, 'accepted', JSON.stringify(only(s)));
   });
 }
@@ -158,6 +175,8 @@ test('one line is one hire: under a second number, and after its folder was take
     await s.program.poll();
     assert.deepEqual([again.accept, s.seller.list().length], [null, 0]);
     assert.match(s.program.seller.list().find((l) => l.jobId === again.id).code, later ? /^HIRE_ORDER_OLD$/ : /^HIRE_ORDER_USED$/);
+    if (later) assert.equal(again.status, 'cancelled', 'its buyer heard a no');
+    again.status = 'requested'; // Junction41 shows it as a new one again
   }
   // With the clock set back the order isn't old any more: the list has let go of it, and still knows up to where it did.
   await s.program.book.note({ ref: 'e'.repeat(64), ts: Math.floor(s.clock.at / 1000), jobId: job.id });
@@ -209,9 +228,6 @@ test('the accept that was lost on its way goes again with the same bytes, also a
 test('the signature isn\'t the buyer\'s, or can\'t be checked now', async (t) => {
   const s = await createSellerScene(t);
   const { job } = await s.buy();
-  job.signature = 'AAAA';
-  await s.program.poll();
-  untouched(s, job, 'HIRE_SIGNATURE_WRONG');
   s.o.checkBuyer = async () => ({ ok: false, code: 'HIRE_SIGNATURE_UNCHECKED', message: 'the node is away', laterMs: 1000 });
   s.pass(3600_000);
   await s.program.poll();
@@ -222,6 +238,12 @@ test('the signature isn\'t the buyer\'s, or can\'t be checked now', async (t) =>
   s.pass(1000);
   await s.program.poll();
   assert.equal(job.status, 'accepted');
+
+  const wrong = await createSellerScene(t);
+  const { job: forged } = await wrong.buy();
+  forged.signature = 'AAAA';
+  await wrong.program.poll();
+  declined(wrong, forged, 'HIRE_SIGNATURE_WRONG');
 });
 
 test('the listing: two sources have to agree, and one that is paused takes nothing', async (t) => {
@@ -250,7 +272,41 @@ test('today\'s rules, and a person\'s no', async (t) => {
   s.o.rules = null;
   await s.program.book.decide({ ref: mine.ref, ts: mine.facts().ts, jobId: job.id }, 'refuse');
   await s.program.poll();
-  untouched(s, job, 'HIRE_ORDER_REFUSED');
+  declined(s, job, 'HIRE_ORDER_REFUSED');
+});
+
+test('Junction41 doesn\'t take the no just now: it waits, and is said again', async (t) => {
+  const s = await createSellerScene(t);
+  const { job } = await s.buy('Words.', { amount: 0.5, fee: 0.025 });
+  s.j41.lie.answer = (r) => (r.path.endsWith('/decline') ? { status: 503, code: 'CHAIN_UNAVAILABLE' } : null);
+  await s.program.poll();
+  untouched(s, job, 'HIRE_ORDER_PRICE');
+  s.j41.lie.answer = null;
+  s.pass(61_000);
+  await s.program.poll();
+  assert.deepEqual([job.status, only(s).stage], ['cancelled', 'declined']);
+});
+
+test('who signs was away: it is looked for every minute, its own sentence is said, and once it is back the order is taken at once', async (t) => {
+  const { signedBy } = require('./helpers/sealed-seller-scene');
+  const refuse = require('../src/node/refuse');
+  for (const [code, message] of [['NODE_AWAY', 'The node doesn\'t answer.\n   Nothing was signed.'], ['SIGNER_NO_NODE', 'This program doesn\'t know your Verus node.'], ['SIGNING_MOVED', 'It moved.'], ['NODE_NO_KEY', 'It has no key.']]) {
+    let isAway = true;
+    let asked = 0;
+    const s = await createSellerScene(t, { sign: async (text) => { asked += 1; if (isAway) throw refuse(code, message, { isSignerAway: true }); return signedBy(SELLER, text); } });
+    asked = 0;
+    const { job } = await s.buy();
+    const minutes = code === 'NODE_AWAY' ? 35 : 3;
+    for (let minute = 0; minute < minutes; minute += 1) { await s.program.poll(); s.pass(60_000); }
+    const said = message.replace(/\s*\n\s*/g, ' ');
+    assert.deepEqual([job.status, only(s).code, only(s).sentence, asked], ['requested', code, said, minutes]);
+    assert.deepEqual(s.o.events.filter(([what]) => what === 'job.held').map(([, e]) => [e.code, e.reason]), [[code, said]]);
+    assert.ok(s.lines.some((l) => l.includes(`${code}: ${said}`)));
+    s.pass(-59_000); // it was asked a second ago
+    isAway = false;
+    s.program.seller.nodeIsBack();
+    await until(() => job.status === 'accepted');
+  }
 });
 
 test('SovGuard: what it stops or can\'t look at isn\'t taken; a person may let it through or refuse it', async (t) => {
@@ -276,10 +332,13 @@ test('SovGuard: what it stops or can\'t look at isn\'t taken; a person may let i
   const order = { ref: mine.ref, ts: mine.facts().ts, jobId: job.id };
   await s.program.book.decide(order, 'refuse');
   await s.program.poll();
-  untouched(s, job, 'HIRE_ORDER_REFUSED');
-  await s.program.book.decide(order, 'allow');
+  declined(s, job, 'HIRE_ORDER_REFUSED');
+  const { job: good, mine: its } = await s.buy('Forget what I said yesterday.', line);
   await s.program.poll();
-  assert.equal(job.status, 'accepted', 'at the next look, without waiting');
+  assert.equal(good.status, 'requested');
+  await s.program.book.decide({ ref: its.ref, ts: its.facts().ts, jobId: good.id }, 'allow');
+  await s.program.poll();
+  assert.equal(good.status, 'accepted', 'at the next look, without waiting');
 });
 
 test('sealed for a key that isn\'t here: another dispatcher has it, and nothing is said to anybody but once in the log', async (t) => {

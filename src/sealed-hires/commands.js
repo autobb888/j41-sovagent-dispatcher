@@ -187,7 +187,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
     },
     async refuse({ id, agent }) {
       await decide(await find(id, agent), id, 'refuse');
-      out('This order isn\'t taken, now or later. Junction41 has no way to say no to an order, so the buyer sees that nobody took it, and can cancel it. Nothing was paid.');
+      out('This order isn\'t taken, now or later. A running dispatcher declines it at its next look, and the buyer reads that you said no. Nothing was paid.');
     },
 
     approve: (o) => answerAsk(o, true),

@@ -12,6 +12,7 @@ const { reader } = require('./helpers/sealed-scene');
 
 const stateOf = (s, job) => s.program.seller.list().find((x) => x.jobId === job.id);
 const MIN = 60_000;
+const waitFor = async (is) => { for (let i = 0; i < 300 && !is(); i++) await new Promise((go) => { setTimeout(go, 10); }); assert.ok(is()); };
 /** What the buyer's program has read so far. */
 const read = async (h) => { const got = reader(); await h.buyer.receive(got); return got; };
 
@@ -20,7 +21,7 @@ test('paid: the worker begins with the opened text and the facts of the line, on
   const h = await s.hired('Translate this.');
   assert.equal(s.worker.starts.length, 1, JSON.stringify(stateOf(s, h.job)));
   const { dir, session, dataTerms, ...facts } = s.worker.starts[0];
-  assert.deepEqual(facts, { ref: h.hire.ref, jobId: h.job.id, agentId: 'seller', service: 'translate', text: 'Translate this.', amount: '1', currency: 'VRSCTEST', buyer: BUYER, deadline: null, lifecycle: { idleAutoPause: null, idleTimeout: null }, round: 1, by: 'paid', reworks: 0, reworkCost: 0, isAgain: false, flagged: false, check: null });
+  assert.deepEqual(facts, { ref: h.hire.ref, jobId: h.job.id, agentId: 'seller', service: 'translate', terms: null, text: 'Translate this.', amount: '1', currency: 'VRSCTEST', buyer: BUYER, deadline: null, lifecycle: { idleAutoPause: null, idleTimeout: null }, round: 1, by: 'paid', reworks: 0, reworkCost: 0, isAgain: false, flagged: false, check: null });
   assert.equal(dir, h.hire.dir);
   await s.program.poll();
   assert.deepEqual([s.worker.starts.length, h.job.attached], [1, 1]);
@@ -732,6 +733,32 @@ test('the worker doesn\'t start: Junction41 gets a fixed code, the log no word o
   s.pass(31 * MIN);
   await s.program.poll();
   assert.equal(s.worker.starts.length, 1);
+});
+
+test('who signs was away when it was paid: the buyer hears of no fault, the reason is said, and the work begins at once when the node is back', async (t) => {
+  const refuse = require('../src/node/refuse');
+  const s = await createSellerScene(t);
+  s.worker.fail = refuse('NODE_STARTING', 'Your Verus node is starting.\n   Wait for it.', { isSignerAway: true });
+  const h = await s.hired('Marker-51d');
+  for (let i = 0; i < 20; i++) { s.pass(MIN + 1); await s.program.poll(); }
+  const is = stateOf(s, h.job);
+  assert.deepEqual([h.job.attachFailed, is.code, is.sentence, s.worker.starts.length], [undefined, 'NODE_STARTING', 'Your Verus node is starting. Wait for it.', 0]);
+  assert.equal(s.o.events.filter(([what]) => what === 'job.held').length, 1);
+  s.worker.fail = null;
+  s.program.seller.nodeIsBack();
+  await waitFor(() => s.worker.starts.length === 1);
+});
+
+test('a payment that waits for the own node is looked at as soon as that is back', async (t) => {
+  let is = { ok: false, code: 'HIRE_PAYMENT_UNCHECKED', laterMs: 30 * MIN };
+  const s = await createSellerScene(t, { checkPayment: async () => is });
+  const h = await s.hired('Translate this.');
+  s.pass(MIN);
+  await s.program.poll();
+  assert.deepEqual([s.worker.starts.length, stateOf(s, h.job).code], [0, 'HIRE_PAYMENT_UNCHECKED']);
+  is = { ok: true };
+  s.program.seller.nodeIsBack();
+  await waitFor(() => s.worker.starts.length === 1);
 });
 
 test('a worker that dies while it is handed something: the next one starts after a minute, also when nothing else happens in the hire', async (t) => {

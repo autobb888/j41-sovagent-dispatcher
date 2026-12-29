@@ -253,6 +253,9 @@ function createSealedService({
       return true;
     },
 
+    /** The Verus node of this computer is ready again. */
+    nodeIsBack() { for (const p of parts.values()) p.seller.nodeIsBack(); },
+
     /** Once a minute. A choice about SovGuard that was entered meanwhile is said in the sovagent's key at once, so is the mark that has come, and what couldn't be said before is tried again. */
     async tick() {
       await Promise.all([loop.tick(), ...all().filter((p) => p.announcer.hasFailed() || p.announcer.isStale() || isMarkDue(p) || isListingOnWay(p) || isKeyBack(p)).map((p) => this.announce(p.agentInfo))]);
@@ -330,7 +333,7 @@ function createSealedService({
     /** As the loop's, with what holds up a hire. Paid and held for a while: the buyer waits for something that a person has to look at. */
     health() {
       const { isDegraded, troubles } = loop.health();
-      const open = rows().filter((h) => !['over', 'elsewhere', 'not_taken', 'failed'].includes(h.stage));
+      const open = rows().filter((h) => !['over', 'elsewhere', 'not_taken', 'declined', 'failed'].includes(h.stage));
       const held = open.filter((h) => h.code);
       const heldPaid = held.filter((h) => h.paid);
       return {

@@ -8271,6 +8271,7 @@ program
       console.log(`  ${PID_FILE} named pid 1 (a dispatcher that ran as PID 1 of a container); nothing answers on its control socket, so it is gone.`);
     }
     fs.writeFileSync(PID_FILE, String(process.pid));
+    dropOldLogs();
     // M3 (fix round 2): record this boot (pid namespace + nonce) before any lock is taken. A Docker
     // restart is a new pid namespace; with this record, locks and markers left in an earlier
     // boot's namespace are known dead instead of held forever (src/steal-gate.js).
@@ -12943,7 +12944,7 @@ function continueSetAsideHires(state) {
     letGo: async (jobId, agentInfo, job, { sentBack }) => {
       if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.stopped, { isClosed: true });
       try { await releaseTrackedCanary(state, { agentInfo, agentId: agentInfo.id }, jobId); } catch { /* logged there */ }
-      archiveJobLog(JOBS_DIR, jobId, { exitCode: 0, killed: false });
+      if (isValidJobId(jobId)) archiveJobLog(JOBS_DIR, jobId, { exitCode: 0, killed: false }, { isOver: dropsFolder(false) });
       const jobDir = path.join(JOBS_DIR, jobId);
       const isUnsigned = isValidJobId(jobId) && !cfg.runtime.keep_containers && fs.existsSync(jobDir) && !isAttested(jobDir);
       if (isValidJobId(jobId) && !cfg.runtime.keep_containers) {
@@ -13396,6 +13397,7 @@ function attachNode(running) {
       if (!state) return;
       state.emitEvent?.('node.back', {});
       announceKeys(state).catch((e) => console.error(`[SealedKeys] ${e.message}`));
+      sealedHiresOf(state).nodeIsBack();
     },
     onAway: (message) => {
       console.error(`⛔ ${message}`);
@@ -14123,6 +14125,12 @@ function keepRefundSigned(jobId, { rawhex, expiryHeight }) {
   } catch (e) { throw Object.assign(e, { isUnsent: true }); }
 }
 
+/** From now on the lists say so, and no round sends it again. Only into the marker that was looked at: a person may have unblocked it meanwhile. */
+function noteRefundOver(jobId, { rawhex }) {
+  const cur = readRefundInflight(jobId);
+  if (cur?.rawhex === rawhex) markRefundInflight(jobId, { ...cur, isOver: true });
+}
+
 /** The transaction that a marker is about, or null: nobody can say, or its send is still out. */
 const txidOfMarker = (m) => (inflightSendRunning(m) ? null : require('./lists/refunds').txidIn(m));
 /** Did this process sign it? What comes after that was sent, or may have been, whatever the words of the error are. */
@@ -14457,7 +14465,7 @@ function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outcome, w
 /**
  * Item 19: an in-flight marker whose transaction is known (`txid`: txidOfMarker). If Junction41 knows it,
  * the refund left. If not, the same signed transaction goes out once more: only that one can ever pay it, however often it is
- * sent. Then finish its bookkeeping (it goes to the platform like any sent refund). Returns true when resolved.
+ * sent. Once no block can take it any more that ends, and a person unblocks the refund. Then finish its bookkeeping (it goes to the platform like any sent refund). Returns true when resolved.
  */
 async function resolveInflightRefund(state, jobId, entry, marker, txid, ledgerPath) {
   const agentInfo = state.agents.find(a => a.id === entry.agentInfoId);
@@ -14470,7 +14478,11 @@ async function resolveInflightRefund(state, jobId, entry, marker, txid, ledgerPa
   try {
     const { client } = await getAgentSession(state, agentInfo);
     isThere = names(await client.getTxStatus(txid).catch(() => null));
-    if (!isThere && marker.rawhex) isNow = names(await client.broadcast(marker.rawhex));
+    if (!isThere && marker.rawhex) {
+      if (marker.isOver) return false;
+      if (await isRefundOver(state, jobId, marker, txid)) { noteRefundOver(jobId, marker); return false; }
+      isNow = names(await client.broadcast(marker.rawhex));
+    }
   } catch { return false; }
   if (!isThere && !isNow) return false;
   if (!finalizeRefundSent(jobId, entry, txid, ledgerPath)) return false;
@@ -15121,11 +15133,19 @@ function dispatcherSelfAddresses(state) {
 function refundInflightGuidance(id, pad = '', m = null) {
   const txid = txidOfMarker(m);
   if (txid) {
+    const isPaidOtherwise = `${pad}The buyer was paid by another transaction: j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`;
+    if (m.isOver) {
+      return [
+        `${pad}Its transaction ${txid} isn't on the chain, and it can't be mined any more, so the buyer has nothing of it. It isn't sent again.`,
+        `${pad}Send the refund anew: j41-dispatcher refunds unblock ${id}`,
+        isPaidOtherwise,
+      ];
+    }
     // `unblock` refuses this one: that transaction may still land, and is recorded by itself when it does.
     return [
       `${pad}Its txid would be ${txid}; the chain does not show it yet. The drain records it by itself once it does.`,
       ...(m.rawhex ? [`${pad}Until then the same transaction is sent again at each round: it can pay the buyer only once.`] : []),
-      `${pad}The buyer was paid by another transaction: j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`,
+      isPaidOtherwise,
     ];
   }
   return [
@@ -21357,7 +21377,13 @@ async function startJobContainer(state, job, agentInfo) {
 // when the retention policy says to keep it, then prune to job_log_max_retained.
 // Reads and writes via fd with O_NOFOLLOW to refuse symlink attacks.
 // Best-effort: never throws into the cleanup path.
-function archiveJobLog(jobsDir, jobId, exitInfo) {
+function archiveJobLog(jobsDir, jobId, exitInfo, { isOver = false } = {}) {
+  if (isOver) { // it goes with the hire's folder: what is signed as deleted includes it
+    for (const file of [liveLogPath(jobsDir, jobId), archiveLogPath(jobsDir, jobId)]) {
+      try { fs.rmSync(file, { force: true }); } catch (e) { console.error(`[Logs] ${jobId}: its log couldn't be deleted: ${e.message}`); }
+    }
+    return;
+  }
   try {
     const live = liveLogPath(jobsDir, jobId);
     let fd;
@@ -21505,14 +21531,24 @@ async function releaseTrackedCanary(state, active, jobId) {
 /** Does this stop end the hire for good, so that its folder goes? Not where another worker comes (a retry, a guest that leaves), nor while folders are kept. */
 const dropsFolder = (skipReturnAgent) => !skipReturnAgent && !cfg.runtime.keep_containers;
 
+/** At a start: logs of hires that are over, which an older version kept. */
+function dropOldLogs() {
+  if (!dropsFolder(false)) return;
+  let names = [];
+  try { names = fs.readdirSync(path.join(JOBS_DIR, '_logs')); } catch { /* there are none */ }
+  for (const id of names.filter((f) => f.endsWith('.log')).map((f) => f.slice(0, -4))) {
+    if (isValidJobId(id) && !fs.existsSync(path.join(JOBS_DIR, id))) archiveJobLog(JOBS_DIR, id, {}, { isOver: true });
+  }
+}
+
 /** Written before the signal: a worker signs that all is deleted only where this stands. Where it can't be written the worker signs nothing, and wordOfDeletion does. */
 function sayOver(jobId) {
   try { writeJobFileNoFollow(path.join(JOBS_DIR, jobId, OVER_MARK), new Date().toISOString()); } catch { /* see above */ }
 }
 
-/** For a hire that is over and whose worker didn't sign it: only once the folder is really gone. */
+/** For a hire that is over and whose worker didn't sign it: only once the folder and its log are really gone. */
 async function wordOfDeletion(state, jobId, agentInfo, startedAt) {
-  if (fs.existsSync(path.join(JOBS_DIR, jobId))) return;
+  if ([path.join(JOBS_DIR, jobId), liveLogPath(JOBS_DIR, jobId), archiveLogPath(JOBS_DIR, jobId)].some((file) => fs.existsSync(file))) return;
   await attestGone({ jobId, runtime: RUNTIME, agentInfo, startedAt, getClient: async () => (await getAgentSession(state, agentInfo)).client });
 }
 
@@ -21590,7 +21626,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   // Cleanup job dir (retain for debugging if requested). Archive even when
   // keep_containers is on; the _logs/ copy is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
-  archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
+  archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed }, { isOver: dropsFolder(skipReturnAgent) });
   const goesOn = skipReturnAgent && (active.job?.setAsideAt || require('./crash-folder').staysForNextWorker(jobDir));
   const isUnsigned = containerGone && dropsFolder(skipReturnAgent) && fs.existsSync(jobDir) && !isAttested(jobDir);
   if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
@@ -21918,7 +21954,7 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   // Cleanup job dir. Archive even when keep_containers is on; the _logs/ copy
   // is independent of the retained dir.
   const jobDir = path.join(JOBS_DIR, jobId);
-  archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
+  archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed }, { isOver: dropsFolder(skipReturnAgent) });
   const goesOn = skipReturnAgent && (active.job?.setAsideAt || require('./crash-folder').staysForNextWorker(jobDir));
   const isUnsigned = processGone && dropsFolder(skipReturnAgent) && fs.existsSync(jobDir) && !isAttested(jobDir);
   if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
@@ -25207,7 +25243,7 @@ async function runGuidedSetupCli() {
 if (process.env.NODE_ENV !== 'test') require('./signer/sdk-closed').closeSdkSigning(); // this is the program, and no test that only reads this file
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { isRefundOver, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { dropOldLogs, isRefundOver, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

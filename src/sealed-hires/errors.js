@@ -195,7 +195,12 @@ class HireError extends Error {
 /** What a sealed hire refused keeps its code on the ways of paying that every hire goes. All else has theirs. */
 const hireCode = (e, otherwise) => (e instanceof HireError || e?.name === 'SealedHireError' ? e.code : otherwise);
 
-/** One sentence for this error that holds nothing of what was read or sent. */
-const sentenceOf = (e) => (e instanceof HireError || e?.name === 'SealedHireError' ? e.message : `${SENTENCES[codeOf(e)] || 'It didn\'t work'} (${codeOf(e)}).`);
+/** Who signs here says in words of its own what is wrong with it, and nothing of a hire is in them. */
+const OF_SIGNER = /^(?:NODE|SIGNER)_|^(?:SIGNING_MOVED|LIGHT_NOT_HERE)$/;
+/** Nothing is wrong with the hire: it waits for who signs, or for the node that says what is paid. */
+const isNodeAway = (e) => e?.isSignerAway === true || [e?.code, e?.why].some((code) => (OF_SIGNER.test(code) && code !== 'NODE_HALF_SIGNED') || ['HIRE_NODE_NOT_READY', 'HIRE_PAYMENT_UNCHECKED'].includes(code));
 
-module.exports = { HireError, codeOf, hireCode, sentenceOf, SENTENCES };
+/** One sentence for this error that holds nothing of what was read or sent. */
+const sentenceOf = (e) => (e instanceof HireError || e?.name === 'SealedHireError' ? e.message : OF_SIGNER.test(e?.code) && e.message ? e.message.replace(/\s*\n\s*/g, ' ') : `${SENTENCES[codeOf(e)] || 'It didn\'t work'} (${codeOf(e)}).`);
+
+module.exports = { HireError, codeOf, hireCode, isNodeAway, sentenceOf, SENTENCES };

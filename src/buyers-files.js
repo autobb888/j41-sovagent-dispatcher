@@ -111,15 +111,15 @@ class BuyersFiles {
           const is = Buffer.from((await this.agent.downloadFile(this.jobId, file.id)).data);
           if (file.checksum && sha256(is) !== file.checksum) throw new Error('it came broken');
           return is;
-        }, `the file ${name}`, { isOnce });
+        }, `file ${short(file.id)}`, { isOnce });
         makeFolder(this.folder);
         replace(to, bytes, { tmp: `${this.folder}.part` });
       }
       this.here.add(file.id);
-      console.log(`[FILES] ${name} is here (${kb(file.sizeBytes)})`);
+      console.log(`[FILES] File ${short(file.id)} is here (${kb(file.sizeBytes)})`);
       return true;
     } catch (e) {
-      console.error(`[FILES] ${name} can't be had: ${oneLine(e.message)}`);
+      console.error(`[FILES] File ${short(file.id)} can't be had: ${oneLine(e.message)}`);
       return false;
     }
   }

@@ -19,7 +19,7 @@ const { createAsks } = require('./asks');
 const { checkAward } = require('./award-check');
 const { answerIn } = require('./buyer-read');
 const { createDesk } = require('./desk');
-const { HireError, codeOf, sentenceOf } = require('./errors');
+const { HireError, codeOf, isNodeAway, sentenceOf } = require('./errors');
 const { createInbox } = require('./inbox');
 const { partsOf, waitOf } = require('./junction41');
 const { HELD, heldError, heldSentence } = require('./look-at');
@@ -38,6 +38,11 @@ const ASK_SOON_MS = 2000;
 const waitForAsk = (ages) => { const young = ages.filter((ms) => ms >= 0 && ms < ASK_AGAIN_MS); return young.length ? Math.max(ASK_SOON_MS, ...young) : ASK_AGAIN_MS; };
 const PAY_AGAIN_MS = 30_000;
 const DAY_MS = 24 * 3600 * 1000;
+/** What was signed is so for ever: an order that is refused for one of these can never be taken. */
+const NEVER = new Set(['HIRE_ORDER_PRICE', 'HIRE_ORDER_PAYMENT', 'HIRE_ORDER_FEE', 'HIRE_ORDER_DATA', 'HIRE_ORDER_OLD', 'HIRE_ORDER_DEADLINE', 'HIRE_ORDER_ASK', 'HIRE_ORDER_REFUSED', 'HIRE_SIGNATURE_WRONG']);
+/** Nor for these, unless what it was held against comes from somebody who is some blocks behind, or was changed by hand just now. So they have to stand for an hour first. */
+const NEVER_IF_IT_STANDS = new Set(['HIRE_ORDER_LISTING', 'HIRE_ORDER_TERMS', 'HIRE_ORDER_PAYTO', 'HIRE_ORDER_SOVGUARD', 'SOVGUARD_OTHER_SIDE', 'HIRE_BOUNTY_DIFFERS']);
+const STANDS_MS = 3600 * 1000;
 /** So many workers may end without the work of a round. What stopped three of them stops the next one too. */
 const TRIES = 3;
 /** To the buyer, when nobody works on it any more. */
@@ -51,7 +56,7 @@ function yesIn(text) {
   try { return readReworkYesV1(text).amount; } catch { return 'none'; }
 }
 /** Nothing more is to be done here for a hire in these. */
-const IS_DONE = new Set(['over', 'elsewhere', 'not_taken']);
+const IS_DONE = new Set(['over', 'elsewhere', 'not_taken', 'declined']);
 /** The worker's part is over in these too, until the buyer sends the work back. */
 const AT_WORK = new Set(['in_progress', 'accepted', 'rework']);
 /** For the worker: messages that are its business. The others are for the program or a person. What a dispute is about tells it what to do better in a rework. */
@@ -111,15 +116,16 @@ function createSeller({
 
   function later(s, e) {
     const code = codeOf(e);
-    const wait = waitOf(e) ?? Math.min(s.wait ? s.wait * 2 : FIRST_WAIT_MS, LONGEST_WAIT_MS);
+    const isForNode = isNodeAway(e);
+    const wait = waitOf(e) ?? (isForNode ? FIRST_WAIT_MS : Math.min(s.wait ? s.wait * 2 : FIRST_WAIT_MS, LONGEST_WAIT_MS));
     const { part = null } = e;
     const isNew = s.code !== code || s.part?.id !== part?.id;
-    Object.assign(s, { code, sentence: sentenceOf(e), part, wait, until: now() + wait, since: isNew ? now() : s.since, laters: s.laters + 1 });
+    Object.assign(s, { code, sentence: sentenceOf(e), isForNode, part, wait, until: now() + wait, since: isNew ? now() : s.since, laters: s.laters + 1 });
     if (code === 'HIRE_KEYS_LOST_HERE') s.stage = 'lost';
     tell(s, part ? `${code} ${part.id}` : code, `${code}: ${sentenceOf(e)}`);
-    if (isNew || !part) emit('job.held', { jobId: s.jobId, agentId: me.id, code, sealed: true });
+    if (isNew || (!part && !isForNode)) emit('job.held', { jobId: s.jobId, agentId: me.id, code, reason: s.sentence, sealed: true });
   }
-  const clear = (s) => { Object.assign(s, { code: null, sentence: null, part: null, wait: 0, until: 0, since: null }); };
+  const clear = (s) => { Object.assign(s, { code: null, sentence: null, isForNode: false, part: null, wait: 0, until: 0, since: null }); };
 
   // ── a new order ─────────────────────────────────────────────────────────────
 
@@ -159,6 +165,20 @@ function createSeller({
     const hire = await opened.take({ jobId: s.jobId });
     await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure, check: opened.check, ...(listing.form === 'offer' && { offer: listing.value }) });
     await answer(s, hire);
+  }
+
+  /**
+   * An order that can never be taken is declined: its buyer hears a no, and the place of a bounty's winner is free again. Junction41 gets the word 'other' and no
+   * more, since it isn't told what is wrong with a sealed order. Throws `e` again for every other one, and where the no didn't get through: then it waits.
+   */
+  async function decline(s, e) {
+    const code = codeOf(e);
+    if (!NEVER.has(code) && !(NEVER_IF_IT_STANDS.has(code) && s.code === code && now() - s.since >= STANDS_MS)) throw e;
+    try { await client().declineJob(s.jobId, { reason: 'other' }); } catch { throw e; }
+    clear(s);
+    Object.assign(s, { stage: 'declined', code, sentence: sentenceOf(e) });
+    tell(s, 'declined', `${code}: ${s.sentence} It was declined, and the buyer reads that you said no.`);
+    emit('job.declined', { jobId: s.jobId, agentId: me.id, code, reason: 'other', sealed: true });
   }
 
   /** The accept: signed once, and the same bytes each time it goes. Before that this order counts as taken. */
@@ -297,6 +317,7 @@ function createSeller({
       }, desk);
       s.endsAt = endsAt;
     } catch (e) {
+      if (isNodeAway(e)) throw e; // nothing is wrong with the worker: it starts as soon as the node is back
       // The buyer's refund hangs on it, so it is said, and only as a code: an error may hold the words of the order.
       if (!isAgain) await client().reportWorkerAttachFailed(s.jobId, 'WORKER_NOT_STARTED').catch(() => {});
       throw new HireError('WORKER_NOT_STARTED', { why: codeOf(e) });
@@ -418,7 +439,7 @@ function createSeller({
     }
     await drain(s, hire);
     const stuck = waiting.find((w) => w.code);
-    if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined });
+    if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined, ...(stuck.said && { sentence: stuck.said }) });
     const held = s.unseen.find((is) => !is.isQuiet);
     if (held) throw unpaid(held); // last, so that the hire itself went on
   }
@@ -448,10 +469,10 @@ function createSeller({
       s.guard = hire?.guard ?? null;
       if (hire?.jobId && hire.jobId !== s.jobId) throw new HireError('HIRE_ORDER_USED');
       if (hire) await goOn(s, hire, job, { isAsked });
-      else if (job.status === 'requested') await takeOrder(s, job);
+      else if (job.status === 'requested') await takeOrder(s, job).catch((e) => decline(s, e));
       else if (!OVER.has(job.status) || job.sealed.accepted) await findKeys(s, job);
       s.mark = markOf(s.job);
-      if (s.laters === laters) clear(s); // a worker that ended meanwhile has its own time to be started again
+      if (s.laters === laters && s.stage !== 'declined') clear(s); // a worker that ended meanwhile has its own time to be started again
     } catch (e) {
       s.mark = markOf(s.job);
       later(s, e);
@@ -481,6 +502,15 @@ function createSeller({
     async look(job, { isForced = false, isAsked = false } = {}) {
       if (!job?.sealed || typeof job.jobHash !== 'string' || job.sellerVerusId !== me.iAddress) return;
       await run(stateOf(job), { isForced, isAsked });
+    },
+    /** The Verus node of this computer is ready again: what waited for it goes on at once, and so does a payment that is looked for. */
+    nodeIsBack() {
+      for (const s of states.values()) {
+        if (!s.isForNode && !s.payAt) continue;
+        if (s.isForNode) s.until = now();
+        if (s.payAt) s.payAt = now();
+        kick(s, false);
+      }
     },
     /** Hires that are over here and at Junction41, so in no list of its any more, and where a last step is due again. */
     lastSteps: () => [...states.values()].filter((s) => s.stage === 'over' && s.until > 0 && s.until <= now()).map((s) => s.job),

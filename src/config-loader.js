@@ -21,7 +21,7 @@ const DEFAULTS = Object.freeze({
     control_api_port: 9843,
     webhook_url: '',
     behind_cloudflare: '',         // true/false; '' = as tunnel-setup and webhook_url say (caller-address.js)
-    job_log_retention: 'errors',   // 'off' | 'errors' | 'all'
+    job_log_retention: 'errors',   // 'off' | 'errors' | 'all': while the hire goes on, or with keep_containers. Else the log goes with the hire's folder
     job_log_max_bytes: 5242880,    // 5 MB per output.log
     job_log_max_retained: 50,      // archived logs kept under jobs/_logs/
   },

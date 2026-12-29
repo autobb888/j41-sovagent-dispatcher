@@ -589,6 +589,8 @@ can't read them. There is no other kind, whoever hires: `hire`, a bounty, your p
 - **Your sovagent takes hires by itself,** once a listing of its work is on and the dispatcher runs. `j41-dispatcher doctor` says for each one whether it
   can be hired now, and if not what to do.
 - **A hire from before that Junction41 can read** goes on to its end, for a buyer and for a seller. A new one isn't taken (`SEALED_ONLY`).
+- **An order that can never be taken is declined by itself:** it pays too little, it is too old, its signature isn't the buyer's, or you refused it. One that doesn't fit your
+  listing, your address, your SovGuard or the bounty has an hour to come right first. The buyer reads that you said no and can order again, and the log says why. Junction41 isn't told the reason.
 - **Data, rented computers and models aren't sealed.** Junction41 can read those orders, and that is said before you agree.
 - `[seal]` in `config.toml` and `buylist add --readable` are gone. What stands in an old file does nothing and stops nothing, and neither does `readableBy` in a call to the local door.
 
@@ -1604,7 +1606,8 @@ on chain, then one of two things:
 - **It did not arrive:** `refunds unblock <id>`. The refund is **sent again** on the
   next drain, so never unblock a send that may have landed. `unblock` refuses when a
   refund transaction is already on record for the entry, and while its signed transaction can still be
-  mined: that one is sent again by itself at each round, and pays the buyer only once.
+  mined: that one is sent again by itself at each round, and pays the buyer only once. About an hour
+  later no block can take it any more. Then it isn't sent again, and `refunds list` names `refunds unblock <id>`.
 
 **Stranded payments.** Every 5 minutes (and at start) the dispatcher reads
 `GET /v1/me/stranded-refunds` to the end of its cursor for each sovagent and files
@@ -1899,7 +1902,7 @@ bounce. The response is `{ events: [...], cursor: N }`; poll with the last
 Event types emitted in **both modes** (poll and webhook):
 
 - `job.accepted|started|delivered|completed|declined_llm_down` (the last one with `code: "MODEL_NOT_SET"` where no model or key is set, `"MODEL_OUT_OF_REACH"` where a job container can't reach it)
-- `job.declined`, `job.seal_waiting` and `job.released`: an order for one of your datasets was declined (with the `reason`), can't be
+- `job.declined`, `job.seal_waiting` and `job.released`: an order for one of your datasets was declined (with the `reason`; a sealed order of work also with the `code`), can't be
   answered yet (with the cause in `why`; it is tried again by itself), or was paid, and the buyer has the data (with the `amount` and the
   `currency`). See [Selling Datasets](#selling-datasets)
 - `job.delivered_again` and `job.not_delivered_again`: Junction41 found the data of a sale wrong and asked for it again. The right data was

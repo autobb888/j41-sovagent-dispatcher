@@ -30,10 +30,10 @@ async function withBounty(t, { note = true, amount = 1, from = BUYER, ...o } = {
   return { s, bounty, award };
 }
 
-function untouched(s, job, code, field) {
+function untouched(s, job, code, field, status = 'requested') {
   assert.equal(only(s)?.code, code, only(s)?.sentence);
   if (field) assert.ok(only(s).sentence.endsWith(`(${field}).`), only(s).sentence);
-  assert.deepEqual([job.status, job.accept, s.seller.list().length, s.worker.starts.length], ['requested', null, 0, 0], code);
+  assert.deepEqual([job.status, job.accept, s.seller.list().length, s.worker.starts.length], [status, null, 0, 0], code);
 }
 
 test('it says that it reads the award, once all seven points are looked at', () => assert.ok(READS.includes('job-4')));
@@ -109,7 +109,7 @@ test('point 4: the bounty pays less than the listing asks', async (t) => {
   const { s, award } = await withBounty(t, { amount: 0.5 });
   const { job } = await award({ amount: 0.5, fee: 0.025 });
   await s.program.poll();
-  untouched(s, job, 'HIRE_ORDER_PRICE');
+  untouched(s, job, 'HIRE_ORDER_PRICE', null, 'cancelled'); // the buyer hears a no, and the place is free for another one
 });
 
 test('point 5: a bounty that it never applied for, whatever Junction41 says; and taken once it applied', async (t) => {
@@ -164,12 +164,12 @@ test('point 7: a question for data in the line, with a bounty and without', asyn
   const { s, award } = await withBounty(t);
   const { job } = await award({ askHash: 'd'.repeat(64) });
   await s.program.poll();
-  untouched(s, job, 'HIRE_ORDER_ASK');
+  untouched(s, job, 'HIRE_ORDER_ASK', null, 'cancelled');
 
   const other = await createSellerScene(t);
   const { job: plain } = await other.buy('Translate this into Dutch.', { form: 'entry', askHash: 'd'.repeat(64) });
   await other.program.poll();
-  untouched(other, plain, 'HIRE_ORDER_ASK');
+  untouched(other, plain, 'HIRE_ORDER_ASK', null, 'cancelled');
 });
 
 test('Junction41 doesn\'t give the bounty: it is asked again soon, and the award is taken then', async (t) => {

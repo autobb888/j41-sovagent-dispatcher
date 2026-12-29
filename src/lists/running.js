@@ -84,7 +84,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     /** Paid ones say so. Those that Junction41 can't read are among them. */
     held: () => [
       ...listHeldHires(state, now()),
-      ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null, ...untilOf(h) })),
+      ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'declined', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null, ...untilOf(h) })),
     ],
     disputes: () => {
       if (!kept || now() - kept.at > KEEP_MS) kept = { at: now(), is: lookAtDisputes() };

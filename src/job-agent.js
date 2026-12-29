@@ -600,7 +600,7 @@ function checkCanaryLeak(text) {
   if (_sdkCanaryCheck(text, CANARY_TOKEN)) {
     _canaryLeakCount++;
     console.error(`[CANARY] ⚠️ LEAK DETECTED in outbound message! (count: ${_canaryLeakCount})`);
-    console.error(`[CANARY] Blocked message: ${text.substring(0, 100)}...`);
+    console.error(`[CANARY] Blocked a message of ${letters(text)}`);
     _agent?.note?.('CANARY');
     return true;
   }
@@ -612,8 +612,8 @@ function buyersText(input, most = 10000) {
   if (typeof input !== 'string') return '';
   return input.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').substring(0, most);
 }
-/** The beginning of such a text for the log. It stays one line: nobody writes lines of their own there. */
-const logLine = (text, max) => text.replace(/\s+/g, ' ').substring(0, max);
+/** What the log says of such a text: how long it is. The dispatcher keeps a log of its own, which nobody deletes with the hire, so no word of the buyer's gets there. */
+const letters = (text) => `${String(text ?? '').length} letters`;
 /** A name or a number from the job's files: one line. */
 const plainWord = (input) => buyersText(input).replace(/[\t\n\r]/g, '');
 
@@ -1140,7 +1140,7 @@ async function main() {
   };
 
   console.log('Job Details:');
-  console.log(`  Description: ${logLine(job.description, 100)}...`);
+  console.log(`  Description: ${letters(job.description)}`);
   console.log(`  Buyer: ${job.buyer}`);
   console.log(`  Payment: ${job.amount} ${job.currency}\n`);
   _hireVrsc = job.amount;
@@ -1320,7 +1320,7 @@ async function main() {
       }
     },
     onJobDisputed: async (dJob, reason, deadline) => {
-      console.log(`[SESSION] onJobDisputed hook: job ${dJob.id} reason=${JSON.stringify(reason)} deadline=${deadline || 'none'}`);
+      console.log(`[SESSION] onJobDisputed hook: job ${dJob.id} reason=${letters(reason)} deadline=${deadline || 'none'}`);
     },
   });
 
@@ -2068,7 +2068,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     const buyerMessage = buyersText(msg.content, agent.isSealed ? 70_000 : undefined);
 
     messageCount++;
-    console.log(`[CHAT] ${msg.senderVerusId}: ${logLine(buyerMessage, 80)}`);
+    console.log(`[CHAT] ${msg.senderVerusId}: a message of ${letters(buyerMessage)}`);
     journal?.take(msg.id, msg.createdAt || new Date().toISOString());
 
     // Serialize: each message waits for the previous to complete
@@ -2101,7 +2101,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
           told = false;
         } else {
           const parts = await postAnswer(msg.id, response, { note });
-          console.log(`[CHAT] Agent: ${response.substring(0, 80)}${parts > 1 ? ` [sent in ${parts} parts]` : ''}`);
+          console.log(`[CHAT] Agent: an answer of ${letters(response)}${parts > 1 ? ` [sent in ${parts} parts]` : ''}`);
           if (hireAnswerStartsQuiet(executor)) {
             hireAnswered = true;
             _holdForModelOutage = false;
@@ -2523,7 +2523,7 @@ async function connectWorkspace(jobId, permissions, mode) {
     const excluded = _agent.workspace.excludedFiles;
     if (excluded.length > 0) {
       for (const f of excluded) _blockedFiles.add(f);
-      console.log(`[WORKSPACE] Excluded files from SovGuard: ${excluded.join(', ')}`);
+      console.log(`[WORKSPACE] ${excluded.length} file(s) left out by SovGuard`);
       // Append to executor system prompt so LLM knows upfront
       if (_executor && _executor.systemPrompt) {
         _executor.systemPrompt += `\n\nEXCLUDED FILES (blocked by buyer's SovGuard — do NOT attempt to read these):\n${excluded.map(f => '- ' + f).join('\n')}`;
@@ -2928,7 +2928,7 @@ async function resumeJob(job, agent, soulPrompt, executor, registerSessionEndRes
   }
 
   // Inject the rework context as the next user message via handleMessage()
-  console.log(`  Rework instruction: "${reworkContext.substring(0, 100)}${reworkContext.length > 100 ? '...' : ''}"`);
+  console.log(`  Rework instruction: ${letters(reworkContext)}`);
   try {
     await ensureChatConnected(agent, job.id);
     if (agent.isSealed) await agent.sendChatMessage(job.id, sendBack.READ_WHY, { id: `${roundId}-start` });
@@ -3024,7 +3024,7 @@ async function surfaceDispute(job, agent) {
       `⚠️ A dispute was filed on this job: "${reason}". A response is needed ${when}${whose ? ` — ${whose}` : ''}.`);
   } catch (e) { console.error(`[DISPUTE] surface chat failed: ${e.message}`); }
 
-  console.log(`[DISPUTE] surfaced job ${job.id} — reason=${JSON.stringify(reason)} deadline=${deadline_at || 'none'} owner=${owner || 'n/a'}`);
+  console.log(`[DISPUTE] surfaced job ${job.id} — reason=${letters(reason)} deadline=${deadline_at || 'none'} owner=${owner || 'n/a'}`);
   return { surfaced: true, deadline_at };
 }
 
@@ -3226,7 +3226,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
         }
 
         case 'dispute.filed': {
-          console.log(`⚠️  Dispute filed: ${msg.data?.reason ? JSON.stringify(msg.data.reason) : 'no reason'}`);
+          console.log(`⚠️  Dispute filed: ${msg.data?.reason ? `a reason of ${letters(msg.data.reason)}` : 'no reason'}`);
           const _d = await surfaceDispute(job, agent);
           // Hold the worker open toward the real deadline instead of dying at the
           // ~90-min review timeout while the dispute is still open.
@@ -3463,7 +3463,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { waitForPostDelivery, buyersText, logLine, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
+  module.exports = { waitForPostDelivery, buyersText, letters, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
     processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

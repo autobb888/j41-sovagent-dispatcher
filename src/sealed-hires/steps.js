@@ -9,7 +9,7 @@
  */
 const { buildDeliver, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { buildDisputeAnswerV1, buildDisputeRespondMessage, buildMoreV1, hireFee, readMoreV1, refundOf } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { HireError, codeOf } = require('./errors');
+const { HireError, codeOf, isNodeAway, sentenceOf } = require('./errors');
 const { deliveryWith } = require('../sealed-measure');
 const { fateOf, partsOf, waitOf } = require('./junction41');
 const { promisedUntil } = require('../promised-work');
@@ -48,7 +48,9 @@ const ANSWERS = {
  */
 function createSteps({ client, sign, book, now, more = () => ({}), endOf = () => Infinity }) {
   const seconds = () => Math.floor(now() / 1000);
-  const later = (code, laterMs = null) => ({ isDone: false, code: 'HIRE_STEP_LATER', why: code, laterMs });
+  const later = (code, laterMs = null, said = null) => ({ isDone: false, code: 'HIRE_STEP_LATER', why: code, laterMs, said });
+  /** Of who signs only: why nobody does. */
+  const saidBy = (e) => (isNodeAway(e) ? sentenceOf(e) : null);
   const note = (hire, id, more) => hire.change((kept) => { Object.assign(kept.steps[id], more); });
   const stepOf = (hire, id) => (Object.hasOwn(hire.kept().steps ?? {}, id) ? hire.kept().steps[id] : null);
   /** A job has one dispute at a time, and Junction41 counts them. `by`: who raised it, buyer or seller. `until`: how long the seller has for a rework (promised-work.js). */
@@ -210,7 +212,7 @@ function createSteps({ client, sign, book, now, more = () => ({}), endOf = () =>
       try { result = await (DO[what] ?? MORE[what])(hire, id); } catch (e) {
         const code = codeOf(e);
         if (e instanceof HireError || e?.name === 'SealedHireError' || e?.syscall) throw e;
-        if (fateOf(e) === 'later' || (Object.hasOwn(MORE, what) ? STILL : NOT_NOW).has(code) && !ASKS.has(what)) return later(code, waitOf(e));
+        if (fateOf(e) === 'later' || (Object.hasOwn(MORE, what) ? STILL : NOT_NOW).has(code) && !ASKS.has(what)) return later(code, waitOf(e), saidBy(e));
         await finish(hire, id, { code, result: {} }); // Junction41 will never take it
         throw e;
       }
@@ -254,13 +256,13 @@ function createSteps({ client, sign, book, now, more = () => ({}), endOf = () =>
         if (OVER.has(status)) { await finish(hire, id, { code: 'INVALID_STATUS', result: {} }); continue; }
         try {
           const is = await go(hire, id);
-          if (!is.isDone) waits.push({ id, what: step.what, code: is.why, laterMs: is.laterMs });
+          if (!is.isDone) waits.push({ id, what: step.what, code: is.why, laterMs: is.laterMs, said: is.said });
         } catch (e) {
           const isSame = e?.name === 'SealedHireError' && !MAY_GO_LATER.has(e.code);
           const tries = (step.tries ?? 0) + 1;
           if (isSame && tries >= TRIES) await finish(hire, id, { code: codeOf(e), result: {} });
           else if (isSame) await note(hire, id, { tries });
-          waits.push({ id, what: step.what, code: codeOf(e), laterMs: waitOf(e) });
+          waits.push({ id, what: step.what, code: codeOf(e), laterMs: waitOf(e), said: saidBy(e) });
         }
       }
       return waits;
