@@ -9,6 +9,7 @@
 const { hireFee } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HIRE_TEXT_MAX } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { bountyWords } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
+const { whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
 const { orderLines } = require('./sealed-hires/buyer-commands.js');
 const { untrusted } = require('./untrusted.js');
 
@@ -53,7 +54,7 @@ async function awardWinners({ buyer, agentId, bountyId, applicantIds, say, ask }
     agree: async ({ plans, left }) => {
       for (const one of left) { named.add(one); name(one); }
       if (!plans.length) return false;
-      say('  What they are hired for is the bounty\'s text, and everybody can read that. For all that follows:');
+      say(`  ${whoCanRead('bounty-award').short}. For all that follows:`);
       for (const line of new Set(plans.flatMap(({ plan }) => orderLines(plan)))) say(line);
       return !left.length || ask(`Whoever can't be hired now keeps their place, and you can award it later. ${plans.length === 1 ? 'Hire the other one?' : `Hire the other ${plans.length}?`}`);
     },

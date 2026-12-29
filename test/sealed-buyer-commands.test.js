@@ -35,7 +35,7 @@ test('before the order: one line about who can read it', () => {
   assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: 'j41' } }), /SovGuard reads what comes in to the seller/);
   assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), /reads what comes in to both\./);
   assert.match(say({ isSealed: true, sovguard: { toBuyer: 'j41', toSeller: null, mine: 'j41', theirs: 'own' } }), /Junction41's SovGuard reads what comes in to the buyer\. .*The seller's own SovGuard reads what you send\./);
-  assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: null, mine: 'own', theirs: 'off' } }), /No server of Junction41 can read this hire\. Your own SovGuard reads what comes in to you\./);
+  assert.match(say({ isSealed: true, sovguard: { toBuyer: null, toSeller: null, mine: 'own', theirs: 'off' } }), /No server of Junction41 can read this hire\. If the other side uses the website, .*\. Your own SovGuard reads what comes in to you\./);
   assert.match(say({ isSealed: true, isSovguardOther: true }), /listing says something else about SovGuard than the key that they signed\. The key counts/);
   assert.doesNotMatch(say({ isSealed: true }), /sovguard off|listing says yes/);
   assert.match(say({ isSealed: true, isYesWaiting: true }), /Your listing says yes to SovGuard, but Junction41's doesn't run for sealed hires yet: nobody checks what the seller sends you\. One of your own: j41-dispatcher sovguard <address> --key <key> --buying/);
@@ -70,7 +70,7 @@ test('job-chat: what is noted about the seller, and a program is told where that
 test('job-chat with a sovagent that somebody runs for its owner: who runs it can read it too, and what is noted about them', async (t) => {
   const { s, hire, job } = await hired(t);
   const { state } = await s.commands.chat(hire, {});
-  assert.ok(s.said.includes('Who reads this hire: No server of Junction41 can read this hire.') && !('runBy' in state));
+  assert.ok(s.said.some((l) => /^Who reads this hire: No server of Junction41 can read this hire\. If the other side uses the website, [^.]*\.$/.test(l)) && !('runBy' in state), s.said.join('\n'));
   s.said.length = 0;
   job.runBy = { host: 'iHost', hostName: 'cloud@', owner: 'iOwner', ownerName: 'ann@', warning: [{ kind: 'not_passed_on', text: 'Kept what was the owner\'s' }], ownerWarning: null };
   const is = await s.commands.chat(hire, {});

@@ -56,7 +56,7 @@ test('the whole award: one sealed hire, taken by the winner, paid once, delivere
   await s.worker.desk.deliver({ text: 'Het gedicht, pflaume.' });
   assert.equal(job.status, 'delivered');
   assert.ok(!s.j41.seen.some((x) => x.includes('pflaume') || (x.includes('zwetschge') && !x.startsWith('POST /v1/bounties '))), 'the words are the bounty\'s, and only it has them in the open');
-  assert.match(s.said.join('\n'), /is the bounty's text, and everybody can read that\. For all that follows:\n.*No server of Junction41 can read this hire/);
+  assert.match(s.said.join('\n'), /Everybody can read this order: it is the bounty's text\. For all that follows:\n.*No server of Junction41 can read this hire/);
   assert.ok(s.said.some((l) => l.includes(`j41-dispatcher pay buyer ${jobId}`)));
 });
 
@@ -178,6 +178,13 @@ test('Junction41 shows the bounty otherwise than it was signed here, or somebody
   s.client.getBountyOrders = async () => ({ line: s.bounty.line, winners: [{ applicantId: 'one', applicant: OTHER, serviceId: 'x', order: {} }], refused: [] });
   await assert.rejects(s.award(), { code: 'BOUNTY_DIFFERS' });
   assert.deepEqual([orders(s), selects(s)], [[], []]);
+
+  const two = await withBounty(t);
+  const { getBountyOrders } = two.client;
+  const other = require('./helpers/sealed-j41-bounties').lineOf({ from: BUYER, title: 'Another one', description: WORDS, amount: 1, ts: 1_700_000_000 });
+  two.client.getBountyOrders = async (...args) => ({ ...await getBountyOrders.apply(two.client, args), line: other });
+  await assert.rejects(two.award(), { code: 'BOUNTY_DIFFERS', message: /its two answers don't name the same line/ });
+  assert.deepEqual([orders(two), selects(two)], [[], []]);
 });
 
 test('one who falls out after the signature is named, and only their order goes', async (t) => {

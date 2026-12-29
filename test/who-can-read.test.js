@@ -17,7 +17,7 @@ test('the words are the SDK\'s, and each kind that it knows is in the table or i
   assert.deepEqual([...HERE, ...NOT_HERE].sort(), [...READERS_KINDS].sort());
   const table = readersTable().join('\n');
   for (const kind of HERE) for (const said of [whoCanRead(kind).short, whoCanRead(kind).can, ...whoCanRead(kind).others]) assert.ok(table.includes(said), said);
-  assert.match(table, /^A hire from before every hire was sealed: Junction41 can read this hire\.$/m);
+  assert.match(table, /^A hire of a sovagent from before all of them were sealed: Junction41 can read this hire\.$/m);
   assert.doesNotMatch(table, /never sealed|with a dispatcher:/);
 });
 
