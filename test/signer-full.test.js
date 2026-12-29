@@ -182,7 +182,7 @@ test('whether an identity gets the new names of the keys is asked as in light', 
     const sent = [];
     const call = async (method, p) => {
       if (method === 'updateidentity') { sent.push(p[0]); throw gone(); }
-      return { getblockcount: 5, getidentity: { txid: data.prevOutput.txid, vout: 0 }, validateaddress: { ismine: true } }[method];
+      return { getblockcount: 5, getidentity: { txid: data.prevOutput.txid, vout: 0 }, getrawtransaction: { vout: [{ n: 0, scriptPubKey: { hex: data.prevOutput.scriptHex } }] }, validateaddress: { ismine: true } }[method];
     };
     const { key } = door(t, { call }, { address: mine.address }, { newNames: async () => { asked += 1; return isNew; } });
     await assert.rejects(key.buildIdentityUpdate({ identityData: data, utxos: utxosFor(mine).utxos, vdxfAdditions: params.vdxfAdditions }), { code: 'NODE_OFF' });

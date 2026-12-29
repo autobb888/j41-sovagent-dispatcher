@@ -389,6 +389,8 @@ module.exports = {
   buildIdentityUpdateTx,
   signWith,
   planIdentityWrite,
+  identityToWrite,
+  asHex,
   assertIsPrimary,
   coinsForFee,
   verifyIdentityWrite,

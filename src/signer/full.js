@@ -32,12 +32,13 @@ const noPrivate = () => refuse(NOT.private.code, NOT.private.message, { isSigner
 
 /**
  * @param {{id: string, address?: string, publicKey?: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, role?: string, node: () => object|null,
- *   giveKey?: (put: (wif: string) => Promise<any>) => Promise<any>, newNames?: () => Promise<boolean>, guestOf?: () => object|null, limits?: {text: number, money: number}}} o
+ *   giveKey?: (put: (wif: string) => Promise<any>) => Promise<any>, newNames?: () => Promise<boolean>, guestOf?: () => object|null, said?: (what: string|null) => void,
+ *   limits?: {text: number, money: number}}} o
  *   `node`: this dispatcher's (src/node/index.js), asked for at each use. `giveKey` comes from the door: it notes that a node may have the key, and hands it to
- *   `put`. `newNames`, `guestOf`: as lightKey's
+ *   `put`. `newNames`, `guestOf`: as lightKey's. `said`: hears that Junction41 gave another state of this VerusID than the chain has, or null when it is the same
  * @returns {object} the key handle, frozen
  */
-function fullKey({ id, address, publicKey, network, iAddress, identity, role, node, giveKey, newNames = async () => false, guestOf, limits = LIMITS }) {
+function fullKey({ id, address, publicKey, network, iAddress, identity, role, node, giveKey, newNames = async () => false, guestOf, said, limits = LIMITS }) {
   const told = (value, name) => { if (!value) throw away('KEYS_FILE_INCOMPLETE', `The keys.json of ${id} doesn't say its ${name}.`); return value; };
   const mine = () => [told(address, 'address'), iAddress ?? addressOfName(identity, network)].filter(Boolean);
   const permits = createPermits(() => (isBuyer({ role }) ? [iAddress] : [address, iAddress]), guestOf);
@@ -125,7 +126,7 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
     buildPayment: paying((p) => [{ address: p.toAddress, amount: p.amount }], true),
     buildMultiPayment: paying((p) => p.outputs),
     buildIdentityUpdate: (p) => within(limits.money, async (ask) => writeThroughNode({
-      call: ask, address: told(address, 'address'), from: isBuyer({ role }) ? iAddress : address,
+      call: ask, address: told(address, 'address'), from: isBuyer({ role }) ? iAddress : address, said,
       params: { ...p, iAddress: p.iAddress ?? iAddress ?? addressOfName(identity, network), network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form },
     })),
     id, iAddress, identity, role,

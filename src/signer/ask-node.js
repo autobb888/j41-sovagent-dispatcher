@@ -68,9 +68,9 @@ async function readTransaction(ask, hex, wrong) {
   return tx;
 }
 
-/** The transactions whose outputs these inputs spend: {[txid]: transaction}. */
-async function parentsOf(ask, vin) {
-  const parents = {};
+/** The transactions whose outputs these inputs spend: {[txid]: transaction}. `known`: those that the node gave already. */
+async function parentsOf(ask, vin, known = {}) {
+  const parents = { ...known };
   for (const { txid } of vin) parents[txid] ??= await ask('getrawtransaction', [txid, 1]);
   return parents;
 }

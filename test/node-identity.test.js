@@ -49,7 +49,7 @@ test('the plan is what light signs too', () => {
   assert.equal(outsOf(buildIdentityUpdateTx({ ...params, wif: key.wif })).outs[0].script.toString('hex'), planIdentityWrite(params).script.toString('hex'));
 });
 
-test('what is wrong with the write itself never gets to the node', async () => {
+test('a write that is wrong itself is never asked for', async () => {
   const { identityData } = recorded[ONE].params;
   const [key] = Object.keys(recorded[ONE].params.vdxfAdditions);
   const long = { [key]: ['ff'.repeat(5000)] };
@@ -63,9 +63,9 @@ test('what is wrong with the write itself never gets to the node', async () => {
     ['no coins at the address that pays', {}, { from: 'RXDBoEiXfngB76uS7J2W3kTnZKKjazjmpq' }, (e) => isFundingFailure(e)],
     ['no coins at all', { utxos: [] }, {}, /UTXO/i],
   ]) {
-    const { call, written } = again(ONE, more, {}, who);
+    const { call, written } = again(ONE, more, { anyQuestion: true }, who);
     await assert.rejects(written, expected, what);
-    assert.deepEqual(call.asked, [], what);
+    assert.ok(!call.methods().some((m) => ['updateidentity', 'signrawtransaction'].includes(m)), what);
   }
 });
 

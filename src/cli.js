@@ -11217,7 +11217,7 @@ program
     const finalized = identityRows.filter(a => a.finalized).length;
     const node = await require('./node/parts').nodeNow();
     const { line: who, more, mode } = door.state();
-    for (const line of [who, ...more]) console.log(line);
+    for (const line of [who, ...more, ...door.warnings().map((w) => `⚠️  ${w}`)]) console.log(line);
     if (node) for (const line of [...(mode === 'full' ? [] : [node.line]), ...node.notes]) console.log(`Verus node: ${line}`);
     console.log(`Agents: ${formatIdentitySummary(identityRows)}`);
     console.log(`Finalized ready: ${finalized}/${identityRows.length}`);

@@ -31,7 +31,7 @@ function registerSigningCommand(program, parts) {
         if (who === undefined) {
           if (d.door.state().mode === 'full') await d.node.look();
           const { line, more } = d.door.state();
-          for (const l of [line, ...more, ...whoCant(d)]) console.log(l);
+          for (const l of [line, ...more, ...whoCant(d), ...d.door.warnings()]) console.log(l);
           return process.exit(0);
         }
         if (!Object.hasOwn(WAYS, who)) throw refuse('SIGNING_WHO', '`signing` takes full (a Verus node of your own signs) or light (our own code signs). Without either it says who signs now.');

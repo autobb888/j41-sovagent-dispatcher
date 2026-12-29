@@ -1,12 +1,15 @@
 'use strict';
 /**
- * A write on an identity that we plan and the Verus node signs. What it signed is held against the plan before anybody sends it: the identity byte for
- * byte, and that nothing but the fee leaves the address that pays.
+ * A write on an identity that we plan and the Verus node signs. How the identity is now is the node's own word: what Junction41 says of it is held against
+ * that before anything is planned. And what the node signed is held against the plan before anybody sends it: the identity byte for byte, and that nothing
+ * but the fee leaves the address that pays.
  *
  * It doesn't take the wallet's lock: the node picks the coin for the fee, and if a payment has the same one, one of the two is refused at sending.
  */
+const { rpcChainSource } = require('../access-contract-keycheck');
 const refuse = require('../node/refuse');
-const { IDENTITY_EXPIRY_DELTA, assertIsPrimary, coinsForFee, planIdentityWrite, verifyIdentityWrite } = require('../identity-update');
+const { IDENTITY_EXPIRY_DELTA, asHex, assertIsPrimary, coinsForFee, decodeIdentityScriptHex, identityToWrite, planIdentityWrite, verifyIdentityWrite } = require('../identity-update');
+const { labelOf } = require('../key-names');
 const { AWAY, asking, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, readOutput, readTransaction, sumOf } = require('./ask-node');
 
 /** Change that is this small goes to the fee. */
@@ -35,24 +38,79 @@ function assertWrite({ tx, parents, prevOutput, script, from, feeSats, height })
   if (!(fee >= feeSats && fee <= feeSats + TOO_SMALL)) throw wrong(`its fee is ${fee} satoshis, not ${feeSats}`);
 }
 
+/** What a person knows the parts of an identity by. The one that has none of these names differs in its bytes alone. */
+const PARTS = {
+  primaryaddresses: 'its addresses', minimumsignatures: 'how many of them sign', revocationauthority: 'who may revoke it', recoveryauthority: 'who may recover it',
+  privateaddress: 'its private address', flags: 'its flags', timelock: 'its time lock', contentmap: 'what stands on it', contentmultimap: 'what stands on it',
+};
+const isSame = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** No delay but a fault, or worse: nobody tries that again without a person having seen it. */
+const differs = (name, parts) => refuse('NODE_IDENTITY_DIFFERS', `Junction41 gave another state of ${name}@ than the chain has, as your own Verus node reads it there: ${
+  [...new Set(parts)].join(', ') || 'its bytes'}. Nothing was written. That isn't a delay: ask Junction41 what is wrong there before you try again.`);
+
+function partsOf(theirs, ours) {
+  let said;
+  try { said = decodeIdentityScriptHex(theirs).toJson(); } catch { return []; }
+  const is = ours.toJson();
+  return Object.keys(PARTS).filter((part) => !isSame(said[part], is[part])).map((part) => PARTS[part]);
+}
+
+/** Of our keys, the values as Junction41 reads them out: a planner goes by these. Any other key is carried on as its bytes. `asNode`: as our node reads them out. */
+function isReadOutRight(said, is, { asNode, network }) {
+  if (said && isSame(said, asNode)) return true;
+  try {
+    return [...new Set([...Object.keys(said ?? {}), ...Object.keys(is ?? {})])].filter((k) => labelOf(k, network))
+      .every((k) => isSame([said?.[k] ?? []].flat().map(asHex), is?.[k] ?? []));
+  } catch { return false; } // a value that nobody can write
+}
+
+/** The offers of a seller who has moved stand in more than one update: from which block on they count, and each with its bytes. */
+const countingIn = (content) => content && [content.since, (content.values ?? []).filter((v) => v.key === 'listing.offer').map((v) => `${v.item} ${v.value}`).sort()];
+
 /**
- * @param {{call: Function, params: object, address: string, from: string}} o `params`: those of buildIdentityUpdateTx, without a key. `address`: that of the
- *   key that signs. `from`: whose coins pay the fee
+ * Throws unless Junction41's word for this identity is the node's: NODE_IDENTITY_BEHIND where one of the two may only be behind, and NODE_IDENTITY_DIFFERS where
+ * they name the same output of the same transaction, and say that something else stands in it. `who`: the i-address
+ * @returns {Promise<object>} the transaction that wrote it, as the node has it
+ */
+async function holdState({ ask, who, identityData: { prevOutput, identity, content }, network }) {
+  const is = await ask('getidentity', [who]);
+  const tx = is?.txid === prevOutput.txid && is.vout === prevOutput.vout ? await ask('getrawtransaction', [is.txid, 1]) : null;
+  const hex = tx?.vout?.find((o) => o.n === is.vout)?.scriptPubKey?.hex;
+  if (!hex) throw refuse('NODE_IDENTITY_BEHIND', 'Your Verus node and Junction41 don\'t show the same state of this VerusID yet. Nothing was written. Try again in a few minutes.', AWAY);
+  const ours = decodeIdentityScriptHex(hex);
+  const { name, contentmultimap } = ours.toJson();
+  if (hex !== prevOutput.scriptHex) throw differs(name, partsOf(prevOutput.scriptHex, ours));
+  if (!isReadOutRight(identity.contentmultimap, contentmultimap, { asNode: is.identity?.contentmultimap, network })) throw differs(name, [PARTS.contentmultimap]);
+  if (content && content.refused !== 'history_too_long') { // then none of them counts, and only a person's own move goes on
+    const own = await rpcChainSource({ network, rpc: { call: ask } }).getContentNow(who);
+    if (!isSame(countingIn(content), countingIn(own))) throw differs(name, ['its offers']);
+  }
+  return tx;
+}
+
+/**
+ * @param {{call: Function, params: object, address: string, from: string, said?: (what: string|null) => void}} o `params`: those of buildIdentityUpdateTx, without a
+ *   key. `address`: that of the key that signs. `from`: whose coins pay the fee. `said`: hears that Junction41 gave another state than the chain has, or null when
+ *   it is the same
  * @returns {Promise<string>} the signed transaction, hex, as light's buildIdentityUpdate
  */
-async function writeThroughNode({ call, params, address, from }) {
+async function writeThroughNode({ call, params, address, from, said = () => {} }) {
   const { identityData, utxos, network = 'verustest' } = params;
+  const ask = asking(call);
+  const who = identityToWrite(identityData, params.iAddress).getIdentityAddress(); // of another one the node isn't asked
+
+  const height = await ask('getblockcount', []);
+  let before;
+  try { before = await holdState({ ask, who, identityData, network }); } catch (e) {
+    if (e.code === 'NODE_IDENTITY_DIFFERS') said(e.message);
+    throw e;
+  }
+  said(null);
   const plan = planIdentityWrite(params);
   assertIsPrimary(address, { prev: plan.prev, identityData });
   coinsForFee(utxos, from, plan.fee, network); // too few are an error here, with how much is missing
   const { prevOutput } = identityData;
-  const ask = asking(call);
-
-  const height = await ask('getblockcount', []);
-  const is = await ask('getidentity', [plan.prev.getIdentityAddress()]);
-  if (is?.txid !== prevOutput.txid || is.vout !== prevOutput.vout) {
-    throw refuse('NODE_IDENTITY_BEHIND', 'Your Verus node and Junction41 don\'t show the same state of this VerusID yet. Nothing was written. Try again in a few minutes.', AWAY);
-  }
   // Without the key it doesn't say no: it gives out a write that isn't signed and pays no fee.
   for (const a of new Set([address, from])) if ((await ask('validateaddress', [a]))?.ismine !== true) throw noKey();
   const { identityaddress: _own, ...next } = plan.next.toJson();
@@ -61,7 +119,7 @@ async function writeThroughNode({ call, params, address, from }) {
   const tx = await readTransaction(ask, hex, wrong);
   // Without coins it doesn't say no either, and nobody would pay the fee. `isFundingFailure` (inbox-deadletter.js) goes by these words.
   if (tx.vin.length === 1) throw new Error(`Insufficient funds: your Verus node sees no coins at ${from} that can pay the fee of ${inCoins(plan.fee)}. Nothing was written.`);
-  const parents = await parentsOf(ask, tx.vin);
+  const parents = await parentsOf(ask, tx.vin, { [before.txid]: before });
   assertWrite({ tx, parents, prevOutput, script: plan.script.toString('hex'), from, feeSats: plan.fee, height });
   verifyIdentityWrite({ ...params, network, txHex: hex });
   // The answer doesn't say whether it is signed.

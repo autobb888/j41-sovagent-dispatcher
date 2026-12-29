@@ -18,6 +18,7 @@ const { lightKey } = require('./light');
 const { hasLight, hasOlder } = require('./light-package');
 const { readMark, writeMark } = require('./marks');
 const { modeOf, whoSigns } = require('./mode');
+const otherState = require('./other-state');
 
 /** What was handed in, or what the function that was handed in says now. */
 const given = (x) => (typeof x === 'function' ? x() : x);
@@ -128,7 +129,7 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
         writeMark(dir, { isGiven: true });
         return put(key);
       };
-      return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), giveKey, newNames, guestOf }), insist) : null;
+      return wif || encrypted ? guarded(fullKey({ id, address, publicKey: pubkey, network, iAddress, identity, role, node: () => given(node), giveKey, newNames, guestOf, said: (what) => otherState.note(dir, what) }), insist) : null;
     }
     const { wif, address, pubkey, iAddress, identity, role } = readingOf(file, () => readKeysFile(file));
     return wif ? guarded(lightKey({ id, wif, address, publicKey: pubkey, network, iAddress, identity, role, newNames, guestOf, count: () => ids().length }), insist) : null;
@@ -175,6 +176,9 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
 
     /** The ids of all sovagents that have a keys.json. */
     list: ids,
+
+    /** Where Junction41 said something else of a VerusID than the chain has, a line each. Only our own node sees that. */
+    warnings: () => (setNow().mode !== 'full' ? [] : ids().flatMap((id) => { const what = otherState.read(path.join(agentsDir, id)); return what ? [`${id}: ${what}`] : []; })),
 
     /**
      * What is public about one: `id`, every public field of its keys.json as it is there (identity, iAddress, address, pubkey,

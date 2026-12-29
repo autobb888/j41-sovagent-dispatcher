@@ -28,7 +28,8 @@ function replay(calls, { change = () => {}, goneAt = Infinity, anyQuestion = fal
     const n = asked.filter((a) => a.method === method).length;
     const at = asked.push({ method, params }) - 1;
     if (at >= goneAt) throw gone();
-    const said = anyQuestion ? calls.filter((c) => c.method === method)[n] : calls[at];
+    const its = calls.filter((c) => c.method === method);
+    const said = anyQuestion ? its[n] ?? its.at(-1) : calls[at];
     assert.ok(said, `the node was asked for ${method}, and nothing is recorded`);
     if (!anyQuestion) assert.deepEqual({ method, params: JSON.parse(JSON.stringify(params)) }, { method: said.method, params: said.params });
     if (said.no) throw Object.assign(new Error(said.no.message), said.no);

@@ -190,6 +190,8 @@ const TRANSIENT_PATTERNS = [
 function classifyInboxFailure(err) {
   // Whoever signs was away (src/signer/): nothing was signed, and that says nothing about the item.
   if (err?.isSignerAway === true) return 'transient';
+  // Junction41 gave another state of the VerusID than the chain has (src/signer/node-identity.js): no item is at fault. Each try is said in the log.
+  if (err?.code === 'NODE_IDENTITY_DIFFERS') return 'transient';
 
   // Funding is checked FIRST, ahead of the TX_REJECTED branch, so that this
   // function and isFundingFailure() can never disagree. They did: an error whose
