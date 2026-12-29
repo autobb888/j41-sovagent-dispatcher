@@ -238,7 +238,6 @@ test('a private payment isn\'t possible, and says how it is', async () => {
   const said = await key.signShieldedInputs({ hex: '00', prevouts: [] });
   assert.deepEqual([said.ok, said.code], [false, 'NODE_NO_PRIVATE']);
   assert.match(said.message, words);
-  for (const name of ['requestAccess', 'mintAccess']) await assert.rejects(key[name]({}), { code: 'SIGNER_NOT_YET', isSignerAway: true });
 });
 
 /** A door with one sovagent whose key the node lacks. */

@@ -7,6 +7,7 @@
  * encrypted pool stays locked. Whatever it can't do is an error with `isSignerAway`: nothing was signed, nothing left, and nothing is wrong with what
  * was to be signed. There is no way from here back to our own code.
  */
+const { sealAccessEnvelope, signAccessRequest } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { verifySigndataOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { isBuyer } = require('../buying/role');
@@ -115,8 +116,6 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
     } catch (e) { giveBack(); throw e; }
   };
 
-  const notYet = async () => { throw away('SIGNER_NOT_YET', 'This version can\'t open access to a model or a computer with your Verus node yet.'); };
-
   const handle = {
     network,
     get address() { return told(address, 'address'); },
@@ -135,7 +134,9 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
     permit: (p) => permits.note(p),
     usePermit: () => { throw noPrivate(); },
     signShieldedInputs: async () => { const { code, message } = noPrivate(); return { ok: false, code, message }; },
-    requestAccess: notYet, mintAccess: notYet,
+    /** As in light.js. What it is locked with is made for this one answer, so the node only signs. */
+    requestAccess: async ({ sellerVerusId, ephPub }) => signAccessRequest(handle, sellerVerusId, ephPub),
+    mintAccess: async ({ request, payload }) => sealAccessEnvelope(handle, request, payload),
   };
   Object.defineProperty(handle, 'toJSON', { value: () => ({ id, identity, iAddress, network }) });
   return Object.freeze(handle);

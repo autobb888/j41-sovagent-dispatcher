@@ -50,11 +50,12 @@ function madeUpNode({ line = 'The node is ready: block 100, 8 peers.' } = {}) {
 }
 /** Not possible with a node, whether there is one or not. */
 const PRIVATE = ['signShieldedInputs', 'usePermit'];
-const ACCESS = ['requestAccess', 'mintAccess'];
 /** What each is asked for: a payment to its own address needs no permit. */
 const OWN = { toAddress: g.GOLDEN_ADDRESS, amount: 1, outputs: [{ address: g.GOLDEN_ADDRESS, amount: 1 }], utxos: [], expiryHeight: 5 };
+/** A request for access, to ask one and to answer it. */
+const ACCESS = { sellerVerusId: PUBLIC.iAddress, ephPub: Buffer.from(g.readGoldens().access.request.ephemeralPubKey, 'hex'), request: g.readGoldens().access.request, payload: g.readGoldens().access.payload };
 /** What a function of a handle ends with: its answer or its error. */
-const tried = async (key, name) => { try { return await key[name](name.startsWith('build') ? OWN : 'a text'); } catch (e) { return e; } };
+const tried = async (key, name) => { try { return await key[name](name.startsWith('build') ? OWN : name.endsWith('Access') ? ACCESS : 'a text'); } catch (e) { return e; } };
 const isSigned = async (key) => assert.equal(await tried(key, 'signMessage'), await golden.signMessage('a text'));
 
 test('all twelve: the setting and the mark. Where they don\'t agree nobody signs, and the error names the command that puts it right', async (t) => {
@@ -94,7 +95,7 @@ test('full and no node: every function says so, and nothing is signed light', as
     for (const name of SIGNS) {
       const e = await tried(key, name);
       if (PRIVATE.includes(name)) assert.equal(e.code, 'NODE_NO_PRIVATE');
-      else assert.deepEqual([e.code, e.isSignerAway], [ACCESS.includes(name) ? 'SIGNER_NOT_YET' : 'SIGNER_NO_NODE', true], `${name}: ${e}`);
+      else assert.deepEqual([e.code, e.isSignerAway], ['SIGNER_NO_NODE', true], `${name}: ${e}`);
     }
     assert.match(w.door.state().line, /^Signing: your own Verus node\. This program doesn't know it\.$/);
   }
@@ -110,8 +111,8 @@ test('a full handle has the names of a light one, and no key in it', async (t) =
   assert.equal(JSON.stringify(full), JSON.stringify(light));
   for (const text of [JSON.stringify({ full }), inspect(full, { depth: 9, showHidden: true, getters: true }), inspect(w.door.load('writer'), { showHidden: true, getters: false })]) assert.ok(!text.includes(g.goldenWif()));
   const without = fullKey({ id: 'writer', address: g.GOLDEN_ADDRESS, network: 'verustest', node: () => null });
-  const said = [without.signMessage('t'), without.buildPayment(OWN), without.mintAccess()].map((p) => p.catch((e) => e.code));
-  assert.deepEqual(await Promise.all(said), ['SIGNER_NO_NODE', 'SIGNER_NO_NODE', 'SIGNER_NOT_YET'], 'an answer of a promise, never a throw');
+  const said = [without.signMessage('t'), without.buildPayment(OWN), without.mintAccess(ACCESS)].map((p) => p.catch((e) => e.code));
+  assert.deepEqual(await Promise.all(said), ['SIGNER_NO_NODE', 'SIGNER_NO_NODE', 'SIGNER_NO_NODE'], 'an answer of a promise, never a throw');
 });
 
 test('in full an encrypted pool stays locked: who it is stands in the open', (t) => {

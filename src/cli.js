@@ -9217,7 +9217,10 @@ program
               rateLimits: cfg.rateLimits,
             };
 
-            const envelope = await sellerAgent.key.mintAccess({ request: accessRequest, payload });
+            const envelope = await sellerAgent.key.mintAccess({ request: accessRequest, payload }).catch((e) => {
+              require('./api-key-manager').revokeApiKey(sellerAgent.id, keyRecord.key); // nobody ever gets this one
+              throw e;
+            });
             logMarked(state, mintBuyerId, (warning) => `[Discovery] Minted key for ${withMark(untrusted(accessRequest.buyerVerusId, 60), warning)} → ${sellerAgent.id}`);
             return envelope;
           },

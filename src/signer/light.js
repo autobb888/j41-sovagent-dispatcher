@@ -73,9 +73,9 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
       return its.signInputs({ hex, prevouts });
     },
     /** A buyer's request for API access, signed. `ephPub` belongs to a key that is made for this one request. */
-    async requestAccess({ sellerVerusId, ephPub }) { own(); return envelope.buildAccessRequest(wif, sellerVerusId, ephPub, network); },
+    async requestAccess({ sellerVerusId, ephPub }) { own(); return envelope.signAccessRequest(handle, sellerVerusId, ephPub); },
     /** A seller's answer to one: `payload`, locked for that buyer and signed. */
-    async mintAccess({ request, payload }) { own(); return envelope.mintAccessEnvelope(request, wif, payload, network); },
+    async mintAccess({ request, payload }) { own(); return envelope.sealAccessEnvelope(handle, request, payload); },
   };
   // What JSON shows of it. Reading `address` would decode the key.
   Object.defineProperty(handle, 'toJSON', { value: () => ({ id, identity, iAddress, network }) });
