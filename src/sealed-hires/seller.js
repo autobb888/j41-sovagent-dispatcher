@@ -458,12 +458,14 @@ function createSeller({
     const isDue = isForced || isDecided || mark !== s.mark || isAtEnd(s) || (s.until > 0 && s.until <= now()) || (s.askAt > 0 && s.askAt <= now()) || (s.payAt > 0 && s.payAt <= now()) || s.stage === 'queued' || (s.stage === 'failed' && goesOnAfterFailing(s.jobId));
     if (!isDue || (s.until > now() && !isForced && !isDecided && mark === s.mark)) return;
     const { laters } = s;
+    let handled = s.job; // a list may bring a newer one while this runs, and nobody has looked at that yet
     s.payAt = 0;
     try {
       s.viewAt = now();
       const job = await sealed.junction41().job(s.jobId);
       if (!job?.sealed || job.jobHash !== s.ref || job.sellerVerusId !== me.iAddress) throw new HireError('HIRE_ORDER_VIEW', { field: 'job' });
       s.job = job;
+      handled = job;
       try { s.line = parseHireLine(job.hire.text); } catch { /* what is wrong with it is said below */ }
       const hire = sealed.open(s.ref);
       s.guard = hire?.guard ?? null;
@@ -471,10 +473,10 @@ function createSeller({
       if (hire) await goOn(s, hire, job, { isAsked });
       else if (job.status === 'requested') await takeOrder(s, job).catch((e) => decline(s, e));
       else if (!OVER.has(job.status) || job.sealed.accepted) await findKeys(s, job);
-      s.mark = markOf(s.job);
+      s.mark = markOf(handled);
       if (s.laters === laters && s.stage !== 'declined') clear(s); // a worker that ended meanwhile has its own time to be started again
     } catch (e) {
-      s.mark = markOf(s.job);
+      s.mark = markOf(handled);
       later(s, e);
     }
   }
