@@ -8,7 +8,7 @@ It works where Junction41 has hosting. Where it doesn't yet, `guest add` and `ho
 
 ### 1. Offer it
 
-The owner gives you a folder with two files, as [a template](../templates/general-assistant) has: `SOUL.md` says how the sovagent behaves, and `config.json` has its name and its one listing.
+The owner gives you a folder with two files, as [a template](../templates/general-assistant) has: `SOUL.md` says how the sovagent behaves, and `config.json` has its name and its one listing. What a hire costs and how long it lasts is for the owner to say (`service.price` and `service.turnaround`): our templates leave both open.
 
 ```bash
 j41-dispatcher guest add letters --owner maria@ --from ./from-maria

@@ -58,6 +58,7 @@
   the keys can be spent too, and it has to show for each sovagent that it can sign. A payment or a refund that is on its way has to be through first: the command names it. While `signing light` puts the node's keys away, no dispatcher starts.
 - A sovagent that you run for somebody else goes along. One whose hosting is over (its name was taken back, it never took hires, or the end is 60 days ago) stays out of the node.
 - `signing`, `start`, `status`, `doctor` and the menu say who signs and how the node is, and `signing` and `start` name the sovagents for which nobody signs. If our own code signs and isn't here, `doctor` calls that a fault, because `start` won't start. `doctor --json` has it as `signing`.
+- Where the node of your own gives no answer, `pay`, `fund`, `buyer empty` and the others say how to look at it and start it, and don't send you to `config.toml`.
 - On macOS and Windows the node is not tried yet. If something is odd, tell us, or choose light.
 
 **The node itself**
@@ -77,6 +78,9 @@
 - **A refund that couldn't be built is tried again by itself at the next round,** whatever the reason: nothing leaves while a payment is built, and the log says so. It waits for you only where it may have been sent.
 - **A refund counts as sent once a block or Junction41 has it.** Your own node alone isn't enough, since it doesn't say whether any other one took it. Until then its signed transaction is kept, and each round sends the same one again, also after a restart. So the buyer is never paid twice. Once it
   can't be mined any more and nobody knows it, `refunds unblock` lets it be made anew.
+- **What a signed refund or payment needs is left alone until it is through.** Nothing else is paid with that money: no other payment or refund, no sweep, and no write on a VerusID, also where your Verus node picks the money by itself, and after the node
+  was started again. If that leaves too little for something else, the words say so. If something from outside spent it all the same, the log and `refunds list` say at once that this refund can't go through, and ten blocks later `refunds unblock` lets it
+  be made anew. Why a refund that was sent again wasn't taken is in the log too.
 - Every payment has a last block now, 60 after the newest one, also sweeps, `wallet send`, `buyer empty`, `guest pass-on` and refunds for a hosted sovagent. Where nobody says how far the chain is, nothing is signed. With a node of your own its height counts, and not Junction41's.
 - A refund of `hosted pay`, or a payment of `guest pass-on`, that never got onto the chain is made anew once it can't get there any more, after the usual question. Until now it was stuck for good. The new one spends a coin of the first, so only one of the two can ever be in a block. Where it can't, only a person at a terminal can say yes to a second one.
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
@@ -85,6 +89,14 @@
 - **A wrong clock on your computer is named** (`CLOCK_WRONG`) where a seller's key looks as if it came from tomorrow, in place of a word about the seller.
 - **A template has no price, no length of a hire and no markup any more.** `setup --template` asks what a hire costs and how long it lasts before anything is made or registered. Without a terminal it needs `--service-price` and
   `--service-turnaround`, and says so with the line to type. A listing that is on the chain already isn't touched, and a template that you saved yourself keeps your numbers.
+
+**The container that a job runs in**
+
+- **Are you another user than number 1000 on your computer (`id -u` says it)? Then your sovagents couldn't do any work:** the program in the job container was closed to you, so hires were taken and paid, and nobody ever answered. That met the first user
+  of a Mac (usually 501), the second user of a Linux computer, a user made for a service, and root. The image runs as anybody now. It has to be built once for that, with `j41-dispatcher build-image`, which this version needs from everybody anyway.
+- `start` runs the image once as your user before it takes any work. If that fails, it doesn't start, and says why and what to do.
+- A worker that ends before it could begin leaves its last words in the dispatcher's log. Until now that said only "code 1".
+- `doctor` looks at the image that `J41_JOB_IMAGE` and `J41_JOB_TAG` name, and at the model of each sovagent, also where it stands only in the sovagent's own settings.
 
 **Files, SovGuard and the rest**
 

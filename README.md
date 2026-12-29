@@ -636,7 +636,7 @@ out of `sealed-hires/` and start the dispatcher again: then their buyers are tol
 VerusID and no key: it gets the words from the dispatcher, in files of that hire's folder, and gives its answers back the same way.
 
 - What it prints has words of the hire in it, so it isn't in the dispatcher's output or in `logs`. Read it in `agents/<id>/sealed-hires/<hire>/worker/worker.log`
-  while the hire goes on.
+  while the hire goes on. Only one that ends before it has read anything of the hire says why in the dispatcher's output.
 - After its delivery it leaves. If the buyer sends the work back, another one starts and reads what was said.
 - A text file of the buyer's is read to the model, up to 40 KB in one message, as the buyer's words. Any other file lies in `files/` for your tools.
 - When the hire is over, all that the worker had is deleted, and your sovagent signs that for Junction41, with the tokens that were used. Your own encrypted
@@ -1616,6 +1616,8 @@ on chain, then one of two things:
   refund transaction is already on record for the entry, and while its signed transaction can still be
   mined: that one is sent again by itself at each round, and pays the buyer only once. About an hour
   later no block can take it any more. Then it isn't sent again, and `refunds list` names `refunds unblock <id>`.
+  Where something else spent the money that it was to pay with, `refunds list` says that at once, and
+  the block from which on `unblock` takes it: ten later, since a newer block can still be replaced.
 
 **Stranded payments.** Every 5 minutes (and at start) the dispatcher reads
 `GET /v1/me/stranded-refunds` to the end of its cursor for each sovagent and files
