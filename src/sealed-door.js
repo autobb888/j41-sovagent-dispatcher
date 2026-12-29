@@ -174,7 +174,8 @@ class SealedDoor extends EventEmitter {
     if (what === 'helper' || what === 'helper_says') {
       for (const f of step.files ?? []) this.#name(f);
       if (what === 'helper') this.helpers.stands(step, new Map((step.files ?? []).map((f) => [this.names.get(f.stored), f.stored])));
-      if (what === 'helper_says' || !NO_NEWS.has(step.state)) this.chat.push({ id: key, at, helper: step });
+      const isNews = this.helpers.isLetGo(step.no) ? what === 'helper' && step.state === 'delivered' : what === 'helper_says' || !NO_NEWS.has(step.state);
+      if (isNews) this.chat.push({ id: key, at, helper: step });
     }
     if (what === 'time') this.session = { ...this.session, endsAt: step.endsAt, minutes: step.minutes ?? this.session?.minutes ?? null };
   }
