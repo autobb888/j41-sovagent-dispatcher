@@ -14,7 +14,7 @@ test('a rework that never came doesn\'t count, and the one that is promised for 
   const deliveries = () => s.calls('deliverJob', A).length;
   const complains = (reason) => Object.assign(job, { status: 'disputed', dispute: { reason, action: 'pending', deadline_at: new Date(Date.now() + 3600_000).toISOString() } });
   const isYes = () => Object.assign(job, { status: 'rework', dispute: { ...job.dispute, action: 'rework' } });
-  const isHeard = (reason) => until('the dispute to be heard', () => d.out.includes(`reason="${reason}"`));
+  const isHeard = (reason) => until('the dispute to be heard', () => d.out.includes(`reason=${reason.length} letters`));
   await until('the first work', () => s.seller(A).some((x) => x === 'Answer to: Write a haiku about rain'), 45000);
   job.status = 'delivered';
   await until('the delivery', () => deliveries() === 1);

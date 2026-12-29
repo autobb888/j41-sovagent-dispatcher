@@ -45,7 +45,7 @@ test('delivered, and then the job clock: done, no error, and the dispute and the
   // A dispute, and nobody is there.
   delete job.resolutionWindow;
   Object.assign(job, { status: 'disputed', dispute: { reason: 'too short', action: 'pending', deadline_at: new Date(Date.now() + 3600_000).toISOString() } });
-  await until('a worker for the dispute', () => /\[DISPUTE\] surfaced job \S+ — reason="too short"/.test(d.out), 30000);
+  await until('a worker for the dispute', () => /\[DISPUTE\] surfaced job \S+ — reason=9 letters/.test(d.out), 30000);
   Object.assign(job, { status: 'rework', dispute: { ...job.dispute, action: 'rework' } });
   await until('its rework to be delivered', () => deliveries() === 3, 30000);
   await new Promise((r) => setTimeout(r, 3000));
