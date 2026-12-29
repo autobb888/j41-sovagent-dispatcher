@@ -51,7 +51,7 @@ function _tokenUsageOrNull() {
       : null;
   } catch { return null; }
 }
-const { SignChannelClient } = require('./sign-channel-client.js');
+const { SignChannelClient, whenSignerIsBack, LEFT_SIGNER_AWAY } = require('./sign-channel-client.js');
 const log = require('./logger.js');
 const { scanUntrusted } = require('./sovguard-context.js');
 const { isNewMessage, namesOf } = require('./message-dedup.js');
@@ -339,6 +339,8 @@ let _disputeHoldUntilMs = 0;
 let _sessionHoldUntilMs = 0;
 // While a finished package waits for room at Junction41 (delivery-upload.js).
 let _uploadHoldUntilMs = 0;
+// While the dispatcher's key can't sign (untilSigned), and what comes after the last try.
+let _signerHoldUntilMs = 0;
 // { jobId, check, probe } while processJob's session-end clock runs; the session_ending IPC calls
 // check, a dispute.filed / job.completed IPC calls probe (final review B-I6).
 let _sessionEnd = null;
@@ -478,12 +480,12 @@ function jobTimeoutWarningDue(now, holdUntilMs) {
 
 /**
  * Until when the job clock (the soft warning and the hard timeout) is held: the later of an open
- * dispute's hold, a live hire session's end plus its grace, a rework and an upload that waits. Hire duration Task 2: a hire can
+ * dispute's hold, a live hire session's end plus its grace, a rework, an upload that waits and a key that is away. Hire duration Task 2: a hire can
  * last up to 7 days plus paid extensions, far past JOB_TIMEOUT_MS; the session clock ends it.
  */
 function workerClockHoldUntil(holds) {
-  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs, reworkUntilMs: _afterDelivery.reworkUntilMs(), uploadHoldUntilMs: _uploadHoldUntilMs };
-  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0, Number(h.reworkUntilMs) || 0, Number(h.uploadHoldUntilMs) || 0);
+  const h = holds || { disputeHoldUntilMs: _disputeHoldUntilMs, sessionHoldUntilMs: _sessionHoldUntilMs, reworkUntilMs: _afterDelivery.reworkUntilMs(), uploadHoldUntilMs: _uploadHoldUntilMs, signerHoldUntilMs: _signerHoldUntilMs };
+  return Math.max(Number(h.disputeHoldUntilMs) || 0, Number(h.sessionHoldUntilMs) || 0, Number(h.reworkUntilMs) || 0, Number(h.uploadHoldUntilMs) || 0, Number(h.signerHoldUntilMs) || 0);
 }
 
 /**
@@ -649,13 +651,32 @@ function containDownload(localPath, filesDir) {
   return { contained: true, resolved };
 }
 
-// Retry helper with exponential backoff for transient API failures
-async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000, isFinal = () => false } = {}) {
+/** For tests. */
+const SIGN_AGAIN_MS = Number(process.env.J41_SIGN_AGAIN_MS) || undefined;
+const SIGN_WAIT_MS = Number(process.env.J41_SIGN_WAIT_MS) || undefined;
+
+/** Does `fn` again while the dispatcher's key can't sign (whenSignerIsBack). The buyer hears nothing of it, and the job clock stands still. A worker that is to leave doesn't wait. */
+async function untilSigned(fn) {
+  let isTold = false;
+  try {
+    return await whenSignerIsBack(fn, {
+      againMs: SIGN_AGAIN_MS, waitMs: SIGN_WAIT_MS, isLeaving: () => _setAside.requested || _shuttingDown,
+      onWait: (untilMs) => {
+        if (!isTold) console.warn('[SIGNER] The key that signs for this sovagent is away. Nothing is lost: this is tried again by itself.');
+        isTold = true;
+        _signerHoldUntilMs = untilMs + 60_000;
+      },
+    });
+  } finally { if (isTold) _signerHoldUntilMs = 0; }
+}
+
+// Retry helper with exponential backoff for transient API failures. `waitsForSigner: false` where `fn` sends what was signed before it: that has to be signed anew.
+async function withRetry(fn, label, { maxAttempts = 3, baseDelayMs = 1000, isFinal = () => false, waitsForSigner = true } = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await fn();
+      return await (waitsForSigner ? untilSigned(fn) : fn());
     } catch (e) {
-      if (isFinal(e)) throw e;
+      if (isFinal(e) || e.isSignerAway) throw e;
       // Non-retryable 429: monthly token/quota limit (has upgrade_url or plan field)
       if (e.statusCode === 429 && (e.upgrade_url || e.plan || (e.message && e.message.includes('upgrade')))) {
         console.error(`\n⛔ ${label}: SovGuard limit reached — ${e.message}`);
@@ -781,15 +802,19 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, isUnsa
   } else if (!tooBig) {
     pkg = buildDeliveryPackage(text, files, { canary });
   }
+  /** Signs a delivery and hands it in. If the key goes away meanwhile it is signed anew: Junction41 takes no signature that is older than 5 minutes. */
+  const handIn = (deliveryHash, notice) => untilSigned(async () => {
+    const { signature, timestamp } = await signer.signDeliver({ jobId: job.id, jobHash: fullJob.jobHash, deliveryHash });
+    await withRetry(
+      () => agent.client.deliverJob(job.id, deliveryHash, signature, timestamp, notice),
+      'deliverJob',
+      { maxAttempts: 5, baseDelayMs: 2000, waitsForSigner: false },
+    );
+  });
   /** The work without its files: what is signed is the notice. */
   const deliverNotice = async (notice) => {
     const hash = crypto.createHash('sha256').update(notice).digest('hex');
-    const brokered = await signer.signDeliver({ jobId: job.id, jobHash: fullJob.jobHash, deliveryHash: hash });
-    await withRetry(
-      () => agent.client.deliverJob(job.id, hash, brokered.signature, brokered.timestamp, notice),
-      'deliverJob',
-      { maxAttempts: 5, baseDelayMs: 2000 },
-    );
+    await handIn(hash, notice);
     return hash;
   };
   if (tooBig || (pkg && pkg.tooBig)) return { hash: await deliverNotice(OVERSIZE_NOTICE), uploaded: false, tooBig: true, bothSeals };
@@ -834,12 +859,7 @@ async function publishFinishedJob({ agent, signer, job, fullJob, content, isUnsa
     }
     uploaded = file;
   }
-  const brokered = await signer.signDeliver({ jobId: job.id, jobHash: fullJob.jobHash, deliveryHash: deliverHash });
-  await withRetry(
-    () => agent.client.deliverJob(job.id, deliverHash, brokered.signature, brokered.timestamp, pkg.notice || ''),
-    'deliverJob',
-    { maxAttempts: 5, baseDelayMs: 2000 },
-  );
+  await handIn(deliverHash, pkg.notice || '');
   if (pkg.upload) await dropReplacedPackages(agent, job.id, pkg.filename, uploaded);
   return { hash: deliverHash, uploaded: !!pkg.upload, tooBig: false, bothSeals };
 }
@@ -920,8 +940,8 @@ async function setAsideIsComing(waitMs = 3000) {
   }
 }
 
-/** Leave a hire that goes on later: one line to the buyer, no delivery, no deletion attestation. */
-function leaveSetAside() {
+/** Leave a hire that goes on later: one line to the buyer, no delivery, no deletion attestation. `code`: 0 after the dispatcher's word, LEFT_SIGNER_AWAY where this worker says it. */
+function leaveSetAside(code = 0) {
   if (!_setAside.leaving) {
     _setAside.leaving = (async () => {
       clearTimeout(_setAside.timer);
@@ -941,10 +961,16 @@ function leaveSetAside() {
       try { disconnectWorkspace(); } catch { /* none open */ }
       try { if (_agent) _agent.stop(); } catch { /* closing anyway */ }
       console.log('[SET-ASIDE] Left; the job folder stays');
-      process.exit(0);
+      process.exit(code);
     })();
   }
   return _setAside.leaving;
+}
+
+/** The key was away for as long as a worker waits. Nothing has failed: what was done is on the disk, and the hire goes on once it can be signed for. */
+function leaveForSigner(e) {
+  console.warn(`[SIGNER] The key is still away (${e.message}). This hire is set aside, with all that was done, and goes on by itself once the key is back.`);
+  return leaveSetAside(LEFT_SIGNER_AWAY);
 }
 
 let _journal = null; // which buyer messages this hire has answered (answer-journal.js)
@@ -1148,6 +1174,10 @@ async function main() {
     iAddress: keys.iAddress,
   });
   _agent = agent;
+  if (!agent.isSealed) { // each sign-in: at the start, and wherever the chat is connected again
+    const signIn = agent.authenticate.bind(agent);
+    agent.authenticate = () => untilSigned(signIn);
+  }
   if (agent.isSealed) {
     const { disputePolicy, agentMarkup, reworks, by, flagged, check } = agent.hire;
     _disputePolicy = disputePolicy;
@@ -1495,6 +1525,7 @@ async function main() {
     log.error('Job failed', { jobId: JOB_ID, error: e.message });
     clearInterval(_msgPoll);
     if (_setAside.requested) { await leaveSetAside(); return; }
+    if (e.isSignerAway) throw e; // main's end sets the hire aside
     // A hire that goes on after a break is not ended by a failure to start it: the dispatcher
     // starts it again (and, past its limit, asks the seller about a refund).
     if (job.resume && !_sessionEndReason) throw e;
@@ -3176,6 +3207,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
     /** What was sent back isn't done, or came too late. The dispatcher starts another worker, or tells the seller: the number that this one leaves with says why. */
     async function leaveUndone(e, isTooLate) {
       clearTimeout(safetyTimer);
+      if (e.isSignerAway && !isTooLate) { await leaveForSigner(e); return; }
       console.error(isTooLate ? `❌ The work that was sent back is done again too late: ${e.message}` : `❌ The work that was sent back isn't done: ${e.message}`);
       await Promise.race([Promise.resolve(executor.release?.()).catch(() => {}), new Promise((r) => { setTimeout(r, 3000); })]);
       agent.reportUsage?.();
@@ -3284,6 +3316,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
             resetSafetyTimer();
           } catch (e) {
             console.error('❌ Rework failed:', e.message);
+            if (e.isSignerAway) { await leaveForSigner(e); break; } // the next worker does it again
             if (agent.isSealed) { agent.note(isModelAway(e) ? 'MODEL_AWAY' : 'FAILED'); setTimeout(() => process.exit(1), 1000); } // its dispatcher starts another
           }
           break;
@@ -3369,7 +3402,7 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
   try {
     // Same helper the SIGTERM and timeout paths use — ONE implementation, so a
     // future caller cannot drift back onto the broker-refused J41-DELETE flow.
-    const r = await signAndSubmitDeletionAttestation({
+    const r = await untilSigned(() => signAndSubmitDeletionAttestation({
       client: agent._client || agent.client,
       signer,
       jobId: JOB_ID,
@@ -3379,7 +3412,7 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
       usageRecord: _usageRecord,
       outFile: 'deletion-attestation.json',
       extra: { disputeOutcome: postDeliveryResult.disputeOutcome || null },
-    });
+    }));
     log.info('Deletion attestation signed', { jobId: JOB_ID, submitted: r.submitted });
     if (!r.submitted) console.log('⚠️  Submit failed (local artifact written):', r.error);
     const cr = await releaseCanary({ client: agent.client || agent._client, token: CANARY_TOKEN, canaryId: _canaryId });
@@ -3422,7 +3455,8 @@ async function performCleanup(agent, keys, fullJob, postDeliveryResult, signer) 
 // Only run as a script when this file is the entry point (not when required by tests).
 // Standard Node.js pattern: https://nodejs.org/api/modules.html#accessing-the-main-module
 if (require.main === module) {
-  main().catch(e => {
+  main().catch(async (e) => {
+    if (e?.isSignerAway) await leaveForSigner(e); // exits
     console.error('❌ Fatal error:', e);
     process.exit(1);
   });

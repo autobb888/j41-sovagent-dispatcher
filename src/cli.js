@@ -99,6 +99,7 @@ const warnings = require('./warnings');
 const guestsRunning = require('./hosting/running');
 const { isBuyer, sellersOf } = require('./buying/role');
 const { SET_ASIDE_MARK } = require('./answer-journal.js');
+const { LEFT_SIGNER_AWAY } = require('./sign-channel-client.js');
 const {
   isDeadLettered,
   recordInboxFailure,
@@ -12757,6 +12758,31 @@ async function releaseSetAsideWorker(state, jobId, active, { killed = false } = 
   if (active._logStream) { try { active._logStream.end(); } catch { /* already closed */ } }
 }
 
+/**
+ * Did this worker end because the key of its sovagent can't sign (our Verus node is away)? Then nothing has failed: the hire waits with its folder, as after
+ * a stop, and goes on once the key signs. The worker says it with its code. An older image doesn't, and one that was killed can't: but this process was
+ * asked for the signature, and knows that it had none. `isRunning`: it is still there, and its time is over.
+ */
+async function setAsideForSigner(state, jobId, active, code, { isRunning = false } = {}) {
+  const since = active._signerHost?.awaySince ?? null;
+  if (code === 0 || (since === null && code !== LEFT_SIGNER_AWAY)) return false;
+  const isWritten = setAside.parkOne(state, jobId, active, { persist: persistReactivationQueueNow, since, clearJobTimeout });
+  if (!isWritten) persistReactivationQueue(state.reactivationQueue); // once more in a moment
+  console.warn(`⏸️  ${jobId.substring(0, 8)}: its worker needs a signature, and your Verus node can't give one now. The hire is set aside with all that was done, and goes on by itself.`);
+  if (isRunning) await killSetAsideWorker(jobId, active);
+  await releaseSetAsideWorker(state, jobId, active, { killed: code !== LEFT_SIGNER_AWAY });
+  if (state.active.get(jobId) === active) state.active.delete(jobId);
+  require('./access-contract-admission').releaseJob(jobId);
+  returnAgentToPool(state, active.agentInfo);
+  if (isWritten) persistActiveJobs(state.active);
+  return true;
+}
+
+/** Does the key of this sovagent sign now? Asked with a text that is worth nothing. */
+async function signsNow(agentInfo) {
+  try { await agentInfo.key.signMessage(`Can this sovagent sign? ${new Date().toISOString()}`); return true; } catch (e) { return !e.isSignerAway; }
+}
+
 // A worker of before the stop that is still there: the stop was a kill, or it was an old image.
 // false when it may still be running.
 async function stopOldSetAsideWorker(jobId) {
@@ -12801,6 +12827,7 @@ function continueSetAsideHires(state) {
   return setAside.resumeSetAside(state, {
     getJob: async (agentInfo, jobId) => (await getAgentSession(state, agentInfo)).client.getJob(jobId),
     stopOldWorker: stopOldSetAsideWorker,
+    canSign: signsNow,
     // Over on Junction41, or another path's: what a finished job's stop cleans up.
     letGo: async (jobId, agentInfo, job, { sentBack }) => {
       if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.stopped, { isClosed: true });
@@ -21154,6 +21181,7 @@ async function startJobContainer(state, job, agentInfo) {
         live._timeoutTimer = setTimeout(_onJobTimeout, sessionKillDelayMs(sessionHoldMs));
         return;
       }
+      if (await setAsideForSigner(state, job.id, live, null, { isRunning: true })) return;
       live._killed = true;
       console.log(`⏰ Job ${job.id} timeout, killing container`);
       await stopJobContainer(state, job.id);
@@ -22162,6 +22190,7 @@ async function _cleanupCompletedJobs(state) {
           const exitCode = info.State.ExitCode;
           if (active) active._exitCode = info.State.ExitCode;
           console.log(`🗑️  Container for job ${jobId} stopped (exit ${exitCode})`);
+          if (await setAsideForSigner(state, jobId, active, exitCode)) continue;
 
           if (exitCode !== 0 && !leftSentBack(state, jobId, active, exitCode)) {
             const retries = state.retries.get(jobId) || 0;
@@ -22239,6 +22268,7 @@ async function _cleanupCompletedJobs(state) {
           continue;
         }
         const _code = active?._exitCode;
+        if (await setAsideForSigner(state, jobId, active, _code)) continue;
         const _crashed = typeof _code === 'number' && _code !== 0;
         if (_crashed) {
           const crashedAgentId = active.agentInfoId || active.agentInfo?.id || null;

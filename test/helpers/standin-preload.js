@@ -46,8 +46,9 @@ responses.getMyIdentity = (args, { agentRec }) => {
 const stub = createSdkStub({ agents, responses });
 
 class J41Agent extends stub.modules.J41Agent {
-  constructor(cfg) { super(cfg); this._on = []; }
-  async authenticate() { await rpc(this.iAddress, 'authenticate', []); return { ok: true }; }
+  constructor(cfg) { super(cfg); this._on = []; this._signer = cfg.signer; }
+  /** A worker without a key of its own has its sign-in signed by its dispatcher. */
+  async authenticate() { await this._signer?.signMessage('c5'.repeat(32)); await rpc(this.iAddress, 'authenticate', []); return { ok: true }; }
   on(event, fn) { if (event === 'chat:message') this._on.push((jobId, m) => fn({ ...m, jobId })); return this; }
   onChatMessage(fn) { this._on.push(fn); }
   setHandler(h) { this.handler = h; }

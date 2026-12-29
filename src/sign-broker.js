@@ -126,9 +126,12 @@ function buildBrokeredMessage(job, request, now = Math.floor(Date.now() / 1000))
   }
 }
 
+/** What a worker hears while the key can't sign (our Verus node is off, or behind). It says nothing about the text, so the worker asks again. */
+const AWAY = { ok: false, code: 'SIGNER_AWAY', retryable: true, reason: 'The signer is away. Nothing was signed. Ask again in a moment.' };
+
 /**
  * Asks the key (src/signer) for a signature of a text that the policy let through. Only a signature counts as one: a key that
- * fails, or gives something else, is an answer to the container and never a throw.
+ * fails, or gives something else, is an answer to the container and never a throw. `why`: for the log here, never for the container.
  */
 async function signed(key, message) {
   try {
@@ -136,6 +139,7 @@ async function signed(key, message) {
     assertSignature(signature, 'signing broker');
     return { ok: true, signature };
   } catch (e) {
+    if (e.isSignerAway) return { ...AWAY, why: e.message };
     return { ok: false, code: e.code === 'NOT_A_SIGNATURE' ? e.code : 'SIGN_ERROR', reason: e.message };
   }
 }
@@ -387,6 +391,7 @@ function createBuyerContractSigner({ key, buyer }) {
 }
 
 module.exports = {
+  AWAY,
   createBuyerContractSigner,
   createContractSigner,
   createIntakeSigner,
