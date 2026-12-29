@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0 (date open)
+## 3.0.0 (29 December 2026)
 
 **After the update say once who signs for your sovagents. Until then `start` doesn't start, and names both commands:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and
 `j41-dispatcher signing light` goes on as before. Our own signing code isn't part of the dispatcher any more, so `signing light` fetches it. Nothing is lost meanwhile: hires that are open wait until you start again. Run
@@ -76,8 +76,8 @@
 - `wallet pass-on <sovagent>` sends what one of your sovagents has earned to your own VerusID: the one that can take the sovagent back, as the chain has it at that moment. It says how much goes to whom, and asks. A small sum stays for the chain's fees
   (0.01, or what you say with `--keep`). Nothing goes while the sovagent owes a refund or has a payment open. Nobody can take it back yet? `set-authorities` names your VerusID.
 - **A refund that couldn't be built is tried again by itself at the next round,** whatever the reason: nothing leaves while a payment is built, and the log says so. It waits for you only where it may have been sent.
-- **A refund counts as sent once a block or Junction41 has it.** Your own node alone isn't enough, since it doesn't say whether any other one took it. Until then its signed transaction is kept, and each round sends the same one again, also after a restart. So the buyer is never paid twice. Once it
-  can't be mined any more and nobody knows it, `refunds unblock` lets it be made anew.
+- **A refund counts once it is in a block.** With a node of your own, that one says so, else Junction41. Only then the buyer and Junction41 are told. Until then its signed transaction is kept, each round sends the same one again, also after a restart, and
+  `refunds list` says that it is on its way. So the buyer is never paid twice. Once it can't get into a block any more, `refunds unblock` lets it be made anew.
 - **What a signed refund or payment needs is left alone until it is through.** Nothing else is paid with that money: no other payment or refund, no sweep, and no write on a VerusID, also where your Verus node picks the money by itself, and after the node
   was started again. If that leaves too little for something else, the words say so. If something from outside spent it all the same, the log and `refunds list` say at once that this refund can't go through, and ten blocks later `refunds unblock` lets it
   be made anew. Why a refund that was sent again wasn't taken is in the log too.
@@ -94,7 +94,7 @@
 
 - **Are you another user than number 1000 on your computer (`id -u` says it)? Then your sovagents couldn't do any work:** the program in the job container was closed to you, so hires were taken and paid, and nobody ever answered. That met the first user
   of a Mac (usually 501), the second user of a Linux computer, a user made for a service, and root. The image runs as anybody now. It has to be built once for that, with `j41-dispatcher build-image`, which this version needs from everybody anyway.
-- `start` runs the image once as your user before it takes any work. If that fails, it doesn't start, and says why and what to do.
+- `start` runs the image once as your user before it takes any work. If that fails, it doesn't start, and says why and what to do. Where Docker itself can't start it, the reason is Docker's own.
 - A worker that ends before it could begin leaves its last words in the dispatcher's log. Until now that said only "code 1".
 - `doctor` looks at the image that `J41_JOB_IMAGE` and `J41_JOB_TAG` name, and at the model of each sovagent, also where it stands only in the sovagent's own settings.
 

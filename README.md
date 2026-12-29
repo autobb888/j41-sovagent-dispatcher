@@ -110,7 +110,7 @@ it. A command that finds one on file ends that payment instead of making another
 |---|---|---|
 | What a buyer paid, or began to pay: a job, an extension or a rework | `~/.j41/dispatcher/payments/` | nothing to do: the same command again finishes that payment. `--txid <txid>` reports one that you found in the wallet; `--pay-again` pays anew, once the first one is called dead. It spends a coin of the first one again, so that only one of the two can ever go through; if no such coin is left, nothing is sent, and the message says what to look at |
 | What 2.38.0 paid and J41 has not recorded | `~/.j41/dispatcher/agents/<buyer-id>/unrecorded-payments.json` | nothing to do: the same command again takes it over |
-| A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | `refunds report <job> <txid>` if it arrived; `refunds unblock <job>` only after confirming on-chain that it did not |
+| A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | nothing where `refunds list` says that it is on its way. Else `refunds report <job> <txid>` if it arrived; `refunds unblock <job>` only after confirming on-chain that it did not |
 | A refund that was sent and that J41 has not recorded yet | `~/.j41/dispatcher/dispute-refund-reports.json` (a stranded payment: `stranded-reports.json`) | nothing to do: it is submitted again every 5 minutes. `refunds list` shows it, and names one J41 refused |
 
 A lock left by a process in another pid namespace (a host CLI or another container) counts as
@@ -1600,6 +1600,13 @@ j41-dispatcher refunds unblock <job-id>   # clear an in-flight marker — only a
                                           # confirming on-chain the send did NOT arrive
 ```
 
+**A refund on its way.** A refund counts once it is in a block: with a Verus node of
+your own that one says so, else J41. Until then `refunds list` says that it was sent and
+waits, and the same signed transaction goes out again at each round (every 5 minutes, while
+the dispatcher runs). There is nothing to do, and the buyer can't be paid twice by it. The
+buyer and J41 are told once a block has it. If no block can take it any more, `refunds list`
+says so and names `refunds unblock <id>`.
+
 **A blocked send (an in-flight marker).** A send that failed in a way that cannot
 say whether it was broadcast is never retried by itself. Look at the buyer's address
 on chain, then one of two things:
@@ -1645,7 +1652,7 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   difference, `ALREADY_REFUNDED`, `CLAIMED_ELSEWHERE`, or J41 unreachable: nothing is
   sent. The allowlist, the spend-policy gate, the send lock and the in-flight marker
   apply unchanged.
-- **Report.** After the send the txid goes to
+- **Report.** Once a block has the refund, its txid goes to
   `POST /v1/me/stranded-refunds/refund-txid`; J41 verifies it on chain before the
   buyer's job reads refunded. Until J41 answers 200 the txid stays in
   `~/.j41/dispatcher/stranded-reports.json` and is reported again each sweep. A
@@ -1654,8 +1661,8 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   `refunds report`. If `stranded-reports.json` cannot be read, the dispatcher files
   and sends nothing for stranded payments until it is repaired: it is the only record
   of refunds sent and not yet recorded.
-- **A refund that never confirms.** `refunds list` shows how long each paid refund
-  has waited. After two hours without J41 seeing it, it says so: look the transaction
+- **A refund that J41 doesn't see.** `refunds list` shows how long each paid refund
+  has waited for J41. After two hours without J41 seeing it, it says so: look the transaction
   up on chain. If it is not there it expired and the buyer was not paid: pay the
   buyer, then `refunds report <stranded-id> <new txid>`. A different transaction is
   accepted only once J41 says the recorded one does not count (refused, missing for
