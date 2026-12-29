@@ -78,6 +78,7 @@
 - **A refund that couldn't be built is tried again by itself at the next round,** whatever the reason: nothing leaves while a payment is built, and the log says so. It waits for you only where it may have been sent.
 - **A refund counts once it is in a block.** With a node of your own, that one says so, else Junction41. Only then the buyer and Junction41 are told. Until then its signed transaction is kept, each round sends the same one again, also after a restart, and
   `refunds list` says that it is on its way. So the buyer is never paid twice. Once it can't get into a block any more, `refunds unblock` lets it be made anew.
+  The chain can still replace its newest blocks. So the signed transaction and its money are kept until it is ten blocks deep. If its block is lost, the same one goes out again, and the log and `refunds list` say so. It still counts as refunded meanwhile.
 - **What a signed refund or payment needs is left alone until it is through.** Nothing else is paid with that money: no other payment or refund, no sweep, and no write on a VerusID, also where your Verus node picks the money by itself, and after the node
   was started again. If that leaves too little for something else, the words say so. If something from outside spent it all the same, the log and `refunds list` say at once that this refund can't go through, and ten blocks later `refunds unblock` lets it
   be made anew. Why a refund that was sent again wasn't taken is in the log too.

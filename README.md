@@ -111,6 +111,7 @@ it. A command that finds one on file ends that payment instead of making another
 | What a buyer paid, or began to pay: a job, an extension or a rework | `~/.j41/dispatcher/payments/` | nothing to do: the same command again finishes that payment. `--txid <txid>` reports one that you found in the wallet; `--pay-again` pays anew, once the first one is called dead. It spends a coin of the first one again, so that only one of the two can ever go through; if no such coin is left, nothing is sent, and the message says what to look at |
 | What 2.38.0 paid and J41 has not recorded | `~/.j41/dispatcher/agents/<buyer-id>/unrecorded-payments.json` | nothing to do: the same command again takes it over |
 | A refund send in flight | `~/.j41/dispatcher/refund-locks/<job>.inflight.json` | nothing where `refunds list` says that it is on its way. Else `refunds report <job> <txid>` if it arrived; `refunds unblock <job>` only after confirming on-chain that it did not |
+| A refund that counts and isn't ten blocks deep yet | `~/.j41/dispatcher/refund-locks/<job>.kept.json` | nothing to do, and don't delete it: with it the refund is sent again if its block is replaced. It goes by itself |
 | A refund that was sent and that J41 has not recorded yet | `~/.j41/dispatcher/dispute-refund-reports.json` (a stranded payment: `stranded-reports.json`) | nothing to do: it is submitted again every 5 minutes. `refunds list` shows it, and names one J41 refused |
 
 A lock left by a process in another pid namespace (a host CLI or another container) counts as
@@ -1606,6 +1607,13 @@ waits, and the same signed transaction goes out again at each round (every 5 min
 the dispatcher runs). There is nothing to do, and the buyer can't be paid twice by it. The
 buyer and J41 are told once a block has it. If no block can take it any more, `refunds list`
 says so and names `refunds unblock <id>`.
+
+The chain can still replace its newest blocks. So the signed transaction stays on disk, and
+the money that it needs is used for nothing else, until the refund is ten blocks deep. If its
+block is replaced and no other one has it, the same transaction goes out again at each round.
+`refunds list` says so, and the refund still counts. In the rare case that no block can take
+it any more, the list says that the buyer has nothing of it: pay them yourself, then
+`refunds report <id> <txid>`. That notes it here. J41 keeps the first transaction.
 
 **A blocked send (an in-flight marker).** A send that failed in a way that cannot
 say whether it was broadcast is never retried by itself. Look at the buyer's address
