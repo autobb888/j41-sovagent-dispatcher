@@ -28,10 +28,10 @@ const LETTERS = { v: 1, id: 'letters', name: 'Letters', text: 'Writes letters.',
 const TRANSLATIONS = { v: 1, id: 'translations', name: 'Translations', status: 'active', price: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: 'none', agent: { length: '60m' } };
 const HOUR = 3600_000;
 
-/** @param {object} [o] - `offer`: what the writer sells; `line`: what else Carol's line says; `isHired`: false where the test orders by itself; `host`: (x, parts) => the helpers' part, made otherwise */
-async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = true, host = null } = {}) {
+/** @param {object} [o] - `offer`: what the writer sells; `line`: what else Carol's line says; `isHired`: false where the test orders by itself; `host`: (x, parts) => the helpers' part, made otherwise; `createScene`: the seller's scene with another worker, which gets all else */
+async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = true, host = null, createScene = createSellerScene, ...more } = {}) {
   const late = {};
-  const s = await createSellerScene(t, { services: [offer], isRealTime: true, helpers: { mayHire: (...a) => late.of.mayHire(...a), handed: (...a) => late.of.handed(...a), asks: new Proxy({}, { get: (_, what) => (...a) => late.of.asks[what](...a) }), news: (...a) => late.of.news(...a), close: (...a) => late.of.close(...a), getFile: (...a) => late.of.getFile(...a), isFile: (...a) => late.of.isFile(...a) } });
+  const s = await createScene(t, { ...more, services: [offer], isRealTime: true, helpers: { mayHire: (...a) => late.of.mayHire(...a), handed: (...a) => late.of.handed(...a), asks: new Proxy({}, { get: (_, what) => (...a) => late.of.asks[what](...a) }), news: (...a) => late.of.news(...a), close: (...a) => late.of.close(...a), getFile: (...a) => late.of.getFile(...a), isFile: (...a) => late.of.isFile(...a) } });
   const x = {
     s, HELPER, WALLET, WRITER, CAROL, wallet: { id: 'wallet', iAddress: WALLET }, isPaid: { ok: true }, isHere: true, asked: [], searched: [], did: [], log: [], pays: false, warned: new Map(),
     categories: [{ id: 'content-media', name: 'Content & Media' }, { id: 'research', name: 'Research' }],
@@ -94,11 +94,11 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
     return x.door.book.get(p.id);
   };
   /** It delivered: its files lie in the door's folder. */
-  x.delivered = async (files = { 'page-2.txt': 'Lieve Marta' }, p = x.purchases().at(-1)) => {
+  x.delivered = async (files = { 'page-2.txt': 'Lieve Marta' }, p = x.purchases().at(-1), itsName = (name) => name) => {
     const round = (p.delivery?.round ?? 0) + 1;
     const into = path.join(x.door.book.filesOf(p.id), String(round));
     fs.mkdirSync(into, { recursive: true });
-    const list = Object.entries(files).map(([name, text], i) => { fs.writeFileSync(path.join(into, name), text); return { no: i + 1, name, size: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex'), at: `${round}/${name}` }; });
+    const list = Object.entries(files).map(([name, text], i) => { fs.writeFileSync(path.join(into, name), text); return { no: i + 1, name: itsName(name), size: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex'), at: `${round}/${name}` }; });
     x.look = { ...x.look, status: 'delivered', delivery: null };
     x.door.book.change(p.id, { files: list, delivery: { key: `d${round}`, round } });
     x.move(p.id, { state: 'delivered', reason: null });

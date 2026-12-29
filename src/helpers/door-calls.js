@@ -35,7 +35,8 @@ function createDoorCalls(door) {
     /** Its seller works on it: they are asked to stop, and to deliver what there is. */
     stop: (p) => door().program.end(p, 'I don\'t need more of it. Please deliver what you have.'),
     review: (p, review) => door().program.review(p, review),
-    files: (p) => p.files.map(({ no, name, size, sha256 }) => ({ no, name, size, sha256 })),
+    /** By the names that they have on this computer: what a seller calls a file is never part of a path. */
+    files: (p) => door().files.list(p).map(({ no, safeName, size, sha256 }) => ({ no, name: safeName, size, sha256 })),
     openFile: (p, no) => door().files.open(p, no),
     /** The hire that it was bought for is over: its files go, and none comes any more. */
     closeFiles: ({ id }) => door().closeFiles(id),

@@ -119,6 +119,16 @@ test('the worker hears how its helper stands, once for each change, and gets the
   assert.deepEqual(await x.s.worker.desk.getFile({ stored: now.stored, into }), { size: 11 });
 });
 
+test('a name that a helper gave its file is never part of a path: the worker gets the one that it has on this computer', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  await x.until(() => x.got().length === 1);
+  await x.delivered({ 'letter_final.txt': 'x' }, undefined, () => '../letter/final.txt');
+  await x.until(() => x.got().length === 2);
+  assert.deepEqual(x.got()[1].files.map((f) => f.name), ['letter_final.txt']);
+});
+
 test('one that was taken, and is refused before anything was ordered: the worker hears it, and doesn\'t wait for it', async (t) => {
   const x = await createHelpersScene(t);
   assert.equal((await x.engage()).result.state, 'placed');
