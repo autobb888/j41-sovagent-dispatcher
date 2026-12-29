@@ -393,3 +393,12 @@ test('CLI review is a thin rind over buyer-review', () => {
   assert.doesNotMatch(rind, /console\.(log|error|info).*wif/i);
   assert.doesNotMatch(cli, /agent\.submitReview\(/);
 });
+
+test('what the inbox said is a sentence for a person, and the code is for a program', () => {
+  const { inboxSays } = require('../src/buyer-review');
+  for (const code of ['BUYER_INBOX_EMPTY', 'BUYER_INBOX_READ_FAILED']) assert.match(inboxSays(code), /^[A-Z][a-z]+\S* .* your own VerusID .*\.$/);
+  for (const file of ['cli.js', 'dashboard.js']) {
+    const shown = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8').match(/(?:say|console\.log)\([^\n]*inboxWarning[^\n]*/g);
+    assert.ok(shown.length && shown.every((line) => /inboxSays\((?:result|submitted)\.inboxWarning\)/.test(line)), `${file}: ${shown}`);
+  }
+});

@@ -699,8 +699,34 @@ test('a model at localhost: doctor names the sovagent and says that it isn\'t po
     }).stdout;
   };
   assert.match(doctor({ kind: 'agent', llmProvider: 'ollama', llmModel: 'x' }), /a takes no hires: its model \(http:\/\/localhost:11434\) is on this computer itself\. That isn't possible yet/);
-  assert.doesNotMatch(doctor({ kind: 'agent', llmProvider: 'groq', llmModel: 'x', llmApiKey: 'k' }), /takes no hires/);
+  const ownModel = doctor({ kind: 'agent', llmProvider: 'groq', llmModel: 'x', llmApiKey: 'k' });
+  assert.doesNotMatch(ownModel, /takes no hires|not configured/, 'its model stands in its own settings, and config.toml has none');
+  assert.match(ownModel, /LLM\s+configured\n/);
+  assert.match(doctor({ kind: 'agent', llmProvider: 'groq', llmModel: 'x' }), /not configured — labour jobs will be refused at accept/);
   assert.match(doctor({ kind: 'agent', llmProvider: 'openai', llmApiKey: 'k' }), /a: its model gpt-4\.1 (works until|ended on) 14 January 2027/, 'also where the settings name no model');
+});
+
+test('two that sell work, and one has no model: it is named, and the other doesn\'t speak for it', async (t) => {
+  const { homeOf } = require('./helpers/write-run');
+  const home = homeOf(t);
+  const agents = path.join(home, '.j41', 'dispatcher', 'agents');
+  fs.cpSync(path.join(agents, 'a'), path.join(agents, 'b'), { recursive: true });
+  fs.writeFileSync(path.join(agents, 'a', 'agent-config.json'), JSON.stringify({ kind: 'agent', llmProvider: 'groq', llmModel: 'x', llmApiKey: 'k' }));
+  fs.writeFileSync(path.join(agents, 'b', 'agent-config.json'), JSON.stringify({ kind: 'agent', llmProvider: 'groq', llmModel: 'x' }));
+  const { stdout } = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'doctor'], {
+    env: { PATH: process.env.PATH, HOME: home, J41_API_URL: 'http://127.0.0.1:1', J41_ALLOW_INSECURE: '1' }, encoding: 'utf8', timeout: 60000,
+  });
+  assert.match(stdout, /b takes no hires: no API key for groq/);
+});
+
+test('the job image is the one that J41_JOB_IMAGE and J41_JOB_TAG name, in every question to Docker', async () => {
+  const asked = [];
+  const docker = dockerExec({ images: { 'job-agent': true } });
+  const opts = baseOpts({ env: { J41_JOB_IMAGE: 'mine/worker', J41_JOB_TAG: 'v3' }, execSync: (cmd, ...more) => { asked.push(cmd); return /docker run/.test(cmd) ? '{}' : docker(cmd, ...more); } });
+  assert.deepEqual([check(await runDoctor(opts), 'image.job-agent')].map(({ status, detail }) => [status, detail]), [['pass', 'mine/worker:v3']]);
+  const about = asked.filter((cmd) => /image inspect|docker run/.test(cmd) && !/gpu-jail/.test(cmd));
+  assert.ok(about.length >= 3 && about.every((cmd) => cmd.includes('mine/worker:v3')), about.join('\n'));
+  assert.match(check(await runDoctor({ ...opts, execSync: dockerExec({}) }), 'image.job-agent').detail, /^mine\/worker:v3 is not built/);
 });
 
 test('CHECK_IDS includes rental.ssh_public, model.public_url, model.webhook, data.endpoint, image.canonicalize', () => {

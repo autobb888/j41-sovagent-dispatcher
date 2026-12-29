@@ -80,4 +80,17 @@ const isOrdinary = (tx) => tx.locktime === 0 && ![tx.vjoinsplit, tx.vShieldedSpe
 
 const noKey = () => refuse('NODE_NO_KEY', 'The node doesn\'t have this key yet: j41-dispatcher signing full puts it in. Nothing was signed.', AWAY);
 
-module.exports = { AWAY, asking, idOf, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, plainScript, readOutput, readTransaction, satsOf, sumOf };
+/**
+ * Which coins the node must not pick by itself, from now on: those that `isKept` says, and `more`, which it may not know as locked yet. Asked anew before each
+ * use: its locks are in its memory alone, and somebody may have started it again.
+ * @param {(coin: {txid: string, vout: number}) => boolean} isKept - of the ones that it holds locked now
+ */
+async function setLocks(ask, isKept, more = []) {
+  const locked = (await ask('listlockunspent', [])).map(({ txid, vout }) => ({ txid, vout }));
+  const free = locked.filter((c) => !isKept(c));
+  if (free.length) await ask('lockunspent', [true, free]);
+  const add = more.filter((c) => !locked.some((l) => l.txid === c.txid && l.vout === c.vout));
+  if (add.length) await ask('lockunspent', [false, add]);
+}
+
+module.exports = { AWAY, asking, idOf, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, plainScript, readOutput, readTransaction, satsOf, setLocks, sumOf };

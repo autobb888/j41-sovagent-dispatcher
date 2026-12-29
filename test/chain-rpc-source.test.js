@@ -203,6 +203,15 @@ test('"Identity not found" is null, as Junction41 gives null for no entry; other
   }
 });
 
+test('whether a coin is unspent, by the blocks alone: null means spent, and an error is no answer', async () => {
+  const [spent, there] = ['aa'.repeat(32), 'bb'.repeat(32)];
+  const node = fakeNode({ reply: ({ id, method, params }) => (method !== 'gettxout' ? null : params[0] === spent ? json({ id, result: null, error: null }) : params[0] === there ? json({ id, result: { value: 1, confirmations: 3 }, error: null }) : json({ id, error: { code: -8, message: 'no' } })) });
+  const s = source(node);
+  assert.deepEqual([await s.isUnspent(spent, 1), await s.isUnspent(there, 0)], [false, true]);
+  await assert.rejects(s.isUnspent('x', 0), /./);
+  assert.deepEqual(node.calls.filter((c) => c.body.method === 'gettxout').map((c) => c.body.params), [[spent, 1, false], [there, 0, false], ['x', 0, false]]);
+});
+
 test('the revoked flag and a revoked status both read as revoked', async () => {
   const flagged = fakeNode({ ids: { [SELLER]: { identity: identity({ flags: 0x8000 }), blockheight: ENTRY, status: 'revoked' } } });
   assert.equal((await source(flagged).getIdentityAt(SELLER, H)).revoked, true);

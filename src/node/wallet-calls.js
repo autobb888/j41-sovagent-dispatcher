@@ -59,6 +59,16 @@ const WALLET_CALLS = {
       must(isAmount(p[3]), 'it has to be said what the fee is');
     },
   },
+  // For itself it picks only among the coins that aren't locked. It forgets which at a restart.
+  listlockunspent: { needs: 'ready', check(p) { count(p, 0); } },
+  lockunspent: {
+    needs: 'ready',
+    check(p) {
+      count(p, 2);
+      must(typeof p[0] === 'boolean', 'coins are locked or let go');
+      must(Array.isArray(p[1]) && p[1].length > 0 && p[1].every((c) => has(c, { txid: isHash, vout: isCount })), 'each coin is named by its transaction and its place'); // without one it lets all of them go
+    },
+  },
   // The node takes keys here too, and other ways to sign than "all of it".
   signrawtransaction: { needs: 'ready', check: onlyHex },
   sendrawtransaction: { needs: 'up', check: onlyHex },

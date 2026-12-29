@@ -54,6 +54,13 @@ function inboxItems(raw) {
   return [];
 }
 
+/** `inboxWarning` for a person. A program gets the code. */
+const INBOX_SAYS = {
+  BUYER_INBOX_EMPTY: 'Junction41 has nothing for you to write on your own VerusID yet.',
+  BUYER_INBOX_READ_FAILED: 'Whether there is something for you to write on your own VerusID couldn\'t be asked just now.',
+};
+const inboxSays = (code) => INBOX_SAYS[code] ?? code;
+
 async function readBuyerReviewInbox(client) {
   let inboxCount = 0;
   let inboxWarning;
@@ -206,4 +213,5 @@ module.exports = {
   reviewNotOpenMessage,
   getJobReviewMessage,
   readBuyerReviewInbox,
+  inboxSays,
 };

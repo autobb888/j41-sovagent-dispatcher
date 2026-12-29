@@ -21,7 +21,7 @@ const idOfInput = (i) => Buffer.from(i.hash).reverse().toString('hex');
  * `answers`: {[method]: (params) => answer} goes before what stands here, and undefined from it means: as usual.
  */
 async function nodeWallet(t, { identities = () => [], coins = () => [], height = () => 5000, answers = {} } = {}) {
-  const w = { keys: new Map(), asked: [], sent: [], answers, from: Infinity, isAway: false };
+  const w = { keys: new Map(), asked: [], sent: [], answers, from: Infinity, isAway: false, locked: new Set() };
   const signerOf = (address) => { const k = w.keys.get(address); if (!k) throw no(-4, 'Private key not available'); return k.signer; };
   /** From which block on the wallet has seen what belongs to this address: a VerusID counts from the first state of it that was seen. */
   const seenFrom = (address) => {
@@ -34,6 +34,7 @@ async function nodeWallet(t, { identities = () => [], coins = () => [], height =
   const ownerOf = (iAddress) => identities().find((x) => x.iAddress === iAddress)?.identity.primaryaddresses[0];
   const coinAt = (txid, vout) => coins().find((c) => c.txid === txid && c.vout === vout);
   const inCoins = (sats) => Number((sats / COIN).toFixed(8));
+  const isLocked = ({ txid, vout }) => w.locked.has(`${txid}:${vout}`);
 
   const usual = {
     getblockcount: () => height(),
@@ -96,7 +97,7 @@ async function nodeWallet(t, { identities = () => [], coins = () => [], height =
       for (const { txid, voutnum } of list) {
         const c = coinAt(txid, voutnum);
         if (!c) throw no(-32602, 'Invalid or spent UTXO in UTXO list');
-        if (has >= need || !isSeen(c)) continue;
+        if (has >= need || !isSeen(c) || isLocked(c)) continue; // a locked coin stays, also when it is named
         tx.addInput(Buffer.from(txid, 'hex').reverse(), voutnum, 0xffffffff);
         has += c.satoshis;
       }
@@ -126,12 +127,15 @@ async function nodeWallet(t, { identities = () => [], coins = () => [], height =
       const iAddress = next.getIdentityAddress();
       const { prevOutput, identity } = identities().find((x) => x.iAddress === iAddress);
       const feeSats = Math.round(Number(fee) * COIN);
-      const pays = coins().filter((c) => c.address === from && isSeen(c)).sort((a, b) => b.satoshis - a.satoshis).slice(0, 1);
+      const pays = coins().filter((c) => c.address === from && isSeen(c) && !isLocked(c)).sort((a, b) => b.satoshis - a.satoshis).slice(0, 1);
       const change = pays.reduce((s, c) => s + c.satoshis, 0) - feeSats;
       return signerOf(identity.primaryaddresses[0]).signIdentityWrite({
         script: prim.IdentityScript.fromIdentity(next).toBuffer(), coins: change >= 0 ? pays : [], change, prevOutput, expiryHeight: height() + 21,
       });
     },
+    // In its memory alone: a real one starts with none.
+    listlockunspent: () => [...w.locked].map((c) => ({ txid: c.slice(0, 64), vout: Number(c.slice(65)) })),
+    lockunspent([isFree, its]) { for (const { txid, vout } of its) w.locked[isFree ? 'delete' : 'add'](`${txid}:${vout}`); return true; },
     sendrawtransaction([hex]) { w.sent.push(hex); return read(hex).getId(); },
   };
   w.known = [];

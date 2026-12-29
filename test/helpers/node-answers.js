@@ -25,6 +25,7 @@ const gone = () => Object.assign(new Error('Your Verus node doesn\'t run.'), { c
 function replay(calls, { change = () => {}, goneAt = Infinity, anyQuestion = false } = {}) {
   const asked = [];
   const call = async (method, params) => {
+    if (method === 'listlockunspent') return []; // not recorded: nothing is locked in it
     const n = asked.filter((a) => a.method === method).length;
     const at = asked.push({ method, params }) - 1;
     if (at >= goneAt) throw gone();

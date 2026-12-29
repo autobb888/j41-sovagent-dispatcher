@@ -684,9 +684,10 @@ test('W24 (I-1): no message steers to unblock for a send that may have landed: e
   assert.match(all.text, /may be on-chain/);
   assert.doesNotMatch(all.text, /unblock/);
   assert.equal(sends.length, 1);
-  // The source names the unblock command in ONE place: the two-branch guidance.
+  // The source names the unblock command in one function: in the two-branch guidance, and for a transaction that surely can't go through any more.
   const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  assert.equal(src.match(/j41-dispatcher refunds unblock/g).length, 1);
+  const [, guidance] = /\nfunction refundInflightGuidance([^]*?)\n}\n/.exec(src);
+  assert.deepEqual([src, guidance].map((s) => s.match(/j41-dispatcher refunds unblock/g).length), [2, 2]);
   assert.match(src, /it ARRIVED: {8}j41-dispatcher refunds report \$\{id\} <txid>[^\n]*\n[^\n]*it did NOT arrive: j41-dispatcher refunds unblock \$\{id\}/);
   assert.doesNotMatch(src, /resolve it with refunds unblock/);
 });

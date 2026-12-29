@@ -11,8 +11,8 @@ const ROOT = path.join(__dirname, '..');
 const VERSION = require('../package.json').version;
 const LABEL = 'io.junction41.dispatcher-version';
 
-/** The real CLI with a `docker` that knows one image, whose label is `label` (null: no image). */
-async function cli(args, { label, runtime = 'docker', until = null }) {
+/** The real CLI with a `docker` that knows one image, whose label is `label` (null: no image). `runs`: what becomes of a container of it. */
+async function cli(args, { label, runtime = 'docker', until = null, runs = 'exit 0' }) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-image-'));
   const dir = path.join(home, '.j41', 'dispatcher');
   fs.mkdirSync(path.join(dir, 'agents', 'agent-1'), { recursive: true });
@@ -28,6 +28,7 @@ case "$*" in
   *gpu-jail*) exit 0;;
   "image inspect"*) ${label === null ? 'exit 1' : `case "$*" in *"${LABEL}"*) echo '${label}';; *) echo '[]';; esac`};;
   build*) exit 0;;
+  run*) ${runs};;
 esac
 exit 0
 `, { mode: 0o755 });
@@ -57,6 +58,15 @@ for (const [name, label] of [['no version', ''], ['no version (docker prints <no
     assert.deepStrictEqual([r.pid, r.boots], [false, false]);
   });
 }
+
+test('start refuses an image that doesn\'t run as the user of this computer, says why, and has touched nothing', async () => {
+  const r = await cli(['start'], { label: VERSION, until: BANNER, runs: `echo "EACCES: permission denied, access '/app/job-agent.js'" >&2; exit 8` });
+  assert.strictEqual(r.code, 1, r.out);
+  assert.match(r.out, new RegExp(`Refusing to start: the job image j41/job-agent:latest doesn't run as your user \\(${process.getuid()}\\): EACCES: permission denied, access '/app/job-agent\\.js'`));
+  assert.deepStrictEqual(r.out.match(/j41-dispatcher [a-z-]+.*/g), ['j41-dispatcher build-image'], 'one command');
+  assert.deepStrictEqual([r.pid, r.boots], [false, false]);
+  assert.match(r.calls, new RegExp(`^run --rm --network none --user ${process.getuid()}:${process.getgid()} `, 'm'));
+});
 
 test('start goes on with an image of its own version, and never asks in local mode', async () => {
   assert.ok((await cli(['start'], { label: VERSION, until: BANNER })).out.includes(BANNER));

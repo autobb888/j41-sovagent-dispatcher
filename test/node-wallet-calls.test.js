@@ -28,6 +28,8 @@ const GOOD = {
   signdata: [{ address: I, datahash: TXID }],
   validateaddress: [R],
   listidentities: [],
+  listlockunspent: [],
+  lockunspent: [false, [{ txid: TXID, vout: 1 }]],
   importprivkey: [g.goldenWif(), 'writer', false],
   rescanfromheight: [1_100_000],
   createrawtransaction: [[], { [R]: '1.23456789', [I]: '0.25000000' }, 0, 1_155_300],
@@ -102,6 +104,9 @@ test('whatever would let the node choose is refused, and nothing goes out', asyn
     // With a key that comes along, or as something else than all of it.
     signrawtransaction: [[], [''], [HEX, []], [HEX, null, [g.goldenWif()]], [HEX, null, null, 'NONE'], [5]],
     sendrawtransaction: [[], [''], [HEX, true], [HEX, false], ['xyz']],
+    listlockunspent: [[1]],
+    // Without a list the node lets every coin go.
+    lockunspent: [[], [true], [true, []], [true, null], ['true', [{ txid: TXID, vout: 1 }]], [true, [{ txid: TXID }]], [true, [{ txid: 'x', vout: 1 }]], [true, [{ txid: TXID, vout: -1 }]], [true, [{ txid: TXID, vout: 1, n: 1 }]], [true, [{ txid: TXID, vout: 1 }], 1]],
     createrawtransaction: [
       [[], { [R]: '1.00000000' }], [[], { [R]: '1.00000000' }, 0], ...[0, undefined, null, -5, '1155300', 1.5].map((h) => [[], { [R]: '1.00000000' }, 0, h]), [[], {}, 0, 1_155_300], [[], null, 0, 1_155_300], [null, { [R]: '1.00000000' }, 0, 1_155_300],
       [[], { [R]: 1 }, 0, 1_155_300], [[], { [R]: 1.23456789 }, 0, 1_155_300], [[], { [R]: { VRSCTEST: 1 } }, 0, 1_155_300], [[], { data: '00' }, 0, 1_155_300], [[], { [R]: '0.00000000' }, 0, 1_155_300], [[], { 'writer@': '1.00000000' }, 0, 1_155_300], [[], { [R]: '1.00000000' }, 5, 1_155_300],
@@ -128,7 +133,7 @@ test('money and the chain need a node that is ready, a text one that is up', asy
   const behind = place({ isReady: false });
   const away = place({ isUp: false });
   t.after(() => { behind.end(); away.end(); });
-  const ready = ['signdata', 'fundrawtransaction', 'signrawtransaction', 'updateidentity'];
+  const ready = ['signdata', 'listlockunspent', 'lockunspent', 'fundrawtransaction', 'signrawtransaction', 'updateidentity'];
   for (const [method, params] of Object.entries(GOOD)) {
     if (ready.includes(method)) await assert.rejects(behind.node.call(method, params), { code: 'NODE_SYNCING', wasSent: false }, method);
     else assert.equal(await behind.node.call(method, params), 'ok', method);

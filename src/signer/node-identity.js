@@ -4,13 +4,16 @@
  * that before anything is planned. And what the node signed is held against the plan before anybody sends it: the identity byte for byte, and that nothing
  * but the fee leaves the address that pays.
  *
- * It doesn't take the wallet's lock: the node picks the coin for the fee, and if a payment has the same one, one of the two is refused at sending.
+ * It doesn't take the wallet's lock. The node picks the coin for the fee, and is told before which ones it has to leave alone: those of what was signed here and
+ * may still go through (kept-coins.js). If a payment takes the same one while this is built, one of the two is refused at sending.
  */
 const { rpcChainSource } = require('../access-contract-keycheck');
 const refuse = require('../node/refuse');
 const { IDENTITY_EXPIRY_DELTA, asHex, assertIsPrimary, coinsForFee, decodeIdentityScriptHex, identityToWrite, planIdentityWrite, verifyIdentityWrite } = require('../identity-update');
 const { labelOf } = require('../key-names');
-const { AWAY, asking, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, readOutput, readTransaction, sumOf } = require('./ask-node');
+const { keptCoins, nameOf } = require('../kept-coins');
+const { outpoints } = require('../tx-coins');
+const { AWAY, asking, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, readOutput, readTransaction, setLocks, sumOf } = require('./ask-node');
 
 const WITH_WAITING = -1; // the height: what no block has yet counts too
 const NOT_FOUND = -5; // "Identity not found"
@@ -116,6 +119,9 @@ async function writeThroughNode({ call, params, address, from, said = () => {} }
   // Without the key it doesn't say no: it gives out a write that isn't signed and pays no fee.
   for (const a of new Set([address, from])) if ((await ask('validateaddress', [a]))?.ismine !== true) throw noKey();
   const { identityaddress: _own, ...next } = plan.next.toJson();
+  const kept = () => keptCoins(height);
+  const now = kept();
+  await setLocks(ask, (c) => now.has(nameOf(c)), outpoints([...now]));
   const hex = await ask('updateidentity', [next, true, false, inCoins(plan.fee), from]);
 
   const tx = await readTransaction(ask, hex, wrong);
@@ -125,6 +131,8 @@ async function writeThroughNode({ call, params, address, from, said = () => {} }
   }
   // Without coins it doesn't say no either, and nobody would pay the fee. `isFundingFailure` (inbox-deadletter.js) goes by these words.
   if (tx.vin.length === 1) throw new Error(`Insufficient funds: your Verus node sees no coins at ${from} that can pay the fee of ${inCoins(plan.fee)}. Nothing was written.`);
+  const needed = kept(); // one may have been signed while the node was at it
+  if (tx.vin.some((i) => needed.has(nameOf(i)))) throw wrong('it spends a coin that a refund or a payment that was signed here before needs');
   const parents = await parentsOf(ask, tx.vin, { [before.txid]: before });
   assertWrite({ tx, parents, prevOutput, script: plan.script.toString('hex'), from, feeSats: plan.fee, height });
   verifyIdentityWrite({ ...params, network, txHex: hex });

@@ -45,6 +45,23 @@ async function isOver({ rawhex, txid, network }, { client, source }) {
   } catch { return false; }
 }
 
+/**
+ * Has something else spent a coin of this signed payment, so that no block can take the payment? Then how far the chain is, else null, and undefined where
+ * nobody could say. It counts only once a block has it: what waits for one may go, and then the payment can still be mined.
+ * @param {object} o - as for isOver
+ */
+async function spentElsewhere({ rawhex, txid }, { client, source }) {
+  try {
+    for (const { txid: from, vout } of outpoints(coinsOf(rawhex))) {
+      if (!((await source.getTransaction(from))?.confirmations > 0) || await source.isUnspent(from, vout)) continue;
+      // Asked after that: it may be this very payment that has spent it.
+      const isUnknown = await client.getTxStatus(txid).then(() => false, (e) => e?.code === 'TX_NOT_FOUND') && await source.getTransaction(txid) === null;
+      return isUnknown ? await source.getHeight() : null;
+    }
+    return null;
+  } catch { return undefined; }
+}
+
 const CANT_SPEND = { COIN_NOT_SPENDABLE: 'they are spent, or nobody knows them. Most likely the first one went through: look at the transactions of your wallet', COIN_NOT_PLAIN: 'they hold another currency too, which a payment would lose' };
 
 /**
@@ -72,4 +89,4 @@ async function buildNext({ coins, build, ask }) {
   return { rawhex, coins: coinsOf(rawhex) };
 }
 
-module.exports = { buildNext, DEAD_AFTER_BLOCKS, isBlock, isOver, lastBlockAfter, lastBlockFor, noLastBlock };
+module.exports = { buildNext, DEAD_AFTER_BLOCKS, isBlock, isOver, lastBlockAfter, lastBlockFor, noLastBlock, spentElsewhere };

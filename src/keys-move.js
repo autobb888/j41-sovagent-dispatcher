@@ -29,6 +29,7 @@ const { myServices } = require('./my-services');
 const { printableText } = require('./hire');
 const offers = require('./offers');
 const { leftInWords } = require('./plain-coins');
+const { keptWords } = require('./kept-coins');
 const { readOnChainServices, serviceStatusOf, valueText } = require('./onchain-listing');
 
 const WAIT_MS = 20 * 60 * 1000;
@@ -322,7 +323,7 @@ async function coinsLine(client, { id, key }, total, network) {
   const { feeSats: has, left } = summarizeUtxos((utxos ?? []).filter((u) => !u.address || u.address === key.address), key.address);
   if (has >= total) return null;
   const stays = leftInWords(left, coin(network));
-  return `⚠️  ${id}: ${has ? `it has ${inCoins(has)} ${coin(network)}, and that doesn't pay for it` : 'it has no coins to pay for it with'}. Send at least ${inCoins(total - has)} ${coin(network)} to ${key.address} first.${stays ? ` ${stays}` : ''}`;
+  return `⚠️  ${id}: ${has ? `it has ${inCoins(has)} ${coin(network)}, and that doesn't pay for it` : 'it has no coins to pay for it with'}. Send at least ${inCoins(total - has)} ${coin(network)} to ${key.address} first.${keptWords(utxos, coin(network)) && ` ${keptWords(utxos, coin(network))}`}${stays ? ` ${stays}` : ''}`;
 }
 
 const LOOK_ONLY = `
@@ -497,7 +498,7 @@ async function send({ agent, dir, client, at, goal, note = null, over }, deps) {
     if (!next) return null;
     const goesOn = stands.isBegun ? 'Run this again: it goes on from there.' : 'Nothing was changed.';
     const { utxos } = await client.getUtxos();
-    if (!utxos?.length) throw new Error(`it has no coins to pay for it with. Send some to ${agent.key.address}. ${goesOn}`);
+    if (!utxos?.length) throw new Error(`it has no coins to pay for it with. ${keptWords(utxos, coin(network)) || `Send some to ${agent.key.address}.`} ${goesOn}`);
     const move = { identityData: is.data, vdxfAdditions: next.additions, clearContentmultimap: next.clears };
     const rawhex = await agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(tip) });
     verifyIdentityWrite({ ...move, iAddress: agent.key.iAddress, txHex: rawhex, network });

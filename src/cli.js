@@ -91,6 +91,7 @@ const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --js
 const AMOUNT_OPTION = 'What you agreed to pay for this job, without the fee. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 asks for more';
 const REWORK_AMOUNT_OPTION = 'What you agreed to pay for the rework, without the fee. Needed with --yes or --json if you accepted it on the website, or with an older version: nothing is paid if Junction41 asks for more';
 const { payeeOf, ownChain, ownNode, keepSeller, shownIdentity } = require('./seller-address');
+const { inboxSays } = require('./buyer-review');
 const { isTxid, withDeadline } = require('./money-outcome');
 const rq = require('./reactivation-queue.js');
 const setAside = require('./set-aside.js');
@@ -1607,9 +1608,16 @@ async function doctorLiveInputs() {
     const { fetchOutboundSshV1 } = require('./compute-edge');
     outboundSshV1 = await fetchOutboundSshV1({ apiUrl: J41_API_URL });
   } catch { outboundSshV1 = false; }
+  // Its model may stand in its own settings alone: then nothing in config.toml says that it has one.
+  const { modelNotSet } = require('./model-check.js');
+  const { sellsCatalog } = require('./listing-kind.js');
+  const noModel = new Map(listRegisteredAgents().flatMap((id) => {
+    try { const own = loadAgentConfig(id); return sellsCatalog(own.kind) ? [] : [[id, modelNotSet(own, cfg)?.why ?? null]]; } catch { return []; }
+  }));
+  if ([...noModel.values()].includes(null)) llm = { provider: llm.configured ? llm.provider : '', configured: true };
   const outOfReach = listRegisteredAgents().flatMap((id) => {
     try {
-      const why = whyNoContainer({ id, kind: loadAgentConfig(id).kind });
+      const why = (llm.configured && noModel.get(id)) || whyNoContainer({ id, kind: loadAgentConfig(id).kind });
       return why ? [{ id, why }] : [];
     } catch { return []; }
   });
@@ -4128,7 +4136,7 @@ async function offerBuyerReview({
   const shieldedHire = isShieldedHire(job);
   if (!(options && options.json)) {
     say(`✅ Review submitted (${submitted.result && (submitted.result.inboxId || submitted.result.id) || 'ok'})`);
-    if (submitted.inboxWarning && !shieldedHire) say(`   ${submitted.inboxWarning}`);
+    if (submitted.inboxWarning && !shieldedHire) say(`   ${inboxSays(submitted.inboxWarning)}`);
   }
   let written;
   let line;
@@ -4442,7 +4450,7 @@ program
     if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
     say(`✅ Review submitted (${result.result && (result.result.inboxId || result.result.id) || 'ok'})`);
     const shieldedHire = isShieldedHire(job);
-    if (result.inboxWarning && !shieldedHire) say(`   ${result.inboxWarning}`);
+    if (result.inboxWarning && !shieldedHire) say(`   ${inboxSays(result.inboxWarning)}`);
     let written;
     if (shieldedHire) {
       const { shieldedReviewStoredMessage } = require('./review-close');
@@ -4533,7 +4541,7 @@ program
     });
     if (!result.ok) fail(result.code, result.message, { seller: result.seller, sessionId: result.sessionId });
     say(`✅ Session review submitted (${result.result && (result.result.inboxId || result.result.id) || 'ok'})`);
-    if (result.inboxWarning) say(`   ${result.inboxWarning}`);
+    if (result.inboxWarning) say(`   ${inboxSays(result.inboxWarning)}`);
     const written = await finishReviewWrite({
       client: agent.client,
       seller,
@@ -7755,7 +7763,8 @@ program
 
 // ── The job-agent image ─────────────────────────────────────────────────────
 
-const JOB_IMAGE = `${process.env.J41_JOB_IMAGE || 'j41/job-agent'}:${process.env.J41_JOB_TAG || 'latest'}`;
+const { checkImageRuns, jobImage, jobUser } = require('./job-image');
+const JOB_IMAGE = jobImage();
 const { jailImageRef } = require('./providers/home-gpu');
 const { dockerImageExists, assertHomeGpuHostReady } = require('./docker-host');
 const JAIL_IMAGE = jailImageRef({});
@@ -8096,6 +8105,17 @@ program
         console.error('     j41-dispatcher build-image');
         process.exit(1);
       }
+      // It runs as whoever runs this program, and that may be somebody whom its files are closed to.
+      const is = await checkImageRuns({ image: JOB_IMAGE });
+      if (is.state === 'fails' && !(await needsNoWorker())) {
+        console.error(`\n❌ Refusing to start: the job image ${JOB_IMAGE} doesn't run as your user (${process.getuid()}): ${untrusted(is.why, 200)}`);
+        console.error('   Every hire would be paid for and never answered. Nothing was accepted.');
+        console.error('');
+        console.error('   Build it again (a few minutes):');
+        console.error('     j41-dispatcher build-image');
+        process.exit(1);
+      }
+      if (is.state === 'unknown') console.warn(`⚠️  Whether the job image runs as your user couldn't be checked: ${untrusted(is.why, 200)}`);
     }
 
     // Home-gpu rentals need the jail image the same way jobs need job-agent:
@@ -8904,7 +8924,7 @@ program
     if (process.env.NODE_ENV !== 'test' && RUNTIME === 'docker' && !buysOnly && getDispatcherNetworkMode() !== 'bridge') {
       const egress = await checkContainerEgress({ image: JOB_IMAGE, gateway: state.gatewayIp, port: EGRESS_PROXY_PORT });
       if (egress.state === 'blocked') {
-        const lines = blockedEgressLines({ gateway: state.gatewayIp, port: EGRESS_PROXY_PORT, subnet: subnetOf(undefined, state.gatewayIp), ufw: ufwIsOn() });
+        const lines = blockedEgressLines({ gateway: state.gatewayIp, port: EGRESS_PROXY_PORT, subnet: subnetOf(undefined, state.gatewayIp), ufw: ufwIsOn(), goesOn: state._devUnsafe });
         console.error(`\n❌ ${lines.join('\n   ')}\n`);
         const waiting = state.reactivationQueue.length;
         if (waiting) console.error(`   ${waiting === 1 ? 'A hire waits' : `${waiting} hires wait`} for you: ${waiting === 1 ? 'it goes' : 'they go'} on at the next start.\n`);
@@ -14488,7 +14508,7 @@ async function resolveInflightRefund(state, jobId, entry, marker, txid, ledgerPa
     if (!isThere && marker.rawhex) {
       if (marker.isOver) return false;
       if (await isRefundOver(state, jobId, marker, txid)) { noteRefundOver(jobId, marker); return false; }
-      isNow = names(await client.broadcast(marker.rawhex));
+      try { isNow = names(await client.broadcast(marker.rawhex)); } catch (e) { await noteRefundRefused(state, jobId, marker, txid, client, e); }
     }
   } catch { return false; }
   if (!isThere && !isNow) return false;
@@ -14497,13 +14517,28 @@ async function resolveInflightRefund(state, jobId, entry, marker, txid, ledgerPa
   return true;
 }
 
-/** Can the transaction of a blocked refund never be mined any more, by Junction41 and by the owner's own look at the chain? No answer: false. */
+/**
+ * The same transaction was sent again, and refused. Where something else has spent its money, the marker keeps from which block on that is known, and the lists
+ * and the log say it from now on.
+ */
+async function noteRefundRefused(state, jobId, { rawhex }, txid, client, why) {
+  const at = await require('./payment-expiry').spentElsewhere({ rawhex, txid }, { client, source: chainSourceOf(state) });
+  const cur = readRefundInflight(jobId);
+  if (cur?.rawhex === rawhex && (at ? !cur.spentAt : at === null && cur.spentAt)) markRefundInflight(jobId, { ...cur, spentAt: at ?? undefined });
+  if (!at) console.log(`  [refund] ⏸  ${refundKeyShort(jobId)}: ${txid} was sent again, and it didn't work: ${untrusted(why?.message ?? why, 200)}`);
+}
+
+/**
+ * Can the transaction of a blocked refund never be mined any more, by Junction41 and by the owner's own look at the chain? Its last block is behind them, or
+ * something else spent its money, as many blocks ago. No answer: false.
+ */
 async function isRefundOver(state, jobId, marker, txid) {
   const agentInfo = state.agents.find((a) => a.id === loadPendingRefunds()[jobId]?.agentInfoId);
   if (!agentInfo || !marker.rawhex) return false;
   try {
     const { client } = await getAgentSession(state, agentInfo);
-    return await require('./payment-expiry').isOver({ rawhex: marker.rawhex, txid, network: J41_NETWORK }, { client, source: chainSourceOf(state) });
+    const [signed, sources, { DEAD_AFTER_BLOCKS, isOver, spentElsewhere }] = [{ rawhex: marker.rawhex, txid, network: J41_NETWORK }, { client, source: chainSourceOf(state) }, require('./payment-expiry')];
+    return await isOver(signed, sources) || (Boolean(marker.spentAt) && await spentElsewhere(signed, sources) >= marker.spentAt + DEAD_AFTER_BLOCKS);
   } catch { return false; }
 }
 
@@ -15141,11 +15176,12 @@ function refundInflightGuidance(id, pad = '', m = null) {
   const txid = txidOfMarker(m);
   if (txid) {
     const isPaidOtherwise = `${pad}The buyer was paid by another transaction: j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`;
-    if (m.isOver) {
+    const anew = (how) => `${pad}${how}: j41-dispatcher refunds unblock ${id}`;
+    if (m.isOver) return [`${pad}Its transaction ${txid} isn't on the chain, and it can't be mined any more, so the buyer has nothing of it. It isn't sent again.`, anew('Send the refund anew'), isPaidOtherwise];
+    if (m.spentAt) {
       return [
-        `${pad}Its transaction ${txid} isn't on the chain, and it can't be mined any more, so the buyer has nothing of it. It isn't sent again.`,
-        `${pad}Send the refund anew: j41-dispatcher refunds unblock ${id}`,
-        isPaidOtherwise,
+        `${pad}Something else spent the money that its transaction ${txid} was to pay with. So that one can't go through, and the buyer has nothing of it.`,
+        anew(`From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on (one comes about every minute) send the refund anew`), isPaidOtherwise,
       ];
     }
     // `unblock` refuses this one: that transaction may still land, and is recorded by itself when it does.
@@ -21190,7 +21226,7 @@ async function startJobContainer(state, job, agentInfo) {
       // silently ignored by the Docker engine, which then falls back to the
       // Dockerfile's USER j41-agent (UID ~999) and EACCES on bind-mounted
       // files written by the host user.
-      User: `${process.getuid()}:${process.getgid()}`,
+      User: jobUser(),
       // Docker bind-mounts SOUL.md/job (and the /app/sign channel) into /app/* —
       // strip the host-path env vars buildContainerEnv emits (they're host paths and
       // would override the in-container defaults the job-agent expects).
@@ -25029,7 +25065,8 @@ program
         } else {
           console.error(`   A send of this refund broadcast as ${signedAs} and its outcome is not known: it may still land. The next drain`);
           console.error('   records it once the chain shows this txid. Unblocking would let the drain pay it a second time.');
-          if (m.rawhex) console.error(`   Until then the same transaction is sent again at each round.${m.expiryHeight ? ` After block ${m.expiryHeight} it can't be mined any more, and a little later this command unblocks it.` : ''}`);
+          if (m.spentAt) console.error(`   Something else spent the money that it was to pay with. From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on this command unblocks it.`);
+          else if (m.rawhex) console.error(`   Until then the same transaction is sent again at each round.${m.expiryHeight ? ` After block ${m.expiryHeight} it can't be mined any more, and a little later this command unblocks it.` : ''}`);
         }
         process.exit(1);
       }

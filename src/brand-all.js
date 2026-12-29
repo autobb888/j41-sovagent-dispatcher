@@ -8,9 +8,10 @@
  */
 const { BRAND_LINK_DEEP, BRAND_LINK_LASTS, endedAt, endedIn, readBrandLink, writeBrandLink } = require('@junction41/sovagent-sdk/dist/brands/index.js');
 const { signBrandLink } = require('@junction41/sovagent-sdk/dist/signing/brand-link.js');
-const { account, asked, effectOf, membersOf, refuse, rightOffer, saysOf, stateOf } = require('./brand-commands');
+const { account, asked, effectOf, membersOf, needsNewNames, refuse, rightOffer, saysOf, stateOf } = require('./brand-commands');
 const { isBuyer } = require('./buying/role');
 const { coinsForFee, planIdentityWrite } = require('./identity-update');
+const { keptWords } = require('./kept-coins');
 const { keyAddress, valuesOf } = require('./key-names');
 const { updatesOf, writtenIn } = require('./keys-move');
 const { heightForBoth } = require('./signer/height');
@@ -91,14 +92,14 @@ async function linkAll({ client, key, network, sovagent, expiryForIdentity, cost
     const identityData = await identityOf(its);
     if (await hasLink(identityData, a.iAddress)) return { isWaiting: true, out: 'its link stands on its VerusID, and Junction41 shows it soon' };
     const e = await effectOf({ client: its, network, own: a.iAddress, named: main, as: 'member' });
-    return { a, client: its, says: saysOf(e), fee: await feeOf(a, its, identityData) };
+    return { a, client: its, says: saysOf(e), fee: await feeOf(a, its, identityData).catch(needsNewNames(a.id)) };
   }
 
   /** What its write costs, in satoshis. Throws where the identity has no room for it, or the account can't pay. */
   async function feeOf(a, its, identityData) {
     const pays = isBuyer(a) && a.key.ownNode ? a.iAddress : a.key.address;
     const { utxos } = await its.getUtxos();
-    if (!utxos?.length) throw new Error(`it has no coins to pay for the write with. Send some to ${pays}.`);
+    if (!utxos?.length) throw new Error(`it has no coins to pay for the write with. ${keptWords(utxos, network === 'verus' ? 'VRSC' : 'VRSCTEST') || `Send some to ${pays}.`}`);
     const value = writeBrandLink({ v: 1, brand: main, signature: STAND_IN, form: 'signdata' });
     const { fee } = planIdentityWrite({ identityData, iAddress: a.iAddress, utxos, network, firstNames: 'new', vdxfAdditions: { ...dueWith(identityData), [keyAddress('brand.link', network)]: [value] } });
     coinsForFee(utxos, pays, fee, network);

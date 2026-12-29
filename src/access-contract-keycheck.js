@@ -25,7 +25,7 @@ const { computeKeyId, SUITE } = require('@junction41/sovagent-sdk/dist/crypto/se
 const { identitySigned } = require('@junction41/sovagent-sdk/dist/signing/identity-signed.js');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { sinceNow } = require('@junction41/sovagent-sdk/dist/offers/index.js');
-const { createChainRpc, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
+const { createChainRpc, lookAt, resolveChainRpc, chainRpcError, RPC_IDENTITY_NOT_FOUND } = require('./chain-rpc');
 const { contentOf } = require('./offers');
 const { payeesOf } = require('./hosting/runner');
 
@@ -176,6 +176,8 @@ function rpcChainSource(opts) {
       const since = sinceNow(values);
       return since === undefined ? null : contentOf({ since, block }, since !== null && since <= block ? (await written('listing.offer', since)).values : []);
     },
+    /** Is this output unspent, by what the blocks have? A transaction that waits for one doesn't count. The node says the same of a spent one and of one that it doesn't know. */
+    isUnspent: async (txid, n) => await rpc.call('gettxout', [txid, n, false]) !== null,
     /** A transaction as the node holds it (contract-tx-check.js); null when it has none by that id. */
     async getTransaction(txid) {
       let tx;
@@ -405,7 +407,7 @@ function createKeyChecker({ j41, chainvue, client, state, network, now = () => M
   /** The time of the newest block, by that node, in seconds. Null where it doesn't say. */
   const chainTime = async () => await chainvue.getTime?.() ?? null;
 
-  return { checkIdentity, checkOwnPay, stateBefore, checkSellerIntake, chainTime };
+  return { checkIdentity, checkOwnPay, stateBefore, checkSellerIntake, chainTime, lookAt: lookAt(chainvue) };
 }
 
 module.exports = {

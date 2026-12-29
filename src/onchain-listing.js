@@ -22,6 +22,7 @@ const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 // M6: never a no-op stand-in; the vendored SDK exports it).
 const { DATA_DESCRIPTOR_KEY, makeSubDD, assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
 const { verifyIdentityWrite } = require('./identity-update');
+const { keptWords } = require('./kept-coins');
 const { keyAddress, namesOf, valuesOf } = require('./key-names');
 const offers = require('./offers');
 
@@ -789,7 +790,8 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   const utxoResp = await client.getUtxos();
   const utxos = (utxoResp && (utxoResp.utxos || utxoResp)) || [];
   if (!Array.isArray(utxos) || utxos.length === 0) {
-    throw errorOf(fail('NO_UTXOS', 'No spendable UTXOs to pay the identity update fee. Fund the agent and retry; nothing was written.'));
+    const kept = keptWords(utxos, key.network === 'verus' ? 'VRSC' : 'VRSCTEST');
+    throw errorOf(fail('NO_UTXOS', `No spendable UTXOs to pay the identity update fee. ${kept ? `${kept} Nothing was written.` : 'Fund the agent and retry; nothing was written.'}`));
   }
   const ci = await client.getChainInfo();
   const build = () => key.buildIdentityUpdate({

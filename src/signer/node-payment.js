@@ -8,7 +8,7 @@
 const { selectUtxos } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const refuse = require('../node/refuse');
 const { isBlock, noLastBlock } = require('../payment-expiry');
-const { AWAY, asking, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, plainScript, readOutput, readTransaction, satsOf, sumOf } = require('./ask-node');
+const { AWAY, asking, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, plainScript, readOutput, readTransaction, satsOf, setLocks, sumOf } = require('./ask-node');
 
 const COIN = 1e8;
 const SPENT = -32602; // "Invalid or spent UTXO in UTXO list"
@@ -110,6 +110,8 @@ async function payThroughNode({ call, outputs, coins, spendOneOf, changeAddress,
   choose({ coins, spendOneOf, need }); // what light refuses is refused here too, and the node isn't asked
   // "None of them can be spent" is said to be a payment that went through, so these are looked at first.
   const { spent } = await lookAt(ask, coins.filter((c) => spendOneOf?.some(isAt(c))));
+  // One of a payment that is over may still be locked, and a locked coin is "too little" too.
+  await setLocks(ask, (c) => !coins.some(isAt(c)));
   const { hex, selected } = await fund({ ask, outputs, coins: coins.filter((c) => !spent.includes(c)), spendOneOf, need, feeSats, changeAddress, expiryHeight });
 
   const built = await readTransaction(ask, hex, wrong);

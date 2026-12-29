@@ -22,6 +22,7 @@ const { Transaction, networks } = require('../src/verus-utxo-lib');
 const { idOf } = require('../src/signer/ask-node');
 const { payments } = require('./helpers/node-answers');
 const { fits } = require('./helpers/refund-fits');
+const { coinsOf } = require('../src/tx-coins');
 
 const RAW = payments()['one and change'].result.rawhex;
 const TXID = idOf(RAW);
@@ -149,6 +150,64 @@ test('it can be unblocked once it can\'t be mined any more and nobody knows it, 
   assert.equal(status, 1, stdout + stderr);
   assert.match(stderr, new RegExp(`After block ${LAST} it can't be mined any more, and a little later this command unblocks it`));
   assert.equal(r.marker().txid, TXID);
+});
+
+test('something else spent its money: that is said at the first round, with the command, which works ten blocks later', async (t) => {
+  const [FIRST, COINS] = [LAST - 40, coinsOf(RAW)];
+  const w = { height: FIRST, spent: () => false, mined: () => true, isKnown: false };
+  const r = refund(t, 'job-spent', async () => { throw alone(); }, [async () => { throw refusedForGood(); }], {
+    getChainInfo: async () => ({ blockHeight: w.height }), getTxStatus: async (txid) => (w.isKnown ? { txid, confirmations: 1 } : unknown()),
+  });
+  const { getTransaction } = r.state.chainSource;
+  r.state.chainSource = {
+    ...r.state.chainSource, getHeight: async () => w.height, isUnspent: async (txid, n) => !w.spent(`${txid}:${n}`),
+    getTransaction: async (txid) => (txid === TXID ? (w.isOurs ? { txid, confirmations: 1 } : null) : { ...await getTransaction(txid), confirmations: w.mined() ? 100 : 0 }),
+  };
+  const listed = () => require('../src/lists/refunds').collect({ dir: DIR }).items.find((i) => i.key === 'job-spent');
+  const isOver = () => cli.isRefundOver(r.state, 'job-spent', r.marker(), TXID);
+  await r.round();
+  await r.round();
+  assert.match(r.said, /was sent again, and it didn't work: missing inputs/, 'a no is never kept quiet');
+  assert.doesNotMatch(r.said, /unblock/, 'its coins are there, so it can still go through');
+
+  w.spent = (coin) => coin === COINS.at(-1);
+  for (const [what, change] of [
+    ['the coin comes from a transaction that no block has', { mined: () => false }], ['it is what spent the coin, by our own node', { isOurs: true }],
+    ['nobody answers', { spent: () => { throw new Error('ECONNREFUSED'); } }],
+  ]) {
+    const before = { ...w };
+    Object.assign(w, change);
+    await r.round();
+    assert.deepEqual([r.marker().spentAt, await isOver()], [undefined, false], what);
+    Object.assign(w, { isOurs: false }, before);
+  }
+
+  await r.round();
+  assert.equal(r.marker().spentAt, FIRST);
+  assert.match(r.said, /Something else spent the money that its transaction [0-9a-f]{64} was to pay with/);
+  assert.match(r.said, new RegExp(`From block ${FIRST + 10} on[^\n]*: j41-dispatcher refunds unblock job-spent`));
+  assert.match(listed().text, new RegExp(`Something else spent the money .*From block ${FIRST + 10} on`));
+  assert.equal(listed().do, 'j41-dispatcher refunds unblock job-spent');
+  w.height = FIRST + 9;
+  await r.round();
+  assert.deepEqual([r.marker().spentAt, r.marker().isOver, await isOver()], [FIRST, undefined, false], 'its block could still be replaced');
+  const { spent } = w;
+  w.spent = () => { throw new Error('ECONNREFUSED'); };
+  await r.round();
+  assert.equal(r.marker().spentAt, FIRST, 'no answer takes nothing back');
+  w.spent = spent;
+
+  w.spent = () => false; // and was
+  await r.round();
+  assert.equal(r.marker().spentAt, undefined);
+  w.spent = (coin) => coin === COINS.at(-1);
+  await r.round();
+  const times = r.sentAgain.length;
+  w.height = FIRST + 19;
+  assert.equal(await isOver(), true, 'the command asks the chain by itself');
+  await r.round();
+  assert.deepEqual([r.marker().isOver, r.sentAgain.length, r.signed, r.isOwed(), r.isRefunded()], [true, times, 1, true, false], r.said);
+  assert.match(r.said, /It isn't sent again\.[^]*Send the refund anew: j41-dispatcher refunds unblock job-spent/);
 });
 
 test('its transaction can\'t be kept: it doesn\'t leave, and the next round begins anew', async (t) => {

@@ -29,6 +29,7 @@ const { Identity, IdentityScript, VdxfUniValue, fromBase58Check } = require('./v
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { formOf } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { isPlainCoin, coinsLeftAlone, leftInWords } = require('./plain-coins');
+const { keptWords } = require('./kept-coins');
 const { REPLACED, addressesOf, hasMoved, inNamesOf, isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
 
 const MULTIMAPREMOVE_KEY = 'i5Zkx5Z7tEfh42xtKfwbJ5LgEWE9rEgpFY'; // vrsc::identity.multimapremove
@@ -239,12 +240,14 @@ const isMovedSeller = (identityData, prev, network) => (hasMoved({ content: iden
 const inCoins = (satoshis, network) => `${satoshis / SATS_PER_COIN} ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}`;
 
 /** What lies beside another currency pays for nothing here, and an error about too little money names it. */
-const andLeft = (utxos, network) => {
-  const left = leftInWords(coinsLeftAlone(utxos), network === 'verus' ? 'VRSC' : 'VRSCTEST');
-  return left ? `. ${left}` : '';
+const andLeft = (utxos, network, all = utxos) => {
+  const coin = network === 'verus' ? 'VRSC' : 'VRSCTEST';
+  const words = [leftInWords(coinsLeftAlone(utxos), coin), keptWords(all, coin)].filter(Boolean).join(' ');
+  return words && `. ${words}`;
 };
 
-function selectUtxos(utxos, target, network) {
+/** `all`: the list that `utxos` are out of, which knows what was left out of it. */
+function selectUtxos(utxos, target, network, all = utxos) {
   const sorted = utxos.filter(isPlainCoin).sort((a, b) => b.satoshis - a.satoshis);
   const selected = [];
   let total = 0;
@@ -253,7 +256,7 @@ function selectUtxos(utxos, target, network) {
     total += u.satoshis;
     if (total >= target) break;
   }
-  if (total < target) throw new Error(`Insufficient funds: this identity update costs ${inCoins(target, network)}, and the address that pays has ${inCoins(total, network)}${andLeft(utxos, network)}`);
+  if (total < target) throw new Error(`Insufficient funds: this identity update costs ${inCoins(target, network)}, and the address that pays has ${inCoins(total, network)}${andLeft(utxos, network, all)}`);
   return { selected, total };
 }
 
@@ -261,9 +264,9 @@ function selectUtxos(utxos, target, network) {
 function coinsForFee(utxos, address, fee, network) {
   const there = utxos.filter((u) => u.satoshis > 0 && (!u.address || u.address === address));
   if (!there.some(isPlainCoin)) {
-    throw new Error(`No spendable ${address[0]}-address UTXOs for fee. Fund ${address} with at least ${inCoins(fee, network)}${andLeft(there, network) || '.'}`);
+    throw new Error(`No spendable ${address[0]}-address UTXOs for fee. Fund ${address} with at least ${inCoins(fee, network)}${andLeft(there, network, utxos) || '.'}`);
   }
-  return selectUtxos(there, fee, network);
+  return selectUtxos(there, fee, network, utxos);
 }
 
 /** How many bytes an identity takes with this content, and what the update costs, in satoshis. */
@@ -289,7 +292,7 @@ function planIdentityWrite(params) {
     throw refuse('Identity prevOutput is required (the identity output being spent).', 'IDENTITY_UNREADABLE');
   }
   if (!Array.isArray(utxos) || utxos.length === 0) {
-    throw new Error('At least one UTXO is required to fund the transaction fee');
+    throw new Error(`No spendable coins: at least one UTXO is required to fund the transaction fee${andLeft([], network, utxos ?? [])}`);
   }
   const prev = identityToWrite(identityData, iAddress);
   const prevJson = prev.toJson();
