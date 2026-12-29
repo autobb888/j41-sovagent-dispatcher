@@ -178,13 +178,23 @@ test('dearer by now than the list said: the worker hears that, and not that noth
   await isNo(x, 'HELPERS_PRICE', { maxTotal: '1.05' });
 });
 
+test('a category that Junction41\'s own list doesn\'t have goes to nobody, and none does where that list can\'t be had', async (t) => {
+  const x = await createHelpersScene(t);
+  for (const category of ['Marta 4711', 'writing', 'research; Marta', '']) await x.asks({ what: 'find', category, words: 'Translations' });
+  x.categories = new Error('away');
+  const is = await x.asks({ what: 'find', category: 'research', words: 'Translations' });
+  assert.deepEqual([is.code, is.result.found.length, is.result.categories], [null, 1, []]);
+  assert.equal(x.searched.length, 5);
+  for (const asked of x.searched) assert.deepEqual(asked, { offset: 0, limit: 100 });
+});
+
 test('a search tells Junction41 a category at most, and shows only who can be hired for what is left', async (t) => {
   const x = await createHelpersScene(t);
   const other = (id, more) => ({ ...x.their, id, verusId: HELPER, name: `Listing ${id}`, description: 'Dutch letters', ...more });
   x.others = [other('dear', { price: '9' }), other('read', { sovguard: true }), other('noted', { warning: [{ text: 'bad' }] }), other('self', { verusId: x.WRITER }), other('open', { takesSealedHires: false }), other('dutch'), other('french', { description: 'French letters' })];
-  const is = await x.asks({ what: 'find', category: 'writing', words: 'Dutch letter for Marta, whose secret is 4711' });
+  const is = await x.asks({ what: 'find', category: 'Content-Media', words: 'Dutch letter for Marta, whose secret is 4711' });
   assert.deepEqual([is.result.left, is.result.found.map((f) => f.listing), is.result.found[0].total], ['3.00000000', ['dutch', 'french'], '1.05000000']);
-  assert.deepEqual(x.searched, [{ category: 'writing', offset: 0, limit: 100 }]);
+  assert.deepEqual([x.searched, is.result.categories], [[{ category: 'content-media', offset: 0, limit: 100 }], ['content-media', 'research']]);
   assert.doesNotMatch(JSON.stringify(x.searched), /Marta|4711|Dutch/);
   await x.asks({ what: 'find', category: null, words: 'Marta' });
   assert.deepEqual(x.searched[1], { offset: 0, limit: 100 });

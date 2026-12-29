@@ -17764,13 +17764,15 @@ function helpersOf(state) {
     const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
     const network = IS_MAINNET ? 'verus' : J41_NETWORK;
     const own = (id) => (state.agents ?? []).find((a) => a.id === id && a.key && a.iAddress && !guestOf(a)) ?? null;
+    const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+    const anybody = () => new J41Client({ app: APP, apiUrl: J41_API_URL });
     state.helpers = createHelpers({
       hiresOf: (id) => { const agentInfo = own(id); return agentInfo && sealedHiresOf(state).of(agentInfo); },
       walletOf: (id) => { const wallet = own(walletOf(path.join(AGENTS_DIR, id))); return isBuyer(wallet) ? wallet : null; },
       calls: createDoorCalls(() => state._frontDoor?.door ?? null), inBlock: (agentInfo, job, hire) => paymentLookOf(state).inBlock(agentInfo, job, hire),
       chain: () => chainSourceOf(state), warnings: accountWarnings(), common: [platformIAddressOf(network)].filter(Boolean),
-      // Asked by the first sovagent that is signed in here, as the catalog is: which one looks for help isn't said.
-      getServices: async (o) => (await getAgentSession(state, state.agents[0])).client.getServices(o),
+      // Without signing in: the lists are public, and which sovagent looks for help is nobody's to know.
+      getServices: (o) => anybody().getServices(o), getCategories: () => anybody().getServiceCategories(),
       saleOf: (listing) => purchaseOf({ kind: KIND_OF_SERVICE[listing.serviceType || 'agent'] }, listing, { kinds: ['agent'], coin: NATIVE_COIN }),
       log: (line) => console.log(line),
     });

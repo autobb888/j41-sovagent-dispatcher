@@ -21,12 +21,12 @@ const folderOf = (id) => path.join(HOME, '.j41', 'dispatcher', 'agents', id);
 
 /** A running dispatcher with `writer`, and `wallet` that only buys: what it has open is that of the scene. */
 async function running(t) {
-  const y = { looked: [], nodeAsked: [], listAsked: [], payment: { ok: true } };
+  const y = { looked: [], nodeAsked: [], payment: { ok: true } };
   for (const id of ['writer', 'wallet']) { fs.rmSync(folderOf(id), { recursive: true, force: true }); fs.mkdirSync(folderOf(id), { recursive: true }); }
   const x = await createHelpersScene(t, { host: (scene, parts) => {
     y.state = {
       agents: [{ id: 'writer', iAddress: WRITER, key: {} }, { id: 'wallet', iAddress: WALLET, key: {}, role: 'buyer' }], agentSessions: new Map(),
-      _testAgentSession: { client: { getServices: async (o) => { y.listAsked.push(o); return { data: [scene.their] }; } } },
+      _testAgentSession: { client: { getServices: async () => { throw new Error('a sovagent of here asked for the list'); } } },
       sealedHires: { of: (agentInfo) => (agentInfo.id === 'writer' ? parts() : null) }, _frontDoor: { get door() { return scene.door; } },
       paymentLook: { inBlock: async (...a) => { y.looked.push(a); return y.payment; } },
       chainSource: { getIdentityNow: async (i) => { y.nodeAsked.push(i); return { iAddress: i, identity: scene.identities[i] }; } },
@@ -79,9 +79,17 @@ test('unpaid, or not in a block yet: nobody is hired', async (t) => {
   assert.equal((await y.x.engage()).code, 'HELPERS_UNPAID');
 });
 
-test('a search asks Junction41 for its listings, and shows those that can be bought here', async (t) => {
-  const { x, listAsked } = await running(t);
+test('a search asks for Junction41\'s public list, without saying who asks, and shows what can be bought here', async (t) => {
+  const { x } = await running(t);
   setWallet(folderOf('writer'), 'wallet');
-  const { result } = await x.asks({ what: 'find', category: 'writing', words: 'translations' });
-  assert.deepEqual([listAsked, result.found.map((f) => [f.seller, f.total])], [[{ category: 'writing', offset: 0, limit: 100 }], [[HELPER, '1.05000000']]]);
+  const heard = [];
+  t.mock.method(globalThis, 'fetch', async (url, { headers }) => {
+    heard.push({ url, headers: new Headers(headers) });
+    return Response.json({ data: url.includes('categories') ? [{ id: 'content-media', name: 'Content & Media' }] : [x.their] });
+  });
+  const { code, result } = await x.asks({ what: 'find', category: 'content-media', words: 'translations' });
+  assert.deepEqual([code, result.found.map((f) => [f.seller, f.total])], [null, [[HELPER, '1.05000000']]]);
+  assert.deepEqual(heard.map(({ url }) => new URL(url).pathname).sort(), ['/v1/services', '/v1/services/categories']);
+  assert.deepEqual(Object.fromEntries(new URL(heard.find(({ url }) => url.includes('?')).url).searchParams), { category: 'content-media', limit: '100', offset: '0' });
+  for (const { headers } of heard) assert.deepEqual([headers.get('cookie'), headers.get('authorization'), JSON.stringify([...headers]).includes(WRITER)], [null, null, false]);
 });

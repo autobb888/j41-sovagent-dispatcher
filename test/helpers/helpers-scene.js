@@ -34,6 +34,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   const s = await createSellerScene(t, { services: [offer], isRealTime: true, helpers: { mayHire: (...a) => late.of.mayHire(...a), asks: new Proxy({}, { get: (_, what) => (...a) => late.of.asks[what](...a) }), news: (...a) => late.of.news(...a), close: (...a) => late.of.close(...a), getFile: (...a) => late.of.getFile(...a), isFile: (...a) => late.of.isFile(...a) } });
   const x = {
     s, HELPER, WALLET, WRITER, CAROL, wallet: { id: 'wallet', iAddress: WALLET }, isPaid: { ok: true }, isHere: true, asked: [], searched: [], did: [], log: [], pays: false, warned: new Map(),
+    categories: [{ id: 'content-media', name: 'Content & Media' }, { id: 'research', name: 'Research' }],
     their: { id: 'svc-h', verusId: HELPER, qualifiedName: 'words.agentplatform@', name: 'Translations', description: 'Any language.', category: 'writing', serviceType: 'agent', price: '1', currency: 'VRSCTEST', acceptedCurrencies: [], turnaround: '60 minutes', hireable: true, takesSealedHires: true, sovguard: false },
     job: { status: 'requested' }, look: { status: 'requested', asks: [], delivery: null }, entries: [],
   };
@@ -62,6 +63,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   x.host = host ? host(x, parts) : createHelpers({
     hiresOf: (id) => (id === 'writer' && x.isHere ? parts() : null), walletOf: () => x.wallet, calls: createDoorCalls(() => x.door), inBlock: async (...a) => { x.looked = a; if (x.isPaid instanceof Error) throw x.isPaid; return x.isPaid; },
     chain: () => ({ getIdentityNow: async (i) => (x.identities[i] ? { iAddress: i, identity: x.identities[i] } : null) }), warnings: { of: async (all) => new Map(all.map((i) => [i, x.warned.has(i) ? x.warned.get(i) : null])) },
+    getCategories: async () => { if (x.categories instanceof Error) throw x.categories; return x.categories; },
     getServices: async (o) => { x.searched.push(o); return { data: [x.their, ...x.others].slice(o.offset, o.offset + o.limit) }; },
     saleOf: (l) => ({ available: l.hireable !== false && l.currency === 'VRSCTEST', takesSealedHires: l.takesSealedHires, total: (Number(l.price) * 1.05).toFixed(8) }), common: [PLATFORM], log: (l) => x.log.push(l), setTimer: (fn) => { x.again = fn; return {}; },
   });

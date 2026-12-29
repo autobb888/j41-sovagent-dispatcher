@@ -51,11 +51,12 @@ const wordsOf = (text) => [...new Set(String(text ?? '').toLowerCase().match(/[\
  * @param {(agentInfo: object, job: object, hire: object) => Promise<{ok: boolean}>} o.inBlock - is the main hire paid, in a block? (work-payment-check.js)
  * @param {() => object} o.chain - the Verus node
  * @param {{of: (accounts: string[]) => Promise<Map>}} o.warnings
- * @param {(o: {category?: string, offset: number, limit: number}) => Promise<object>} o.getServices - Junction41's listings
+ * @param {(o: {category?: string, offset: number, limit: number}) => Promise<object>} o.getServices - Junction41's listings, asked without saying who asks
+ * @param {() => Promise<{id: string, name: string}[]>} o.getCategories - its list of categories, asked likewise
  * @param {(listing: object) => {available: boolean, total: string|null}} o.saleOf - can it be bought here, and for how much?
  * @param {string[]} [o.common] - identities that stand behind many, and tie nobody together (Junction41's own)
  */
-function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, getServices, saleOf, common = [], now = Date.now, log = () => {}, setTimer = setTimeout }) {
+function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, getServices, getCategories, saleOf, common = [], now = Date.now, log = () => {}, setTimer = setTimeout }) {
   const partsFor = (sovagent) => { const parts = hiresOf(sovagent); const wallet = parts && walletOf(sovagent); return wallet ? { parts, wallet } : null; };
   const notesOf = (hire) => hire.kept().helpers ?? [];
   const purchasesOf = (hire) => notesOf(hire).map((n) => calls.get(n.purchase)).filter(Boolean);
@@ -218,15 +219,18 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   }
 
   /**
-   * Listings whose work can be bought sealed here, for what is left. Junction41 hears a category at most: the words are looked for on this computer,
-   * since they would say what the sealed hire is about.
+   * Listings whose work can be bought sealed here, for what is left. Junction41 hears a category at most, and only one of its own: the words are looked for
+   * on this computer, since they would say what the sealed hire is about, and so would a category that a model makes up.
    */
   async function find(sovagent, hire, { category = null, words = '' }) {
     const { parts, wallet, limits } = await allowed(sovagent, hire);
     const left = leftOf(limits.perHire, purchasesOf(hire));
     const rows = [];
+    const categories = await getCategories().then((all) => all.filter((c) => /^[a-z0-9-]{1,60}$/.test(c?.id)), () => []);
+    const wish = String(category ?? '').trim().toLowerCase();
+    const its = categories.find((c) => c.id === wish || String(c.name).toLowerCase() === wish)?.id;
     for (let page = 0; page < PAGES; page++) {
-      const got = await getServices({ ...(category ? { category } : {}), offset: page * PAGE, limit: PAGE }).catch(() => { throw notNow('HELPERS_LIST'); });
+      const got = await getServices({ ...(its ? { category: its } : {}), offset: page * PAGE, limit: PAGE }).catch(() => { throw notNow('HELPERS_LIST'); });
       const list = Array.isArray(got) ? got : got?.data ?? [];
       rows.push(...list);
       if (list.length < PAGE) break;
@@ -241,7 +245,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
       });
     const best = fits.filter(({ hits }) => !wanted.length || hits > 0).sort((a, b) => b.hits - a.hits || Number(satsOf(a.sale.total) - satsOf(b.sale.total))).slice(0, SHOWN);
     return {
-      left,
+      left, categories: categories.map((c) => c.id),
       found: best.map(({ s, sale }) => ({
         seller: s.verusId, listing: s.id, sellerName: untrusted(s.qualifiedName ?? s.agentName ?? '', 80), name: untrusted(s.name ?? '', 80), category: untrusted(s.category ?? '', 60), description: untrusted(s.description ?? '', 400), total: sale.total, minutes: sessionMinutesFromTurnaround(s.turnaround),
       })),
