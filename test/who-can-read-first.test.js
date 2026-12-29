@@ -122,6 +122,9 @@ test('to a seller, to their model or their data, and about a bounty', async (t) 
   ];
   s.kind = 'model';
   for (const [name, args, kind] of all) { isFirst(name, kind, await run([name, 'agent-1', ...args], { typed: '', env: ENV })); ran.add(name); }
+  const long = await run(['post-bounty', 'agent-1', '--title', 'T', '--description', `${WORD} `.repeat(200), '--amount', '5', '--yes'], { typed: '', env: ENV });
+  assert.deepEqual([long.status, long.stdout.includes('[sent]')], [1, false], 'more than an order holds: nobody could be hired for it, so it isn\'t posted');
+  assert.match(long.stderr, /at most 2,000 characters.*Nothing was posted\./);
   s.kind = 'data';
   for (const [name, args] of [['query', [SELLER, '--q', WORD]], ['query', [SELLER, '--where', `city=${WORD}`]], ['browse', [SELLER, '--query', `city=${WORD}`]]]) {
     const r = await run([name, ...args], { typed: '', env: ENV });

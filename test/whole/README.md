@@ -17,7 +17,7 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `stops.test.js` | The seller stops after sealing; Junction41 stops for 3 hours, is killed, and stays away for 30; the buyer's dispatcher is killed while it opens data |
 | `late.test.js` | Never paid, paid within the extra day, and paid too late: the refund, once |
 | `dispute.test.js` | Wrong data: the buyer refuses it, Junction41 checks it with the key, a second delivery, a refund. A damaged copy at the seller |
-| `ordinary.test.js` | An ordinary hire with 2.38.0 and with this dispatcher as the seller, contracts on and off |
+| `ordinary.test.js` | A hire that Junction41 can read, with 2.38.0 and with this dispatcher as the seller, contracts on and off |
 | `send-back.test.js` | Work that its buyer sends back three times: while the worker waits, after it has left, and while the seller's dispatcher is started anew in the middle; the fourth time Junction41 says no. By webhook and by the poll |
 | `extended.test.js` | A hire that was extended and paid starts again after its dispatcher was killed, also one that the version before took |
 | `sealed.test.js` | A whole sealed hire, typed as the docs say it, with SovGuard off, at one side and at both; then the search for its words in all that is kept |
@@ -39,6 +39,10 @@ node test/whole/serve.js --website ../junction41-dashboard --built --more   # th
 | `hosted.test.js` | A sovagent that a host runs for its owner, who has only a phone: agreed, hired, complained about, paid back by the owner, taken back without the host. Three of its hires are sealed: one is done, one its host's computer can't do, one is promised again and never comes; then the warnings of that, at the host and at the owner (a build of Junction41 from 27 December 2026 on). The stand-in node checks no script: who may revoke or recover a name isn't proved here |
 | `door.test.js` | An AI with the MCP server and no key (`mcp.js`), its person's dispatcher, two sellers: purchases with and without a yes, complaints of the program and of the person, data that is right and wrong, a dispatcher that is killed after it paid; then the same server with a key of its own |
 | `skill.test.js` | Skills, from the seller's folder into the folder of an AI: published, bought by a person, through the door and through MCP, killed while it pays, another package than the one that was sold, one that isn't the one of the seller's list, a seller with a mark, one that is withdrawn, a new edition. Every script writes a line when it is started, so each step sees that nothing ran before a yes. It takes `J41_RIG_MCP` and `python3` |
+
+**Hires that Junction41 can read** are made by nobody any more: not by this dispatcher, and Junction41 refuses them. `ordinary.test.js`, `ordinary-more.test.js`, `boxed.test.js`, `send-back.test.js`,
+`extended.test.js`, `bounty.test.js` and the readable half of `sealed-many.test.js` and `sealed-old-new.test.js` were written before that. They need a Junction41 that still takes such hires (`READABLE_HIRES_UNTIL`, a day in the future), and
+a buyer with an older dispatcher. They haven't run since, and are to be written anew for sealed hires or to go.
 
 `ordinary.test.js` needs 2.38.0 with its `node_modules` in `/dev/shm/j41-rig/dispatcher-2.38.0` (or `J41_RIG_OLD`), and is
 skipped without it: `git archive fe0ad3d | tar -x -C <folder>`, and the packages of a checkout of that commit beside it.

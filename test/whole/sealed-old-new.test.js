@@ -96,15 +96,12 @@ test('the version before and this one, the MCP server, a day away, and lost fold
     await until('its model hears it', () => heard('An order of the old one.'), 300_000);
     await ends(oldBuyer, is.jobId);
   });
-  await step('a buyer who wants only sealed ones, and the old seller', async () => {
+  await step('a buyer with this version, and the old seller who takes no sealed ones: nothing is ordered', async () => {
     const before = (await rig.sql('SELECT count(*) AS n FROM jobs'))[0].n;
-    const config = fs.readFileSync(path.join(buyer.dir, 'config.toml'), 'utf8');
-    fs.appendFileSync(path.join(buyer.dir, 'config.toml'), '\n[seal]\nonly = true\n');
     const is = await hire(buyer, oldSeller, ofOld, 'Not to be read.', []);
     console.log(`  ${is.json.code}: ${is.json.message}`);
     assert.equal(is.json.ok, false);
     assert.equal((await rig.sql('SELECT count(*) AS n FROM jobs'))[0].n, before);
-    fs.writeFileSync(path.join(buyer.dir, 'config.toml'), config);
   });
   await step('a buyer who went back to 2.41.0 pays a sealed hire: once at most, and the right sum', async () => {
     // Ordered with this version; then the same sovagent has only the old one.
