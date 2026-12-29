@@ -8,7 +8,7 @@
 const { authorityFault, readAuthorityText } = require('@junction41/sovagent-sdk/dist/guests/index.js');
 const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
 const { authoritySigned } = require('@junction41/sovagent-sdk/dist/signing/authority.js');
-const { nodeCalled } = require('../chain-rpc');
+const { lookAt, nodeCalled } = require('../chain-rpc');
 const { isIAddress } = require('../job-parties');
 const { waitForStartingMoney } = require('../starting-money');
 const { untrusted } = require('../untrusted');
@@ -33,7 +33,7 @@ async function whoTakesBack(typed, of, { chain, door, network, now }) {
     if (typeof chain.getIdentityNow !== 'function') throw new Error(chain.describe().reason);
     [found, height] = [await chain.getIdentityNow(who), await chain.getHeight()];
   } catch (e) {
-    throw refuse('AUTHORITY_NOT_CHECKED', `Whether there is a VerusID ${shown} couldn't be asked of ${nodeCalled(chain)} (${untrusted(e.message, 200)}). Nothing was changed. Try again in a while, or look at rpc_url under [chain] in config.toml.`);
+    throw refuse('AUTHORITY_NOT_CHECKED', `Whether there is a VerusID ${shown} couldn't be asked of ${nodeCalled(chain)} (${untrusted(e.message, 200)}). Nothing was changed. Try again in a while, or ${lookAt(chain)}.`);
   }
   if (!found) throw refuse('AUTHORITY_NOT_FOUND', `There is no VerusID ${shown}. Is it written right? Nothing was changed.`);
   const { iAddress, identity, state } = found;

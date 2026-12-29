@@ -15,7 +15,7 @@
  *   path or query.
  *
  * Every failure is a thrown Error with a `code` (CHAIN_RPC_*): the key checker refuses on any of them (fail closed).
- * Only getinfo, getblockcount, getidentity, getidentitycontent and getrawtransaction are used; a shared public node answers wallet methods
+ * Only getinfo, getblockcount, getidentity, getidentitycontent, getrawtransaction and gettxout are used; a shared public node answers wallet methods
  * "Method not found".
  */
 
@@ -54,6 +54,10 @@ function redactUrl(raw) {
 
 /** The node of a chain source (access-contract-keycheck.js), as a sentence calls it. The one that is asked where nobody has set another is nobody's own. */
 const nodeCalled = (chain) => { const { url } = chain.describe(); return url === redactUrl(TESTNET_DEFAULT_RPC_URL) ? `the node ${url}` : 'your Verus node'; };
+
+/** What a person can do where the node of a chain source stays silent, for the end of a sentence. */
+const LOOK_AT = { own: 'see how your own Verus node is: j41-dispatcher node status. If it is off, start it: j41-dispatcher node start', other: 'look at rpc_url under [chain] in config.toml' };
+const lookAt = (chain) => (chain?.describe?.()?.isOwn ? LOOK_AT.own : LOOK_AT.other);
 
 /** { ok: true, url } for an https URL, or http on a loopback host; else { ok: false, reason } (never echoing secrets). */
 function checkRpcUrl(raw) {
@@ -284,5 +288,5 @@ function createChainRpc({
 
 module.exports = {
   TESTNET_DEFAULT_RPC_URL, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES, RECHECK_MS, RPC_IDENTITY_NOT_FOUND, CHAINS,
-  chainRpcError, nodeCalled, redactUrl, checkRpcUrl, resolveChainRpc, createChainRpc,
+  chainRpcError, lookAt, nodeCalled, redactUrl, checkRpcUrl, resolveChainRpc, createChainRpc,
 };

@@ -27,6 +27,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { planHirePayment, sendOutcome } = require('./hire-pay');
 const { acquireFileLock, releaseFileLock } = require('./file-lock');
+const { lookAt } = require('./chain-rpc');
 const { flushFolder, makeFolder } = require('./disk-files');
 const { submitSameTxid, sessionRefusal } = require('./money-outcome');
 const { oneSpelling } = require('./job-id');
@@ -151,11 +152,11 @@ const textOf = (e, note) => {
   return note.rawhex ? text.split(note.rawhex).join('...') : text;
 };
 
-const LOOK_AT_URL = 'If it stays like this, look at rpc_url under [chain] in config.toml.';
+const ifItStays = (p) => `If it stays like this, ${p.node?.lookAt ?? lookAt()}.`;
 /** Whom a payment asks how far the chain is: Junction41, if no node is configured (seller-address.js, ownNode). */
 const isByJunction41 = (p) => Boolean(p.node && p.node.isJunction41);
 const nodeSilent = (p) => (isByJunction41(p) ? 'Only Junction41 can say that it never will, and it did not answer.'
-  : `Only the Verus node that this computer asks can say that it never will, and it did not answer. ${LOOK_AT_URL}`);
+  : `Only the Verus node that this computer asks can say that it never will, and it did not answer. ${ifItStays(p)}`);
 const nobodyKnows = (p) => (isByJunction41(p) ? 'Junction41 does not know it' : 'neither the Verus node that this computer asks nor Junction41 knows it');
 const inMinutes = (blocks) => (blocks > 1 ? `in about ${blocks} minutes` : 'in about a minute');
 /**
@@ -652,7 +653,7 @@ async function adoptPayment({ txid, ...more }) {
  * `askPlatform` gives the transaction Junction41 has for this payment by now: it may have been paid on the website or a phone.
  * `send(onBuilt, {spendOneOf})` hands the signed transaction to onBuilt before it leaves, and spends one of these coins if there
  * are any (the SDK's option); `resend(rawhex)` sends the same one again, and `node` is the Verus node that this computer asks:
- * {height(), lookup(txid)} (seller-address.js, ownNode). `isShielded`: it is paid from a shielded note (hire-shield-run.js), not
+ * {height(), lookup(txid), lookAt} (seller-address.js, ownNode). `isShielded`: it is paid from a shielded note (hire-shield-run.js), not
  * from the wallet, and `fromNote` says from which. A caller without `resend` has a `send` that doesn't name its transaction.
  */
 async function payJobOnce(p) {
@@ -740,7 +741,7 @@ async function send(p, file, replaces) {
     return { refused: { ok: false, code: 'PAY_NOT_CHECKED', txid: null, retryable: !p.node?.refused,
       message: p.node?.refused ? `How far the chain is couldn't be checked: ${p.node.refused}. Nothing was paid.`
         : isByJunction41(p) ? 'How far the chain is couldn\'t be checked: Junction41 did not answer. Nothing was paid. Try again in a few minutes.'
-          : `How far the chain is couldn't be checked: the Verus node that this computer asks did not answer. Nothing was paid. Try again in a few minutes. ${LOOK_AT_URL}` } };
+          : `How far the chain is couldn't be checked: the Verus node that this computer asks did not answer. Nothing was paid. Try again in a few minutes. ${ifItStays(p)}` } };
   }
   const held = stamps.load();
   if (!(replaces && held && held.jobId === jobId)) {

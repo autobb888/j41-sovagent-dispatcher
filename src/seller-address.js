@@ -19,6 +19,7 @@
  * so it could allow nothing more.
  */
 const { TIP_SLACK } = require('./access-contract-keycheck');
+const { lookAt } = require('./chain-rpc');
 const { oneSpelling } = require('./job-id');
 const { partyOf, keepParty, isIAddress } = require('./job-parties');
 const { payeesOf, runByOf } = require('./hosting/runner');
@@ -43,13 +44,14 @@ function openChain() {
 
 /**
  * What a payment asks that node (hire-payment.js): how far the chain is, and what became of a transaction. Where no node is
- * named, which only mainnet allows, Junction41 (`client`) is all there is to ask, and `isJunction41` says so. `refused`: why a named one isn't used.
+ * named, which only mainnet allows, Junction41 (`client`) is all there is to ask, and `isJunction41` says so. `refused`: why a named one isn't used. `lookAt`: what to do where it stays silent.
  */
 function ownNode(client, chain = ownChain()) {
   const { state, reason } = chain.describe();
   if (state === 'not_configured') return { refused: null, isJunction41: true, height: async () => (await client.getChainInfo()).blockHeight, lookup: (txid) => client.getTxStatus(txid) };
   return {
     refused: state === 'refused' ? reason : null,
+    lookAt: lookAt(chain),
     height: async () => chain.getHeight(),
     async lookup(txid) {
       const tx = await chain.getTransaction(txid);
@@ -86,7 +88,7 @@ async function askNode(chain, who, what, height) {
     if (!found && isIAddress(who)) throw new Error('the Verus node doesn\'t know this identity');
     paid = found && payeesOf(found, chain.describe().network);
   } catch (e) {
-    return { ...notChecked(e.message, 'Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml.'), retryable: true };
+    return { ...notChecked(e.message, `Try again in a few minutes. If it stays like this, ${lookAt(chain)}.`), retryable: true };
   }
   if (!found) return no('SELLER_NOT_FOUND', `The Verus node knows no identity called ${untrusted(who, 80)}. ${NOTHING} Type the full name, like shop.agentplatform@, or the i-address.`);
   const is = { who: found.iAddress, name: found.name || null };

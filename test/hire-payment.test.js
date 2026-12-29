@@ -854,6 +854,9 @@ test('the last block of a new payment is by our own node: one that is far off, o
     assert.deepEqual([r.code, r.retryable, a.log, notesIn(dir), a.stamps.now], ['PAY_NOT_CHECKED', true, [], [], null]);
     assert.match(r.message, /Nothing was paid\. Try again in a few minutes\..*rpc_url under \[chain\]/);
   }
+  const ours = wallet(tmp(), { net: { own: { height: null } } });
+  ours.args.node.lookAt = 'start it';
+  assert.match((await payJobOnce(ours.args)).message, /If it stays like this, start it\.$/, 'our own node: seller-address.js says what helps there');
   const refused = wallet(tmp());
   refused.args.node = { ...refused.args.node, refused: 'use https', height: async () => { throw new Error('refused'); } };
   const r = await payJobOnce(refused.args);

@@ -6,7 +6,7 @@
  */
 const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
 const { askYes } = require('../ask');
-const { nodeCalled } = require('../chain-rpc');
+const { lookAt, nodeCalled } = require('../chain-rpc');
 const { createBook } = require('../door/book');
 const { FEE_SATS } = require('../fee-tank');
 const { junction41Number } = require('../junction41-rules');
@@ -54,11 +54,11 @@ async function whileNodeIsNew({ chain }) {
   if (at === null) throw refuse('NODE_BEHIND', `${atStart(node)} doesn't say how old its newest block is, so who gets the money isn't sure.`);
   const age = Date.now() / 1000 - at;
   if (Math.abs(age) > MOST_BEHIND_S) {
-    throw refuse('NODE_BEHIND', `The newest block of ${node} is from ${new Date(at * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${age > 0 ? 'more than an hour ago. It is behind' : 'more than an hour from now'}, or this computer's clock is wrong. So who gets the money isn't sure. Try again once it has caught up, or name another node: rpc_url under [chain] in config.toml.`);
+    throw refuse('NODE_BEHIND', `The newest block of ${node} is from ${new Date(at * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${age > 0 ? 'more than an hour ago. It is behind' : 'more than an hour from now'}, or this computer's clock is wrong. So who gets the money isn't sure. Try again once it has caught up, or ${lookAt(chain)}.`);
   }
 }
 
-const notAsked = (chain, e) => refuse('OWNER_NOT_CHECKED', `Who gets the money couldn't be asked of ${nodeCalled(chain)} (${untrusted(e.message, 200)}). Try again in a while, or look at rpc_url under [chain] in config.toml.`);
+const notAsked = (chain, e) => refuse('OWNER_NOT_CHECKED', `Who gets the money couldn't be asked of ${nodeCalled(chain)} (${untrusted(e.message, 200)}). Try again in a while, or ${lookAt(chain)}.`);
 
 /** A VerusID as the Verus node has it now, or null. */
 async function look(who, { chain }) {

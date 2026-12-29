@@ -93,9 +93,9 @@ const REPAIR = (id) => `Repair it: j41-dispatcher datasets publish ${id} --yes`;
 const ROW_KEY = 'so the rows can\'t be proved. Put the key back from a backup. Without one, take the dataset off sale: its open orders end by themselves';
 /** What each `why` means to the seller, and what to do. `detail` is a code, never a text from outside. */
 const WAITING = {
-  CHAIN_SOURCE: (id, detail) => `the buyer's signature can't be checked on the chain yet (${detail}). If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`,
+  CHAIN_SOURCE: (id, detail) => `the buyer's signature can't be checked on the chain yet (${detail}). If this lasts, see what is wrong: j41-dispatcher doctor`,
   BUYER_SIGNATURE: () => `the buyer's signature doesn't fit the keys that the buyer has on the chain. They may have changed just now, so it is looked at for ${SIGNATURE_BLOCKS} more blocks. Nothing to do`,
-  OWN_LISTING: (id, detail) => `your own listing, or what is entered for it on this computer, can't be read just now (${detail}), so nobody can say whether the order fits it. If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`,
+  OWN_LISTING: (id, detail) => `your own listing, or what is entered for it on this computer, can't be read just now (${detail}), so nobody can say whether the order fits it. If this lasts, see what is wrong: j41-dispatcher doctor`,
   CATALOG_UNREADABLE: (id) => `your published catalog can't be read. ${REPAIR(id)}`,
   DATASET_BUSY: () => 'too many questions are being counted. Nothing to do',
   DATASET_COUNT_STALLED: () => 'the disk didn\'t answer for 3 minutes. Look at the disk that your datasets are on',

@@ -17,6 +17,7 @@
 const { checkManifest, manifestHash } = require('@junction41/sovagent-sdk/sovdata');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
+const { lookAt } = require('./chain-rpc');
 const { nameOf, purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
   FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, paymentDied, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
@@ -65,7 +66,7 @@ async function checkDelivery(o) {
   const wrong = (what) => no('PAY_MANIFEST_WRONG', `What the seller stored isn't what you ordered: ${what}.`,
     `Nothing was paid. Don't pay for this order in another way either: it ends by itself on ${endsOn}. Tell support, and order from another seller.`);
   const notChecked = (reason) => Object.assign(no('PAY_NOT_CHECKED', `Whether the seller signed for what is stored couldn't be checked, because the Verus node that this computer asks didn't give a usable answer (${reason}).`,
-    `Nothing was paid. Run this again in a few minutes: ${payAgainWith(o)}. If it stays like this, look at rpc_url under [chain] in config.toml.`), { passes: true });
+    `Nothing was paid. Run this again in a few minutes: ${payAgainWith(o)}. If it stays like this, ${checker.lookAt ?? lookAt()}.`), { passes: true });
   const { manifest, signature, signedAt, parts } = await ask(() => client.getSealedDelivery(jobId));
   const checked = checkManifest(manifest, { jobHash, termsHash, terms, rows: price.rows, bytes: price.bytes });
   if (!checked.ok) throw wrong(checked.message.replace(/\.$/, ''));

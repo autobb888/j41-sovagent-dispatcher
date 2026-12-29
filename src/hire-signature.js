@@ -57,7 +57,7 @@ const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex')
 
 const no = (code, message) => ({ ok: false, code, message });
 const missing = () => no('HIRE_TEXT_MISSING', 'Junction41 doesn\'t give the text that the buyer signed for it, so nobody can say what was ordered. The buyer can order it again');
-const unchecked = (detail) => no('HIRE_SIGNATURE_UNCHECKED', `the buyer's signature can't be checked on the chain yet (${detail}), so it is tried again with every poll. If this lasts, look at [chain] rpc_url in the config: j41-dispatcher doctor`);
+const unchecked = (detail) => no('HIRE_SIGNATURE_UNCHECKED', `the buyer's signature can't be checked on the chain yet (${detail}), so it is tried again with every poll. If this lasts, see what is wrong: j41-dispatcher doctor`);
 /** Every signed line that counts for a job already, by its hash. The buyer is part of it: two may order the same thing in the same second. */
 const lineFile = (dir, { buyerVerusId, hire }) => path.join(dir, 'taken-lines', sha256(JSON.stringify([buyerVerusId, hire.text])));
 
