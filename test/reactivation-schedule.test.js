@@ -38,6 +38,14 @@ test('respawns ready resumes oldest-first, respects capacity, dequeues on succes
   assert.ok(state.reactivationQueue.find(e => e.job.id === 'notready')); // untouched
 });
 
+test('one that has a worker already leaves the list, one whose worker is still being ended stays, and neither holds up the others', async () => {
+  const entry = (id, pausedAt) => ({ job: { id }, agentId: 'a', pausedAt, pauseTtlMin: 60, readyToRespawn: true });
+  const state = { active: new Map([['works', {}], ['leaves', { _setAside: true }]]), reactivationQueue: [entry('works', 1), entry('leaves', 2), entry('waits', 3)] };
+  const started = [];
+  await respawnReadyResumes(state, { startJob: async (st, job) => { started.push(job.id); st.active.set(job.id, {}); }, findAgentById: () => ({ id: 'a' }), maxAgents: 5 });
+  assert.deepStrictEqual([started, state.reactivationQueue.map((e) => e.job.id)], [['waits'], ['leaves']]);
+});
+
 test('two passes at once, and a start that takes its time: no more go on than there are places', async () => {
   const entry = (id, pausedAt) => ({ job: { id }, agentId: 'a', pausedAt, pauseTtlMin: 60, readyToRespawn: true });
   const state = { active: new Map(), reactivationQueue: [entry('r1', 1), entry('r2', 2)] };

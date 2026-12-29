@@ -12572,7 +12572,9 @@ async function respawnReadyResumes(state, deps = {}) {
     if (!entry) break;
     // One start per job: the poll may be reviving the same job right now.
     if (!claimJobStart(state, entry.job.id)) {
-      if (state.active.has(entry.job.id)) rq.removeJob(state.reactivationQueue, entry.job.id);
+      // A worker that is still being ended (setAsideForSigner) isn't one that works on it: the hire waits for the next round.
+      const its = state.active.get(entry.job.id);
+      if (its && !its._setAside) rq.removeJob(state.reactivationQueue, entry.job.id);
       else failed.add(entry.job.id);
       continue;
     }
